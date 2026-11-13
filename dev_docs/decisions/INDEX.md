@@ -7,6 +7,20 @@
 | 2026-12-01 | [A raw key in the local config is the last rung, read by the helper and warned about, not refused](2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md)     |
 | 2026-12-01 | [A key file outside the checkout is named by a `file://` pointer, not read as a rung of its own](2026-12-01-auth-key-key-file-is-a-file-pointer.md)                |
 | 2026-12-01 | [The environment beats the config on every rung, and the helper reads every rung itself](2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md) |
+| 2026-11-13 | [A thread whose line moves is re-placed by its text and never dropped](2026-11-13-local-review-threads-re-place-and-never-drop.md)                                 |
+| 2026-11-13 | [The server owns thread state: it mints ids at submit and keeps threads in memory](2026-11-13-local-review-server-owns-thread-state.md)                            |
+| 2026-11-13 | [A round's summary gets a thread of its own](2026-11-13-local-review-round-summary-is-a-thread.md)                                                                 |
+| 2026-11-13 | [Only the user resolves a review thread](2026-11-13-local-review-resolve-is-the-users.md)                                                                          |
+| 2026-11-13 | [Review replies render as plain text](2026-11-13-local-review-replies-are-plain-text.md)                                                                           |
+| 2026-11-13 | [Preview renders the text a normal markdown rendering hides](2026-11-13-local-review-preview-shows-what-the-file-hides.md)                                         |
+| 2026-11-13 | [Preview's DOM half has no automated tests, by choice](2026-11-13-local-review-preview-dom-is-tested-by-hand.md)                                                   |
+| 2026-11-13 | [Preview builds the DOM from `marked`'s tokens through a closed set of sinks](2026-11-13-local-review-preview-builds-dom-from-tokens.md)                           |
+| 2026-11-13 | [Preview refuses a document over a size cap rather than lexing it](2026-11-13-local-review-preview-bounds-the-lexer.md)                                            |
+| 2026-11-13 | [Preview comments anchor to leaf blocks and carry their line span](2026-11-13-local-review-preview-anchors-leaf-blocks.md)                                         |
+| 2026-11-13 | [`local-review`'s server mode derives from `--out`, with no mode flag](2026-11-13-local-review-mode-derives-from-out.md)                                           |
+| 2026-11-13 | [Preview draws mermaid fences inside a sandboxed iframe](2026-11-13-local-review-mermaid-in-a-sandboxed-frame.md)                                                  |
+| 2026-11-13 | [A local review carries no verdict](2026-11-13-local-review-has-no-verdict.md)                                                                                     |
+| 2026-11-13 | [The agent replies over HTTP to the running server, and the page learns by polling](2026-11-13-local-review-agent-replies-over-http.md)                            |
 | 2026-11-10 | [The merge audit labels a bypass by its actor](2026-11-10-audit-labels-a-bypass-by-its-actor.md)                                                                   |
 | 2026-11-06 | [`_secret_resolve.py` reads the config pointer and resolver itself, not only through the agent's bridge](2026-11-06-auth-key-helper-reads-config-rungs.md)         |
 | 2026-09-24 | [`assess-task` stays a subagent: the typed profile is not adopted](2026-09-24-assess-task-stays-a-subagent.md)                                                     |
