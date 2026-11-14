@@ -90,7 +90,7 @@ draws. The fence stays one comment target, and its
 source is a toggle away. The source opens by default when it carries `%%`
 comments or `accTitle`/`accDescr` text, which the drawing would hide. If Pele
 is missing or fails, the fence renders as plain code. The server sends
-`Referrer-Policy: no-referrer` because the token is in the URL (see #386).
+`Referrer-Policy: no-referrer` because the token can be in the URL.
 `marked` is vendored at one exact version, recorded with its SHA-256 in
 `scripts/local-review/NOTICE`; `legalModes()` drops `preview` when the vendored
 file is absent, so stripping `vendor/` costs the mode rather than breaking the
