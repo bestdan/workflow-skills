@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.226.0] - 2026-11-30
+
+### Features
+
+- choose the Jira backend with jira.backend [#1580] (#1586) (561aa017)
+
 ## [2.225.0] - 2026-11-30
 
 ### Features
