@@ -1,0 +1,227 @@
+{
+  "apiVersion": "v2",
+  "command": "jira.workitem.query",
+  "request": {
+    "jql": "Flagged is not EMPTY AND issueLinkType is not EMPTY AND parent is not EMPTY AND sprint is not EMPTY AND updated > -180d ORDER BY updated DESC",
+    "site": "jira.example.invalid",
+    "maxResults": 1,
+    "fields": [
+      "summary",
+      "status",
+      "assignee",
+      "reporter",
+      "priority",
+      "duedate",
+      "parent",
+      "labels",
+      "issuelinks",
+      "created",
+      "updated",
+      "resolutiondate",
+      "statuscategorychangedate",
+      "customfield_10303",
+      "customfield_10007"
+    ]
+  },
+  "data": {
+    "issues": [
+      {
+        "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+        "id": "90013",
+        "self": "https://jira.example.invalid/redacted",
+        "key": "BETA-109",
+        "summary": "Redacted summary",
+        "statuscategorychangedate": "2025-09-09T16:43:13.717-0400",
+        "parent": {
+          "id": "90014",
+          "key": "BETA-110",
+          "self": "https://jira.example.invalid/redacted",
+          "fields": {
+            "summary": "Redacted summary",
+            "status": {
+              "self": "https://jira.example.invalid/redacted",
+              "description": "Redacted description",
+              "name": "In Execution",
+              "id": "11823",
+              "statusCategory": {
+                "self": "https://jira.example.invalid/redacted",
+                "id": 4,
+                "key": "indeterminate",
+                "colorName": "yellow",
+                "name": "In Progress"
+              }
+            },
+            "priority": {
+              "self": "https://jira.example.invalid/redacted",
+              "name": "P3-Minor",
+              "id": "4"
+            },
+            "issuetype": {
+              "self": "https://jira.example.invalid/redacted",
+              "id": "6",
+              "description": "Redacted description",
+              "name": "Epic",
+              "subtask": false,
+              "avatarId": 10907,
+              "hierarchyLevel": 1
+            }
+          }
+        },
+        "created": "2025-09-09T16:43:13.282-0400",
+        "reporter": {
+          "self": "https://jira.example.invalid/redacted",
+          "displayName": "Person B",
+          "active": true,
+          "timeZone": "Etc/UTC",
+          "accountType": "atlassian"
+        },
+        "priority": {
+          "self": "https://jira.example.invalid/redacted",
+          "name": "P3-Minor",
+          "id": "4"
+        },
+        "labels": [
+          "label-1",
+          "label-2",
+          "label-3"
+        ],
+        "customfield_10303": [
+          {
+            "id": 505,
+            "name": "Sprint 505",
+            "state": "closed",
+            "boardId": 41,
+            "goal": "",
+            "startDate": "2025-09-26T19:09:09.919Z",
+            "endDate": "2025-10-24T04:00:00.000Z",
+            "completeDate": "2025-11-08T14:24:10.123Z"
+          },
+          {
+            "id": 506,
+            "name": "Sprint 506",
+            "state": "closed",
+            "boardId": 41,
+            "goal": "",
+            "startDate": "2025-10-25T14:24:49.954Z",
+            "endDate": "2025-11-23T04:00:00.000Z",
+            "completeDate": "2025-12-12T13:35:20.646Z"
+          },
+          {
+            "id": 507,
+            "name": "Sprint 507",
+            "state": "closed",
+            "boardId": 41,
+            "goal": "",
+            "startDate": "2025-11-24T13:52:28.470Z",
+            "endDate": "2025-12-24T04:00:00.000Z",
+            "completeDate": "2026-01-02T14:15:33.923Z"
+          },
+          {
+            "id": 508,
+            "name": "Sprint 508",
+            "state": "active",
+            "boardId": 41,
+            "goal": "",
+            "startDate": "2025-12-25T14:18:29.876Z",
+            "endDate": "2026-01-24T04:00:00.000Z"
+          }
+        ],
+        "customfield_10007": [
+          {
+            "self": "https://jira.example.invalid/redacted",
+            "value": "Impediment",
+            "id": "10026"
+          }
+        ],
+        "duedate": "2026-02-23",
+        "resolutiondate": null,
+        "issuelinks": [
+          {
+            "id": "90015",
+            "self": "https://jira.example.invalid/redacted",
+            "type": {
+              "id": "10400",
+              "name": "Polaris work item link",
+              "inward": "is implemented by",
+              "outward": "implements",
+              "self": "https://jira.example.invalid/redacted"
+            },
+            "inwardIssue": {
+              "id": "90016",
+              "key": "BETA-111",
+              "self": "https://jira.example.invalid/redacted",
+              "fields": {
+                "summary": "Redacted summary",
+                "status": {
+                  "self": "https://jira.example.invalid/redacted",
+                  "description": "Redacted description",
+                  "name": "Done",
+                  "id": "10002",
+                  "statusCategory": {
+                    "self": "https://jira.example.invalid/redacted",
+                    "id": 3,
+                    "key": "done",
+                    "colorName": "green",
+                    "name": "Done"
+                  }
+                },
+                "priority": {
+                  "self": "https://jira.example.invalid/redacted",
+                  "name": "P3-Minor",
+                  "id": "4"
+                },
+                "issuetype": {
+                  "self": "https://jira.example.invalid/redacted",
+                  "id": "7",
+                  "description": "Redacted description",
+                  "name": "Story",
+                  "subtask": false,
+                  "avatarId": 10915,
+                  "hierarchyLevel": 0
+                }
+              }
+            }
+          }
+        ],
+        "assignee": {
+          "self": "https://jira.example.invalid/redacted",
+          "displayName": "Person B",
+          "active": true,
+          "timeZone": "Etc/UTC",
+          "accountType": "atlassian"
+        },
+        "updated": "2026-01-13T11:43:40.354-0500",
+        "status": {
+          "self": "https://jira.example.invalid/redacted",
+          "description": "Redacted description",
+          "name": "Ready for Development",
+          "id": "10239",
+          "statusCategory": {
+            "self": "https://jira.example.invalid/redacted",
+            "id": 2,
+            "key": "new",
+            "colorName": "blue-gray",
+            "name": "To Do"
+          }
+        },
+        "url": "https://jira.example.invalid/redacted"
+      }
+    ]
+  },
+  "pageInfo": {
+    "hasNextPage": true,
+    "nextCursor": "cursor-3"
+  },
+  "meta": {
+    "resourceClass": "entity",
+    "sourceMode": "native",
+    "resourceType": "jira.workitem",
+    "backend": "agg",
+    "meta": {
+      "resourceClass": "entity",
+      "sourceMode": "rest",
+      "apiVersion": "rest-v3",
+      "resourceType": "jira.workitem"
+    }
+  }
+}
