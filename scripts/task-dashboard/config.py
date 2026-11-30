@@ -8,7 +8,7 @@ is the reason the whole program carries a 3.11 floor.
 Defaults live here rather than in the file so a sparse config is valid: a user
 who sets one score weight keeps the other five. Required keys are the ones with
 no sane default, the per-site Jira custom-field ids and the board ids, because
-acli cannot list them. Failing with the dotted key name beats a KeyError three
+Jira cannot list them. Failing with the dotted key name beats a KeyError three
 frames into a sync. `jira.enabled = false` waives all of them, for an instance
 with no Jira at all.
 """
@@ -27,14 +27,25 @@ import score
 ENV_VAR = "TASK_DASHBOARD_CONFIG"
 DEFAULT_PATH = Path("~/.config/task-dashboard/config.toml")
 GITHUB_SCOPES = ("owner", "me")
+JIRA_BACKENDS = ("auto", "acli", "twg")
 
 DEFAULTS: dict[str, Any] = {
     # `me` is my Jira display name, which the mirror stores people by. Empty
     # means "not set": the views then treat every in-scope issue as mine.
-    # enabled: false runs the instance with no Jira: no acli call, no required
+    # enabled: false runs the instance with no Jira: no Jira call, no required
     # jira.* key, and no Epics or Board tab (nor the Waiting tabs off a fleet
     # instance).
-    "jira": {"enabled": True, "blocked_statuses": [], "acli_path": "acli", "me": ""},
+    # backend: "auto" reads Jira through twg when `twg whoami` succeeds and
+    # through acli otherwise; "acli" or "twg" pins one. acli_path and twg_path
+    # name the binaries.
+    "jira": {
+        "enabled": True,
+        "blocked_statuses": [],
+        "backend": "auto",
+        "acli_path": "acli",
+        "twg_path": "twg",
+        "me": "",
+    },
     # design_repos: `owner/name` repos whose dev_docs/designs/ the fleet view
     # reads for `status: proposed` (github_fleet.py). Empty reads none.
     # scope: how wide github_fleet's fetch reads. "owner" is every open issue
@@ -328,7 +339,13 @@ def _validate_jira(cfg: dict[str, Any]) -> None:
         _lookup(cfg, dotted)
     for dotted in ("jira.site", "jira.fields.sprint", "jira.fields.flagged"):
         _non_empty_str(cfg, dotted)
-    _non_empty_str(cfg, "jira.acli_path")
+    backend = cfg["jira"]["backend"]
+    if not isinstance(backend, str) or backend not in JIRA_BACKENDS:
+        raise ConfigError(f"jira.backend must be one of {', '.join(JIRA_BACKENDS)}")
+    if backend in ("auto", "acli"):
+        _non_empty_str(cfg, "jira.acli_path")
+    if backend in ("auto", "twg"):
+        _non_empty_str(cfg, "jira.twg_path")
     # An empty list is valid and means "no sprint scope": the assigned and
     # reported/watched scopes still work for someone who is on no board.
     ids = cfg["jira"]["board_ids"]

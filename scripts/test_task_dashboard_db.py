@@ -356,6 +356,39 @@ class ConfigTests(TmpCase):
         )
         self.assertIs(cfg["jira"]["enabled"], False)
 
+    def jira_config(self, lines):
+        return self.write_config(MINIMAL.replace("[jira]\n", f"[jira]\n{lines}"))
+
+    def test_jira_backend_defaults_to_auto(self):
+        cfg = config.load(self.write_config(MINIMAL))
+        self.assertEqual(cfg["jira"]["backend"], "auto")
+        self.assertEqual(cfg["jira"]["twg_path"], "twg")
+
+    def test_twg_backend_needs_no_acli_path(self):
+        p = self.jira_config('backend = "twg"\nacli_path = ""\n')
+        self.assertEqual(config.load(p)["jira"]["backend"], "twg")
+        p = self.jira_config('backend = "twg"\ntwg_path = ""\n')
+        with self.assertRaises(config.ConfigError) as cm:
+            config.load(p)
+        self.assertIn("jira.twg_path", str(cm.exception))
+
+    def test_acli_backend_needs_no_twg_path(self):
+        p = self.jira_config('backend = "acli"\ntwg_path = ""\n')
+        self.assertEqual(config.load(p)["jira"]["backend"], "acli")
+
+    def test_jira_backend_must_be_a_known_string(self):
+        for bad in ('"bogus"', "1", "true"):
+            p = self.jira_config(f"backend = {bad}\n")
+            with self.assertRaises(config.ConfigError, msg=bad) as cm:
+                config.load(p)
+            self.assertIn(
+                "jira.backend must be one of auto, acli, twg", str(cm.exception)
+            )
+
+    def test_jira_disabled_waives_the_backend(self):
+        p = self.write_config('[jira]\nenabled = false\nbackend = "bogus"\n')
+        self.assertIs(config.load(p)["jira"]["enabled"], False)
+
     def test_jira_enabled_must_be_a_bool(self):
         p = self.write_config(MINIMAL.replace("[jira]\n", '[jira]\nenabled = "no"\n'))
         with self.assertRaises(config.ConfigError) as cm:

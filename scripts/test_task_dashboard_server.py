@@ -403,6 +403,19 @@ class HeaderTest(HeaderCase):
         conn.close()
         self.assertIn("acli jira auth login", self.header())
 
+    def test_twg_auth_failed_names_twg_login(self):
+        conn = self.conn()
+        add_run(
+            conn,
+            "auth_failed",
+            self.now(),
+            "twg: AUTH_REQUIRED (fix: run `twg login --force`)",
+        )
+        conn.close()
+        header = self.header()
+        self.assertIn("twg login --force", header)
+        self.assertNotIn("acli jira auth login", header)
+
     def test_gh_auth_failed_names_gh_login(self):
         conn = self.conn()
         add_run(conn, "auth_failed", self.now(), "gh: 401 (fix: run `gh auth login`)")

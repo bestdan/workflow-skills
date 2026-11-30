@@ -87,6 +87,19 @@ def _frame(twg: str, site: str, subcommand: list[str]) -> list[str]:
     return head + subcommand + ["-o", "json", "--output-summary", "none"]
 
 
+def twg_ready(twg: str, site: str, runner: Runner = run_twg) -> bool:
+    """True when `twg whoami` exits 0 with an account id; never raises."""
+    argv = [twg, "--mode", "agent"] + (["--site", site] if site else [])
+    argv += ["whoami", "-o", "json", "--output-summary", "none"]
+    try:
+        rc, out, _ = runner(argv, DEFAULT_TIMEOUT)
+    except Exception:
+        return False
+    payload = _parse(out)
+    data = payload.get("data") if isinstance(payload, dict) else None
+    return rc == 0 and isinstance(data, dict) and bool(data.get("accountId"))
+
+
 def query_issues(
     jql: str,
     fields: "list[str] | tuple[str, ...]",
@@ -219,9 +232,18 @@ class TwgJiraSource:
         """
         unique = list(dict.fromkeys(keys))
         missing = [k for k in unique if k not in self._cache]
+        chunk_errors: dict[str, str] = {}
         for i in range(0, len(missing), self.key_chunk):
             chunk = missing[i : i + self.key_chunk]
-            for issue in self._query(f"key in ({', '.join(chunk)})"):
+            try:
+                found = self._query(f"key in ({', '.join(chunk)})")
+            except AuthError:
+                raise
+            except AcliError as exc:
+                for key in chunk:
+                    chunk_errors[key] = str(exc)
+                continue
+            for issue in found:
                 self._cache[issue["key"]] = issue
         result = jira_acli.ViewResult()
         for key in unique:
@@ -229,7 +251,9 @@ class TwgJiraSource:
                 result.issues[key] = self._cache[key]
             else:
                 result.failed.append(key)
-                result.errors[key] = f"query {key}: not returned by twg"
+                result.errors[key] = chunk_errors.get(
+                    key, f"query {key}: not returned by twg"
+                )
         return result
 
     def parse(self, raw: dict[str, Any]) -> dict[str, Any]:

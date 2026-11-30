@@ -345,6 +345,21 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(option(runner.calls[2], "--jql"), "key in (BETA-3)")
         self.assertEqual(list(res.issues), ["BETA-1", "BETA-2", "BETA-3"])
 
+    def test_view_keeps_a_failed_chunk_apart_from_a_good_one(self):
+        boom = (1, "", "boom")
+        source, runner = self.source(boom, reply(query_page([{"key": "BETA-3"}])))
+        res = source.view(["BETA-1", "BETA-2", "BETA-3"])
+        self.assertEqual(list(res.issues), ["BETA-3"])
+        self.assertEqual(res.failed, ["BETA-1", "BETA-2"])
+        self.assertIn("boom", res.errors["BETA-1"])
+        self.assertIn("boom", res.errors["BETA-2"])
+
+    def test_view_still_raises_auth(self):
+        auth = (77, (FIXTURES / "real-error-auth-required.json").read_text(), "")
+        source, _ = self.source(auth)
+        with self.assertRaises(jira_acli.AuthError):
+            source.view(["BETA-1"])
+
     def test_active_sprints_adds_board_id(self):
         text = (FIXTURES / "real-sprints-active.json").read_text()
         source, runner = self.source((0, text, ""), (0, text, ""))
@@ -357,6 +372,38 @@ class SourceTests(unittest.TestCase):
         source = jira_twg.TwgJiraSource(cfg, key_chunk=5)
         self.assertEqual(source.twg, "twg")
         self.assertEqual(source.site, "")
+
+
+class TwgReadyTests(unittest.TestCase):
+    def test_argv_and_success(self):
+        runner = FakeRunner(reply({"data": {"accountId": "x"}}))
+        self.assertTrue(jira_twg.twg_ready("/x/twg", "example.invalid", runner))
+        self.assertEqual(
+            runner.calls[0],
+            ["/x/twg", "--mode", "agent", "--site", "example.invalid", "whoami",
+             "-o", "json", "--output-summary", "none"],
+        )  # fmt: skip
+
+    def test_empty_site_omits_the_flag(self):
+        runner = FakeRunner(reply({"data": {"accountId": "x"}}))
+        jira_twg.twg_ready("twg", "", runner)
+        self.assertEqual(runner.calls[0][:4], ["twg", "--mode", "agent", "whoami"])
+
+    def test_not_ready_cases(self):
+        for result in (
+            (1, json.dumps({"data": {"accountId": "x"}}), ""),
+            reply({"data": {}}),
+            (0, "not json", ""),
+            (127, "", "twg not found"),
+        ):
+            with self.subTest(result=result):
+                self.assertFalse(jira_twg.twg_ready("twg", "s", FakeRunner(result)))
+
+    def test_a_raising_runner_is_not_ready(self):
+        def boom(argv, timeout):
+            raise OSError("no")
+
+        self.assertFalse(jira_twg.twg_ready("twg", "s", boom))
 
 
 PSEUDONYM_PROJECTS = {"DEMO", "ALPHA", "BETA", "OTHR"}
