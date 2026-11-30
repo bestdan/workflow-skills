@@ -33,16 +33,17 @@ Measured on 2026-11-30 from the work laptop's mirror (`dashboard.db`, 572 Jira
 issues, mostly `IP` and `GDNC`; the mirror's newest `synced_at` was
 2026-11-21, so it is nine days stale):
 
-| Measure                              | Value                                               |
-| ------------------------------------ | --------------------------------------------------- |
-| Open Blocks edges                    | 221                                                 |
-| Of those, both ends in the same epic | 200                                                 |
-| Between two different epics          | 3                                                   |
-| Open tasks per epic                  | median 3, p90 18, max 33                            |
-| Largest blocking cluster             | 33 tasks, 20 levels deep, widest level 4 (`IP-199`) |
-| Typical widest level                 | 2–6 (one shallow cluster reaches 9)                 |
-| Largest initiative                   | `IP-14` Planning Service, 10 epics                  |
-| Parent epics present as rows         | 22 of 51                                            |
+| Measure                                              | Value                                               |
+| ---------------------------------------------------- | --------------------------------------------------- |
+| Open Blocks edges                                    | 221                                                 |
+| Of those, both ends in the same epic                 | 200                                                 |
+| Between two different epics                          | 3                                                   |
+| Other (an end has no epic, or is outside the mirror) | 18                                                  |
+| Open tasks per epic                                  | median 3, p90 18, max 33                            |
+| Largest blocking cluster                             | 33 tasks, 20 levels deep, widest level 4 (`IP-199`) |
+| Typical widest level                                 | 2–6 (one shallow cluster reaches 9)                 |
+| Largest initiative                                   | `IP-14` Planning Service, 10 epics                  |
+| Parent epics present as rows                         | 22 of 51                                            |
 
 Two consequences drive the layout. Blocking is deep and narrow, so depth goes
 on the scrolling axis (down) and a level fits across the page. Blocking almost
@@ -60,7 +61,8 @@ touches would also be missing open items; that case is a follow-up.
 
 ## Goals
 
-- Show, for one initiative, every epic's size and status side by side.
+- Show, for one initiative, the size and status of every epic the mirror can
+  place under it, side by side, and say when some epics cannot be placed.
 - Show, for one epic, how its open work blocks: chains, what is ready, what
   one item unlocks.
 - Fast interaction: switching epics and hover tracing respond without a
@@ -92,13 +94,16 @@ touches would also be missing open items; that case is a follow-up.
    The owner is moving the Jira sync to `twg` (milestone #22). `jira_twg.py`
    merged in #1585 but nothing calls it yet; #1580 wires it into sync
    (`config.py`, the per-run source choice in `sync.py`, the login banner).
-   None of the milestone's issues touch the sync scopes, reconcile or the field
-   list. This plan bases on `main` and does not change `sync.py`.
+   None of the milestone's issues change the sync scopes, reconcile, or
+   `jira_acli.VIEW_FIELDS`, so this plan's addition to `VIEW_FIELDS` (item 2)
+   does not collide with them. This plan bases on `main` and does not change
+   `sync.py`, `config.py` or `jira_twg.py`.
    One `twg jira workitem query` call returns each issue's parent (with its
    type and status), its links with the linked issue's status category,
    sprint and Flagged. Requested fields come from `jira_acli.VIEW_FIELDS`,
    shared by both backends, and land in `raw_json` with no parse change.
-2. **Issue type and story points: the only sync change.** Add `issuetype`
+2. **Issue type and story points: the only fetch change (`VIEW_FIELDS` in
+   `jira_acli.py`).** Add `issuetype`
    and `customfield_10300` to `VIEW_FIELDS` so both backends request them:
    epics and initiatives are then classified even when they have no
    children, and the card can show size. Neither field has been checked live
@@ -111,11 +116,15 @@ in `raw_json` give initiative → epic → task wherever the epic is itself a
 mirror row. An epic that is only someone's parent, not a row, has a key,
 summary, status and type (from its children's `parent` field) but no parent
 of its own, so it cannot be placed under an initiative. On 2026-11-30, 33
-parent keys were not rows, including the owner's epics `IP-122` (22
-children) and `IP-520` (17), and the initiative `IP-129`. The view shows
+parent keys were not rows: 29 epics (the table's 51 − 22, including the
+owner's `IP-122` with 22 children and `IP-520` with 17), 1 initiative
+(`IP-129`) and 3 tasks that parent sub-tasks. The view shows
 such epics in a labelled **Unattached epics** group rather than dropping
 them (owner's decision, 2026-11-30); fetching the missing parent rows is a
-follow-up.
+follow-up. Because the view cannot tell which initiative an unattached epic
+belongs to, the initiative level says so whenever any exist ("N epics in the
+mirror have no known initiative; see Unattached epics") rather than claiming
+the initiative is complete.
 
 ## Approaches considered
 
@@ -132,14 +141,11 @@ follow-up.
    routing for free, at the cost of a new dependency. At 33 nodes and width
    ≤ 9 the gain is small.
 
-Chosen: approach 1. Two independent consults reached the same verdict. Their
-cruxes: the repo
-puts logic in typed, tested files and renders every tab on the server; and the
-interactions consume a computed graph rather than edit its geometry. A
-status-change follow-up fits it too: the existing refresh flow already
-re-fetches server-rendered HTML after an action.
-
-Jira-only v1 was decided the same way.
+Chosen: approach 1, because the repo puts logic in typed, tested files and
+renders every tab on the server, and the interactions consume a computed
+graph rather than edit its geometry. A status-change follow-up fits it too:
+the existing refresh flow already re-fetches server-rendered HTML after an
+action.
 
 ## Design
 
@@ -171,7 +177,7 @@ Clicking an epic card shows that epic's graph below the grid.
 
 - **Nodes** are the epic's open tasks. Done tasks are hidden and counted in
   the header. An open blocker outside the epic appears as a dashed stub card
-  in the row its depth puts it in.
+  (see "Outside stubs" below).
 - **Rows** are blocking depth. Row 0 ("Ready") holds tasks with no open
   blocker; a task's row is one more than its deepest open blocker's row.
   Each row is labelled with its depth and item count in a left gutter.
@@ -189,7 +195,7 @@ Clicking an epic card shows that epic's graph below the grid.
 
 ### Semantics the builder must pin down
 
-These came out of the consults and are stated as requirements, not choices:
+These are requirements, not choices:
 
 - **"Ready" agrees with the dashboard's blocked test.** A task is ready only
   if it has no open blocker _and_ `score.is_blocked` (label, Flagged, blocked
@@ -213,6 +219,12 @@ These came out of the consults and are stated as requirements, not choices:
 - **Internal depth excludes outside blockers.** The summary card's "chain N
   deep" counts only edges within the epic. The graph may still place a task
   below an outside stub.
+- **Outside stubs have depth 0.** Sync follows links one hop, so a stub's own
+  blockers are not reliably known and a "global" depth would be a cut-off
+  lower bound. A stub counts as depth 0, and the tasks it blocks follow the
+  normal rule. It may be drawn one row above its highest dependent to avoid
+  long edges; that changes no task's row. A stub is never counted or outlined
+  as ready.
 - **Cycles are detected, not hidden.** A Blocks cycle has no valid layering.
   The layout breaks it at a deterministic edge, draws that edge distinctly,
   and the summary card says the epic has a cycle.
