@@ -171,6 +171,11 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(option(argv, "--limit"), str(jira_twg.PAGE_SIZE))
         self.assertNotIn("--after", argv)
 
+    def test_empty_site_omits_the_flag(self):
+        runner = FakeRunner(reply(query_page([])))
+        jira_twg.query_issues("key = DEMO-1", ["summary"], site="", runner=runner)
+        self.assertEqual(runner.calls[0][:4], ["twg", "--mode", "agent", "jira"])
+
     def test_stops_on_empty_cursor(self):
         page = load("real-query-page-1.json")
         page["pageInfo"] = {"hasNextPage": True, "nextCursor": ""}
@@ -352,7 +357,7 @@ class SourceTests(unittest.TestCase):
         cfg = {"jira": {"board_ids": [], "fields": FIELD_IDS}}
         source = jira_twg.TwgJiraSource(cfg, key_chunk=5)
         self.assertEqual(source.twg, "twg")
-        self.assertIsNone(source.site)
+        self.assertEqual(source.site, "")
 
 
 PSEUDONYM_PROJECTS = {"DEMO", "ALPHA", "BETA", "OTHR"}

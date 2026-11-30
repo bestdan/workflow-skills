@@ -83,7 +83,7 @@ def _call_json(argv: list[str], runner: Runner, timeout: float) -> dict[str, Any
 
 
 def _frame(twg: str, site: str, subcommand: list[str]) -> list[str]:
-    head = [twg, "--mode", "agent", "--site", site, "jira"]
+    head = [twg, "--mode", "agent"] + (["--site", site] if site else []) + ["jira"]
     return head + subcommand + ["-o", "json", "--output-summary", "none"]
 
 
@@ -180,7 +180,7 @@ class TwgJiraSource:
     ) -> None:
         jira = config["jira"]
         self.twg = jira.get("twg_path", "twg")
-        self.site = jira.get("site")
+        self.site = jira.get("site") or ""
         self.board_ids = list(jira["board_ids"])
         self.field_ids = dict(jira["fields"])
         self.fields = list(jira_acli.VIEW_FIELDS) + [
