@@ -53,6 +53,7 @@ dev_docs/task-dashboard.md ("Sync modes and the cursor rule") says why.
 import json
 import math
 import sqlite3
+import sys
 import traceback
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -237,6 +238,13 @@ def make_jira_source(
             "twg",
         )
     return JiraSource(config, runner or jira_acli.run_acli), "acli"
+
+
+def _fallback_note(config: dict[str, Any], backend: str) -> str:
+    """` (twg not ready)` when `auto` fell back to acli, so the log says why."""
+    if backend == "acli" and config["jira"].get("backend", "auto") == "auto":
+        return " (twg not ready)"
+    return ""
 
 
 class GithubSource:
@@ -592,6 +600,9 @@ def run(
         mode = "full"
     if jira is None:
         jira, backend = make_jira_source(config, jira_runner)
+        if backend != "none":
+            print(f"sync: jira backend {backend}{_fallback_note(config, backend)}",
+                  file=sys.stderr)  # fmt: skip
     else:
         backend = "twg" if isinstance(jira, TwgJiraSource) else "acli"
     if config["github"]["enabled"]:

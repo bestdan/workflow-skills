@@ -23,6 +23,7 @@ from jira_acli import AcliError, AuthError, Result, Runner
 
 DEFAULT_TIMEOUT = jira_acli.DEFAULT_TIMEOUT
 PAGE_SIZE = 100
+PROBE_TIMEOUT = 15.0
 ENVELOPE_KEYS = ("self", "expand", "url", "id")
 
 
@@ -88,11 +89,15 @@ def _frame(twg: str, site: str, subcommand: list[str]) -> list[str]:
 
 
 def twg_ready(twg: str, site: str, runner: Runner = run_twg) -> bool:
-    """True when `twg whoami` exits 0 with an account id; never raises."""
+    """True when `twg whoami` exits 0 with an account id; never raises.
+
+    It runs before every `auto` sync, so it gets PROBE_TIMEOUT rather than the
+    query timeout: a hung twg costs each run seconds, not minutes.
+    """
     argv = [twg, "--mode", "agent"] + (["--site", site] if site else [])
     argv += ["whoami", "-o", "json", "--output-summary", "none"]
     try:
-        rc, out, _ = runner(argv, DEFAULT_TIMEOUT)
+        rc, out, _ = runner(argv, PROBE_TIMEOUT)
     except Exception:
         return False
     payload = _parse(out)

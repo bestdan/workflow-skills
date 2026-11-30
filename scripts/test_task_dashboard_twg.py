@@ -399,6 +399,17 @@ class TwgReadyTests(unittest.TestCase):
             with self.subTest(result=result):
                 self.assertFalse(jira_twg.twg_ready("twg", "s", FakeRunner(result)))
 
+    def test_probe_uses_the_short_timeout(self):
+        seen = []
+
+        def runner(argv, timeout):
+            seen.append(timeout)
+            return reply({"data": {"accountId": "x"}})
+
+        jira_twg.twg_ready("twg", "s", runner)
+        self.assertEqual(seen, [jira_twg.PROBE_TIMEOUT])
+        self.assertLess(jira_twg.PROBE_TIMEOUT, jira_twg.DEFAULT_TIMEOUT)
+
     def test_a_raising_runner_is_not_ready(self):
         def boom(argv, timeout):
             raise OSError("no")

@@ -1223,6 +1223,22 @@ class TwgSyncTests(SyncCase):
         self.assertIn("twg login --force", row["error"])
         self.assertIn("acli jira auth login", row["error"])
 
+    def test_the_resolved_backend_is_logged(self):
+        cases = (
+            (backend_config("twg"), FakeTwg(), "sync: jira backend twg\n"),
+            (
+                backend_config("auto"),
+                SplitRunner(FakeTwg(whoami=(1, "", "")), FakeAcli(["A-1"])),
+                "sync: jira backend acli (twg not ready)\n",
+            ),
+        )
+        for cfg, runner, want in cases:
+            with self.subTest(backend=cfg["jira"]["backend"]):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.run_twg(cfg, runner)
+                self.assertEqual(err.getvalue(), want)
+
 
 class FakeAcliTests(unittest.TestCase):
     """dashboard.py sync end to end, against dev/fake-acli."""
