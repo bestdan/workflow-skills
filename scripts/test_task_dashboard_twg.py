@@ -314,7 +314,6 @@ class SourceTests(unittest.TestCase):
         other = copy.deepcopy(issues[0])
         other["key"] = "BETA-900"
         source, runner = self.source(reply(query_page([other])))
-        source.runner = runner
         source._cache.update({i["key"]: i for i in issues})
         res = source.view(cached + ["BETA-900", "BETA-901", cached[0]])
         self.assertEqual(len(runner.calls), 1)

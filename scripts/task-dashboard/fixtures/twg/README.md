@@ -24,8 +24,10 @@ days. Replaced: summaries, descriptions, display names, labels, sprint goals,
 time zones, URLs and cursors. Dropped: account id, email address and avatar URL
 keys.
 
-The hygiene test fails on an at-sign, the Atlassian cloud domain, or an issue
-key outside `DEMO`, `ALPHA`, `BETA` and `OTHR`.
+The hygiene test fails on an at-sign, the Atlassian cloud domain, the account
+id or email address key names, or an issue key outside `DEMO`, `ALPHA`, `BETA`
+and `OTHR`. It scans this README too, so those key names are not spelled out
+here.
 
 ## Derived
 

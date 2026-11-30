@@ -318,7 +318,7 @@
         "summary": "Redacted summary",
         "statuscategorychangedate": "2026-01-23T11:51:38.964-0500",
         "parent": {
-          "id": "90010",
+          "id": "90000",
           "key": "DEMO-101",
           "self": "https://jira.example.invalid/redacted",
           "fields": {

@@ -27,13 +27,13 @@
     "issues": [
       {
         "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
-        "id": "90013",
+        "id": "90012",
         "self": "https://jira.example.invalid/redacted",
         "key": "BETA-109",
         "summary": "Redacted summary",
         "statuscategorychangedate": "2025-09-09T16:43:13.717-0400",
         "parent": {
-          "id": "90014",
+          "id": "90013",
           "key": "BETA-110",
           "self": "https://jira.example.invalid/redacted",
           "fields": {
@@ -137,7 +137,7 @@
         "resolutiondate": null,
         "issuelinks": [
           {
-            "id": "90015",
+            "id": "90014",
             "self": "https://jira.example.invalid/redacted",
             "type": {
               "id": "10400",
@@ -147,7 +147,7 @@
               "self": "https://jira.example.invalid/redacted"
             },
             "inwardIssue": {
-              "id": "90016",
+              "id": "90015",
               "key": "BETA-111",
               "self": "https://jira.example.invalid/redacted",
               "fields": {

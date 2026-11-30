@@ -27,13 +27,13 @@
     "issues": [
       {
         "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
-        "id": "90011",
+        "id": "90010",
         "self": "https://jira.example.invalid/redacted",
         "key": "DEMO-107",
         "summary": "Redacted summary",
         "statuscategorychangedate": "2026-01-23T11:51:44.869-0500",
         "parent": {
-          "id": "90010",
+          "id": "90000",
           "key": "DEMO-101",
           "self": "https://jira.example.invalid/redacted",
           "fields": {
@@ -161,13 +161,13 @@
       },
       {
         "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
-        "id": "90012",
+        "id": "90011",
         "self": "https://jira.example.invalid/redacted",
         "key": "DEMO-108",
         "summary": "Redacted summary",
         "statuscategorychangedate": "2026-01-23T11:51:51.063-0500",
         "parent": {
-          "id": "90010",
+          "id": "90000",
           "key": "DEMO-101",
           "self": "https://jira.example.invalid/redacted",
           "fields": {
