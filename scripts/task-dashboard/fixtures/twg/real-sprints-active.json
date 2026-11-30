@@ -1,0 +1,39 @@
+{
+  "apiVersion": "v2",
+  "command": "jira.board.sprints.query",
+  "request": {
+    "site": "jira.example.invalid",
+    "boardId": 40,
+    "state": "active",
+    "current": false
+  },
+  "data": {
+    "sprints": [
+      {
+        "id": 504,
+        "self": "https://jira.example.invalid/redacted",
+        "state": "active",
+        "name": "Sprint 504",
+        "startDate": "2026-01-23T13:00:00.700Z",
+        "endDate": "2026-02-06T13:00:00.000Z",
+        "createdDate": "2026-01-23T16:17:05.008Z",
+        "originBoardId": 40,
+        "goal": "Redacted sprint goal"
+      }
+    ],
+    "total": 1,
+    "isLast": true
+  },
+  "meta": {
+    "resourceClass": "entity",
+    "sourceMode": "native",
+    "resourceType": "jira.sprint",
+    "backend": "agg",
+    "meta": {
+      "resourceClass": "entity",
+      "sourceMode": "rest",
+      "apiVersion": "agile-v1",
+      "resourceType": "jira.sprint"
+    }
+  }
+}
