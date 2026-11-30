@@ -582,8 +582,9 @@ def run(
     `jira` and `github` default to the real adapters; tests pass ones built on
     fake runners. With `jira.enabled` false the default is NoJiraSource,
     which makes no Jira call; otherwise `make_jira_source` picks acli or twg
-    once for the run, over `jira_runner` when given. `github` is used only when `github.enabled` is
-    true. `clock` gives the finish time (default: wall clock).
+    once for the run, over `jira_runner` when given. `github` is used only
+    when `github.enabled` is true. `clock` gives the finish time (default:
+    wall clock).
     """
     if mode not in MODES:
         raise ValueError(f"unknown sync mode: {mode!r}")
