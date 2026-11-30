@@ -4,6 +4,7 @@
 
 | Date       | Design                                                                                                      | Tracks                                                   |
 | ---------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| 2026-11-30 | [Epic blocking graph: initiatives as summaries, epics as a top-down DAG](2026-11-30-epic-blocking-graph.md) | <https://github.com/bestdan/workflow-skills/issues/1587> |
 | 2026-11-06 | [Re-promote a completed item's dependents as part of completing it](2026-11-06-promote-after-complete.md)   |                                                          |
 | 2026-11-03 | [One jail for the orchestrator on macOS and Linux: nono](2026-11-03-orchestrator-jail.md)                   | <https://github.com/bestdan/workflow-skills/issues/956>  |
 | 2026-10-30 | [The task dashboard as a data source an agent can query](2026-10-30-dashboard-as-agent-data-source.md)      | <https://github.com/bestdan/workflow-skills/issues/1281> |
