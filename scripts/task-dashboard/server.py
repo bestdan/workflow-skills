@@ -659,10 +659,9 @@ def _alert(last_run: "dict[str, Any] | None", what: str = "Last sync") -> str:
         if "gh auth login" in error:
             text = "GitHub login expired: run <code>gh auth login</code> in a terminal."
         else:
-            text = (
-                "Jira login expired: run <code>acli jira auth login</code>"
-                " in a terminal, then Sync now."
-            )
+            cmds = [c for c in (sync.TWG_LOGIN, sync.ACLI_LOGIN) if c in error]
+            named = " or ".join(f"<code>{c}</code>" for c in cmds or [sync.ACLI_LOGIN])
+            text = f"Jira login expired: run {named} in a terminal, then Sync now."
         return f'<div class="alert" role="alert">{text}</div>'
     first = error.strip().splitlines()[0] if error.strip() else "unknown error"
     return f'<div class="alert" role="alert">{what} failed: {_e(first)}</div>'

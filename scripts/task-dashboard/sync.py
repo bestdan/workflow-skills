@@ -53,6 +53,7 @@ dev_docs/task-dashboard.md ("Sync modes and the cursor rule") says why.
 import json
 import math
 import sqlite3
+import sys
 import traceback
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -61,6 +62,7 @@ import claude_remote
 import github_fleet
 import github_gh
 import jira_acli
+import jira_twg
 import linear_api
 import linear_issues
 import sessions
@@ -139,6 +141,10 @@ def cursor_minutes(last_start: datetime, now: datetime) -> int:
     return math.ceil(elapsed / 60) + CURSOR_OVERLAP_MINUTES
 
 
+TWG_LOGIN = "twg login --force"
+ACLI_LOGIN = "acli jira auth login"
+
+
 class JiraSource:
     """The Jira adapter as the sync uses it: acli calls through one runner."""
 
@@ -177,10 +183,13 @@ class JiraSource:
         return jira_acli.parse_issue(raw, self.field_ids)
 
 
+TwgJiraSource = jira_twg.TwgJiraSource
+
+
 class NoJiraSource:
     """The Jira adapter for `jira.enabled = false`: every scope is empty.
 
-    It makes no acli call. The run still records its Jira-mode `sync_runs`
+    It makes no Jira call. The run still records its Jira-mode `sync_runs`
     row, and only the GitHub step can make that row's outcome other than ok.
     Rows mirrored while Jira was on are dropped by the next reconcile or full
     run, as intended; overlay rows are kept.
@@ -202,6 +211,40 @@ class NoJiraSource:
 def jira_enabled(config: dict[str, Any]) -> bool:
     """`jira.enabled`, which defaults to true."""
     return bool(config["jira"].get("enabled", True))
+
+
+def make_jira_source(
+    config: dict[str, Any], runner: "jira_acli.Runner | None" = None
+) -> "tuple[JiraSource | TwgJiraSource | NoJiraSource, str]":
+    """The Jira adapter for this run and the backend it resolved to.
+
+    `auto` asks twg who it is once and falls back to acli when that fails; a
+    pinned backend makes no such call. `runner` replaces both binaries' runners.
+    """
+    if not jira_enabled(config):
+        return NoJiraSource(), "none"
+    jira = config["jira"]
+    backend = jira.get("backend", "auto")
+    if backend == "auto":
+        ready = jira_twg.twg_ready(
+            jira.get("twg_path", "twg"),
+            jira.get("site") or "",
+            runner or jira_twg.run_twg,
+        )
+        backend = "twg" if ready else "acli"
+    if backend == "twg":
+        return (
+            TwgJiraSource(config, runner or jira_twg.run_twg, key_chunk=KEY_CHUNK),
+            "twg",
+        )
+    return JiraSource(config, runner or jira_acli.run_acli), "acli"
+
+
+def _fallback_note(config: dict[str, Any], backend: str) -> str:
+    """` (twg not ready)` when `auto` fell back to acli, so the log says why."""
+    if backend == "acli" and config["jira"].get("backend", "auto") == "auto":
+        return " (twg not ready)"
+    return ""
 
 
 class GithubSource:
@@ -289,7 +332,9 @@ def _finish_run(
 # --- fetch -------------------------------------------------------------------
 
 
-def _search_union(jira: "JiraSource | NoJiraSource", queries: list[str]) -> list[str]:
+def _search_union(
+    jira: "JiraSource | TwgJiraSource | NoJiraSource", queries: list[str]
+) -> list[str]:
     keys: dict[str, None] = {}
     for jql in queries:
         for k in jira.search(jql):
@@ -311,7 +356,10 @@ def _key_queries(keys: "list[str]", clause: "str | None") -> list[str]:
 
 
 def _view(
-    jira: "JiraSource | NoJiraSource", keys: list[str], fetched: dict, failed: dict
+    jira: "JiraSource | TwgJiraSource | NoJiraSource",
+    keys: list[str],
+    fetched: dict,
+    failed: dict,
 ) -> None:
     """View `keys` not yet fetched this run, parsing into `fetched`."""
     todo = [k for k in dict.fromkeys(keys) if k not in fetched]
@@ -338,7 +386,7 @@ def fetch(
     config: dict[str, Any],
     conn: sqlite3.Connection,
     now: datetime,
-    jira: "JiraSource | NoJiraSource",
+    jira: "JiraSource | TwgJiraSource | NoJiraSource",
     github: "GithubSource | None",
 ) -> dict[str, Any]:
     """Everything the write phase needs. Reads the mirror; writes nothing."""
@@ -532,23 +580,31 @@ def run(
     db: sqlite3.Connection,
     now: datetime,
     *,
-    jira: "JiraSource | NoJiraSource | None" = None,
+    jira: "JiraSource | TwgJiraSource | NoJiraSource | None" = None,
     github: "GithubSource | None" = None,
     clock: "Callable[[], datetime] | None" = None,
+    jira_runner: "jira_acli.Runner | None" = None,
 ) -> dict[str, Any]:
     """Run one sync and return its `sync_runs` row as a dict.
 
     `jira` and `github` default to the real adapters; tests pass ones built on
     fake runners. With `jira.enabled` false the default is NoJiraSource,
-    which makes no acli call. `github` is used only when `github.enabled` is
-    true. `clock` gives the finish time (default: wall clock).
+    which makes no Jira call; otherwise `make_jira_source` picks acli or twg
+    once for the run, over `jira_runner` when given. `github` is used only
+    when `github.enabled` is true. `clock` gives the finish time (default:
+    wall clock).
     """
     if mode not in MODES:
         raise ValueError(f"unknown sync mode: {mode!r}")
     if mode == "incremental" and last_cursor_run(db) is None:
         mode = "full"
     if jira is None:
-        jira = JiraSource(config) if jira_enabled(config) else NoJiraSource()
+        jira, backend = make_jira_source(config, jira_runner)
+        if backend != "none":
+            print(f"sync: jira backend {backend}{_fallback_note(config, backend)}",
+                  file=sys.stderr)  # fmt: skip
+    else:
+        backend = "twg" if isinstance(jira, TwgJiraSource) else "acli"
     if config["github"]["enabled"]:
         github = github or GithubSource(config)
     else:
@@ -575,7 +631,10 @@ def run(
             counts["ci_failed"] = len(plan["pr_failed"])
         write(db, plan, now)
     except jira_acli.AuthError as exc:
-        outcome, error = "auth_failed", f"{exc} (fix: run `acli jira auth login`)"
+        fix = {"twg": TWG_LOGIN, "acli": ACLI_LOGIN}[backend]
+        if backend == "acli" and config["jira"].get("backend", "auto") == "auto":
+            fix = f"{TWG_LOGIN}` or `{ACLI_LOGIN}"
+        outcome, error = "auth_failed", f"{exc} (fix: run `{fix}`)"
     except github_gh.AuthError as exc:
         outcome, error = "auth_failed", f"{exc} (fix: run `gh auth login`)"
     except Exception as exc:  # recorded, not raised: the next run retries
@@ -920,7 +979,7 @@ def run_all(
     db: sqlite3.Connection,
     now: datetime,
     *,
-    jira: "JiraSource | NoJiraSource | None" = None,
+    jira: "JiraSource | TwgJiraSource | NoJiraSource | None" = None,
     github: "GithubSource | None" = None,
     fleet_runner: github_gh.Runner = github_gh.run,
     claude_runner: claude_remote.Runner = claude_remote.run,

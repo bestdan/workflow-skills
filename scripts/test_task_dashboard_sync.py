@@ -42,6 +42,7 @@ import fleet_views  # type: ignore[import-not-found]  # noqa: E402
 import freshness  # type: ignore[import-not-found]  # noqa: E402
 import gauges  # type: ignore[import-not-found]  # noqa: E402
 import jira_acli  # type: ignore[import-not-found]  # noqa: E402
+import jira_twg  # type: ignore[import-not-found]  # noqa: E402
 import server  # type: ignore[import-not-found]  # noqa: E402
 import sync  # type: ignore[import-not-found]  # noqa: E402
 
@@ -1120,6 +1121,125 @@ class GenericItemTests(SyncCase):
         )
 
 
+TWG_FIXTURES = PKG / "fixtures" / "twg"
+WHOAMI_OK = (0, json.dumps({"ok": True, "data": {"accountId": "x"}}), "")
+
+
+class FakeTwg:
+    """A runner answering twg argv: whoami, sprints, and one page of issues."""
+
+    def __init__(self, whoami=WHOAMI_OK, auth=False):
+        self.whoami = whoami
+        self.auth = auth
+        self.calls = []
+
+    def __call__(self, argv, timeout):
+        self.calls.append(argv)
+        if "whoami" in argv:
+            return self.whoami
+        if self.auth:
+            return 77, (TWG_FIXTURES / "real-error-auth-required.json").read_text(), ""
+        if "sprints" in argv:
+            return 0, (TWG_FIXTURES / "real-sprints-active.json").read_text(), ""
+        page = json.loads((TWG_FIXTURES / "real-query-page-1.json").read_text())
+        page["pageInfo"] = {"hasNextPage": False, "nextCursor": ""}
+        return 0, json.dumps(page), ""
+
+
+class SplitRunner:
+    """Routes twg argv to one fake runner and acli argv to another."""
+
+    def __init__(self, twg, acli):
+        self.twg, self.acli = twg, acli
+
+    def __call__(self, argv, timeout):
+        runner = self.twg if argv[1:2] == ["--mode"] else self.acli
+        return runner(argv, timeout)
+
+
+def backend_config(backend):
+    cfg = make_config()
+    cfg["jira"]["backend"] = backend
+    return cfg
+
+
+class BackendFactoryTests(unittest.TestCase):
+    def test_auto_with_ready_twg_is_twg(self):
+        source, name = sync.make_jira_source(backend_config("auto"), FakeTwg())
+        self.assertIsInstance(source, jira_twg.TwgJiraSource)
+        self.assertEqual(name, "twg")
+
+    def test_auto_falls_back_to_acli(self):
+        for whoami in ((1, "", "not signed in"), (127, "", "twg not found")):
+            with self.subTest(rc=whoami[0]):
+                source, name = sync.make_jira_source(
+                    backend_config("auto"), FakeTwg(whoami=whoami)
+                )
+                self.assertIsInstance(source, sync.JiraSource)
+                self.assertEqual(name, "acli")
+
+    def test_pinned_acli_makes_no_twg_call(self):
+        runner = FakeTwg()
+        source, name = sync.make_jira_source(backend_config("acli"), runner)
+        self.assertIsInstance(source, sync.JiraSource)
+        self.assertEqual((name, runner.calls), ("acli", []))
+
+    def test_pinned_twg_makes_no_whoami_call(self):
+        runner = FakeTwg()
+        source, name = sync.make_jira_source(backend_config("twg"), runner)
+        self.assertIsInstance(source, jira_twg.TwgJiraSource)
+        self.assertEqual((name, runner.calls), ("twg", []))
+
+    def test_disabled_jira_wins(self):
+        cfg = backend_config("twg")
+        cfg["jira"]["enabled"] = False
+        source, _ = sync.make_jira_source(cfg, FakeTwg())
+        self.assertIsInstance(source, sync.NoJiraSource)
+
+
+class TwgSyncTests(SyncCase):
+    def run_twg(self, cfg, runner):
+        return sync.run(
+            "full", cfg, self.conn, NOW, jira_runner=runner, clock=lambda: NOW
+        )
+
+    def test_pinned_twg_run_writes_issues(self):
+        row = self.run_twg(backend_config("twg"), FakeTwg())
+        self.assertEqual(row["outcome"], "ok", row["error"])
+        self.assertTrue(self.keys())
+
+    def test_twg_auth_failure_names_twg_login(self):
+        row = self.run_twg(backend_config("twg"), FakeTwg(auth=True))
+        self.assertEqual(row["outcome"], "auth_failed")
+        self.assertIn("twg login --force", row["error"])
+        self.assertNotIn("acli jira auth login", row["error"])
+
+    def test_auto_fallthrough_auth_failure_names_both(self):
+        acli = FakeAcli(["A-1"])
+        acli.auth = True
+        runner = SplitRunner(FakeTwg(whoami=(1, "", "")), acli)
+        row = self.run_twg(backend_config("auto"), runner)
+        self.assertEqual(row["outcome"], "auth_failed")
+        self.assertIn("twg login --force", row["error"])
+        self.assertIn("acli jira auth login", row["error"])
+
+    def test_the_resolved_backend_is_logged(self):
+        cases = (
+            (backend_config("twg"), FakeTwg(), "sync: jira backend twg\n"),
+            (
+                backend_config("auto"),
+                SplitRunner(FakeTwg(whoami=(1, "", "")), FakeAcli(["A-1"])),
+                "sync: jira backend acli (twg not ready)\n",
+            ),
+        )
+        for cfg, runner, want in cases:
+            with self.subTest(backend=cfg["jira"]["backend"]):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.run_twg(cfg, runner)
+                self.assertEqual(err.getvalue(), want)
+
+
 class FakeAcliTests(unittest.TestCase):
     """dashboard.py sync end to end, against dev/fake-acli."""
 
@@ -1132,6 +1252,7 @@ class FakeAcliTests(unittest.TestCase):
             "[jira]\n"
             'site = "example.invalid"\n'
             "board_ids = [77]\n"
+            'backend = "acli"\n'
             f'acli_path = "{FAKE_ACLI}"\n'
             "[jira.fields]\n"
             'sprint = "customfield_10303"\n'
