@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.225.0] - 2026-11-30
+
+### Features
+
+- add jira_twg.py, a twg-backed Jira adapter [#1579] (#1585) (3646ce18)
+
 ## [2.224.6] - 2026-11-25
 
 ### Fixes
