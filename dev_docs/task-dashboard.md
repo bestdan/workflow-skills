@@ -93,6 +93,7 @@ exactly the lanes the page shows.
 | Workstreams                                | [`workstreams.py`](../scripts/task-dashboard/workstreams.py)                                                                                                                 | fleet                               |
 | Stale                                      | [`views.py`](../scripts/task-dashboard/views.py), [`fleet_views.py`](../scripts/task-dashboard/fleet_views.py)                                                               | every instance                      |
 | Board, Epics                               | [`views.py`](../scripts/task-dashboard/views.py)                                                                                                                             | Jira on                             |
+| Epic graph                                 | [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py), [`epic_initiatives.py`](../scripts/task-dashboard/epic_initiatives.py)                                 | Jira on                             |
 | Waiting on me, I'm waiting on              | [`views.py`](../scripts/task-dashboard/views.py)                                                                                                                             | Jira on, not fleet                  |
 | Health                                     | [`health.py`](../scripts/task-dashboard/health.py), [`whynot.py`](../scripts/task-dashboard/whynot.py)                                                                       | every instance                      |
 
@@ -121,6 +122,42 @@ Shared by every page:
   of the oldest source. Its panel has one row per sync step and per collector
   host, each with its last outcome and next run. A host that has been silent
   long enough is shown as asleep and does not raise a warning.
+
+### Epic graph
+
+The Epic graph tab answers "what is the shape of the blocking?" for one Jira
+initiative. It opens on `?initiative=<KEY>`, else on the initiative whose epics
+hold the most open tasks. The design is
+[`designs/2026-11-30-epic-blocking-graph.md`](designs/2026-11-30-epic-blocking-graph.md);
+where it and the code differ, the code wins. One epic's graph is built in
+[`epic_graph.py`](../scripts/task-dashboard/epic_graph.py), the initiative
+level in [`epic_initiatives.py`](../scripts/task-dashboard/epic_initiatives.py),
+and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py).
+
+- **Two levels.** The top level is one summary card per epic under the
+  initiative, largest open work first, with counts, chain depth, the other
+  epics it waits on, and a warning when its graph had a cycle. Selecting a
+  card shows that epic's open tasks as a top-down graph: the top row is ready
+  now, and each row waits on the rows above it. Hovering a task traces what it
+  waits on and what it unlocks.
+- **Each task gets one state, by precedence: blocked, then in progress, then
+  ready.** A task with an open Blocks link or another blocked signal (label,
+  Flagged, blocked status) is blocked even when it is in progress.
+- **Ignored items are dimmed, not hidden**, unlike Epics, so the graph keeps
+  its edges.
+- **Done tasks are counted only inside `sync.done_window_days`**, judged by
+  `resolution_date`, else `status_category_changed`. They are never drawn.
+- **Unattached epics.** An epic whose initiative the mirror does not know is
+  listed in its own Unattached epics group, below the initiative's cards.
+- **Outside blockers are stubs at depth 0.** A blocker outside the epic is a
+  dashed stub card. It counts as depth 0 when the tasks it blocks are given
+  their depth, and it is drawn in the row just above the shallowest of them.
+  The card's chain depth counts only tasks inside the epic.
+- **Cycles.** One edge per blocking cycle is broken and drawn dashed, so the
+  rest can still be laid out.
+
+`dashboard.py view epic-graph --json [--initiative KEY]` gives an agent the same
+model.
 
 ### Agent-facing commands
 
