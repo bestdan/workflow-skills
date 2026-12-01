@@ -217,10 +217,10 @@ def _order_rows(
     enough: a node sometimes has to jump past several others at once, which
     no single sweep or swap does. Then neighbours swap where that takes an
     item out from under a bar it is not on, at no cost in crossings. Of an
-    ordering and its mirror image, the
-    one whose rows compare smaller wins: the first row that differs decides,
-    by key string order. Returns the rows of keys, the same rows with the
-    slots in place, and each long edge's slots from top to bottom.
+    ordering and its mirror image, the one whose rows compare smaller wins:
+    the first row that differs decides, by key string order. Returns the rows
+    of keys, the same rows with the slots in place, and each long edge's
+    slots from top to bottom.
     """
     level = dict(row)
     unit: set[tuple[str, str]] = set()
