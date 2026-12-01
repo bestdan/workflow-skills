@@ -70,7 +70,14 @@ DEFAULTS: dict[str, Any] = {
         "done_window_days": 14,
         "view_concurrency": 8,
     },
-    "server": {"port": 8765, "extra_allowed_hosts": []},
+    # hostname: the name the dashboard's link uses. A *.localhost name always
+    # resolves to loopback and can never be registered, so letting it through
+    # the Host check keeps the DNS-rebinding guarantee.
+    "server": {
+        "port": 8765,
+        "hostname": "workstreams.localhost",
+        "extra_allowed_hosts": [],
+    },
     # Host name -> "sha256:<hex>" of that machine's ingest token. Empty means
     # the server has no /ingest route at all (the work-laptop instance).
     "ingest": {"machines": {}},
@@ -246,6 +253,11 @@ def load(path: "str | os.PathLike[str] | None" = None) -> dict[str, Any]:
     port = cfg["server"]["port"]
     if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
         raise ConfigError("server.port must be an integer port (1-65535)")
+    hostname = cfg["server"]["hostname"]
+    if not isinstance(hostname, str) or not _valid_local_name(hostname):
+        raise ConfigError(
+            'server.hostname must be "localhost" or a name ending in ".localhost"'
+        )
     cr = cfg["claude_remote"]
     if not isinstance(cr, dict) or not isinstance(cr.get("enabled"), bool):
         raise ConfigError("claude_remote.enabled must be true or false")
@@ -496,6 +508,13 @@ def load_remote(
             " printed on the server for this machine"
         )
     return {"url": url, "token": token, "config_path": p}
+
+
+def _valid_local_name(name: str) -> bool:
+    labels = name.lower().split(".")
+    if labels[-1] != "localhost":
+        return False
+    return all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", x) for x in labels)
 
 
 def _valid_url(url: str) -> bool:

@@ -1155,7 +1155,7 @@ def cmd_url(args: argparse.Namespace) -> int:
     except config.ConfigError as exc:
         print(f"task-dashboard: {exc}", file=sys.stderr)
         return 2
-    print(server_install.url(cfg["server"]["port"]))
+    print(server_install.link(cfg))
     return 0
 
 
