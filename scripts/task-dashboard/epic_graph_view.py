@@ -15,6 +15,7 @@ wrapping, so a row stays one blocking depth.
 
 import html
 from typing import Any
+from urllib.parse import urlencode
 
 import epic_graph
 import epic_initiatives
@@ -66,30 +67,18 @@ def _clip(text: str, width: int) -> str:
     return text if len(text) <= room else text[: room - 1] + "…"
 
 
-def pick(model: dict[str, Any], asked: "str | None") -> "dict[str, Any] | None":
-    """The initiative `asked` names, else the one with the most open epic
-    tasks (ties by key); None when the mirror holds no initiative."""
-    initiatives = model["initiatives"]
-    for ini in initiatives:
-        if ini["key"] == asked:
-            return ini
-    if not initiatives:
-        return None
-    return min(
-        initiatives, key=lambda i: (-sum(e["open"] for e in i["epics"]), i["key"])
-    )
-
-
 def render(m: views.Mirror, inc: include.Include) -> str:
     if not inc.has(views.TICKETS):
         return views._lane("epic-graph", None, [], "", views.TICKETS, inc)
     model = epic_initiatives.build(m)
     asked = (m.query.get("initiative") or [""])[0].strip() or None
-    ini = pick(model, asked)
+    ini = epic_initiatives.select(model, asked) if asked else None
+    if ini is None:
+        ini = epic_initiatives.select(model)
     out = ['<div id="epic-graph">']
     if asked and (ini is None or ini["key"] != asked):
         out.append(f'<p class="note">No initiative {_e(asked)} in the mirror.</p>')
-    out.append(_picker(model, ini))
+    out.append(_picker(model, ini, m.query))
     epics = list(ini["epics"]) if ini else []
     unattached = model["unattached"]
     shown = epics + unattached["epics"]
@@ -122,12 +111,23 @@ def render(m: views.Mirror, inc: include.Include) -> str:
     return "".join(out)
 
 
-def _picker(model: dict[str, Any], ini: "dict[str, Any] | None") -> str:
+def _picker(
+    model: dict[str, Any],
+    ini: "dict[str, Any] | None",
+    query: "dict[str, list[str]]",
+) -> str:
+    """Links to the other initiatives, keeping the request's other query
+    parameters (a URL `?include=` among them), as include.href does."""
     others = [i for i in model["initiatives"] if ini is None or i["key"] != ini["key"]]
     if not others:
         return ""
+    kept = [(k, v) for k, vs in query.items() if k != "initiative" for v in vs]
+
+    def href(key: str) -> str:
+        return "?" + urlencode(kept + [("initiative", key)], safe=",")
+
     links = " · ".join(
-        f'<a href="?initiative={_e(i["key"])}">{_e(i["key"])}</a>'
+        f'<a href="{_e(href(i["key"]))}">{_e(i["key"])}</a>'
         f' <span class="note">{_e(i["summary"] or "")}</span>'
         for i in others
     )
@@ -165,8 +165,9 @@ def _card(m: views.Mirror, e: dict[str, Any], scale: int, window: int) -> str:
     ignored = " ignored" if e["ignored"] else ""
     return (
         f'<div class="eg-card {_priority_class(e["priority"])}{ignored}"'
-        f' data-epic="{_e(key)}" role="button" tabindex="0" aria-pressed="false">'
-        f'<div class="eg-title">{_e(e["summary"] or key)}</div>'
+        f' data-epic="{_e(key)}">'
+        '<button type="button" class="eg-select" aria-pressed="false">'
+        f'<span class="eg-title">{_e(e["summary"] or key)}</span></button>'
         f'<div class="note">{_ext(_jira(m, key), _e(key), REF)}{status}</div>'
         f'<div class="eg-bar" style="width:{pct:.1f}%">{segs}</div>'
         f'<div class="eg-counts">{e["total"]} tasks · {e["done"]} done'
@@ -294,6 +295,8 @@ CSS = """
   border-radius:6px; padding:6px 10px; cursor:pointer; min-width:0; }
 .eg-card.selected { outline:2px solid var(--accent); }
 .eg-card.ignored { opacity:.5; }
+.eg-card .eg-select { display:block; width:100%; padding:0; border:0;
+  background:none; color:inherit; font:inherit; text-align:left; cursor:pointer; }
 .eg-card .eg-title { font-weight:600; }
 .eg-card a { color:var(--accent); text-decoration:none; }
 .eg-counts { font-size:12px; color:var(--muted); }
@@ -337,7 +340,7 @@ CSS = """
 .eg-edge.lit circle { fill:var(--fg); }
 """
 
-# Card click (or Enter/Space) shows that epic's graph and records it in the
+# A click on a card (its button, or anywhere but its Jira link) shows that epic's graph and records it in the
 # URL hash; hover over a task dims all but its ancestors and descendants.
 JS = """
 (function () {
@@ -356,7 +359,8 @@ JS = """
     for (var k = 0; k < cards.length; k++) {
       var on = cards[k].getAttribute('data-epic') === key;
       cards[k].classList.toggle('selected', on);
-      cards[k].setAttribute('aria-pressed', on ? 'true' : 'false');
+      var btn = cards[k].querySelector('.eg-select');
+      if (btn) btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     return true;
   }
@@ -368,13 +372,6 @@ JS = """
     if (e.target.closest('a')) return;
     var card = e.target.closest('.eg-card');
     if (card) choose(card);
-  });
-  root.addEventListener('keydown', function (e) {
-    var card = e.target.closest('.eg-card');
-    if (card && e.target === card && (e.key === 'Enter' || e.key === ' ')) {
-      e.preventDefault();
-      choose(card);
-    }
   });
   var first = root.querySelector('.eg-graph:not([hidden])');
   var asked = '';

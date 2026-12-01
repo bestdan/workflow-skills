@@ -371,8 +371,11 @@ class Page(unittest.TestCase):
         self.assertEqual([k for k, _ in sections], ["EP-1", "EP-2", "EP-9"])
         self.assertEqual([h for _, h in sections], ["", " hidden", " hidden"])
         self.assertEqual(self.page.count("<svg "), 3)
-        # role="img" would hide the task links inside from assistive tech.
+        # role="img" (on the SVG) or role="button" (on a card) would hide the
+        # links inside them from assistive tech.
         self.assertNotIn('role="img"', self.page)
+        self.assertNotIn('role="button"', self.page)
+        self.assertEqual(self.page.count('<button type="button" class="eg-select"'), 3)
 
     def test_ready_outline_on_ready_tasks_only(self):
         nodes = self.nodes()
@@ -417,6 +420,18 @@ class Page(unittest.TestCase):
         page = epic_graph_view.render(m, include.everything("epic-graph"))
         self.assertIn("No initiative NOPE-1 in the mirror.", page)
         self.assertIn('data-epic="EP-1"', page)
+
+    def test_picker_keeps_other_query_parameters(self):
+        model = {
+            "initiatives": [
+                {"key": "INI-1", "summary": "one"},
+                {"key": "INI-2", "summary": "two"},
+            ]
+        }
+        query = {"include": ["tasks,prs"], "initiative": ["INI-1"]}
+        out = epic_graph_view._picker(model, model["initiatives"][0], query)
+        self.assertIn('href="?include=tasks,prs&amp;initiative=INI-2"', out)
+        self.assertNotIn("INI-1", out)
 
     def test_layout_stacks_rows_down_and_sizes_by_points(self):
         g = epic_graph.build(
