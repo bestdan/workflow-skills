@@ -50,6 +50,7 @@ from urllib.parse import parse_qs, urlsplit
 import agent_remote
 import cards
 import db
+import epic_graph_view
 import fleet_now
 import fleet_tabs
 import fleet_views
@@ -862,10 +863,10 @@ def render_page(
         f'<meta name="dashboard-token" content="{_e(token)}">'
         f"<title>{_e(title)}</title>"
         f'<link rel="icon" type="image/svg+xml" href="{FAVICON}">'
-        f"<style>{CSS}{cards.CSS}{views.CSS}{fleet_views.CSS}{needs.CSS}{fleet_now.CSS}{overlay.CSS}{gauges.CSS}{freshness.CSS}{include.CSS}{lane_tabs.CSS}{whynot.CSS}{refresh.CSS}</style></head>"
+        f"<style>{CSS}{cards.CSS}{views.CSS}{fleet_views.CSS}{needs.CSS}{fleet_now.CSS}{overlay.CSS}{gauges.CSS}{freshness.CSS}{include.CSS}{lane_tabs.CSS}{whynot.CSS}{refresh.CSS}{epic_graph_view.CSS}</style></head>"
         f'<body data-busy="{1 if busy else 0}" data-synced="{_e(synced)}">'
         f"{header}<main>{body}</main>"
-        f"<script>{JS}{overlay.JS}{include.JS}{lane_tabs.JS}{refresh.JS}</script></body></html>"
+        f"<script>{JS}{overlay.JS}{include.JS}{lane_tabs.JS}{refresh.JS}{epic_graph_view.JS}</script></body></html>"
     )
 
 

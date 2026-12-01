@@ -1143,8 +1143,8 @@ class BoardTest(ServerCase):
 class JiraDisabledTest(ServerCase):
     """`jira.enabled = false`: no Jira-only tab and no `jira.me` note."""
 
-    JIRA_TABS = ('href="/epics"', 'href="/board"', 'href="/waiting-on-me"',
-                 'href="/waiting-on"')  # fmt: skip
+    JIRA_TABS = ('href="/epics"', 'href="/board"', 'href="/epic-graph"',
+                 'href="/waiting-on-me"', 'href="/waiting-on"')  # fmt: skip
 
     def setUp(self):
         super().setUp()
@@ -1180,13 +1180,13 @@ class JiraDisabledTest(ServerCase):
         for tab in self.FLEET_TABS:
             self.assertIn(tab, nav)
 
-    def test_a_fleet_instance_with_jira_keeps_epics_and_board_only(self):
+    def test_a_fleet_instance_with_jira_keeps_epics_board_and_graph_only(self):
         cfg = copy.deepcopy(self.cfg)
         cfg["github"].update(enabled=True, scope="owner")
         nav = server.views.nav("/now", cfg)
-        for tab in self.JIRA_TABS[:2] + self.FLEET_TABS:
+        for tab in self.JIRA_TABS[:3] + self.FLEET_TABS:
             self.assertIn(tab, nav)
-        for tab in self.JIRA_TABS[2:]:
+        for tab in self.JIRA_TABS[3:]:
             self.assertNotIn(tab, nav)
 
     def test_jira_enabled_keeps_every_tab_and_the_note(self):
@@ -1197,6 +1197,13 @@ class JiraDisabledTest(ServerCase):
             self.assertNotIn(tab, nav)
         self.httpd.app.cfg = self.cfg
         self.assertIn("jira.me is not set", self.request("GET", "/now")[1])
+
+    def test_the_epic_graph_tab_renders_on_a_jira_instance(self):
+        self.httpd.app.cfg = self.cfg
+        status, page = self.request("GET", "/epic-graph")
+        self.assertEqual(status, 200)
+        self.assertIn('href="/epic-graph" aria-current=page', page)
+        self.assertIn('<div id="epic-graph">', page)
 
 
 class ConfigTest(unittest.TestCase):
