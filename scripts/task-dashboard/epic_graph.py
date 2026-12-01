@@ -110,6 +110,7 @@ def build(
                     "row": r,
                     "order": i,
                     "unlocks": _descendants(key, all_succs, open_tasks),
+                    "blocks": len(all_succs.get(key, [])),
                     "blockers": blockers_of.get(key, []),
                     **{f: src.get(f) for f in CARD_FIELDS},
                 }

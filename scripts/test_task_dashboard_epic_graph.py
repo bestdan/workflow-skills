@@ -95,6 +95,16 @@ class Layering(unittest.TestCase):
         self.assertEqual(graph["chain_depth"], 4)
         self.assertEqual(nodes["E-1"]["unlocks"], 3)
 
+    def test_corner_shows_unlocks_only_where_a_task_fans_out(self):
+        tasks = [task("F-1", points=3), task("F-2", points=2), task("F-3"),
+                 task("F-4")]  # fmt: skip
+        edges = [("F-1", "F-2"), ("F-2", "F-3"), ("F-2", "F-4")]
+        nodes = by_key(epic_graph.build(tasks, edges))
+        corner = epic_graph_view.corner
+        self.assertEqual(corner(nodes["F-1"]), ("3 pt", "eg-points"))
+        self.assertEqual(corner(nodes["F-2"]), ("↓2", "eg-unlocks"))
+        self.assertEqual(corner(nodes["F-3"]), ("", ""))
+
     def test_fan_in_sits_below_its_deepest_blocker(self):
         tasks = [task(k) for k in ("A-1", "A-2", "A-3", "A-4")]
         edges = [("A-1", "A-2"), ("A-2", "A-3"), ("A-1", "A-4"), ("A-3", "A-4")]
