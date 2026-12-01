@@ -539,6 +539,16 @@ class EpicGraphTests(Case):
         with self.assertRaisesRegex(agent_view.ViewError, "INI-1, INI-2"):
             self.build("NOPE-1")
 
+    def test_tickets_off_is_one_off_lane_and_all_marks_them_filtered(self):
+        off = include.Include("epic-graph", frozenset({"other"}), "url")
+        doc = agent_view.build(self.conn, self.cfg, "epic-graph", stale_fx.NOW, off)
+        [lane] = doc["lanes"]
+        self.assertEqual((lane["off"], lane["count"], lane["items"]), (True, 0, []))
+        doc = agent_view.build(
+            self.conn, self.cfg, "epic-graph", stale_fx.NOW, off, show_all=True
+        )
+        self.assertEqual({i["hidden"] for i in doc["lanes"][0]["items"]}, {"filtered"})
+
     def test_absent_without_jira(self):
         cfg = copy.deepcopy(self.cfg)
         cfg["jira"]["enabled"] = False

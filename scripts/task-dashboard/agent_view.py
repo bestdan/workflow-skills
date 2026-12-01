@@ -545,6 +545,8 @@ def _epic_graph(ctx: "Ctx") -> list[dict[str, Any]]:
                 "levels": graph["rows"],
             }
         )
+    if not ctx.inc.has(views.TICKETS):
+        return _one_off_lane("epic-graph", "Epic graph", out)
     return out
 
 
