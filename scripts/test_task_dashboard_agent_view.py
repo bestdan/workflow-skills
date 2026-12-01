@@ -16,6 +16,7 @@ import re
 import sys
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -427,9 +428,14 @@ class JiraParityTests(Case):
     def test_every_jira_view_matches_its_page(self):
         views_ = agent_view.available(self.cfg)
         self.assertEqual(
-            views_, ["now", "stale", "board", "waiting-on-me", "waiting-on", "epics"]
-        )
-        for view in views_:
+            views_,
+            [
+                "now", "stale", "board", "waiting-on-me", "waiting-on", "epics",
+                "epic-graph",
+            ],
+        )  # fmt: skip
+        # The epic graph's page draws graphs, not lanes: EpicGraphTests covers it.
+        for view in [v for v in views_ if v != "epic-graph"]:
             self.assert_parity(self.cfg, view, stale_fx.NOW)
             off = include.Include(view, frozenset({"other"}), "url")
             self.assert_parity(self.cfg, view, stale_fx.NOW, off)
@@ -437,6 +443,106 @@ class JiraParityTests(Case):
     def test_a_view_this_instance_does_not_show_is_refused(self):
         with self.assertRaises(agent_view.ViewError):
             agent_view.build(self.conn, self.cfg, "needs", stale_fx.NOW)
+
+
+def _raw(kind):
+    return json.dumps({"fields": {"issuetype": {"name": kind}}})
+
+
+class EpicGraphTests(Case):
+    """INI-1 holds EP-1 (T-1 blocks T-2, T-2 blocks T-3; T-4 in progress;
+    T-5 done) and EP-2 (U-1); INI-2 holds EP-3 (W-1); EP-9 has no
+    initiative."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = server_harness.make_config()
+        recent = (stale_fx.NOW - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows = [
+            ("INI-1", "Initiative one", "new", None, None, _raw("Initiative")),
+            ("INI-2", "Initiative two", "new", None, None, _raw("Initiative")),
+            ("EP-1", "Epic one", "indeterminate", "INI-1", None, _raw("Epic")),
+            ("EP-2", "Epic two", "new", "INI-1", None, _raw("Epic")),
+            ("EP-3", "Epic three", "new", "INI-2", None, _raw("Epic")),
+            ("EP-9", "Loose epic", "new", None, None, _raw("Epic")),
+            ("T-1", "t1", "new", "EP-1", None, _raw("Task")),
+            ("T-2", "t2", "new", "EP-1", None, _raw("Task")),
+            ("T-3", "t3", "new", "EP-1", None, _raw("Task")),
+            ("T-4", "t4", "indeterminate", "EP-1", None, _raw("Task")),
+            ("T-5", "t5", "done", "EP-1", recent, _raw("Task")),
+            ("U-1", "u1", "new", "EP-2", None, _raw("Task")),
+            ("W-1", "w1", "new", "EP-3", None, _raw("Task")),
+            ("X-1", "x1", "new", "EP-9", None, _raw("Task")),
+        ]
+        self.conn.executemany(
+            "INSERT INTO issues (source, kind, key, summary, status_category,"
+            " parent_key, resolution_date, raw_json, priority)"
+            " VALUES ('jira', 'ticket', ?, ?, ?, ?, ?, ?, 'Medium')",
+            rows,
+        )
+        self.conn.executemany(
+            "INSERT INTO links (issue_key, linked_key, link_type, direction,"
+            " linked_status_category) VALUES (?, ?, 'Blocks', ?, 'new')",
+            [
+                ("T-2", "T-1", "inward"),
+                ("T-1", "T-2", "outward"),
+                ("T-3", "T-2", "inward"),
+                ("T-2", "T-3", "outward"),
+            ],
+        )
+        self.conn.execute(
+            "INSERT INTO ignores (source, item_key) VALUES ('jira', 'T-3')"
+        )
+        self.conn.commit()
+
+    def build(self, initiative=None):
+        return agent_view.build(
+            self.conn, self.cfg, "epic-graph", stale_fx.NOW, initiative=initiative
+        )
+
+    def test_the_initiative_with_most_open_work_has_its_levels_and_states(self):
+        doc = self.build()
+        notes = doc["notes"]
+        self.assertEqual(notes["initiative"]["key"], "INI-1")
+        self.assertEqual(
+            [(i["key"], i["open"]) for i in notes["initiatives"]],
+            [("INI-1", 5), ("INI-2", 1)],
+        )
+        self.assertEqual(notes["unattached"]["count"], 1)
+        self.assertEqual(notes["unattached"]["epics"][0]["key"], "EP-9")
+        self.assertEqual([lane["id"] for lane in doc["lanes"]], ["EP-1", "EP-2"])
+        ep1 = doc["lanes"][0]
+        self.assertEqual(ep1["levels"], [["T-1", "T-4"], ["T-2"], ["T-3"]])
+        self.assertEqual(ep1["count"], 4)
+        self.assertEqual((ep1["epic"]["done"], ep1["epic"]["chain_depth"]), (1, 3))
+        self.assertNotIn("graph", ep1["epic"])
+        got = {
+            i["key"]: (i["state"], i["depth"], i["level"], i["unlocks"], i["ignored"])
+            for i in ep1["items"]
+        }
+        self.assertEqual(
+            got,
+            {
+                "T-1": ("ready", 0, 0, 2, False),
+                "T-4": ("in_progress", 0, 0, 0, False),
+                "T-2": ("blocked", 1, 1, 1, False),
+                "T-3": ("blocked", 2, 2, 0, True),
+            },
+        )
+        self.assertEqual(ep1["items"][0]["url"], "https://example.invalid/browse/T-1")
+        self.assertIsNone(TAG.search(json.dumps(doc)))
+
+    def test_the_selector_picks_a_named_initiative_and_refuses_an_unknown_one(self):
+        doc = self.build("INI-2")
+        self.assertEqual(doc["notes"]["initiative"]["key"], "INI-2")
+        self.assertEqual([lane["id"] for lane in doc["lanes"]], ["EP-3"])
+        with self.assertRaisesRegex(agent_view.ViewError, "INI-1, INI-2"):
+            self.build("NOPE-1")
+
+    def test_absent_without_jira(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg["jira"]["enabled"] = False
+        self.assertNotIn("epic-graph", agent_view.available(cfg))
 
 
 class CliTests(Case):
@@ -521,6 +627,9 @@ class CliTests(Case):
     def test_an_unknown_view_or_group_exits_2(self):
         self.assertEqual(self.run_cli("view", "nope")[0], 2)
         self.assertEqual(self.run_cli("view", "stale", "--include", "bogus")[0], 2)
+        code, _, err = self.run_cli("view", "epic-graph", "--initiative", "NOPE-1")
+        self.assertEqual(code, 2)
+        self.assertIn("no initiative 'NOPE-1'", err)
 
 
 class ServerMessageTest(server_harness.ServerCase):

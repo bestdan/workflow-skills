@@ -202,6 +202,11 @@ def build_parser(
         help="now only: the mode, as the page's ?mode= (default: the saved"
         " mode, else ship)",
     )
+    view_p.add_argument(
+        "--initiative",
+        help="epic-graph only: the initiative's key, as the page's ?initiative="
+        " (default: the one with the most open epic tasks)",
+    )
     _paths(view_p)
     scopes_p = sub.add_parser(
         "scopes",
@@ -638,7 +643,14 @@ def cmd_view(args: argparse.Namespace) -> int:
     try:
         inc = agent_view.resolve_include(conn, cfg, args.name, args.include)
         doc = agent_view.build(
-            conn, cfg, args.name, _now(), inc, args.all, mode=args.mode
+            conn,
+            cfg,
+            args.name,
+            _now(),
+            inc,
+            args.all,
+            mode=args.mode,
+            initiative=args.initiative,
         )
     except (agent_view.ViewError, include.IncludeError, fleet_now.ModeError) as exc:
         print(f"task-dashboard: {exc}", file=sys.stderr)

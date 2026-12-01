@@ -5,6 +5,7 @@ dev_docs/designs/2026-11-30-epic-blocking-graph.md ("Initiative level" and
 "Semantics the builder must pin down") is the spec. build() reads a
 views.Mirror and returns a JSON-ready record that the page and the agent view
 both read; each epic's blocking graph comes from epic_graph.build().
+select() picks the initiative both open on.
 
 An epic is placed under an initiative by its own `parent_key`, when that
 parent's type is Initiative. An epic known only as someone's parent (no
@@ -71,6 +72,20 @@ def build(m: views.Mirror) -> dict[str, Any]:
         "initiatives": initiatives,
         "unattached": {"count": len(unattached), "epics": _by_open_work(unattached)},
     }
+
+
+def open_tasks(initiative: dict[str, Any]) -> int:
+    return sum(e["open"] for e in initiative["epics"])
+
+
+def select(model: dict[str, Any], key: "str | None" = None) -> "dict[str, Any] | None":
+    """The initiative a page's `?initiative=<key>` opens on: the one with that
+    key (None when the model has none), else the one with the most open epic
+    tasks, ties by key (None when there are no initiatives)."""
+    initiatives = model["initiatives"]
+    if key is not None:
+        return next((i for i in initiatives if i["key"] == key), None)
+    return min(initiatives, key=lambda i: (-open_tasks(i), i["key"]), default=None)
 
 
 def _parent_refs(m: views.Mirror) -> dict[str, dict[str, Any]]:

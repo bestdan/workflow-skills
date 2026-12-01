@@ -37,6 +37,17 @@ A Now document's `notes` carry `mode`, the mode it was built in (the
 count from today); and in Plan `plan`, the live plan less its entries, with
 `counts` of its entries per state, or null when none is live, and then
 `no_plan`, the page's line saying so and how to make one.
+
+`epic-graph` is one initiative's epics (epic_initiatives.py): the one
+`initiative` names, else the one with the most open epic tasks. Each epic is a
+lane, largest open work first, carrying its `epic` summary (counts, chain
+depth, `waits_on`, `cyclic`) and its `levels`, the graph's rows of keys from
+Ready down. Its items are the graph's nodes, open tasks and outside blocker
+stubs, each with `state` (ready, in_progress, blocked or stub), `depth`,
+`level`, `unlocks`, `blockers` and `ignored`; ignored tasks stay in, as on the
+page. `notes` carry the `initiative`, every initiative's key with its open
+task count (`initiatives`), `unattached` (the epics no initiative holds: their
+count and summaries) and `done_window_days`.
 """
 
 import json
@@ -47,6 +58,7 @@ from typing import Any, Callable
 import fleet_now
 import fleet_tabs
 import fleet_views
+import epic_initiatives
 import github_fleet
 import include
 import needs
@@ -72,6 +84,7 @@ PATHS = {
     "waiting-on-me": "/waiting-on-me",
     "waiting-on": "/waiting-on",
     "epics": "/epics",
+    "epic-graph": "/epic-graph",
 }
 
 Item = dict[str, Any]
@@ -84,6 +97,8 @@ class ViewError(ValueError):
 def available(cfg: dict[str, Any]) -> list[str]:
     """The views this instance's nav names, in PATHS order."""
     hidden = views.hidden_tabs(cfg)
+    if not sync.jira_enabled(cfg):
+        hidden.add(PATHS["epic-graph"])
     return [v for v, path in PATHS.items() if path not in hidden]
 
 
@@ -472,6 +487,67 @@ def _board(ctx: "Ctx") -> list[dict[str, Any]]:
     return out
 
 
+def graph_item(cfg: dict[str, Any], node: dict, lane: str) -> Item:
+    state = node["state"]
+    meta = [node.get("status"), state.replace("_", " ")]
+    if node["unlocks"]:
+        meta.append(f"unlocks {node['unlocks']}")
+    return _item(
+        ("jira", node["key"]), "ticket", lane, node.get("summary") or "",
+        ref=node["key"], url=_jira_url(cfg, node["key"]), evidence=state,
+        why=" · ".join(str(v) for v in meta if v),
+        state=state, status=node.get("status"), priority=node.get("priority"),
+        points=node.get("points"), depth=node["depth"], level=node["row"],
+        unlocks=node["unlocks"], blockers=list(node["blockers"]),
+        ignored=node["ignored"], stub=node["stub"],
+    )  # fmt: skip
+
+
+def _summary(epic: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in epic.items() if k != "graph"}
+
+
+def _epic_graph(ctx: "Ctx") -> list[dict[str, Any]]:
+    model = epic_initiatives.build(ctx.mirror())
+    chosen = epic_initiatives.select(model, ctx.initiative)
+    if chosen is None and ctx.initiative is not None:
+        known = ", ".join(i["key"] for i in model["initiatives"]) or "none"
+        raise ViewError(
+            f"no initiative {ctx.initiative!r} in the mirror; initiatives: {known}"
+        )
+    unattached = model["unattached"]
+    ctx.notes.update(
+        initiative=chosen and {k: v for k, v in chosen.items() if k != "epics"},
+        initiatives=[
+            {"key": i["key"], "summary": i["summary"],
+             "open": epic_initiatives.open_tasks(i)}
+            for i in model["initiatives"]
+        ],
+        unattached={
+            "count": unattached["count"],
+            "epics": [_summary(e) for e in unattached["epics"]],
+        },
+        done_window_days=model["done_window_days"],
+    )  # fmt: skip
+    out = []
+    for epic in chosen["epics"] if chosen else []:
+        graph = epic["graph"]
+        items = [graph_item(ctx.cfg, n, epic["key"]) for n in graph["nodes"]]
+        out.append(
+            {
+                "id": epic["key"],
+                "title": epic.get("summary") or epic["key"],
+                "count": len(items),
+                "off": False,
+                "items": items,
+                "_off": [],
+                "epic": _summary(epic),
+                "levels": graph["rows"],
+            }
+        )
+    return out
+
+
 BUILDERS: dict[str, Callable[["Ctx"], list[dict[str, Any]]]] = {
     "now": _now,
     "needs": _needs,
@@ -483,6 +559,7 @@ BUILDERS: dict[str, Callable[["Ctx"], list[dict[str, Any]]]] = {
     "waiting-on-me": _waiting_on_me,
     "waiting-on": _waiting_on,
     "epics": _epics,
+    "epic-graph": _epic_graph,
 }
 
 
@@ -495,10 +572,12 @@ class Ctx:
         inc: include.Include,
         show_all: bool,
         mode: "str | None" = None,
+        initiative: "str | None" = None,
     ) -> None:
         self.conn, self.cfg, self.now, self.inc = conn, cfg, now, inc
         self.show_all = show_all
         self.mode = mode
+        self.initiative = initiative
         self.ov = overlay.load(conn)
         self.reason = _reason(self.ov, inc, now)
         self.notes: dict[str, Any] = {}
@@ -564,15 +643,17 @@ def build(
     inc: "include.Include | None" = None,
     show_all: bool = False,
     mode: "str | None" = None,
+    initiative: "str | None" = None,
 ) -> dict[str, Any]:
-    """The view's document. Raises ViewError for a view the nav leaves out,
-    and fleet_now.ModeError for an unknown `mode`, which only Now reads."""
+    """The view's document. Raises ViewError for a view the nav leaves out or
+    an `initiative` the mirror has none of (only epic-graph reads it), and
+    fleet_now.ModeError for an unknown `mode`, which only Now reads."""
     if view not in available(cfg):
         raise ViewError(
             f"no view {view!r} on this instance; views: {', '.join(available(cfg))}"
         )
     inc = inc or include.everything(view)
-    ctx = Ctx(conn, cfg, now, inc, show_all, mode)
+    ctx = Ctx(conn, cfg, now, inc, show_all, mode, initiative)
     lanes = BUILDERS[view](ctx)
     for lane in lanes:
         off = lane.pop("_off")
