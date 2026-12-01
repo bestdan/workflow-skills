@@ -10,9 +10,8 @@ them.
 The initiative is `?initiative=<KEY>`, else the one whose epics hold the
 most open tasks. `?epic=<KEY>` swaps the cards for that one epic's graph,
 and each card links there. Width is a task's story points when it has them
-and a fixed width otherwise. A box's corner shows ↓N, the open tasks it
-holds up, only where it fans out to two or more; elsewhere it shows the
-task's points. A row wider than the page scrolls sideways
+and a fixed width otherwise. A box's corner shows the task's points, and
+↓N, the open tasks it holds up, only where it fans out to two or more. A row wider than the page scrolls sideways
 rather than wrapping, so a row stays one blocking depth.
 """
 
@@ -379,16 +378,21 @@ def svg(m: views.Mirror, g: dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def corner(n: dict[str, Any]) -> tuple[str, str]:
-    """A box's top-right badge and its class. Along a straight run ↓N only
-    counts down the chain, so there the task's size says more."""
+def corner(n: dict[str, Any]) -> list[tuple[str, str]]:
+    """A box's top-right badges, each with its class: ↓N where the task fans
+    out to two or more tasks, then its points on every task in the epic.
+    Along a straight run ↓N only counts down the chain, so it is left off."""
+    parts = []
     if n["blocks"] >= 2:
         many = " eg-many" if n["unlocks"] >= MANY_UNLOCKS else ""
-        return f"↓{n['unlocks']}", f"eg-unlocks{many}"
-    points = n.get("points")
-    if isinstance(points, (int, float)) and not isinstance(points, bool):
-        return f"{points:g} pt", "eg-points"
-    return "", ""
+        parts.append((f"↓{n['unlocks']}", f"eg-unlocks{many}"))
+    if not n["stub"]:
+        points = n.get("points")
+        if isinstance(points, (int, float)) and not isinstance(points, bool):
+            parts.append((f"{points:g} pt", "eg-points"))
+        else:
+            parts.append(("– pt", "eg-points eg-unpointed"))
+    return parts
 
 
 def _node(m: views.Mirror, n: dict[str, Any], at: tuple[int, int, int]) -> str:
@@ -403,11 +407,14 @@ def _node(m: views.Mirror, n: dict[str, Any], at: tuple[int, int, int]) -> str:
         classes.append("eg-started")
     summary = n["summary"] or ""
     badge = ""
-    text, cls = corner(n)
-    if text:
+    parts = corner(n)
+    if parts:
+        spans = '<tspan class="eg-sep"> · </tspan>'.join(
+            f'<tspan class="{cls}">{_e(text)}</tspan>' for text, cls in parts
+        )
         badge = (
-            f'<text class="{cls}" x="{x + w - 8}" y="{y + 18}"'
-            f' text-anchor="end">{_e(text)}</text>'
+            f'<text class="eg-corner" x="{x + w - 8}" y="{y + 18}"'
+            f' text-anchor="end">{spans}</text>'
         )
     described = f' aria-describedby="{_e(_card_id(key))}"'
     inner = (
@@ -473,7 +480,8 @@ CSS = """
 .eg-sum { fill:var(--fg); }
 .eg-unlocks { fill:var(--muted); }
 .eg-unlocks.eg-many { fill:var(--bad); font-weight:600; }
-.eg-points { fill:var(--muted); }
+.eg-points, .eg-sep { fill:var(--muted); }
+.eg-unpointed { opacity:.6; }
 .eg-edge path { fill:none; stroke:var(--line); stroke-width:1.5; }
 .eg-edge circle { fill:var(--line); }
 .eg-edge.eg-broken path { stroke:var(--bad); stroke-dasharray:3 3; }
