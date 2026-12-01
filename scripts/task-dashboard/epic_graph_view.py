@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 import epic_graph
+import epic_graph_layout
 import epic_initiatives
 import include
 import score
@@ -28,17 +29,13 @@ import views
 
 _e = html.escape
 
-NODE_H = 52
-ROW_GAP = 44
-COL_GAP = 16
+NODE_H = epic_graph_layout.NODE_H
+# Room on the left for the row labels.
 GUTTER = 96
-PAD = 12
 FIXED_W = 170
 MIN_W = 130
 MAX_W = 250
 PER_POINT = 12
-# A long edge's pass-through column.
-SLOT_W = 12
 # A chain at least this deep is highlighted on its card.
 DEEP_CHAIN = 8
 # A task holding up at least this many open items has its ↓N emphasised.
@@ -330,39 +327,21 @@ def _row(bits: "list[Any]") -> str:
     return f'<div class="eg-hc-row">{" · ".join(shown)}</div>' if shown else ""
 
 
-def layout(g: dict[str, Any]) -> tuple[dict[str, tuple[int, int, int]], int, int]:
-    """Each node's (x, y, width), and the drawing's width and height.
-
-    Rows stack down from the top; each row is centred in the widest one. A
-    long edge's pass-through slot takes a narrow column of its own.
-    """
+def layout(g: dict[str, Any]) -> epic_graph_layout.Plan:
+    """Where each card, lane and edge goes; epic_graph_layout has the rules."""
     widths = {n["key"]: _width(n["points"]) for n in g["nodes"]}
-    for lane in g["lanes"]:
-        widths.update((k, SLOT_W) for k in lane if k not in widths)
-    row_w = [
-        sum(widths[k] for k in row) + COL_GAP * max(0, len(row) - 1)
-        for row in g["lanes"]
-    ]
-    inner = max(row_w, default=0)
-    pos: dict[str, tuple[int, int, int]] = {}
-    for r, row in enumerate(g["lanes"]):
-        x = GUTTER + (inner - row_w[r]) // 2
-        y = PAD + r * (NODE_H + ROW_GAP)
-        for k in row:
-            pos[k] = (x, y, widths[k])
-            x += widths[k] + COL_GAP
-    height = PAD * 2 + len(g["rows"]) * NODE_H + max(0, len(g["rows"]) - 1) * ROW_GAP
-    return pos, GUTTER + inner + PAD, height
+    return epic_graph_layout.plan(g["lanes"], g["edges"], widths, left=GUTTER)
 
 
 def svg(m: views.Mirror, g: dict[str, Any]) -> str:
-    pos, width, height = layout(g)
+    plan = layout(g)
+    pos = plan.pos
     parts = [
-        f'<svg class="eg-svg" width="{width}" height="{height}"'
-        f' viewBox="0 0 {width} {height}">'
+        f'<svg class="eg-svg" width="{plan.width}" height="{plan.height}"'
+        f' viewBox="0 0 {plan.width} {plan.height}">'
     ]
     for r, row in enumerate(g["rows"]):
-        y = PAD + r * (NODE_H + ROW_GAP) + NODE_H // 2
+        y = plan.row_y[r] + NODE_H // 2
         label = "Ready" if r == 0 else f"Depth {r}"
         parts.append(
             f'<text class="eg-row" x="8" y="{y}">{label}</text>'
@@ -370,17 +349,13 @@ def svg(m: views.Mirror, g: dict[str, Any]) -> str:
             f" item{'s' if len(row) != 1 else ''}</text>"
         )
     for edge in g["edges"]:
-        x1, y1, w1 = pos[edge["from"]]
-        d = f"M{x1 + w1 // 2} {y1 + NODE_H}"
-        for slot in edge["via"]:
-            x, y, w = pos[slot]
-            d += f" V{y - ROW_GAP // 2} H{x + w // 2} V{y + NODE_H}"
         x2, y2, w2 = pos[edge["to"]]
         tx, ty = x2 + w2 // 2, y2
         cls = "eg-edge eg-broken" if edge["broken"] else "eg-edge"
+        d = plan.paths[(edge["from"], edge["to"])]
         parts.append(
             f'<g class="{cls}" data-from="{_e(edge["from"])}" data-to="{_e(edge["to"])}">'
-            f'<path d="{d} V{ty - ROW_GAP // 2} H{tx} V{ty - 3}"/>'
+            f'<path d="{d}"/>'
             f'<circle cx="{tx}" cy="{ty - 3}" r="3"/></g>'
         )
     for n in g["nodes"]:
