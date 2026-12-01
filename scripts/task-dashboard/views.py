@@ -360,9 +360,9 @@ def epics(m: Mirror) -> list[dict[str, Any]]:
 
     Every mirrored child that is not ignored counts, including one mirrored
     only because it is linked to an in-scope issue, but not a `parent` row: an
-    epic fetched to place it under its initiative is not an initiative's child. The mirror never fetches a
-    whole epic, so the totals are of the children it holds, not of the epic's
-    full child set.
+    epic fetched to place it under its initiative is not an initiative's
+    child. The mirror never fetches a whole epic, so the totals are of the
+    children it holds, not of the epic's full child set.
 
     `role` is `mine` (the epic is assigned to the user), `involved` (the user
     reported it, or is assigned to or reported one of its children), `pinned`,

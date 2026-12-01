@@ -11,8 +11,8 @@ An epic is placed under an initiative by its own `parent_key`, when that
 parent's type is Initiative. The sync's parent pass fetches each epic a
 mirrored row names as its parent, and that epic's initiative. An epic still
 known only as someone's parent (its view failed) has no parent of its own, so
-it lands in `unattached` with every other epic whose initiative is unknown. Ignored items stay in, flagged
-`ignored`, unlike views.epics(). Done children count only inside
+it lands in `unattached` with every other epic whose initiative is unknown.
+Ignored items stay in, flagged `ignored`, unlike views.epics(). Done children count only inside
 `sync.done_window_days`, judged by `resolution_date` (else
 `status_category_changed`); a done child with neither date is left out.
 """

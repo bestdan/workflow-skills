@@ -16,9 +16,10 @@ Modes:
 - `full` views every key the scopes return, and drops the same way.
 
 Every mode then runs the linked pass (one hop of `Blocks` links), the parent
-pass (two hops of `parent`, recorded with scope `parent`; views never count
-those rows as the user's work) and, when enabled, the GitHub adapter, joining
-PRs to the Jira project keys in the mirror.
+pass (two levels of `parent` above every in-scope or linked row, recorded
+with scope `parent`; views never count those rows as the user's work) and,
+when enabled, the GitHub adapter, joining PRs to the Jira project keys in the
+mirror.
 
 Only rows with `source = 'jira'` are the Jira sync's. Rows from any other
 source (the fleet view's sessions, worktrees, ...) are never read, updated or
@@ -92,7 +93,8 @@ REPORTED_OR_WATCHED = "reporter = currentUser() OR watcher = currentUser()"
 # Keys per `key in (...)` query in the linked pass, to keep each JQL short.
 KEY_CHUNK = 50
 
-# Levels the parent pass climbs: a task's epic, then that epic's initiative.
+# Levels the parent pass climbs above each in-scope or linked row (for a task:
+# its epic, then the epic's initiative).
 PARENT_HOPS = 2
 
 # Minutes added to the cursor to cover index lag; upserts make the overlap free.
@@ -477,9 +479,8 @@ def fetch(
             changed = _search_union(jira, _key_queries(known, cursor))
             _view(jira, changed, fetched, failed)
 
-    # Parent pass: the epic and initiative above what the two passes above
-    # hold, two hops up and no further, so the Epic graph can place an epic
-    # under its initiative.
+    # Parent pass: two levels of `parent` above every in-scope or linked row,
+    # and no further, so the Epic graph can place an epic under its initiative.
     def parent_of(key: str) -> "str | None":
         if key in fetched:
             return fetched[key]["issue"]["parent_key"]
