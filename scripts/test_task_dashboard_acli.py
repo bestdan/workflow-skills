@@ -251,6 +251,63 @@ class ParseTests(unittest.TestCase):
             acli.parse_issue({"fields": {}}, FIELD_IDS)
 
 
+def text(s):
+    return {"type": "text", "text": s}
+
+
+def para(*inline):
+    return {"type": "paragraph", "content": list(inline)}
+
+
+class DescriptionTests(unittest.TestCase):
+    def test_adf_to_plain_text_drops_mentions_images_and_macros(self):
+        doc = {
+            "type": "doc",
+            "version": 1,
+            "content": [
+                para(text("Ask "), {"type": "mention", "attrs": {"text": "@Pat"}},
+                     text(" about  the queue.")),
+                {"type": "mediaSingle",
+                 "content": [{"type": "media", "attrs": {"id": "x"}}]},
+                {"type": "bulletList", "content": [
+                    {"type": "listItem", "content": [para(text("drain it"))]},
+                    {"type": "listItem", "content": [para(text("then resize"))]},
+                ]},
+                {"type": "extension", "attrs": {"extensionKey": "toc"}},
+                para(text("Done when"), {"type": "hardBreak"}, text("green.")),
+            ],
+        }  # fmt: skip
+        self.assertEqual(
+            acli.adf_text(doc),
+            "Ask about the queue.\n• drain it\n• then resize\nDone when\ngreen.",
+        )
+
+    def test_plain_string_is_accepted(self):
+        self.assertEqual(acli.adf_text("one\n\n two  words "), "one\ntwo words")
+        self.assertEqual(acli.adf_text(None), "")
+
+    def test_excerpt_cuts_at_a_word_boundary(self):
+        long = " ".join(f"w{i:03d}" for i in range(200))
+        cut = acli.excerpt(long)
+        self.assertTrue(cut.endswith("…"))
+        self.assertLessEqual(len(cut), acli.DESCRIPTION_CHARS + 1)
+        self.assertTrue(long.startswith(cut[:-1]))
+        self.assertEqual(long[len(cut) - 1], " ")
+        self.assertEqual(acli.excerpt("short text"), "short text")
+        whole = "x" * 395 + " last next"
+        self.assertEqual(acli.excerpt(whole), "x" * 395 + " last…")
+
+    def test_raw_json_keeps_the_excerpt_not_the_adf(self):
+        doc = {"type": "doc", "content": [para(text("x " * 300))]}
+        raw = {"key": "A-1", "fields": {"summary": "s", "description": doc}}
+        stored = json.loads(acli.parse_issue(raw, FIELD_IDS)["issue"]["raw_json"])
+        self.assertIsInstance(stored["fields"]["description"], str)
+        self.assertLessEqual(len(stored["fields"]["description"]), 401)
+        empty = {"key": "A-2", "fields": {"description": None}}
+        stored = json.loads(acli.parse_issue(empty, FIELD_IDS)["issue"]["raw_json"])
+        self.assertNotIn("description", stored["fields"])
+
+
 class SprintTests(unittest.TestCase):
     def test_every_list_sprints_fixture(self):
         for path in fixtures("list-sprints-"):

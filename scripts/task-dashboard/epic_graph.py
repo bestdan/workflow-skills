@@ -10,7 +10,9 @@ A task is a dict with `key`, `summary`, `status`, `status_category` (`new`,
 and `blocked_by_signals`: score.is_blocked's label, Flagged and blocked-status
 signals, without its link test, because the edges here carry that. An edge is
 a `(blocker, blocked)` key pair for an open Blocks link. `outside` maps an
-outside blocker's key to the `summary` and `status` its stub card shows.
+outside blocker's key to the `summary` and `status` its stub card shows. A
+task or an `outside` entry may also carry the CARD_FIELDS its node passes
+through.
 """
 
 from typing import Any
@@ -19,6 +21,18 @@ READY = "ready"
 IN_PROGRESS = "in_progress"
 BLOCKED = "blocked"
 STUB = "stub"
+
+# Passed through from a task, or an outside blocker's entry, to its node for
+# the page's hover card.
+CARD_FIELDS = (
+    "issue_type",
+    "assignee",
+    "labels",
+    "due_date",
+    "created",
+    "updated",
+    "description",
+)
 
 
 def build(
@@ -91,6 +105,7 @@ def build(
                     "order": i,
                     "unlocks": _descendants(key, all_succs, open_tasks),
                     "blockers": blockers_of.get(key, []),
+                    **{f: src.get(f) for f in CARD_FIELDS},
                 }
             )
 

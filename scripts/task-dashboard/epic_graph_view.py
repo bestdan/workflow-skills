@@ -252,7 +252,68 @@ def _graph(m: views.Mirror, e: dict[str, Any]) -> str:
     attrs = f'class="eg-graph" data-epic="{_e(e["key"])}"'
     if not g["nodes"]:
         return f'<section {attrs}>{head}<p class="empty">No open tasks.</p></section>'
-    return f'<section {attrs}>{head}<div class="eg-scroll">{svg(m, g)}</div></section>'
+    cards = "".join(hover_card(n) for n in g["nodes"])
+    return (
+        f'<section {attrs}>{head}<div class="eg-scroll">{svg(m, g)}</div>'
+        f'<div class="eg-hcs">{cards}</div></section>'
+    )
+
+
+def _card_id(key: str) -> str:
+    return f"eg-hc-{key}"
+
+
+def _day(value: Any) -> "str | None":
+    return value[:10] if isinstance(value, str) and value else None
+
+
+def hover_card(n: dict[str, Any]) -> str:
+    """A task's hover card, hidden until its box is hovered or focused.
+
+    Every value is escaped here; the page's script only shows and places it.
+    """
+    key = n["key"]
+    head = " · ".join(_e(s) for s in (key, n.get("issue_type")) if s)
+    facts = [n.get("status"), n.get("assignee") or "Unassigned", n.get("priority")]
+    extra = []
+    points = n.get("points")
+    if isinstance(points, (int, float)) and not isinstance(points, bool):
+        extra.append(f"{points:g} point{'s' if points != 1 else ''}")
+    if n.get("labels"):
+        extra.append("Labels: " + ", ".join(n["labels"]))
+    if n.get("due_date"):
+        extra.append(f"Due {n['due_date']}")
+    dates = [
+        f"{label} {day}"
+        for label, day in (
+            ("Created", _day(n.get("created"))),
+            ("Updated", _day(n.get("updated"))),
+        )
+        if day
+    ]
+    rows = [
+        f'<div class="eg-hc-head">{head}</div>',
+        f'<div class="eg-hc-sum">{_e(n.get("summary") or "")}</div>',
+        _row(facts),
+        _row(extra),
+    ]
+    if n["blockers"]:
+        rows.append(_row(["Blocked by: " + ", ".join(n["blockers"])]))
+    rows.append(_row([f"Unlocks {n['unlocks']}"]))
+    rows.append(_row(dates))
+    if n["stub"]:
+        rows.append(_row(["Outside this epic"]))
+    if n.get("description"):
+        rows.append(f'<div class="eg-hc-desc">{_e(n["description"])}</div>')
+    return (
+        f'<div class="eg-hc" id="{_e(_card_id(key))}" data-for="{_e(key)}"'
+        f' role="tooltip" hidden>{"".join(rows)}</div>'
+    )
+
+
+def _row(bits: "list[Any]") -> str:
+    shown = [_e(str(b)) for b in bits if b]
+    return f'<div class="eg-hc-row">{" · ".join(shown)}</div>' if shown else ""
 
 
 def layout(g: dict[str, Any]) -> tuple[dict[str, tuple[int, int, int]], int, int]:
@@ -327,13 +388,8 @@ def _node(m: views.Mirror, n: dict[str, Any], at: tuple[int, int, int]) -> str:
             f'<text class="eg-unlocks{many}" x="{x + w - 8}" y="{y + 18}"'
             f' text-anchor="end">↓{n["unlocks"]}</text>'
         )
-    tip = " · ".join(
-        s
-        for s in (key, summary, n["status"], "outside this epic" if n["stub"] else "")
-        if s
-    )
+    described = f' aria-describedby="{_e(_card_id(key))}"'
     inner = (
-        f"<title>{_e(tip)}</title>"
         f'<rect class="eg-box" x="{x}" y="{y}" width="{w}" height="{NODE_H}" rx="6"/>'
         f'<rect class="eg-prio {_priority_class(n["priority"])}" x="{x}" y="{y}"'
         f' width="4" height="{NODE_H}" rx="2"/>'
@@ -343,7 +399,7 @@ def _node(m: views.Mirror, n: dict[str, Any], at: tuple[int, int, int]) -> str:
     )
     return (
         f'<g class="{" ".join(classes)}" data-key="{_e(key)}">'
-        f"{_ext(_jira(m, key), inner)}</g>"
+        f"{_ext(_jira(m, key), inner, described)}</g>"
     )
 
 
@@ -402,10 +458,18 @@ CSS = """
 .eg-svg.tracing .eg-node:not(.lit), .eg-svg.tracing .eg-edge:not(.lit) { opacity:.2; }
 .eg-edge.lit path { stroke:var(--fg); stroke-width:2; }
 .eg-edge.lit circle { fill:var(--fg); }
+.eg-hc { position:fixed; z-index:20; max-width:340px; padding:8px 10px;
+  background:var(--card); border:1px solid var(--line); border-radius:6px;
+  box-shadow:0 4px 14px rgba(0,0,0,.18); font-size:12px; pointer-events:none; }
+.eg-hc[hidden] { display:none; }
+.eg-hc-head { color:var(--accent); font-weight:600; }
+.eg-hc-sum { font-weight:600; margin:2px 0 4px; }
+.eg-hc-row { color:var(--muted); }
+.eg-hc-desc { margin-top:6px; white-space:pre-line; }
 """
 
 # Hover over a task, or keyboard focus on its link, dims all but its
-# ancestors and descendants.
+# ancestors and descendants, and shows its hover card beside its box.
 JS = """
 (function () {
   var root = document.getElementById('epic-graph');
@@ -432,7 +496,24 @@ JS = """
     }
     return seen;
   }
+  function hideCards() {
+    var shown = root.querySelectorAll('.eg-hc:not([hidden])');
+    for (var i = 0; i < shown.length; i++) shown[i].hidden = true;
+  }
+  function showCard(node) {
+    var card = document.getElementById('eg-hc-' + node.getAttribute('data-key'));
+    var box = node.querySelector('.eg-box');
+    if (!card || !box) return;
+    card.hidden = false;
+    var r = box.getBoundingClientRect(), w = card.offsetWidth, h = card.offsetHeight;
+    var left = r.right + 8;
+    if (left + w > window.innerWidth - 8) left = r.left - w - 8;
+    var top = Math.min(r.top, window.innerHeight - h - 8);
+    card.style.left = Math.max(8, left) + 'px';
+    card.style.top = Math.max(8, top) + 'px';
+  }
   function clear(svg) {
+    hideCards();
     svg.classList.remove('tracing');
     var lit = svg.querySelectorAll('.lit');
     for (var i = 0; i < lit.length; i++) lit[i].classList.remove('lit');
@@ -451,7 +532,9 @@ JS = """
       var a = g.edges[j].getAttribute('data-from'), b = g.edges[j].getAttribute('data-to');
       if ((anc[a] && anc[b]) || (desc[a] && desc[b])) g.edges[j].classList.add('lit');
     }
+    showCard(node);
   }
+  window.addEventListener('scroll', hideCards, true);
   root.addEventListener('mouseover', function (e) {
     var node = e.target.closest('.eg-node');
     if (node) trace(node);

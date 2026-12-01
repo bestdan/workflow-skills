@@ -146,6 +146,12 @@ and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view
   click opens it in Jira. An `epic=` the mirror does not hold falls back to
   the cards with a note, as an unknown `initiative=` does. The design record
   put both on one page; #1607 split them.
+- **Hover card.** Hovering or focusing a task also shows a card beside it,
+  drawn from the page with no extra request: type, status, assignee,
+  priority, points, labels, due date, open blockers, unlocks, created and
+  updated dates, and the first 400 characters of its description as plain
+  text. The sync stores that excerpt in the row's `raw_json`, not the full
+  description, so descriptions appear only after the next full sync.
 - **Each task gets one state, by precedence: blocked, then in progress, then
   ready.** A task with an open Blocks link or another blocked signal (label,
   Flagged, blocked status) is blocked even when it is in progress.

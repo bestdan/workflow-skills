@@ -295,6 +295,28 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(views.issue_type(row["issue"]), "Epic")
         self.assertEqual(views.story_points(row["issue"]), 3)
 
+    def test_description_lands_as_an_excerpt(self):
+        issue = copy.deepcopy(
+            load("derived-query-links-both-ways.json")["data"]["issues"][0]
+        )
+        issue["description"] = {
+            "type": "doc",
+            "version": 1,
+            "content": [
+                {"type": "paragraph", "content": [
+                    {"type": "text", "text": "Move the queue "},
+                    {"type": "mention", "attrs": {"text": "@someone"}},
+                    {"type": "text", "text": "before <Friday>."},
+                ]},
+            ],
+        }  # fmt: skip
+        row = jira_twg.TwgJiraSource(CONFIG, FakeRunner(), key_chunk=50).parse(issue)
+        raw = json.loads(row["issue"]["raw_json"])
+        want = "Move the queue before <Friday>."
+        self.assertEqual(raw["fields"]["description"], want)
+        self.assertEqual(views.description(row["issue"]), want)
+        self.assertIsNone(views.description({"raw_json": "{}"}))
+
     def test_issue_type_and_story_points_missing_read_none(self):
         for fields in ({}, {"issuetype": "Epic", "customfield_10300": True},
                        {"issuetype": {"name": ""}, "customfield_10300": "3"}):  # fmt: skip
