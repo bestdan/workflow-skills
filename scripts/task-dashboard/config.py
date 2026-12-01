@@ -251,6 +251,8 @@ def load(path: "str | os.PathLike[str] | None" = None) -> dict[str, Any]:
         if old in cfg["score"]:
             # Refused, not aliased, as github.fleet is.
             raise ConfigError(f"score.{old} is renamed: use [score.{new}]")
+    if not isinstance(cfg["epic_graph"], dict):
+        raise ConfigError("epic_graph must be a table")
     spaces = cfg["epic_graph"]["spaces"]
     if not isinstance(spaces, list) or not all(isinstance(s, str) for s in spaces):
         raise ConfigError("epic_graph.spaces must be a list of Jira project keys")

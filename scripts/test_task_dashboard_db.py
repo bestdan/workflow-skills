@@ -385,6 +385,17 @@ class ConfigTests(TmpCase):
                 "jira.backend must be one of auto, acli, twg", str(cm.exception)
             )
 
+    def test_epic_graph_spaces_are_validated(self):
+        for body, want in (
+            ('epic_graph = "GDNC"', "epic_graph must be a table"),
+            ('[epic_graph]\nspaces = "GDNC"', "epic_graph.spaces must be a list"),
+            ("[epic_graph]\nspace_names = { IP = 3 }", "epic_graph.space_names"),
+        ):
+            p = self.write_config(f"{body}\n\n[jira]\nenabled = false\n")
+            with self.assertRaises(config.ConfigError, msg=body) as cm:
+                config.load(p)
+            self.assertIn(want, str(cm.exception))
+
     def test_jira_disabled_waives_the_backend(self):
         p = self.write_config('[jira]\nenabled = false\nbackend = "bogus"\n')
         self.assertIs(config.load(p)["jira"]["enabled"], False)

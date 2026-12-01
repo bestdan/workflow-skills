@@ -470,7 +470,10 @@ class Page(unittest.TestCase):
         )
         # With no spaces configured, one unheaded section keeps the old order.
         sections = epic_graph_view._by_space({"spaces": [], "space_names": {}}, groups)
-        self.assertEqual([t for t, _ in sections], [None, None])
+        self.assertEqual(
+            [(t, [g["key"] for g in gs]) for t, gs in sections],
+            [(None, ["UE-4", "IX-3", "GDNC-1", "IP-2", "IP-5", "none"])],
+        )
 
     def test_initiative_card_rolls_up_its_epics(self):
         card = self.page.split('data-initiative="INI-1"')[1].split("data-initiative=")[

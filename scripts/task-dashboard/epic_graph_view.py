@@ -12,9 +12,10 @@ first within each group, and a last "No initiative" card holding the epics no
 initiative holds. `?initiative=<KEY>` (`none` for that last card) shows its
 epics, and `?epic=<KEY>` that epic's graph; each card links one level down.
 
-Width is a task's story points when it has them and a fixed width otherwise. A box's corner shows the task's points, and
-↓N, the open tasks it holds up, only where it fans out to two or more. A row wider than the page scrolls sideways
-rather than wrapping, so a row stays one blocking depth.
+Width is a task's story points when it has them and a fixed width otherwise.
+A box's corner shows the task's points, and ↓N, the open tasks it holds up,
+only where it fans out to two or more. A row wider than the page scrolls
+sideways rather than wrapping, so a row stays one blocking depth.
 """
 
 import html
@@ -201,8 +202,10 @@ def _by_space(
     cfg: dict[str, Any], groups: list[dict[str, Any]]
 ) -> "list[tuple[str | None, list[dict[str, Any]]]]":
     """The overview's sections: one per configured space, in its order, then
-    "Other spaces", then the No initiative card under no heading. Each keeps
-    the groups' own order; an empty section is left out."""
+    "Other spaces", then the No initiative card under no heading. With no
+    spaces configured, everything is one unheaded section with the No
+    initiative card last. Each keeps the groups' own order; an empty section
+    is left out."""
     order = list(dict.fromkeys(cfg["spaces"]))
     names = cfg["space_names"]
     named: dict[str, list[dict[str, Any]]] = {s: [] for s in order}
@@ -213,9 +216,10 @@ def _by_space(
             none.append(g)
         else:
             named.get(g["key"].split("-")[0], others).append(g)
-    label = "Other spaces" if order else None
+    if not order:
+        return [(None, others + none)] if others or none else []
     sections = [(names.get(s, s), named[s]) for s in order]
-    sections += [(label, others), (None, none)]
+    sections += [("Other spaces", others), (None, none)]
     return [(t, gs) for t, gs in sections if gs]
 
 
