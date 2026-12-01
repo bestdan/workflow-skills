@@ -42,10 +42,15 @@ import fleet_tabs  # type: ignore[import-not-found]  # noqa: E402
 import fleet_views  # type: ignore[import-not-found]  # noqa: E402
 import freshness  # type: ignore[import-not-found]  # noqa: E402
 import gauges  # type: ignore[import-not-found]  # noqa: E402
+import github_gh  # type: ignore[import-not-found]  # noqa: E402
 import jira_acli  # type: ignore[import-not-found]  # noqa: E402
 import jira_twg  # type: ignore[import-not-found]  # noqa: E402
 import server  # type: ignore[import-not-found]  # noqa: E402
 import sync  # type: ignore[import-not-found]  # noqa: E402
+
+# A fake gh answering HTTP 502 every time is retried (github_gh._call); without
+# this each such test waits out the real backoff.
+github_gh._sleep = lambda _seconds: None
 
 NOW = datetime(2026, 10, 23, 12, 0, 0, tzinfo=timezone.utc)
 

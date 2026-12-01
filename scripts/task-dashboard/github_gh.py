@@ -13,6 +13,12 @@ measured at 50 nodes, left SEARCH_QUERY at 1 point and took
 github_fleet.REVIEW_QUERY from 1 to 2, with no timeout. ci_state() reads CI
 with one `gh pr view` per PR, so only the per-card Refresh uses it (#1252).
 
+SEARCH_QUERY reads 20 nodes a page, not 50. Measured on 2026-12-01 against
+`org:Betterment`, a 50-node page of `author:@me` took 10-16 s and one in nine
+failed with HTTP 502: GitHub cuts GraphQL requests off at about 10 s, and `gh`
+reports that as a 502 or as a truncated body. search_nodes() also retries
+such a transient failure twice (_call), so one 502 does not fail a sync (#1606).
+
 Each search also asks for `rateLimit { remaining resetAt }`, the budget every
 token and app acting as the user draws from. `gh api rate_limit` is not used
 for it: in one measurement its graphql `used` (1,065) disagreed with
@@ -30,6 +36,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -39,6 +46,24 @@ DEFAULT_TIMEOUT = 60.0
 
 # Substrings of gh's stderr that mean "not logged in / bad token", lower-cased.
 AUTH_PATTERNS = ("gh auth login", "bad credentials", "http 401", "authentication")
+
+
+# Substrings of gh's stderr that mean GitHub cut the request off or answered
+# with a gateway error, lower-cased. Worth retrying; nothing else is.
+TRANSIENT_PATTERNS = (
+    "http 502",
+    "http 503",
+    "http 504",
+    "unexpected end of json input",
+)
+
+# Seconds to wait before each retry of a transient failure; its length is the
+# number of retries.
+RETRY_DELAYS = (2.0, 5.0)
+
+# Seams for tests.
+_sleep = time.sleep
+_clock = time.monotonic
 
 
 class GhError(RuntimeError):
@@ -60,17 +85,49 @@ def run(argv: list[str], timeout: float = DEFAULT_TIMEOUT) -> tuple[int, str, st
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _call(argv: list[str], runner: Runner, timeout: float) -> Any:
+def _attempt(
+    argv: list[str], runner: Runner, timeout: float
+) -> "tuple[Any, bool | None]":
+    """One gh call: (parsed JSON, None), or (the GhError, whether it is transient).
+
+    An AuthError is never transient, and neither is a timeout (rc 124).
+    """
     rc, out, err = runner(argv, timeout)
     if rc != 0:
         msg = f"{' '.join(argv[:3])} exited {rc}: {err.strip()}"
         if any(p in err.lower() for p in AUTH_PATTERNS):
-            raise AuthError(msg)
-        raise GhError(msg)
+            return AuthError(msg), False
+        return GhError(msg), any(p in err.lower() for p in TRANSIENT_PATTERNS)
     try:
-        return json.loads(out)
+        return json.loads(out), None
     except json.JSONDecodeError as exc:
-        raise GhError(f"{' '.join(argv[:3])} returned non-JSON: {exc}") from None
+        return GhError(f"{' '.join(argv[:3])} returned non-JSON: {exc}"), True
+
+
+def _call(argv: list[str], runner: Runner, timeout: float, retry: bool = False) -> Any:
+    """Run a gh call that prints JSON and parse it; raise GhError otherwise.
+
+    With `retry`, a transient failure (TRANSIENT_PATTERNS on a non-zero exit,
+    or stdout that is not JSON) is tried again after each of RETRY_DELAYS.
+    The retries share the caller's `timeout` rather than each getting their
+    own: a retry that could not start before it runs out is not made. Off by
+    default, because refresh.fetch() passes a runner replaying one captured
+    result, which a retry would only wait on.
+    """
+    deadline = _clock() + timeout
+    delays = list(RETRY_DELAYS) if retry else []
+    while True:
+        result, transient = _attempt(argv, runner, timeout)
+        if transient is None:
+            return result
+        if not transient or not delays:
+            raise result
+        delay = delays.pop(0)
+        left = deadline - _clock() - delay
+        if left <= 0:
+            raise result
+        _sleep(delay)
+        timeout = left
 
 
 # The head commit's CI rollup state, without its contexts. A PR query that
@@ -80,7 +137,7 @@ ROLLUP_STATE = "commits(last: 1) { nodes { commit { statusCheckRollup { state } 
 SEARCH_QUERY = f"""
 query($q: String!, $after: String) {{
   rateLimit {{ remaining resetAt }}
-  search(query: $q, type: ISSUE, first: 50, after: $after) {{
+  search(query: $q, type: ISSUE, first: 20, after: $after) {{
     pageInfo {{ hasNextPage endCursor }}
     nodes {{
       ... on PullRequest {{
@@ -178,7 +235,8 @@ def search_prs(
     `graphql` swaps the node selection; it must keep the `search(...)` shape,
     `pageInfo`, and `url`. The fleet view passes one selecting issues, or PRs
     with their body. `budget`, when given, is updated from each page whose
-    query selects `rateLimit`.
+    query selects `rateLimit`. A transient failure is retried (_call); only
+    the page that answered is noted, so a retry is not counted twice.
     """
     return search_nodes(query, runner, timeout, graphql, budget=budget)[0]
 
@@ -209,7 +267,7 @@ def search_nodes(
         ]
         if after:
             argv += ["-f", f"after={after}"]
-        data = _call(argv, runner, timeout)
+        data = _call(argv, runner, timeout, retry=True)
         if budget is not None and isinstance(data, dict):
             budget.note(data.get("data"))
         try:
