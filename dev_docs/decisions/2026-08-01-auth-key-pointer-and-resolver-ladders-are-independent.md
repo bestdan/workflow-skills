@@ -1,6 +1,7 @@
 ---
 created: 2026-08-01
-status: accepted
+status: superseded
+superseded_by: 2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md
 convention: ../auth_key_access.md
 ---
 

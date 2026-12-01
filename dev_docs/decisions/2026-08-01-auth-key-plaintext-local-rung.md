@@ -1,6 +1,7 @@
 ---
 created: 2026-08-01
-status: accepted
+status: superseded
+superseded_by: 2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md
 convention: ../auth_key_access.md
 ---
 
