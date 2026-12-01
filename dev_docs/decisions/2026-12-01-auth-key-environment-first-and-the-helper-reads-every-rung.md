@@ -48,7 +48,8 @@ inline mappings and quoted keys rather than returning nothing.
   one rather than rely on a fallback.
 - Bad, because the records get ahead of the code. Until
   [issue #1547](https://github.com/bestdan/workflow-skills/issues/1547) lands, the helper does not read the raw local
-  rung, a config it cannot parse reads as absent, and the handler docs still describe the bridge.
+  rung, a config it cannot parse reads as absent, a `*_resolver` in the committed config is still reported and ignored
+  rather than refused, and the handler docs still describe the bridge.
 
 ## Revisit when
 
@@ -64,8 +65,9 @@ Held today by `scripts/test_secret_resolve.py`: `test_no_fallthrough_on_failed_r
 
 Pending, to be added by [issue #1547](https://github.com/bestdan/workflow-skills/issues/1547), each with an isolated
 `HOME`: the full ladder order, with the raw local rung reached only when the three rungs above it are absent; an
-unparseable config is an error; no fall-through after a failure at the raw local rung; and the handler docs no longer
-bridging anything. Until then the current code still behaves the old way for the raw local rung.
+unparseable config is an error; a `*_resolver` in the committed config is refused; no fall-through after a failure at
+the raw local rung; and the handler docs no longer bridging anything. Until then the current code still behaves the old
+way for the raw local rung.
 
 ## Alternatives
 
