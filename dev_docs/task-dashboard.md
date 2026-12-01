@@ -1,10 +1,10 @@
 # Task dashboard
 
 A local, read-only mirror of the owner's work, ranked. A background sync
-copies Jira (through `acli`), GitHub (through `gh`) and, on a fleet instance,
-machine snapshots and Claude session state into one SQLite file. A stdlib HTTP
-server renders every page from that file, so a page never waits on the
-network. The dashboard never writes to Jira, GitHub or a session: each card
+copies Jira (through `twg` or `acli`), GitHub (through `gh`) and, on a fleet
+instance, machine snapshots and Claude session state into one SQLite file. A
+stdlib HTTP server renders every page from that file, so a page never waits on
+the network. The dashboard never writes to Jira, GitHub or a session: each card
 links to where the action happens and names the command that does it.
 
 This doc says how the dashboard is built and how to run it. The detail lives in
@@ -28,7 +28,7 @@ enabled (`sync.fleet_enabled()`). Jira can be on or off in either kind
 ## Architecture
 
 ```
-launchd agent ─┬─ Syncer thread ── sync steps ── acli / gh / claude -p ──▶ SQLite mirror
+launchd agent ─┬─ Syncer thread ── sync steps ── twg/acli/gh/claude -p ──▶ SQLite mirror
                │                                                              │
                └─ HTTP server (127.0.0.1) ◀── reads ──────────────────────────┤
                     │   ├─ POST /overlay/*, /sync, /refresh (page token)      │
@@ -64,15 +64,15 @@ Each scheduled cycle runs these steps in order (`sync.run_all`). Each step
 writes its own `sync_runs` row, so one source's failure never touches another
 source's rows or outcome:
 
-| Step                    | Kind in `sync_runs`                  | Module                                                                                                                                                             | Runs when                                            |
-| ----------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
-| Jira and my PRs         | `incremental` / `reconcile` / `full` | [`sync.py`](../scripts/task-dashboard/sync.py), [`jira_acli.py`](../scripts/task-dashboard/jira_acli.py), [`github_gh.py`](../scripts/task-dashboard/github_gh.py) | always (each half when enabled)                      |
-| GitHub fleet read       | `github_fleet`                       | [`github_fleet.py`](../scripts/task-dashboard/github_fleet.py)                                                                                                     | fleet instance                                       |
-| Workstreams             | `workstreams`                        | [`workstreams.py`](../scripts/task-dashboard/workstreams.py), [`linear_api.py`](../scripts/task-dashboard/linear_api.py)                                           | fleet instance                                       |
-| Linear issues           | `linear_issues`                      | [`linear_issues.py`](../scripts/task-dashboard/linear_issues.py), [`linear_api.py`](../scripts/task-dashboard/linear_api.py)                                       | `linear.enabled = true`                              |
-| Hook session rows       | `sessions`                           | [`sessions.py`](../scripts/task-dashboard/sessions.py)                                                                                                             | the instance ingests snapshots                       |
-| Cloud session list      | `claude_remote`                      | [`claude_remote.py`](../scripts/task-dashboard/claude_remote.py)                                                                                                   | `claude_remote.enabled = true`                       |
-| Plan ticks and outcomes | `plans`                              | [`plan_ticks.py`](../scripts/task-dashboard/plan_ticks.py), [`refresh.py`](../scripts/task-dashboard/refresh.py)                                                   | a plan is live, or a session plan expired unrecorded |
+| Step                    | Kind in `sync_runs`                  | Module                                                                                                                                                                                                                     | Runs when                                            |
+| ----------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Jira and my PRs         | `incremental` / `reconcile` / `full` | [`sync.py`](../scripts/task-dashboard/sync.py), [`jira_acli.py`](../scripts/task-dashboard/jira_acli.py), [`jira_twg.py`](../scripts/task-dashboard/jira_twg.py), [`github_gh.py`](../scripts/task-dashboard/github_gh.py) | always (each half when enabled)                      |
+| GitHub fleet read       | `github_fleet`                       | [`github_fleet.py`](../scripts/task-dashboard/github_fleet.py)                                                                                                                                                             | fleet instance                                       |
+| Workstreams             | `workstreams`                        | [`workstreams.py`](../scripts/task-dashboard/workstreams.py), [`linear_api.py`](../scripts/task-dashboard/linear_api.py)                                                                                                   | fleet instance                                       |
+| Linear issues           | `linear_issues`                      | [`linear_issues.py`](../scripts/task-dashboard/linear_issues.py), [`linear_api.py`](../scripts/task-dashboard/linear_api.py)                                                                                               | `linear.enabled = true`                              |
+| Hook session rows       | `sessions`                           | [`sessions.py`](../scripts/task-dashboard/sessions.py)                                                                                                                                                                     | the instance ingests snapshots                       |
+| Cloud session list      | `claude_remote`                      | [`claude_remote.py`](../scripts/task-dashboard/claude_remote.py)                                                                                                                                                           | `claude_remote.enabled = true`                       |
+| Plan ticks and outcomes | `plans`                              | [`plan_ticks.py`](../scripts/task-dashboard/plan_ticks.py), [`refresh.py`](../scripts/task-dashboard/refresh.py)                                                                                                           | a plan is live, or a session plan expired unrecorded |
 
 `sync.py`'s module docstring has the exact gates. Each source writes only its
 own `source` value, so the steps never overwrite each other's rows.
@@ -187,9 +187,24 @@ None of these needs the server running:
 - **`clean <view>`** is a procedure the skill runs with the owner, in
   [`references/clean.md`](../skills/task-dashboard/references/clean.md).
 
-## Jira: the two-step `acli` fetch
+## Jira: the twg and acli fetches
 
-Every Jira read is two steps ([`jira_acli.py`](../scripts/task-dashboard/jira_acli.py)):
+`jira.backend` picks the CLI once per sync run (`sync.make_jira_source`).
+`twg` and `acli` pin one. `auto`, the default, runs `twg whoami` with a 15 s
+timeout and uses twg when it answers with an account. It uses acli otherwise,
+unless acli is not installed and twg is, in which case it stays on twg so a
+lapsed login fails as auth naming `twg login --force`. Each run logs
+`sync: jira backend <name>` to stderr, with `(twg not ready)` when `auto` fell
+back.
+
+**twg** reads in one call per page
+([`jira_twg.py`](../scripts/task-dashboard/jira_twg.py)):
+`twg jira workitem query --jql … --fields …` returns every field the views
+need, flattened onto each issue, 100 issues a page, with the next page by
+cursor. The linked pass queries `key in (…)` in chunks, and a failed chunk
+fails only its own keys.
+
+**acli** reads in two steps ([`jira_acli.py`](../scripts/task-dashboard/jira_acli.py)):
 
 1. `acli jira workitem search --paginate` returns the keys.
 2. `acli jira workitem view <KEY> --json` runs once per key and returns the
@@ -292,8 +307,15 @@ key. The keys with no sane default are the ones that differ by site:
   scope. A board's id is the `boardId` inside the sprint field of an issue
   that is already in the sprint.
 - **`jira.fields.sprint`** and **`jira.fields.flagged`** are the custom-field
-  ids. Read them off `acli jira workitem view <KEY> --json`: the sprint field is
-  the array of objects carrying `boardId` and `endDate`.
+  ids. Read them off one issue, with
+  `twg --mode agent --site <jira.site> jira workitem get <KEY> --full -o json --output-summary none`
+  or `acli jira workitem view <KEY> --json`: the sprint field is the array of
+  objects carrying `boardId` and `endDate`.
+- **`jira.backend`** is `auto` (the default), `twg` or `acli`; how `auto`
+  chooses is under [Jira](#jira-the-twg-and-acli-fetches). **`jira.twg_path`**
+  and **`jira.acli_path`** name each binary, bare or absolute. Install puts
+  the directory of each one the backend can use on the agent's PATH, so a CLI
+  installed later needs a reinstall.
 - **`jira.me`**, optional, is the owner's Jira display name. When it is unset,
   every in-scope issue counts as the owner's.
 - **`jira.enabled = false`** waives all the Jira keys, for an instance with no
@@ -308,8 +330,9 @@ key. The keys with no sane default are the ones that differ by site:
 `/task-dashboard install` seeds `jira.site` and `jira.blocked_statuses` from a
 repo's `.task-config.yml` when there is one, and asks for the rest. Claude reads
 the YAML and writes the TOML, and after that the two files are independent.
-Point `jira.acli_path` at `scripts/task-dashboard/dev/fake-acli` to try the
-Jira views with no Jira.
+Point `jira.twg_path` at `scripts/task-dashboard/dev/fake-twg` with
+`jira.backend = "twg"`, or `jira.acli_path` at `dev/fake-acli`, to try the Jira
+views with no Jira.
 
 ### Linear (Now and Workstreams)
 
@@ -403,11 +426,14 @@ sqlite3 ~/.local/state/task-dashboard/dashboard.db \
 ```
 
 **Expired auth** is its own outcome, `auth_failed`. The header names the fix:
-`acli jira auth login` for Jira, or `gh auth login` for GitHub, run in the
-owner's own terminal and followed by **Sync now**. The spike did not establish
-whether acli's refresh token expires over days.
+`twg login --force` for Jira when twg is the backend, `acli jira auth login`
+when acli is (an `auto` fallback to acli names both), or `gh auth login` for
+GitHub, run in the owner's own terminal and followed by **Sync now**. There is no token fallback for twg. The
+spike did not establish whether acli's refresh token expires over days.
 
-**Plan C.** If the `view` fan-out degrades (too slow, or the failure rate rises
+**Plan C.** twg already does what Plan C was for: every field in one
+paginated call, under the OAuth login it already holds. What follows applies
+only to acli. If the `view` fan-out degrades (too slow, or the failure rate rises
 past what one serial retry covers), the fallback is Jira's REST
 `/rest/api/3/search/jql`. It returns any field in one paginated call, but needs
 its own API token, because acli's OAuth token is stored for acli alone. Nothing

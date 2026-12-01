@@ -247,7 +247,7 @@ calls, tool output or attachments.
 
 - [**task-dashboard**](skills/task-dashboard/SKILL.md) — `/task-dashboard
   install | status | sync-now | open | export | import | uninstall`. A
-  localhost-only dashboard that mirrors your Jira work (through `acli`) and
+  localhost-only dashboard that mirrors your Jira work (through `acli` or `twg`) and
   GitHub PRs (through `gh`) into SQLite and ranks it, run on macOS as a login
   LaunchAgent. Read-only toward Jira and GitHub; `/doctor` reports whether the
   agent is loaded and syncing.

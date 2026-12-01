@@ -614,7 +614,7 @@ It prints one line, already in this report's shape; quote it as is. Exit `0`
 is a `PASS`: the agent is loaded and the last successful sync is newer than
 three sync intervals. Exit `1` is a `WARN` naming each problem, and its fix where one is known — not
 loaded, a stale sync (with the last run's error, which names the login command,
-`acli jira auth login` or `gh auth login`, when it was an auth failure), or a launchd state, config or DB it could not read. Exit `3` (no plist)
+`twg login --force`, `acli jira auth login` or `gh auth login`, when it was an auth failure), or a launchd state, config or DB it could not read. Exit `3` (no plist)
 prints nothing, so it is skipped too. **Never touched by `--fix`**: reloading an
 agent or logging in to Jira is the user's call, and `/task-dashboard` owns both.
 
