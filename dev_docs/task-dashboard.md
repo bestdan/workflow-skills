@@ -331,9 +331,9 @@ The access rules are in `server.py`'s module docstring, and ingest's in
 - **Host.** Every request's `Host` must be exactly `127.0.0.1:<port>`,
   `localhost:<port>`, `<server.hostname>:<port>`, or an entry of
   `server.extra_allowed_hosts`. Anything else gets a 403. `server.hostname`
-  (default `workstreams.localhost`) is the name the printed link uses, so the
-  link stays the same across restarts and machines. It must end in
-  `.localhost`: browsers and the macOS resolver send those names only to
+  (default `workstreams.localhost`) is the name the printed link uses, a
+  readable alternative to the loopback IP. It must be `localhost` or a name
+  ending in `.localhost`: browsers and the macOS resolver send those names only to
   loopback, and nobody can register one, so allowing it gives a rebinding page
   nothing. Port 80 is refused to a normal user on macOS, so the link keeps the
   port. Loopback binding alone does not stop DNS rebinding, and

@@ -131,12 +131,15 @@ def add_run(conn, outcome, finished, error=None, kind="incremental", counts=None
 
 class ServerCase(unittest.TestCase):
     extra_hosts: list = []
+    hostname = ""
     fleet = False  # github.enabled on and github.scope "owner" when True
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "dashboard.db"
         self.cfg = make_config(extra_allowed_hosts=list(self.extra_hosts))
+        if self.hostname:
+            self.cfg["server"]["hostname"] = self.hostname
         if self.fleet:
             self.cfg["github"].update(enabled=True, scope="owner")
         self.fake = FakeSync()
@@ -222,6 +225,16 @@ class HostGuardTest(ServerCase):
         status, _ = self.post_sync(host=f"evil.example:{self.port}")
         self.assertEqual(status, 403)
         self.assertEqual(self.fake.modes, [])
+
+
+class CustomHostnameTest(ServerCase):
+    hostname = "tasks.localhost"
+
+    def test_the_configured_hostname_replaces_the_default(self):
+        status, _ = self.request("GET", "/", host=f"tasks.localhost:{self.port}")
+        self.assertEqual(status, 200)
+        status, _ = self.request("GET", "/", host=f"workstreams.localhost:{self.port}")
+        self.assertEqual(status, 403)
 
 
 class ExtraHostTest(ServerCase):
