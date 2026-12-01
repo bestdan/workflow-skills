@@ -298,12 +298,14 @@ class ParseTests(unittest.TestCase):
     def test_issue_type_and_story_points_missing_read_none(self):
         for fields in ({}, {"issuetype": "Epic", "customfield_10300": True},
                        {"issuetype": {"name": ""}, "customfield_10300": "3"}):  # fmt: skip
-            row = {"raw_json": json.dumps({"fields": fields})}
-            self.assertIsNone(views.issue_type(row))
-            self.assertIsNone(views.story_points(row))
+            with self.subTest(fields=fields):
+                row = {"raw_json": json.dumps({"fields": fields})}
+                self.assertIsNone(views.issue_type(row))
+                self.assertIsNone(views.story_points(row))
         for raw in ("not json", None, "[]"):
-            self.assertIsNone(views.issue_type({"raw_json": raw}))
-            self.assertIsNone(views.story_points({"raw_json": raw}))
+            with self.subTest(raw=raw):
+                self.assertIsNone(views.issue_type({"raw_json": raw}))
+                self.assertIsNone(views.story_points({"raw_json": raw}))
 
 
 class SourceTests(unittest.TestCase):
