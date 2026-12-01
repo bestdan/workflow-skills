@@ -60,7 +60,11 @@ VIEW_FIELDS = (
     "statuscategorychangedate",
     "issuetype",
     "customfield_10300",
+    "description",
 )
+
+# raw_json keeps this much of a description, as plain text, not its ADF.
+DESCRIPTION_CHARS = 400
 
 
 class AcliError(RuntimeError):
@@ -325,12 +329,93 @@ def _links(key: str, value: Any) -> list[dict[str, Any]]:
     return rows
 
 
+# ADF nodes with nothing to say in plain text: images, mentions, macros.
+_ADF_DROP = frozenset(
+    {
+        "media",
+        "mediaGroup",
+        "mediaSingle",
+        "mediaInline",
+        "mention",
+        "emoji",
+        "extension",
+        "bodiedExtension",
+        "inlineExtension",
+        "rule",
+    }
+)
+_ADF_BLOCKS = frozenset(
+    {
+        "paragraph",
+        "heading",
+        "blockquote",
+        "codeBlock",
+        "panel",
+        "listItem",
+        "tableRow",
+        "decisionItem",
+        "taskItem",
+    }
+)
+
+
+def _adf_lines(node: Any, out: list[str]) -> None:
+    if not isinstance(node, dict) or node.get("type") in _ADF_DROP:
+        return
+    kind = node.get("type")
+    if kind == "text":
+        text = node.get("text")
+        if isinstance(text, str):
+            out[-1] += text
+        return
+    if kind == "hardBreak":
+        out.append("")
+        return
+    start = len(out)
+    if kind in _ADF_BLOCKS:
+        out.append("")
+    for child in node.get("content") or []:
+        _adf_lines(child, out)
+    if kind == "listItem":
+        first = next((i for i in range(start, len(out)) if out[i].strip()), None)
+        if first is not None:
+            out[first] = "• " + out[first]
+    if kind in _ADF_BLOCKS:
+        out.append("")
+
+
+def adf_text(value: Any) -> str:
+    """A Jira description as plain text: ADF walked for its text, or a plain
+    string as given. One line per block, list items bulleted; images,
+    mentions and macros dropped."""
+    if isinstance(value, str):
+        lines = value.splitlines()
+    else:
+        lines = [""]
+        _adf_lines(value, lines)
+    kept = (" ".join(line.split()) for line in lines)
+    return "\n".join(line for line in kept if line)
+
+
+def excerpt(text: str, limit: int = DESCRIPTION_CHARS) -> str:
+    """The first `limit` characters, cut back to a word boundary with an
+    ellipsis when the text is longer."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    space = max(cut.rfind(" "), cut.rfind("\n"))
+    if space > 0:
+        cut = cut[:space]
+    return cut.rstrip() + "…"
+
+
 def parse_issue(raw: dict[str, Any], field_ids: dict[str, str]) -> dict[str, Any]:
     """One `view` response as `{"issue": <issues row>, "links": [<links rows>]}`.
 
     `field_ids` is the per-site `jira.fields` config (`sprint`, `flagged`). The
     issue row carries every `issues` column except `source`, `kind`, `scope`
     and `synced_at`, which the sync stamps. People are stored by display name, never account id or email.
+    raw_json holds the description as a plain-text excerpt, never its ADF.
     """
     key = raw.get("key")
     if not isinstance(key, str) or not key:
@@ -339,6 +424,10 @@ def parse_issue(raw: dict[str, Any], field_ids: dict[str, str]) -> dict[str, Any
     if not isinstance(f, dict):
         f = {}
     sprint = _active_sprint(f.get(field_ids.get("sprint", "")))
+    stored = {k: v for k, v in f.items() if k != "description"}
+    description = excerpt(adf_text(f.get("description")))
+    if description:
+        stored["description"] = description
     labels = f.get("labels")
     issue = {
         "key": key,
@@ -362,6 +451,6 @@ def parse_issue(raw: dict[str, Any], field_ids: dict[str, str]) -> dict[str, Any
         "sprint_state": sprint.get("state") if sprint else None,
         "sprint_end": _utc(sprint.get("endDate")) if sprint else None,
         "flagged": bool(f.get(field_ids.get("flagged", ""))),
-        "raw_json": json.dumps({"key": key, "fields": f}, sort_keys=True),
+        "raw_json": json.dumps({"key": key, "fields": stored}, sort_keys=True),
     }
     return {"issue": issue, "links": _links(key, f.get("issuelinks"))}

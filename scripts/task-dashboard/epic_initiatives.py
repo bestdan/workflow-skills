@@ -173,6 +173,7 @@ def _epic_summary(
                 "points": views.story_points(kid),
                 "ignored": m.is_ignored(kid),
                 "blocked_by_signals": bool(signals),
+                **_card_facts(kid),
             }
         )
         if done:
@@ -188,6 +189,7 @@ def _epic_summary(
                 "status": link.get("linked_status_name"),
                 "status_category": link.get("linked_status_category"),
                 "priority": row.get("priority"),
+                **_card_facts(row),
             }
     graph = epic_graph.build(tasks, edges, outside)
     by_category = {"new": 0, "indeterminate": 0, "done": 0}
@@ -208,6 +210,20 @@ def _epic_summary(
         "chain_depth": graph["chain_depth"],
         "cyclic": graph["cyclic"],
         "graph": graph,
+    }
+
+
+def _card_facts(row: dict[str, Any]) -> dict[str, Any]:
+    """What a task's hover card shows beyond the graph's own fields; empty
+    for an outside blocker the mirror holds no row for."""
+    return {
+        "issue_type": views.issue_type(row),
+        "assignee": row.get("assignee"),
+        "labels": score.labels_of(row),
+        "due_date": row.get("due_date"),
+        "created": row.get("created"),
+        "updated": row.get("updated"),
+        "description": views.description(row),
     }
 
 

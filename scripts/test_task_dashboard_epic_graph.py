@@ -473,6 +473,36 @@ class Page(unittest.TestCase):
         self.assertNotIn("INI-1", out)
         self.assertNotIn("EP-1", out)
 
+    def test_hover_card_carries_each_nodes_facts_escaped(self):
+        fields = {
+            "issuetype": {"name": "Task"},
+            "customfield_10300": 3,
+            "description": "Fix <b>this</b> & that",
+        }
+        self.conn.execute(
+            "UPDATE issues SET raw_json = ?, assignee = ?, labels = ?, due_date = ?,"
+            " created = ?, updated = ? WHERE key = 'T-2'",
+            (json.dumps({"fields": fields}), "Pat <Ex>", '["x&y"]', "2026-12-10",
+             "2026-11-01T09:00:00Z", "2026-11-28T10:00:00Z"),
+        )  # fmt: skip
+        self.conn.commit()
+        page = self.render(initiative="INI-1", epic="EP-1")
+        keys = re.findall(r'<div class="eg-hc" id="eg-hc-([^"]+)"', page)
+        self.assertEqual(sorted(keys), sorted(self.nodes("EP-1")))
+        card = page.split('id="eg-hc-T-2"')[1].split('<div class="eg-hc" ')[0]
+        for want in ("T-2 · Task", "t2", "Pat &lt;Ex&gt;", "Medium", "3 points",
+                     "Labels: x&amp;y", "Due 2026-12-10", "Blocked by: OUT-1, T-1",
+                     "Unlocks 0", "Created 2026-11-01 · Updated 2026-11-28",
+                     "Fix &lt;b&gt;this&lt;/b&gt; &amp; that"):  # fmt: skip
+            self.assertIn(want, card)
+        self.assertNotIn("<b>this", page)
+        self.assertIn('aria-describedby="eg-hc-T-2"', page)
+        self.assertIn("Unlocks 1", page.split('id="eg-hc-T-1"')[1])
+        stub = page.split('id="eg-hc-OUT-1"')[1].split('<div class="eg-hc" ')[0]
+        self.assertIn("Outside this epic", stub)
+        self.assertIn("Unassigned", stub)
+        self.assertNotIn("<title>", page)
+
     def test_layout_stacks_rows_down_and_sizes_by_points(self):
         g = epic_graph.build(
             [task("A"), task("B", points=8), task("C")], [("A", "B"), ("A", "C")]

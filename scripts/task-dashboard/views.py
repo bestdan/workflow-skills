@@ -474,6 +474,13 @@ def story_points(issue: dict[str, Any]) -> "float | int | None":
     return points
 
 
+def description(issue: dict[str, Any]) -> "str | None":
+    """The plain-text description excerpt jira_acli.parse_issue stores in
+    raw_json; None before a full sync has fetched descriptions."""
+    text = _raw_fields(issue).get("description")
+    return text if isinstance(text, str) and text else None
+
+
 def epic_name(issue: dict[str, Any]) -> "str | None":
     """The parent's summary, which every `view` response carries.
 
