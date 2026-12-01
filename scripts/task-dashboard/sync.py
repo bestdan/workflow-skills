@@ -242,9 +242,8 @@ def make_jira_source(
         ready = jira_twg.twg_ready(
             twg, jira.get("site") or "", runner or jira_twg.run_twg
         )
-        twg_only = not executable_path(
-            str(jira["acli_path"]), which
-        ) and executable_path(twg, which)
+        acli_ok = bool(executable_path(str(jira["acli_path"]), which))
+        twg_only = not acli_ok and bool(executable_path(twg, which))
         backend = "twg" if ready or twg_only else "acli"
     if backend == "twg":
         return (
