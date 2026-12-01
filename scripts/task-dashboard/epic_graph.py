@@ -216,8 +216,9 @@ def _order_rows(
     order, keeping the ordering with the fewest crossings. One start is not
     enough: a node sometimes has to jump past several others at once, which
     no single sweep or swap does. Of an ordering and its mirror image, the
-    one nearer key order wins. Returns the rows of keys, the same rows with
-    the slots in place, and each long edge's slots from top to bottom.
+    one whose rows compare smaller wins: the first row that differs decides,
+    by key string order. Returns the rows of keys, the same rows with the
+    slots in place, and each long edge's slots from top to bottom.
     """
     level = dict(row)
     unit: set[tuple[str, str]] = set()
@@ -258,7 +259,8 @@ def _order_rows(
 
 def _real(lanes: list[list[str]]) -> list[list[str]]:
     """The rows without their slots. Also the tie-break between an ordering
-    and its mirror image, which cross the same edges: rows nearer key order."""
+    and its mirror image, which cross the same edges: the smaller row listing
+    wins, decided by the first row that differs."""
     return [[k for k in keys if SLOT not in k] for keys in lanes]
 
 

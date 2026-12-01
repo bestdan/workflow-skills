@@ -222,9 +222,9 @@ class Ordering(unittest.TestCase):
         self.assertEqual(graph["rows"], [["R-1", "R-2"], ["R-4", "R-3"]])
 
     def test_ip_998_shape_lays_out_with_no_crossings(self):
-        # A reported epic: one key-order tie and a parentless stub put the
-        # start of the right-hand long edge on the left, so it crossed the
-        # left-hand long edge. Getting out takes a jump past two neighbours.
+        # A key-order tie and a parentless stub start the right-hand long
+        # edge on the left of the other long edge; uncrossing them takes a
+        # jump past two neighbours.
         graph = epic_graph.build([task(k) for k in IP_998_TASKS], IP_998_EDGES)
         self.assertEqual(crossings(graph), 0)
         row2 = graph["rows"][2]
