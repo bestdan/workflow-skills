@@ -458,14 +458,17 @@ CSS = """
 .eg-svg.tracing .eg-node:not(.lit), .eg-svg.tracing .eg-edge:not(.lit) { opacity:.2; }
 .eg-edge.lit path { stroke:var(--fg); stroke-width:2; }
 .eg-edge.lit circle { fill:var(--fg); }
-.eg-hc { position:fixed; z-index:20; max-width:340px; padding:8px 10px;
+.eg-hc { position:fixed; z-index:20; max-width:min(480px, calc(100vw - 16px)); padding:8px 10px;
   background:var(--card); border:1px solid var(--line); border-radius:6px;
   box-shadow:0 4px 14px rgba(0,0,0,.18); font-size:12px; pointer-events:none; }
 .eg-hc[hidden] { display:none; }
 .eg-hc-head { color:var(--accent); font-weight:600; }
 .eg-hc-sum { font-weight:600; margin:2px 0 4px; }
 .eg-hc-row { color:var(--muted); }
-.eg-hc-desc { margin-top:6px; white-space:pre-line; }
+.eg-hc-desc { margin-top:6px; white-space:pre-line; line-height:1.45;
+  max-height:16em; overflow:hidden; }
+.eg-hc-desc.eg-clip { -webkit-mask-image:linear-gradient(#000 70%, transparent);
+  mask-image:linear-gradient(#000 70%, transparent); }
 """
 
 # Hover over a task, or keyboard focus on its link, dims all but its
@@ -504,13 +507,19 @@ JS = """
     var card = document.getElementById('eg-hc-' + node.getAttribute('data-key'));
     var box = node.querySelector('.eg-box');
     if (!card || !box) return;
+    card.style.left = '0px';
+    card.style.top = '0px';
     card.hidden = false;
+    var desc = card.querySelector('.eg-hc-desc');
+    if (desc) desc.classList.toggle('eg-clip', desc.scrollHeight > desc.clientHeight + 1);
     var r = box.getBoundingClientRect(), w = card.offsetWidth, h = card.offsetHeight;
+    var vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
     var left = r.right + 8;
-    if (left + w > window.innerWidth - 8) left = r.left - w - 8;
-    var top = Math.min(r.top, window.innerHeight - h - 8);
-    card.style.left = Math.max(8, left) + 'px';
-    card.style.top = Math.max(8, top) + 'px';
+    if (left + w > vw - 8) left = r.left - w - 8;
+    left = Math.max(8, Math.min(left, vw - w - 8));
+    var top = Math.max(8, Math.min(r.top, vh - h - 8));
+    card.style.left = left + 'px';
+    card.style.top = top + 'px';
   }
   function clear(svg) {
     hideCards();
