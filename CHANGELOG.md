@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.239.0] - 2026-12-01
+
+### Features
+
+- show points on Epic graph boxes, ↓N at fan-outs [N/A] (#1623) (0d983b65)
+
 ## [2.238.0] - 2026-12-01
 
 ### Features
