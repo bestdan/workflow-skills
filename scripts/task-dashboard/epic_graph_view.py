@@ -36,6 +36,8 @@ FIXED_W = 170
 MIN_W = 130
 MAX_W = 250
 PER_POINT = 12
+# A long edge's pass-through column.
+SLOT_W = 12
 # A chain at least this deep is highlighted on its card.
 DEEP_CHAIN = 8
 # A task holding up at least this many open items has its ↓N emphasised.
@@ -319,16 +321,19 @@ def _row(bits: "list[Any]") -> str:
 def layout(g: dict[str, Any]) -> tuple[dict[str, tuple[int, int, int]], int, int]:
     """Each node's (x, y, width), and the drawing's width and height.
 
-    Rows stack down from the top; each row is centred in the widest one.
+    Rows stack down from the top; each row is centred in the widest one. A
+    long edge's pass-through slot takes a narrow column of its own.
     """
     widths = {n["key"]: _width(n["points"]) for n in g["nodes"]}
+    for lane in g["lanes"]:
+        widths.update((k, SLOT_W) for k in lane if k not in widths)
     row_w = [
         sum(widths[k] for k in row) + COL_GAP * max(0, len(row) - 1)
-        for row in g["rows"]
+        for row in g["lanes"]
     ]
     inner = max(row_w, default=0)
     pos: dict[str, tuple[int, int, int]] = {}
-    for r, row in enumerate(g["rows"]):
+    for r, row in enumerate(g["lanes"]):
         x = GUTTER + (inner - row_w[r]) // 2
         y = PAD + r * (NODE_H + ROW_GAP)
         for k in row:
@@ -354,14 +359,16 @@ def svg(m: views.Mirror, g: dict[str, Any]) -> str:
         )
     for edge in g["edges"]:
         x1, y1, w1 = pos[edge["from"]]
+        d = f"M{x1 + w1 // 2} {y1 + NODE_H}"
+        for slot in edge["via"]:
+            x, y, w = pos[slot]
+            d += f" V{y - ROW_GAP // 2} H{x + w // 2} V{y + NODE_H}"
         x2, y2, w2 = pos[edge["to"]]
-        sx, sy = x1 + w1 // 2, y1 + NODE_H
         tx, ty = x2 + w2 // 2, y2
-        mid = ty - ROW_GAP // 2
         cls = "eg-edge eg-broken" if edge["broken"] else "eg-edge"
         parts.append(
             f'<g class="{cls}" data-from="{_e(edge["from"])}" data-to="{_e(edge["to"])}">'
-            f'<path d="M{sx} {sy} V{mid} H{tx} V{ty - 3}"/>'
+            f'<path d="{d} V{ty - ROW_GAP // 2} H{tx} V{ty - 3}"/>'
             f'<circle cx="{tx}" cy="{ty - 3}" r="3"/></g>'
         )
     for n in g["nodes"]:
