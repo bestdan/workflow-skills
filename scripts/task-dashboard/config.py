@@ -120,7 +120,7 @@ DEFAULTS: dict[str, Any] = {
             "est:2": 45,
         }
     },
-    # The Epic graph overview (epic_graph_view.py) groups initiatives by Jira
+    # The Initiatives overview (epic_graph_view.py) groups initiatives by Jira
     # space: `spaces` lists the project keys shown first, in order, and every
     # other space follows under "Other spaces". `space_names` labels a key's
     # heading; the mirror holds no space names, so an unlabelled key shows

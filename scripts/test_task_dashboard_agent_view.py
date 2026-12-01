@@ -431,11 +431,11 @@ class JiraParityTests(Case):
             views_,
             [
                 "now", "stale", "board", "waiting-on-me", "waiting-on", "epics",
-                "epic-graph",
+                "initiatives",
             ],
         )  # fmt: skip
         # The epic graph's page draws graphs, not lanes: EpicGraphTests covers it.
-        for view in [v for v in views_ if v != "epic-graph"]:
+        for view in [v for v in views_ if v != "initiatives"]:
             self.assert_parity(self.cfg, view, stale_fx.NOW)
             off = include.Include(view, frozenset({"other"}), "url")
             self.assert_parity(self.cfg, view, stale_fx.NOW, off)
@@ -497,7 +497,7 @@ class EpicGraphTests(Case):
 
     def build(self, initiative=None):
         return agent_view.build(
-            self.conn, self.cfg, "epic-graph", stale_fx.NOW, initiative=initiative
+            self.conn, self.cfg, "initiatives", stale_fx.NOW, initiative=initiative
         )
 
     def test_the_initiative_with_most_open_work_has_its_levels_and_states(self):
@@ -540,19 +540,19 @@ class EpicGraphTests(Case):
             self.build("NOPE-1")
 
     def test_tickets_off_is_one_off_lane_and_all_marks_them_filtered(self):
-        off = include.Include("epic-graph", frozenset({"other"}), "url")
-        doc = agent_view.build(self.conn, self.cfg, "epic-graph", stale_fx.NOW, off)
+        off = include.Include("initiatives", frozenset({"other"}), "url")
+        doc = agent_view.build(self.conn, self.cfg, "initiatives", stale_fx.NOW, off)
         [lane] = doc["lanes"]
         self.assertEqual((lane["off"], lane["count"], lane["items"]), (True, 0, []))
         doc = agent_view.build(
-            self.conn, self.cfg, "epic-graph", stale_fx.NOW, off, show_all=True
+            self.conn, self.cfg, "initiatives", stale_fx.NOW, off, show_all=True
         )
         self.assertEqual({i["hidden"] for i in doc["lanes"][0]["items"]}, {"filtered"})
 
     def test_absent_without_jira(self):
         cfg = copy.deepcopy(self.cfg)
         cfg["jira"]["enabled"] = False
-        self.assertNotIn("epic-graph", agent_view.available(cfg))
+        self.assertNotIn("initiatives", agent_view.available(cfg))
 
 
 class CliTests(Case):
@@ -637,7 +637,7 @@ class CliTests(Case):
     def test_an_unknown_view_or_group_exits_2(self):
         self.assertEqual(self.run_cli("view", "nope")[0], 2)
         self.assertEqual(self.run_cli("view", "stale", "--include", "bogus")[0], 2)
-        code, _, err = self.run_cli("view", "epic-graph", "--initiative", "NOPE-1")
+        code, _, err = self.run_cli("view", "initiatives", "--initiative", "NOPE-1")
         self.assertEqual(code, 2)
         self.assertIn("no initiative 'NOPE-1'", err)
 

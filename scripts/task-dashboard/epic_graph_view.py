@@ -1,4 +1,4 @@
-"""The Epic graph tab, in three levels: every initiative as a card, one
+"""The Initiatives tab, in three levels: every initiative as a card, one
 initiative's epics as cards, and one epic's open tasks as a top-down blocking
 graph drawn in inline SVG.
 
@@ -84,7 +84,7 @@ def _clip(text: str, width: int) -> str:
 
 def render(m: views.Mirror, inc: include.Include) -> str:
     if not inc.has(views.TICKETS):
-        return views._lane("epic-graph", None, [], "", views.TICKETS, inc)
+        return views._lane("initiatives", None, [], "", views.TICKETS, inc)
     model = epic_initiatives.build(m)
     window = model["done_window_days"]
     groups = _groups(model)
@@ -291,7 +291,7 @@ def _kept(query: "dict[str, list[str]]", *drop: str) -> list[tuple[str, str]]:
 
 
 def _href(pairs: list[tuple[str, str]]) -> str:
-    return "?" + urlencode(pairs, safe=",") if pairs else "/epic-graph"
+    return "?" + urlencode(pairs, safe=",") if pairs else "/initiatives"
 
 
 def _epic_href(

@@ -480,7 +480,7 @@ def fetch(
             _view(jira, changed, fetched, failed)
 
     # Parent pass: two levels of `parent` above every in-scope or linked row,
-    # and no further, so the Epic graph can place an epic under its initiative.
+    # and no further, so the Initiatives tab can place an epic under its initiative.
     def parent_of(key: str) -> "str | None":
         if key in fetched:
             return fetched[key]["issue"]["parent_key"]

@@ -38,7 +38,7 @@ count from today); and in Plan `plan`, the live plan less its entries, with
 `counts` of its entries per state, or null when none is live, and then
 `no_plan`, the page's line saying so and how to make one.
 
-`epic-graph` is one initiative's epics (epic_initiatives.py): the one
+`initiatives` is one initiative's epics (epic_initiatives.py): the one
 `initiative` names, else the one with the most open epic tasks. Each epic is a
 lane, largest open work first, carrying its `epic` summary (counts, chain
 depth, `waits_on`, `cyclic`) and its `levels`, the graph's rows of keys from
@@ -84,7 +84,7 @@ PATHS = {
     "waiting-on-me": "/waiting-on-me",
     "waiting-on": "/waiting-on",
     "epics": "/epics",
-    "epic-graph": "/epic-graph",
+    "initiatives": "/initiatives",
 }
 
 Item = dict[str, Any]
@@ -98,7 +98,7 @@ def available(cfg: dict[str, Any]) -> list[str]:
     """The views this instance's nav names, in PATHS order."""
     hidden = views.hidden_tabs(cfg)
     if not sync.jira_enabled(cfg):
-        hidden.add(PATHS["epic-graph"])
+        hidden.add(PATHS["initiatives"])
     return [v for v, path in PATHS.items() if path not in hidden]
 
 
@@ -546,7 +546,7 @@ def _epic_graph(ctx: "Ctx") -> list[dict[str, Any]]:
             }
         )
     if not ctx.inc.has(views.TICKETS):
-        return _one_off_lane("epic-graph", "Epic graph", out)
+        return _one_off_lane("initiatives", "Initiatives", out)
     return out
 
 
@@ -561,7 +561,7 @@ BUILDERS: dict[str, Callable[["Ctx"], list[dict[str, Any]]]] = {
     "waiting-on-me": _waiting_on_me,
     "waiting-on": _waiting_on,
     "epics": _epics,
-    "epic-graph": _epic_graph,
+    "initiatives": _epic_graph,
 }
 
 
@@ -648,7 +648,7 @@ def build(
     initiative: "str | None" = None,
 ) -> dict[str, Any]:
     """The view's document. Raises ViewError for a view the nav leaves out or
-    an `initiative` the mirror has none of (only epic-graph reads it), and
+    an `initiative` the mirror has none of (only initiatives reads it), and
     fleet_now.ModeError for an unknown `mode`, which only Now reads."""
     if view not in available(cfg):
         raise ViewError(
