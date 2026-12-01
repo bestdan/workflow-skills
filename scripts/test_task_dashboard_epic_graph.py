@@ -8,6 +8,7 @@ model reads a views.Mirror over a seeded temporary database. Needs Python
 """
 
 import json
+import re
 import sys
 import tempfile
 import time
@@ -23,7 +24,9 @@ sys.path.insert(0, str(ROOT / "scripts" / "task-dashboard"))
 import config  # type: ignore[import-not-found]  # noqa: E402
 import db  # type: ignore[import-not-found]  # noqa: E402
 import epic_graph  # type: ignore[import-not-found]  # noqa: E402
+import epic_graph_view  # type: ignore[import-not-found]  # noqa: E402
 import epic_initiatives  # type: ignore[import-not-found]  # noqa: E402
+import include  # type: ignore[import-not-found]  # noqa: E402
 import views  # type: ignore[import-not-found]  # noqa: E402
 
 
@@ -332,6 +335,97 @@ class Initiatives(unittest.TestCase):
         )
         self.assertEqual(ep1["doing"] + ep1["to_do"], ep1["open"])
         self.assertEqual(ep1["chain_depth"], 2)
+
+
+class Page(unittest.TestCase):
+    """The Epic graph tab over the Initiatives fixture, plus OUT-1, an
+    outside blocker of T-2."""
+
+    tearDown = Initiatives.tearDown
+
+    def setUp(self):
+        Initiatives.setUp(self)  # type: ignore[arg-type]
+        self.conn.execute(
+            "INSERT INTO links (issue_key, linked_key, link_type, direction,"
+            " linked_status_category) VALUES ('T-2', 'OUT-1', 'Blocks', 'inward',"
+            " 'new')"
+        )
+        self.conn.commit()
+        self.page = views.render("/epic-graph", self.conn, CFG, NOW)
+
+    def nodes(self):
+        """(epic, task) -> the task node's classes; T-1 is also EP-2's stub."""
+        out = {}
+        for section in self.page.split('<section class="eg-graph" data-epic="')[1:]:
+            epic = section.split('"', 1)[0]
+            for cls, key in re.findall(
+                r'<g class="(eg-node[^"]*)" data-key="([^"]+)">', section
+            ):
+                out[(epic, key)] = cls.split()
+        return out
+
+    def test_one_svg_per_epic_and_only_the_first_shown(self):
+        sections = re.findall(
+            r'<section class="eg-graph" data-epic="([^"]+)"( hidden)?>', self.page
+        )
+        self.assertEqual([k for k, _ in sections], ["EP-1", "EP-2", "EP-9"])
+        self.assertEqual([h for _, h in sections], ["", " hidden", " hidden"])
+        self.assertEqual(self.page.count("<svg "), 3)
+
+    def test_ready_outline_on_ready_tasks_only(self):
+        nodes = self.nodes()
+        ready = sorted(k for k, cls in nodes.items() if "eg-ready" in cls)
+        self.assertEqual(ready, [("EP-1", "T-1"), ("EP-9", "V-1")])
+        self.assertIn("eg-blocked", nodes[("EP-1", "T-2")])
+        self.assertIn("eg-started", nodes[("EP-1", "T-3")])
+        self.assertIn("ignored", nodes[("EP-1", "T-3")])
+
+    def test_outside_blocker_is_a_dashed_stub(self):
+        nodes = self.nodes()
+        self.assertEqual(nodes[("EP-1", "OUT-1")], ["eg-node", "eg-stub"])
+        self.assertEqual(nodes[("EP-2", "T-1")], ["eg-node", "eg-stub"])
+        self.assertIn(".eg-stub .eg-box { fill:var(--bg); stroke-dasharray",
+                      epic_graph_view.CSS)  # fmt: skip
+
+    def test_unattached_notice_and_cards(self):
+        self.assertIn("1 epic in the mirror have no known initiative", self.page)
+        self.assertIn("Unattached epics (1)", self.page)
+        cards = re.findall(r'<div class="eg-card[^"]*" data-epic="([^"]+)"', self.page)
+        self.assertEqual(cards, ["EP-1", "EP-2", "EP-9"])
+
+    def test_card_text_and_jira_links(self):
+        card = self.page.split('data-epic="EP-1"')[1].split('<div class="eg-card')[0]
+        self.assertIn("4 tasks · 1 done in the last 14 days · 1 doing · 2 to do", card)
+        self.assertIn("1 ready · 1 blocked", card)
+        self.assertIn(
+            '<a href="https://example.invalid/browse/EP-1" target="_blank"'
+            ' rel="noopener" class="ref">EP-1</a>',
+            card,
+        )
+        ep2 = self.page.split('data-epic="EP-2"')[1].split('<div class="eg-card')[0]
+        self.assertIn("waits on T-1 (EP-1)", ep2)
+        self.assertIn(
+            '<a href="https://example.invalid/browse/T-1" target="_blank"',
+            self.page,
+        )
+
+    def test_unknown_initiative_falls_back_and_says_so(self):
+        m = views.Mirror(self.conn, CFG, NOW)
+        m.query = {"initiative": ["NOPE-1"]}
+        page = epic_graph_view.render(m, include.everything("epic-graph"))
+        self.assertIn("No initiative NOPE-1 in the mirror.", page)
+        self.assertIn('data-epic="EP-1"', page)
+
+    def test_layout_stacks_rows_down_and_sizes_by_points(self):
+        g = epic_graph.build(
+            [task("A"), task("B", points=8), task("C")], [("A", "B"), ("A", "C")]
+        )
+        pos, _, height = epic_graph_view.layout(g)
+        self.assertLess(pos["A"][1], pos["B"][1])
+        self.assertEqual(pos["B"][1], pos["C"][1])
+        self.assertGreater(pos["B"][2], epic_graph_view.MIN_W)
+        self.assertEqual(pos["C"][2], epic_graph_view.FIXED_W)
+        self.assertGreater(height, 2 * epic_graph_view.NODE_H)
 
 
 if __name__ == "__main__":

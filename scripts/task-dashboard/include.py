@@ -82,6 +82,7 @@ VIEWS = (
     "board",
     "stale",
     "epics",
+    "epic-graph",
     "health",
 )
 
