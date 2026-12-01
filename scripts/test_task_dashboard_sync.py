@@ -1171,13 +1171,27 @@ class BackendFactoryTests(unittest.TestCase):
         self.assertEqual(name, "twg")
 
     def test_auto_falls_back_to_acli(self):
+        both = {"acli": "/bin/sh", "twg": "/bin/sh"}.get
         for whoami in ((1, "", "not signed in"), (127, "", "twg not found")):
             with self.subTest(rc=whoami[0]):
                 source, name = sync.make_jira_source(
-                    backend_config("auto"), FakeTwg(whoami=whoami)
+                    backend_config("auto"), FakeTwg(whoami=whoami), both
                 )
                 self.assertIsInstance(source, sync.JiraSource)
                 self.assertEqual(name, "acli")
+
+    def test_auto_stays_on_twg_when_acli_is_not_installed(self):
+        logged_out = FakeTwg(whoami=(1, "", "not signed in"))
+        source, name = sync.make_jira_source(
+            backend_config("auto"), logged_out, {"twg": "/bin/sh"}.get
+        )
+        self.assertIsInstance(source, jira_twg.TwgJiraSource)
+        self.assertEqual(name, "twg")
+
+    def test_auto_with_neither_installed_falls_back_to_acli(self):
+        logged_out = FakeTwg(whoami=(127, "", "twg not found"))
+        _, name = sync.make_jira_source(backend_config("auto"), logged_out, {}.get)
+        self.assertEqual(name, "acli")
 
     def test_pinned_acli_makes_no_twg_call(self):
         runner = FakeTwg()
@@ -1414,6 +1428,13 @@ class FakeTwgTests(unittest.TestCase):
         self.assertEqual(
             self.query("SELECT outcome FROM sync_runs"), [("auth_failed",)]
         )
+
+    def test_auto_logged_out_without_acli_names_the_twg_login(self):
+        self.write_config('backend = "auto"')
+        r = self.sync("full", FAKE_TWG_MODE="auth_fail")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("twg login --force", r.stderr)
+        self.assertNotIn("acli not found", r.stderr)
 
     def test_auto_picks_twg_when_it_is_logged_in(self):
         self.write_config('backend = "auto"')
