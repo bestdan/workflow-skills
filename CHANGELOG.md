@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.236.0] - 2026-12-01
+
+### Features
+
+- widen the Epic graph hover card for descriptions [#1616] (#1617) (7841bf79)
+
 ## [2.235.0] - 2026-12-01
 
 ### Features
