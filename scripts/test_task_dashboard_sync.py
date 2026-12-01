@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "scripts" / "task-dashboard"
 FIXTURES = PKG / "fixtures" / "acli"
 FAKE_ACLI = PKG / "dev" / "fake-acli"
+FAKE_TWG = PKG / "dev" / "fake-twg"
 
 # sync.py imports its siblings as top-level modules, as dashboard.py arranges.
 sys.path.insert(0, str(PKG))
@@ -1334,6 +1335,92 @@ class FakeAcliTests(unittest.TestCase):
         r = self.sync("full")
         self.assertEqual(r.returncode, 2)
         self.assertIn("jira.site", r.stderr)
+
+
+class FakeTwgTests(unittest.TestCase):
+    """dashboard.py sync end to end, against dev/fake-twg."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.tmp = Path(self._td.name)
+        self.cfg = self.tmp / "config.toml"
+        self.db = self.tmp / "d.db"
+        self.write_config('backend = "twg"')
+
+    def write_config(self, backend_line):
+        self.cfg.write_text(
+            "[jira]\n"
+            'site = "example.invalid"\n'
+            "board_ids = [40]\n"
+            f"{backend_line}\n"
+            f'twg_path = "{FAKE_TWG}"\n'
+            f'acli_path = "{self.tmp / "no-such-acli"}"\n'
+            "[jira.fields]\n"
+            'sprint = "customfield_10303"\n'
+            'flagged = "customfield_10007"\n'
+            "[github]\n"
+            "enabled = false\n"
+        )
+
+    def sync(self, mode, **env):
+        full_env = {**os.environ, **env}
+        if "FAKE_TWG_MODE" not in env:
+            full_env.pop("FAKE_TWG_MODE", None)
+        return subprocess.run(
+            [sys.executable, str(PKG / "dashboard.py"), "sync", "--mode", mode,
+             "--db", str(self.db), "--config", str(self.cfg)],
+            capture_output=True, text=True, env=full_env, timeout=120,
+        )  # fmt: skip
+
+    def query(self, sql):
+        conn = sqlite3.connect(self.db)
+        try:
+            return conn.execute(sql).fetchall()
+        finally:
+            conn.close()
+
+    def test_full_pages_and_resolves_linked_blockers(self):
+        r = self.sync("full")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sync: jira backend twg", r.stderr)
+        keys = {k for (k,) in self.query("SELECT key FROM issues")}
+        self.assertLessEqual({"DEMO-107", "DEMO-108"}, keys, "second page")
+        self.assertIn("DEMO-105", keys, "linked pass")
+        self.assertEqual(
+            self.query("SELECT issue_key, linked_key FROM links WHERE link_type = 'Blocks'"
+                       " ORDER BY linked_key"),
+            [("DEMO-107", "DEMO-105"), ("DEMO-107", "DEMO-106")],
+        )  # fmt: skip
+        self.assertEqual(self.query("SELECT id FROM sprints"), [(504,)])
+        self.assertEqual(
+            self.query("SELECT kind, outcome, failed_keys FROM sync_runs"),
+            [("full", "ok", "[]")],
+        )
+
+    def test_incremental_after_full(self):
+        self.assertEqual(self.sync("full").returncode, 0)
+        r = self.sync("incremental")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(
+            self.query("SELECT kind, outcome FROM sync_runs ORDER BY id"),
+            [("full", "ok"), ("incremental", "ok")],
+        )
+
+    def test_auth_fail_records_auth_failed(self):
+        r = self.sync("full", FAKE_TWG_MODE="auth_fail")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("twg login --force", r.stderr)
+        self.assertEqual(
+            self.query("SELECT outcome FROM sync_runs"), [("auth_failed",)]
+        )
+
+    def test_auto_picks_twg_when_it_is_logged_in(self):
+        self.write_config('backend = "auto"')
+        r = self.sync("full")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sync: jira backend twg", r.stderr)
+        self.assertEqual(self.query("SELECT outcome FROM sync_runs"), [("ok",)])
 
 
 class JiraDisabledTests(SyncCase):

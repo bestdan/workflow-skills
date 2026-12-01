@@ -221,6 +221,30 @@ class ResolveToolsTest(unittest.TestCase):
         self.assertEqual(looked, ["uv"])
         self.assertEqual(si.search_path(tools).split(":")[0], "/bin")
 
+    def test_a_pinned_twg_needs_only_twg(self):
+        twg = str(PKG / "dev" / "fake-twg")
+        cfg = self.cfg(gh=False)
+        cfg["jira"]["backend"] = "twg"
+        tools = si.resolve_tools(cfg, {"uv": "/bin/sh", "twg": twg}.get)
+        self.assertEqual((tools.twg, tools.acli), (twg, ""))
+        self.assertIn(str(Path(twg).parent), si.search_path(tools).split(":"))
+        with self.assertRaisesRegex(si.InstallError, "jira.twg_path 'twg'"):
+            si.resolve_tools(cfg, {"uv": "/bin/sh", "acli": "/bin/sh"}.get)
+
+    def test_auto_needs_either_jira_tool(self):
+        twg = str(PKG / "dev" / "fake-twg")
+        acli = str(PKG / "dev" / "fake-acli")
+        cfg = self.cfg(gh=False)
+        cfg["jira"]["backend"] = "auto"
+        only_twg = si.resolve_tools(cfg, {"uv": "/bin/sh", "twg": twg}.get)
+        self.assertEqual((only_twg.twg, only_twg.acli), (twg, ""))
+        only_acli = si.resolve_tools(cfg, {"uv": "/bin/sh", "acli": acli}.get)
+        self.assertEqual((only_acli.twg, only_acli.acli), ("", acli))
+        with self.assertRaisesRegex(
+            si.InstallError, "jira.twg_path 'twg' nor jira.acli_path 'acli'"
+        ):
+            si.resolve_tools(cfg, {"uv": "/bin/sh"}.get)
+
     def test_a_versioned_mise_install_becomes_its_shim(self):
         with tempfile.TemporaryDirectory() as d:
             mise = Path(d) / "mise"
@@ -307,6 +331,17 @@ class PlanTest(Home):
         self.assertEqual(len(warning), 1, p.notes)
         self.assertIn(versioned, warning[0])
         self.assertIn('jira.acli_path = "acli"', warning[0])
+
+    def test_a_versioned_mise_twg_path_warns_only_when_twg_can_run(self):
+        self.cfg["jira"]["twg_path"] = (
+            "/Users/me/.local/share/mise/installs/twg/1.4.4/bin/twg"
+        )
+        for backend, warns in (("auto", True), ("twg", True), ("acli", False)):
+            with self.subTest(backend=backend):
+                self.cfg["jira"]["backend"] = backend
+                p = si.plan(self.cfg, home=self.home, tools=self.tools, uid=501)
+                warning = [n for n in p.notes if n.startswith("WARNING: jira.twg_path")]
+                self.assertEqual(bool(warning), warns)
 
     def test_a_plain_or_shim_acli_path_does_not_warn(self):
         for path in (
@@ -1069,14 +1104,14 @@ class InstalledPathsTest(unittest.TestCase):
         self.assertIn("uv is not on PATH", err)
         self.assertFalse(si.launcher_path(self.home).exists())
 
-    def test_install_refuses_without_acli_with_exit_2(self):
+    def test_install_refuses_without_a_jira_tool_with_exit_2(self):
         bindir = self.home / "uv-only"
         bindir.mkdir()
         (bindir / "uv").write_text("#!/bin/sh\n")
         (bindir / "uv").chmod(0o755)
         rc, err = self.install_cli([bindir])
         self.assertEqual(rc, 2)
-        self.assertIn("jira.acli_path 'acli' does not resolve", err)
+        self.assertIn("neither jira.twg_path 'twg' nor jira.acli_path 'acli'", err)
         self.assertFalse(si.launcher_path(self.home).exists())
 
     def test_uninstall_reports_the_agents_paths_and_refuses_off_macos(self):
