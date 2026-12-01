@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.228.0] - 2026-12-01
+
+### Features
+
+- epic graph core model [#1590] (#1597) (ff35df2e)
+
 ## [2.227.0] - 2026-12-01
 
 ### Features
