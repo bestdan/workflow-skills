@@ -286,6 +286,27 @@ class ParseTests(unittest.TestCase):
         self.assertIs(row["issue"]["flagged"], True)
         self.assertEqual(row["issue"]["sprint_state"], "active")
 
+    def test_issue_type_and_story_points_read_back(self):
+        issue = load("derived-query-links-both-ways.json")["data"]["issues"][0]
+        issue = copy.deepcopy(issue)
+        issue["issuetype"] = {"name": "Epic"}
+        issue["customfield_10300"] = 3
+        row = jira_twg.TwgJiraSource(CONFIG, FakeRunner(), key_chunk=50).parse(issue)
+        self.assertEqual(views.issue_type(row["issue"]), "Epic")
+        self.assertEqual(views.story_points(row["issue"]), 3)
+
+    def test_issue_type_and_story_points_missing_read_none(self):
+        for fields in ({}, {"issuetype": "Epic", "customfield_10300": True},
+                       {"issuetype": {"name": ""}, "customfield_10300": "3"}):  # fmt: skip
+            with self.subTest(fields=fields):
+                row = {"raw_json": json.dumps({"fields": fields})}
+                self.assertIsNone(views.issue_type(row))
+                self.assertIsNone(views.story_points(row))
+        for raw in ("not json", None, "[]"):
+            with self.subTest(raw=raw):
+                self.assertIsNone(views.issue_type({"raw_json": raw}))
+                self.assertIsNone(views.story_points({"raw_json": raw}))
+
 
 class SourceTests(unittest.TestCase):
     def source(self, *results, key_chunk=2):

@@ -449,17 +449,37 @@ def card_title(href: str, title: "str | None", ref: str) -> str:
     return cards.title_ref(href, title, ref)
 
 
+def _raw_fields(issue: dict[str, Any]) -> dict[str, Any]:
+    try:
+        raw = json.loads(issue.get("raw_json") or "{}")
+    except ValueError:
+        return {}
+    fields = raw.get("fields") if isinstance(raw, dict) else None
+    return fields if isinstance(fields, dict) else {}
+
+
+def issue_type(issue: dict[str, Any]) -> "str | None":
+    """The issue's own type name ("Epic", "Initiative", "Task"), from raw_json."""
+    kind = _raw_fields(issue).get("issuetype")
+    name = kind.get("name") if isinstance(kind, dict) else None
+    return name if isinstance(name, str) and name else None
+
+
+def story_points(issue: dict[str, Any]) -> "float | int | None":
+    """Story Points (`customfield_10300` on this Jira site), from raw_json."""
+    points = _raw_fields(issue).get("customfield_10300")
+    if isinstance(points, bool) or not isinstance(points, (int, float)):
+        return None
+    return points
+
+
 def epic_name(issue: dict[str, Any]) -> "str | None":
     """The parent's summary, which every `view` response carries.
 
     Read from raw_json, not the mirror: the mirror holds the parent issue
     itself for only some children.
     """
-    try:
-        raw = json.loads(issue.get("raw_json") or "{}")
-    except ValueError:
-        return None
-    parent = (raw.get("fields") or {}).get("parent") or {}
+    parent = _raw_fields(issue).get("parent") or {}
     name = (parent.get("fields") or {}).get("summary")
     return name if isinstance(name, str) and name else None
 
