@@ -6,6 +6,16 @@ convention: ../auth_key_access.md
 
 # `_secret_resolve.py` reads the config pointer and resolver itself, not only through the agent's bridge
 
+> [!NOTE] 2026-12-01: Amended. The helper is to read the raw-secret rung too, last on the ladder and with a warning, and
+> the agent is to bridge no rung at all. That reverses the Decision's "stays with the agent's bridge" and the last
+> rejected alternative's reason, that the helper "never reads a plaintext key from config", because the agent bridge it
+> forced writes the key into the transcript, which is the larger risk. See
+> [`2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md`](2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md)
+> and
+> [`2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md`](2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md).
+> [Issue #1547](https://github.com/bestdan/workflow-skills/issues/1547) tracks the code; until it lands the helper still
+> does not read the raw rung.
+
 ## Context
 
 The design behind [PR #310](https://github.com/bestdan/workflow-skills/pull/310), `dev_docs/designs/2026-08-01-auth-key-resolution.md` (deleted on graduation), kept
