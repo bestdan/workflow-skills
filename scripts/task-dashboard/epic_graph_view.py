@@ -52,6 +52,12 @@ def _priority_class(name: "str | None") -> str:
     return _PRIORITY_CLASS.get(level or "", "p-low" if level else "p-none")
 
 
+def _q(bits: "list[Any]") -> str:
+    """The text the header's filter box matches, as a data-q attribute."""
+    text = " ".join(str(b) for b in bits if b).lower()
+    return f' data-q="{_e(text)}"'
+
+
 def _jira(m: views.Mirror, key: str) -> str:
     return f"https://{m.cfg['jira']['site']}/browse/{key}"
 
@@ -119,6 +125,8 @@ def render(m: views.Mirror, inc: include.Include) -> str:
         )
     if not shown:
         out.append('<p class="empty">The mirror holds no epic.</p>')
+    else:
+        out.append('<p class="empty eg-nomatch" hidden>No epic matches the filter.</p>')
     out.append("</div>")
     return "".join(out)
 
@@ -235,9 +243,12 @@ def _card(
     )
     status = f" · {_e(e['status'])}" if e["status"] else ""
     ignored = " ignored" if e["ignored"] else ""
+    waits = [
+        f"waits on {', '.join(w['items'])} {w['epic']}" for w in e.get("waits_on") or []
+    ]
     return (
         f'<div class="eg-card {_priority_class(e["priority"])}{ignored}"'
-        f' data-epic="{_e(key)}">'
+        f' data-epic="{_e(key)}"{_q([key, e["summary"], *waits])}>'
         f'<a class="eg-title" href="{_e(to_epic(key))}">{_e(e["summary"] or key)}</a>'
         f'<div class="note">{_ext(_jira(m, key), _e(key), REF)}{status}</div>'
         f'<div class="eg-bar" style="width:{pct:.1f}%">{segs}</div>'
@@ -396,6 +407,7 @@ def _node(m: views.Mirror, n: dict[str, Any], at: tuple[int, int, int]) -> str:
             f' text-anchor="end">↓{n["unlocks"]}</text>'
         )
     described = f' aria-describedby="{_e(_card_id(key))}"'
+    labels = n.get("labels") or []
     inner = (
         f'<rect class="eg-box" x="{x}" y="{y}" width="{w}" height="{NODE_H}" rx="6"/>'
         f'<rect class="eg-prio {_priority_class(n["priority"])}" x="{x}" y="{y}"'
@@ -405,7 +417,8 @@ def _node(m: views.Mirror, n: dict[str, Any], at: tuple[int, int, int]) -> str:
         f'<text class="eg-sum" x="{x + 12}" y="{y + 38}">{_e(_clip(summary, w))}</text>'
     )
     return (
-        f'<g class="{" ".join(classes)}" data-key="{_e(key)}">'
+        f'<g class="{" ".join(classes)}" data-key="{_e(key)}"'
+        f"{_q([key, summary, n.get('status'), n.get('assignee'), *labels])}>"
         f"{_ext(_jira(m, key), inner, described)}</g>"
     )
 
@@ -465,6 +478,9 @@ CSS = """
 .eg-svg.tracing .eg-node:not(.lit), .eg-svg.tracing .eg-edge:not(.lit) { opacity:.2; }
 .eg-edge.lit path { stroke:var(--fg); stroke-width:2; }
 .eg-edge.lit circle { fill:var(--fg); }
+.eg-svg.filtering:not(.tracing) .eg-node:not(.hit),
+.eg-svg.filtering:not(.tracing) .eg-edge:not(.hit) { opacity:.2; }
+.eg-card[hidden], .eg-grid[hidden] { display:none; }
 .eg-hc { position:fixed; z-index:20; max-width:min(480px, calc(100vw - 16px)); padding:8px 10px;
   background:var(--card); border:1px solid var(--line); border-radius:6px;
   box-shadow:0 4px 14px rgba(0,0,0,.18); font-size:12px; pointer-events:none; }
@@ -550,6 +566,46 @@ JS = """
     }
     showCard(node);
   }
+  // The header's filter box (server.py) calls this with its lower-cased
+  // query: the cards page hides what misses, the epic page only dims it.
+  function filter(q) {
+    var cards = root.querySelectorAll('.eg-card'), shown = 0;
+    for (var i = 0; i < cards.length; i++) {
+      var hit = !q || (cards[i].getAttribute('data-q') || '').indexOf(q) !== -1;
+      cards[i].hidden = !hit;
+      if (hit) shown++;
+    }
+    var grids = root.querySelectorAll('.eg-grid');
+    for (var g = 0; g < grids.length; g++) {
+      var n = grids[g].querySelectorAll('.eg-card:not([hidden])').length;
+      grids[g].hidden = !!q && n === 0;
+      var h = grids[g].previousElementSibling;
+      if (h && h.classList.contains('eg-group')) {
+        if (!h.dataset.base) h.dataset.base = h.textContent.replace(/\\s*\\(\\d+\\)$/, '');
+        h.textContent = h.dataset.base + ' (' + n + ')';
+      }
+    }
+    var none = root.querySelector('.eg-nomatch');
+    if (none) none.hidden = !(q && cards.length && shown === 0);
+    var svgs = root.querySelectorAll('.eg-svg');
+    for (var s = 0; s < svgs.length; s++) {
+      var hits = {}, nodes = svgs[s].querySelectorAll('.eg-node');
+      for (var j = 0; j < nodes.length; j++) {
+        var on = !!q && (nodes[j].getAttribute('data-q') || '').indexOf(q) !== -1;
+        nodes[j].classList.toggle('hit', on);
+        if (on) hits[nodes[j].getAttribute('data-key')] = true;
+      }
+      var edges = svgs[s].querySelectorAll('.eg-edge');
+      for (var k = 0; k < edges.length; k++) {
+        edges[k].classList.toggle('hit', !!(hits[edges[k].getAttribute('data-from')]
+          && hits[edges[k].getAttribute('data-to')]));
+      }
+      svgs[s].classList.toggle('filtering', !!q);
+    }
+  }
+  (window.filterHooks = window.filterHooks || []).push(filter);
+  var box = document.getElementById('filter');
+  if (box && box.value.trim() && window.cardFilter) window.cardFilter.apply();
   window.addEventListener('scroll', hideCards, true);
   root.addEventListener('mouseover', function (e) {
     var node = e.target.closest('.eg-node');
