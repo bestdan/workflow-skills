@@ -95,8 +95,8 @@ flag again, and a reinstall keeps them too.
      and `github.orgs` (the org logins whose PRs count as work). Offer
      `github.enabled = false` for someone who wants Jira only. `jira.me`, the
      user's Jira display name, is optional. `jira.backend` defaults to `auto`
-     (twg when it is logged in, else acli); set it to `twg` or `acli` only to
-     pin one CLI.
+     (twg when it is logged in or acli is not installed, else acli); set it to
+     `twg` or `acli` only to pin one CLI.
    - To run without Jira, set `jira.enabled = false` under `[jira]` and skip
      the Jira questions above (`board_ids` and the sprint and Flagged field
      ids); still ask for `github.orgs`. The four `jira.*` keys are then not

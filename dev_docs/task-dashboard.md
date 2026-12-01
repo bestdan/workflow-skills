@@ -423,9 +423,9 @@ sqlite3 ~/.local/state/task-dashboard/dashboard.db \
 ```
 
 **Expired auth** is its own outcome, `auth_failed`. The header names the fix:
-`twg login --force` or `acli jira auth login` for Jira (both after an `auto`
-fallback to acli), or `gh auth login` for GitHub, run in the owner's own
-terminal and followed by **Sync now**. There is no token fallback for twg. The
+`twg login --force` for Jira when twg is the backend, `acli jira auth login`
+when acli is (an `auto` fallback to acli names both), or `gh auth login` for
+GitHub, run in the owner's own terminal and followed by **Sync now**. There is no token fallback for twg. The
 spike did not establish whether acli's refresh token expires over days.
 
 **Plan C.** twg already does what Plan C was for: every field in one
