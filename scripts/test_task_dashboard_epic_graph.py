@@ -353,50 +353,89 @@ class Page(unittest.TestCase):
         self.conn.commit()
         self.page = views.render("/epic-graph", self.conn, CFG, NOW)
 
-    def nodes(self):
-        """(epic, task) -> the task node's classes; T-1 is also EP-2's stub."""
-        out = {}
-        for section in self.page.split('<section class="eg-graph" data-epic="')[1:]:
-            epic = section.split('"', 1)[0]
-            for cls, key in re.findall(
-                r'<g class="(eg-node[^"]*)" data-key="([^"]+)">', section
-            ):
-                out[(epic, key)] = cls.split()
-        return out
-
-    def test_one_svg_per_epic_and_only_the_first_shown(self):
-        sections = re.findall(
-            r'<section class="eg-graph" data-epic="([^"]+)"( hidden)?>', self.page
+    def render(self, **query):
+        return views.render(
+            "/epic-graph", self.conn, CFG, NOW, query={k: [v] for k, v in query.items()}
         )
-        self.assertEqual([k for k, _ in sections], ["EP-1", "EP-2", "EP-9"])
-        self.assertEqual([h for _, h in sections], ["", " hidden", " hidden"])
-        self.assertEqual(self.page.count("<svg "), 3)
-        # role="img" (on the SVG) or role="button" (on a card) would hide the
-        # links inside them from assistive tech.
-        self.assertNotIn('role="img"', self.page)
+
+    def nodes(self, epic):
+        """The epic page's task nodes: key -> the node's classes."""
+        page = self.render(initiative="INI-1", epic=epic)
+        return {
+            key: cls.split()
+            for cls, key in re.findall(
+                r'<g class="(eg-node[^"]*)" data-key="([^"]+)">', page
+            )
+        }
+
+    def test_summary_page_has_cards_and_no_graph(self):
+        cards = re.findall(r'<div class="eg-card[^"]*" data-epic="([^"]+)"', self.page)
+        self.assertEqual(cards, ["EP-1", "EP-2", "EP-9"])
+        self.assertNotIn("<svg", self.page)
+        self.assertNotIn('class="eg-graph"', self.page)
+        # role="button" on a card would hide the links inside it from
+        # assistive tech; the card's way in is a native link.
         self.assertNotIn('role="button"', self.page)
-        self.assertEqual(self.page.count('<button type="button" class="eg-select"'), 3)
+        self.assertNotIn('class="eg-select"', self.page)
+
+    def test_card_links_carry_the_epic_and_the_other_parameters(self):
+        page = self.render(include="tasks,prs")
+        links = re.findall(r'<a class="eg-title" href="([^"]+)">', page)
+        self.assertEqual(
+            links,
+            [
+                f"?include=tasks,prs&amp;initiative=INI-1&amp;epic={k}"
+                for k in ("EP-1", "EP-2", "EP-9")
+            ],
+        )
+
+    def test_epic_page_has_one_graph_and_a_back_link(self):
+        page = self.render(include="tasks,prs", initiative="INI-1", epic="EP-1")
+        self.assertEqual(page.count("<svg "), 1)
+        self.assertIn('<section class="eg-graph" data-epic="EP-1">', page)
+        self.assertNotIn('class="eg-card', page)
+        self.assertIn(
+            '<a href="?include=tasks,prs&amp;initiative=INI-1">← All epics</a>', page
+        )
+        self.assertIn(
+            '<a href="https://example.invalid/browse/EP-1" target="_blank"'
+            ' rel="noopener" class="ref">EP-1</a>',
+            page,
+        )
+        self.assertIn("Epic one", page)
+        self.assertIn("4 tasks · 1 done in the last 14 days · 1 doing · 2 to do", page)
+        # role="img" on the SVG would hide its task links from assistive tech.
+        self.assertNotIn('role="img"', page)
+
+    def test_epic_page_for_an_unattached_epic(self):
+        page = self.render(initiative="INI-1", epic="EP-9")
+        self.assertEqual(page.count("<svg "), 1)
+        self.assertIn('data-key="V-1"', page)
+
+    def test_unknown_epic_falls_back_to_the_cards_and_says_so(self):
+        page = self.render(initiative="INI-1", epic="NOPE-1")
+        self.assertIn("No epic NOPE-1 in the mirror.", page)
+        self.assertNotIn("<svg", page)
+        self.assertIn('data-epic="EP-1"', page)
 
     def test_ready_outline_on_ready_tasks_only(self):
-        nodes = self.nodes()
+        nodes = self.nodes("EP-1")
         ready = sorted(k for k, cls in nodes.items() if "eg-ready" in cls)
-        self.assertEqual(ready, [("EP-1", "T-1"), ("EP-9", "V-1")])
-        self.assertIn("eg-blocked", nodes[("EP-1", "T-2")])
-        self.assertIn("eg-started", nodes[("EP-1", "T-3")])
-        self.assertIn("ignored", nodes[("EP-1", "T-3")])
+        self.assertEqual(ready, ["T-1"])
+        self.assertIn("eg-blocked", nodes["T-2"])
+        self.assertIn("eg-started", nodes["T-3"])
+        self.assertIn("ignored", nodes["T-3"])
+        self.assertIn("eg-ready", self.nodes("EP-9")["V-1"])
 
     def test_outside_blocker_is_a_dashed_stub(self):
-        nodes = self.nodes()
-        self.assertEqual(nodes[("EP-1", "OUT-1")], ["eg-node", "eg-stub"])
-        self.assertEqual(nodes[("EP-2", "T-1")], ["eg-node", "eg-stub"])
+        self.assertEqual(self.nodes("EP-1")["OUT-1"], ["eg-node", "eg-stub"])
+        self.assertEqual(self.nodes("EP-2")["T-1"], ["eg-node", "eg-stub"])
         self.assertIn(".eg-stub .eg-box { fill:var(--bg); stroke-dasharray",
                       epic_graph_view.CSS)  # fmt: skip
 
     def test_unattached_notice_and_cards(self):
         self.assertIn("1 epic in the mirror has no known initiative", self.page)
         self.assertIn("Unattached epics (1)", self.page)
-        cards = re.findall(r'<div class="eg-card[^"]*" data-epic="([^"]+)"', self.page)
-        self.assertEqual(cards, ["EP-1", "EP-2", "EP-9"])
 
     def test_card_text_and_jira_links(self):
         card = self.page.split('data-epic="EP-1"')[1].split('<div class="eg-card')[0]
@@ -411,7 +450,7 @@ class Page(unittest.TestCase):
         self.assertIn("waits on T-1 (EP-1)", ep2)
         self.assertIn(
             '<a href="https://example.invalid/browse/T-1" target="_blank"',
-            self.page,
+            self.render(epic="EP-1"),
         )
 
     def test_unknown_initiative_falls_back_and_says_so(self):
@@ -428,10 +467,11 @@ class Page(unittest.TestCase):
                 {"key": "INI-2", "summary": "two"},
             ]
         }
-        query = {"include": ["tasks,prs"], "initiative": ["INI-1"]}
+        query = {"include": ["tasks,prs"], "initiative": ["INI-1"], "epic": ["EP-1"]}
         out = epic_graph_view._picker(model, model["initiatives"][0], query)
         self.assertIn('href="?include=tasks,prs&amp;initiative=INI-2"', out)
         self.assertNotIn("INI-1", out)
+        self.assertNotIn("EP-1", out)
 
     def test_layout_stacks_rows_down_and_sizes_by_points(self):
         g = epic_graph.build(
