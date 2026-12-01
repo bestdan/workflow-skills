@@ -388,7 +388,7 @@ class Page(unittest.TestCase):
                       epic_graph_view.CSS)  # fmt: skip
 
     def test_unattached_notice_and_cards(self):
-        self.assertIn("1 epic in the mirror have no known initiative", self.page)
+        self.assertIn("1 epic in the mirror has no known initiative", self.page)
         self.assertIn("Unattached epics (1)", self.page)
         cards = re.findall(r'<div class="eg-card[^"]*" data-epic="([^"]+)"', self.page)
         self.assertEqual(cards, ["EP-1", "EP-2", "EP-9"])

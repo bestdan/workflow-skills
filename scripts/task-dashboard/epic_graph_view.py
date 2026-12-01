@@ -106,7 +106,8 @@ def render(m: views.Mirror, inc: include.Include) -> str:
         n = unattached["count"]
         out.append(
             f'<p class="note eg-unattached-note">{n} epic{"s" if n != 1 else ""}'
-            " in the mirror have no known initiative; see Unattached epics.</p>"
+            f" in the mirror {'have' if n != 1 else 'has'} no known initiative;"
+            " see Unattached epics.</p>"
         )
         cards = "".join(_card(m, e, scale, window) for e in unattached["epics"])
         out.append(
@@ -376,7 +377,8 @@ JS = """
     }
   });
   var first = root.querySelector('.eg-graph:not([hidden])');
-  var asked = decodeURIComponent(location.hash.slice(1));
+  var asked = '';
+  try { asked = decodeURIComponent(location.hash.slice(1)); } catch (e) {}
   if (!(asked && show(asked)) && first) show(first.getAttribute('data-epic'));
 
   function graphOf(svg) {
