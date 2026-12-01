@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.231.0] - 2026-12-01
+
+### Features
+
+- expose the epic graph to agents via view --json [#1593] (#1600) (f269de8a)
+
 ## [2.230.0] - 2026-12-01
 
 ### Features
