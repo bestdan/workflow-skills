@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.227.0] - 2026-12-01
+
+### Features
+
+- request issuetype and story points from Jira [#1589] (#1596) (0a2b7ccd)
+
 ## [2.226.0] - 2026-11-30
 
 ### Features
