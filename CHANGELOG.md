@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.229.0] - 2026-12-01
+
+### Features
+
+- epic graph initiative model and epic summaries [#1591] (#1599) (d38fe614)
+
 ## [2.228.0] - 2026-12-01
 
 ### Features
