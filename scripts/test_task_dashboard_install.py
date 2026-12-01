@@ -671,7 +671,7 @@ class StatusTest(Home):
         st = self.status(FakeRunner([("print", 0, LOADED, "")]))
         self.assertTrue(st.healthy(), st.problems)
         self.assertEqual((st.state, st.pid), ("running", "4242"))
-        self.assertEqual(st.url, "http://127.0.0.1:8765/")
+        self.assertEqual(st.url, "http://workstreams.localhost:8765/")
         self.assertEqual(
             si.doctor_line(st),
             "PASS  task-dashboard — loaded, pid 4242, last sync 4m ago",
@@ -952,7 +952,7 @@ class CliTest(unittest.TestCase):
                 '[jira.fields]\nsprint = "a"\nflagged = "b"\n[server]\nport = 9003\n'
             )
             proc = self.run_cli("open", "--config", str(cfg))
-        self.assertEqual(proc.stdout.strip(), "http://127.0.0.1:9003/")
+        self.assertEqual(proc.stdout.strip(), "http://workstreams.localhost:9003/")
 
 
 class InstalledPathsTest(unittest.TestCase):
@@ -1027,7 +1027,7 @@ class InstalledPathsTest(unittest.TestCase):
         ):
             rc = dashboard.main(["install", "--dry-run"])
         self.assertEqual(rc, 0, out)
-        self.assertIn("http://127.0.0.1:9004/", out[0])
+        self.assertIn("http://workstreams.localhost:9004/", out[0])
 
     def test_a_flag_or_env_var_still_wins(self):
         other = str((self.home / "other.toml").resolve())
@@ -1046,7 +1046,7 @@ class InstalledPathsTest(unittest.TestCase):
             "builtins.print", lambda *a, **k: buf.append(" ".join(map(str, a)))
         ):
             self.assertEqual(dashboard.main(["url"]), 0)
-        self.assertEqual(buf, ["http://127.0.0.1:9004/"])
+        self.assertEqual(buf, ["http://workstreams.localhost:9004/"])
         st = si.status(
             home=self.home,
             uid=501,
@@ -1056,7 +1056,7 @@ class InstalledPathsTest(unittest.TestCase):
             now=NOW,
             runner=FakeRunner([("print", 0, LOADED, "")]),
         )
-        self.assertEqual(st.url, "http://127.0.0.1:9004/")
+        self.assertEqual(st.url, "http://workstreams.localhost:9004/")
         self.assertIn(f"no DB at {self.db_file}", si.doctor_line(st))
 
     def install_cli(self, path_dirs, *argv):
@@ -1085,7 +1085,7 @@ class InstalledPathsTest(unittest.TestCase):
         (bindir / "uv").chmod(0o755)
         rc, out = self.install_cli([bindir], "--dry-run")
         self.assertEqual(rc, 0, out)
-        self.assertIn("http://127.0.0.1:9004/", out)
+        self.assertIn("http://workstreams.localhost:9004/", out)
         self.assertNotIn("acli", out)
         self.assertFalse(si.launcher_path(self.home).exists())
 

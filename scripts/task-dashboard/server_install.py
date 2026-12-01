@@ -76,6 +76,11 @@ def url(port: int) -> str:
     return f"http://{server.BIND}:{port}/"
 
 
+def link(cfg: dict) -> str:
+    """The address to give the owner: the stable name, not the loopback IP."""
+    return f"http://{cfg['server']['hostname']}:{cfg['server']['port']}/"
+
+
 @dataclass
 class Tools:
     """Absolute paths install resolved; a tool is empty when nothing uses it.
@@ -286,8 +291,7 @@ def plan(
                     f' = "{tool}" so the agent finds {tool} through PATH (the'
                     " mise shim)"
                 )
-    port = cfg["server"]["port"]
-    p.notes.append(f"dashboard: {url(port)} (localhost: opens only on this machine)")
+    p.notes.append(f"dashboard: {link(cfg)} (localhost: opens only on this machine)")
     p.notes.append(
         f"logs: {log_dir(home)}/server.err.log; after a plugin update:"
         f" launchctl kickstart -k {domain}/{LABEL}"
@@ -590,7 +594,7 @@ def status(
     if cfg is None:
         st.problems.append(f"config unreadable: {config_error}")
         return st
-    st.url = url(cfg["server"]["port"])
+    st.url = link(cfg)
     interval_s = float(cfg["sync"]["interval_minutes"]) * 60
     health, why = read_health(db_file, interval_s, now)
     if health is None:

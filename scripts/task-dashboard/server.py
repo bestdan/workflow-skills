@@ -9,8 +9,10 @@ PR or issue (refresh.py) on its own request thread and rewrites only its rows.
 Access control (dev_docs/task-dashboard.md, "Security model"):
 
 - The socket binds to 127.0.0.1 only.
-- Every request's `Host` must be exactly `127.0.0.1:<port>`, `localhost:<port>`
-  or an entry of `server.extra_allowed_hosts`, else 403. Loopback binding alone
+- Every request's `Host` must be exactly `127.0.0.1:<port>`, `localhost:<port>`,
+  `<server.hostname>:<port>` or an entry of `server.extra_allowed_hosts`, else
+  403. `server.hostname` must be a `*.localhost` name, which resolves only to
+  loopback and cannot be registered. Loopback binding alone
   does not stop DNS rebinding: a site could point its own name at 127.0.0.1 and
   read pages full of work Jira data. The Host check is what stops that.
 - Every POST also needs an `Origin` naming the same allowed host, and the
@@ -932,7 +934,11 @@ class App:
         )
 
     def allowed_hosts(self) -> set[str]:
-        hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
+        hosts = {
+            f"127.0.0.1:{self.port}",
+            f"localhost:{self.port}",
+            f"{self.cfg['server']['hostname'].lower()}:{self.port}",
+        }
         hosts.update(str(h).lower() for h in self.cfg["server"]["extra_allowed_hosts"])
         return hosts
 

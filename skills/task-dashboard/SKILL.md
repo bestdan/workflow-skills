@@ -169,7 +169,8 @@ sync in the foreground instead.
 
 ## open
 
-`DASH open` (or `DASH url`) prints `http://127.0.0.1:<port>/`. Give it to the user and **say it
+`DASH open` (or `DASH url`) prints `http://<server.hostname>:<port>/`, by
+default `http://workstreams.localhost:8765/`. Give it to the user and **say it
 opens only on this machine**: the server is bound to localhost and refuses any
 other `Host`, and v1 has no tailnet link. Do not rewrite it as a tailnet or
 LAN address.

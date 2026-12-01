@@ -131,12 +131,15 @@ def add_run(conn, outcome, finished, error=None, kind="incremental", counts=None
 
 class ServerCase(unittest.TestCase):
     extra_hosts: list = []
+    hostname = ""
     fleet = False  # github.enabled on and github.scope "owner" when True
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "dashboard.db"
         self.cfg = make_config(extra_allowed_hosts=list(self.extra_hosts))
+        if self.hostname:
+            self.cfg["server"]["hostname"] = self.hostname
         if self.fleet:
             self.cfg["github"].update(enabled=True, scope="owner")
         self.fake = FakeSync()
@@ -193,12 +196,24 @@ class HostGuardTest(ServerCase):
         self.assertEqual(status, 403)
 
     def test_loopback_hosts_are_served(self):
-        for host in (f"127.0.0.1:{self.port}", f"localhost:{self.port}"):
+        for host in (
+            f"127.0.0.1:{self.port}",
+            f"localhost:{self.port}",
+            f"workstreams.localhost:{self.port}",
+            f"Workstreams.Localhost:{self.port}",
+        ):
             status, _ = self.request("GET", "/", host=host)
             self.assertEqual(status, 200, host)
 
     def test_wrong_port_and_bare_host_are_refused(self):
-        for host in (f"127.0.0.1:{self.port + 1}", "127.0.0.1", "localhost", ""):
+        for host in (
+            f"127.0.0.1:{self.port + 1}",
+            "127.0.0.1",
+            "localhost",
+            "workstreams.localhost",
+            f"workstreams.localhost:{self.port + 1}",
+            "",
+        ):
             status, _ = self.request("GET", "/", host=host)
             self.assertEqual(status, 403, host)
 
@@ -210,6 +225,16 @@ class HostGuardTest(ServerCase):
         status, _ = self.post_sync(host=f"evil.example:{self.port}")
         self.assertEqual(status, 403)
         self.assertEqual(self.fake.modes, [])
+
+
+class CustomHostnameTest(ServerCase):
+    hostname = "tasks.localhost"
+
+    def test_the_configured_hostname_replaces_the_default(self):
+        status, _ = self.request("GET", "/", host=f"tasks.localhost:{self.port}")
+        self.assertEqual(status, 200)
+        status, _ = self.request("GET", "/", host=f"workstreams.localhost:{self.port}")
+        self.assertEqual(status, 403)
 
 
 class ExtraHostTest(ServerCase):
@@ -1234,6 +1259,27 @@ class ConfigTest(unittest.TestCase):
                 self.assertIn("server.port", str(ctx.exception))
             p.write_text(base + "[server]\nport = 9000\n")
             self.assertEqual(config.load(p)["server"]["port"], 9000)
+
+    def test_server_hostname_must_be_a_localhost_name(self):
+        base = (
+            '[jira]\nsite = "x"\nboard_ids = []\n'
+            '[jira.fields]\nsprint = "s"\nflagged = "f"\n'
+        )
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.toml"
+            for bad in (
+                '"evil.example"',
+                '"localhost.evil.example"',
+                '"a b.localhost"',
+                '""',
+                "1",
+            ):
+                p.write_text(base + f"[server]\nhostname = {bad}\n")
+                with self.assertRaises(config.ConfigError, msg=bad) as ctx:
+                    config.load(p)
+                self.assertIn("server.hostname", str(ctx.exception))
+            p.write_text(base + '[server]\nhostname = "tasks.localhost"\n')
+            self.assertEqual(config.load(p)["server"]["hostname"], "tasks.localhost")
 
     def test_missing_config_keeps_its_message(self):
         with tempfile.TemporaryDirectory() as d:
