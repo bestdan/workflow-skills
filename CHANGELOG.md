@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.230.0] - 2026-12-01
+
+### Features
+
+- install resolves twg, and fake-twg drives an end-to-end sync [#1581] (#1598) (7027d2fa)
+
 ## [2.229.0] - 2026-12-01
 
 ### Features
