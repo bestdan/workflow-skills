@@ -155,6 +155,13 @@ and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view
   card's limit fades out rather than scrolls. The sync stores that excerpt in
   the row's `raw_json`, not the full description, so descriptions appear, or
   grow to 600 characters, only after the next full sync.
+- **Filter box.** The header's Filter box works on both pages through a hook
+  the shared filter script calls (`window.filterHooks`), so lane pages keep
+  their own loop. On the cards page it hides each card, Unattached ones
+  included, whose key, title or "waits on" note misses, and says so when none
+  match. On an epic page it dims the tasks whose key, summary, status,
+  assignee or labels miss, and never removes a node or edge; hovering a task
+  still traces it in full.
 - **Each task gets one state, by precedence: blocked, then in progress, then
   ready.** A task with an open Blocks link or another blocked signal (label,
   Flagged, blocked status) is blocked even when it is in progress.

@@ -414,7 +414,7 @@ class Page(unittest.TestCase):
         return {
             key: cls.split()
             for cls, key in re.findall(
-                r'<g class="(eg-node[^"]*)" data-key="([^"]+)">', page
+                r'<g class="(eg-node[^"]*)" data-key="([^"]+)"', page
             )
         }
 
@@ -502,6 +502,60 @@ class Page(unittest.TestCase):
             '<a href="https://example.invalid/browse/T-1" target="_blank"',
             self.render(epic="EP-1"),
         )
+
+    def test_cards_carry_the_text_the_filter_matches(self):
+        q = dict(re.findall(r'data-epic="([^"]+)" data-q="([^"]*)"', self.page))
+        self.assertEqual(q["EP-1"], "ep-1 epic one")
+        self.assertEqual(q["EP-2"], "ep-2 epic two waits on t-1 ep-1")
+        self.assertEqual(q["EP-9"], "ep-9 parent-only epic")
+        self.assertIn('class="empty eg-nomatch" hidden>No epic matches', self.page)
+
+    def test_nodes_carry_the_text_the_filter_matches_escaped(self):
+        self.conn.execute(
+            "UPDATE issues SET assignee = 'Pat <Ex>', labels = '[\"Back&End\"]'"
+            " WHERE key = 'T-2'"
+        )
+        self.conn.commit()
+        page = self.render(initiative="INI-1", epic="EP-1")
+        q = dict(
+            re.findall(
+                r'<g class="eg-node[^"]*" data-key="([^"]+)" data-q="([^"]*)"', page
+            )
+        )
+        self.assertEqual(sorted(q), sorted(self.nodes("EP-1")))
+        self.assertTrue(q["T-2"].startswith("t-2 t2 "))
+        self.assertTrue(q["T-2"].endswith(" pat &lt;ex&gt; back&amp;end"))
+        self.assertNotIn("<ex>", page.lower())
+
+    def test_filter_reaches_the_epic_graph_through_a_hook(self):
+        js = epic_graph_view.JS
+        self.assertIn(
+            "(window.filterHooks = window.filterHooks || []).push(filter);", js
+        )
+        # Filtering dims nodes and never hides them, and tracing wins.
+        self.assertIn(".eg-svg.filtering:not(.tracing) .eg-node:not(.hit),",
+                      epic_graph_view.CSS)  # fmt: skip
+        self.assertNotIn("nodes[j].hidden", js)
+
+    def test_lane_filter_is_unchanged_by_the_hook(self):
+        import server  # type: ignore[import-not-found]
+
+        self.assertEqual(
+            server.FILTER,
+            '<input id="filter" type="search" placeholder="Filter this page"'
+            ' aria-label="Filter cards" autocomplete="off">',
+        )
+        lanes = server.JS.split("function apply() {")[1].split("(window.filterHooks")[0]
+        for want in ("document.querySelectorAll('.lane').forEach(function (lane) {",
+                     "var hit = !q || text(c).indexOf(q) !== -1;",
+                     "lane.classList.toggle('filtered-empty', !!q && shown === 0);"):  # fmt: skip
+            self.assertIn(want, lanes)
+        self.assertIn("var saved = 'filter:' + location.pathname;", server.JS)
+        # A page registers no hook unless the Epic graph script runs on it,
+        # and that script returns at once without #epic-graph.
+        self.assertIn("(window.filterHooks || []).forEach(", server.JS)
+        self.assertTrue(epic_graph_view.JS.split("if (!root) return;")[0].strip()
+                        .endswith("var root = document.getElementById('epic-graph');"))  # fmt: skip
 
     def test_unknown_initiative_falls_back_and_says_so(self):
         m = views.Mirror(self.conn, CFG, NOW)

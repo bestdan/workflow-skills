@@ -641,6 +641,8 @@ JS = """
       lane.dataset.shown = shown;
       lane.classList.toggle('filtered-empty', !!q && shown === 0);
     });
+    // Pages without lanes (epic_graph_view.py) filter their own markup.
+    (window.filterHooks || []).forEach(function (fn) { fn(q); });
     // The lane tabs (lane_tabs.py) recount from each lane's data-shown.
     if (window.laneTabs) window.laneTabs.refresh(q);
   }
