@@ -26,16 +26,16 @@ keys as a raw environment variable or a raw local key, and the plugin must not b
 
 ## Decision
 
-The helper reads a raw `<service>.<credential>` from `.task-config.local.yml` itself, in-process, as the last rung, after
-both environment rungs and the config pointer. Before choosing a rung it inspects every local config file it would read:
-the worktree's copy, and the main checkout's even when the worktree's shadows it. If either holds a raw value, it prints
-a warning on stderr whichever rung wins. The warning names the file and the key, never the value, and says how to
-improve: move the key into a secret manager and set `<credential>_ref`, or point at a key file with `file://`, and rotate
-the key if it may already be in a transcript. When the same file also holds `<credential>_ref`, the pointer wins and the
-warning says the raw key is shadowed and can be deleted. A raw `$<NAME>` gets no warning. A raw secret in the committed
-`.task-config.yml` stays a hard error, because every clone carries it. Handler resolution stops printing whole files: it
-goes through a helper that prints only `handler:` from the merged view, and that change lands with the warning or before
-it, never after.
+The helper reads a raw `<service>.<credential>` from `.task-config.local.yml` itself, in-process, as the last rung,
+after both environment rungs and the config pointer. It resolves from one local file, the worktree's if it has one, else
+the main checkout's. Before choosing a rung it scans both, even when the worktree's shadows the main checkout's. If
+either holds a raw value, it prints a warning on stderr whichever rung wins. The warning names the file and the key,
+never the value, and says how to improve: move the key into a secret manager and set `<credential>_ref`, or point at a
+key file with `file://`, and rotate the key if it may already be in a transcript. When the same file also holds
+`<credential>_ref`, the pointer wins and the warning says the raw key is shadowed and can be deleted. A raw `$<NAME>`
+gets no warning. A raw secret in the committed `.task-config.yml` stays a hard error, because every clone carries it.
+Handler resolution stops printing whole files: it goes through a helper that prints only `handler:` from the merged
+view, and that change lands with the warning or before it, never after.
 
 ## Consequences
 

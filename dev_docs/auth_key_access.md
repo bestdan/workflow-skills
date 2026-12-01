@@ -76,8 +76,8 @@ The pointer and the resolver are resolved **independently**: any pointer source 
    (`op run`, a wrapper, a CI platform secret) or exported by the operator's own setup. It is never warned about.
 2. `$<NAME>_REF`: a reference, resolved.
 3. `<service>.<credential>_ref` from the **merged** config: the committed file overlaid by the local one, local winning.
-4. `<service>.<credential>` from `.task-config.local.yml`: a raw key, read by the helper and warned about (see
-   [A raw key in the local config](#a-raw-key-in-the-local-config)).
+4. `<service>.<credential>` from the `.task-config.local.yml` that [step 2](#before-calling-a-consumer) picks: a raw
+   key, read by the helper and warned about (see [A raw key in the local config](#a-raw-key-in-the-local-config)).
 5. Nothing: `unconfigured`. The message lists each source checked, and for each config file whether it was absent or
    lacked the key.
 
@@ -92,9 +92,10 @@ empty file.
 
 ## A raw key in the local config
 
-Supported, not recommended. The helper inspects every local config file it would read: the worktree's copy, and the
-main checkout's even when the worktree's shadows it. If either holds a raw `<service>.<credential>`, it prints a warning
-on stderr, whichever rung wins. The warning names the file and the key, never the value, and says how to move off it:
+Supported, not recommended. The helper resolves from the one local file [step 2](#before-calling-a-consumer) picks, but
+scans both the worktree's copy and the main checkout's, even when the worktree's shadows it. If either holds a raw
+`<service>.<credential>`, it prints a warning on stderr, whichever rung wins. The warning names the file and the key,
+never the value, and says how to move off it:
 
 - put the key in a secret manager and set `<credential>_ref`, or point at a key file with `file://` (next section);
 - rotate the key if it may already have reached a transcript.
@@ -102,7 +103,7 @@ on stderr, whichever rung wins. The warning names the file and the key, never th
 When the same file also holds `<credential>_ref`, the pointer wins and the warning says the raw key is shadowed and can
 be deleted.
 
-When you adopt a new shape, delete the raw key from **every** local file the helper reads, then run `--probe` (see
+When you adopt a new shape, delete the raw key from **both** local files the helper scans, then run `--probe` (see
 [Using it](#using-it)): a clean removal prints no warning.
 
 ## Key files: `file://` pointers
@@ -242,17 +243,17 @@ a human approving a dialog. A timeout is category `timeout`.
   credential, which is a legitimate configuration. Until #1547 lands, add the one line in [Current code](#current-code).
   Every other category deserves a line.
 
-| Category           | Means                                                        | Usual fix                                         |
-| ------------------ | ------------------------------------------------------------ | ------------------------------------------------- |
-| `unconfigured`     | nothing named a secret or a reference                        | none: this host is deliberately keyless           |
-| `no-session`       | no authorized 1Password session                              | run `op signin` in your own terminal              |
-| `not-found`        | the vault/item/field, or the `file://` target, doesn't exist | fix the reference                                 |
-| `denied`           | the resolver refused, or the `file://` target is unreadable  | approve the prompt; check access; run unsandboxed |
-| `no-binary`        | the resolver isn't installed                                 | install it, or change the resolver identifier     |
-| `timeout`          | no answer within 120s                                        | approve the dialog, or use an unattended shape    |
-| `empty`            | the resolver or the key file returned nothing                | check the field name or the file                  |
-| `malformed-ref`    | the reference isn't a `<scheme>://…` value                   | fix the reference (see grammar above)             |
-| `unknown-resolver` | identifier not on the allow-list                             | fix it, or add the backend in code                |
+| Category           | Means                                                        | Usual fix                                                                                |
+| ------------------ | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `unconfigured`     | nothing named a secret or a reference                        | none: this host is deliberately keyless (until #1547, see [Current code](#current-code)) |
+| `no-session`       | no authorized 1Password session                              | run `op signin` in your own terminal                                                     |
+| `not-found`        | the vault/item/field, or the `file://` target, doesn't exist | fix the reference                                                                        |
+| `denied`           | the resolver refused, or the `file://` target is unreadable  | approve the prompt; check access; run unsandboxed                                        |
+| `no-binary`        | the resolver isn't installed                                 | install it, or change the resolver identifier                                            |
+| `timeout`          | no answer within 120s                                        | approve the dialog, or use an unattended shape                                           |
+| `empty`            | the resolver or the key file returned nothing                | check the field name or the file                                                         |
+| `malformed-ref`    | the reference isn't a `<scheme>://…` value                   | fix the reference (see grammar above)                                                    |
+| `unknown-resolver` | identifier not on the allow-list                             | fix it, or add the backend in code                                                       |
 
 A `file://` target that is a symlink, or has the wrong mode or owner, fails with a category of its own, named in its
 message; [issue #1547](https://github.com/bestdan/workflow-skills/issues/1547) sets the names. The fix is to replace
@@ -260,9 +261,9 @@ the symlink with the file itself, `chmod 600` the file, or `chown` it to yoursel
 
 ## Cloud
 
-Cloud sessions receive no `.task-config.local.yml`, no `*_REF`, no `*_RESOLVER`, no `file://` target and no home
-directory mount, so resolution fails before any API call and the run floors to the OAuth-scoped MCP path. That is
-enforced by **delivery**, not by this contract. Never hand a cloud session a full-account key.
+Cloud sessions receive no `.task-config.local.yml`, no `*_REF`, no `*_RESOLVER` and no `file://` target, so resolution
+fails before any API call and the run floors to the OAuth-scoped MCP path. That is enforced by **delivery**, not by this
+contract. Never hand a cloud session a full-account key.
 
 ## Using it
 
