@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.235.0] - 2026-12-01
+
+### Features
+
+- fetch parent epics and initiatives in sync [#1611] (#1614) (286b6e2b)
+
 ## [2.234.0] - 2026-12-01
 
 ### Features
