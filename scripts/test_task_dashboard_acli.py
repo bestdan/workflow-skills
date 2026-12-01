@@ -287,22 +287,25 @@ class DescriptionTests(unittest.TestCase):
         self.assertEqual(acli.adf_text(None), "")
 
     def test_excerpt_cuts_at_a_word_boundary(self):
+        self.assertEqual(acli.DESCRIPTION_CHARS, 600)
         long = " ".join(f"w{i:03d}" for i in range(200))
         cut = acli.excerpt(long)
         self.assertTrue(cut.endswith("…"))
-        self.assertLessEqual(len(cut), acli.DESCRIPTION_CHARS + 1)
+        self.assertLessEqual(len(cut), 601)
+        self.assertGreater(len(cut), 590)
         self.assertTrue(long.startswith(cut[:-1]))
         self.assertEqual(long[len(cut) - 1], " ")
         self.assertEqual(acli.excerpt("short text"), "short text")
-        whole = "x" * 395 + " last next"
-        self.assertEqual(acli.excerpt(whole), "x" * 395 + " last…")
+        whole = "x" * 595 + " last next"
+        self.assertEqual(acli.excerpt(whole), "x" * 595 + " last…")
+        self.assertEqual(acli.excerpt("y" * 600), "y" * 600)
 
     def test_raw_json_keeps_the_excerpt_not_the_adf(self):
-        doc = {"type": "doc", "content": [para(text("x " * 300))]}
+        doc = {"type": "doc", "content": [para(text("x " * 400))]}
         raw = {"key": "A-1", "fields": {"summary": "s", "description": doc}}
         stored = json.loads(acli.parse_issue(raw, FIELD_IDS)["issue"]["raw_json"])
         self.assertIsInstance(stored["fields"]["description"], str)
-        self.assertLessEqual(len(stored["fields"]["description"]), 401)
+        self.assertLessEqual(len(stored["fields"]["description"]), 601)
         empty = {"key": "A-2", "fields": {"description": None}}
         stored = json.loads(acli.parse_issue(empty, FIELD_IDS)["issue"]["raw_json"])
         self.assertNotIn("description", stored["fields"])

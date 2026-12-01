@@ -64,7 +64,7 @@ VIEW_FIELDS = (
 )
 
 # raw_json keeps this much of a description, as plain text, not its ADF.
-DESCRIPTION_CHARS = 400
+DESCRIPTION_CHARS = 600
 
 
 class AcliError(RuntimeError):

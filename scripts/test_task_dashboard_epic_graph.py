@@ -503,6 +503,17 @@ class Page(unittest.TestCase):
         self.assertIn("Unassigned", stub)
         self.assertNotIn("<title>", page)
 
+    def test_hover_card_is_wide_with_a_clipped_description(self):
+        css = epic_graph_view.CSS
+        self.assertIn(".eg-hc { position:fixed; z-index:20;"
+                      " max-width:min(480px, calc(100vw - 16px));", css)  # fmt: skip
+        desc = css.split(".eg-hc-desc {")[1].split("}")[0]
+        self.assertIn("max-height:16em", desc)
+        self.assertIn("overflow:hidden", desc)
+        self.assertIn(".eg-hc-desc.eg-clip { -webkit-mask-image:linear-gradient(", css)
+        self.assertIn("left = Math.max(8, Math.min(left, vw - w - 8));",
+                      epic_graph_view.JS)  # fmt: skip
+
     def test_layout_stacks_rows_down_and_sizes_by_points(self):
         g = epic_graph.build(
             [task("A"), task("B", points=8), task("C")], [("A", "B"), ("A", "C")]
