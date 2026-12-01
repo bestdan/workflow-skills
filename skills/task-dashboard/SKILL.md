@@ -224,8 +224,14 @@ them, read from the DB with no server: the include filter, ignores and snoozes
 apply as there, and `--all` adds what the page hides, each marked `hidden`
 with why. The names are the nav's, and an instance serves only those its nav
 shows: `now` and `stale` always; `needs`, `prs` and `issues` only on a fleet
-instance; `board` and `epics` only with Jira on; `waiting-on-me` and
-`waiting-on` only with Jira on and no fleet. Any other name exits 2.
+instance; `board`, `epics` and `epic-graph` only with Jira on; `waiting-on-me`
+and `waiting-on` only with Jira on and no fleet. Any other name exits 2.
+`epic-graph` is one initiative's blocking graph: `--initiative <KEY>` picks it,
+as the page's `?initiative=` does, else the one with the most open epic tasks.
+Each epic is a lane with its `epic` summary and `levels` (rows of keys, Ready
+first); each item adds `state`, `depth`, `level`, `unlocks`, `blockers` and
+`ignored`. `notes` list every initiative's open count and the `unattached`
+epics no initiative holds.
 Each item carries its `source`, `key`, `kind`, `lane`, `title`, `url`, `host`
 and `path`, its `evidence` and `risks`, and its `action` as
 `{"review": ..., "command": [...]}`; a Now item adds its `tier` and, for

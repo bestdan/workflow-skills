@@ -126,9 +126,12 @@ Shared by every page:
 
 None of these needs the server running:
 
-- **`view <name> [--json] [--all] [--mode M]`** prints one tab's lanes as the
-  page shows them. `--all` adds the hidden items, each with the reason it was
-  hidden.
+- **`view <name> [--json] [--all] [--mode M] [--initiative KEY]`** prints one
+  tab's lanes as the page shows them. `--all` adds the hidden items, each with
+  the reason it was hidden. `epic-graph` reads the same model as its page
+  ([`epic_initiatives.py`](../scripts/task-dashboard/epic_initiatives.py)):
+  one lane per epic of the chosen initiative, its items the blocking graph's
+  nodes.
 - **`scopes [query]`** and **`items --scope X`**
   ([`agent_query.py`](../scripts/task-dashboard/agent_query.py)) are the
   query-shaped read from
