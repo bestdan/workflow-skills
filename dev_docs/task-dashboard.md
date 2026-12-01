@@ -152,7 +152,7 @@ and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view
   Hovering a task, or tabbing to it, traces what it waits on and what it
   unlocks; a click opens it in Jira. An `epic=` the mirror does not hold falls
   back to the cards with a note, as an unknown `initiative=` does. The design
-  record put everything on one page; #1607 split the graph off.
+  record puts everything on one page; the code gives each level its own.
 - **Hover card.** Hovering or focusing a task also shows a card beside it,
   drawn from the page with no extra request: type, status, assignee,
   priority, points, labels, due date, open blockers, unlocks, created and

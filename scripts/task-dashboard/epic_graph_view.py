@@ -3,15 +3,16 @@ initiative's epics as cards, and one epic's open tasks as a top-down blocking
 graph drawn in inline SVG.
 
 dev_docs/designs/2026-11-30-epic-blocking-graph.md is the spec, except that
-each level is its own page (#1607); the facts come from
-epic_initiatives.build() and epic_graph.build(), and this module only draws
-them.
+each level is its own page; the facts come from epic_initiatives.build() and
+epic_graph.build(), and this module only draws them.
 
-With no parameters the page shows the initiative cards, most open tasks
-first, and a "No initiative" card holding the epics no initiative holds.
-`?initiative=<KEY>` (`none` for that last group) shows its epics, and
-`?epic=<KEY>` that epic's graph; each card links one level down. Width is a task's story points when it has them
-and a fixed width otherwise. A box's corner shows the task's points, and
+With no parameters the page shows the initiative cards, grouped by the
+configured `[epic_graph] spaces` and then "Other spaces", most open tasks
+first within each group, and a last "No initiative" card holding the epics no
+initiative holds. `?initiative=<KEY>` (`none` for that last card) shows its
+epics, and `?epic=<KEY>` that epic's graph; each card links one level down.
+
+Width is a task's story points when it has them and a fixed width otherwise. A box's corner shows the task's points, and
 ↓N, the open tasks it holds up, only where it fans out to two or more. A row wider than the page scrolls sideways
 rather than wrapping, so a row stays one blocking depth.
 """
@@ -202,7 +203,7 @@ def _by_space(
     """The overview's sections: one per configured space, in its order, then
     "Other spaces", then the No initiative card under no heading. Each keeps
     the groups' own order; an empty section is left out."""
-    order = list(cfg["spaces"])
+    order = list(dict.fromkeys(cfg["spaces"]))
     names = cfg["space_names"]
     named: dict[str, list[dict[str, Any]]] = {s: [] for s in order}
     others: list[dict[str, Any]] = []
