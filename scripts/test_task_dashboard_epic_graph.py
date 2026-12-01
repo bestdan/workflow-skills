@@ -371,6 +371,8 @@ class Page(unittest.TestCase):
         self.assertEqual([k for k, _ in sections], ["EP-1", "EP-2", "EP-9"])
         self.assertEqual([h for _, h in sections], ["", " hidden", " hidden"])
         self.assertEqual(self.page.count("<svg "), 3)
+        # role="img" would hide the task links inside from assistive tech.
+        self.assertNotIn('role="img"', self.page)
 
     def test_ready_outline_on_ready_tasks_only(self):
         nodes = self.nodes()

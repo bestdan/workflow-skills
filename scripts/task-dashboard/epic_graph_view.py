@@ -217,7 +217,7 @@ def svg(m: views.Mirror, g: dict[str, Any]) -> str:
     pos, width, height = layout(g)
     parts = [
         f'<svg class="eg-svg" width="{width}" height="{height}"'
-        f' viewBox="0 0 {width} {height}" role="img">'
+        f' viewBox="0 0 {width} {height}">'
     ]
     for r, row in enumerate(g["rows"]):
         y = PAD + r * (NODE_H + ROW_GAP) + NODE_H // 2
