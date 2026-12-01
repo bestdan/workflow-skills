@@ -215,7 +215,9 @@ def _order_rows(
     (Gansner et al. 1993, as Graphviz dot does), from more than one starting
     order, keeping the ordering with the fewest crossings. One start is not
     enough: a node sometimes has to jump past several others at once, which
-    no single sweep or swap does. Of an ordering and its mirror image, the
+    no single sweep or swap does. Then neighbours swap where that takes an
+    item out from under a bar it is not on, at no cost in crossings. Of an
+    ordering and its mirror image, the
     one whose rows compare smaller wins: the first row that differs decides,
     by key string order. Returns the rows of keys, the same rows with the
     slots in place, and each long edge's slots from top to bottom.
@@ -251,10 +253,51 @@ def _order_rows(
         if best and best[0] == 0:
             break
     lanes = best[1] if best else []
+    _clear_bars(lanes, up, down)
     mirror = [list(reversed(keys)) for keys in lanes]
     if _real(mirror) < _real(lanes):
         lanes = mirror
     return _real(lanes), lanes, via
+
+
+def _clear_bars(
+    layers: list[list[str]], up: dict[str, list[str]], down: dict[str, list[str]]
+) -> None:
+    """Swap neighbours in a row while a swap takes a card or lane out from
+    under a bar it is not part of, without adding a crossing. Orderings with
+    the same crossings can still differ here: a task between two siblings
+    sits under their parent's bar, though nothing links it to that parent."""
+    for _ in range(SWEEPS):
+        improved = False
+        for keys in layers:
+            for i in range(len(keys) - 1):
+                before = (_crossings(layers, down), _intruders(layers, up, down))
+                keys[i], keys[i + 1] = keys[i + 1], keys[i]
+                after = (_crossings(layers, down), _intruders(layers, up, down))
+                if after[0] <= before[0] and after[1] < before[1]:
+                    improved = True
+                else:
+                    keys[i], keys[i + 1] = keys[i + 1], keys[i]
+        if not improved:
+            return
+
+
+def _intruders(
+    layers: list[list[str]], up: dict[str, list[str]], down: dict[str, list[str]]
+) -> int:
+    """Items sitting between the ends of a bar they are not on: between two
+    children of one parent, or between two parents of one child."""
+    pos = {k: i for keys in layers for i, k in enumerate(keys)}
+    row_of = {k: r for r, keys in enumerate(layers) for k in keys}
+    total = 0
+    for k, side in [(k, s) for k in pos for s in (down, up)]:
+        ends = side.get(k, [])
+        if len(ends) < 2:
+            continue
+        row = layers[row_of[ends[0]]]
+        lo, hi = min(pos[e] for e in ends), max(pos[e] for e in ends)
+        total += sum(1 for x in row[lo + 1 : hi] if x not in ends)
+    return total
 
 
 def _real(lanes: list[list[str]]) -> list[list[str]]:

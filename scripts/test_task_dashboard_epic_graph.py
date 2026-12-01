@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "task-dashboard"))
 import config  # type: ignore[import-not-found]  # noqa: E402
 import db  # type: ignore[import-not-found]  # noqa: E402
 import epic_graph  # type: ignore[import-not-found]  # noqa: E402
+import epic_graph_layout  # type: ignore[import-not-found]  # noqa: E402
 import epic_graph_view  # type: ignore[import-not-found]  # noqa: E402
 import epic_initiatives  # type: ignore[import-not-found]  # noqa: E402
 import include  # type: ignore[import-not-found]  # noqa: E402
@@ -230,6 +231,9 @@ class Ordering(unittest.TestCase):
         row2 = graph["rows"][2]
         self.assertEqual(sorted(row2), ["IP-1000", "IP-628", "IP-999"])
         self.assertEqual(row2[-1], "IP-1000")
+        # The stub links only to the task below it; between the two siblings
+        # it would sit under their parent's bar, beside them under no one's.
+        self.assertLess(row2.index("IP-628"), row2.index("IP-999"))
         self.assertEqual(graph["rows"][0], ["IP-996", "IP-997"])
         via = {(e["from"], e["to"]): e["via"] for e in graph["edges"]}
         self.assertEqual(len(via[("IP-996", "IP-1001")]), 2)
@@ -262,6 +266,9 @@ class Scale(unittest.TestCase):
         graph = epic_graph.build(tasks, edges)
         elapsed = time.perf_counter() - start
         self.assertLess(elapsed, 0.05)
+        start = time.perf_counter()
+        epic_graph_view.layout(graph)
+        self.assertLess(time.perf_counter() - start, 0.05)
         self.assertEqual([len(r) for r in graph["rows"]], sizes)
         self.assertEqual(graph["chain_depth"], 20)
 
@@ -568,26 +575,131 @@ class Page(unittest.TestCase):
         g = epic_graph.build(
             [task("A"), task("B", points=8), task("C")], [("A", "B"), ("A", "C")]
         )
-        pos, _, height = epic_graph_view.layout(g)
+        plan = epic_graph_view.layout(g)
+        pos = plan.pos
         self.assertLess(pos["A"][1], pos["B"][1])
         self.assertEqual(pos["B"][1], pos["C"][1])
         self.assertGreater(pos["B"][2], epic_graph_view.MIN_W)
         self.assertEqual(pos["C"][2], epic_graph_view.FIXED_W)
-        self.assertGreater(height, 2 * epic_graph_view.NODE_H)
+        self.assertGreater(plan.height, 2 * epic_graph_view.NODE_H)
 
-    def test_long_edge_is_drawn_through_its_slots(self):
+    def test_svg_draws_each_edge_on_its_planned_path(self):
         g = epic_graph.build([task(k) for k in IP_998_TASKS], IP_998_EDGES)
-        pos, _, _ = epic_graph_view.layout(g)
+        plan = epic_graph_view.layout(g)
         out = epic_graph_view.svg(views.Mirror(self.conn, CFG, NOW), g)
-        [path] = re.findall(
-            r'data-from="IP-996" data-to="IP-1001"><path d="([^"]+)"', out
-        )
-        [edge] = [
-            e for e in g["edges"] if e["from"] == "IP-996" and e["to"] == "IP-1001"
+        drawn = {
+            (a, b): d
+            for a, b, d in re.findall(
+                r'data-from="([^"]+)" data-to="([^"]+)"><path d="([^"]+)"', out
+            )
+        }
+        self.assertEqual(drawn, plan.paths)
+
+
+def segments(d):
+    """An orthogonal SVG path's segments: ("H", y, x1, x2) and
+    ("V", x, y1, y2), each with its ends in ascending order."""
+    out = []
+    x = y = 0
+    for op, a, b in re.findall(r"([MVH])(-?\d+)(?: (-?\d+))?", d):
+        if op == "M":
+            x, y = int(a), int(b)
+        elif op == "H":
+            out.append(("H", y, min(x, int(a)), max(x, int(a))))
+            x = int(a)
+        else:
+            out.append(("V", x, min(y, int(a)), max(y, int(a))))
+            y = int(a)
+    return out
+
+
+class Geometry(unittest.TestCase):
+    def plan(self, lanes, edges, width=170):
+        widths = {k: width for row in lanes for k in row if epic_graph.SLOT not in k}
+        return epic_graph_layout.plan(lanes, edges, widths)
+
+    def test_ip_998_lanes_run_straight_and_unrelated_edges_never_share_a_bar(self):
+        g = epic_graph.build([task(k) for k in IP_998_TASKS], IP_998_EDGES)
+        plan = self.plan(g["lanes"], g["edges"])
+        centre = {k: x + w / 2 for k, (x, _, w) in plan.pos.items()}
+        with self.subTest("each long edge's slots share one x"):
+            long_edges = [e for e in g["edges"] if e["via"]]
+            self.assertEqual(len(long_edges), 2)
+            for e in long_edges:
+                self.assertEqual(len({centre[s] for s in e["via"]}), 1, e)
+        with self.subTest("between its first and last slot an edge only goes down"):
+            for e in g["edges"]:
+                if len(e["via"]) < 2:
+                    continue
+                top = plan.pos[e["via"][0]][1]
+                bottom = plan.pos[e["via"][-1]][1] + epic_graph_layout.NODE_H
+                bends = [
+                    s for s in segments(plan.paths[(e["from"], e["to"])])
+                    if s[0] == "H" and top < s[1] < bottom
+                ]  # fmt: skip
+                self.assertEqual(bends, [], e)
+        with self.subTest("only edges sharing a blocker or a task share a bar"):
+            runs = [
+                (key, s)
+                for key, d in plan.paths.items()
+                for s in segments(d)
+                if s[0] == "H"
+            ]
+            for i, (k1, (_, y1, a1, b1)) in enumerate(runs):
+                for k2, (_, y2, a2, b2) in runs[i + 1 :]:
+                    related = k1[0] == k2[0] or k1[1] == k2[1]
+                    if not related and y1 == y2:
+                        self.assertTrue(b1 < a2 or b2 < a1, (k1, k2, y1))
+        segs = {key: segments(d) for key, d in plan.paths.items()}
+        with self.subTest("no drawn line crosses another"):
+            for k1, s1 in segs.items():
+                for k2, s2 in segs.items():
+                    if k1 == k2:
+                        continue
+                    for _, y, x1, x2 in (s for s in s1 if s[0] == "H"):
+                        for _, x, y1, y2 in (s for s in s2 if s[0] == "V"):
+                            self.assertFalse(
+                                x1 < x < x2 and y1 < y < y2, (k1, k2, x, y)
+                            )
+        with self.subTest("no line runs through a card"):
+            boxes = {k: p for k, p in plan.pos.items() if epic_graph.SLOT not in k}
+            for key, s in segs.items():
+                for _, x, y1, y2 in (v for v in s if v[0] == "V"):
+                    for k, (bx, by, bw) in boxes.items():
+                        inside = bx < x < bx + bw
+                        overlaps = y1 < by + epic_graph_layout.NODE_H and by < y2
+                        self.assertFalse(inside and overlaps, (key, k))
+        with self.subTest("each row keeps its order with room between items"):
+            for lane in g["lanes"]:
+                for a, b in zip(lane, lane[1:]):
+                    ax, _, aw = plan.pos[a]
+                    self.assertLess(ax + aw, plan.pos[b][0], (a, b))
+
+    def test_cards_and_lanes_sit_in_strict_columns(self):
+        g = epic_graph.build([task(k) for k in IP_998_TASKS], IP_998_EDGES)
+        widths = {k: 120 + 10 * i for i, k in enumerate(IP_998_TASKS)}
+        plan = epic_graph_layout.plan(g["lanes"], g["edges"], widths)
+        pitch = max(widths.values()) + epic_graph_layout.CARD_GAP
+        centres = {k: x + w // 2 for k, (x, _, w) in plan.pos.items()}
+        first = min(centres.values())
+        for k, c in centres.items():
+            self.assertEqual((c - first) % pitch, 0, k)
+
+    def test_crossing_long_edges_still_lay_out_in_row_order(self):
+        # Two long edges that swap sides between rows cannot both run
+        # straight; the placement must bend them rather than reorder a row.
+        s = epic_graph.SLOT
+        a1, a2, b1, b2 = f"A{s}1", f"A{s}2", f"B{s}1", f"B{s}2"
+        lanes = [["A", "B"], [a1, b1], [b2, a2], ["C", "D"]]
+        edges = [
+            {"from": "A", "to": "C", "broken": False, "via": [a1, a2]},
+            {"from": "B", "to": "D", "broken": False, "via": [b1, b2]},
         ]
-        for slot in edge["via"]:
-            x, y, w = pos[slot]
-            self.assertIn(f"H{x + w // 2} V{y + epic_graph_view.NODE_H}", path)
+        plan = self.plan(lanes, edges)
+        for lane in lanes:
+            for a, b in zip(lane, lane[1:]):
+                ax, _, aw = plan.pos[a]
+                self.assertLess(ax + aw, plan.pos[b][0], (a, b))
 
 
 if __name__ == "__main__":
