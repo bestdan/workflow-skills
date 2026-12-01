@@ -47,6 +47,7 @@ import jira_acli  # type: ignore[import-not-found]  # noqa: E402
 import jira_twg  # type: ignore[import-not-found]  # noqa: E402
 import server  # type: ignore[import-not-found]  # noqa: E402
 import sync  # type: ignore[import-not-found]  # noqa: E402
+import views  # type: ignore[import-not-found]  # noqa: E402
 
 # A fake gh answering HTTP 502 every time is retried (github_gh._call); without
 # this each such test waits out the real backoff.
@@ -438,7 +439,7 @@ class LinkedPassTests(SyncCase):
         raw = json.loads((FIXTURES / "view-links-sprints-flagged.json").read_text())
         acli = FakeAcli(["DEMO-101"], {"DEMO-101": raw})
         self.run_sync("full", acli)
-        self.assertEqual(self.keys(), ["DEMO-101", "DEMO-120", "DEMO-90"])
+        self.assertEqual(self.keys(), ["DEMO-101", "DEMO-120", "DEMO-50", "DEMO-90"])
         row = self.conn.execute(
             "SELECT sprint_id, flagged FROM issues WHERE key = 'DEMO-101'"
         ).fetchone()
@@ -447,6 +448,93 @@ class LinkedPassTests(SyncCase):
             self.conn.execute("SELECT id, board_id FROM sprints").fetchall(),
             [(503, 77)],
         )
+
+
+def child_of(key, parent, assignee=None, sprint=None):
+    """A `view` response for `key` whose `parent` is `parent`."""
+    raw = view_payload(key)
+    f = raw["fields"]
+    f["parent"] = {"key": parent} if parent else None
+    if assignee:
+        f["assignee"] = {"displayName": assignee}
+    if sprint:
+        f["customfield_10303"] = [
+            {"id": sprint, "name": "S42", "state": "active", "boardId": 77}
+        ]
+    return raw
+
+
+class ParentPassTests(SyncCase):
+    """T-1 is on a board; its epic E-1, the initiative I-1 and Z-1 above it are not."""
+
+    def hierarchy(self, scope_keys=("T-1",), **epic):
+        return FakeAcli(
+            list(scope_keys),
+            {
+                "T-1": child_of("T-1", "E-1"),
+                "E-1": child_of("E-1", "I-1", **epic),
+                "I-1": child_of("I-1", "Z-1"),
+            },
+        )
+
+    def scopes(self):
+        return dict(self.conn.execute("SELECT key, scope FROM issues ORDER BY key"))
+
+    def test_fetches_the_epic_then_its_initiative_and_stops(self):
+        acli = self.hierarchy()
+        row = self.run_sync("full", acli)
+        self.assertEqual(acli.viewed(), ["T-1", "E-1", "I-1"])
+        self.assertEqual(
+            self.scopes(), {"E-1": "parent", "I-1": "parent", "T-1": "search"}
+        )
+        self.assertEqual(json.loads(row["counts"])["parents"], 2)
+
+    def test_a_parent_in_scope_keeps_its_search_scope(self):
+        self.run_sync("full", self.hierarchy(scope_keys=("T-1", "E-1")))
+        self.assertEqual(
+            self.scopes(),
+            {"E-1": "search", "I-1": "parent", "T-1": "search", "Z-1": "parent"},
+        )
+
+    def test_a_parent_row_is_not_on_now_or_board(self):
+        self.cfg["jira"]["me"] = "Me"
+        self.run_sync("full", self.hierarchy(assignee="Me", sprint=503))
+        m = views.Mirror(self.conn, self.cfg, NOW)
+        self.assertNotIn("E-1", [i["key"] for i in m.open_mine()])
+        self.assertEqual(
+            [c.key for c in fleet_now._jira_tickets(self.conn, self.cfg, NOW)], []
+        )
+        self.assertNotIn("E-1", [r["id"] for r in server.board_rows(self.conn, "Me")])
+        self.assertEqual([g["key"] for g in views.epics(m)], ["E-1"])
+
+    def test_a_full_run_drops_a_parent_nothing_references(self):
+        self.run_sync("full", self.hierarchy())
+        moved = FakeAcli(["T-1"], {"T-1": child_of("T-1", None)})
+        row = self.run_sync("full", moved, now=NOW + timedelta(hours=1))
+        self.assertEqual(self.keys(), ["T-1"])
+        self.assertEqual(json.loads(row["counts"])["dropped"], 2)
+
+    def test_reconcile_keeps_referenced_parents_without_viewing_them(self):
+        self.run_sync("full", self.hierarchy())
+        acli = FakeAcli(["T-1"])
+        self.run_sync("reconcile", acli, now=NOW + timedelta(hours=1))
+        self.assertEqual(acli.viewed(), [])
+        self.assertEqual(self.keys(), ["E-1", "I-1", "T-1"])
+
+    def test_incremental_refreshes_known_parents_by_cursor(self):
+        self.run_sync("full", self.hierarchy())
+        acli = FakeAcli([])
+        acli.changed = {"I-1"}
+        self.run_sync("incremental", acli, now=NOW + timedelta(minutes=10))
+        key_jqls = [j for j in acli.jqls() if j.startswith("(key in")]
+        self.assertEqual(
+            key_jqls,
+            [
+                '(key in (E-1)) AND updated >= "-15m"',
+                '(key in (I-1)) AND updated >= "-15m"',
+            ],
+        )
+        self.assertEqual(acli.viewed(), ["I-1"])
 
 
 class FailureTests(SyncCase):
@@ -1305,7 +1393,7 @@ class FakeAcliTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         keys = [k for (k,) in self.query("SELECT key FROM issues ORDER BY key")]
         self.assertEqual(
-            keys, ["DEMO-101", "DEMO-102", "DEMO-120", "DEMO-90", "OTHR-7"]
+            keys, ["DEMO-101", "DEMO-102", "DEMO-120", "DEMO-50", "DEMO-90", "OTHR-7"]
         )
         self.assertEqual(self.query("SELECT COUNT(*) FROM links")[0][0], 3)
         self.assertEqual(self.query("SELECT id FROM sprints"), [(503,)])
@@ -1328,7 +1416,7 @@ class FakeAcliTests(unittest.TestCase):
         self.assertEqual(
             self.query("SELECT outcome, failed_keys FROM sync_runs"), [("ok", "[]")]
         )
-        self.assertEqual(self.query("SELECT COUNT(*) FROM issues")[0][0], 5)
+        self.assertEqual(self.query("SELECT COUNT(*) FROM issues")[0][0], 6)
 
     def test_incremental_after_full(self):
         self.assertEqual(self.sync("full").returncode, 0)

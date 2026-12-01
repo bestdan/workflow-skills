@@ -404,13 +404,15 @@ def board_rows(conn: sqlite3.Connection, me: str = "") -> list[dict[str, Any]]:
 
     Every issue in a configured board's active sprint, plus, from any other
     team's active sprint, only the issues `me` is assigned to or reported.
+    A `parent` row (fetched only to place an epic) is never on it.
     """
     cur = conn.execute(
         "SELECT key, summary, status_name, status_category, assignee, priority,"
         " labels, created, sprint_name, flagged, raw_json, parent_key FROM jira_issues"
         # The sprint field keeps the active sprint of any board; `sprints`
         # holds only the configured boards' active sprints.
-        " WHERE sprint_state = 'active' AND (sprint_id IN (SELECT id FROM sprints)"
+        " WHERE sprint_state = 'active' AND scope IS NOT 'parent'"
+        " AND (sprint_id IN (SELECT id FROM sprints)"
         "  OR (? != '' AND (lower(assignee) = lower(?) OR lower(reporter) = lower(?))))"
         " ORDER BY key",
         (me, me, me),
