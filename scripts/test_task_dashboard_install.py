@@ -231,6 +231,15 @@ class ResolveToolsTest(unittest.TestCase):
         with self.assertRaisesRegex(si.InstallError, "jira.twg_path 'twg'"):
             si.resolve_tools(cfg, {"uv": "/bin/sh", "acli": "/bin/sh"}.get)
 
+    def test_a_pinned_acli_is_not_satisfied_by_twg(self):
+        cfg = self.cfg(gh=False)
+        cfg["jira"]["backend"] = "acli"
+        which = {"uv": "/bin/sh", "twg": str(PKG / "dev" / "fake-twg")}.get
+        with self.assertRaisesRegex(
+            si.InstallError, "jira.acli_path 'acli' does not resolve"
+        ):
+            si.resolve_tools(cfg, which)
+
     def test_auto_needs_either_jira_tool(self):
         twg = str(PKG / "dev" / "fake-twg")
         acli = str(PKG / "dev" / "fake-acli")
