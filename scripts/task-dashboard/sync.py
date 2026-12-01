@@ -52,6 +52,8 @@ dev_docs/task-dashboard.md ("Sync modes and the cursor rule") says why.
 
 import json
 import math
+import os
+import shutil
 import sqlite3
 import sys
 import traceback
@@ -213,25 +215,36 @@ def jira_enabled(config: dict[str, Any]) -> bool:
     return bool(config["jira"].get("enabled", True))
 
 
+def _resolves(name: str, which: Callable[[str], "str | None"]) -> bool:
+    path = name if os.path.isabs(name) else (which(name) or "")
+    return bool(path) and os.access(path, os.X_OK)
+
+
 def make_jira_source(
-    config: dict[str, Any], runner: "jira_acli.Runner | None" = None
+    config: dict[str, Any],
+    runner: "jira_acli.Runner | None" = None,
+    which: Callable[[str], "str | None"] = shutil.which,
 ) -> "tuple[JiraSource | TwgJiraSource | NoJiraSource, str]":
     """The Jira adapter for this run and the backend it resolved to.
 
     `auto` asks twg who it is once and falls back to acli when that fails; a
-    pinned backend makes no such call. `runner` replaces both binaries' runners.
+    pinned backend makes no such call. When acli is not installed but twg is,
+    `auto` stays on twg, so a lapsed twg login fails as auth with twg's login
+    hint rather than as a missing acli. `runner` replaces both binaries' runners.
     """
     if not jira_enabled(config):
         return NoJiraSource(), "none"
     jira = config["jira"]
     backend = jira.get("backend", "auto")
     if backend == "auto":
+        twg = jira.get("twg_path", "twg")
         ready = jira_twg.twg_ready(
-            jira.get("twg_path", "twg"),
-            jira.get("site") or "",
-            runner or jira_twg.run_twg,
+            twg, jira.get("site") or "", runner or jira_twg.run_twg
         )
-        backend = "twg" if ready else "acli"
+        twg_only = not _resolves(str(jira["acli_path"]), which) and _resolves(
+            twg, which
+        )
+        backend = "twg" if ready or twg_only else "acli"
     if backend == "twg":
         return (
             TwgJiraSource(config, runner or jira_twg.run_twg, key_chunk=KEY_CHUNK),

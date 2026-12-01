@@ -13,10 +13,11 @@ this machine's uv), and
 the launcher resolves the current installPath at each start. A plugin update
 then needs only `launchctl kickstart -k`, or the next login, never a reinstall.
 
-A launchd environment has almost no PATH, so install resolves uv, acli and gh
-to absolute paths now: uv is written into the launcher, and the directories of
-all three into the plist's PATH (gh is run by name, and acli by
-`jira.acli_path`, which may be a bare name).
+A launchd environment has almost no PATH, so install resolves uv, gh and the
+Jira tools `jira.backend` can use (acli, twg or both) to absolute paths now: uv
+is written into the launcher, and the directories of the rest into the plist's
+PATH (gh is run by name, and acli and twg by `jira.acli_path` and
+`jira.twg_path`, which may be bare names).
 
 Install order matters. Any running agent is booted out first, then the
 launcher runs `init-db` and a `full` sync in the foreground, and only then is
@@ -77,34 +78,69 @@ def url(port: int) -> str:
 
 @dataclass
 class Tools:
-    """Absolute paths install resolved; `acli` or `gh` is empty when its side is off."""
+    """Absolute paths install resolved; a tool is empty when nothing uses it.
+
+    `acli` and `twg` are those `jira.backend` can run: a pinned backend names
+    one, `auto` whichever of the two are installed.
+    """
 
     uv: str
     acli: str
     gh: str
+    twg: str = ""
+
+
+def _executable(name: str, which: Callable[[str], "str | None"]) -> str:
+    """`name` as an executable path, or "" when it does not resolve to one."""
+    path = name if os.path.isabs(name) else (which(name) or "")
+    return path if path and os.access(path, os.X_OK) else ""
+
+
+def _jira_tools(
+    cfg: dict[str, Any], which: Callable[[str], "str | None"]
+) -> "tuple[str, str]":
+    """(acli, twg) for the configured backend; raises InstallError naming the gap."""
+    jira = cfg["jira"]
+    backend = jira.get("backend", "auto")
+    acli_cfg = str(jira["acli_path"])
+    twg_cfg = str(jira.get("twg_path", "twg"))
+    acli = _executable(acli_cfg, which) if backend in ("auto", "acli") else ""
+    twg = _executable(twg_cfg, which) if backend in ("auto", "twg") else ""
+    if backend == "acli" and not acli:
+        raise InstallError(
+            f"jira.acli_path {acli_cfg!r} does not resolve to an executable;"
+            " install acli, point jira.acli_path at it, or set"
+            " jira.enabled = false"
+        )
+    if backend == "twg" and not twg:
+        raise InstallError(
+            f"jira.twg_path {twg_cfg!r} does not resolve to an executable;"
+            " install twg, point jira.twg_path at it, or set"
+            " jira.enabled = false"
+        )
+    if backend == "auto" and not (acli or twg):
+        raise InstallError(
+            f"neither jira.twg_path {twg_cfg!r} nor jira.acli_path {acli_cfg!r}"
+            " resolves to an executable; install twg or acli, point the"
+            " matching setting at it, or set jira.enabled = false"
+        )
+    return acli, twg
 
 
 def resolve_tools(
     cfg: dict[str, Any], which: Callable[[str], "str | None"] = shutil.which
 ) -> Tools:
-    """uv, acli and gh as absolute paths; raises InstallError naming the gap.
+    """uv, gh and the Jira tools as absolute paths; raises InstallError naming the gap.
 
-    acli is not looked up with `jira.enabled` false, nor gh with
+    Neither Jira tool is looked up with `jira.enabled` false, nor gh with
     `github.enabled` false.
     """
     uv = which("uv") or os.environ.get("UV") or ""
     if not uv:
         raise InstallError("uv is not on PATH; install it, then rerun install")
-    acli = ""
+    acli = twg = ""
     if sync.jira_enabled(cfg):
-        acli_cfg = str(cfg["jira"]["acli_path"])
-        acli = acli_cfg if os.path.isabs(acli_cfg) else (which(acli_cfg) or "")
-        if not acli or not os.access(acli, os.X_OK):
-            raise InstallError(
-                f"jira.acli_path {acli_cfg!r} does not resolve to an executable;"
-                " install acli, point jira.acli_path at it, or set"
-                " jira.enabled = false"
-            )
+        acli, twg = _jira_tools(cfg, which)
     gh = ""
     if cfg["github"]["enabled"]:
         gh = which("gh") or ""
@@ -112,11 +148,11 @@ def resolve_tools(
             raise InstallError(
                 "gh is not on PATH; install it, or set github.enabled = false"
             )
-    return Tools(
-        uv=stable_tool(os.path.abspath(uv)),
-        acli=stable_tool(os.path.abspath(acli)) if acli else "",
-        gh=stable_tool(os.path.abspath(gh)) if gh else "",
-    )
+
+    def stable(path: str) -> str:
+        return stable_tool(os.path.abspath(path)) if path else ""
+
+    return Tools(uv=stable(uv), acli=stable(acli), gh=stable(gh), twg=stable(twg))
 
 
 def versioned_mise_path(path: str) -> bool:
@@ -130,7 +166,9 @@ def versioned_mise_path(path: str) -> bool:
 
 def search_path(tools: Tools) -> str:
     """The agent's PATH: each tool's directory, then the system base."""
-    dirs = [str(Path(t).parent) for t in (tools.uv, tools.acli, tools.gh) if t]
+    dirs = [
+        str(Path(t).parent) for t in (tools.uv, tools.acli, tools.twg, tools.gh) if t
+    ]
     dirs.extend(BASE_PATH)
     return ":".join(dict.fromkeys(dirs))
 
@@ -241,17 +279,19 @@ def plan(
             loads=True,
         )
     )
-    acli_cfg = str(cfg["jira"]["acli_path"])
-    if (
-        sync.jira_enabled(cfg)
-        and os.path.isabs(acli_cfg)
-        and versioned_mise_path(acli_cfg)
-    ):
-        p.notes.append(
-            f"WARNING: jira.acli_path is {acli_cfg}, inside a versioned mise install"
-            ' that the next mise upgrade removes; set jira.acli_path = "acli" so'
-            " the agent finds acli through PATH (the mise shim)"
-        )
+    if sync.jira_enabled(cfg):
+        backend = cfg["jira"].get("backend", "auto")
+        for key, tool in (("acli_path", "acli"), ("twg_path", "twg")):
+            if backend not in ("auto", tool):
+                continue
+            value = str(cfg["jira"].get(key, tool))
+            if os.path.isabs(value) and versioned_mise_path(value):
+                p.notes.append(
+                    f"WARNING: jira.{key} is {value}, inside a versioned mise"
+                    f" install that the next mise upgrade removes; set jira.{key}"
+                    f' = "{tool}" so the agent finds {tool} through PATH (the'
+                    " mise shim)"
+                )
     port = cfg["server"]["port"]
     p.notes.append(f"dashboard: {url(port)} (localhost: opens only on this machine)")
     p.notes.append(
