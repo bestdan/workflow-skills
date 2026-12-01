@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.232.0] - 2026-12-01
+
+### Features
+
+- render the epic graph tab [#1592] (#1601) (f8ba6d8f)
+
 ## [2.231.0] - 2026-12-01
 
 ### Features
