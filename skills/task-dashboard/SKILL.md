@@ -101,10 +101,10 @@ flag again, and a reinstall keeps them too.
      the Jira questions above (`board_ids` and the sprint and Flagged field
      ids); still ask for `github.orgs`. The four `jira.*` keys are then not
      required, install looks for neither twg nor acli, and the sync makes no
-     Jira call. Epics, Board, Waiting on me and I'm waiting on leave the nav. (A
-     fleet instance never shows the last two: its Pull requests and Issues
-     tabs replace them.) To try the Jira views without a Jira login, set
-     `jira.backend = "twg"` and point `jira.twg_path` at
+     Jira call. Epics, Epic graph, Board, Waiting on me and I'm waiting on
+     leave the nav. (A fleet instance never shows the last two: its Pull
+     requests and Issues tabs replace them.) To try the Jira views without a
+     Jira login, set `jira.backend = "twg"` and point `jira.twg_path` at
      `${CLAUDE_PLUGIN_ROOT}/scripts/task-dashboard/dev/fake-twg` (or
      `jira.acli_path` at `dev/fake-acli` beside it) instead. That path is
      inside the versioned plugin directory and moves on a plugin update, so it
