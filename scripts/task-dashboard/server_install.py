@@ -90,12 +90,6 @@ class Tools:
     twg: str = ""
 
 
-def _executable(name: str, which: Callable[[str], "str | None"]) -> str:
-    """`name` as an executable path, or "" when it does not resolve to one."""
-    path = name if os.path.isabs(name) else (which(name) or "")
-    return path if path and os.access(path, os.X_OK) else ""
-
-
 def _jira_tools(
     cfg: dict[str, Any], which: Callable[[str], "str | None"]
 ) -> "tuple[str, str]":
@@ -104,8 +98,8 @@ def _jira_tools(
     backend = jira.get("backend", "auto")
     acli_cfg = str(jira["acli_path"])
     twg_cfg = str(jira.get("twg_path", "twg"))
-    acli = _executable(acli_cfg, which) if backend in ("auto", "acli") else ""
-    twg = _executable(twg_cfg, which) if backend in ("auto", "twg") else ""
+    acli = sync.executable_path(acli_cfg, which) if backend in ("auto", "acli") else ""
+    twg = sync.executable_path(twg_cfg, which) if backend in ("auto", "twg") else ""
     if backend == "acli" and not acli:
         raise InstallError(
             f"jira.acli_path {acli_cfg!r} does not resolve to an executable;"

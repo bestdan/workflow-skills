@@ -215,9 +215,10 @@ def jira_enabled(config: dict[str, Any]) -> bool:
     return bool(config["jira"].get("enabled", True))
 
 
-def _resolves(name: str, which: Callable[[str], "str | None"]) -> bool:
+def executable_path(name: str, which: Callable[[str], "str | None"]) -> str:
+    """`name` as an executable path, or "" when it does not resolve to one."""
     path = name if os.path.isabs(name) else (which(name) or "")
-    return bool(path) and os.access(path, os.X_OK)
+    return path if path and os.access(path, os.X_OK) else ""
 
 
 def make_jira_source(
@@ -241,9 +242,9 @@ def make_jira_source(
         ready = jira_twg.twg_ready(
             twg, jira.get("site") or "", runner or jira_twg.run_twg
         )
-        twg_only = not _resolves(str(jira["acli_path"]), which) and _resolves(
-            twg, which
-        )
+        twg_only = not executable_path(
+            str(jira["acli_path"]), which
+        ) and executable_path(twg, which)
         backend = "twg" if ready or twg_only else "acli"
     if backend == "twg":
         return (
