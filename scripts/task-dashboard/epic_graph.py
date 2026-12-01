@@ -34,6 +34,12 @@ CARD_FIELDS = (
     "description",
 )
 
+# Joins a long edge's ends and row into the id of its pass-through slot; no
+# Jira key contains it.
+SLOT = "~"
+# Ordering passes per starting order; each alternates direction.
+SWEEPS = 8
+
 
 def build(
     tasks: list[dict[str, Any]],
@@ -81,7 +87,7 @@ def build(
     row = dict(depth)
     for s in stubs:
         row[s] = max(0, min(depth[d] for d in succs[s]) - 1)
-    rows = _order_rows(row, preds)
+    rows, lanes, via = _order_rows(row, dag)
 
     nodes = []
     for r, keys in enumerate(rows):
@@ -116,10 +122,16 @@ def build(
     return {
         "nodes": nodes,
         "edges": [
-            {"from": b, "to": d, "broken": (b, d) in broken}
+            {
+                "from": b,
+                "to": d,
+                "broken": (b, d) in broken,
+                "via": via.get((b, d), []),
+            }
             for b, d in sorted(all_edges)
         ],
         "rows": rows,
+        "lanes": lanes,
         "counts": {
             "open": len(open_tasks),
             "done": done,
@@ -192,18 +204,76 @@ def _longest(key: str, preds: dict[str, list[str]], memo: dict[str, int]) -> Non
         stack.pop()
 
 
-def _order_rows(row: dict[str, int], preds: dict[str, list[str]]) -> list[list[str]]:
-    """Barycenter ordering: each row sorted by the mean centred position of a
-    node's blockers in the rows above; ties, and nodes with none, by key."""
+def _order_rows(
+    row: dict[str, int], dag: set[tuple[str, str]]
+) -> tuple[list[list[str]], list[list[str]], dict[tuple[str, str], list[str]]]:
+    """Order each row to cross as few edges as the heuristic finds.
+
+    Sugiyama-style: an edge spanning several rows gets a pass-through slot in
+    each row between, so it has room of its own; rows are then reordered by
+    alternating down and up weighted-median sweeps with adjacent swaps
+    (Gansner et al. 1993, as Graphviz dot does), from more than one starting
+    order, keeping the ordering with the fewest crossings. One start is not
+    enough: a node sometimes has to jump past several others at once, which
+    no single sweep or swap does. Of an ordering and its mirror image, the
+    one nearer key order wins. Returns the rows of keys, the same rows with
+    the slots in place, and each long edge's slots from top to bottom.
+    """
+    level = dict(row)
+    unit: set[tuple[str, str]] = set()
+    via: dict[tuple[str, str], list[str]] = {}
+    for b, d in sorted(dag):
+        prev = b
+        for r in range(row[b] + 1, row[d]):
+            slot = f"{b}{SLOT}{d}{SLOT}{r}"
+            level[slot] = r
+            via.setdefault((b, d), []).append(slot)
+            unit.add((prev, slot))
+            prev = slot
+        unit.add((prev, d))
+    up = _adjacency(unit, reverse=True)
+    down = _adjacency(unit, reverse=False)
+    first = _barycenter(level, up)
+    best: tuple[int, list[list[str]]] | None = None
+    for start in (first, [list(reversed(keys)) for keys in first]):
+        layers = [list(keys) for keys in start]
+        for i in range(SWEEPS + 1):
+            if i:
+                downward = i % 2 == 1
+                _sweep(layers, up if downward else down, downward, i % 4 >= 2)
+                _transpose(layers, up, down)
+            c = _crossings(layers, down)
+            if best is None or c < best[0]:
+                best = (c, [list(keys) for keys in layers])
+            if best[0] == 0:
+                break
+        if best and best[0] == 0:
+            break
+    lanes = best[1] if best else []
+    mirror = [list(reversed(keys)) for keys in lanes]
+    if _real(mirror) < _real(lanes):
+        lanes = mirror
+    return _real(lanes), lanes, via
+
+
+def _real(lanes: list[list[str]]) -> list[list[str]]:
+    """The rows without their slots. Also the tie-break between an ordering
+    and its mirror image, which cross the same edges: rows nearer key order."""
+    return [[k for k in keys if SLOT not in k] for keys in lanes]
+
+
+def _barycenter(level: dict[str, int], up: dict[str, list[str]]) -> list[list[str]]:
+    """One top-down pass: each row sorted by the mean centred position of a
+    node's blockers in the row above; ties, and nodes with none, by key."""
     by_row: dict[int, list[str]] = {}
-    for key, r in row.items():
+    for key, r in level.items():
         by_row.setdefault(r, []).append(key)
     x: dict[str, float] = {}
     rows: list[list[str]] = []
     for r in range(max(by_row, default=-1) + 1):
 
         def sort_key(k: str) -> tuple[int, float, str]:
-            placed = [x[p] for p in preds.get(k, []) if p in x]
+            placed = [x[p] for p in up.get(k, []) if p in x]
             return (0, sum(placed) / len(placed), k) if placed else (1, 0.0, k)
 
         keys = sorted(by_row.get(r, []), key=sort_key)
@@ -212,6 +282,90 @@ def _order_rows(row: dict[str, int], preds: dict[str, list[str]]) -> list[list[s
             x[k] = i - centre
         rows.append(keys)
     return rows
+
+
+def _median(vals: list[int]) -> float:
+    """Gansner et al.'s weighted median, which leans toward the side where
+    the neighbours sit closer together."""
+    vals = sorted(vals)
+    m = len(vals) // 2
+    if len(vals) % 2:
+        return float(vals[m])
+    if len(vals) == 2:
+        return (vals[0] + vals[1]) / 2
+    left, right = vals[m - 1] - vals[0], vals[-1] - vals[m]
+    if left + right == 0:
+        return (vals[m - 1] + vals[m]) / 2
+    return (vals[m - 1] * right + vals[m] * left) / (left + right)
+
+
+def _sweep(
+    layers: list[list[str]],
+    nbrs: dict[str, list[str]],
+    downward: bool,
+    flip_ties: bool,
+) -> None:
+    """Reorder each row by the median position of its neighbours in the row
+    just placed. A node with none there keeps its slot; ties keep their
+    order, or reverse it when flip_ties is set."""
+    order = range(1, len(layers)) if downward else range(len(layers) - 2, -1, -1)
+    for r in order:
+        ref = {k: i for i, k in enumerate(layers[r - 1 if downward else r + 1])}
+        movable = []
+        for i, k in enumerate(layers[r]):
+            placed = [ref[n] for n in nbrs.get(k, []) if n in ref]
+            if placed:
+                movable.append((_median(placed), -i if flip_ties else i, k))
+        moved = iter(k for _, _, k in sorted(movable))
+        fixed = {k for _, _, k in movable}
+        layers[r] = [next(moved) if k in fixed else k for k in layers[r]]
+
+
+def _pair_crossings(
+    v: str, w: str, pos: dict[str, int], *sides: dict[str, list[str]]
+) -> int:
+    """Crossings between v's and w's edges when v sits left of w."""
+    return sum(
+        1
+        for side in sides
+        for a in side.get(v, [])
+        for b in side.get(w, [])
+        if pos[a] > pos[b]
+    )
+
+
+def _transpose(
+    layers: list[list[str]], up: dict[str, list[str]], down: dict[str, list[str]]
+) -> None:
+    """Swap neighbours in a row while any swap lowers the crossings."""
+    for _ in range(SWEEPS):
+        pos = {k: i for keys in layers for i, k in enumerate(keys)}
+        improved = False
+        for keys in layers:
+            for i in range(len(keys) - 1):
+                v, w = keys[i], keys[i + 1]
+                if _pair_crossings(w, v, pos, up, down) < _pair_crossings(
+                    v, w, pos, up, down
+                ):
+                    keys[i], keys[i + 1] = w, v
+                    pos[v], pos[w] = i + 1, i
+                    improved = True
+        if not improved:
+            return
+
+
+def _crossings(layers: list[list[str]], down: dict[str, list[str]]) -> int:
+    pos = {k: i for keys in layers for i, k in enumerate(keys)}
+    total = 0
+    for keys in layers:
+        ends = [(pos[a], pos[b]) for a in keys for b in down.get(a, [])]
+        total += sum(
+            1
+            for i, (a1, b1) in enumerate(ends)
+            for a2, b2 in ends[i + 1 :]
+            if (a1 - a2) * (b1 - b2) < 0
+        )
+    return total
 
 
 def _descendants(

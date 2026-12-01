@@ -50,6 +50,41 @@ def by_key(graph):
     return {n["key"]: n for n in graph["nodes"]}
 
 
+def crossings(graph):
+    """Edge crossings in a built graph's lanes, counted from first
+    principles: two segments between the same pair of rows cross when their
+    ends swap sides."""
+    pos = {
+        k: (r, i) for r, lane in enumerate(graph["lanes"]) for i, k in enumerate(lane)
+    }
+    segs = []
+    for e in graph["edges"]:
+        chain = [e["from"], *e["via"], e["to"]]
+        segs += [(pos[a], pos[b]) for a, b in zip(chain, chain[1:])]
+    return sum(
+        1
+        for i, ((ra, a1), (_, b1)) in enumerate(segs)
+        for (rb, a2), (_, b2) in segs[i + 1 :]
+        if ra == rb and (a1 - a2) * (b1 - b2) < 0
+    )
+
+
+# The one blocker missing from the task list is outside the epic: a stub.
+IP_998_TASKS = ["IP-996", "IP-997", "IP-998", "IP-999", "IP-1000", "IP-1001",
+                "IP-1002", "IP-1003"]  # fmt: skip
+IP_998_EDGES = [
+    ("IP-997", "IP-998"),
+    ("IP-998", "IP-1000"),
+    ("IP-998", "IP-999"),
+    ("IP-996", "IP-1001"),
+    ("IP-999", "IP-1001"),
+    ("IP-628", "IP-1001"),
+    ("IP-1001", "IP-1002"),
+    ("IP-1002", "IP-1003"),
+    ("IP-1000", "IP-1003"),
+]
+
+
 class Layering(unittest.TestCase):
     def test_chain_gets_depths_zero_to_n(self):
         keys = ["E-1", "E-2", "E-3", "E-4"]
@@ -185,6 +220,21 @@ class Ordering(unittest.TestCase):
         edges = [("R-2", "R-3"), ("R-1", "R-4")]
         graph = epic_graph.build(tasks, edges)
         self.assertEqual(graph["rows"], [["R-1", "R-2"], ["R-4", "R-3"]])
+
+    def test_ip_998_shape_lays_out_with_no_crossings(self):
+        # A reported epic: one key-order tie and a parentless stub put the
+        # start of the right-hand long edge on the left, so it crossed the
+        # left-hand long edge. Getting out takes a jump past two neighbours.
+        graph = epic_graph.build([task(k) for k in IP_998_TASKS], IP_998_EDGES)
+        self.assertEqual(crossings(graph), 0)
+        row2 = graph["rows"][2]
+        self.assertEqual(sorted(row2), ["IP-1000", "IP-628", "IP-999"])
+        self.assertEqual(row2[-1], "IP-1000")
+        self.assertEqual(graph["rows"][0], ["IP-996", "IP-997"])
+        via = {(e["from"], e["to"]): e["via"] for e in graph["edges"]}
+        self.assertEqual(len(via[("IP-996", "IP-1001")]), 2)
+        self.assertEqual(len(via[("IP-1000", "IP-1003")]), 2)
+        self.assertEqual(via[("IP-998", "IP-999")], [])
 
     def test_ordering_is_stable_under_input_order(self):
         tasks = [task(k) for k in ("O-1", "O-2", "O-3", "O-4", "O-5")]
@@ -513,6 +563,20 @@ class Page(unittest.TestCase):
         self.assertGreater(pos["B"][2], epic_graph_view.MIN_W)
         self.assertEqual(pos["C"][2], epic_graph_view.FIXED_W)
         self.assertGreater(height, 2 * epic_graph_view.NODE_H)
+
+    def test_long_edge_is_drawn_through_its_slots(self):
+        g = epic_graph.build([task(k) for k in IP_998_TASKS], IP_998_EDGES)
+        pos, _, _ = epic_graph_view.layout(g)
+        out = epic_graph_view.svg(views.Mirror(self.conn, CFG, NOW), g)
+        [path] = re.findall(
+            r'data-from="IP-996" data-to="IP-1001"><path d="([^"]+)"', out
+        )
+        [edge] = [
+            e for e in g["edges"] if e["from"] == "IP-996" and e["to"] == "IP-1001"
+        ]
+        for slot in edge["via"]:
+            x, y, w = pos[slot]
+            self.assertIn(f"H{x + w // 2} V{y + epic_graph_view.NODE_H}", path)
 
 
 if __name__ == "__main__":
