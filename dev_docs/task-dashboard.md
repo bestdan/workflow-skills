@@ -134,12 +134,18 @@ where it and the code differ, the code wins. One epic's graph is built in
 level in [`epic_initiatives.py`](../scripts/task-dashboard/epic_initiatives.py),
 and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py).
 
-- **Two levels.** The top level is one summary card per epic under the
-  initiative, largest open work first, with counts, chain depth, the other
-  epics it waits on, and a warning when its graph had a cycle. Selecting a
-  card shows that epic's open tasks as a top-down graph: the top row is ready
-  now, and each row waits on the rows above it. Hovering a task traces what it
-  waits on and what it unlocks.
+- **Two pages.** `?initiative=<KEY>` is the summary page: the initiative
+  picker and one card per epic under the initiative, largest open work first,
+  with counts, chain depth, the other epics it waits on, and a warning when
+  its graph had a cycle. It draws no graph. A card's title links to
+  `?initiative=<KEY>&epic=<EPIC>`, keeping the page's other query parameters.
+  That page shows only that epic: a header with its title, Jira key and
+  counts, a link back to the cards, and its open tasks as a top-down graph.
+  The top row is ready now, and each row waits on the rows above it. Hovering
+  a task, or tabbing to it, traces what it waits on and what it unlocks; a
+  click opens it in Jira. An `epic=` the mirror does not hold falls back to
+  the cards with a note, as an unknown `initiative=` does. The design record
+  put both on one page; #1607 split them.
 - **Each task gets one state, by precedence: blocked, then in progress, then
   ready.** A task with an open Blocks link or another blocked signal (label,
   Flagged, blocked status) is blocked even when it is in progress.
@@ -148,7 +154,8 @@ and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view
 - **Done tasks are counted only inside `sync.done_window_days`**, judged by
   `resolution_date`, else `status_category_changed`. They are never drawn.
 - **Unattached epics.** An epic whose initiative the mirror does not know is
-  listed in its own Unattached epics group, below the initiative's cards.
+  listed in its own Unattached epics group, below the initiative's cards,
+  and its card links to its graph page too.
 - **Outside blockers are stubs at depth 0.** A blocker outside the epic is a
   dashed stub card. It counts as depth 0 when the tasks it blocks are given
   their depth, and it is drawn in the row just above the shallowest of them.

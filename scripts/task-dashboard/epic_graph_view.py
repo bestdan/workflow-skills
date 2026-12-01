@@ -1,19 +1,21 @@
-"""The Epic graph tab: one initiative's epics as summary cards, and each
-epic's open tasks as a top-down blocking graph drawn in inline SVG.
+"""The Epic graph tab, in two views: one initiative's epics as summary
+cards, and one epic's open tasks as a top-down blocking graph drawn in inline
+SVG.
 
-dev_docs/designs/2026-11-30-epic-blocking-graph.md is the spec; the facts
-come from epic_initiatives.build() and epic_graph.build(), and this module
-only draws them. Every epic's graph ships in the page and all but the
-selected one are hidden, so the inline JS switches epics and traces hover
-without a network call.
+dev_docs/designs/2026-11-30-epic-blocking-graph.md is the spec, except that
+the cards and the graph are separate pages (#1607); the facts come from
+epic_initiatives.build() and epic_graph.build(), and this module only draws
+them.
 
 The initiative is `?initiative=<KEY>`, else the one whose epics hold the
-most open tasks. Width is a task's story points when it has them and a fixed
-width otherwise. A row wider than the page scrolls sideways rather than
-wrapping, so a row stays one blocking depth.
+most open tasks. `?epic=<KEY>` swaps the cards for that one epic's graph,
+and each card links there. Width is a task's story points when it has them
+and a fixed width otherwise. A row wider than the page scrolls sideways
+rather than wrapping, so a row stays one blocking depth.
 """
 
 import html
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
 
@@ -71,23 +73,31 @@ def render(m: views.Mirror, inc: include.Include) -> str:
     if not inc.has(views.TICKETS):
         return views._lane("epic-graph", None, [], "", views.TICKETS, inc)
     model = epic_initiatives.build(m)
-    asked = (m.query.get("initiative") or [""])[0].strip() or None
+    asked = _param(m.query, "initiative")
     ini = epic_initiatives.select(model, asked) if asked else None
     if ini is None:
         ini = epic_initiatives.select(model)
+    asked_epic = _param(m.query, "epic")
+    if asked_epic:
+        epic = _find_epic(model, ini, asked_epic)
+        if epic is not None:
+            return f'<div id="epic-graph">{_epic_page(m, epic, model["done_window_days"])}</div>'
     out = ['<div id="epic-graph">']
     if asked and (ini is None or ini["key"] != asked):
         out.append(f'<p class="note">No initiative {_e(asked)} in the mirror.</p>')
+    if asked_epic:
+        out.append(f'<p class="note">No epic {_e(asked_epic)} in the mirror.</p>')
     out.append(_picker(model, ini, m.query))
     epics = list(ini["epics"]) if ini else []
     unattached = model["unattached"]
     shown = epics + unattached["epics"]
     scale = max((e["total"] for e in shown), default=0)
     window = model["done_window_days"]
+    to_epic = _epic_href(m.query, ini)
     if ini is not None:
         out.append(_initiative_head(m, ini))
         if epics:
-            cards = "".join(_card(m, e, scale, window) for e in epics)
+            cards = "".join(_card(m, e, scale, window, to_epic) for e in epics)
             out.append(f'<div class="eg-grid">{cards}</div>')
         else:
             out.append('<p class="empty">The mirror places no epic under it.</p>')
@@ -98,17 +108,52 @@ def render(m: views.Mirror, inc: include.Include) -> str:
             f" in the mirror {'have' if n != 1 else 'has'} no known initiative;"
             " see Unattached epics.</p>"
         )
-        cards = "".join(_card(m, e, scale, window) for e in unattached["epics"])
+        cards = "".join(
+            _card(m, e, scale, window, to_epic) for e in unattached["epics"]
+        )
         out.append(
             f'<h2 class="eg-group">Unattached epics ({n})</h2>'
             f'<div class="eg-grid">{cards}</div>'
         )
     if not shown:
         out.append('<p class="empty">The mirror holds no epic.</p>')
-    for i, e in enumerate(shown):
-        out.append(_graph(m, e, visible=i == 0))
     out.append("</div>")
     return "".join(out)
+
+
+def _param(query: "dict[str, list[str]]", name: str) -> "str | None":
+    return (query.get(name) or [""])[0].strip() or None
+
+
+def _find_epic(
+    model: dict[str, Any], ini: "dict[str, Any] | None", key: str
+) -> "dict[str, Any] | None":
+    """The selected initiative's epic first, then any other the model holds."""
+    groups = ([ini] if ini else []) + model["initiatives"] + [model["unattached"]]
+    for group in groups:
+        for e in group["epics"]:
+            if e["key"] == key:
+                return e
+    return None
+
+
+def _kept(query: "dict[str, list[str]]", *drop: str) -> list[tuple[str, str]]:
+    return [(k, v) for k, vs in query.items() if k not in drop for v in vs]
+
+
+def _href(pairs: list[tuple[str, str]]) -> str:
+    return "?" + urlencode(pairs, safe=",") if pairs else "/epic-graph"
+
+
+def _epic_href(
+    query: "dict[str, list[str]]", ini: "dict[str, Any] | None"
+) -> "Callable[[str], str]":
+    """A card's link to its epic page: the request's other query parameters,
+    then the initiative shown, then the epic."""
+    kept = _kept(query, "initiative", "epic")
+    if ini is not None:
+        kept.append(("initiative", ini["key"]))
+    return lambda key: _href(kept + [("epic", key)])
 
 
 def _picker(
@@ -121,17 +166,25 @@ def _picker(
     others = [i for i in model["initiatives"] if ini is None or i["key"] != ini["key"]]
     if not others:
         return ""
-    kept = [(k, v) for k, vs in query.items() if k != "initiative" for v in vs]
-
-    def href(key: str) -> str:
-        return "?" + urlencode(kept + [("initiative", key)], safe=",")
-
+    kept = _kept(query, "initiative", "epic")
     links = " · ".join(
-        f'<a href="{_e(href(i["key"]))}">{_e(i["key"])}</a>'
+        f'<a href="{_e(_href(kept + [("initiative", i["key"])]))}">{_e(i["key"])}</a>'
         f' <span class="note">{_e(i["summary"] or "")}</span>'
         for i in others
     )
     return f'<p class="eg-picker">Other initiatives: {links}</p>'
+
+
+def _epic_page(m: views.Mirror, e: dict[str, Any], window: int) -> str:
+    key = e["key"]
+    back = _href(_kept(m.query, "epic"))
+    status = f' <span class="note">{_e(e["status"])}</span>' if e["status"] else ""
+    return (
+        f'<p class="eg-back"><a href="{_e(back)}">← All epics</a></p>'
+        f'<h2 class="eg-epic">{_e(e["summary"] or key)} '
+        f"{_ext(_jira(m, key), _e(key), REF)}{status}</h2>"
+        f"{_counts(e, window)}{_graph(m, e)}"
+    )
 
 
 def _initiative_head(m: views.Mirror, ini: dict[str, Any]) -> str:
@@ -142,7 +195,31 @@ def _initiative_head(m: views.Mirror, ini: dict[str, Any]) -> str:
     )
 
 
-def _card(m: views.Mirror, e: dict[str, Any], scale: int, window: int) -> str:
+def _counts(e: dict[str, Any], window: int) -> str:
+    done = f"{e['done']} done in the last {window} days"
+    deep = " eg-deep" if e["chain_depth"] >= DEEP_CHAIN else ""
+    notes = []
+    for w in e.get("waits_on") or []:
+        notes.append(f"waits on {_e(', '.join(w['items']))} ({_e(w['epic'])})")
+    if e["cyclic"]:
+        notes.append("has a blocking cycle")
+    note = "".join(f'<div class="note eg-warn">{n}</div>' for n in notes)
+    return (
+        f'<div class="eg-counts">{e["total"]} tasks · {done}'
+        f" · {e['doing']} doing · {e['to_do']} to do</div>"
+        f'<div class="eg-counts">{e["ready"]} ready · {e["blocked"]} blocked'
+        f' · <span class="eg-chain{deep}">chain {e["chain_depth"]} deep</span></div>'
+        f"{note}"
+    )
+
+
+def _card(
+    m: views.Mirror,
+    e: dict[str, Any],
+    scale: int,
+    window: int,
+    to_epic: "Callable[[str], str]",
+) -> str:
     key = e["key"]
     pct = 100 * e["total"] / scale if scale else 0
     segs = "".join(
@@ -154,39 +231,25 @@ def _card(m: views.Mirror, e: dict[str, Any], scale: int, window: int) -> str:
         )
         if n
     )
-    deep = " eg-deep" if e["chain_depth"] >= DEEP_CHAIN else ""
-    notes = []
-    for w in e.get("waits_on") or []:
-        notes.append(f"waits on {_e(', '.join(w['items']))} ({_e(w['epic'])})")
-    if e["cyclic"]:
-        notes.append("has a blocking cycle")
-    note = "".join(f'<div class="note eg-warn">{n}</div>' for n in notes)
     status = f" · {_e(e['status'])}" if e["status"] else ""
     ignored = " ignored" if e["ignored"] else ""
     return (
         f'<div class="eg-card {_priority_class(e["priority"])}{ignored}"'
         f' data-epic="{_e(key)}">'
-        '<button type="button" class="eg-select" aria-pressed="false">'
-        f'<span class="eg-title">{_e(e["summary"] or key)}</span></button>'
+        f'<a class="eg-title" href="{_e(to_epic(key))}">{_e(e["summary"] or key)}</a>'
         f'<div class="note">{_ext(_jira(m, key), _e(key), REF)}{status}</div>'
         f'<div class="eg-bar" style="width:{pct:.1f}%">{segs}</div>'
-        f'<div class="eg-counts">{e["total"]} tasks · {e["done"]} done'
-        f" in the last {window} days · {e['doing']} doing · {e['to_do']} to do</div>"
-        f'<div class="eg-counts">{e["ready"]} ready · {e["blocked"]} blocked'
-        f' · <span class="eg-chain{deep}">chain {e["chain_depth"]} deep</span></div>'
-        f"{note}</div>"
+        f"{_counts(e, window)}</div>"
     )
 
 
-def _graph(m: views.Mirror, e: dict[str, Any], visible: bool) -> str:
+def _graph(m: views.Mirror, e: dict[str, Any]) -> str:
     g = e["graph"]
     head = (
-        f'<h3>{_e(e["summary"] or e["key"])} <span class="ref">{_e(e["key"])}</span>'
-        f' <span class="note">{g["counts"]["open"]} open · {g["counts"]["done"]}'
-        " done hidden</span></h3>"
+        f'<h3>Blocking graph <span class="note">{g["counts"]["open"]} open'
+        f" · {g['counts']['done']} done hidden</span></h3>"
     )
-    hidden = "" if visible else " hidden"
-    attrs = f'class="eg-graph" data-epic="{_e(e["key"])}"{hidden}'
+    attrs = f'class="eg-graph" data-epic="{_e(e["key"])}"'
     if not g["nodes"]:
         return f'<section {attrs}>{head}<p class="empty">No open tasks.</p></section>'
     return f'<section {attrs}>{head}<div class="eg-scroll">{svg(m, g)}</div></section>'
@@ -292,13 +355,14 @@ CSS = """
 .eg-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr));
   gap:8px; }
 .eg-card { background:var(--card); border:1px solid var(--line); border-left-width:4px;
-  border-radius:6px; padding:6px 10px; cursor:pointer; min-width:0; }
-.eg-card.selected { outline:2px solid var(--accent); }
+  border-radius:6px; padding:6px 10px; min-width:0; }
 .eg-card.ignored { opacity:.5; }
-.eg-card .eg-select { display:block; width:100%; padding:0; border:0;
-  background:none; color:inherit; font:inherit; text-align:left; cursor:pointer; }
-.eg-card .eg-title { font-weight:600; }
 .eg-card a { color:var(--accent); text-decoration:none; }
+.eg-card a.eg-title { display:block; font-weight:600; color:inherit; }
+.eg-card a.eg-title:hover { text-decoration:underline; }
+#epic-graph .eg-back { font-size:12px; margin:4px 0; }
+#epic-graph .eg-back a, #epic-graph .eg-epic a { color:var(--accent); text-decoration:none; }
+#epic-graph .eg-epic { font-size:15px; margin:8px 0 4px; }
 .eg-counts { font-size:12px; color:var(--muted); }
 .eg-chain.eg-deep { color:var(--bad); font-weight:600; }
 .eg-warn { color:var(--warn); }
@@ -340,44 +404,12 @@ CSS = """
 .eg-edge.lit circle { fill:var(--fg); }
 """
 
-# A click on a card (its button, or anywhere but its Jira link) shows that epic's graph and records it in the
-# URL hash; hover over a task dims all but its ancestors and descendants.
+# Hover over a task, or keyboard focus on its link, dims all but its
+# ancestors and descendants.
 JS = """
 (function () {
   var root = document.getElementById('epic-graph');
   if (!root) return;
-  function show(key) {
-    var graphs = root.querySelectorAll('.eg-graph'), found = false;
-    for (var i = 0; i < graphs.length; i++) {
-      if (graphs[i].getAttribute('data-epic') === key) found = true;
-    }
-    if (!found) return false;
-    for (var j = 0; j < graphs.length; j++) {
-      graphs[j].hidden = graphs[j].getAttribute('data-epic') !== key;
-    }
-    var cards = root.querySelectorAll('.eg-card');
-    for (var k = 0; k < cards.length; k++) {
-      var on = cards[k].getAttribute('data-epic') === key;
-      cards[k].classList.toggle('selected', on);
-      var btn = cards[k].querySelector('.eg-select');
-      if (btn) btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
-    return true;
-  }
-  function choose(card) {
-    var key = card.getAttribute('data-epic');
-    if (show(key)) history.replaceState(null, '', '#' + encodeURIComponent(key));
-  }
-  root.addEventListener('click', function (e) {
-    if (e.target.closest('a')) return;
-    var card = e.target.closest('.eg-card');
-    if (card) choose(card);
-  });
-  var first = root.querySelector('.eg-graph:not([hidden])');
-  var asked = '';
-  try { asked = decodeURIComponent(location.hash.slice(1)); } catch (e) {}
-  if (!(asked && show(asked)) && first) show(first.getAttribute('data-epic'));
-
   function graphOf(svg) {
     if (svg._eg) return svg._eg;
     var up = {}, down = {}, edges = svg.querySelectorAll('.eg-edge');
@@ -430,6 +462,14 @@ JS = """
     var to = e.relatedTarget;
     if (to && to.closest && to.closest('.eg-node') === node) return;
     clear(node.closest('svg'));
+  });
+  root.addEventListener('focusin', function (e) {
+    var node = e.target.closest('.eg-node');
+    if (node) trace(node);
+  });
+  root.addEventListener('focusout', function (e) {
+    var node = e.target.closest('.eg-node');
+    if (node) clear(node.closest('svg'));
   });
 })();
 """

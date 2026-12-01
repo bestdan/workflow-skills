@@ -1205,6 +1205,13 @@ class JiraDisabledTest(ServerCase):
         self.assertIn('href="/epic-graph" aria-current=page', page)
         self.assertIn('<div id="epic-graph">', page)
 
+    def test_the_epic_graph_tab_reads_epic_from_the_url(self):
+        self.httpd.app.cfg = self.cfg
+        status, page = self.request("GET", "/epic-graph?epic=NOPE-1")
+        self.assertEqual(status, 200)
+        self.assertIn("No epic NOPE-1 in the mirror.", page)
+        self.assertNotIn('<svg class="eg-svg"', page)
+
 
 class ConfigTest(unittest.TestCase):
     def test_unreadable_config_is_a_config_error(self):
