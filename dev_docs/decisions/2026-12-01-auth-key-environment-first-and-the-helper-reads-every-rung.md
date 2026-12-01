@@ -30,7 +30,8 @@ Pairing them per layer let an inherited `$<NAME>_REF` silently suppress the conf
 `_secret_resolve.py` reads every rung itself, and the agent bridges none. The secret/pointer ladder is `$<NAME>`, then
 `$<NAME>_REF`, then `<service>.<credential>_ref` from the merged config, then the raw `<service>.<credential>` from
 `.task-config.local.yml`, then `unconfigured`. The resolver ladder is unchanged: `$<NAME>_RESOLVER`, then
-`<service>.<credential>_resolver` from `.task-config.local.yml`, then `op`. First hit wins on each, and any pointer
+`<service>.<credential>_resolver` from `.task-config.local.yml`, then `op`. A `*_resolver` in the committed
+`.task-config.yml` is refused as a hard error rather than reported and ignored. First hit wins on each, and any pointer
 source composes with any resolver source. A resolve that fails at a rung raises its category and stops; it never tries
 the next rung. A config file the helper cannot parse is an error, not an empty file, because treating it as empty would
 silently skip a pointer. The supported syntax is block mappings with plain or quoted scalars; the leaf reader rejects

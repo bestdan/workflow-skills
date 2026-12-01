@@ -149,7 +149,7 @@ without comment.
 An unattended job's wrapper needs three things: an opt-in flag that turns it on, a profile naming the project whose
 token it hands over, and a `PATH` with the wrapper ahead of the real `op`. Such a job uses the `op` resolver: an
 approval-based resolver like `opx` has no dialog to show unattended, and correctly fails closed. The plugin does not
-ship the wrapper; [`task-dashboard.md`](task-dashboard.md) shows one LaunchAgent set up this way.
+ship the wrapper; [`task-dashboard.md`](task-dashboard.md#linear-now-and-workstreams) shows one LaunchAgent set up this way.
 
 ## Provenance
 
@@ -239,7 +239,8 @@ a human approving a dialog. A timeout is category `timeout`.
   reference" for anything else.
 - **Never** print a secret value, and never pass a resolver's stderr through verbatim.
 - Report the **reason category**. `unconfigured` is the one category a caller stays **quiet** about: the host named no
-  credential, which is a legitimate configuration. Every other category deserves a line.
+  credential, which is a legitimate configuration. Until #1547 lands, add the one line in [Current code](#current-code).
+  Every other category deserves a line.
 
 | Category           | Means                                                        | Usual fix                                         |
 | ------------------ | ------------------------------------------------------------ | ------------------------------------------------- |
@@ -308,9 +309,12 @@ with this document. Until it lands:
 - some handler docs still tell the agent to bridge a config value, and handler resolution still prints the whole local
   config.
 
-Bridge nothing regardless. Until #1547 lands, on `unconfigured` tell the operator once that the helper does not yet read
-a raw `<service>.<credential>` from the local config, so if they keep the key there, an injected `$<NAME>` or a pointer
-works today. Don't read the config to check whether they do.
+Bridge nothing regardless: where a handler or command doc still says to bridge a config value, skip that step; this
+document wins until #1547 updates them. That stops a raw `<service>.<credential>` in `.task-config.local.yml` from
+working until #1547 lands. The regression is deliberate, because the bridge writes the key into the transcript. So
+until then, on `unconfigured` tell the operator once per run that the helper does not yet read that raw key, and that
+an injected `$<NAME>` or a pointer works today. Say it even on a host that may be deliberately keyless; don't read the
+config to check which it is.
 
 ## One gotcha worth knowing
 
