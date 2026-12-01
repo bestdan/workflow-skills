@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Hermetic tests for scripts/task-dashboard/epic_graph.py.
+"""Hermetic tests for scripts/task-dashboard/epic_graph.py and
+epic_initiatives.py.
 
-build() is pure, so every case is a hand-built epic. Needs Python 3.11: run
-via scripts/test-task-dashboard-epic-graph.sh.
+epic_graph.build() is pure, so its cases are hand-built epics; the initiative
+model reads a views.Mirror over a seeded temporary database. Needs Python
+3.11: run via scripts/test-task-dashboard-epic-graph.sh.
 """
 
+import json
 import sys
+import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +20,11 @@ sys.path.insert(0, str(ROOT / "scripts" / "task-dashboard"))
 
 # mypy checks this file without scripts/task-dashboard on its path; the
 # modules themselves are type-checked in their own group (scripts/typecheck.sh).
+import config  # type: ignore[import-not-found]  # noqa: E402
+import db  # type: ignore[import-not-found]  # noqa: E402
 import epic_graph  # type: ignore[import-not-found]  # noqa: E402
+import epic_initiatives  # type: ignore[import-not-found]  # noqa: E402
+import views  # type: ignore[import-not-found]  # noqa: E402
 
 
 def task(key, category="new", **extra):
@@ -202,6 +211,127 @@ class Scale(unittest.TestCase):
         self.assertLess(elapsed, 0.05)
         self.assertEqual([len(r) for r in graph["rows"]], sizes)
         self.assertEqual(graph["chain_depth"], 20)
+
+
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+CFG = config.deep_merge(
+    config.DEFAULTS,
+    {"jira": {"site": "example.invalid", "me": "Pat"}, "github": {"enabled": False}},
+)
+
+
+def raw(kind=None, parent=None):
+    fields = {}
+    if kind:
+        fields["issuetype"] = {"name": kind}
+    if parent:
+        fields["parent"] = {"key": parent[0], "fields": parent[1]}
+    return json.dumps({"fields": fields})
+
+
+class Initiatives(unittest.TestCase):
+    """INI-1 holds EP-1 and EP-2; EP-9 is known only as V-1's parent."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.conn = db.connect(Path(self.tmp.name) / "d.db")
+        recent = (NOW - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        old = (NOW - timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        epic9 = {
+            "summary": "Parent-only epic",
+            "issuetype": {"name": "Epic"},
+            "status": {"name": "To Do", "statusCategory": {"key": "new"}},
+        }
+        rows = [
+            ("INI-1", "Initiative", "new", None, None, raw("Initiative")),
+            ("EP-1", "Epic one", "indeterminate", "INI-1", None, raw("Epic")),
+            ("EP-2", "Epic two", "new", "INI-1", None, raw("Epic")),
+            ("T-1", "t1", "new", "EP-1", None, raw("Task")),
+            ("T-2", "t2", "new", "EP-1", None, raw("Task")),
+            ("T-3", "t3", "indeterminate", "EP-1", None, raw("Task")),
+            ("T-4", "t4", "done", "EP-1", recent, raw("Task")),
+            ("T-5", "t5", "done", "EP-1", old, raw("Task")),
+            ("U-1", "u1", "new", "EP-2", None, raw("Task")),
+            ("V-1", "v1", "new", "EP-9", None, raw("Task", ("EP-9", epic9))),
+        ]
+        self.conn.executemany(
+            "INSERT INTO issues (source, kind, key, summary, status_category,"
+            " parent_key, resolution_date, raw_json, priority)"
+            " VALUES ('jira', 'ticket', ?, ?, ?, ?, ?, ?, 'Medium')",
+            rows,
+        )
+        self.conn.executemany(
+            "INSERT INTO links (issue_key, linked_key, link_type, direction,"
+            " linked_status_category) VALUES (?, ?, 'Blocks', ?, 'new')",
+            [
+                ("T-2", "T-1", "inward"),
+                ("T-1", "T-2", "outward"),
+                ("U-1", "T-1", "inward"),
+                ("T-1", "U-1", "outward"),
+            ],
+        )
+        self.conn.execute(
+            "INSERT INTO ignores (source, item_key) VALUES ('jira', 'T-3')"
+        )
+        self.conn.commit()
+        self.model = epic_initiatives.build(views.Mirror(self.conn, CFG, NOW))
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def epic(self, key):
+        found = [
+            e
+            for group in self.model["initiatives"]
+            for e in group["epics"]
+            if e["key"] == key
+        ] + [e for e in self.model["unattached"]["epics"] if e["key"] == key]
+        return found[0]
+
+    def test_initiative_lists_its_two_epics_by_open_work(self):
+        [ini] = self.model["initiatives"]
+        self.assertEqual(ini["key"], "INI-1")
+        self.assertTrue(ini["mirrored"])
+        self.assertEqual([e["key"] for e in ini["epics"]], ["EP-1", "EP-2"])
+
+    def test_parent_only_epic_is_unattached(self):
+        unattached = self.model["unattached"]
+        self.assertEqual(unattached["count"], 1)
+        [ep9] = unattached["epics"]
+        self.assertEqual(ep9["key"], "EP-9")
+        self.assertFalse(ep9["mirrored"])
+        self.assertEqual(ep9["summary"], "Parent-only epic")
+        self.assertEqual(ep9["open"], 1)
+
+    def test_cross_epic_blocker_names_the_blocking_epic(self):
+        self.assertEqual(
+            self.epic("EP-2")["waits_on"], [{"epic": "EP-1", "items": ["T-1"]}]
+        )
+        self.assertEqual(self.epic("EP-1")["waits_on"], [])
+        self.assertEqual(self.epic("EP-2")["blocked"], 1)
+
+    def test_ignored_task_is_counted_and_flagged(self):
+        ep1 = self.epic("EP-1")
+        nodes = by_key(ep1["graph"])
+        self.assertTrue(nodes["T-3"]["ignored"])
+        self.assertEqual(ep1["in_progress"], 1)
+
+    def test_done_outside_the_window_is_left_out(self):
+        ep1 = self.epic("EP-1")
+        self.assertEqual(self.model["done_window_days"], 14)
+        self.assertEqual(ep1["done"], 1)
+        self.assertEqual(ep1["total"], 4)
+
+    def test_counts_partition_open_tasks(self):
+        ep1 = self.epic("EP-1")
+        self.assertEqual(ep1["open"], 3)
+        self.assertEqual((ep1["ready"], ep1["in_progress"], ep1["blocked"]), (1, 1, 1))
+        self.assertEqual(
+            ep1["ready"] + ep1["in_progress"] + ep1["blocked"], ep1["open"]
+        )
+        self.assertEqual(ep1["doing"] + ep1["to_do"], ep1["open"])
+        self.assertEqual(ep1["chain_depth"], 2)
 
 
 if __name__ == "__main__":
