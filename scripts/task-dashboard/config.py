@@ -120,6 +120,12 @@ DEFAULTS: dict[str, Any] = {
             "est:2": 45,
         }
     },
+    # The Epic graph overview (epic_graph_view.py) groups initiatives by Jira
+    # space: `spaces` lists the project keys shown first, in order, and every
+    # other space follows under "Other spaces". `space_names` labels a key's
+    # heading; the mirror holds no space names, so an unlabelled key shows
+    # bare.
+    "epic_graph": {"spaces": [], "space_names": {}},
     # View name -> {"include": [group, ...]}: what a view shows when neither its
     # URL nor a remembered switch choice says (include.py has the names).
     "views": {},
@@ -245,6 +251,16 @@ def load(path: "str | os.PathLike[str] | None" = None) -> dict[str, Any]:
         if old in cfg["score"]:
             # Refused, not aliased, as github.fleet is.
             raise ConfigError(f"score.{old} is renamed: use [score.{new}]")
+    if not isinstance(cfg["epic_graph"], dict):
+        raise ConfigError("epic_graph must be a table")
+    spaces = cfg["epic_graph"]["spaces"]
+    if not isinstance(spaces, list) or not all(isinstance(s, str) for s in spaces):
+        raise ConfigError("epic_graph.spaces must be a list of Jira project keys")
+    names = cfg["epic_graph"]["space_names"]
+    if not isinstance(names, dict) or not all(
+        isinstance(v, str) for v in names.values()
+    ):
+        raise ConfigError("epic_graph.space_names must be a table of key = name")
     if cfg["github"]["scope"] not in GITHUB_SCOPES:
         raise ConfigError('github.scope must be "owner" or "me"')
     floor = cfg["github"]["min_remaining"]

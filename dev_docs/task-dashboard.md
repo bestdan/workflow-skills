@@ -126,26 +126,33 @@ Shared by every page:
 ### Epic graph
 
 The Epic graph tab answers "what is the shape of the blocking?" for one Jira
-initiative. It opens on `?initiative=<KEY>`, else on the initiative whose epics
-hold the most open tasks. The design is
+initiative. It opens on a card per initiative and drills down from there. The
+design is
 [`designs/2026-11-30-epic-blocking-graph.md`](designs/2026-11-30-epic-blocking-graph.md);
 where it and the code differ, the code wins. One epic's graph is built in
 [`epic_graph.py`](../scripts/task-dashboard/epic_graph.py), the initiative
 level in [`epic_initiatives.py`](../scripts/task-dashboard/epic_initiatives.py),
 and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py).
 
-- **Two pages.** `?initiative=<KEY>` is the summary page: the initiative
-  picker and one card per epic under the initiative, largest open work first,
-  with counts, chain depth, the other epics it waits on, and a warning when
-  its graph had a cycle. It draws no graph. A card's title links to
-  `?initiative=<KEY>&epic=<EPIC>`, keeping the page's other query parameters.
-  That page shows only that epic: a header with its title, Jira key and
-  counts, a link back to the cards, and its open tasks as a top-down graph.
-  The top row is ready now, and each row waits on the rows above it. Hovering
-  a task, or tabbing to it, traces what it waits on and what it unlocks; a
-  click opens it in Jira. An `epic=` the mirror does not hold falls back to
-  the cards with a note, as an unknown `initiative=` does. The design record
-  put both on one page; #1607 split them.
+- **Three pages.** With no parameters the page shows one card per
+  initiative: its status, a done/doing/to-do bar, its epic count, its open
+  tasks split into ready, in progress and blocked, the tasks done in the
+  window, and its top four epics, each linking to its graph. The cards are
+  grouped by Jira space, in the order `[epic_graph] spaces` gives (labelled by
+  `space_names`), then "Other spaces"; with no spaces configured they are one
+  ungrouped list. Within a group, most open tasks come first. The epics no
+  initiative holds are one more card, No initiative, shown last.
+  `?initiative=<KEY>` (`none` for that card) shows one card per epic under it,
+  largest open work first, with the same counts plus chain depth, the other
+  epics it waits on, and a warning when its graph had a cycle. A card's title
+  links to `?initiative=<KEY>&epic=<EPIC>`, keeping the page's other query
+  parameters. That page shows only that epic: a header with its title, Jira
+  key and counts, a breadcrumb back up, and its open tasks as a top-down
+  graph. The top row is ready now, and each row waits on the rows above it.
+  Hovering a task, or tabbing to it, traces what it waits on and what it
+  unlocks; a click opens it in Jira. An `epic=` the mirror does not hold falls
+  back to the cards with a note, as an unknown `initiative=` does. The design
+  record puts everything on one page; the code gives each level its own.
 - **Hover card.** Hovering or focusing a task also shows a card beside it,
   drawn from the page with no extra request: type, status, assignee,
   priority, points, labels, due date, open blockers, unlocks, created and
@@ -157,9 +164,10 @@ and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view
   grow to 600 characters, only after the next full sync.
 - **Filter box.** The header's Filter box works on both pages through a hook
   the shared filter script calls (`window.filterHooks`), so lane pages keep
-  their own loop. On the cards page it hides each card, Unattached ones
-  included, whose key, title or "waits on" note misses, and says so when none
-  match. On an epic page it dims the tasks whose key, summary, status,
+  their own loop. On a cards page it hides each card whose key, title or
+  "waits on" note misses, and says so when none match; an initiative card
+  also matches its epics' keys and titles, so filtering by an epic key finds
+  its initiative. On an epic page it dims the tasks whose key, summary, status,
   assignee or labels miss, and never removes a node or edge; hovering a task
   still traces it in full.
 - **Each task gets one state, by precedence: blocked, then in progress, then
@@ -170,8 +178,8 @@ and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view
 - **Done tasks are counted only inside `sync.done_window_days`**, judged by
   `resolution_date`, else `status_category_changed`. They are never drawn.
 - **Unattached epics.** An epic whose initiative the mirror does not know is
-  listed in its own Unattached epics group, below the initiative's cards,
-  and its card links to its graph page too.
+  listed under the No initiative card, and its card links to its graph page
+  too.
 - **Outside blockers are stubs at depth 0.** A blocker outside the epic is a
   dashed stub card. It counts as depth 0 when the tasks it blocks are given
   their depth, and it is drawn in the row just above the shallowest of them.

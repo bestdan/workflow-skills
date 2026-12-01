@@ -1,18 +1,21 @@
-"""The Epic graph tab, in two views: one initiative's epics as summary
-cards, and one epic's open tasks as a top-down blocking graph drawn in inline
-SVG.
+"""The Epic graph tab, in three levels: every initiative as a card, one
+initiative's epics as cards, and one epic's open tasks as a top-down blocking
+graph drawn in inline SVG.
 
 dev_docs/designs/2026-11-30-epic-blocking-graph.md is the spec, except that
-the cards and the graph are separate pages (#1607); the facts come from
-epic_initiatives.build() and epic_graph.build(), and this module only draws
-them.
+each level is its own page; the facts come from epic_initiatives.build() and
+epic_graph.build(), and this module only draws them.
 
-The initiative is `?initiative=<KEY>`, else the one whose epics hold the
-most open tasks. `?epic=<KEY>` swaps the cards for that one epic's graph,
-and each card links there. Width is a task's story points when it has them
-and a fixed width otherwise. A box's corner shows the task's points, and
-↓N, the open tasks it holds up, only where it fans out to two or more. A row wider than the page scrolls sideways
-rather than wrapping, so a row stays one blocking depth.
+With no parameters the page shows the initiative cards, grouped by the
+configured `[epic_graph] spaces` and then "Other spaces", most open tasks
+first within each group, and a last "No initiative" card holding the epics no
+initiative holds. `?initiative=<KEY>` (`none` for that last card) shows its
+epics, and `?epic=<KEY>` that epic's graph; each card links one level down.
+
+Width is a task's story points when it has them and a fixed width otherwise.
+A box's corner shows the task's points, and ↓N, the open tasks it holds up,
+only where it fans out to two or more. A row wider than the page scrolls
+sideways rather than wrapping, so a row stays one blocking depth.
 """
 
 import html
@@ -41,6 +44,10 @@ DEEP_CHAIN = 8
 # A task holding up at least this many open items has its ↓N emphasised.
 MANY_UNLOCKS = 5
 REF = ' class="ref"'
+# The overview's group for epics no initiative holds; no Jira key is lowercase.
+NO_INITIATIVE = "none"
+# An initiative card lists this many of its epics, most open work first.
+INI_EPICS_SHOWN = 4
 
 _PRIORITY_CLASS = {"urgent": "p-urgent", "high": "p-high", "medium": "p-medium"}
 
@@ -79,54 +86,49 @@ def render(m: views.Mirror, inc: include.Include) -> str:
     if not inc.has(views.TICKETS):
         return views._lane("epic-graph", None, [], "", views.TICKETS, inc)
     model = epic_initiatives.build(m)
+    window = model["done_window_days"]
+    groups = _groups(model)
     asked = _param(m.query, "initiative")
-    ini = epic_initiatives.select(model, asked) if asked else None
-    if ini is None:
-        ini = epic_initiatives.select(model)
     asked_epic = _param(m.query, "epic")
-    if asked_epic:
-        epic = _find_epic(model, ini, asked_epic)
-        if epic is not None:
-            return f'<div id="epic-graph">{_epic_page(m, epic, model["done_window_days"])}</div>'
     out = ['<div id="epic-graph">']
-    if asked and (ini is None or ini["key"] != asked):
+    if asked_epic:
+        found = _find_epic(groups, asked, asked_epic)
+        if found is not None:
+            out.append(_epic_page(m, *found, window))
+            out.append("</div>")
+            return "".join(out)
+    group = next((g for g in groups if g["key"] == asked), None)
+    if asked and group is None:
         out.append(f'<p class="note">No initiative {_e(asked)} in the mirror.</p>')
     if asked_epic:
         out.append(f'<p class="note">No epic {_e(asked_epic)} in the mirror.</p>')
-    out.append(_picker(model, ini, m.query))
-    epics = list(ini["epics"]) if ini else []
-    unattached = model["unattached"]
-    shown = epics + unattached["epics"]
-    scale = max((e["total"] for e in shown), default=0)
-    window = model["done_window_days"]
-    to_epic = _epic_href(m.query, ini)
-    if ini is not None:
-        out.append(_initiative_head(m, ini))
-        if epics:
-            cards = "".join(_card(m, e, scale, window, to_epic) for e in epics)
-            out.append(f'<div class="eg-grid">{cards}</div>')
-        else:
-            out.append('<p class="empty">The mirror places no epic under it.</p>')
-    if unattached["count"]:
-        n = unattached["count"]
-        out.append(
-            f'<p class="note eg-unattached-note">{n} epic{"s" if n != 1 else ""}'
-            f" in the mirror {'have' if n != 1 else 'has'} no known initiative;"
-            " see Unattached epics.</p>"
-        )
-        cards = "".join(
-            _card(m, e, scale, window, to_epic) for e in unattached["epics"]
-        )
-        out.append(
-            f'<h2 class="eg-group">Unattached epics ({n})</h2>'
-            f'<div class="eg-grid">{cards}</div>'
-        )
-    if not shown:
-        out.append('<p class="empty">The mirror holds no epic.</p>')
+    if group is not None:
+        out.append(_initiative_page(m, group, window))
     else:
-        out.append('<p class="empty eg-nomatch" hidden>No epic matches the filter.</p>')
+        out.append(_overview(m, groups, window))
     out.append("</div>")
     return "".join(out)
+
+
+def _groups(model: dict[str, Any]) -> list[dict[str, Any]]:
+    """The overview's cards: each initiative, most open tasks first, then the
+    epics no initiative holds as one more group under NO_INITIATIVE."""
+    groups = sorted(
+        model["initiatives"], key=lambda i: (-epic_initiatives.open_tasks(i), i["key"])
+    )
+    unattached = model["unattached"]["epics"]
+    if unattached:
+        groups.append(
+            {
+                "key": NO_INITIATIVE,
+                "summary": "No initiative",
+                "status": None,
+                "priority": None,
+                "ignored": False,
+                "epics": unattached,
+            }
+        )
+    return groups
 
 
 def _param(query: "dict[str, list[str]]", name: str) -> "str | None":
@@ -134,15 +136,154 @@ def _param(query: "dict[str, list[str]]", name: str) -> "str | None":
 
 
 def _find_epic(
-    model: dict[str, Any], ini: "dict[str, Any] | None", key: str
-) -> "dict[str, Any] | None":
-    """The selected initiative's epic first, then any other the model holds."""
-    groups = ([ini] if ini else []) + model["initiatives"] + [model["unattached"]]
-    for group in groups:
+    groups: list[dict[str, Any]], asked: "str | None", key: str
+) -> "tuple[dict[str, Any], dict[str, Any]] | None":
+    """The epic and the group holding it: the asked group first, then any."""
+    for group in sorted(groups, key=lambda g: g["key"] != asked):
         for e in group["epics"]:
             if e["key"] == key:
-                return e
+                return group, e
     return None
+
+
+def _rollup(epics: list[dict[str, Any]]) -> dict[str, int]:
+    sums = {
+        f: sum(e[f] for e in epics)
+        for f in (
+            "total",
+            "done",
+            "doing",
+            "to_do",
+            "open",
+            "ready",
+            "in_progress",
+            "blocked",
+        )
+    }
+    return {**sums, "epics": len(epics)}
+
+
+def _bar(counts: dict[str, Any], scale: int) -> str:
+    pct = 100 * counts["total"] / scale if scale else 0
+    segs = "".join(
+        f'<span class="{cls}" style="flex:{n}"></span>'
+        for cls, n in (
+            ("s-done", counts["done"]),
+            ("s-doing", counts["doing"]),
+            ("s-todo", counts["to_do"]),
+        )
+        if n
+    )
+    return f'<div class="eg-bar" style="width:{pct:.1f}%">{segs}</div>'
+
+
+def _overview(m: views.Mirror, groups: list[dict[str, Any]], window: int) -> str:
+    if not groups:
+        return '<p class="empty">The mirror holds no epic.</p>'
+    scale = max(_rollup(g["epics"])["total"] for g in groups)
+    kept = _kept(m.query, "initiative", "epic")
+    out = []
+    for title, members in _by_space(m.cfg["epic_graph"], groups):
+        cards = "".join(_ini_card(m, g, scale, window, kept) for g in members)
+        head = (
+            f'<h2 class="eg-group">{_e(title)} ({len(members)})</h2>' if title else ""
+        )
+        out.append(f'{head}<div class="eg-grid eg-ini-grid">{cards}</div>')
+    out.append(
+        '<p class="empty eg-nomatch" hidden>No initiative matches the filter.</p>'
+    )
+    return "".join(out)
+
+
+def _by_space(
+    cfg: dict[str, Any], groups: list[dict[str, Any]]
+) -> "list[tuple[str | None, list[dict[str, Any]]]]":
+    """The overview's sections: one per configured space, in its order, then
+    "Other spaces", then the No initiative card under no heading. With no
+    spaces configured, everything is one unheaded section with the No
+    initiative card last. Each keeps the groups' own order; an empty section
+    is left out."""
+    order = list(dict.fromkeys(cfg["spaces"]))
+    names = cfg["space_names"]
+    named: dict[str, list[dict[str, Any]]] = {s: [] for s in order}
+    others: list[dict[str, Any]] = []
+    none: list[dict[str, Any]] = []
+    for g in groups:
+        if g["key"] == NO_INITIATIVE:
+            none.append(g)
+        else:
+            named.get(g["key"].split("-")[0], others).append(g)
+    if not order:
+        return [(None, others + none)] if others or none else []
+    sections = [(names.get(s, s), named[s]) for s in order]
+    sections += [("Other spaces", others), (None, none)]
+    return [(t, gs) for t, gs in sections if gs]
+
+
+def _ini_card(
+    m: views.Mirror,
+    g: dict[str, Any],
+    scale: int,
+    window: int,
+    kept: list[tuple[str, str]],
+) -> str:
+    key = g["key"]
+    r = _rollup(g["epics"])
+    to_epic = _epic_href(m.query, g)
+    none = key == NO_INITIATIVE
+    if none:
+        meta = "Epics the mirror places under no initiative"
+    else:
+        meta = f"{_ext(_jira(m, key), _e(key), REF)}{_pill(g['status'])}"
+    shown = g["epics"][:INI_EPICS_SHOWN]
+    rows = "".join(
+        f'<li><a href="{_e(to_epic(e["key"]))}">{_e(e["summary"] or e["key"])}</a>'
+        f'<span class="eg-li-n" title="{e["open"]} open tasks">'
+        f"{_icon('open')}{e['open']}</span></li>"
+        for e in shown
+    )
+    more = len(g["epics"]) - len(shown)
+    if more:
+        rows += f'<li class="note">+{more} more</li>'
+    epics = f'<ul class="eg-ini-epics">{rows}</ul>' if rows else ""
+    cls = "eg-none" if none else _priority_class(g["priority"])
+    ignored = " ignored" if g["ignored"] else ""
+    bits = [key, g["summary"]] + [
+        b for e in g["epics"] for b in (e["key"], e["summary"])
+    ]
+    n = r["epics"]
+    lead = _stat("epics", n, f"{n} epic{'s' if n != 1 else ''}", "epics")
+    return (
+        f'<div class="eg-card eg-ini-card {cls}{ignored}" data-initiative="{_e(key)}"'
+        f"{_q(bits)}>"
+        f'<a class="eg-title" href="{_e(_href(kept + [("initiative", key)]))}">'
+        f"{_e(g['summary'] or key)}</a>"
+        f'<div class="note">{meta}</div>{_bar(r, scale)}'
+        f"{_stats(r, window, lead)}{epics}</div>"
+    )
+
+
+def _initiative_page(m: views.Mirror, g: dict[str, Any], window: int) -> str:
+    epics = g["epics"]
+    back = _href(_kept(m.query, "initiative", "epic"))
+    out = [
+        f'<p class="eg-back"><a href="{_e(back)}">← All initiatives</a></p>',
+        _initiative_head(m, g),
+    ]
+    if not epics:
+        out.append('<p class="empty">The mirror places no epic under it.</p>')
+        return "".join(out)
+    r = _rollup(epics)
+    out.append(
+        f'<div class="eg-counts">{r["epics"]} epics · {r["total"]} tasks'
+        f" · {r['open']} open · {r['done']} done in the last {window} days</div>"
+    )
+    scale = max(e["total"] for e in epics)
+    to_epic = _epic_href(m.query, g)
+    cards = "".join(_card(m, e, scale, window, to_epic) for e in epics)
+    out.append(f'<div class="eg-grid">{cards}</div>')
+    out.append('<p class="empty eg-nomatch" hidden>No epic matches the filter.</p>')
+    return "".join(out)
 
 
 def _kept(query: "dict[str, list[str]]", *drop: str) -> list[tuple[str, str]]:
@@ -154,41 +295,25 @@ def _href(pairs: list[tuple[str, str]]) -> str:
 
 
 def _epic_href(
-    query: "dict[str, list[str]]", ini: "dict[str, Any] | None"
+    query: "dict[str, list[str]]", group: dict[str, Any]
 ) -> "Callable[[str], str]":
-    """A card's link to its epic page: the request's other query parameters,
-    then the initiative shown, then the epic."""
-    kept = _kept(query, "initiative", "epic")
-    if ini is not None:
-        kept.append(("initiative", ini["key"]))
+    """A link to an epic's page: the request's other query parameters, then
+    the group holding it, then the epic."""
+    kept = _kept(query, "initiative", "epic") + [("initiative", group["key"])]
     return lambda key: _href(kept + [("epic", key)])
 
 
-def _picker(
-    model: dict[str, Any],
-    ini: "dict[str, Any] | None",
-    query: "dict[str, list[str]]",
+def _epic_page(
+    m: views.Mirror, group: dict[str, Any], e: dict[str, Any], window: int
 ) -> str:
-    """Links to the other initiatives, keeping the request's other query
-    parameters (a URL `?include=` among them), as include.href does."""
-    others = [i for i in model["initiatives"] if ini is None or i["key"] != ini["key"]]
-    if not others:
-        return ""
-    kept = _kept(query, "initiative", "epic")
-    links = " · ".join(
-        f'<a href="{_e(_href(kept + [("initiative", i["key"])]))}">{_e(i["key"])}</a>'
-        f' <span class="note">{_e(i["summary"] or "")}</span>'
-        for i in others
-    )
-    return f'<p class="eg-picker">Other initiatives: {links}</p>'
-
-
-def _epic_page(m: views.Mirror, e: dict[str, Any], window: int) -> str:
     key = e["key"]
-    back = _href(_kept(m.query, "epic"))
+    kept = _kept(m.query, "initiative", "epic")
+    top = _href(kept)
+    up = _href(kept + [("initiative", group["key"])])
     status = f' <span class="note">{_e(e["status"])}</span>' if e["status"] else ""
     return (
-        f'<p class="eg-back"><a href="{_e(back)}">← All epics</a></p>'
+        f'<p class="eg-back"><a href="{_e(top)}">All initiatives</a> › '
+        f'<a href="{_e(up)}">{_e(group["summary"] or group["key"])}</a></p>'
         f'<h2 class="eg-epic">{_e(e["summary"] or key)} '
         f"{_ext(_jira(m, key), _e(key), REF)}{status}</h2>"
         f"{_counts(e, window)}{_graph(m, e)}"
@@ -196,6 +321,11 @@ def _epic_page(m: views.Mirror, e: dict[str, Any], window: int) -> str:
 
 
 def _initiative_head(m: views.Mirror, ini: dict[str, Any]) -> str:
+    if ini["key"] == NO_INITIATIVE:
+        return (
+            '<h2 class="eg-ini">No initiative <span class="note">epics the mirror'
+            " places under no initiative</span></h2>"
+        )
     status = f' <span class="note">{_e(ini["status"])}</span>' if ini["status"] else ""
     return (
         f'<h2 class="eg-ini">{_e(ini["summary"] or ini["key"])} '
@@ -206,19 +336,74 @@ def _initiative_head(m: views.Mirror, ini: dict[str, Any]) -> str:
 def _counts(e: dict[str, Any], window: int) -> str:
     done = f"{e['done']} done in the last {window} days"
     deep = " eg-deep" if e["chain_depth"] >= DEEP_CHAIN else ""
-    notes = []
-    for w in e.get("waits_on") or []:
-        notes.append(f"waits on {_e(', '.join(w['items']))} ({_e(w['epic'])})")
-    if e["cyclic"]:
-        notes.append("has a blocking cycle")
-    note = "".join(f'<div class="note eg-warn">{n}</div>' for n in notes)
     return (
         f'<div class="eg-counts">{e["total"]} tasks · {done}'
         f" · {e['doing']} doing · {e['to_do']} to do</div>"
         f'<div class="eg-counts">{e["ready"]} ready · {e["blocked"]} blocked'
         f' · <span class="eg-chain{deep}">chain {e["chain_depth"]} deep</span></div>'
-        f"{note}"
+        f"{_warnings(e)}"
     )
+
+
+def _warnings(e: dict[str, Any]) -> str:
+    notes = []
+    for w in e.get("waits_on") or []:
+        notes.append(f"waits on {_e(', '.join(w['items']))} ({_e(w['epic'])})")
+    if e["cyclic"]:
+        notes.append("has a blocking cycle")
+    return "".join(f'<div class="note eg-warn">⚠ {n}</div>' for n in notes)
+
+
+# Inline SVG on a 16px grid, stroked in currentColor; CSS colours each kind.
+_ICONS = {
+    "epics": '<path d="M8 2.5l5.5 2.7L8 8 2.5 5.2z"/><path d="M2.5 8.2L8 11l5.5-2.8"/>'
+    '<path d="M2.5 11L8 13.8l5.5-2.8"/>',
+    "open": '<circle cx="8" cy="8" r="5.2"/>',
+    "doing": '<circle cx="8" cy="8" r="5.2"/>'
+    '<path d="M8 2.8a5.2 5.2 0 0 1 0 10.4z" fill="currentColor"/>',
+    "ready": '<path d="M5.5 3.5v9l7-4.5z" fill="currentColor"/>',
+    "blocked": '<circle cx="8" cy="8" r="5.2"/><path d="M4.3 11.7l7.4-7.4"/>',
+    "done": '<circle cx="8" cy="8" r="5.2"/><path d="M5.6 8.2l1.7 1.7 3.1-3.5"/>',
+    "chain": '<path d="M7 9.3a2.4 2.4 0 0 0 3.4 0l2-2a2.4 2.4 0 0 0-3.4-3.4l-.6.6"/>'
+    '<path d="M9 6.7a2.4 2.4 0 0 0-3.4 0l-2 2a2.4 2.4 0 0 0 3.4 3.4l.6-.6"/>',
+}
+
+
+def _icon(name: str) -> str:
+    return (
+        f'<svg class="eg-ico eg-i-{name}" viewBox="0 0 16 16" aria-hidden="true">'
+        f"{_ICONS[name]}</svg>"
+    )
+
+
+def _stat(name: str, n: int, tip: str, label: str, extra: str = "") -> str:
+    """One count with its icon; the tooltip says what it counts, and the
+    label is read aloud in place of the icon."""
+    zero = "" if n else " eg-zero"
+    return (
+        f'<span class="eg-stat{zero}{extra}" title="{_e(tip)}">{_icon(name)}{n}'
+        f'<span class="eg-sr"> {_e(label)}</span></span>'
+    )
+
+
+def _stats(c: dict[str, Any], window: int, lead: str = "", tail: str = "") -> str:
+    # Ready, in progress and blocked split the open tasks with no overlap
+    # (epic_graph.build), so no separate open count is shown.
+    kinds = (
+        ("ready", "ready", "ready: not started, nothing blocking it"),
+        ("doing", "in_progress", "in progress, nothing blocking it"),
+        ("blocked", "blocked", "blocked"),
+        ("done", "done", f"done in the last {window} days"),
+    )
+    body = "".join(
+        _stat(icon, c[f], f"{c[f]} {tip}", f.replace("_", " "))
+        for icon, f, tip in kinds
+    )
+    return f'<div class="eg-stats">{lead}{body}{tail}</div>'
+
+
+def _pill(status: "str | None") -> str:
+    return f' <span class="eg-pill">{_e(status)}</span>' if status else ""
 
 
 def _card(
@@ -229,28 +414,19 @@ def _card(
     to_epic: "Callable[[str], str]",
 ) -> str:
     key = e["key"]
-    pct = 100 * e["total"] / scale if scale else 0
-    segs = "".join(
-        f'<span class="{cls}" style="flex:{n}"></span>'
-        for cls, n in (
-            ("s-done", e["done"]),
-            ("s-doing", e["doing"]),
-            ("s-todo", e["to_do"]),
-        )
-        if n
-    )
-    status = f" · {_e(e['status'])}" if e["status"] else ""
     ignored = " ignored" if e["ignored"] else ""
     waits = [
         f"waits on {', '.join(w['items'])} {w['epic']}" for w in e.get("waits_on") or []
     ]
+    depth = e["chain_depth"]
+    deep = " eg-deep" if depth >= DEEP_CHAIN else ""
+    chain = _stat("chain", depth, f"Longest blocking chain: {depth} deep", "deep", deep)
     return (
         f'<div class="eg-card {_priority_class(e["priority"])}{ignored}"'
         f' data-epic="{_e(key)}"{_q([key, e["summary"], *waits])}>'
         f'<a class="eg-title" href="{_e(to_epic(key))}">{_e(e["summary"] or key)}</a>'
-        f'<div class="note">{_ext(_jira(m, key), _e(key), REF)}{status}</div>'
-        f'<div class="eg-bar" style="width:{pct:.1f}%">{segs}</div>'
-        f"{_counts(e, window)}</div>"
+        f'<div class="note">{_ext(_jira(m, key), _e(key), REF)}{_pill(e["status"])}</div>'
+        f"{_bar(e, scale)}{_stats(e, window, tail=chain)}{_warnings(e)}</div>"
     )
 
 
@@ -420,7 +596,34 @@ def _node(m: views.Mirror, n: dict[str, Any], at: tuple[int, int, int]) -> str:
 
 
 CSS = """
-#epic-graph .eg-picker { font-size:12px; }
+.eg-ini-grid { grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); }
+.eg-ini-card { padding:8px 12px; }
+.eg-ini-card a.eg-title { font-size:14px; }
+.eg-card.eg-none { border-style:dashed; border-left-color:var(--muted); }
+.eg-ini-epics { list-style:none; margin:6px 0 0; padding:6px 0 0;
+  border-top:1px solid var(--line); font-size:12px; }
+.eg-ini-epics li { display:flex; gap:8px; align-items:center; line-height:1.7; }
+.eg-ini-epics li a { flex:1; min-width:0; white-space:nowrap; overflow:hidden;
+  text-overflow:ellipsis; }
+.eg-li-n { display:inline-flex; gap:3px; align-items:center; color:var(--muted);
+  font-variant-numeric:tabular-nums; }
+.eg-stats { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:6px; font-size:12px;
+  font-variant-numeric:tabular-nums; }
+.eg-stat { display:inline-flex; gap:3px; align-items:center; color:var(--fg); }
+.eg-stat.eg-zero { opacity:.4; }
+.eg-ico { width:13px; height:13px; flex:none; fill:none; stroke:currentColor;
+  stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; color:var(--muted); }
+.eg-i-ready { stroke:none; color:var(--ok); }
+.eg-i-blocked { color:var(--bad); }
+.eg-i-doing { color:var(--warn); }
+.eg-i-done { color:var(--done); }
+.eg-stat.eg-deep, .eg-stat.eg-deep .eg-ico { color:var(--bad); font-weight:600; }
+.eg-sr { position:absolute; width:1px; height:1px; overflow:hidden;
+  clip:rect(0 0 0 0); white-space:nowrap; }
+.eg-pill { display:inline-block; margin-left:6px; padding:0 7px; border-radius:9px;
+  border:1px solid var(--line); font-size:11px; line-height:16px; color:var(--muted); }
+.eg-ini-card .eg-ini-epics a { color:var(--fg); }
+.eg-ini-card .eg-ini-epics a:hover { color:var(--accent); text-decoration:underline; }
 #epic-graph .eg-ini { font-size:15px; margin:8px 0; }
 #epic-graph .eg-group { font-size:13px; text-transform:uppercase; letter-spacing:.04em;
   color:var(--muted); margin:16px 0 6px; }
@@ -581,6 +784,7 @@ JS = """
       if (h && h.classList.contains('eg-group')) {
         if (!h.dataset.base) h.dataset.base = h.textContent.replace(/\\s*\\(\\d+\\)$/, '');
         h.textContent = h.dataset.base + ' (' + n + ')';
+        h.hidden = grids[g].hidden;
       }
     }
     var none = root.querySelector('.eg-nomatch');

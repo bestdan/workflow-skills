@@ -437,34 +437,86 @@ class Page(unittest.TestCase):
             )
         }
 
-    def test_summary_page_has_cards_and_no_graph(self):
-        cards = re.findall(r'<div class="eg-card[^"]*" data-epic="([^"]+)"', self.page)
-        self.assertEqual(cards, ["EP-1", "EP-2", "EP-9"])
-        self.assertNotIn("<svg", self.page)
-        self.assertNotIn('class="eg-graph"', self.page)
+    def stats(self, card):
+        """A card's counts, as the tooltips that say what each icon counts."""
+        return re.findall(r'<span class="eg-stat[^"]*" title="([^"]+)">', card)
+
+    def epic_cards(self, page):
+        return re.findall(r'<div class="eg-card[^"]*" data-epic="([^"]+)"', page)
+
+    def test_overview_has_initiative_cards_and_no_graph(self):
+        cards = re.findall(r'class="eg-card[^"]*" data-initiative="([^"]+)"', self.page)
+        self.assertEqual(cards, ["INI-1", "none"])
+        self.assertEqual(self.epic_cards(self.page), [])
+        self.assertNotIn('<svg class="eg-svg"', self.page)
         # role="button" on a card would hide the links inside it from
         # assistive tech; the card's way in is a native link.
         self.assertNotIn('role="button"', self.page)
-        self.assertNotIn('class="eg-select"', self.page)
 
-    def test_card_links_carry_the_epic_and_the_other_parameters(self):
-        page = self.render(include="tasks,prs")
-        links = re.findall(r'<a class="eg-title" href="([^"]+)">', page)
+    def test_initiative_page_has_its_epic_cards(self):
+        page = self.render(initiative="INI-1")
+        self.assertEqual(self.epic_cards(page), ["EP-1", "EP-2"])
+        self.assertNotIn('<svg class="eg-svg"', page)
+        self.assertIn('<a href="/epic-graph">← All initiatives</a>', page)
+
+    def test_overview_sections_follow_the_configured_spaces(self):
+        groups = [
+            {"key": k} for k in ("UE-4", "IX-3", "none", "GDNC-1", "IP-2", "IP-5")
+        ]
+        cfg = {"spaces": ["GDNC", "IP", "IX"], "space_names": {"IP": "Insights"}}
+        sections = epic_graph_view._by_space(cfg, groups)
         self.assertEqual(
-            links,
+            [(t, [g["key"] for g in gs]) for t, gs in sections],
+            [
+                ("GDNC", ["GDNC-1"]),
+                ("Insights", ["IP-2", "IP-5"]),
+                ("IX", ["IX-3"]),
+                ("Other spaces", ["UE-4"]),
+                (None, ["none"]),
+            ],
+        )
+        # With no spaces configured, one unheaded section keeps the old order.
+        sections = epic_graph_view._by_space({"spaces": [], "space_names": {}}, groups)
+        self.assertEqual(
+            [(t, [g["key"] for g in gs]) for t, gs in sections],
+            [(None, ["UE-4", "IX-3", "GDNC-1", "IP-2", "IP-5", "none"])],
+        )
+
+    def test_initiative_card_rolls_up_its_epics(self):
+        card = self.page.split('data-initiative="INI-1"')[1].split("data-initiative=")[
+            0
+        ]
+        self.assertEqual(
+            self.stats(card),
+            ["2 epics", "1 ready: not started, nothing blocking it",
+             "1 in progress, nothing blocking it", "2 blocked",
+             "1 done in the last 14 days"],
+        )  # fmt: skip
+        self.assertIn('href="?initiative=INI-1&amp;epic=EP-1">Epic one</a>', card)
+
+    def test_card_links_carry_the_other_parameters(self):
+        titles = r'<a class="eg-title" href="([^"]+)">'
+        self.assertEqual(
+            re.findall(titles, self.render(include="tasks,prs")),
+            [f"?include=tasks,prs&amp;initiative={k}" for k in ("INI-1", "none")],
+        )
+        self.assertEqual(
+            re.findall(titles, self.render(include="tasks,prs", initiative="INI-1")),
             [
                 f"?include=tasks,prs&amp;initiative=INI-1&amp;epic={k}"
-                for k in ("EP-1", "EP-2", "EP-9")
+                for k in ("EP-1", "EP-2")
             ],
         )
 
-    def test_epic_page_has_one_graph_and_a_back_link(self):
+    def test_epic_page_has_one_graph_and_a_breadcrumb(self):
         page = self.render(include="tasks,prs", initiative="INI-1", epic="EP-1")
         self.assertEqual(page.count("<svg "), 1)
         self.assertIn('<section class="eg-graph" data-epic="EP-1">', page)
         self.assertNotIn('class="eg-card', page)
         self.assertIn(
-            '<a href="?include=tasks,prs&amp;initiative=INI-1">← All epics</a>', page
+            '<a href="?include=tasks,prs">All initiatives</a> › '
+            '<a href="?include=tasks,prs&amp;initiative=INI-1">Initiative</a>',
+            page,
         )
         self.assertIn(
             '<a href="https://example.invalid/browse/EP-1" target="_blank"'
@@ -484,7 +536,7 @@ class Page(unittest.TestCase):
     def test_unknown_epic_falls_back_to_the_cards_and_says_so(self):
         page = self.render(initiative="INI-1", epic="NOPE-1")
         self.assertIn("No epic NOPE-1 in the mirror.", page)
-        self.assertNotIn("<svg", page)
+        self.assertNotIn('<svg class="eg-svg"', page)
         self.assertIn('data-epic="EP-1"', page)
 
     def test_ready_outline_on_ready_tasks_only(self):
@@ -502,20 +554,30 @@ class Page(unittest.TestCase):
         self.assertIn(".eg-stub .eg-box { fill:var(--bg); stroke-dasharray",
                       epic_graph_view.CSS)  # fmt: skip
 
-    def test_unattached_notice_and_cards(self):
-        self.assertIn("1 epic in the mirror has no known initiative", self.page)
-        self.assertIn("Unattached epics (1)", self.page)
+    def test_unattached_epics_are_the_no_initiative_group(self):
+        self.assertIn('eg-none" data-initiative="none"', self.page)
+        page = self.render(initiative="none")
+        self.assertEqual(self.epic_cards(page), ["EP-9"])
+        self.assertIn('<h2 class="eg-ini">No initiative ', page)
+        crumb = self.render(epic="EP-9")
+        self.assertIn('<a href="?initiative=none">No initiative</a>', crumb)
 
     def test_card_text_and_jira_links(self):
-        card = self.page.split('data-epic="EP-1"')[1].split('<div class="eg-card')[0]
-        self.assertIn("4 tasks · 1 done in the last 14 days · 1 doing · 2 to do", card)
-        self.assertIn("1 ready · 1 blocked", card)
+        page = self.render(initiative="INI-1")
+        card = page.split('data-epic="EP-1"')[1].split('<div class="eg-card')[0]
+        self.assertEqual(
+            self.stats(card),
+            ["1 ready: not started, nothing blocking it",
+             "1 in progress, nothing blocking it", "1 blocked",
+             "1 done in the last 14 days",
+             "Longest blocking chain: 2 deep"],
+        )  # fmt: skip
         self.assertIn(
             '<a href="https://example.invalid/browse/EP-1" target="_blank"'
             ' rel="noopener" class="ref">EP-1</a>',
             card,
         )
-        ep2 = self.page.split('data-epic="EP-2"')[1].split('<div class="eg-card')[0]
+        ep2 = page.split('data-epic="EP-2"')[1].split('<div class="eg-card')[0]
         self.assertIn("waits on T-1 (EP-1)", ep2)
         self.assertIn(
             '<a href="https://example.invalid/browse/T-1" target="_blank"',
@@ -523,11 +585,22 @@ class Page(unittest.TestCase):
         )
 
     def test_cards_carry_the_text_the_filter_matches(self):
-        q = dict(re.findall(r'data-epic="([^"]+)" data-q="([^"]*)"', self.page))
+        epic_q = r'data-epic="([^"]+)" data-q="([^"]*)"'
+        page = self.render(initiative="INI-1")
+        q = dict(re.findall(epic_q, page))
         self.assertEqual(q["EP-1"], "ep-1 epic one")
         self.assertEqual(q["EP-2"], "ep-2 epic two waits on t-1 ep-1")
-        self.assertEqual(q["EP-9"], "ep-9 parent-only epic")
-        self.assertIn('class="empty eg-nomatch" hidden>No epic matches', self.page)
+        self.assertEqual(
+            dict(re.findall(epic_q, self.render(initiative="none")))["EP-9"],
+            "ep-9 parent-only epic",
+        )
+        self.assertIn('class="empty eg-nomatch" hidden>No epic matches', page)
+        # An initiative card matches its epics' keys, so a filter finds them.
+        ini_q = dict(
+            re.findall(r'data-initiative="([^"]+)" data-q="([^"]*)"', self.page)
+        )
+        self.assertEqual(ini_q["INI-1"], "ini-1 initiative ep-1 epic one ep-2 epic two")
+        self.assertIn("hidden>No initiative matches", self.page)
 
     def test_nodes_carry_the_text_the_filter_matches_escaped(self):
         self.conn.execute(
@@ -581,20 +654,7 @@ class Page(unittest.TestCase):
         m.query = {"initiative": ["NOPE-1"]}
         page = epic_graph_view.render(m, include.everything("epic-graph"))
         self.assertIn("No initiative NOPE-1 in the mirror.", page)
-        self.assertIn('data-epic="EP-1"', page)
-
-    def test_picker_keeps_other_query_parameters(self):
-        model = {
-            "initiatives": [
-                {"key": "INI-1", "summary": "one"},
-                {"key": "INI-2", "summary": "two"},
-            ]
-        }
-        query = {"include": ["tasks,prs"], "initiative": ["INI-1"], "epic": ["EP-1"]}
-        out = epic_graph_view._picker(model, model["initiatives"][0], query)
-        self.assertIn('href="?include=tasks,prs&amp;initiative=INI-2"', out)
-        self.assertNotIn("INI-1", out)
-        self.assertNotIn("EP-1", out)
+        self.assertIn('data-initiative="INI-1"', page)
 
     def test_hover_card_carries_each_nodes_facts_escaped(self):
         fields = {
