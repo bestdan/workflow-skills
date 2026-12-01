@@ -58,6 +58,8 @@ VIEW_FIELDS = (
     "updated",
     "resolutiondate",
     "statuscategorychangedate",
+    "issuetype",
+    "customfield_10300",
 )
 
 
