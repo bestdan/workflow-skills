@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.232.1] - 2026-12-01
+
+### Fixes
+
+- document twg as a Jira backend [#1582] (#1603) (812feb0c)
+
 ## [2.232.0] - 2026-12-01
 
 ### Features
