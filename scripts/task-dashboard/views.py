@@ -240,6 +240,9 @@ class Mirror:
             self.scores[key] = score.score(issue, ctx, weights)
 
     def is_mine(self, issue: dict[str, Any]) -> bool:
+        """Never a `parent` row: the sync fetched it only to place an epic."""
+        if issue.get("scope") == "parent":
+            return False
         if not self.me:
             return issue.get("scope") == "search"
         return (issue.get("assignee") or "").casefold() == self.me.casefold()
@@ -356,7 +359,8 @@ def epics(m: Mirror) -> list[dict[str, Any]]:
     """Per parent: child counts and how the user relates to the epic.
 
     Every mirrored child that is not ignored counts, including one mirrored
-    only because it is linked to an in-scope issue. The mirror never fetches a
+    only because it is linked to an in-scope issue, but not a `parent` row: an
+    epic fetched to place it under its initiative is not an initiative's child. The mirror never fetches a
     whole epic, so the totals are of the children it holds, not of the epic's
     full child set.
 
@@ -368,7 +372,7 @@ def epics(m: Mirror) -> list[dict[str, Any]]:
     groups: dict[str, dict[str, Any]] = {}
     for issue in m.issues.values():
         parent = issue.get("parent_key")
-        if not parent or m.is_ignored(issue):
+        if not parent or issue.get("scope") == "parent" or m.is_ignored(issue):
             continue
         g = groups.setdefault(
             parent,

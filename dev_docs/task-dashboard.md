@@ -277,7 +277,11 @@ It also found:
 
 The JQL scopes (assigned, the configured boards' active sprints,
 reported-or-watched, and a one-hop linked pass) are built by
-`sync.build_scopes`. Each scope is parenthesized before the done-window clause
+`sync.build_scopes`. A parent pass then views, by key, the parent of every
+row the mirror holds that it lacks, and that parent's own parent: a task's epic
+and the epic's initiative, two hops and no further. Those rows carry scope
+`parent`, never count as the user's work on Now, Board or Epics, and are
+dropped by a reconcile or full run once nothing references them. Each scope is parenthesized before the done-window clause
 is appended, because JQL binds `AND` tighter than `OR`.
 
 GitHub PRs are joined to Jira tickets by a key in the title or branch. The

@@ -15,8 +15,10 @@ Modes:
   lacks, and drops the Jira rows no scope returned. Overlay rows are kept.
 - `full` views every key the scopes return, and drops the same way.
 
-Every mode then runs the linked pass (one hop of `Blocks` links) and, when
-enabled, the GitHub adapter, joining PRs to the Jira project keys in the mirror.
+Every mode then runs the linked pass (one hop of `Blocks` links), the parent
+pass (two hops of `parent`, recorded with scope `parent`; views never count
+those rows as the user's work) and, when enabled, the GitHub adapter, joining
+PRs to the Jira project keys in the mirror.
 
 Only rows with `source = 'jira'` are the Jira sync's. Rows from any other
 source (the fleet view's sessions, worktrees, ...) are never read, updated or
@@ -89,6 +91,9 @@ REPORTED_OR_WATCHED = "reporter = currentUser() OR watcher = currentUser()"
 
 # Keys per `key in (...)` query in the linked pass, to keep each JQL short.
 KEY_CHUNK = 50
+
+# Levels the parent pass climbs: a task's epic, then that epic's initiative.
+PARENT_HOPS = 2
 
 # Minutes added to the cursor to cover index lag; upserts make the overlap free.
 CURSOR_OVERLAP_MINUTES = 5
@@ -403,9 +408,13 @@ def fetch(
     github: "GithubSource | None",
 ) -> dict[str, Any]:
     """Everything the write phase needs. Reads the mirror; writes nothing."""
-    mirror_scope: dict[str, "str | None"] = dict(
-        conn.execute("SELECT key, scope FROM issues WHERE source = ?", (SOURCE,))
-    )
+    mirror_scope: dict[str, "str | None"] = {}
+    mirror_parent: dict[str, "str | None"] = {}
+    for key, scope, parent in conn.execute(
+        "SELECT key, scope, parent_key FROM issues WHERE source = ?", (SOURCE,)
+    ):
+        mirror_scope[key] = scope
+        mirror_parent[key] = parent
     mirror_keys = set(mirror_scope)
     mirror_links: dict[str, list[dict[str, Any]]] = {}
     for issue_key, linked_key, link_type in conn.execute(
@@ -468,7 +477,35 @@ def fetch(
             changed = _search_union(jira, _key_queries(known, cursor))
             _view(jira, changed, fetched, failed)
 
-    scope_of = {k: "linked" for k in linked_keys}
+    # Parent pass: the epic and initiative above what the two passes above
+    # hold, two hops up and no further, so the Epic graph can place an epic
+    # under its initiative.
+    def parent_of(key: str) -> "str | None":
+        if key in fetched:
+            return fetched[key]["issue"]["parent_key"]
+        return mirror_parent.get(key)
+
+    seen = set(in_scope) | set(linked_keys)
+    parent_keys: list[str] = []
+    hop = list(seen)
+    for _ in range(PARENT_HOPS):
+        up = [p for p in dict.fromkeys(map(parent_of, hop)) if p and p not in seen]
+        if not up:
+            break
+        seen.update(up)
+        parent_keys += up
+        if mode == "full":
+            _view(jira, up, fetched, failed)
+        else:
+            _view(jira, [k for k in up if k not in mirror_keys], fetched, failed)
+            if cursor is not None:
+                known = [k for k in up if k in mirror_keys]
+                changed = _search_union(jira, _key_queries(known, cursor))
+                _view(jira, changed, fetched, failed)
+        hop = up
+
+    scope_of = {k: "parent" for k in parent_keys}
+    scope_of.update({k: "linked" for k in linked_keys})
     scope_of.update({k: "search" for k in in_scope})
 
     dropped: list[str] = []
@@ -487,6 +524,7 @@ def fetch(
         "sprints": sprints,
         "union": union,
         "linked": linked_keys,
+        "parents": parent_keys,
         "scope": scope_of,
         "fetched": fetched,
         "failed": failed,
@@ -550,7 +588,7 @@ def write(conn: sqlite3.Connection, plan: dict[str, Any], now: datetime) -> None
                     for link in parsed["links"]
                 ],
             )
-        # A key can move between `search` and `linked` without being viewed
+        # A key can move between `search`, `linked` and `parent` without being viewed
         # again; reconcile and full saw every scope, so record where each is.
         if plan["mode"] in ("reconcile", "full"):
             conn.executemany(
@@ -634,6 +672,7 @@ def run(
         counts = {
             "searched": len(plan["union"]),
             "linked": len(plan["linked"]),
+            "parents": len(plan["parents"]),
             "viewed": len(plan["fetched"]),
             "view_failed": len(plan["failed"]),
             "dropped": len(plan["dropped"]),
