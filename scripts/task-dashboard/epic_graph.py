@@ -54,6 +54,7 @@ def build(
         _longest(key, internal_preds, internal)
 
     blockers_of = _adjacency(all_edges, reverse=True)
+    all_succs = _adjacency(all_edges, reverse=False)
     state: dict[str, str] = {s: STUB for s in stubs}
     for key, task in open_tasks.items():
         if blockers_of.get(key) or task.get("blocked_by_signals"):
@@ -88,7 +89,7 @@ def build(
                     "internal_depth": None if is_stub else internal[key],
                     "row": r,
                     "order": i,
-                    "unlocks": _descendants(key, succs, open_tasks),
+                    "unlocks": _descendants(key, all_succs, open_tasks),
                     "blockers": blockers_of.get(key, []),
                 }
             )

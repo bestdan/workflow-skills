@@ -159,6 +159,7 @@ class Cycles(unittest.TestCase):
             nodes = by_key(graph)
             self.assertEqual((nodes["K-1"]["depth"], nodes["K-2"]["depth"]), (0, 1))
             self.assertEqual(nodes["K-1"]["state"], epic_graph.BLOCKED)
+            self.assertEqual((nodes["K-1"]["unlocks"], nodes["K-2"]["unlocks"]), (1, 1))
 
     def test_acyclic_epic_is_not_flagged(self):
         graph = epic_graph.build([task("N-1"), task("N-2")], [("N-1", "N-2")])
