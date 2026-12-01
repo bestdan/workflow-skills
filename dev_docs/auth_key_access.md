@@ -37,7 +37,7 @@ the live test harnesses.
    names the file and the key, never the value. Don't edit the file or move the key yourself unless asked.
 5. **On a non-zero exit, read the category** from the message (see [Diagnostics](#diagnostics)):
    - `unconfigured`: say nothing. The consumer floors or stops as its documentation says (see
-     [Failure semantics](#failure-semantics)).
+     [Failure semantics](#failure-semantics)). Until #1547 lands, add the one line in [Current code](#current-code).
    - A committed-config refusal: stop, and tell the operator which value belongs in `.task-config.local.yml` or the
      environment. For a raw key, also tell them it is published and must be rotated.
    - Any other category: report it once with its usual fix. Don't retry down a lower rung, don't read the config to
@@ -148,7 +148,8 @@ without comment.
 
 An unattended job's wrapper needs three things: an opt-in flag that turns it on, a profile naming the project whose
 token it hands over, and a `PATH` with the wrapper ahead of the real `op`. Such a job uses the `op` resolver: an
-approval-based resolver like `opx` has no dialog to show unattended, and correctly fails closed.
+approval-based resolver like `opx` has no dialog to show unattended, and correctly fails closed. The plugin does not
+ship the wrapper; [`task-dashboard.md`](task-dashboard.md) shows one LaunchAgent set up this way.
 
 ## Provenance
 
@@ -253,7 +254,8 @@ a human approving a dialog. A timeout is category `timeout`.
 | `unknown-resolver` | identifier not on the allow-list                             | fix it, or add the backend in code                |
 
 A `file://` target that is a symlink, or has the wrong mode or owner, fails with a category of its own, named in its
-message.
+message; [issue #1547](https://github.com/bestdan/workflow-skills/issues/1547) sets the names. The fix is to replace
+the symlink with the file itself, `chmod 600` the file, or `chown` it to yourself.
 
 ## Cloud
 
@@ -303,12 +305,12 @@ with this document. Until it lands:
 - a `*_resolver` in the committed config is reported on stderr and ignored, not refused, and the helper does not check
   the committed config for a raw secret or a `file://` reference;
 - a config the leaf reader cannot parse reads as absent;
-- the main checkout's local file is read only when the worktree has none;
 - some handler docs still tell the agent to bridge a config value, and handler resolution still prints the whole local
   config.
 
-Bridge nothing regardless. If a credential is held only as a raw key in the local config, tell the operator the helper
-does not read it yet, and that an injected `$<NAME>` or a pointer works today.
+Bridge nothing regardless. Until #1547 lands, on `unconfigured` tell the operator once that the helper does not yet read
+a raw `<service>.<credential>` from the local config, so if they keep the key there, an injected `$<NAME>` or a pointer
+works today. Don't read the config to check whether they do.
 
 ## One gotcha worth knowing
 

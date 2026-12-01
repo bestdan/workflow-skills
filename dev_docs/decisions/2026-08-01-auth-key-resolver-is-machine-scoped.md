@@ -18,6 +18,12 @@ which is the failure class this contract exists to remove.
 
 ## Decision
 
+> [!NOTE] 2026-12-01: Amended. A `*_resolver` in the committed config is to be refused as a hard error, not reported
+> and ignored, and the agent is to bridge nothing, so the agent rule below no longer applies. See
+> [`2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md`](2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md).
+> [Issue #1547](https://github.com/bestdan/workflow-skills/issues/1547) tracks the code; until it lands the helper still
+> reports and ignores a committed resolver.
+
 `*_resolver` is honoured only from `$<NAME>_RESOLVER` or the gitignored
 `.task-config.local.yml`. One found in the committed config is reported loudly and not
 used. It is read from the raw local leaf rather than the merged view, an exception it
