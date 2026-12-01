@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.233.0] - 2026-12-01
+
+### Features
+
+- split Epic graph into cards and a per-epic graph page [#1607] (#1610) (86cedb7a)
+
 ## [2.232.2] - 2026-12-01
 
 ### Fixes
