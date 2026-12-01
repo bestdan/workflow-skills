@@ -403,9 +403,10 @@ def excerpt(text: str, limit: int = DESCRIPTION_CHARS) -> str:
     if len(text) <= limit:
         return text
     cut = text[:limit]
-    space = max(cut.rfind(" "), cut.rfind("\n"))
-    if space > 0:
-        cut = cut[:space]
+    if not text[limit].isspace():
+        space = max(cut.rfind(" "), cut.rfind("\n"))
+        if space > 0:
+            cut = cut[:space]
     return cut.rstrip() + "…"
 
 

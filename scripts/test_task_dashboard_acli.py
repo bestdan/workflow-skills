@@ -294,6 +294,8 @@ class DescriptionTests(unittest.TestCase):
         self.assertTrue(long.startswith(cut[:-1]))
         self.assertEqual(long[len(cut) - 1], " ")
         self.assertEqual(acli.excerpt("short text"), "short text")
+        whole = "x" * 395 + " last next"
+        self.assertEqual(acli.excerpt(whole), "x" * 395 + " last…")
 
     def test_raw_json_keeps_the_excerpt_not_the_adf(self):
         doc = {"type": "doc", "content": [para(text("x " * 300))]}
