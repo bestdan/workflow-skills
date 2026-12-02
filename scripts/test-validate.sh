@@ -140,9 +140,16 @@ This fixture plugin has 0 skills, 1 command, and 0 subagents.
 MD
 }
 
-# --- Fixture (a): missing required field -------------------------------
-DIR_A="$BASE/missing-field"
-write_task "$DIR_A/missing-title.md" "priority: low
+# --- Task-file checks over an explicit task_dir ---------------------------
+# One task dir and one run for every card check: each card is reported on its
+# own `path: message` line, so the cards cannot mask one another. The run uses
+# a plugin fixture's copy of validate.py, whose own dev_docs/tasks holds a card
+# of its own, so the same run shows that an explicit dir REPLACES the default
+# root rather than adding to it (the consumer-repo path bug).
+DIR_P="$BASE/default-root"
+make_plugin_fixture "$DIR_P"
+printf -- '---\ndescription: fixture command\n---\n\nbody\n' >"$DIR_P/commands/cmd.md"
+write_task "$DIR_P/dev_docs/tasks/default-root-card.md" "priority: low
 size: 1
 status: new
 created: 2020-01-01
@@ -150,12 +157,15 @@ source_branch: x
 related_files: [a.md]
 expires: 2099-01-01"
 
-out_a="$(uv run "$SCRIPT" "$DIR_A" 2>&1)"
-assert_contains "missing required field is flagged" "$out_a" "missing-title.md: missing required field 'title'"
-
-# --- Fixture (b): expired non-terminal card is flagged ------------------
-DIR_B="$BASE/expired"
-write_task "$DIR_B/expired-open.md" "title: Expired and still open
+DIR_T="$BASE/explicit-tasks"
+write_task "$DIR_T/missing-title.md" "priority: low
+size: 1
+status: new
+created: 2020-01-01
+source_branch: x
+related_files: [a.md]
+expires: 2099-01-01"
+write_task "$DIR_T/expired-open.md" "title: Expired and still open
 priority: low
 size: 1
 status: new
@@ -163,7 +173,7 @@ created: 2020-01-01
 source_branch: x
 related_files: [a.md]
 expires: 2020-02-01"
-write_task "$DIR_B/expired-done.md" "title: Expired but done
+write_task "$DIR_T/expired-done.md" "title: Expired but done
 priority: low
 size: 1
 status: done
@@ -171,15 +181,8 @@ created: 2020-01-01
 source_branch: x
 related_files: [a.md]
 expires: 2020-02-01"
-
-out_b="$(uv run "$SCRIPT" "$DIR_B" 2>&1)"
-assert_contains "expired non-terminal card is flagged" "$out_b" "expired-open.md: expired:"
-# --- Fixture (c): expired-but-done card is NOT flagged -------------------
-assert_not_contains "expired but done card is not flagged" "$out_b" "expired-done.md: expired:"
-
-# --- Fixture (b2): unquoted timestamp expires is rejected, not crashed -----
-DIR_B2="$BASE/timestamp-expires"
-write_task "$DIR_B2/ts-expires.md" "title: Timestamp expires
+# An unquoted timestamp parses as a datetime: rejected, not crashed.
+write_task "$DIR_T/ts-expires.md" "title: Timestamp expires
 priority: low
 size: 1
 status: new
@@ -187,11 +190,23 @@ created: 2020-01-01
 source_branch: x
 related_files: [a.md]
 expires: 2020-02-01T12:00:00"
-out_b2="$(uv run "$SCRIPT" "$DIR_B2" 2>&1)"
-assert_contains "unquoted timestamp expires reported as invalid ISO date" "$out_b2" "ts-expires.md: expires"
 
-# --- Fixture (d): explicit task_dir validates the PASSED dir, not the ----
-# plugin's own dev_docs/tasks (proves the consumer-repo path-bug fix).
+out_t="$(uv run "$DIR_P/scripts/validate.py" "$DIR_T" 2>&1)"
+assert_contains "missing required field is flagged" "$out_t" "missing-title.md: missing required field 'title'"
+assert_contains "expired non-terminal card is flagged" "$out_t" "expired-open.md: expired:"
+assert_not_contains "expired but done card is not flagged" "$out_t" "expired-done.md: expired:"
+assert_contains "unquoted timestamp expires reported as invalid ISO date" "$out_t" "ts-expires.md: expires"
+assert_not_contains "explicit dir: does NOT validate the default dev_docs/tasks" "$out_t" \
+  "default-root-card.md"
+
+# --- Default (no arg): validates ROOT/dev_docs/tasks ----------------------
+# Against the fixture above, never this repo's own tree:
+# which cards are checked in here is not something a test may depend on.
+out_default="$(uv run "$DIR_P/scripts/validate.py" 2>&1)"
+assert_contains "no-arg default validates ROOT/dev_docs/tasks" "$out_default" \
+  "dev_docs/tasks/default-root-card.md: missing required field 'title'"
+
+# --- Fixture (d): a clean explicit dir exits 0 ----------------------------
 DIR_D="$BASE/consumer-repo-tasks"
 write_task "$DIR_D/distinctive-consumer-card.md" "title: Distinctive consumer card
 priority: low
@@ -210,42 +225,72 @@ if [ "$exit_d" -eq 0 ]; then
 else
   bad "explicit dir: clean fixture card should exit 0, got $exit_d"
 fi
-# Prove it's the PASSED dir under validation, not this plugin's own
-# dev_docs/tasks: a card that only exists in $DIR_D must appear in the
-# output, and this plugin's own real task cards (which have pre-existing
-# `missing required field 'expires'` warnings — see dev_docs/tasks/
-# autopilot_hardening_plan/) must NOT.
-DIR_D_EMPTY_TITLE="$BASE/consumer-repo-tasks-2"
-write_task "$DIR_D_EMPTY_TITLE/needs-a-flag.md" "priority: low
-size: 1
-status: new
-created: 2020-01-01
-source_branch: x
-related_files: [a.md]
-expires: 2099-01-01"
-out_d2="$(uv run "$SCRIPT" "$DIR_D_EMPTY_TITLE" 2>&1)"
-assert_contains "explicit dir: validates the passed dir's own card" "$out_d2" "needs-a-flag.md: missing required field 'title'"
-assert_not_contains "explicit dir: does NOT validate the plugin's own dev_docs/tasks" "$out_d2" "autopilot_hardening"
 
-# --- Fixture (e): ${CLAUDE_PLUGIN_ROOT}/<path> reference that resolves ------
-DIR_E="$BASE/plugin-root-pass"
+# --- Fixture (e/h/m): references and shell blocks the checks must pass ------
+# One clean plugin, one run. Each command file holds one case; a clean run
+# prints no finding at all, so a false positive in any of them shows up as a
+# named `commands/<case>.md: line N` line and as a non-zero exit.
+#   e.md — a ${CLAUDE_PLUGIN_ROOT}/<path> reference that resolves.
+#   h.md — a handler that shells out to a typed file instead of inlining logic.
+#   m.md — the dev_docs/ references the check must NOT flag: a real shipped
+#          doc, a tree the skill creates in the *consumer's* repo (absent here
+#          by design), and a ${CLAUDE_PLUGIN_ROOT}-prefixed path, which belongs
+#          to the plugin-root check and must not be reported twice.
+DIR_E="$BASE/clean-plugin"
 make_plugin_fixture "$DIR_E"
+echo "This fixture plugin has 0 skills, 3 commands, and 0 subagents." >"$DIR_E/README.md"
 echo "#!/bin/sh" >"$DIR_E/scripts/real-thing.sh"
-cat >"$DIR_E/commands/cmd.md" <<'MD'
+echo "#!/usr/bin/env python3" >"$DIR_E/scripts/helper.py"
+echo "a real shipped doc" >"$DIR_E/dev_docs/real.md"
+cat >"$DIR_E/commands/e.md" <<'MD'
 ---
 description: fixture command
 ---
 
 Run `${CLAUDE_PLUGIN_ROOT}/scripts/real-thing.sh` to do the thing.
 MD
+cat >"$DIR_E/commands/h.md" <<'MD'
+---
+description: fixture command
+---
+
+Call the helper instead of inlining the loop:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/helper.py" --repo "<repo>"
+```
+MD
+cat >"$DIR_E/commands/m.md" <<'MD'
+---
+description: fixture command
+---
+
+Read dev_docs/real.md, or [the same doc by relative link](../dev_docs/real.md).
+
+A link may carry a title, which is not part of the path:
+[the same doc, titled](../dev_docs/real.md "details").
+
+Cards live in dev_docs/tasks/<slug>.md and config in
+dev_docs/tasks/.task-config.yml; the ledger is dev_docs/co-review/ and the
+tutorial walks dev_docs/research/onboarding/decisions.md. None of those exist
+in this repo, and none of them should be flagged. A placeholder in a relative
+link is skipped too: [a card](../dev_docs/tasks/<slug>.md).
+
+The plugin-root form is owned by the other check: ${CLAUDE_PLUGIN_ROOT}/dev_docs/real.md
+MD
 
 out_e="$(uv run "$DIR_E/scripts/validate.py" 2>&1)"
 rc_e=$?
-assert_not_contains "resolving plugin-root reference is not flagged" "$out_e" "does not exist"
+assert_not_contains "resolving plugin-root and dev_docs references are not flagged" "$out_e" \
+  "does not exist"
+assert_not_contains "a handler that shells out to a typed file is clean" "$out_e" \
+  "control-flow statements"
+assert_not_contains "consumer-repo dev_docs tree is not flagged" "$out_e" "dev_docs/tasks"
+assert_not_contains "resolving relative dev_docs link is clean" "$out_e" "does not resolve"
 if [ "$rc_e" -eq 0 ]; then
-  ok "resolving plugin-root reference: exits 0"
+  ok "clean references and shell blocks: exits 0"
 else
-  bad "resolving plugin-root reference: should exit 0, got $rc_e"
+  bad "clean references and shell blocks: should exit 0, got $rc_e"
 fi
 
 # --- Fixture (f): stale ${CLAUDE_PLUGIN_ROOT}/<path> reference is flagged ---
@@ -538,73 +583,33 @@ assert_contains "a <<- heredoc ends at its tab-indented terminator" "$out_g2" \
 assert_contains "an unterminated heredoc keeps its lines" "$out_g2" \
   "cmd.md: line 73: fenced shell block carries 3 pipes"
 
-# --- Fixture (h): a plugin with no fenced logic is clean -------------------
-DIR_H="$BASE/shell-logic-pass"
-make_plugin_fixture "$DIR_H"
-cat >"$DIR_H/commands/cmd.md" <<'MD'
----
-description: fixture command
----
-
-Call the helper instead of inlining the loop:
-
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/helper.py" --repo "<repo>"
-```
-MD
-echo "#!/usr/bin/env python3" >"$DIR_H/scripts/helper.py"
-
-out_h="$(uv run "$DIR_H/scripts/validate.py" 2>&1)"
-rc_h=$?
-assert_not_contains "a handler that shells out to a typed file is clean" "$out_h" \
-  "control-flow statements"
-if [ "$rc_h" -eq 0 ]; then
-  ok "no fenced shell logic: exits 0"
-else
-  bad "no fenced shell logic: should exit 0, got $rc_h"
-fi
-
 # --- crush reviewer asset drift ---------------------------------------
 # CRUSH_MD/CRUSH_ASSET in validate.py are fixed ROOT-relative paths (they
 # check the real files, not a parameterized target), so exercising them needs
 # a fixture with a real skills/co-review/SKILL.md present — otherwise the
 # fixture's own skill-directory and README-count checks fire as unrelated
-# noise on top of whatever this section is testing.
-make_crush_plugin_fixture() {
-  # make_crush_plugin_fixture <dir>
-  local dir="$1"
-  make_plugin_fixture "$dir"
-  mkdir -p "$dir/skills/co-review/reviewers/assets"
-  cat >"$dir/skills/co-review/SKILL.md" <<'MD'
+# noise on top of whatever this section is testing. One fixture serves every
+# case below: the asset is the same in all of them, and each case rewrites the
+# whole of crush.md before its run, so no case sees another's prose.
+DIR_CR="$BASE/crush-roster"
+make_plugin_fixture "$DIR_CR"
+mkdir -p "$DIR_CR/skills/co-review/reviewers/assets"
+cat >"$DIR_CR/skills/co-review/SKILL.md" <<'MD'
 ---
 description: fixture co-review skill
 ---
 
 body
 MD
-  cat >"$dir/commands/cmd.md" <<'MD'
+cat >"$DIR_CR/commands/cmd.md" <<'MD'
 ---
 description: fixture command
 ---
 
 body
 MD
-  cat >"$dir/README.md" <<'MD'
-This fixture plugin has 1 skill, 1 command, and 0 subagents.
-MD
-}
-
-# --- Fixture (i): consistent prose/asset is clean -------------------------
-DIR_I="$BASE/crush-roster-pass"
-make_crush_plugin_fixture "$DIR_I"
-cat >"$DIR_I/skills/co-review/reviewers/crush.md" <<'MD'
-Pre-flight probe: compare its output to the pinned **`crush version v0.92.0`** byte-for-byte.
-
-Re-check the roster in [config.go](https://github.com/charmbracelet/crush/blob/v0.92.0/internal/config/config.go).
-
-The list the asset was built against (4 tools, unchanged from v0.91.0 — notes) is `agent`, `bash`, `lsp_*` (2). The asset disables all of them.
-MD
-cat >"$DIR_I/skills/co-review/reviewers/assets/crush-readonly.json" <<'JSON'
+echo "This fixture plugin has 1 skill, 1 command, and 0 subagents." >"$DIR_CR/README.md"
+cat >"$DIR_CR/skills/co-review/reviewers/assets/crush-readonly.json" <<'JSON'
 {
   "$schema": "https://charm.land/crush.json",
   "options": {
@@ -612,7 +617,23 @@ cat >"$DIR_I/skills/co-review/reviewers/assets/crush-readonly.json" <<'JSON'
   }
 }
 JSON
-out_i="$(uv run "$DIR_I/scripts/validate.py" 2>&1)"
+
+# write_crush_md <roster link tag> <tool count> <second tool name> — the
+# version gate is always v0.92.0 and the asset always disables agent, bash and
+# two lsp_* tools, so the consistent prose is: v0.92.0 4 bash.
+write_crush_md() {
+  cat >"$DIR_CR/skills/co-review/reviewers/crush.md" <<MD
+Pre-flight probe: compare its output to the pinned **\`crush version v0.92.0\`** byte-for-byte.
+
+Re-check the roster in [config.go](https://github.com/charmbracelet/crush/blob/$1/internal/config/config.go).
+
+The list the asset was built against ($2 tools, unchanged from v0.91.0 — notes) is \`agent\`, \`$3\`, \`lsp_*\` (2). The asset disables all of them.
+MD
+}
+
+# --- Fixture (i): consistent prose/asset is clean -------------------------
+write_crush_md v0.92.0 4 bash
+out_i="$(uv run "$DIR_CR/scripts/validate.py" 2>&1)"
 rc_i=$?
 assert_not_contains "crush roster: consistent prose/asset is clean" "$out_i" "crush.md:"
 if [ "$rc_i" -eq 0 ]; then
@@ -622,107 +643,22 @@ else
 fi
 
 # --- Fixture (j): version gate vs. roster link mismatch is flagged --------
-DIR_J="$BASE/crush-roster-version-mismatch"
-make_crush_plugin_fixture "$DIR_J"
-cat >"$DIR_J/skills/co-review/reviewers/crush.md" <<'MD'
-Pre-flight probe: compare its output to the pinned **`crush version v0.92.0`** byte-for-byte.
-
-Re-check the roster in [config.go](https://github.com/charmbracelet/crush/blob/v0.91.0/internal/config/config.go).
-
-The list the asset was built against (4 tools, unchanged from v0.91.0 — notes) is `agent`, `bash`, `lsp_*` (2). The asset disables all of them.
-MD
-cat >"$DIR_J/skills/co-review/reviewers/assets/crush-readonly.json" <<'JSON'
-{
-  "$schema": "https://charm.land/crush.json",
-  "options": {
-    "disabled_tools": ["agent", "bash", "lsp_foo", "lsp_bar"]
-  }
-}
-JSON
-out_j="$(uv run "$DIR_J/scripts/validate.py" 2>&1)"
+write_crush_md v0.91.0 4 bash
+out_j="$(uv run "$DIR_CR/scripts/validate.py" 2>&1)"
 assert_contains "crush roster: version gate/link mismatch is flagged" "$out_j" \
   "version gate 'v0.92.0' != roster link tag 'v0.91.0'"
 
 # --- Fixture (k): roster tool-count mismatch is flagged --------------------
-DIR_K="$BASE/crush-roster-count-mismatch"
-make_crush_plugin_fixture "$DIR_K"
-cat >"$DIR_K/skills/co-review/reviewers/crush.md" <<'MD'
-Pre-flight probe: compare its output to the pinned **`crush version v0.92.0`** byte-for-byte.
-
-Re-check the roster in [config.go](https://github.com/charmbracelet/crush/blob/v0.92.0/internal/config/config.go).
-
-The list the asset was built against (5 tools, unchanged from v0.91.0 — notes) is `agent`, `bash`, `lsp_*` (2). The asset disables all of them.
-MD
-cat >"$DIR_K/skills/co-review/reviewers/assets/crush-readonly.json" <<'JSON'
-{
-  "$schema": "https://charm.land/crush.json",
-  "options": {
-    "disabled_tools": ["agent", "bash", "lsp_foo", "lsp_bar"]
-  }
-}
-JSON
-out_k="$(uv run "$DIR_K/scripts/validate.py" 2>&1)"
+write_crush_md v0.92.0 5 bash
+out_k="$(uv run "$DIR_CR/scripts/validate.py" 2>&1)"
 assert_contains "crush roster: tool-count mismatch is flagged" "$out_k" \
   "roster prose claims 5 tools but"
 
 # --- Fixture (l): a missing/wrong tool name is flagged ---------------------
-DIR_L="$BASE/crush-roster-name-mismatch"
-make_crush_plugin_fixture "$DIR_L"
-cat >"$DIR_L/skills/co-review/reviewers/crush.md" <<'MD'
-Pre-flight probe: compare its output to the pinned **`crush version v0.92.0`** byte-for-byte.
-
-Re-check the roster in [config.go](https://github.com/charmbracelet/crush/blob/v0.92.0/internal/config/config.go).
-
-The list the asset was built against (4 tools, unchanged from v0.91.0 — notes) is `agent`, `write`, `lsp_*` (2). The asset disables all of them.
-MD
-cat >"$DIR_L/skills/co-review/reviewers/assets/crush-readonly.json" <<'JSON'
-{
-  "$schema": "https://charm.land/crush.json",
-  "options": {
-    "disabled_tools": ["agent", "bash", "lsp_foo", "lsp_bar"]
-  }
-}
-JSON
-out_l="$(uv run "$DIR_L/scripts/validate.py" 2>&1)"
+write_crush_md v0.92.0 4 write
+out_l="$(uv run "$DIR_CR/scripts/validate.py" 2>&1)"
 assert_contains "crush roster: name mismatch names the asset-only tool" "$out_l" "'bash'"
 assert_contains "crush roster: name mismatch names the prose-only tool" "$out_l" "'write'"
-
-# --- Fixture (m): dev_docs/ references that resolve are clean -------------
-# Covers the three things the check must NOT flag: a real shipped doc, a tree
-# the skill creates in the *consumer's* repo (absent here by design), and a
-# ${CLAUDE_PLUGIN_ROOT}-prefixed path, which belongs to the check above and
-# must not be reported twice.
-DIR_M="$BASE/dev-docs-refs-pass"
-make_plugin_fixture "$DIR_M"
-echo "a real shipped doc" >"$DIR_M/dev_docs/real.md"
-cat >"$DIR_M/commands/cmd.md" <<'MD'
----
-description: fixture command
----
-
-Read dev_docs/real.md, or [the same doc by relative link](../dev_docs/real.md).
-
-A link may carry a title, which is not part of the path:
-[the same doc, titled](../dev_docs/real.md "details").
-
-Cards live in dev_docs/tasks/<slug>.md and config in
-dev_docs/tasks/.task-config.yml; the ledger is dev_docs/co-review/ and the
-tutorial walks dev_docs/research/onboarding/decisions.md. None of those exist
-in this repo, and none of them should be flagged. A placeholder in a relative
-link is skipped too: [a card](../dev_docs/tasks/<slug>.md).
-
-The plugin-root form is owned by the other check: ${CLAUDE_PLUGIN_ROOT}/dev_docs/real.md
-MD
-out_m="$(uv run "$DIR_M/scripts/validate.py" 2>&1)"
-rc_m=$?
-assert_not_contains "resolving dev_docs reference is clean" "$out_m" "does not exist"
-assert_not_contains "consumer-repo dev_docs tree is not flagged" "$out_m" "dev_docs/tasks"
-assert_not_contains "resolving relative dev_docs link is clean" "$out_m" "does not resolve"
-if [ "$rc_m" -eq 0 ]; then
-  ok "clean dev_docs references: exits 0"
-else
-  bad "clean dev_docs references: should exit 0, got $rc_m"
-fi
 
 # --- Fixture (n): dangling dev_docs/ references are flagged ---------------
 DIR_N="$BASE/dev-docs-refs-fail"
@@ -806,11 +742,6 @@ if [ "$rc_o" -eq 1 ]; then
 else
   bad "forbidden wording and dangling pointer: should exit 1, got $rc_o"
 fi
-
-# --- Default (no arg): still validates this plugin's own dev_docs/tasks --
-# (preserves today's CI behavior — see validate.py module docstring)
-out_default="$(uv run "$SCRIPT" 2>&1)"
-assert_contains "no-arg default validates the plugin's own dev_docs/tasks" "$out_default" "autopilot_hardening"
 
 echo
 echo "test-validate: $pass_count passed, $fail_count failed"

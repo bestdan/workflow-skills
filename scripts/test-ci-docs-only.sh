@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # test-ci-docs-only.sh — fixture-based tests for scripts/ci-docs-only.sh.
 #
-# Each case commits a change on top of a base commit in a fresh `git init`
-# fixture and asserts the two lines the classifier prints. The cases that
+# Every case commits one change on top of the same base commit in one shared
+# `git init` fixture, and asserts the two lines the classifier prints.
+# new_case resets the tree to that base first, so no case sees another's files. The cases that
 # matter most are the fail-safe ones: an empty diff, an unknown ref, a shell
 # file under dev_docs/, and a rename out of scripts/ into dev_docs/ must all
 # read as code, because a wrong `true` skips CI.
@@ -48,15 +49,21 @@ gitf() {
   git -C "$fixture" -c user.name=t -c user.email=t@example.com "$@"
 }
 
-# new_fixture: a repo with one base commit holding a script and a doc.
-new_fixture() {
-  fixture="$BASE/$1"
-  mkdir -p "$fixture/scripts" "$fixture/dev_docs"
-  git init -q -b main "$fixture"
-  echo 'echo hi' >"$fixture/scripts/foo.sh"
-  echo '# doc' >"$fixture/dev_docs/doc.md"
-  gitf add -A
-  gitf commit -q -m base
+# One repo with one base commit holding a script and a doc, tagged `base`.
+fixture="$BASE/repo"
+mkdir -p "$fixture/scripts" "$fixture/dev_docs"
+git init -q -b main "$fixture"
+echo 'echo hi' >"$fixture/scripts/foo.sh"
+echo '# doc' >"$fixture/dev_docs/doc.md"
+gitf add -A
+gitf commit -q -m base
+gitf tag base
+
+# new_case: put the tree and HEAD back to the base commit, dropping whatever
+# the previous case committed or left untracked, so HEAD^1 is always `base`.
+new_case() {
+  gitf reset -q --hard base
+  gitf clean -qfdx
 }
 
 commit_all() {
@@ -75,47 +82,47 @@ expect() {
   fi
 }
 
-new_fixture docs
+new_case
 echo more >>"$fixture/dev_docs/doc.md"
 echo '{}' >"$fixture/dev_docs/new.json"
 commit_all
 expect "dev_docs-only change is docs" "$DOCS"
 
-new_fixture code
+new_case
 echo more >>"$fixture/dev_docs/doc.md"
 echo more >>"$fixture/scripts/foo.sh"
 commit_all
 expect "a change outside dev_docs/ is code" "$CODE"
 
-new_fixture shell
+new_case
 echo 'echo x' >"$fixture/dev_docs/probe.sh"
 commit_all
 expect "a shell file under dev_docs/ is code" "$CODE"
 
-new_fixture bats
+new_case
 echo '@test x { :; }' >"$fixture/dev_docs/probe.bats"
 commit_all
 expect "a bats file under dev_docs/ is code" "$CODE"
 
-new_fixture rename
+new_case
 gitf mv scripts/foo.sh dev_docs/foo.md
 commit_all
 expect "a rename out of scripts/ into dev_docs/ is code" "$CODE"
 
-new_fixture empty
+new_case
 commit_all
 expect "an empty diff is code, not vacuously docs" "$CODE"
 
-new_fixture badref
+new_case
 expect "an unknown base ref is code" "$CODE" deadbeef HEAD
 
-new_fixture prefix
+new_case
 mkdir -p "$fixture/dev_docs_extra"
 echo x >"$fixture/dev_docs_extra/a.md"
 commit_all
 expect "a sibling directory sharing the prefix is code" "$CODE"
 
-new_fixture dashboard
+new_case
 mkdir -p "$fixture/scripts/task-dashboard"
 echo x >"$fixture/scripts/task-dashboard/now.py"
 echo x >"$fixture/scripts/test_task_dashboard_now.py"
@@ -123,20 +130,20 @@ echo more >>"$fixture/dev_docs/doc.md"
 commit_all
 expect "task-dashboard Python is shell-free but not docs" "$DASH"
 
-new_fixture dashboard-shell
+new_case
 mkdir -p "$fixture/scripts/task-dashboard"
 echo 'echo x' >"$fixture/scripts/task-dashboard/run.sh"
 commit_all
 expect "a shell file under task-dashboard/ is code" "$CODE"
 
-new_fixture dashboard-and-code
+new_case
 mkdir -p "$fixture/scripts/task-dashboard"
 echo x >"$fixture/scripts/task-dashboard/now.py"
 echo x >"$fixture/scripts/helper.py"
 commit_all
 expect "task-dashboard plus other Python is code" "$CODE"
 
-new_fixture dashboard-prefix
+new_case
 mkdir -p "$fixture/scripts/task-dashboard-extra"
 echo x >"$fixture/scripts/task-dashboard-extra/a.py"
 commit_all
