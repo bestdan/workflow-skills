@@ -809,22 +809,13 @@ fi
 have "settings: --allow-local-binding sets true" '"allowLocalBinding":true' "$(cat "$BASE/lb.json" 2>/dev/null)"
 
 # --- write-launch: launch script + plist generation (task 3) ------------------
-# Pass --claude-bin "$BIN" (a fixture) so the harness needs no real claude on PATH.
-printf 'run the graph\n' >"$BASE/prompt.txt"
-"$SCRIPT" render-settings --source plan --coder codex --out "$BASE/wl.json" >/dev/null 2>&1
-LAUNCH_PATH='/opt/homebrew/bin:/usr/bin:/bin'
-wlout="$("$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
-  --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --until 'T' --label com.autopilot.test --claude-bin "$BIN" \
-  --path "$LAUNCH_PATH" --tmpdir "$BASE/root/wt/tmp" --out-script "$BASE/launch.sh" --out-plist "$BASE/job.plist" 2>&1)"
+# The prelude's fixture bundle already rendered $BASE/launch.sh with defaults.
 lbody="$(cat "$BASE/launch.sh" 2>/dev/null)"
-have "launch: composes sandbox-exec -f" 'sandbox-exec -f' "$lbody"
-have "launch: invokes resolved claude bin" "$BIN" "$lbody"
+# Text, because every wrapper run's stub claude ignores its argv: no run sees
+# the prompt, the permission mode, the settings file or the flag order.
 have "launch: -p reads prompt from file" '-p "$(cat' "$lbody"
 have "launch: bypassPermissions flag" '--permission-mode bypassPermissions' "$lbody"
 have "launch: passes --settings" '--settings' "$lbody"
-have "launch: redirects to log" ">>$BASE/o.log" "$lbody"
-have "launch: emits --verbose" '--verbose' "$lbody"
-have "launch: exports resolved PATH" "export PATH=$LAUNCH_PATH" "$lbody"
 verbose_ln="$(printf '%s\n' "$lbody" | grep -n -- '--verbose' | head -1 | cut -d: -f1)"
 sjson_ln="$(printf '%s\n' "$lbody" | grep -n -- '--output-format stream-json' | head -1 | cut -d: -f1)"
 if [ -n "$verbose_ln" ] && [ -n "$sjson_ln" ] && [ "$verbose_ln" -lt "$sjson_ln" ]; then
@@ -832,50 +823,18 @@ if [ -n "$verbose_ln" ] && [ -n "$sjson_ln" ] && [ "$verbose_ln" -lt "$sjson_ln"
 else
   bad "launch: --verbose precedes --output-format stream-json" "verbose@$verbose_ln sjson@$sjson_ln"
 fi
-# --park-limit defaults to 3 in the generated wrapper when omitted (the flag was
-# parsed by supervisor-check/-scan but never emitted by write-launch, so every
-# production wake silently used the default — asserted against the real wrapper).
-# Asserted PER LINE, never against the whole wrapper body: `--park-limit 7` also
-# appears on the supervisor-CHECK line, so a body-wide substring match cannot tell
-# the two emissions apart — drop the flag from the supervisor-SCAN printf alone and
-# a body-wide assertion still passes, blessing exactly half of the bug this task
-# exists to fix (and the half that matters most: supervisor-scan runs ABOVE the
-# gate, so it is the only park-storm alarm path on a gated wake).
+# Text, because no wrapper run reaches a park storm, so neither line's
+# --park-limit is observed. Asserted PER LINE, never against the whole body:
+# the flag appears on both the supervisor-scan and supervisor-check lines, so a
+# body-wide match passes with it dropped from either one (and supervisor-scan,
+# above the gate, is the only park-storm alarm path on a gated wake). An
+# explicit value is the "real launch" case below.
 lscan="$(printf '%s\n' "$lbody" | grep 'supervisor-scan' || true)"
 lchk="$(printf '%s\n' "$lbody" | grep 'supervisor-check' || true)"
 have "launch: supervisor-scan defaults --park-limit to 3" '--park-limit 3' "$lscan"
 have "launch: supervisor-check defaults --park-limit to 3" '--park-limit 3' "$lchk"
-# an explicit --park-limit is threaded into BOTH the supervisor-scan and
-# supervisor-check invocations in the generated wrapper.
-"$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
-  --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.pl --claude-bin "$BIN" \
-  --path "$LAUNCH_PATH" --tmpdir "$BASE/root/wt/tmp" --park-limit 7 \
-  --out-script "$BASE/pl.sh" --out-plist "$BASE/pl.plist" >/dev/null 2>&1
-plbody="$(cat "$BASE/pl.sh" 2>/dev/null)"
-pscan="$(printf '%s\n' "$plbody" | grep 'supervisor-scan' || true)"
-pchk="$(printf '%s\n' "$plbody" | grep 'supervisor-check' || true)"
-have "launch: --park-limit threaded into supervisor-scan" '--park-limit 7' "$pscan"
-have "launch: --park-limit threaded into supervisor-check" '--park-limit 7' "$pchk"
-# --pause-exempt-max defaults to 21600 (6h) in the generated wrapper when
-# omitted. It belongs ONLY on the supervisor-SCAN line — the cap is enforced
-# above the gate (a far-future paused_until means supervisor-check never runs
-# at all), so it must never be threaded onto supervisor-check the way
-# --park-limit/--no-progress-limit are. Asserted per line, same reasoning as
-# the --park-limit assertion above: a body-wide substring match cannot tell
-# "present on scan" from "present on check" apart.
+# Text, because no wrapper run waits out the 6h default pause-exempt cap.
 have "launch: supervisor-scan defaults --pause-exempt-max to 21600" '--pause-exempt-max 21600' "$lscan"
-lack "launch: supervisor-check never receives --pause-exempt-max" '--pause-exempt-max' "$lchk"
-# an explicit --pause-exempt-max is threaded into supervisor-scan, and ONLY
-# supervisor-scan.
-"$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
-  --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.pem --claude-bin "$BIN" \
-  --path "$LAUNCH_PATH" --tmpdir "$BASE/root/wt/tmp" --pause-exempt-max 90 \
-  --out-script "$BASE/pem.sh" --out-plist "$BASE/pem.plist" >/dev/null 2>&1
-pembody="$(cat "$BASE/pem.sh" 2>/dev/null)"
-pemscan="$(printf '%s\n' "$pembody" | grep 'supervisor-scan' || true)"
-pemchk="$(printf '%s\n' "$pembody" | grep 'supervisor-check' || true)"
-have "launch: --pause-exempt-max threaded into supervisor-scan" '--pause-exempt-max 90' "$pemscan"
-lack "launch: --pause-exempt-max never threaded into supervisor-check" '--pause-exempt-max' "$pemchk"
 # fail-closed: garbage --pause-exempt-max is refused, and nothing is written.
 pembad="$("$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
   --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.pembad --claude-bin "$BIN" \
