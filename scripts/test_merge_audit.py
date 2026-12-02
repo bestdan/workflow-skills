@@ -6,6 +6,7 @@ real `gh pr list`, commit-status, rule-suite, comment and commit responses.
 """
 
 import contextlib
+import datetime as dt
 import importlib.util
 import io
 import json
@@ -25,7 +26,7 @@ _spec.loader.exec_module(audit)
 land = audit.land
 
 REPO = "acme/widgets"
-SINCE = "2026-11-01"
+SINCE = (dt.date.today() - dt.timedelta(days=7)).isoformat()
 POLICY_300 = """\
 auto:
   - "scripts/**"
