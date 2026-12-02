@@ -540,10 +540,12 @@ USEOF
   cp -R "$SR_RUN" "$SR_HRUN"
   rm -f "$SR_HRUN/.auto-pilot/status-report-state" "$SR_HRUN/.auto-pilot/STATUS.md" 2>/dev/null
   srh_start="$(date +%s)"
-  # 5s, not less: under the gate's concurrent load a shorter watchdog can fire
-  # before the stub gh has even started, and the reap check then has nothing to
-  # check. The wake bound asserted below is 30s, so 5s still proves it.
-  PATH="$GUARD:$PATH" SPAWN_REPORT_TIMEOUT=5 "$SCRIPT" supervisor-scan --dir "$SR_HRUN" \
+  # 10s, not less: the report does the status render and git reads before its
+  # first gh call, and under the gate's concurrent load (or on CI's macOS
+  # runner, where 5s was observed too short) a shorter watchdog fires before the
+  # stub gh has started, leaving the reap check nothing to check. The wake bound
+  # asserted below is 30s, so 10s still proves it.
+  PATH="$GUARD:$PATH" SPAWN_REPORT_TIMEOUT=10 "$SCRIPT" supervisor-scan --dir "$SR_HRUN" \
     --label com.autopilot.sr.hang --report-every 1 --gh "$SR_HANG/gh" >/dev/null 2>"$SR/hang.err"
   srh_rc=$?
   srh_el=$(($(date +%s) - srh_start))
