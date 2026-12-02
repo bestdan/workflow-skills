@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.244.0] - 2026-12-02
+
+### Features
+
+- shadow-land every co-reviewed PR [#1443] (#1544) (9e578ed2)
+
 ## [2.243.0] - 2026-12-02
 
 ### Features
