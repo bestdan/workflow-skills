@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.246.0] - 2026-12-02
+
+### Features
+
+- leave added test lines out of size_cap; records auto [N/A] (#1659) (96d2f43c)
+
 ## [2.245.0] - 2026-12-02
 
 ### Features
