@@ -18,12 +18,17 @@ setup() { setup_test; }
 teardown() { teardown_test; }
 load test_helper
 
+# zips_built — fail with the builder's log when setup_file's build failed, so a
+# broken build reads as that and not as a missing archive.
+zips_built() {
+  [ "$ZIPS_RC" = 0 ] && return 0
+  cat "$BATS_FILE_TMPDIR/zips.log" >&2
+  return 1
+}
+
 @test "archive builder creates upload-ready skill zips" {
   command -v zip >/dev/null || skip "zip is not installed"
-  [ "$ZIPS_RC" = 0 ] || {
-    cat "$BATS_FILE_TMPDIR/zips.log" >&2
-    false
-  }
+  zips_built
   assert_dir_exists "$ZIPS"
   assert_file_exists "$ZIPS/task.zip"
   assert_file_exists "$ZIPS/review-facts.zip"
@@ -35,6 +40,7 @@ load test_helper
   # the zip exists and unpacks fine. Assert the contents, not the artifact.
   command -v zip >/dev/null || skip "zip is not installed"
   command -v unzip >/dev/null || skip "unzip is not installed"
+  zips_built
   run unzip -Z1 "$ZIPS/research-spike.zip"
   assert_success
   assert_output --partial 'research-spike/SKILL.md'
@@ -49,6 +55,7 @@ load test_helper
   # was never bundled.
   command -v zip >/dev/null || skip "zip is not installed"
   command -v unzip >/dev/null || skip "unzip is not installed"
+  zips_built
   run unzip -Z1 "$ZIPS/research-spike-tutorial.zip"
   assert_success
   assert_output --partial 'research-spike-tutorial/SKILL.md'
