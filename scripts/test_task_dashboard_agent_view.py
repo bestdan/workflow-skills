@@ -434,7 +434,7 @@ class JiraParityTests(Case):
                 "initiatives",
             ],
         )  # fmt: skip
-        # The epic graph's page draws graphs, not lanes: EpicGraphTests covers it.
+        # The Initiatives page draws graphs, not lanes: EpicGraphTests covers it.
         for view in [v for v in views_ if v != "initiatives"]:
             self.assert_parity(self.cfg, view, stale_fx.NOW)
             off = include.Include(view, frozenset({"other"}), "url")

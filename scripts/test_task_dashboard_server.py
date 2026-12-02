@@ -1223,14 +1223,14 @@ class JiraDisabledTest(ServerCase):
         self.httpd.app.cfg = self.cfg
         self.assertIn("jira.me is not set", self.request("GET", "/now")[1])
 
-    def test_the_epic_graph_tab_renders_on_a_jira_instance(self):
+    def test_the_initiatives_tab_renders_on_a_jira_instance(self):
         self.httpd.app.cfg = self.cfg
         status, page = self.request("GET", "/initiatives")
         self.assertEqual(status, 200)
         self.assertIn('href="/initiatives" aria-current=page', page)
         self.assertIn('<div id="epic-graph">', page)
 
-    def test_the_epic_graph_tab_reads_epic_from_the_url(self):
+    def test_the_initiatives_tab_reads_epic_from_the_url(self):
         self.httpd.app.cfg = self.cfg
         status, page = self.request("GET", "/initiatives?epic=NOPE-1")
         self.assertEqual(status, 200)
