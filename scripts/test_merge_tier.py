@@ -156,6 +156,33 @@ class TierTests(unittest.TestCase):
             self.run_tier(pr(files=[("scripts/a.py", 40, 10)]))["tier"], "auto"
         )
 
+    def test_uncapped_additions_leave_test_lines_out_of_size_but_not_deletions(self):
+        policy = POLICY + "uncapped_additions:\n  - tests/*.py\n"
+        rows = [
+            (
+                "code at cap, many test lines added",
+                [("scripts/a.py", 50, 0), ("tests/t.py", 200, 0)],
+                None,
+            ),
+            (
+                "code at cap, one test line removed",
+                [("scripts/a.py", 50, 0), ("tests/t.py", 0, 1)],
+                "size 51 changed lines over size_cap 50",
+            ),
+            (
+                "code over cap, test lines named",
+                [("scripts/a.py", 51, 0), ("tests/t.py", 200, 0)],
+                "size 51 changed lines over size_cap 50 (200 added test lines not counted)",
+            ),
+        ]
+        for label, files, reason in rows:
+            with self.subTest(label):
+                result = self.run_tier(pr(files=files), policy=policy)
+                if reason is None:
+                    self.assertEqual(result["tier"], "auto")
+                else:
+                    self.assert_human(result, reason)
+
     def test_default_size_cap_is_300(self):
         policy = 'auto:\n  - "scripts/**"\nallowed_types: [chore]\n'
         self.assertEqual(

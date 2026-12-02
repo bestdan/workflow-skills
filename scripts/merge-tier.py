@@ -32,6 +32,10 @@ the PR's base branch, never from its head. It must use the YAML subset
   auto:          path globs a PR may touch and stay `auto`
   always_human:  path globs that force `human`, whatever `auto` says
   size_cap:      most changed lines (additions + deletions) for `auto`; default 300
+  uncapped_additions:
+                 path globs whose added lines do not count toward size_cap,
+                 for tests and fixtures; their removed lines still count, so
+                 deleting or rewriting a test is never free
   allowed_types: Conventional Commit title types allowed `auto`
   repo_rules:    ids of repo-specific lints from REPO_RULES
   consult_bar:   least consult confidence, 0-100, that keeps a PR landable;
@@ -85,11 +89,18 @@ POLICY_KEYS = (
     "auto",
     "always_human",
     "size_cap",
+    "uncapped_additions",
     "allowed_types",
     "repo_rules",
     "consult_bar",
 )
-LIST_KEYS = ("auto", "always_human", "allowed_types", "repo_rules")
+LIST_KEYS = (
+    "auto",
+    "always_human",
+    "uncapped_additions",
+    "allowed_types",
+    "repo_rules",
+)
 TITLE_RE = re.compile(r"^(?P<type>[a-z]+)(?:\([^)]*\))?(?P<bang>!)?: \S")
 BREAKING_RE = re.compile(r"^BREAKING[ -]CHANGE: ", re.MULTILINE)
 HOLD_LABEL = "merge:hold"
@@ -373,9 +384,17 @@ def classify(pr, policy, agent_land):
             if reason:
                 reasons.append(reason)
 
-    size = sum(f["additions"] + f["deletions"] for f in pr["files"])
+    uncapped = sum(
+        f["additions"]
+        for f in pr["files"]
+        if matches(f["path"], policy["uncapped_additions"])
+    )
+    size = sum(f["additions"] + f["deletions"] for f in pr["files"]) - uncapped
     if size > policy["size_cap"]:
-        reasons.append(f"size {size} changed lines over size_cap {policy['size_cap']}")
+        note = f" ({uncapped} added test lines not counted)" if uncapped else ""
+        reasons.append(
+            f"size {size} changed lines over size_cap {policy['size_cap']}{note}"
+        )
 
     for rule in policy["repo_rules"]:
         reasons.extend(REPO_RULES[rule](pr, title_type))

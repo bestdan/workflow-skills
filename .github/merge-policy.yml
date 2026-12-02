@@ -10,11 +10,17 @@
 # not a rule here: the lander already holds any PR whose checks on the head are
 # not all green, and `just check` runs every test pair.
 # test/** is the bats suites, so a test-only change matches it.
+# dev_docs/research/ and dev_docs/decisions/ hold dated records: history, read
+# by people and never loaded at runtime. The rest of dev_docs/ is live
+# guidance or proposals and stays human below.
 auto:
   - scripts/**
   - test/**
+  - dev_docs/research/**
+  - dev_docs/decisions/**
 
-# Runtime prompt text, plugin metadata, CI and every doc stay with the owner.
+# Runtime prompt text, plugin metadata, CI and every live doc stay with the
+# owner; dev_docs/ is listed by subdirectory so the records above stay auto.
 # The landing-gate files are always human in merge-tier.py whatever this list
 # says; they are repeated here so the file reads complete.
 always_human:
@@ -25,7 +31,10 @@ always_human:
   - .claude-plugin/plugin.json
   - .claude-plugin/marketplace.json
   - .github/**
-  - dev_docs/**
+  - dev_docs/*
+  - dev_docs/designs/**
+  - dev_docs/tasks/**
+  - dev_docs/workflow-review/**
   - scripts/merge-tier.py
   - scripts/land-pr.py
   - scripts/land-pr.sh
@@ -42,6 +51,15 @@ always_human:
   - scripts/validate.py.lock
 
 size_cap: 300
+
+# Lines added to tests and fixtures don't count toward size_cap: 44% of changed
+# lines here are tests, and a test pair doubles a script change. Their removed
+# lines still count, so weakening a test is never free.
+uncapped_additions:
+  - scripts/test_*.py
+  - scripts/test-*.sh
+  - scripts/**/fixtures/**
+  - test/**
 
 # Releasing types land too, so a bad landing can ship a release;
 # `/revert-landing` (#1323) is the undo. The owner chose this, option B of the
