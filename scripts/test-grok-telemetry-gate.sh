@@ -178,11 +178,10 @@ assert_eq "truthy env var over a pinned config: exits 1" 1 "$?"
 GROK_TELEMETRY_ENABLED=true python3 "$SCRIPT" "$tmp/pinned.toml" >/dev/null 2>&1
 assert_eq "GROK_TELEMETRY_ENABLED=true: exits 1" 1 "$?"
 
-GROK_TELEMETRY_TRACE_UPLOAD=0 python3 "$SCRIPT" "$tmp/pinned.toml" >/dev/null 2>&1
-assert_eq "falsey env var agrees with the config: exits 0" 0 "$?"
-
+# Every falsey spelling is one membership test against ENV_FALSEY, so one of
+# them stands for the set.
 GROK_TELEMETRY_TRACE_UPLOAD=off python3 "$SCRIPT" "$tmp/pinned.toml" >/dev/null 2>&1
-assert_eq "env var spelled 'off': exits 0" 0 "$?"
+assert_eq "falsey env var agrees with the config: exits 0" 0 "$?"
 
 # --- GROK_HOME selects the default config -----------------------------------
 

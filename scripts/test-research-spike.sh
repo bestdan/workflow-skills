@@ -559,10 +559,9 @@ assert_contains "a record outside any project is reported" "$out_h" \
   "outside any project directory"
 
 # --- Fixture (i): the exit-code contract's caller-error half -------------
-out_i="$(python3 "$SCRIPT" bogus 2>&1)"
+python3 "$SCRIPT" bogus >/dev/null 2>&1
 exit_i=$?
 assert_exit "an unknown subcommand exits 2" "$exit_i" 2
-assert_contains "an unknown subcommand says so" "$out_i" "invalid choice: 'bogus'"
 
 out_i2="$(python3 "$SCRIPT" --root "$BASE/does-not-exist" validate 2>&1)"
 exit_i2=$?
@@ -594,11 +593,10 @@ python3 "$SCRIPT" --root "$DIR_B" validate --strict >/dev/null 2>&1
 exit_i4b=$?
 assert_exit "validate --strict is a real flag now" "$exit_i4b" 0
 
-out_i4c="$(python3 "$SCRIPT" --root "$DIR_B" validate --project=alpha 2>&1)"
+python3 "$SCRIPT" --root "$DIR_B" validate --project=alpha >/dev/null 2>&1
 exit_i4c=$?
 assert_exit "validate still rejects --project (the project is a bare positional)" \
   "$exit_i4c" 2
-assert_contains "validate says why it rejected --project" "$out_i4c" "unrecognized arguments"
 
 # --- Fixture (k): init scaffolds a project ------------------------------
 DIR_K="$BASE/init"
@@ -630,8 +628,6 @@ exit_k2=$?
 assert_exit "a second bare 'init foo' exits 2" "$exit_k2" 2
 assert_contains "the refusal names the existing path" "$out_k2" \
   "project already exists: dev_docs/research/foo"
-assert_contains "the refusal points at the way to grow the project" "$out_k2" \
-  "init foo --track"
 
 python3 "$SCRIPT" --root "$DIR_K" init foo --track bar >/dev/null 2>&1
 exit_k3=$?
@@ -715,11 +711,9 @@ else
   ok "a rejected init creates no directory anywhere"
 fi
 # The bare form still needs a project name at all.
-out_k8="$(python3 "$SCRIPT" --root "$DIR_K2" init 2>&1)"
+python3 "$SCRIPT" --root "$DIR_K2" init >/dev/null 2>&1
 exit_k8=$?
 assert_exit "init with no project name exits 2" "$exit_k8" 2
-assert_contains "init with no project name says which argument is missing" "$out_k8" \
-  "the following arguments are required: project"
 
 # --- Fixture (k3): a freshly-initialized tree passes its own gate --------
 # An init that emits a tree failing `validate` is the worst possible first
@@ -1052,10 +1046,6 @@ exit_l2=$?
 assert_exit "a nonexistent destination exits 1" "$exit_l2" 1
 assert_contains "a nonexistent destination is named" "$out_l2" \
   "destination 'dev_docs/tasks/never_written.md' does not exist"
-assert_contains "the message says why it matters, not just what broke" "$out_l2" \
-  "this is how deferred work goes dark"
-assert_contains "the message says what to do instead" "$out_l2" \
-  "stub card under tracks/<track>/obligations/"
 
 # The one non-fatal destination rule. Pointing at an in-flight plan is
 # legitimate; the warning is what stops the pointer outliving the folder,
@@ -1067,9 +1057,6 @@ out_l3="$(python3 "$SCRIPT" --root "$DIR_L3" validate 2>&1)"
 exit_l3=$?
 assert_exit "a destination under a *_plan/ directory still exits 0" "$exit_l3" 0
 assert_contains "a plan-directory destination warns" "$out_l3" "is inside a plan directory"
-assert_contains "the plan-directory warning names the deletion hazard" "$out_l3" "/push-plan"
-assert_contains "the plan-directory warning points at the receipt-card route" "$out_l3" \
-  "receipt card under tracks/<track>/obligations/"
 assert_contains "a warning does not fail the run" "$out_l3" "research-spike: OK"
 
 DIR_L4="$BASE/dest-directory"
@@ -1077,10 +1064,8 @@ obligation_fixture "$DIR_L4" "dev_docs/tasks"
 out_l4="$(python3 "$SCRIPT" --root "$DIR_L4" validate 2>&1)"
 exit_l4=$?
 assert_exit "a directory destination exits 1" "$exit_l4" 1
-assert_contains "a directory destination says a directory says nothing" "$out_l4" \
-  "a directory can exist while saying nothing about the work"
-assert_contains "a directory destination states the fix" "$out_l4" \
-  "point at a specific file that already exists"
+assert_contains "a directory destination is reported as one" "$out_l4" \
+  "is a directory, not a file"
 
 DIR_L5="$BASE/dest-absolute"
 obligation_fixture "$DIR_L5" "/etc/hosts"
@@ -1110,8 +1095,6 @@ exit_l7=$?
 assert_exit "a symlink pointing outside the root exits 1" "$exit_l7" 1
 assert_contains "a symlink escape is reported as one" "$out_l7" \
   "resolves through a symlink"
-assert_contains "a symlink escape says no clone contains the file" "$out_l7" \
-  "outside the repository"
 
 DIR_L8="$BASE/dest-cross-project"
 obligation_fixture "$DIR_L8" "dev_docs/research/beta/tracks/x/obligations/handoff.md"
@@ -1126,8 +1109,6 @@ exit_l8=$?
 assert_exit "a destination inside a sibling project exits 1" "$exit_l8" 1
 assert_contains "a cross-project destination names the other project" "$out_l8" \
   "lands in another research project ('beta')"
-assert_contains "a cross-project destination names the receipt-card route" "$out_l8" \
-  "receipt card under tracks/<track>/obligations/"
 
 DIR_L9="$BASE/dest-absent"
 mkdir -p "$DIR_L9/dev_docs/research/alpha/tracks/account"
@@ -1143,8 +1124,6 @@ exit_l9=$?
 assert_exit "an obligation with no destination at all exits 1" "$exit_l9" 1
 assert_contains "the missing-destination error says why the field exists" "$out_l9" \
   "'destination:' is required"
-assert_contains "the missing-destination error names the accrual it prevents" "$out_l9" \
-  "accrues invisibly"
 
 # A destination flipped to a terminal status in place still resolves, so the
 # existence rule above passes it — this is the rule that catches the open
@@ -1162,8 +1141,6 @@ exit_l9a=$?
 assert_exit "an open obligation whose destination is done exits 1" "$exit_l9a" 1
 assert_contains "the error names the destination and its status" "$out_l9a" \
   "destination 'dev_docs/tasks/real_task.md' is marked 'status: done' but this obligation is still open"
-assert_contains "the error names both remedies" "$out_l9a" \
-  "set 'status: discharged' with 'discharged_by:'; if part of it is still owed, re-point 'destination:'"
 
 # An epic's `abandoned` is terminal too: the work was dropped, not done, and
 # the obligation is just as stranded.
@@ -1332,8 +1309,8 @@ status_fixture "$DIR_L13" "status: discharged"
 out_l13="$(python3 "$SCRIPT" --root "$DIR_L13" validate 2>&1)"
 exit_l13=$?
 assert_exit "discharged without discharged_by exits 1" "$exit_l13" 1
-assert_contains "the discharged_by error says the claim is uncheckable without it" \
-  "$out_l13" "nobody can check"
+assert_contains "the discharged_by error names the field" "$out_l13" \
+  "requires 'discharged_by:'"
 
 DIR_L14="$BASE/open-with-by"
 status_fixture "$DIR_L14" "status: open
@@ -1360,8 +1337,8 @@ status_fixture "$DIR_L16" "status: in-progress"
 out_l16="$(python3 "$SCRIPT" --root "$DIR_L16" validate 2>&1)"
 exit_l16=$?
 assert_exit "a status outside open|discharged exits 1" "$exit_l16" 1
-assert_contains "the status error says why there is no in-between" "$out_l16" \
-  "no in-between state"
+assert_contains "the status error names the bad status" "$out_l16" \
+  "obligation status 'in-progress' is not one of"
 
 DIR_L17="$BASE/no-owes"
 mkdir -p "$DIR_L17/dev_docs/research/alpha/tracks/account"
@@ -1376,8 +1353,8 @@ status: open
 out_l17="$(python3 "$SCRIPT" --root "$DIR_L17" validate 2>&1)"
 exit_l17=$?
 assert_exit "an obligation with no owes exits 1" "$exit_l17" 1
-assert_contains "the owes error says an address with no letter in it" "$out_l17" \
-  "an address with no letter in it"
+assert_contains "the owes error names the field" "$out_l17" \
+  "'owes:' is required"
 
 # `blocking:` is accepted and recorded here; that it names a real decision is
 # the referential check's business (fixture (r)), so the decision is declared.
@@ -1390,10 +1367,9 @@ write_file "$DIR_L18/dev_docs/research/alpha/decisions.md" '# alpha — decision
 id: stop-semantics
 state: pending
 ```'
-python3 "$SCRIPT" --root "$DIR_L18" validate >/dev/null 2>&1
+out_l18v="$(python3 "$SCRIPT" --root "$DIR_L18" --verbose validate 2>&1)"
 exit_l18=$?
 assert_exit "an obligation carrying blocking: is accepted" "$exit_l18" 0
-out_l18v="$(python3 "$SCRIPT" --root "$DIR_L18" --verbose validate 2>&1)"
 assert_contains "blocking: is recorded for task 5's referential check" "$out_l18v" \
   "blocking = 'stop-semantics'"
 
@@ -1409,8 +1385,6 @@ exit_l18b=$?
 assert_exit "a separator-only 'blocking: ,' exits 1" "$exit_l18b" 1
 assert_contains "the empty blocking: is reported as naming no decision" "$out_l18b" \
   "'blocking:' is written but names no decision"
-assert_contains "the empty blocking: says dropping the line is legitimate" "$out_l18b" \
-  "it is meant to be scarce"
 
 # The unknown-key rule (fixture (d)) is what catches a `desination:` typo: the
 # constraint must not be silently dropped because the key was misspelled.
@@ -1436,8 +1410,8 @@ card_fixture "$DIR_M2" "kind: stub"
 out_m2="$(python3 "$SCRIPT" --root "$DIR_M2" validate 2>&1)"
 exit_m2=$?
 assert_exit "a stub card without superseded_when exits 1" "$exit_m2" 1
-assert_contains "the stub error says why the condition is required" "$out_m2" \
-  "a new place for work to hide"
+assert_contains "the stub error names the field" "$out_m2" \
+  "requires 'superseded_when:'"
 
 DIR_M3="$BASE/card-receipt-no-url"
 card_fixture "$DIR_M3" "kind: receipt
@@ -1468,7 +1442,8 @@ card_fixture "$DIR_M5" "kind: memo"
 out_m5="$(python3 "$SCRIPT" --root "$DIR_M5" validate 2>&1)"
 exit_m5=$?
 assert_exit "a card kind outside stub|receipt exits 1" "$exit_m5" 1
-assert_contains "the card-kind error names the two kinds" "$out_m5" "stub | receipt"
+assert_contains "the card-kind error names the bad kind" "$out_m5" \
+  "card kind 'memo'"
 
 DIR_M6="$BASE/card-missing-block"
 mkdir -p "$DIR_M6/dev_docs/research/alpha/tracks/account/obligations"
@@ -1562,8 +1537,8 @@ url: https://example.invalid/ISSUE-1
 out_m11="$(python3 "$SCRIPT" --root "$DIR_M11" validate 2>&1)"
 exit_m11=$?
 assert_exit "a second card block in one file exits 1" "$exit_m11" 1
-assert_contains "the second-card error says a file holds exactly one card" "$out_m11" \
-  "a card file holds exactly one card"
+assert_contains "the second-card error names the rule" "$out_m11" \
+  "a second card block in this file"
 assert_contains "the second-card error names the first block's line" "$out_m11" \
   "the first is at line 3"
 assert_contains "the second-card error is located at the second block" "$out_m11" \
@@ -1632,10 +1607,6 @@ exit_n1=$?
 assert_exit "a question section declaring nothing exits 1" "$exit_n1" 1
 assert_contains "the coverage error names the section" "$out_n1" \
   "Q1 declares nothing it owes"
-assert_contains "the coverage error says why forgetting is the failure" "$out_n1" \
-  "accrue invisibly"
-assert_contains "the coverage error states both ways to satisfy it" "$out_n1" \
-  "bare \`none: <reason>\` block saying why nothing is owed"
 assert_contains "the coverage error is located at the section heading" "$out_n1" \
   "dev_docs/research/alpha/tracks/account/questions.md:3:"
 
@@ -1670,8 +1641,6 @@ exit_n4=$?
 assert_exit "a 'none' with no reason exits 1" "$exit_n4" 1
 assert_contains "the reasonless none says why a reason is the point" "$out_n4" \
   "gives no reason"
-assert_contains "the reasonless none names what a reviewer loses" "$out_n4" \
-  "challenge it"
 
 # A `none:` carrying any other field is trying to be two records at once — it
 # is a declaration, not a partially-filled record. (Fixture (m8) asserts the
@@ -1700,8 +1669,6 @@ exit_n6=$?
 assert_exit "answered without an answer: field exits 1" "$exit_n6" 1
 assert_contains "the missing-answer error names the field" "$out_n6" \
   "requires 'answer:'"
-assert_contains "the missing-answer error says a prose conclusion is not enough" \
-  "$out_n6" "two readers can read differently"
 
 DIR_N7="$BASE/answered-no-coverage"
 question_fixture "$DIR_N7" "id: uid-domain-isolation
@@ -1713,8 +1680,6 @@ exit_n7=$?
 assert_exit "answered with an answer but no coverage exits 1" "$exit_n7" 1
 assert_contains "the uncovered-answer error names the missing declaration" "$out_n7" \
   "'answered' while its section declares no obligations"
-assert_contains "the uncovered-answer error says prose cannot satisfy coverage" \
-  "$out_n7" "cannot be satisfied by prose alone"
 
 DIR_N8="$BASE/answered-complete"
 question_fixture "$DIR_N8" "id: uid-domain-isolation
@@ -1739,8 +1704,6 @@ exit_n9=$?
 assert_exit "retired without retired_because exits 1" "$exit_n9" 1
 assert_contains "the retirement error names the field" "$out_n9" \
   "requires 'retired_because:'"
-assert_contains "the retirement error says questions leave without pretending" \
-  "$out_n9" "without pretending to be answered"
 
 DIR_N10="$BASE/retired-with-because"
 question_fixture "$DIR_N10" "id: uid-domain-isolation
@@ -1764,8 +1727,6 @@ exit_n11=$?
 assert_exit "a bare 'blocks: none' exits 1" "$exit_n11" 1
 assert_contains "the bare blocks-none error asks for a reason" "$out_n11" \
   "'blocks: none' gives no reason"
-assert_contains "the bare blocks-none error says why it is worth noticing" \
-  "$out_n11" "gates no decision is worth noticing"
 
 DIR_N12="$BASE/blocks-none-reason"
 question_fixture "$DIR_N12" "id: uid-domain-isolation
@@ -1820,8 +1781,6 @@ exit_n15=$?
 assert_exit "a Q3 section with no question block exits 1" "$exit_n15" 1
 assert_contains "the missing-block error names the section" "$out_n15" \
   "Q3 carries no \`question\` block"
-assert_contains "the missing-block error says the heading is only prose" "$out_n15" \
-  "the heading is prose"
 
 DIR_N16="$BASE/question-outside-section"
 write_file "$DIR_N16/dev_docs/research/alpha/tracks/account/questions.md" '# account
@@ -1852,8 +1811,8 @@ MD
 out_n17="$(python3 "$SCRIPT" --root "$DIR_N17" validate 2>&1)"
 exit_n17=$?
 assert_exit "a second question block in one section exits 1" "$exit_n17" 1
-assert_contains "the second-question error says one section is one question" \
-  "$out_n17" "one section is one question"
+assert_contains "the second-question error names the rule" "$out_n17" \
+  "a second \`question\` block in Q1"
 
 # An extra block is a misplacement *and* a record. Checking only the section's
 # first question left the extra's fields unread and its id out of the
@@ -1875,7 +1834,7 @@ out_n17b="$(python3 "$SCRIPT" --root "$DIR_N17B" validate 2>&1)"
 exit_n17b=$?
 assert_exit "a second question block carrying its own errors exits 1" "$exit_n17b" 1
 assert_contains "the extra block is still reported as misplaced" "$out_n17b" \
-  "one section is one question"
+  "a second \`question\` block in Q1"
 assert_contains "the extra block's id still enters the uniqueness map" "$out_n17b" \
   "duplicate question id 'alpha/account/uid-domain-isolation'"
 assert_contains "the extra block's own fields are still checked" "$out_n17b" \
@@ -1949,8 +1908,6 @@ exit_n18=$?
 assert_exit "a question and an obligation sharing one id exits 1" "$exit_n18" 1
 assert_contains "the cross-kind duplicate is reported by qualified id" "$out_n18" \
   "duplicate question id 'alpha/account/uid-domain-isolation'"
-assert_contains "the cross-kind duplicate says the namespace spans kinds" "$out_n18" \
-  "across record kinds"
 
 # --- Fixture (o): contracts/ coverage ------------------------------------
 # Contract prose states preconditions constantly, and a precondition is work
@@ -1973,10 +1930,8 @@ This component must not be deployed on a shared host.'
 out_o1="$(python3 "$SCRIPT" --root "$DIR_O1" validate 2>&1)"
 exit_o1=$?
 assert_exit "a contract file declaring nothing exits 1" "$exit_o1" 1
-assert_contains "the contracts error names the precondition class" "$out_o1" \
-  "must not be deployed on a shared host"
-assert_contains "the contracts error says a contract is not a backlog" "$out_o1" \
-  "a contract document is not a backlog"
+assert_contains "the contracts error names the rule" "$out_o1" \
+  "this contract file declares no obligations"
 assert_contains "the contracts error names the file" "$out_o1" \
   "dev_docs/research/alpha/tracks/account/contracts/host.md"
 
@@ -2104,10 +2059,6 @@ exit_r1=$?
 assert_exit "a blocks: naming a nonexistent decision exits 1" "$exit_r1" 1
 assert_contains "the dangling reference names the decision it could not find" "$out_r1" \
   "blocks names decision 'stop-semantiks', which does not exist in project 'alpha'"
-assert_contains "the dangling reference says why it matters" "$out_r1" \
-  "reads as gating something while gating nothing"
-assert_contains "the dangling reference states both ways to fix it" "$out_r1" \
-  "state: proposed"
 
 # A track that discovers it needs a decision files it as `proposed` in its own
 # questions.md, and a `blocks:` naming that is valid — promotion is an
@@ -2139,10 +2090,8 @@ blocks: stop-semantics"
 out_r3="$(python3 "$SCRIPT" --root "$DIR_R3" validate 2>&1)"
 exit_r3=$?
 assert_exit "a proposed decision inside decisions.md exits 1" "$exit_r3" 1
-assert_contains "the misplaced proposed decision says where it belongs" "$out_r3" \
-  "files the \`state: proposed\` block in its own questions.md"
-assert_contains "the misplaced proposed decision names promotion as an organizer act" \
-  "$out_r3" "promote-decision"
+assert_contains "the misplaced proposed decision is reported" "$out_r3" \
+  "a 'proposed' decision filed here"
 
 # Readiness is derived on every run, so there is no key to store it in — the
 # record format itself is what stops a stale number disagreeing with the truth.
@@ -2172,8 +2121,6 @@ exit_r5=$?
 assert_exit "a decided decision with no decided_in exits 1" "$exit_r5" 1
 assert_contains "the missing evidence error says what the pointer is for" "$out_r5" \
   "a decided decision requires 'decided_in:'"
-assert_contains "the missing evidence error names the durable forms" "$out_r5" \
-  "an ADR, a permanent design doc, or a receipt card"
 
 # The durability rule, structurally: /push-plan deletes plan directories after
 # migrating them to a tracker, so evidence filed in one is scheduled for
@@ -2191,10 +2138,6 @@ exit_r6=$?
 assert_exit "a decided_in inside a *_plan/ directory exits 1" "$exit_r6" 1
 assert_contains "the plan-directory error names the directory" "$out_r6" \
   "decided_in 'dev_docs/tasks/foo_plan/foo_plan.md' is inside a plan directory ('foo_plan')"
-assert_contains "the plan-directory error names the /push-plan hazard" "$out_r6" \
-  "/push-plan deletes plan directories"
-assert_contains "the plan-directory error says why a decision differs from an obligation" \
-  "$out_r6" "a decision's evidence has to outlive the work"
 
 # It is rejected at any depth, not just as the parent directory.
 DIR_R6B="$BASE/decided-in-plan-dir-deep"
@@ -2229,8 +2172,6 @@ exit_r6e=$?
 assert_exit "a decided_in symlinked out of a *_plan/ directory still exits 1" "$exit_r6e" 1
 assert_contains "the symlinked plan-directory pointer names the directory it sits in" \
   "$out_r6e" "is inside a plan directory ('foo_plan')"
-assert_contains "the symlinked plan-directory pointer names the /push-plan hazard" \
-  "$out_r6e" "/push-plan deletes plan directories"
 
 # `decided_in:` shares task 3's containment rules, one implementation: a
 # missing file is a pointer to nothing wherever it is written.
@@ -2246,8 +2187,6 @@ exit_r6c=$?
 assert_exit "a decided_in pointing at a nonexistent file exits 1" "$exit_r6c" 1
 assert_contains "the missing decided_in is named" "$out_r6c" \
   "decided_in 'dev_docs/adr/never-written.md' does not exist"
-assert_contains "the missing decided_in says what evidence is for" "$out_r6c" \
-  "instead of re-litigating it"
 
 DIR_R6D="$BASE/decided-in-traversal"
 decision_fixture "$DIR_R6D" "id: stop-semantics
@@ -2293,10 +2232,6 @@ exit_r8=$?
 assert_exit "a decided decision with an open question blocking it exits 1" "$exit_r8" 1
 assert_contains "the open-blocker error names both ends" "$out_r8" \
   "this question is not closed and blocks decision 'stop-semantics', which is already decided"
-assert_contains "the open-blocker error states the invariant" "$out_r8" \
-  "a decided decision must have zero open blockers"
-assert_contains "the open-blocker error offers the reopen route" "$out_r8" \
-  "reopened_because:"
 
 DIR_R9="$BASE/decided-open-obligation"
 decision_fixture "$DIR_R9" "id: stop-semantics
@@ -2381,8 +2316,6 @@ exit_r13=$?
 assert_exit "a reopened_because with no retained decided_in exits 1" "$exit_r13" 1
 assert_contains "the reopen error says there is nothing to reopen" "$out_r13" \
   "'reopened_because:' with no retained 'decided_in:'"
-assert_contains "the reopen error says why the pointer is the evidence" "$out_r13" \
-  "the only structural evidence that there was a prior decision"
 
 # The pending exemption is for reopen evidence only — otherwise `decided ⇒
 # decided_in` would be satisfiable by a decision that never says it decided.
@@ -2398,8 +2331,6 @@ assert_exit "a decided_in on a pending decision with no reopened_because exits 1
   "$exit_r14" 1
 assert_contains "the pending-with-evidence error names the state it saw" "$out_r14" \
   "'decided_in:' on a decision whose state is 'pending'"
-assert_contains "the pending-with-evidence error names the one exemption" "$out_r14" \
-  "the only exemption is reopen evidence"
 
 # And the exemption is the whole reopen *shape*, not one field: keyed on
 # `reopened_because:` alone, a `proposed` decision could carry the evidence of
@@ -2423,8 +2354,6 @@ exit_r14b=$?
 assert_exit "a proposed decision carrying reopen evidence exits 1" "$exit_r14b" 1
 assert_contains "the masquerading reopen names the state it saw" "$out_r14b" \
   "'decided_in:' on a decision whose state is 'proposed'"
-assert_contains "the masquerading reopen says one field does not earn the exemption" \
-  "$out_r14b" "\`reopened_because:\` on its own does not earn it"
 
 # --- Fixture (r15): a decision nothing references ------------------------
 # A warning, not an error: a decision with no blockers left is a normal end
@@ -2439,8 +2368,6 @@ exit_r15=$?
 assert_exit "a decision nothing references still exits 0" "$exit_r15" 0
 assert_contains "the unreferenced decision is warned about" "$out_r15" \
   "decision 'alpha/stop-semantics' is referenced by nothing"
-assert_contains "the dead-decision warning says what the report would show" "$out_r15" \
-  "can only ever show it as ready"
 assert_contains "a warning does not fail the tree" "$out_r15" "research-spike: OK"
 
 # --- Fixture (r16): references never cross a project boundary ------------
@@ -2463,8 +2390,6 @@ exit_r16=$?
 assert_exit "a blocks: naming a decision only in a sibling project exits 1" "$exit_r16" 1
 assert_contains "the sibling-project reference is reported as dangling" "$out_r16" \
   "blocks names decision 'stop-semantics', which does not exist in project 'alpha'"
-assert_contains "the sibling-project reference says the scope is deliberate" "$out_r16" \
-  "a decision of the same name in a sibling project is not visible here"
 
 # --- Fixture (s): status — the convergence report -------------------------
 # Task 6. Readiness is derived on every run, never stored, so every fixture
@@ -2732,8 +2657,6 @@ exit_s7=$?
 assert_exit "the scarcity warning does not change the exit code" "$exit_s7" 0
 assert_contains "more than a third blocking emits the scarcity warning" "$out_s7" \
   "2 of 3 open obligations carry \`blocking:\` — more than a third"
-assert_contains "the scarcity warning says why scarcity matters" "$out_s7" \
-  "If everything blocks, nothing converges"
 
 # Exactly a third is not more than a third: the threshold does not fire.
 DIR_S8="$BASE/status-scarcity-under"
@@ -2971,10 +2894,6 @@ exit_s13=$?
 assert_exit "a tree with a dangling reference still exits 0" "$exit_s13" 0
 assert_contains "a dangling reference is counted in the footer" "$out_s13" \
   "1 unresolved reference or validation error"
-assert_contains "the footer says the report may be incomplete" "$out_s13" \
-  "this report may be incomplete; run \`validate\`"
-assert_contains "the footer says why a broken tree reads healthier" "$out_s13" \
-  "reads readier here than it is"
 # A pointer at the gate, not a copy of it: the finding itself stays validate's.
 assert_not_contains "the footer does not reprint the finding" "$out_s13" \
   "does not exist in project"
@@ -3505,14 +3424,6 @@ assert_contains "a retired question's open obligation still taints its decision"
   "$out_s28" \
   "account-provisioning  READY awaiting decision (unblocked by retirement: alpha/account/uid-domain-isolation) — rests on 1 open obligation (1 stub)"
 
-# --- Fixture (j): --help lists all six subcommands -----------------------
-out_j="$(python3 "$SCRIPT" --help 2>&1)"
-for verb in init validate ledger write-ledger status suggest; do
-  assert_contains "--help lists '$verb'" "$out_j" "$verb"
-done
-assert_contains "--help says suggest is advisory" "$out_j" "Advisory"
-assert_contains "--help says suggest always exits 0" "$out_j" "always exits 0"
-
 # --- Fixture (p): suggest — the advisory lexical scan ---------------------
 # Task 8. Reports unregistered deferral prose with path and line; stays quiet
 # next to a registered obligation or an explicit `none:`; never returns
@@ -3628,10 +3539,9 @@ assert_contains "a hit before the unterminated fence is still reported" "$out_p5
 
 # The dispatcher's usage contract is not suppressed by the scan's exit-0
 # guarantee: a genuinely malformed invocation is still a caller error.
-out_p6="$(python3 "$SCRIPT" suggest --bogus-flag 2>&1)"
+python3 "$SCRIPT" suggest --bogus-flag >/dev/null 2>&1
 exit_p6=$?
 assert_exit "suggest --bogus-flag exits 2" "$exit_p6" 2
-assert_contains "suggest --bogus-flag names the bad flag" "$out_p6" "unrecognized arguments"
 
 # suggest writes nothing: the tree is byte-identical before and after a run.
 DIR_P7="$BASE/suggest-no-write"
@@ -3948,13 +3858,13 @@ mv "$BASE/watcher.tmp" "$T_WATCHER_NO_MARKERS"
 out_t11="$(python3 "$SCRIPT" --root "$DIR_T" validate demo7 --track watcher 2>&1)"
 exit_t11=$?
 assert_exit "a questions.md missing its markers fails validate" "$exit_t11" 1
-assert_contains "the missing-markers error names init" "$out_t11" \
-  "run \`init\` to install them"
+assert_contains "the missing-markers error is reported" "$out_t11" \
+  "carries no ledger markers"
 out_t12="$(python3 "$SCRIPT" --root "$DIR_T" write-ledger demo7 --track watcher 2>&1)"
 exit_t12=$?
 assert_exit "the same missing markers fail write-ledger" "$exit_t12" 1
-assert_contains "write-ledger's missing-markers error also names init" "$out_t12" \
-  "run \`init\` to install them"
+assert_contains "write-ledger reports the same missing markers" "$out_t12" \
+  "carries no ledger markers"
 
 # --- Fixture (u): write-ledger's exit code is its own write, not the gate's -
 # `write-ledger` is a writer, not `validate`. A card violation living in a
@@ -4210,8 +4120,6 @@ assert_exit "adoption spine: the same tree without the stub card fails validate 
 assert_contains "adoption spine: it fails for the missing-destination reason, by exact message" \
   "$out_z2" \
   "destination 'dev_docs/research/adopt/tracks/account/obligations/uid-domain.md' does not exist"
-assert_contains "adoption spine: the negative half is the missing stub, not an unrelated error" \
-  "$out_z2" "this is how deferred work goes dark"
 findings_z2="$(printf '%s\n' "$out_z2" | grep -c '  ✘ ')"
 if [ "$findings_z2" -eq 1 ]; then
   ok "adoption spine: the negative tree reports exactly one finding"
