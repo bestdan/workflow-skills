@@ -2456,9 +2456,8 @@ function openFinishDialog(){
   finishBg.classList.add('show'); finishSummary.focus(); updateFinishBtn();
 }
 submitBtn.onclick = () => openFinishDialog();
-// No confirm modal, by user decision (2026-08-26): an accidental Finish costs
-// only a relaunch on this loopback single-user tool, and pending drafts still
-// go out with the final round.
+// No confirm modal: an accidental Finish costs only a relaunch (loopback,
+// single-user), and pending drafts still go out with the final round.
 finishHdr.onclick = () => doSubmit(true);
 finishSummary.addEventListener('input', updateFinishBtn);
 document.getElementById('finishCancel').onclick = () => finishBg.classList.remove('show');
