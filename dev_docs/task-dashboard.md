@@ -138,7 +138,7 @@ and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view
   initiative: its status, a done/doing/to-do bar, its epic count, its open
   tasks split into ready, in progress and blocked, the tasks done in the
   window, and its top four epics, each linking to its graph. The cards are
-  grouped by Jira space, in the order `[epic_graph] spaces` gives (labelled by
+  grouped by Jira space, in the order `[initiatives] spaces` gives (labelled by
   `space_names`), then "Other spaces"; with no spaces configured they are one
   ungrouped list. Within a group, most open tasks come first. The epics no
   initiative holds are one more card, No initiative, shown last.
