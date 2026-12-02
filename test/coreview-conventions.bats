@@ -141,13 +141,12 @@ dispatch() { run bash -c "cd \"$FIX\" && $1"; }
   assert_output --partial 'nothing to attach'
 }
 
-@test "no plugin anywhere exits 3 with an empty stdout" {
+@test "the resolver's exit codes pass through: 3 for no plugin, 1 for a bad override" {
+  # Which case gets which code is test/agent-guidance-dir.bats's; this checks
+  # that the wrapper hands both through rather than flattening them to one.
   run env HOME="$H" bash -c "'$SCRIPT' 2>/dev/null"
   assert_failure 3
   assert_output ""
-}
-
-@test "a set-but-invalid AGENT_GUIDANCE_DIR exits 1, not 3" {
   conventions AGENT_GUIDANCE_DIR="$TEST_TMPDIR/nonexistent"
   assert_failure 1
   assert_output --partial 'AGENT_GUIDANCE_DIR is set but is not a plugin root'

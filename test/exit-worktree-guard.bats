@@ -6,7 +6,9 @@
 # Every other call passes silently.
 #
 # `gh` is stubbed. The landed check asks it for merged PRs, so each case sets
-# the verdict it needs; the default stub fails, which is the deny path.
+# the verdict it needs; the default stub fails, which is the deny path. The
+# landed verdicts themselves are branch-remove.sh --check's, and
+# test/branch-remove.bats owns them; here one deny and one pass check the wiring.
 
 setup() {
   setup_test
@@ -146,48 +148,6 @@ assert_denied() {
   run_guard "$dir" s1 "$DISCARD"
   assert_denied
   assert_output --partial "tester/unmerged could not be shown to have landed"
-  assert_output --partial "no merged PR has it as head"
-}
-
-@test "an unreachable gh is a deny, not a pass" {
-  dir=$(make_worktree offline s1)
-  run_guard "$dir" s1 "$DISCARD"
-  assert_denied
-  assert_output --partial "could not reach gh"
-  # The reason is read by a model, so it must not carry the delete advice.
-  refute_output --partial "branch -D"
-  refute_output --partial "kept branch"
-}
-
-@test "a PR merged into a parent branch is not landed" {
-  dir=$(make_worktree stacked s1)
-  tip=$(git -C "$dir" rev-parse HEAD)
-  gh_says 0 "$tip parent-branch"
-  run_guard "$dir" s1 "$DISCARD"
-  assert_denied
-  assert_output --partial "merged into parent-branch"
-  refute_output --partial "branch -D"
-  refute_output --partial "kept branch"
-}
-
-@test "a scratch worktree with no commits past origin's default passes with no PR" {
-  # The normal end of a throwaway worktree (#1035): made from main, never took a
-  # commit, never had a PR. gh stays at its failing default, so a pass here can
-  # only come from the ancestry proof, not from a PR lookup.
-  git -C "$REPO" update-ref refs/remotes/origin/main main
-  dir=$(make_worktree scratch s1)
-  run_guard "$dir" s1 "$DISCARD"
-  assert_success
-  assert_output ""
-}
-
-@test "one commit past origin's default still needs a merged PR" {
-  git -C "$REPO" update-ref refs/remotes/origin/main main
-  dir=$(make_worktree onecommit s1)
-  git -C "$dir" commit -q --allow-empty -m work
-  gh_says 0 ""
-  run_guard "$dir" s1 "$DISCARD"
-  assert_denied
   assert_output --partial "no merged PR has it as head"
 }
 

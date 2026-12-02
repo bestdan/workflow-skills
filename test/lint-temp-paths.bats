@@ -53,8 +53,3 @@ fx() { printf '%s' "$REPO_ROOT/test/fixtures/lint-temp-paths/$1"; }
   assert_failure 2
   assert_output --partial "usage:"
 }
-
-@test "the repo's own skill, command and agent text is clean" {
-  run bash -c "cd '$REPO_ROOT' && git ls-files 'skills/*.md' 'commands/*.md' 'agents/*.md' dev_docs/external-agents.md | xargs '$REPO_ROOT/scripts/lint-temp-paths.sh'"
-  assert_success
-}

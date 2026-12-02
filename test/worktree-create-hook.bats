@@ -104,15 +104,10 @@ branch_of() { git -C "$1" rev-parse --abbrev-ref HEAD; }
 
 # ------------------------------------------------------------- the happy path
 
-@test "prints <resolved root>/<repo>/<name> and nothing else" {
+@test "prints <resolved root>/<repo>/<name> alone, and creates it on <resolved prefix><name>" {
   run_hook "$REPO" feat-a
   assert_success
   assert_output "$WT_ROOT/myrepo/feat-a"
-}
-
-@test "the worktree is created on <resolved prefix><name>" {
-  run_hook "$REPO" feat-a
-  assert_success
   assert [ -d "$WT_ROOT/myrepo/feat-a" ]
   run branch_of "$WT_ROOT/myrepo/feat-a"
   assert_output "tester/feat-a"
