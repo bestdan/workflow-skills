@@ -15,7 +15,8 @@
 setup_file() {
   pin_git_env "$BATS_FILE_TMPDIR"
   build_fixture "$BATS_FILE_TMPDIR"
-  export repo wt
+  fixture_root="$BATS_FILE_TMPDIR"
+  export repo wt fixture_root
 }
 
 setup() {
@@ -225,7 +226,7 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   expect deny NotebookEdit "$repo" notebook_path "$wt/nb.ipynb"
   # $HOME is the recommended spelling, and no shell has expanded it by the
   # time a hook sees it.
-  HOME="${wt%/wt}" expect deny Write "$repo" file_path '$HOME/wt/new.txt'
+  HOME="$fixture_root" expect deny Write "$repo" file_path '$HOME/wt/new.txt'
 }
 
 # Per-command path flags are the recommended way to read another tree, so
