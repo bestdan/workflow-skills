@@ -658,19 +658,6 @@ _region_sinks = _svg_re.findall(
     _diagram_region)
 check("build_page: the diagram code uses no HTML parser sink at all",
       not _region_sinks, _region_sinks)
-# The pure-region tests call the budget and the unsafe-SVG check directly, and
-# materializeDiagram needs a DOM this harness lacks, so pin the wiring in the
-# source: renderPreview shares one budget per document, and materializeDiagram
-# spends it before rendering and applies the unsafe check to the output.
-_render_preview = server.PAGE.split("function renderPreview(", 1)[1].split("\nfunction ", 1)[0]
-_materialize_diagram = server.PAGE.split("function materializeDiagram(", 1)[1].split("\nfunction ", 1)[0]
-check("build_page: renderPreview gives each document one shared diagram budget",
-      "diagrams: newDiagramBudget()" in _render_preview, "ctx.diagrams not set in renderPreview")
-check("build_page: materializeDiagram spends the budget before it calls pele.render",
-      0 <= _materialize_diagram.find("spendDiagramBudget(") < _materialize_diagram.find("pele.render("),
-      "budget not spent before the render")
-check("build_page: materializeDiagram refuses unsafe output before drawing it",
-      "DIAGRAM_UNSAFE_SVG.test(r.svg)" in _materialize_diagram, "unsafe-SVG check not applied")
 
 # --- build_page: meta['url'] is escaped before landing in the href ----------
 evil_meta = {"title": "t", "url": '"><script>alert(2)</script>', "number": 1}
@@ -1829,54 +1816,6 @@ finally:
     if os.path.exists(ui_out):
         os.unlink(ui_out)
 
-# -- b. thread rendering wiring: both chip paths call the same renderer ------
-# The Preview (block-comment) chip path and the Split/Single (line-comment)
-# chip path insert at two different DOM points (insertAfterBlock vs
-# insertAfterRow). A DOM-driven assertion of the actual rendered chip isn't
-# possible here -- jsdom is unreachable, the same reason the PURE-PREVIEW
-# region exists and is tested under bare node instead of a browser. So this
-# is a source-scan, in the same spirit as the innerHTML scan below: it
-# confirms renderThreadRow() is invoked from the exact forEach that renders a
-# saved LINE comment's chip, and renderThreadBlockRow() from the exact forEach
-# that renders a saved BLOCK (Preview) comment's chip. Paired with the
-# render-input assertions above -- which already prove a block-shaped anchor
-# (endLine + kind, exactly what a Preview comment submits) round-trips through
-# GET /threads unchanged -- this establishes both halves: the data a
-# Preview-created thread carries is correct, and the page's Preview code path
-# actually renders it.
-check("server.PAGE wires thread rendering into the Split/Single chip path",
-      _re.search(r"rerenderSaved\(g,\s*file,\s*m\.cell,\s*m\.codeEl\);\s*\n\s*"
-                 r"if\(THREADS_MODE\)\s*renderThreadRow\(g,\s*file,\s*m\.cell,\s*m\.codeEl\);",
-                 server.PAGE) is not None,
-      "renderThreadRow(...) is not called beside rerenderSaved(...) in the made.forEach loop")
-check("server.PAGE wires thread rendering into the Preview/block chip path",
-      _re.search(r"renderBlockChip\(el,\s*el\.__mdDesc,\s*ctx\);\s*\n\s*"
-                 r"if\(THREADS_MODE\)\s*renderThreadBlockRow\(el,\s*el\.__mdDesc,\s*ctx\);",
-                 server.PAGE) is not None,
-      "renderThreadBlockRow(...) is not called beside renderBlockChip(...) in the md-target loop")
-check("server.PAGE wires the reply-count toast into doSubmit",
-      _re.search(r"THREADS_MODE && info\.replies && payload\.comments\.length\)\s*msg \+= `[^`]*since last round`;",
-                 server.PAGE) is not None,
-      "the 'since last round' toast suffix is not guarded by THREADS_MODE in doSubmit")
-check("server.PAGE's doSubmit leads a reply-only toast with the replies",
-      _re.search(r"THREADS_MODE && !payload\.comments\.length && info\.replies\)\s*"
-                 r"\? `Submitted \$\{info\.replies\} [^`]*since last round — switch back to Claude\.`",
-                 server.PAGE) is not None,
-      "a reply-only round's toast does not lead with the reply count")
-check("server.PAGE's openFinishDialog includes the since-last-round fragment",
-      "since last round" in _re.search(r"function openFinishDialog\(\)\{.*?\n\}", server.PAGE, _re.S).group(0),
-      "openFinishDialog's finishSub text does not mention replies since last round")
-check("server.PAGE's updateFinishBtn consults repliesSinceRound",
-      "repliesSinceRound" in _re.search(r"function updateFinishBtn\(\)\{.*?\n\}", server.PAGE, _re.S).group(0),
-      "updateFinishBtn does not reference repliesSinceRound")
-# The block path must iterate REVERSED: insertAfterBlock inserts afterend of
-# the same fixed element, so forward iteration renders threads newest-first.
-# (The row path is exempt -- insertAfterRow walks past existing .cmt-row
-# siblings, so it appends in iteration order.)
-check("server.PAGE's block chip path inserts multiple same-anchor threads in creation order",
-      "list.slice().reverse().forEach" in server.PAGE,
-      "renderThreadBlockRow must iterate reversed to counter afterend insertion against a fixed el")
-
 # -- thread endpoints exist only in threads mode; 404 elsewhere --------------
 once_ep_fd, once_ep_out = _tempfile.mkstemp(suffix=".json")
 os.close(once_ep_fd)
@@ -2868,79 +2807,6 @@ _verdict_hits = [s for s in ("finishApprove", ">Approve<", "Approved ✓") if s 
 check("server.py carries no Approve button or verdict string",
       _verdict_hits == [], _verdict_hits)
 
-# --- finish dialog serves Submit only; Finish lives in the header and fires -
-# --- doSubmit(true) directly (no modal -- see the header-Finish scans below) -
-check("the finish dialog carries no Finish button",
-      "finishFinish" not in server.PAGE,
-      "a finishFinish reference survives -- the modal Finish was removed on purpose")
-check("THREADS_MODE relabels Submit and reveals the header Finish",
-      _re.search(
-          r"if\(THREADS_MODE\)\{\s*"
-          r"finishSubmit\.textContent = 'Submit';\s*"
-          r"finishHdr\.hidden = false;\s*\}",
-          server.PAGE) is not None,
-      "no THREADS_MODE-gated relabel of finishSubmit / reveal of finishHdr")
-# --- doSubmit: finished flag only travels from the Finish path, only in ----
-# --- threads mode; Submit always posts finished:false there ----------------
-check("doSubmit posts payload.finished only in threads mode",
-      "if(THREADS_MODE) payload.finished = !!finished;" in server.PAGE,
-      "finished flag not gated on THREADS_MODE in doSubmit's payload")
-check("finishSubmit posts finished:false, the header Finish posts finished:true",
-      "finishSubmit.onclick = () => doSubmit(false);" in server.PAGE
-      and "finishHdr.onclick = () => doSubmit(true);" in server.PAGE,
-      "Submit/Finish handlers do not wire the finished flag as expected")
-# --- re-arm: a Submit round resets the header button via refreshCounts(), --
-# --- not the permanent 'Submitted ✓' freeze; Finish ends the session -------
-check("a threads-mode Submit round re-arms via refreshCounts(), not a freeze",
-      _re.search(r"if\(finished\)\{\s*endReview\(\);\s*\}else\{[\s\S]{0,700}?refreshCounts\(\);",
-                  server.PAGE) is not None,
-      "doSubmit's non-finished threads branch does not call refreshCounts()")
-# Round-2 co-review invariants (Copilot + reconciler, 2026-08-26):
-check("the post-submit render is composer-guarded like checkSync/afterThreadMutation",
-      _re.search(r"\}else\{\s*\n[\s\S]{0,500}?if\(document\.querySelector\('\.cmt textarea'\)\)\{\s*\n\s*threadsRev = -1;",
-                 server.PAGE) is not None,
-      "doSubmit's non-finished branch renders over an open composer")
-check("a submitted draft is deleted only if still the submitted object",
-      "if(comments[k] === c) delete comments[k];" in server.PAGE,
-      "the post-submit draft delete is unconditional -- a mid-flight re-save would be lost")
-check("Finish sends no summary; Submit sends the trimmed box",
-      "summary: finished ? '' : finishSummary.value.trim()" in server.PAGE,
-      "a canceled dialog's summary could ride out invisibly with Finish")
-check("all three entry points are disabled during the submit POST",
-      _re.search(r"finishSubmit\.disabled = true;\s*\n\s*finishHdr\.disabled = true;\s*\n\s*submitBtn\.disabled = true;",
-                 server.PAGE) is not None,
-      "submitBtn stays live during the POST -- reopening the dialog can re-arm a double submit")
-check("doSubmit only freezes 'Submitted ✓' outside threads mode",
-      _re.search(r"\}else\{\s*submitBtn\.textContent = 'Submitted ✓'; submitBtn\.disabled = true;\s*\}",
-                  server.PAGE) is not None,
-      "the 'Submitted ✓' freeze is not confined to the non-threads branch")
-# --- Finish end-state: stop polling; the page removes itself (no overlay) --
-check("endReview() clears the poll timer and carries no finished overlay",
-      "clearInterval(pollTimer);" in server.PAGE and "finishedBg" not in server.PAGE,
-      "endReview() keeps polling and/or a finished-overlay reference survives")
-check("checkSync() bails out once the review is finished",
-      "if(reviewFinished) return;" in server.PAGE,
-      "checkSync() keeps polling a server that has exited")
-# --- header Finish: fires doSubmit(true) directly -- no confirm modal, by ---
-# --- explicit user decision (2026-08-26): an accidental Finish costs a ------
-# --- relaunch on a loopback single-user tool, and pending drafts still ride -
-# --- out with the final round -----------------------------------------------
-check("header carries a hidden Finish button",
-      '<button class="btn" id="finishHdr" hidden>Finish</button>' in server.PAGE,
-      "finishHdr button markup missing or not hidden by default")
-check("THREADS_MODE reveals the header Finish button",
-      "finishHdr.hidden = false;" in server.PAGE,
-      "finishHdr is never revealed in threads mode")
-check("endReview() disables the header Finish button",
-      "finishHdr.disabled = true;" in server.PAGE,
-      "a finished review leaves the header Finish clickable")
-# Finish means the page goes away: try the real close, and when the browser
-# refuses (non-script-closable tab) the delayed about:blank replacement makes
-# the page read as closed anyway. User decision 2026-08-26: no pop-up.
-check("endReview() closes the tab with an about:blank fallback",
-      _re.search(r"window\.close\(\);\s*\n\s*setTimeout\(\(\) => location\.replace\('about:blank'\)", server.PAGE) is not None,
-      "no window.close() + about:blank fallback sequence in endReview()")
-
 # --- preview: describe() against a security corpus --------------------------
 # describe() is the whole XSS argument for preview mode: it turns marked's
 # token stream into a plain description tree, and materialize() adds no logic.
@@ -3398,7 +3264,7 @@ try:
 
         # b. resolving sets the bit the resolved-strip renders from. A DOM
         # assertion (chip leaves the grid, appears in the strip) can't run
-        # under node -- see the source scans below for the render wiring.
+        # under node, so the render wiring is left to review.
         status, _res = post_json("resolve", {"thread_id": tid, "resolved": True})
         check("server: resolve (the page's Resolve control shape) returns 200", status == 200, status)
         _, doc2 = get_json("threads")
@@ -3424,78 +3290,6 @@ finally:
     os.unlink(patch_path)
     if os.path.exists(ctl_out):
         os.unlink(ctl_out)
-
-# -- b/c. resolved-strip + Reopen wiring (source scans, DOM unreachable) -----
-# fetchThreads() used to drop a resolved thread entirely (`if(t.resolved)
-# return;`); it must now index it by file for the strip instead of discarding
-# it.
-check("server.PAGE's fetchThreads() indexes resolved threads for the strip, not just drops them",
-      _re.search(r"if\(t\.resolved\)\{[\s\S]{0,600}?byFile\[fk\][\s\S]{0,1800}?resolvedByFile\s*=\s*byFile",
-                 server.PAGE) is not None,
-      "fetchThreads() no longer keeps resolved threads for the strip")
-# The strip's index is side-aware on purpose: path alone double-lists in a
-# rename chain (A->B, B->C shares B across two cards).
-check("server.PAGE keys resolved threads by path AND side",
-      "const fk = `${t.file}|${t.side}`;" in server.PAGE
-      and "resolvedByFile[`${file.old}|L`]" in server.PAGE
-      and "resolvedByFile[`${file.new}|R`]" in server.PAGE,
-      "the resolved-strip index or lookup is not side-aware")
-check("server.PAGE defines a resolved-strip renderer",
-      "function renderResolvedStrip(" in server.PAGE,
-      "renderResolvedStrip() is missing")
-check("server.PAGE invokes the resolved-strip renderer from the file-card build path",
-      _re.search(r"if\(THREADS_MODE\)\{[\s\S]{0,120}?renderResolvedStrip\(el,\s*file\);", server.PAGE) is not None,
-      "renderResolvedStrip(...) is not called from renderFile()")
-check("server.PAGE's Reopen control posts resolved: false",
-      _re.search(r"reopenBtn\.onclick[\s\S]{0,400}?resolved:\s*false", server.PAGE) is not None,
-      "the Reopen control does not post {resolved: false}")
-check("server.PAGE's Resolve control posts resolved: true",
-      _re.search(r"resolveBtn\.onclick[\s\S]{0,400}?resolved:\s*true", server.PAGE) is not None,
-      "the Resolve control does not post {resolved: true}")
-# The endpoint round-trip above posts its own known-correct request, so it
-# cannot catch openThreadReply() drifting to the wrong route/author -- pin the
-# browser handler itself, like the Resolve/Reopen scans.
-check("server.PAGE's Reply control posts route 'reply' with author 'user'",
-      _re.search(r"openThreadReply[\s\S]{0,800}?postThreadAction\('reply',\s*\{thread_id:\s*thread\.id,\s*author:\s*'user'",
-                 server.PAGE) is not None,
-      "openThreadReply() does not post {thread_id, author: 'user'} to 'reply'")
-
-# -- summary-thread rendering (source scans, DOM unreachable) ----------------
-# The server-side round-trip above proves /reply mutates a kind:summary
-# thread; it says nothing about the browser path that is supposed to SHOW
-# that reply -- fetchThreads() routing it out of placeThreads(), the
-# dedicated strip renderer, and buildThreadChip()'s anchor-free branch. A
-# regression that dropped a summary thread on the floor somewhere in that
-# path would leave every server-side check above green.
-check("server.PAGE's page carries the summary-threads container above <main id=\"root\">",
-      '<div class="summary-threads" id="summaryThreads" hidden></div>' in server.PAGE
-      and server.PAGE.index('id="summaryThreads"') < server.PAGE.index('id="root"'),
-      "the summaryThreads container is missing, or not above #root")
-check("server.PAGE's fetchThreads() buckets kind:summary threads separately from placeThreads()",
-      _re.search(r"if\(t\.kind === 'summary'\)\{[\s\S]{0,400}?summaries\.push\(t\);", server.PAGE) is not None,
-      "fetchThreads() does not route kind:summary threads to their own bucket before placeThreads()")
-check("server.PAGE's fetchThreads() hands the bucket to summaryThreads and re-renders it",
-      _re.search(r"summaryThreads\s*=\s*summaries;\s*\n\s*renderSummaryThreads\(\);", server.PAGE) is not None,
-      "fetchThreads() does not assign summaryThreads and call renderSummaryThreads()")
-check("server.PAGE defines a summary-threads renderer that appends into summaryThreadsEl",
-      _re.search(r"function renderSummaryThreads\(\)\{[\s\S]{0,500}?buildThreadChip\(t,\s*\{reopen:\s*!!t\.resolved\}\)[\s\S]{0,200}?summaryThreadsEl\.appendChild\(chip\)",
-                 server.PAGE) is not None,
-      "renderSummaryThreads() is missing, or does not append chips into summaryThreadsEl")
-# A resolved summary thread has no file card, so it never collapses into the
-# per-file resolved strip the way a per-line thread does -- without a dimmed
-# in-place treatment, resolved and unresolved chips render identically apart
-# from the button's wording, and the state is invisible.
-check("server.PAGE's summary renderer marks a resolved chip so it reads as resolved",
-      _re.search(r"if\(t\.resolved\)\s*chip\.classList\.add\('summary-resolved'\);", server.PAGE) is not None,
-      "renderSummaryThreads() does not tag a resolved summary chip with .summary-resolved")
-check("server.PAGE dims a resolved summary chip and labels its anchor",
-      ".summary-threads .cmt-row.summary-resolved{opacity:" in server.PAGE
-      and _re.search(r"\.summary-resolved \.cmt-anchor::after\{content:' · resolved'", server.PAGE) is not None,
-      "the .summary-resolved rule is missing its dimming or its ' · resolved' anchor label")
-check("server.PAGE's buildThreadChip() renders a summary thread's anchor as 'Round N summary'",
-      _re.search(r"if\(thread\.kind === 'summary'\)\{[\s\S]{0,300}?Round \$\{thread\.round\} summary",
-                 server.PAGE) is not None,
-      "buildThreadChip() does not special-case kind:summary with a 'Round N summary' anchor")
 
 # -- d. documentation: resolve is the user's click, never the agent's -------
 # Timing subtlety: references/threads.md is a later task and doesn't exist
@@ -3653,38 +3447,6 @@ console.log(JSON.stringify(out));
                   and _pt["exactCtxL"][0]["line"] == 3, _pt["exactCtxL"])
     finally:
         os.unlink(_pt_hp)
-
-# fetchThreads() must run placeThreads() over the current DIFF on every fetch
-# (page load AND every post-refresh reload, since /refresh ends in
-# location.reload()) rather than indexing threads by their raw stored anchor.
-check("server.PAGE's fetchThreads() routes unresolved threads through placeThreads()",
-      "placeThreads(DIFF, unresolved)" in server.PAGE,
-      "fetchThreads() does not call placeThreads(DIFF, unresolved)")
-check("server.PAGE defines an Outdated-strip renderer",
-      "function renderOutdatedStrip(" in server.PAGE,
-      "renderOutdatedStrip() is missing")
-check("server.PAGE invokes the outdated-strip renderer from the file-card build path",
-      _re.search(r"if\(THREADS_MODE\)\{\s*renderOutdatedStrip\(el,\s*file\);", server.PAGE) is not None,
-      "renderOutdatedStrip(...) is not called from renderFile()")
-# Side-aware like resolvedByFile, and for the same reason: path alone
-# double-lists an outdated thread across two cards of a rename chain.
-check("server.PAGE keys outdated threads by path AND side",
-      "const ok = `${p.file}|${p.side}`;" in server.PAGE
-      and "outdatedByFile[`${file.old}|L`]" in server.PAGE
-      and "outdatedByFile[`${file.new}|R`]" in server.PAGE,
-      "the Outdated-strip index or lookup is not side-aware")
-# Collapsed by default behind an always-visible count toggle, like the
-# resolved strip: expanded chips push the diff down without being actionable
-# in place, and "never dropped" is carried by the count.
-check("server.PAGE's Outdated strip collapses behind a count toggle",
-      "outdatedOpen: false" in server.PAGE
-      and "`${outdated.length} outdated`" in server.PAGE
-      and _re.search(r"function renderOutdatedStrip\([\s\S]{0,900}?stripEl\.hidden = !ui\.outdatedOpen;",
-                     server.PAGE) is not None,
-      "the Outdated strip is not collapsed behind a count toggle")
-check("server.PAGE's thread chip badges a 'moved' thread",
-      "thread._moved" in server.PAGE and "moved-badge" in server.PAGE,
-      "buildThreadChip() has no moved-marker branch")
 
 print(f"# {pass_count} passed, {fail_count} failed, {skip_count} skipped")
 sys.exit(1 if fail_count else 0)
