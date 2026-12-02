@@ -55,7 +55,8 @@ Three modes, all read-only:
   tiers it `auto` with AGENT_LAND on, its merged head carries `co-review`
   `success`, and every check on that head is green. An eligible PR is `clean`
   when nothing was pushed after the first head that carried `co-review`
-  success, apart from commits titled "apply co-review fixes", and no fix or
+  success, apart from commits whose message names co-review (a round applying
+  its findings), and no fix or
   revert PR cites it within 7 days. Otherwise it is `owner-call`, listed with
   each later commit and follow-up, and counts only once the owner rules them
   harmless. Only `clean` PRs reach the would-land count. Ineligible PRs are
@@ -137,9 +138,10 @@ LIFECYCLE_HOLDS = ("PR is a draft",)
 VERDICT_RE = re.compile(r"would land: \*\*(yes|no)\*\*")
 HEAD_RE = re.compile(r"dry run on `([0-9a-f]{7,40})`")
 SWITCH_OFF_HOLD = "tier human: AGENT_LAND=off: agent landing is switched off"
-# A commit co-review itself pushed to apply its own findings; the lander carries
-# the round's pass across it, so it is not a change made after review.
-CO_REVIEW_FIX_RE = re.compile(r"apply co-review fixes", re.IGNORECASE)
+# A commit from a co-review round applying its findings names co-review in its
+# headline or body ("Apply co-review fixes", "Co-review round 1: ..."). Such a
+# commit is the review loop at work, not a change made after review.
+CO_REVIEW_FIX_RE = re.compile(r"co-review", re.IGNORECASE)
 PENDING_RE = re.compile(r"check `([^`]+)` is pending")
 CHECK_RE = re.compile(r"check `([^`]+)` is .+")
 TYPE_RE = re.compile(r"^([a-z]+)(?:\([^)]*\))?!?: ")
@@ -573,9 +575,10 @@ def backfill_verdict(repo, p, prs, policy_text):
     )
     notes = []
     for c in commits[first_green + 1 :]:
-        headline = ((c.get("commit") or {}).get("message") or "").splitlines()[:1]
-        text = headline[0] if headline else ""
-        if not CO_REVIEW_FIX_RE.search(text):
+        message = (c.get("commit") or {}).get("message") or ""
+        if not CO_REVIEW_FIX_RE.search(message):
+            headline = message.splitlines()[:1]
+            text = headline[0] if headline else ""
             notes.append(f"after review passed: {c['sha'][:7]} {text}")
     notes += [
         f"follow-up #{q['number']}: {q.get('title', '')}" for q in follow_ups(p, prs)

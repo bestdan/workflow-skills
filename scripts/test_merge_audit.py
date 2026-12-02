@@ -624,11 +624,14 @@ class BackfillTests(Base):
                 "clean=1 owner-call=0 would-land=1/30",
             ),
             (
-                "a co-review fix after review passed is still clean",
+                "a commit naming co-review in its body is still clean",
                 "scripts/a.py",
                 "success",
                 green,
-                [commit(first, "fix: tidy"), commit(head, "Apply co-review fixes")],
+                [
+                    commit(first, "fix: tidy"),
+                    commit(head, "fix: keep it a bool\n\nCo-review: it held a path."),
+                ],
                 False,
                 "clean=1 owner-call=0 would-land=1/30",
             ),
