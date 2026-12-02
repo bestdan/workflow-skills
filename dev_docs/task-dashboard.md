@@ -93,7 +93,7 @@ exactly the lanes the page shows.
 | Workstreams                                | [`workstreams.py`](../scripts/task-dashboard/workstreams.py)                                                                                                                 | fleet                               |
 | Stale                                      | [`views.py`](../scripts/task-dashboard/views.py), [`fleet_views.py`](../scripts/task-dashboard/fleet_views.py)                                                               | every instance                      |
 | Board, Epics                               | [`views.py`](../scripts/task-dashboard/views.py)                                                                                                                             | Jira on                             |
-| Epic graph                                 | [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py), [`epic_initiatives.py`](../scripts/task-dashboard/epic_initiatives.py)                                 | Jira on                             |
+| Initiatives                                | [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py), [`epic_initiatives.py`](../scripts/task-dashboard/epic_initiatives.py)                                 | Jira on                             |
 | Waiting on me, I'm waiting on              | [`views.py`](../scripts/task-dashboard/views.py)                                                                                                                             | Jira on, not fleet                  |
 | Health                                     | [`health.py`](../scripts/task-dashboard/health.py), [`whynot.py`](../scripts/task-dashboard/whynot.py)                                                                       | every instance                      |
 
@@ -123,9 +123,9 @@ Shared by every page:
   host, each with its last outcome and next run. A host that has been silent
   long enough is shown as asleep and does not raise a warning.
 
-### Epic graph
+### Initiatives
 
-The Epic graph tab answers "what is the shape of the blocking?" for one Jira
+The Initiatives tab answers "what is the shape of the blocking?" for one Jira
 initiative. It opens on a card per initiative and drills down from there. The
 design is
 [`designs/2026-11-30-epic-blocking-graph.md`](designs/2026-11-30-epic-blocking-graph.md);
@@ -187,7 +187,7 @@ and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view
 - **Cycles.** One edge per blocking cycle is broken and drawn dashed, so the
   rest can still be laid out.
 
-`dashboard.py view epic-graph --json [--initiative KEY]` gives an agent the same
+`dashboard.py view initiatives --json [--initiative KEY]` gives an agent the same
 model.
 
 ### Agent-facing commands
@@ -196,7 +196,7 @@ None of these needs the server running:
 
 - **`view <name> [--json] [--all] [--mode M] [--initiative KEY]`** prints one
   tab's lanes as the page shows them. `--all` adds the hidden items, each with
-  the reason it was hidden. `epic-graph` reads the same model as its page
+  the reason it was hidden. `initiatives` reads the same model as its page
   ([`epic_initiatives.py`](../scripts/task-dashboard/epic_initiatives.py)):
   one lane per epic of the chosen initiative, its items the blocking graph's
   nodes.

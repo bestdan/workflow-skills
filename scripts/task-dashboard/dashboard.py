@@ -204,7 +204,7 @@ def build_parser(
     )
     view_p.add_argument(
         "--initiative",
-        help="epic-graph only: the initiative's key, as the page's ?initiative="
+        help="initiatives only: the initiative's key, as the page's ?initiative="
         " (default: the one with the most open epic tasks)",
     )
     _paths(view_p)

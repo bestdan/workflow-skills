@@ -62,12 +62,12 @@ TABS = (
     ("/board", "Board"),
     ("/stale", "Stale"),
     ("/epics", "Epics"),
-    ("/epic-graph", "Epic graph"),
+    ("/initiatives", "Initiatives"),
     ("/health", "Health"),
 )
 
 # Tabs left out with `jira.enabled` false.
-JIRA_ONLY = {"/epics", "/epic-graph", "/board", "/waiting-on-me", "/waiting-on"}
+JIRA_ONLY = {"/epics", "/initiatives", "/board", "/waiting-on-me", "/waiting-on"}
 # Jira tabs a fleet instance leaves out: its Pull requests and Issues tabs
 # (fleet_views.ONLY) replace them.
 NOT_ON_FLEET = {"/waiting-on-me", "/waiting-on"}
@@ -841,7 +841,7 @@ ROUTES = {
     "/waiting-on": ("I'm waiting on", render_waiting_on),
     "/stale": ("Stale", render_stale),
     "/epics": ("Epics", render_epics),
-    "/epic-graph": ("Epic graph", render_epic_graph),
+    "/initiatives": ("Initiatives", render_epic_graph),
     "/prs": ("Pull requests", render_prs),
     "/issues": ("Issues", render_issues),
     "/workstreams": ("Workstreams", render_workstreams),

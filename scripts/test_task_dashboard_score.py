@@ -746,7 +746,7 @@ class RoutesTest(unittest.TestCase):
                 # Now's cards are fleet_now's: the terms are on the why line.
                 self.assertTrue(cards, path)
                 self.assertEqual(page.count('data-terms="'), len(cards), path)
-            elif path not in ("/epics", "/epic-graph"):
+            elif path not in ("/epics", "/initiatives"):
                 self.assertTrue(cards, path)
                 self.assertEqual(page.count('class="terms"'), len(cards), path)
 

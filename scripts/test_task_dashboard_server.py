@@ -1168,7 +1168,7 @@ class BoardTest(ServerCase):
 class JiraDisabledTest(ServerCase):
     """`jira.enabled = false`: no Jira-only tab and no `jira.me` note."""
 
-    JIRA_TABS = ('href="/epics"', 'href="/board"', 'href="/epic-graph"',
+    JIRA_TABS = ('href="/epics"', 'href="/board"', 'href="/initiatives"',
                  'href="/waiting-on-me"', 'href="/waiting-on"')  # fmt: skip
 
     def setUp(self):
@@ -1223,16 +1223,16 @@ class JiraDisabledTest(ServerCase):
         self.httpd.app.cfg = self.cfg
         self.assertIn("jira.me is not set", self.request("GET", "/now")[1])
 
-    def test_the_epic_graph_tab_renders_on_a_jira_instance(self):
+    def test_the_initiatives_tab_renders_on_a_jira_instance(self):
         self.httpd.app.cfg = self.cfg
-        status, page = self.request("GET", "/epic-graph")
+        status, page = self.request("GET", "/initiatives")
         self.assertEqual(status, 200)
-        self.assertIn('href="/epic-graph" aria-current=page', page)
+        self.assertIn('href="/initiatives" aria-current=page', page)
         self.assertIn('<div id="epic-graph">', page)
 
-    def test_the_epic_graph_tab_reads_epic_from_the_url(self):
+    def test_the_initiatives_tab_reads_epic_from_the_url(self):
         self.httpd.app.cfg = self.cfg
-        status, page = self.request("GET", "/epic-graph?epic=NOPE-1")
+        status, page = self.request("GET", "/initiatives?epic=NOPE-1")
         self.assertEqual(status, 200)
         self.assertIn("No epic NOPE-1 in the mirror.", page)
         self.assertNotIn('<svg class="eg-svg"', page)

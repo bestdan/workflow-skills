@@ -82,14 +82,15 @@ VIEWS = (
     "board",
     "stale",
     "epics",
-    "epic-graph",
+    "initiatives",
     "health",
 )
 
 # Views that no longer exist. A `[views.<one>]` table, or a choice the overlay
 # remembered for one, is ignored rather than refused, so a config or overlay
-# written before the view went still loads. `away` folded into Needs you.
-RETIRED = ("away",)
+# written before the view went still loads. `away` folded into Needs you;
+# `epic-graph` was renamed `initiatives`.
+RETIRED = ("away", "epic-graph")
 
 PARAM = "include"
 

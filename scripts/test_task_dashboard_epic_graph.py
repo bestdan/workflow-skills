@@ -407,7 +407,7 @@ class Initiatives(unittest.TestCase):
 
 
 class Page(unittest.TestCase):
-    """The Epic graph tab over the Initiatives fixture, plus OUT-1, an
+    """The Initiatives tab over the Initiatives fixture, plus OUT-1, an
     outside blocker of T-2."""
 
     tearDown = Initiatives.tearDown
@@ -420,11 +420,15 @@ class Page(unittest.TestCase):
             " 'new')"
         )
         self.conn.commit()
-        self.page = views.render("/epic-graph", self.conn, CFG, NOW)
+        self.page = views.render("/initiatives", self.conn, CFG, NOW)
 
     def render(self, **query):
         return views.render(
-            "/epic-graph", self.conn, CFG, NOW, query={k: [v] for k, v in query.items()}
+            "/initiatives",
+            self.conn,
+            CFG,
+            NOW,
+            query={k: [v] for k, v in query.items()},
         )
 
     def nodes(self, epic):
@@ -457,7 +461,7 @@ class Page(unittest.TestCase):
         page = self.render(initiative="INI-1")
         self.assertEqual(self.epic_cards(page), ["EP-1", "EP-2"])
         self.assertNotIn('<svg class="eg-svg"', page)
-        self.assertIn('<a href="/epic-graph">← All initiatives</a>', page)
+        self.assertIn('<a href="/initiatives">← All initiatives</a>', page)
 
     def test_overview_sections_follow_the_configured_spaces(self):
         groups = [
@@ -643,7 +647,7 @@ class Page(unittest.TestCase):
                      "lane.classList.toggle('filtered-empty', !!q && shown === 0);"):  # fmt: skip
             self.assertIn(want, lanes)
         self.assertIn("var saved = 'filter:' + location.pathname;", server.JS)
-        # A page registers no hook unless the Epic graph script runs on it,
+        # A page registers no hook unless the Initiatives script runs on it,
         # and that script returns at once without #epic-graph.
         self.assertIn("(window.filterHooks || []).forEach(", server.JS)
         self.assertTrue(epic_graph_view.JS.split("if (!root) return;")[0].strip()
@@ -652,7 +656,7 @@ class Page(unittest.TestCase):
     def test_unknown_initiative_falls_back_and_says_so(self):
         m = views.Mirror(self.conn, CFG, NOW)
         m.query = {"initiative": ["NOPE-1"]}
-        page = epic_graph_view.render(m, include.everything("epic-graph"))
+        page = epic_graph_view.render(m, include.everything("initiatives"))
         self.assertIn("No initiative NOPE-1 in the mirror.", page)
         self.assertIn('data-initiative="INI-1"', page)
 

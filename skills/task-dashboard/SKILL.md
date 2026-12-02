@@ -101,7 +101,7 @@ flag again, and a reinstall keeps them too.
      the Jira questions above (`board_ids` and the sprint and Flagged field
      ids); still ask for `github.orgs`. The four `jira.*` keys are then not
      required, install looks for neither twg nor acli, and the sync makes no
-     Jira call. Epics, Epic graph, Board, Waiting on me and I'm waiting on
+     Jira call. Epics, Initiatives, Board, Waiting on me and I'm waiting on
      leave the nav. (A fleet instance never shows the last two: its Pull
      requests and Issues tabs replace them.) To try the Jira views without a
      Jira login, set `jira.backend = "twg"` and point `jira.twg_path` at
@@ -233,9 +233,9 @@ them, read from the DB with no server: the include filter, ignores and snoozes
 apply as there, and `--all` adds what the page hides, each marked `hidden`
 with why. The names are the nav's, and an instance serves only those its nav
 shows: `now` and `stale` always; `needs`, `prs` and `issues` only on a fleet
-instance; `board`, `epics` and `epic-graph` only with Jira on; `waiting-on-me`
+instance; `board`, `epics` and `initiatives` only with Jira on; `waiting-on-me`
 and `waiting-on` only with Jira on and no fleet. Any other name exits 2.
-`epic-graph` is one initiative's blocking graph: `--initiative <KEY>` picks it,
+`initiatives` is one initiative's blocking graph: `--initiative <KEY>` picks it,
 as the page's `?initiative=` does, else the one with the most open epic tasks.
 Each epic is a lane with its `epic` summary and `levels` (rows of keys, Ready
 first); each item adds `state`, `depth`, `level`, `unlocks`, `blockers` and
