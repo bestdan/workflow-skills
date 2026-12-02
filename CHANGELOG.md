@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.242.0] - 2026-12-02
+
+### Features
+
+- rename the Epic graph tab to Initiatives [N/A] (#1626) (76fe42b6)
+
 ## [2.241.1] - 2026-12-02
 
 ### Fixes
