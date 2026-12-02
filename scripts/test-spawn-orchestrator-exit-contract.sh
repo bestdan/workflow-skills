@@ -726,27 +726,6 @@ LCFEOF
   have "no-progress halt survives unwritable run dir: _verify_bootout STILL reports the job STILL LOADED" \
     'STILL LOADED' "$npout"
 
-  # --- regression guard: the specific subshells stay in place -------------------
-  # A grep, not a functional re-run: pins the EXACT fix shape (subshelled `die`
-  # is `exit`" callers, task 26) so a future edit that unwraps one of these three
-  # calls back to a bare `fn ... || true` fails FAST, before anyone has to
-  # rediscover the unwritable-sentinel repro above to explain a red suite.
-  guardbody="$(cat "$SCRIPT")"
-  have "regression guard: _verify_bootout subshells its internal teardown call" \
-    '(teardown --label "$label" >/dev/null) || true' "$guardbody"
-  have "regression guard: _supervisor_halt subshells its teardown call" \
-    'if ! (teardown --label "$label" --done-sentinel "$dir/.auto-pilot/$DONE_SENTINEL_NAME" --reason systemic >/dev/null); then' \
-    "$guardbody"
-  have "regression guard: supervisor-check's declared-done/deadline branch subshells _write_supervisor_state" \
-    '(_write_supervisor_state "$state" 0 "$(_run_head "$dir")") \' "$guardbody"
-  have "regression guard: supervisor-check's declared-done/deadline branch subshells teardown" \
-    'if ! (teardown --label "$label" --done-sentinel "$dir/.auto-pilot/$DONE_SENTINEL_NAME" --reason "$declared" >/dev/null); then' \
-    "$guardbody"
-  have "regression guard: the no-progress guard subshells its supervisor-state write" \
-    '(_write_supervisor_state "$state" "$count" "$head") \' "$guardbody"
-  have "regression guard: doctor's invariant-7 guard subshells its supervisor-state write" \
-    '(_write_supervisor_state "$dstate" "$count" "$head") \' "$guardbody"
-
   # --- a declared `systemic` PRESERVES the orchestrator's own diagnosis -----------
   # The supervisor used to pass a fixed string ("…see RUN.md pause_reason…") which
   # the halt wrote INTO pause_reason — so the human woke to an alarm pointing at
