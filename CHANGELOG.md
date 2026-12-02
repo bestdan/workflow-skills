@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.244.2] - 2026-12-02
+
+### Fixes
+
+- count shadow PRs held only by AGENT_LAND or pending CI [N/A] (#1656) (36c6a715)
+
 ## [2.244.1] - 2026-12-02
 
 ### Fixes
