@@ -124,6 +124,7 @@ TIER_HOLDS = (
 LIFECYCLE_HOLDS = ("PR is a draft",)
 VERDICT_RE = re.compile(r"would land: \*\*(yes|no)\*\*")
 HEAD_RE = re.compile(r"dry run on `([0-9a-f]{7,40})`")
+SWITCH_OFF_HOLD = "tier human: AGENT_LAND=off: agent landing is switched off"
 PENDING_RE = re.compile(r"check `([^`]+)` is pending")
 CHECK_RE = re.compile(r"check `([^`]+)` is .+")
 TYPE_RE = re.compile(r"^([a-z]+)(?:\([^)]*\))?!?: ")
@@ -350,8 +351,14 @@ def retier(repo, p, policy_text):
 
 
 def _is_switch(reason):
-    """A hold that exists only because AGENT_LAND is off, which shadow assumes on."""
-    return "AGENT_LAND" in reason
+    """A hold that exists only because AGENT_LAND is off, which shadow assumes on.
+
+    Matched exactly, not by substring: a check or path named for AGENT_LAND
+    lands in a hold too, and dropping that one would count a real hold away.
+    """
+    return reason == SWITCH_OFF_HOLD or reason.startswith(
+        ("cannot read AGENT_LAND", "AGENT_LAND is ")
+    )
 
 
 def settle_pending(repo, p, judged, holds):
@@ -434,7 +441,11 @@ def shadow(repo, prs, policy_text):
             print(f"#{p['number']} unknown  cannot re-read checks: {exc}")
             continue
         if policy_text is None:
-            would = verdict is not None and not holds
+            # A `no` with no parsed reasons is a comment this script could not
+            # read, not one with nothing holding it.
+            would = verdict == "yes" or (
+                verdict == "no" and bool(reasons) and not holds
+            )
             if verdict == "yes":
                 why = "posted verdict yes"
             elif reasons and all(r in LIFECYCLE_HOLDS for r in reasons):
