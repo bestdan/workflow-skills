@@ -9,6 +9,15 @@
 # field — the one Claude Code fills with the session's working directory — is
 # what points the guard at them.
 
+# The repo and its linked worktree are built once per file, because the guard
+# only reads them. A case that changes either one (adding a worktree to the
+# repo, say) calls own_fixture first and gets a private pair in its own tmp.
+setup_file() {
+  pin_git_env "$BATS_FILE_TMPDIR"
+  build_fixture "$BATS_FILE_TMPDIR"
+  export repo wt
+}
+
 setup() {
   setup_test
   HOOK="$REPO_ROOT/scripts/guard-foreign-worktree.py"
@@ -18,13 +27,6 @@ setup() {
   # previous case's stamp.
   stamps="$tmp/stamps"
   mkdir -p "$stamps"
-  repo="$(new_repo repo)"
-  wt="$tmp/wt"
-  git -C "$repo" worktree add -q -b feature "$wt"
-  echo body >"$repo/file.txt"
-  echo body >"$wt/file.txt"
-  git -C "$repo" add file.txt
-  git -C "$repo" commit -q -m file
 }
 teardown() { teardown_test; }
 load test_helper
@@ -35,6 +37,22 @@ new_repo() {
   git -C "$dir" commit -q --allow-empty -m init
   printf %s "$dir"
 }
+
+# build_fixture <dir> — sets repo, a main checkout with file.txt committed, and
+# wt, its linked worktree on `feature`, both under <dir>.
+build_fixture() {
+  repo="$1/repo"
+  wt="$1/wt"
+  git init -q -b main "$repo"
+  git -C "$repo" commit -q --allow-empty -m init
+  git -C "$repo" worktree add -q -b feature "$wt"
+  echo body >"$repo/file.txt"
+  echo body >"$wt/file.txt"
+  git -C "$repo" add file.txt
+  git -C "$repo" commit -q -m file
+}
+
+own_fixture() { build_fixture "$tmp"; }
 
 # verdict <tool> <cwd> <payload-field> <value> [session] -> deny|warn|allow
 # The payload is built and the verdict read in bash, so a case costs one
@@ -207,7 +225,7 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   expect deny NotebookEdit "$repo" notebook_path "$wt/nb.ipynb"
   # $HOME is the recommended spelling, and no shell has expanded it by the
   # time a hook sees it.
-  HOME="$tmp" expect deny Write "$repo" file_path '$HOME/wt/new.txt'
+  HOME="${wt%/wt}" expect deny Write "$repo" file_path '$HOME/wt/new.txt'
 }
 
 # Per-command path flags are the recommended way to read another tree, so
@@ -242,6 +260,7 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
 # Claude Code's default worktree layout nests them under the main checkout, so
 # a path there is inside the session's own root and a foreign one at once.
 @test "a worktree nested inside the main checkout is still foreign to it" {
+  own_fixture
   local nested="$repo/.claude/worktrees/nested"
   git -C "$repo" worktree add -q -b nested "$nested"
   bash_case deny "$repo" "echo x > $nested/file.txt"
@@ -276,6 +295,7 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
 }
 
 @test "a prunable worktree is not a holder" {
+  own_fixture
   local gone="$tmp/gone"
   git -C "$repo" worktree add -q -b gone-branch "$gone"
   rm -rf "$gone"
@@ -283,6 +303,7 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
 }
 
 @test "a tab in a worktree path is read intact" {
+  own_fixture
   local tabbed
   tabbed="$(printf '%s/ta\tb' "$tmp")"
   git -C "$repo" worktree add -q -b tabbed "$tabbed"
@@ -294,6 +315,7 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
 # misses everything under it. Asserted through a Write payload, because a
 # command carrying a literal newline is split into segments long before this.
 @test "a newline in a worktree path is read intact" {
+  own_fixture
   local newlined
   newlined="$(printf '%s/new\nline' "$tmp")"
   git -C "$repo" worktree add -q -b newlined "$newlined"
@@ -342,6 +364,7 @@ hook_layout_worktree() {
 
 @test "a write into a hook-layout worktree names the EnterWorktree name route" {
   local text
+  own_fixture
   hook_layout_worktree feat-a
   text=$(reason "$HOOK" "$wt" "echo x > $tmp/worktrees/repo/feat-a/file.txt")
   [[ "$text" == *'`EnterWorktree` with `name: feat-a`'* ]]

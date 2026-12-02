@@ -449,7 +449,8 @@ swt() {
 # but only on PR-state evidence, and never at the cost of the removal itself.
 # Every case here asserts exit 0: the checkout is already gone by the time that
 # code runs, and a nonzero status would report a finished teardown as one to
-# retry.
+# retry. The gate's verdicts are test/branch-remove.bats's; here one deleted and
+# one kept case check the wiring, plus the two paths only this script takes.
 
 @test "a branch whose PR merged this tip is deleted along with its stanza" {
   target=$(wt merged)
@@ -462,32 +463,6 @@ swt() {
   assert_output --partial "deleted branch branch-merged"
   run git -C "$REPO" config --get branch.branch-merged.remote
   assert_failure
-}
-
-@test "a branch whose tip is not its merged PR's head is kept, and the removal still succeeds" {
-  # A merged PR under this name is not proof about the commit the name points at
-  # NOW. Reuse the name, or push past the merge, and a count-based gate would
-  # still say "merged" while -D threw the new commits away.
-  target=$(wt tipmoved)
-  gh_says 0 "0000000000000000000000000000000000000000 main"
-  run_wr "$REPO" "$target"
-  assert_success
-  assert [ ! -e "$target" ]
-  assert has_branch branch-tipmoved
-  assert_output --partial "different commit than this tip"
-  refute_output --partial "deleted branch"
-}
-
-@test "no merged PR keeps the branch and names that gate" {
-  # Empty output is the legitimate "none" answer, NOT a failure to reach gh —
-  # conflating the two would report a definite verdict as an unreachable one.
-  target=$(wt unmerged)
-  gh_says 0 ""
-  run_wr "$REPO" "$target"
-  assert_success
-  assert has_branch branch-unmerged
-  assert_output --partial "no merged PR"
-  refute_output --partial "could not reach gh"
 }
 
 @test "an unreachable gh keeps the branch and still exits 0 with the worktree gone" {
@@ -530,21 +505,6 @@ swt() {
   assert_output --partial "deleted branch branch-stalewt"
   run git -C "$REPO" worktree list --porcelain
   refute_output --partial "branch-stalewt"
-}
-
-@test "a branch delete that did not take is reported as kept, and still exits 0" {
-  # The delete is trusted by whether the ref went away, not by git's exit status:
-  # a sandboxed delete returns 0 having failed to lock .git/config, so only the
-  # ref says what really happened. An unwritable refs/heads is the inverse.
-  target=$(wt stuckref)
-  gh_says 0 "$(tip_of branch-stuckref) main"
-  chmod 500 "$REPO/.git/refs/heads"
-  run_wr "$REPO" "$target"
-  chmod 700 "$REPO/.git/refs/heads"
-  assert_success
-  assert has_branch branch-stuckref
-  assert_output --partial "did not take"
-  refute_output --partial "deleted branch"
 }
 
 # ------------------------------------------------------------ argument handling

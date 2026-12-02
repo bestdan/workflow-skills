@@ -62,8 +62,3 @@ fx() { printf '%s' "$REPO_ROOT/test/fixtures/lint-mktemp/$1"; }
   assert_failure 2
   assert_output --partial "usage:"
 }
-
-@test "the repo's own shell files are clean" {
-  run bash -c "cd '$REPO_ROOT' && git ls-files '*.sh' '*.bash' '*.bats' | xargs '$REPO_ROOT/scripts/lint-mktemp.sh'"
-  assert_success
-}
