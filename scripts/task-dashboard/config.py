@@ -251,6 +251,9 @@ def load(path: "str | os.PathLike[str] | None" = None) -> dict[str, Any]:
         if old in cfg["score"]:
             # Refused, not aliased, as github.fleet is.
             raise ConfigError(f"score.{old} is renamed: use [score.{new}]")
+    if "epic_graph" in cfg:
+        # Refused, not aliased, as github.fleet is.
+        raise ConfigError("epic_graph is renamed: use [initiatives]")
     if not isinstance(cfg["initiatives"], dict):
         raise ConfigError("initiatives must be a table")
     spaces = cfg["initiatives"]["spaces"]
