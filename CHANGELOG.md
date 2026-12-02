@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.241.1] - 2026-12-02
+
+### Fixes
+
+- date the test fixture relative to today [N/A] (#1627) (693b6b23)
+
 ## [2.241.0] - 2026-12-01
 
 ### Features
