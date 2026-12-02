@@ -31,6 +31,10 @@ Three modes, all read-only:
 
 - `shadow` reads the `land-pr.sh --dry-run` comment on each PR merged since
   `--since` and reports the would-land count against the 30 graduation needs.
+  A PR counts when its comment's holds, read with AGENT_LAND taken as on, are
+  empty: the AGENT_LAND hold is dropped, since every shadow comment carries
+  it, and each `check X is pending` hold is replaced by that check's state on
+  the judged head now, because the dry run usually posts before CI finishes.
   For each would-land PR it lists the commits pushed after the head that
   comment judged, and every fix or revert PR merged within 7 days that cites
   it by number. A follow-up is found by its Conventional Commit title
@@ -120,6 +124,9 @@ TIER_HOLDS = (
 LIFECYCLE_HOLDS = ("PR is a draft",)
 VERDICT_RE = re.compile(r"would land: \*\*(yes|no)\*\*")
 HEAD_RE = re.compile(r"dry run on `([0-9a-f]{7,40})`")
+SWITCH_OFF_HOLD = "tier human: AGENT_LAND=off: agent landing is switched off"
+PENDING_RE = re.compile(r"check `([^`]+)` is pending")
+CHECK_RE = re.compile(r"check `([^`]+)` is .+")
 TYPE_RE = re.compile(r"^([a-z]+)(?:\([^)]*\))?!?: ")
 
 
@@ -343,6 +350,46 @@ def retier(repo, p, policy_text):
     return verdict, reasons
 
 
+def _is_switch(reason):
+    """A hold that exists only because AGENT_LAND is off, which shadow assumes on.
+
+    Matched exactly, not by substring: a check or path named for AGENT_LAND
+    lands in a hold too, and dropping that one would count a real hold away.
+    """
+    return reason == SWITCH_OFF_HOLD or reason.startswith(
+        ("cannot read AGENT_LAND", "AGENT_LAND is ")
+    )
+
+
+def settle_pending(repo, p, judged, holds):
+    """Replace each `check X is pending` hold with that check's state now.
+
+    The dry run posts at hand-off, usually before CI finishes, so a pending
+    check there says when the comment was written, not whether the head was
+    green. A check that has since passed drops out; a check that failed, or
+    no longer reports at all, stays a hold.
+    """
+    pending = {m.group(1) for r in holds if (m := PENDING_RE.fullmatch(r))}
+    if not pending or not judged:
+        return holds
+    head = p["headRefOid"] if p["headRefOid"].startswith(judged) else judged
+    statuses = land.read_statuses(repo, head)
+    runs = land.read_check_runs(repo, head)
+    seen = set(statuses) | {r.get("name") or "?" for r in runs}
+    now = {
+        m.group(1): r
+        for r in land.check_holds(statuses, runs, set())
+        if (m := CHECK_RE.fullmatch(r))
+    }
+    out = [r for r in holds if not PENDING_RE.fullmatch(r)]
+    for name in sorted(pending):
+        if name not in seen:
+            out.append(f"check `{name}` is pending")
+        elif name in now:
+            out.append(now[name])
+    return out
+
+
 def later_commits(commits, judged):
     if not judged:
         return None
@@ -383,34 +430,37 @@ def shadow(repo, prs, policy_text):
             continue
         shadowed += 1
         verdict, judged, reasons = parse_comment(comment.get("body") or "")
+        holds = (
+            []
+            if verdict == "yes"
+            else [r for r in reasons if not _is_switch(r) and r not in LIFECYCLE_HOLDS]
+        )
+        try:
+            holds = settle_pending(repo, p, judged, holds)
+        except ReadError as exc:
+            print(f"#{p['number']} unknown  cannot re-read checks: {exc}")
+            continue
         if policy_text is None:
+            # A `no` with no parsed reasons is a comment this script could not
+            # read, not one with nothing holding it.
             would = verdict == "yes" or (
-                verdict == "no"
-                and bool(reasons)
-                and all(r in LIFECYCLE_HOLDS for r in reasons)
+                verdict == "no" and bool(reasons) and not holds
             )
-            why = (
-                ("posted verdict yes" if verdict == "yes" else "held only as a draft")
-                if would
-                else None
-            )
+            if verdict == "yes":
+                why = "posted verdict yes"
+            elif reasons and all(r in LIFECYCLE_HOLDS for r in reasons):
+                why = "held only as a draft"
+            else:
+                why = "no hold besides AGENT_LAND, a draft and settled checks"
         else:
-            other_holds = (
-                []
-                if verdict == "yes"
-                else [
-                    r
-                    for r in reasons
-                    if not r.startswith(TIER_HOLDS) and r not in LIFECYCLE_HOLDS
-                ]
-            )
+            other_holds = [r for r in holds if not r.startswith(TIER_HOLDS)]
             try:
                 tier, tier_reasons = retier(repo, p, policy_text)
             except ReadError as exc:
                 print(f"#{p['number']} unknown  cannot re-tier: {exc}")
                 continue
             would = tier == "auto" and not other_holds and verdict is not None
-            why = f"candidate policy: {tier_reasons[0]}" if would else None
+            why = f"candidate policy: {tier_reasons[0]}"
         if would:
             landing.append((p, judged, why))
 

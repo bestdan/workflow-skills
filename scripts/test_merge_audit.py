@@ -76,6 +76,7 @@ class FakeGh:
     def __init__(self):
         self.prs = []
         self.statuses = {}  # head -> {context: state}
+        self.runs = {}  # head -> [check run]
         self.rules = []  # rule suites
         self.comments = {}  # pr -> [comment]
         self.commits = {}  # pr -> [commit]
@@ -102,6 +103,9 @@ class FakeGh:
                 ),
                 "",
             )
+        if endpoint.endswith("/check-runs"):
+            head = endpoint.split("/commits/")[1].split("/")[0]
+            return 0, json.dumps([{"check_runs": self.runs.get(head, [])}]), ""
         if "rule-suites" in endpoint:
             return 0, json.dumps([self.rules]), ""
         if "/commits/" in endpoint:  # one commit's message, read with --jq
@@ -388,6 +392,62 @@ class ShadowTests(Base):
             ]
         }
         code, lines = self.run_audit("--mode", "shadow")
+        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+
+    def test_posted_holds_that_shadow_assumes_away_or_ci_has_since_settled(self):
+        off = "tier human: AGENT_LAND=off: agent landing is switched off"
+        pending = "check `gate` is pending"
+        passed = {"name": "gate", "status": "completed", "conclusion": "success"}
+        failed = {"name": "gate", "status": "completed", "conclusion": "failure"}
+        rows = [
+            ("only AGENT_LAND", [off], [], {}, 1),
+            ("pending check since passed", [off, pending], [passed], {}, 1),
+            ("pending check since failed", [off, pending], [failed], {}, 0),
+            ("pending check no longer reports", [off, pending], [], {}, 0),
+            (
+                "pending status since passed",
+                [off, pending],
+                [],
+                {"gate": "success"},
+                1,
+            ),
+            ("pending status since failed", [off, pending], [], {"gate": "failure"}, 0),
+            (
+                "a real tier hold beside AGENT_LAND",
+                [off, "tier human: README.md matches no auto glob"],
+                [],
+                {},
+                0,
+            ),
+            (
+                "a failed check whose name contains AGENT_LAND",
+                [off, "check `AGENT_LAND-lint` is failure"],
+                [],
+                {},
+                0,
+            ),
+            ("a no with no parsed reasons", [], [], {}, 0),
+        ]
+        for label, reasons, runs, statuses, want in rows:
+            with self.subTest(label):
+                self.fake.prs = [pr(60, "2026-11-02T10:00:00Z")]
+                self.fake.comments = {60: [lander_comment("no", sha(60), reasons)]}
+                self.fake.commits = {60: [{"sha": sha(60), "commit": {"message": "x"}}]}
+                self.fake.runs = {sha(60): runs}
+                self.fake.statuses = {sha(60): statuses}
+                _, lines = self.run_audit("--mode", "shadow")
+                self.assertEqual(
+                    lines[-1], f"AUDIT: shadow shadowed=1 would-land={want}/30"
+                )
+
+    def test_unreadable_checks_on_a_pending_hold_are_unknown(self):
+        self.fake.prs = [pr(60, "2026-11-02T10:00:00Z")]
+        self.fake.comments = {
+            60: [lander_comment("no", sha(60), ["check `gate` is pending"])]
+        }
+        self.fake.fail = {"check-runs"}
+        _, lines = self.run_audit("--mode", "shadow")
+        self.assertIn("#60 unknown  cannot re-read checks:", lines[0])
         self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
 
     def _sized_pr(self):
