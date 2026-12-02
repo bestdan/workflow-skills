@@ -55,12 +55,11 @@ Three modes, all read-only:
   tiers it `auto` with AGENT_LAND on, its merged head carries `co-review`
   `success`, and every check on that head is green. An eligible PR is `clean`
   when nothing was pushed after the first head that carried `co-review`
-  success, apart from commits whose message names co-review (a round applying
-  its findings), and no fix or
-  revert PR cites it within 7 days. Otherwise it is `owner-call`, listed with
-  each later commit and follow-up, and counts only once the owner rules them
-  harmless. Only `clean` PRs reach the would-land count. Ineligible PRs are
-  counted by reason, not listed.
+  success, apart from commits a co-review round made to apply its findings,
+  and no fix or revert PR cites it within 7 days. Otherwise it is
+  `owner-call`, listed with each later commit and follow-up, and counts only
+  once the owner rules them harmless. Only `clean` PRs reach the would-land
+  count. Ineligible PRs are counted by reason, not listed.
 
 - `landed` lists every PR merged since `--since` whose merge commit carries
   the `Landed-by: land-pr.sh` trailer, with each follow-up fix or revert found
@@ -79,7 +78,7 @@ Usage:
 Ends with one summary line: `AUDIT: review merged=N lacking=M owner=O
 bypass=B ungated=U unknown=K`, `AUDIT: shadow shadowed=S would-land=W/30`,
 `AUDIT: landed landed=L followed-up=F unlabeled=U unknown=K`, or
-`AUDIT: backfill clean=C owner-call=O would-land=C/30`.
+`AUDIT: backfill clean=C owner-call=O unknown=K would-land=C/30`.
 Exit 0 for any finding, 1 when the merged-PR list cannot be read, 2 for a
 usage error. A read error on one PR is reported against that PR, never a crash.
 
@@ -138,10 +137,13 @@ LIFECYCLE_HOLDS = ("PR is a draft",)
 VERDICT_RE = re.compile(r"would land: \*\*(yes|no)\*\*")
 HEAD_RE = re.compile(r"dry run on `([0-9a-f]{7,40})`")
 SWITCH_OFF_HOLD = "tier human: AGENT_LAND=off: agent landing is switched off"
-# A commit from a co-review round applying its findings names co-review in its
-# headline or body ("Apply co-review fixes", "Co-review round 1: ..."). Such a
-# commit is the review loop at work, not a change made after review.
-CO_REVIEW_FIX_RE = re.compile(r"co-review", re.IGNORECASE)
+# A commit from a co-review round applying its findings says so ("Apply
+# co-review fixes", "Co-review round 1", or a body line opening "Co-review:").
+# Such a commit is the review loop at work, not a change made after review. A
+# bare mention, such as a `fix(co-review):` scope, is not.
+CO_REVIEW_FIX_RE = re.compile(
+    r"\bco-review (?:fix(?:es)?|round)\b|^co-review:", re.IGNORECASE | re.MULTILINE
+)
 PENDING_RE = re.compile(r"check `([^`]+)` is pending")
 CHECK_RE = re.compile(r"check `([^`]+)` is .+")
 TYPE_RE = re.compile(r"^([a-z]+)(?:\([^)]*\))?!?: ")
@@ -587,13 +589,14 @@ def backfill_verdict(repo, p, prs, policy_text):
 
 
 def backfill(repo, prs, policy_text):
-    counts = {"clean": 0, "owner-call": 0}
+    counts = {"clean": 0, "owner-call": 0, "unknown": 0}
     ineligible: dict = {}
     for p in prs:
         try:
             kind, notes = backfill_verdict(repo, p, prs, policy_text)
         except ReadError as exc:
             print(f"#{p['number']} unknown  {exc}")
+            counts["unknown"] += 1
             continue
         if kind.startswith("ineligible"):
             ineligible[kind] = ineligible.get(kind, 0) + 1
@@ -606,6 +609,7 @@ def backfill(repo, prs, policy_text):
         print(f"{n} {why}")
     print(
         f"AUDIT: backfill clean={counts['clean']} owner-call={counts['owner-call']} "
+        f"unknown={counts['unknown']} "
         f"would-land={counts['clean']}/{GRADUATION}"
     )
 

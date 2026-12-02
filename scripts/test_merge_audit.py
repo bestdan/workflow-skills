@@ -613,7 +613,8 @@ class BackfillTests(Base):
             return {"sha": s, "commit": {"message": message}}
 
         rows = [
-            # (label, path, head co-review, head run, commits, follow-up, summary)
+            # (label, path, head co-review, head run, commits, follow-up,
+            #  unreadable endpoint, summary, a line the output must carry)
             (
                 "clean",
                 "scripts/a.py",
@@ -621,10 +622,12 @@ class BackfillTests(Base):
                 green,
                 [commit(head, "fix: tidy")],
                 False,
-                "clean=1 owner-call=0 would-land=1/30",
+                None,
+                "clean=1 owner-call=0 unknown=0 would-land=1/30",
+                "#70 clean",
             ),
             (
-                "a commit naming co-review in its body is still clean",
+                "a round's commit with a Co-review: body line is still clean",
                 "scripts/a.py",
                 "success",
                 green,
@@ -633,7 +636,34 @@ class BackfillTests(Base):
                     commit(head, "fix: keep it a bool\n\nCo-review: it held a path."),
                 ],
                 False,
-                "clean=1 owner-call=0 would-land=1/30",
+                None,
+                "clean=1 owner-call=0 unknown=0 would-land=1/30",
+                "#70 clean",
+            ),
+            (
+                "an Apply co-review fixes commit is still clean",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(first, "fix: tidy"), commit(head, "Apply co-review fixes")],
+                False,
+                None,
+                "clean=1 owner-call=0 unknown=0 would-land=1/30",
+                "#70 clean",
+            ),
+            (
+                "a co-review scope alone is an owner call",
+                "scripts/a.py",
+                "success",
+                green,
+                [
+                    commit(first, "fix: tidy"),
+                    commit(head, "fix(co-review): drop the gate"),
+                ],
+                False,
+                None,
+                "clean=0 owner-call=1 unknown=0 would-land=0/30",
+                f"    after review passed: {head[:7]} fix(co-review): drop the gate",
             ),
             (
                 "any other commit after review passed is an owner call",
@@ -642,7 +672,9 @@ class BackfillTests(Base):
                 green,
                 [commit(first, "fix: tidy"), commit(head, "reword the error")],
                 False,
-                "clean=0 owner-call=1 would-land=0/30",
+                None,
+                "clean=0 owner-call=1 unknown=0 would-land=0/30",
+                f"    after review passed: {head[:7]} reword the error",
             ),
             (
                 "a follow-up fix is an owner call",
@@ -651,7 +683,9 @@ class BackfillTests(Base):
                 green,
                 [commit(head, "fix: tidy")],
                 True,
-                "clean=0 owner-call=1 would-land=0/30",
+                None,
+                "clean=0 owner-call=1 unknown=0 would-land=0/30",
+                "    follow-up #80: fix(scripts): undo",
             ),
             (
                 "no co-review success on the merged head",
@@ -660,7 +694,9 @@ class BackfillTests(Base):
                 green,
                 [commit(head, "fix: tidy")],
                 False,
-                "clean=0 owner-call=0 would-land=0/30",
+                None,
+                "clean=0 owner-call=0 unknown=0 would-land=0/30",
+                "1 ineligible: no co-review success on the merged head",
             ),
             (
                 "a red check on the merged head",
@@ -669,7 +705,9 @@ class BackfillTests(Base):
                 red,
                 [commit(head, "fix: tidy")],
                 False,
-                "clean=0 owner-call=0 would-land=0/30",
+                None,
+                "clean=0 owner-call=0 unknown=0 would-land=0/30",
+                "1 ineligible: checks on the merged head not green",
             ),
             (
                 "not auto under the policy",
@@ -678,10 +716,23 @@ class BackfillTests(Base):
                 green,
                 [commit(head, "fix: tidy")],
                 False,
-                "clean=0 owner-call=0 would-land=0/30",
+                None,
+                "clean=0 owner-call=0 unknown=0 would-land=0/30",
+                "1 ineligible: not auto",
+            ),
+            (
+                "an unreadable read is unknown, not a crash",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(head, "fix: tidy")],
+                False,
+                "/commits",
+                "clean=0 owner-call=0 unknown=1 would-land=0/30",
+                "#70 unknown",
             ),
         ]
-        for label, path, review, run, commits, follow, summary in rows:
+        for label, path, review, run, commits, follow, bad, summary, line in rows:
             with self.subTest(label):
                 self.fake.prs = [pr(70, "2026-11-02T10:00:00Z", head=head)]
                 if follow:
@@ -717,12 +768,13 @@ class BackfillTests(Base):
                 }
                 self.fake.runs = {head: [run]}
                 self.fake.commits = {70: commits}
+                self.fake.fail = {bad} if bad else set()
                 _, lines = self.run_backfill()
                 self.assertEqual(lines[-1], f"AUDIT: backfill {summary}")
-                if "owner call" in label:
-                    self.assertTrue(
-                        any(line.startswith("    ") for line in lines), lines
-                    )
+                if line.startswith("#70 "):
+                    self.assertTrue(lines[0].startswith(line), lines)
+                else:
+                    self.assertIn(line, lines)
 
 
 class UsageTests(Base):
