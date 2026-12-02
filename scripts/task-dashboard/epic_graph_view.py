@@ -7,7 +7,7 @@ each level is its own page; the facts come from epic_initiatives.build() and
 epic_graph.build(), and this module only draws them.
 
 With no parameters the page shows the initiative cards, grouped by the
-configured `[epic_graph] spaces` and then "Other spaces", most open tasks
+configured `[initiatives] spaces` and then "Other spaces", most open tasks
 first within each group, and a last "No initiative" card holding the epics no
 initiative holds. `?initiative=<KEY>` (`none` for that last card) shows its
 epics, and `?epic=<KEY>` that epic's graph; each card links one level down.
@@ -183,7 +183,7 @@ def _overview(m: views.Mirror, groups: list[dict[str, Any]], window: int) -> str
     scale = max(_rollup(g["epics"])["total"] for g in groups)
     kept = _kept(m.query, "initiative", "epic")
     out = []
-    for title, members in _by_space(m.cfg["epic_graph"], groups):
+    for title, members in _by_space(m.cfg["initiatives"], groups):
         cards = "".join(_ini_card(m, g, scale, window, kept) for g in members)
         head = (
             f'<h2 class="eg-group">{_e(title)} ({len(members)})</h2>' if title else ""

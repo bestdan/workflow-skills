@@ -385,11 +385,15 @@ class ConfigTests(TmpCase):
                 "jira.backend must be one of auto, acli, twg", str(cm.exception)
             )
 
-    def test_epic_graph_spaces_are_validated(self):
+    def test_initiatives_spaces_are_validated(self):
         for body, want in (
-            ('epic_graph = "GDNC"', "epic_graph must be a table"),
-            ('[epic_graph]\nspaces = "GDNC"', "epic_graph.spaces must be a list"),
-            ("[epic_graph]\nspace_names = { IP = 3 }", "epic_graph.space_names"),
+            ('initiatives = "GDNC"', "initiatives must be a table"),
+            ('[initiatives]\nspaces = "GDNC"', "initiatives.spaces must be a list"),
+            ("[initiatives]\nspace_names = { IP = 3 }", "initiatives.space_names"),
+            (
+                '[epic_graph]\nspaces = ["GDNC"]',
+                "epic_graph is renamed: use [initiatives]",
+            ),
         ):
             p = self.write_config(f"{body}\n\n[jira]\nenabled = false\n")
             with self.assertRaises(config.ConfigError, msg=body) as cm:
