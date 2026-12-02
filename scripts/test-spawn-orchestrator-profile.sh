@@ -1044,19 +1044,6 @@ else
   bad "launch: smoke-test ordered before detach" "smoke@$smoke_ln detach@$detach_ln"
 fi
 
-# --- smoke_test invariant: must use the REAL flag set (--verbose + stream-json) -
-# so it can't green-light an invocation the real launch rejects. Grepped from
-# source since smoke-test execs claude for real and can't run offline here.
-smoke_src="$(sed -n '/^smoke_test()/,/^}/p' "$SCRIPT")"
-have "smoke-test: uses --verbose" '--verbose' "$smoke_src"
-have "smoke-test: uses --output-format stream-json" '--output-format stream-json' "$smoke_src"
-# The stream-json assertion must read $out with a here-string. Piped into a
-# `grep -q`, the early-exiting grep SIGPIPEs the writer once $out outgrows the
-# pipe buffer, and pipefail then fails a healthy smoke test as 141. Comments are
-# stripped first so the prose explaining that rule cannot trip the rule.
-smoke_code="$(grep -v '^[[:space:]]*#' <<<"$smoke_src")"
-lack "smoke-test: stream-json check does not pipe into grep" '| grep' "$smoke_code"
-
 # --- smoke_test: a turn spent on a tool call is not a dead credential ----------
 # `claude -p 'ok' --max-turns 1` exits 1 when the model spends its one turn on a
 # tool call, with a result line of subtype error_max_turns. That run had a live
@@ -1067,7 +1054,7 @@ lack "smoke-test: stream-json check does not pipe into grep" '| grep' "$smoke_co
 # is not a contract, so maxturns uses the real order and maxturns_typefirst the
 # other one, and the smoke must pass both.
 SMK="$BASE/smoke-stubs"
-for case in maxturns maxturns_typefirst maxturns_otherexit noauth crash healthy; do
+for case in maxturns maxturns_typefirst maxturns_otherexit noauth crash healthy argv large; do
   mkdir -p "$SMK/$case"
   printf '#!/bin/sh\nshift 2\nexec "$@"\n' >"$SMK/$case/sandbox-exec"
 done
@@ -1107,6 +1094,29 @@ cat >"$SMK/healthy/claude" <<'EOF'
 #!/bin/sh
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
 EOF
+# Records its argv one bracketed argument after another, so the smoke's flags
+# are read from the call claude actually received. The smoke must pass
+# --verbose and --output-format stream-json, as the real launch does, or it can
+# green-light an invocation the launch rejects.
+cat >"$SMK/argv/claude" <<EOF
+#!/bin/sh
+for a in "\$@"; do printf '[%s]' "\$a"; done >"$SMK/argv/argv.log"
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+EOF
+# Healthy stream-json far larger than a pipe buffer (64 KB on macOS), with the
+# matching line first. A check that pipes this into `grep -q` sees grep exit on
+# line one, the writer die of SIGPIPE, and pipefail fail the smoke as 141.
+cat >"$SMK/large/claude" <<'EOF'
+#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"s"}'
+pad=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+i=0
+while [ "$i" -lt 2560 ]; do
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$pad"
+  i=$((i + 1))
+done
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+EOF
 chmod +x "$SMK"/*/claude "$SMK"/*/sandbox-exec
 smoke_run() { # case — the smoke's output, then its exit code on the last line
   local o c=0
@@ -1131,6 +1141,14 @@ have "smoke-test: the error exit refuses to detach" 'not detaching' "$smk"
 smk="$(smoke_run healthy)"
 have "smoke-test: a healthy exit-0 stream still passes" 'smoke-test OK' "$smk"
 lack "smoke-test: a healthy exit-0 pass carries no max-turns note" 'smoke-test OK (' "$smk"
+smk="$(smoke_run argv)"
+have "smoke-test: the argv-recording stub passes" 'smoke-test OK' "$smk"
+smk_argv="$(cat "$SMK/argv/argv.log" 2>/dev/null)"
+have "smoke-test: claude is called with --verbose" '[--verbose]' "$smk_argv"
+have "smoke-test: claude is called with --output-format stream-json" \
+  '[--output-format][stream-json]' "$smk_argv"
+smk="$(smoke_run large)"
+have "smoke-test: a healthy stream larger than a pipe buffer still passes" 'smoke-test OK' "$smk"
 
 # shellcheck source=scripts/lib/spawn-orchestrator-test-epilogue.sh
 . "$SO_LIB/spawn-orchestrator-test-epilogue.sh"
