@@ -312,7 +312,7 @@ mkdir -p "$NO/wd/.auto-pilot"
 if [ -f "$NO/p.json" ]; then
   nlaunch plain >/dev/null 2>&1
   : >"$NO/nono.calls"
-  bash "$NO/plain.sh" >/dev/null 2>&1
+  env -u CLAUDE_CODE_OAUTH_TOKEN bash "$NO/plain.sh" >/dev/null 2>&1
   calls="$(cat "$NO/nono.calls" 2>/dev/null)"
   have "nono wrapper: runs the pinned nono under the profile" "argv=run --silent --profile $NO/p.json -- $BIN -p run the graph" "$calls"
   have "nono wrapper: the jail gets the profile's own TMPDIR" "tmp=$NTMP " "$calls"

@@ -1336,5 +1336,17 @@ have "heartbeat: a resumed run's old beat is a STALL again" 'heartbeat=stale' \
 rm -f "$HB/.auto-pilot/orchestrator.done"
 mv "$HB/.auto-pilot/RUN.md.bak" "$HB/.auto-pilot/RUN.md"
 
+# --- the wake start is stamped before claude runs (task 15) --------------------
+# Text, because the freshness compare is -ge in whole seconds and a stub claude
+# finishes inside the stamp's second, so no run observes a stamp moved below it.
+lbody15="$(cat "$BASE/launch.sh" 2>/dev/null)"
+wake_ln="$(printf '%s\n' "$lbody15" | grep -n 'wake=$(date' | head -1 | cut -d: -f1)"
+sbx15_ln="$(printf '%s\n' "$lbody15" | grep -n '^sandbox-exec -f' | head -1 | cut -d: -f1)"
+if [ -n "$wake_ln" ] && [ -n "$sbx15_ln" ] && [ "$wake_ln" -lt "$sbx15_ln" ]; then
+  ok "launch: the wake start is stamped BEFORE claude runs (else every declaration reads stale)"
+else
+  bad "launch: the wake start is stamped BEFORE claude runs" "wake@$wake_ln sandbox@$sbx15_ln"
+fi
+
 # shellcheck source=scripts/lib/spawn-orchestrator-test-epilogue.sh
 . "$SO_LIB/spawn-orchestrator-test-epilogue.sh"

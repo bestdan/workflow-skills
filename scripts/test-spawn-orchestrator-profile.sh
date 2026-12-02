@@ -809,7 +809,9 @@ fi
 have "settings: --allow-local-binding sets true" '"allowLocalBinding":true' "$(cat "$BASE/lb.json" 2>/dev/null)"
 
 # --- write-launch: launch script + plist generation (task 3) ------------------
-# The prelude's fixture bundle already rendered $BASE/launch.sh with defaults.
+# scripts/lib/spawn-orchestrator-test-prelude.sh already rendered
+# $BASE/launch.sh with no --park-limit or --pause-exempt-max, so it shows the
+# defaults; the one explicit-value render is further down.
 lbody="$(cat "$BASE/launch.sh" 2>/dev/null)"
 # Text, because every wrapper run's stub claude ignores its argv: no run sees
 # the prompt, the permission mode, the settings file or the flag order.
@@ -827,14 +829,27 @@ fi
 # --park-limit is observed. Asserted PER LINE, never against the whole body:
 # the flag appears on both the supervisor-scan and supervisor-check lines, so a
 # body-wide match passes with it dropped from either one (and supervisor-scan,
-# above the gate, is the only park-storm alarm path on a gated wake). An
-# explicit value is the "real launch" case below.
+# above the gate, is the only park-storm alarm path on a gated wake).
 lscan="$(printf '%s\n' "$lbody" | grep 'supervisor-scan' || true)"
 lchk="$(printf '%s\n' "$lbody" | grep 'supervisor-check' || true)"
 have "launch: supervisor-scan defaults --park-limit to 3" '--park-limit 3' "$lscan"
 have "launch: supervisor-check defaults --park-limit to 3" '--park-limit 3' "$lchk"
 # Text, because no wrapper run waits out the 6h default pause-exempt cap.
 have "launch: supervisor-scan defaults --pause-exempt-max to 21600" '--pause-exempt-max 21600' "$lscan"
+# One render with both explicit values, asserted per line for the same reason.
+# --park-limit belongs on both lines; --pause-exempt-max only on supervisor-scan,
+# because the cap is enforced above the gate, where supervisor-check never runs.
+"$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
+  --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.pl --claude-bin "$BIN" \
+  --path "$LAUNCH_PATH" --tmpdir "$BASE/root/wt/tmp" --park-limit 7 --pause-exempt-max 90 \
+  --out-script "$BASE/pl.sh" --out-plist "$BASE/pl.plist" >/dev/null 2>&1
+plbody="$(cat "$BASE/pl.sh" 2>/dev/null)"
+pscan="$(printf '%s\n' "$plbody" | grep 'supervisor-scan' || true)"
+pchk="$(printf '%s\n' "$plbody" | grep 'supervisor-check' || true)"
+have "launch: --park-limit threaded into supervisor-scan" '--park-limit 7' "$pscan"
+have "launch: --park-limit threaded into supervisor-check" '--park-limit 7' "$pchk"
+have "launch: --pause-exempt-max threaded into supervisor-scan" '--pause-exempt-max 90' "$pscan"
+lack "launch: supervisor-check never receives --pause-exempt-max" '--pause-exempt-max' "$pchk"
 # fail-closed: garbage --pause-exempt-max is refused, and nothing is written.
 pembad="$("$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
   --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.pembad --claude-bin "$BIN" \
