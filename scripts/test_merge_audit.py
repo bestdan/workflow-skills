@@ -597,6 +597,131 @@ class LandedTests(Base):
         self.assertTrue(lines[-1].endswith("unknown=1"))
 
 
+class BackfillTests(Base):
+    def run_backfill(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False) as fh:
+            fh.write(POLICY_300)
+        self.addCleanup(Path(fh.name).unlink)
+        return self.run_audit("--mode", "backfill", "--policy", fh.name)
+
+    def test_each_verdict_after_the_fact(self):
+        green = {"name": "gate", "status": "completed", "conclusion": "success"}
+        red = {"name": "gate", "status": "completed", "conclusion": "failure"}
+        first, head = sha(71), sha(72)
+
+        def commit(s, message):
+            return {"sha": s, "commit": {"message": message}}
+
+        rows = [
+            # (label, path, head co-review, head run, commits, follow-up, summary)
+            (
+                "clean",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(head, "fix: tidy")],
+                False,
+                "clean=1 owner-call=0 would-land=1/30",
+            ),
+            (
+                "a co-review fix after review passed is still clean",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(first, "fix: tidy"), commit(head, "Apply co-review fixes")],
+                False,
+                "clean=1 owner-call=0 would-land=1/30",
+            ),
+            (
+                "any other commit after review passed is an owner call",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(first, "fix: tidy"), commit(head, "reword the error")],
+                False,
+                "clean=0 owner-call=1 would-land=0/30",
+            ),
+            (
+                "a follow-up fix is an owner call",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(head, "fix: tidy")],
+                True,
+                "clean=0 owner-call=1 would-land=0/30",
+            ),
+            (
+                "no co-review success on the merged head",
+                "scripts/a.py",
+                "pending",
+                green,
+                [commit(head, "fix: tidy")],
+                False,
+                "clean=0 owner-call=0 would-land=0/30",
+            ),
+            (
+                "a red check on the merged head",
+                "scripts/a.py",
+                "success",
+                red,
+                [commit(head, "fix: tidy")],
+                False,
+                "clean=0 owner-call=0 would-land=0/30",
+            ),
+            (
+                "not auto under the policy",
+                "skills/x/SKILL.md",
+                "success",
+                green,
+                [commit(head, "fix: tidy")],
+                False,
+                "clean=0 owner-call=0 would-land=0/30",
+            ),
+        ]
+        for label, path, review, run, commits, follow, summary in rows:
+            with self.subTest(label):
+                self.fake.prs = [pr(70, "2026-11-02T10:00:00Z", head=head)]
+                if follow:
+                    self.fake.prs.append(
+                        pr(
+                            80,
+                            "2026-11-04T10:00:00Z",
+                            title="fix(scripts): undo",
+                            body="Fixes #70.",
+                        )
+                    )
+                self.fake.files = {
+                    70: [
+                        {
+                            "filename": path,
+                            "additions": 5,
+                            "deletions": 0,
+                            "status": "modified",
+                        }
+                    ],
+                    80: [
+                        {
+                            "filename": "scripts/a.py",
+                            "additions": 1,
+                            "deletions": 0,
+                            "status": "modified",
+                        }
+                    ],
+                }
+                self.fake.statuses = {
+                    first: {"co-review": "success"},
+                    head: {"co-review": review},
+                }
+                self.fake.runs = {head: [run]}
+                self.fake.commits = {70: commits}
+                _, lines = self.run_backfill()
+                self.assertEqual(lines[-1], f"AUDIT: backfill {summary}")
+                if "owner call" in label:
+                    self.assertTrue(
+                        any(line.startswith("    ") for line in lines), lines
+                    )
+
+
 class UsageTests(Base):
     def test_bad_since_and_policy_outside_shadow_are_usage_errors(self):
         for argv in (
@@ -624,6 +749,7 @@ class UsageTests(Base):
                 "/nonexistent/x.json",
             ],
             ["--repo", "widgets", "--since", SINCE, "--mode", "review"],
+            ["--repo", REPO, "--since", SINCE, "--mode", "backfill"],
         ):
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as cm:
