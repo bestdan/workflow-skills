@@ -50,6 +50,17 @@ Three modes, all read-only:
   in its life, not whether the lander judged it well. Without `--policy`, a
   `no` whose only hold is the draft counts as would-land.
 
+- `backfill` judges every PR merged since `--since` after the fact, shadowed or
+  not, for the graduation count. A PR is eligible when `--policy` (required)
+  tiers it `auto` with AGENT_LAND on, its merged head carries `co-review`
+  `success`, and every check on that head is green. An eligible PR is `clean`
+  when nothing was pushed after the first head that carried `co-review`
+  success, apart from commits a co-review round made to apply its findings,
+  and no fix or revert PR cites it within 7 days. Otherwise it is
+  `owner-call`, listed with each later commit and follow-up, and counts only
+  once the owner rules them harmless. Only `clean` PRs reach the would-land
+  count. Ineligible PRs are counted by reason, not listed.
+
 - `landed` lists every PR merged since `--since` whose merge commit carries
   the `Landed-by: land-pr.sh` trailer, with each follow-up fix or revert found
   by the same rule as `shadow`'s. `/revert-landing` titles its revert so that
@@ -61,12 +72,13 @@ Three modes, all read-only:
 
 Usage:
   python3 scripts/merge-audit.py --repo <owner/name> --since YYYY-MM-DD \
-    --mode review|shadow|landed [--policy <file>] [--owner <login>] \
+    --mode review|shadow|landed|backfill [--policy <file>] [--owner <login>] \
     [--rule-suites <file>]
 
 Ends with one summary line: `AUDIT: review merged=N lacking=M owner=O
-bypass=B ungated=U unknown=K`, `AUDIT: shadow shadowed=S would-land=W/30`, or
-`AUDIT: landed landed=L followed-up=F unlabeled=U unknown=K`.
+bypass=B ungated=U unknown=K`, `AUDIT: shadow shadowed=S would-land=W/30`,
+`AUDIT: landed landed=L followed-up=F unlabeled=U unknown=K`, or
+`AUDIT: backfill clean=C owner-call=O unknown=K would-land=C/30`.
 Exit 0 for any finding, 1 when the merged-PR list cannot be read, 2 for a
 usage error. A read error on one PR is reported against that PR, never a crash.
 
@@ -125,6 +137,13 @@ LIFECYCLE_HOLDS = ("PR is a draft",)
 VERDICT_RE = re.compile(r"would land: \*\*(yes|no)\*\*")
 HEAD_RE = re.compile(r"dry run on `([0-9a-f]{7,40})`")
 SWITCH_OFF_HOLD = "tier human: AGENT_LAND=off: agent landing is switched off"
+# A commit from a co-review round applying its findings says so ("Apply
+# co-review fixes", "Co-review round 1", or a body line opening "Co-review:").
+# Such a commit is the review loop at work, not a change made after review. A
+# bare mention, such as a `fix(co-review):` scope, is not.
+CO_REVIEW_FIX_RE = re.compile(
+    r"\bco-review (?:fix(?:es)?|round)\b|^co-review:", re.IGNORECASE | re.MULTILINE
+)
 PENDING_RE = re.compile(r"check `([^`]+)` is pending")
 CHECK_RE = re.compile(r"check `([^`]+)` is .+")
 TYPE_RE = re.compile(r"^([a-z]+)(?:\([^)]*\))?!?: ")
@@ -531,12 +550,81 @@ def landed(repo, prs):
     )
 
 
+def backfill_verdict(repo, p, prs, policy_text):
+    """(kind, notes) for one merged PR judged after the fact.
+
+    kind is `clean`, `owner-call` (counts only once the owner rules the notes
+    harmless), or `ineligible: <why>`.
+    """
+    tier, _ = retier(repo, p, policy_text)
+    if tier != "auto":
+        return "ineligible: not auto", []
+    head = p["headRefOid"]
+    statuses = land.read_statuses(repo, head)
+    if statuses.get(land.CO_REVIEW) != "success":
+        return "ineligible: no co-review success on the merged head", []
+    if land.check_holds(statuses, land.read_check_runs(repo, head), set()):
+        return "ineligible: checks on the merged head not green", []
+    commits = read_commits(repo, p["number"])
+    first_green = next(
+        (
+            i
+            for i, c in enumerate(commits)
+            if c["sha"] == head
+            or land.read_statuses(repo, c["sha"]).get(land.CO_REVIEW) == "success"
+        ),
+        len(commits) - 1,
+    )
+    notes = []
+    for c in commits[first_green + 1 :]:
+        message = (c.get("commit") or {}).get("message") or ""
+        if not CO_REVIEW_FIX_RE.search(message):
+            headline = message.splitlines()[:1]
+            text = headline[0] if headline else ""
+            notes.append(f"after review passed: {c['sha'][:7]} {text}")
+    notes += [
+        f"follow-up #{q['number']}: {q.get('title', '')}" for q in follow_ups(p, prs)
+    ]
+    return ("owner-call" if notes else "clean"), notes
+
+
+def backfill(repo, prs, policy_text):
+    counts = {"clean": 0, "owner-call": 0, "unknown": 0}
+    ineligible: dict = {}
+    for p in prs:
+        try:
+            kind, notes = backfill_verdict(repo, p, prs, policy_text)
+        except ReadError as exc:
+            print(f"#{p['number']} unknown  {exc}")
+            counts["unknown"] += 1
+            continue
+        if kind.startswith("ineligible"):
+            ineligible[kind] = ineligible.get(kind, 0) + 1
+            continue
+        counts[kind] += 1
+        print(f"#{p['number']} {kind} — {p.get('title', '')}")
+        for note in notes:
+            print(f"    {note}")
+    for why, n in sorted(ineligible.items()):
+        print(f"{n} {why}")
+    print(
+        f"AUDIT: backfill clean={counts['clean']} owner-call={counts['owner-call']} "
+        f"unknown={counts['unknown']} "
+        f"would-land={counts['clean']}/{GRADUATION}"
+    )
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--repo", required=True, help="owner/name")
     p.add_argument("--since", required=True, help="YYYY-MM-DD, merged on or after")
-    p.add_argument("--mode", required=True, choices=("review", "shadow", "landed"))
-    p.add_argument("--policy", help="shadow only: a candidate merge-policy.yml")
+    p.add_argument(
+        "--mode", required=True, choices=("review", "shadow", "landed", "backfill")
+    )
+    p.add_argument(
+        "--policy",
+        help="shadow and backfill: a candidate merge-policy.yml (backfill requires it)",
+    )
     p.add_argument(
         "--owner",
         help="review only: the login whose bypass is expected (default: the repo owner)",
@@ -552,8 +640,10 @@ def main(argv=None):
         dt.date.fromisoformat(args.since)
     except ValueError:
         p.error("--since must be YYYY-MM-DD")
-    if args.policy and args.mode != "shadow":
-        p.error("--policy applies to --mode shadow only")
+    if args.policy and args.mode not in ("shadow", "backfill"):
+        p.error("--policy applies to --mode shadow and backfill only")
+    if args.mode == "backfill" and not args.policy:
+        p.error("--mode backfill needs --policy")
     if args.owner and args.mode != "review":
         p.error("--owner applies to --mode review only")
     if args.rule_suites and args.mode != "review":
@@ -582,6 +672,8 @@ def main(argv=None):
         )
     elif args.mode == "landed":
         landed(args.repo, prs)
+    elif args.mode == "backfill":
+        backfill(args.repo, prs, policy_text)
     else:
         shadow(args.repo, prs, policy_text)
     return 0
