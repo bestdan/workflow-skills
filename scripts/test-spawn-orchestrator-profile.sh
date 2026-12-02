@@ -1095,8 +1095,9 @@ cat >"$SMK/healthy/claude" <<'EOF'
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
 EOF
 # Records its argv one bracketed argument after another, so the smoke's flags
-# are read from the call claude actually received. It must match the real
-# launch's flags, or the smoke can green-light an invocation the launch rejects.
+# are read from the call claude actually received. The smoke must pass
+# --verbose and --output-format stream-json, as the real launch does, or it can
+# green-light an invocation the launch rejects.
 cat >"$SMK/argv/claude" <<EOF
 #!/bin/sh
 for a in "\$@"; do printf '[%s]' "\$a"; done >"$SMK/argv/argv.log"
@@ -1141,6 +1142,7 @@ smk="$(smoke_run healthy)"
 have "smoke-test: a healthy exit-0 stream still passes" 'smoke-test OK' "$smk"
 lack "smoke-test: a healthy exit-0 pass carries no max-turns note" 'smoke-test OK (' "$smk"
 smk="$(smoke_run argv)"
+have "smoke-test: the argv-recording stub passes" 'smoke-test OK' "$smk"
 smk_argv="$(cat "$SMK/argv/argv.log" 2>/dev/null)"
 have "smoke-test: claude is called with --verbose" '[--verbose]' "$smk_argv"
 have "smoke-test: claude is called with --output-format stream-json" \
