@@ -171,7 +171,10 @@ fi
 sd_pair() { # <name> <unit> <interval> <script>
   local argv
   argv="$(cat "$STUB_SYSTEMD_RUN_LOG")"
+  have "$1: the pair runs under the user manager" "--user " "$argv"
   have "$1: the pair is the unit $2" "--unit=$2 " "$argv"
+  have "$1: the pair is described as the orchestrator" "--description=auto-pilot orchestrator $2 " "$argv"
+  have "$1: a finished or failed unit is collected" "--property=CollectMode=inactive-or-failed " "$argv"
   have "$1: the first wake is now" "--on-active=0 " "$argv"
   have "$1: later wakes come $3 after each ends" "--on-unit-inactive=$3 " "$argv"
   case "$argv" in
