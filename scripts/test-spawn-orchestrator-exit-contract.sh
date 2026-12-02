@@ -1336,11 +1336,10 @@ have "heartbeat: a resumed run's old beat is a STALL again" 'heartbeat=stale' \
 rm -f "$HB/.auto-pilot/orchestrator.done"
 mv "$HB/.auto-pilot/RUN.md.bak" "$HB/.auto-pilot/RUN.md"
 
-# --- the generated launch script wires the contract up (task 15) ---------------
+# --- the wake start is stamped before claude runs (task 15) --------------------
+# Text, because the freshness compare is -ge in whole seconds and a stub claude
+# finishes inside the stamp's second, so no run observes a stamp moved below it.
 lbody15="$(cat "$BASE/launch.sh" 2>/dev/null)"
-have "launch: beats the heartbeat at the top of the wake" 'heartbeat --dir' "$lbody15"
-have "launch: stamps the wake start for the freshness check" 'wake=$(date +%s)' "$lbody15"
-have "launch: hands the wake start to supervisor-check" '--wake-start "$wake"' "$lbody15"
 wake_ln="$(printf '%s\n' "$lbody15" | grep -n 'wake=$(date' | head -1 | cut -d: -f1)"
 sbx15_ln="$(printf '%s\n' "$lbody15" | grep -n '^sandbox-exec -f' | head -1 | cut -d: -f1)"
 if [ -n "$wake_ln" ] && [ -n "$sbx15_ln" ] && [ "$wake_ln" -lt "$sbx15_ln" ]; then

@@ -636,20 +636,15 @@ EOF
     --log "$SRL/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.sr.loop \
     --claude-bin "$SRL_CLAUDE" --path "$SRL_PATH" --report-every 1 \
     --out-script "$SRL/launch.sh" --out-plist "$SRL/job.plist" >/dev/null 2>&1
-  # The seam, pinned by position: the reporter starts BELOW the gate (a
-  # gate-closed wake exits in seconds; launchd's own cadence covers it) and
-  # BEFORE the claude invocation; the reap follows the claude invocation.
+  # Text, because a reporter started above the gate is reaped by the EXIT trap
+  # the moment a gate-closed wake exits, so no run observes it there. (That it
+  # starts before claude and is reaped after is the in-wake digest count below.)
   srl_gate_ln="$(grep -n 'supervisor-gate' "$SRL/launch.sh" | head -1 | cut -d: -f1)"
   srl_loop_ln="$(grep -n 'report-tick' "$SRL/launch.sh" | head -1 | cut -d: -f1)"
-  srl_claude_ln="$(grep -n 'sandbox-exec -f' "$SRL/launch.sh" | head -1 | cut -d: -f1)"
-  srl_kill_ln="$(grep -n 'kill -TERM -"$rpt"' "$SRL/launch.sh" | head -1 | cut -d: -f1)"
-  if [ -n "$srl_gate_ln" ] && [ -n "$srl_loop_ln" ] && [ -n "$srl_claude_ln" ] && [ -n "$srl_kill_ln" ] \
-    && [ "$srl_gate_ln" -lt "$srl_loop_ln" ] && [ "$srl_loop_ln" -lt "$srl_claude_ln" ] \
-    && [ "$srl_claude_ln" -lt "$srl_kill_ln" ]; then
-    ok "status-report [in-wake]: reporter sits below the gate, brackets the claude invocation, reap follows it"
+  if [ -n "$srl_gate_ln" ] && [ -n "$srl_loop_ln" ] && [ "$srl_gate_ln" -lt "$srl_loop_ln" ]; then
+    ok "status-report [in-wake]: reporter starts below the gate"
   else
-    bad "status-report [in-wake]: reporter sits below the gate, brackets the claude invocation, reap follows it" \
-      "gate@$srl_gate_ln loop@$srl_loop_ln claude@$srl_claude_ln kill@$srl_kill_ln"
+    bad "status-report [in-wake]: reporter starts below the gate" "gate@$srl_gate_ln loop@$srl_loop_ln"
   fi
   "$SRL/launch.sh" >/dev/null 2>&1
   [ -f "$SRL/claude-called" ] && ok "status-report [in-wake]: gate was OPEN — claude really ran" \

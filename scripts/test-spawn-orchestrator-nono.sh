@@ -296,8 +296,9 @@ fi
 printf 'run the graph\n' >"$NO/prompt.txt"
 NBIN="$NO/bin/nono"
 mkdir -p "$NO/bin"
-# A stub nono: records the token it was handed (and nothing else), then exits 0.
-printf '#!/bin/sh\nprintf "%%s\\n" "${CLAUDE_CODE_OAUTH_TOKEN:-<none>}" >>"%s/nono.calls"\nexit 0\n' "$NO" >"$NBIN"
+# A stub nono: records the token, TMPDIR, nono switches and argv it was
+# handed, then exits 0.
+printf '#!/bin/sh\nprintf "tok=%%s tmp=%%s upd=%%s mig=%%s argv=%%s\\n" "${CLAUDE_CODE_OAUTH_TOKEN:-<none>}" "${TMPDIR:-}" "${NONO_NO_UPDATE_CHECK:-}" "${NONO_NO_MIGRATE:-}" "$*" >>"%s/nono.calls"\nexit 0\n' "$NO" >"$NBIN"
 chmod +x "$NBIN"
 nlaunch() { # <tag> [args...]
   local tag="$1"
@@ -310,20 +311,27 @@ nlaunch() { # <tag> [args...]
 mkdir -p "$NO/wd/.auto-pilot"
 if [ -f "$NO/p.json" ]; then
   nlaunch plain >/dev/null 2>&1
-  w="$(cat "$NO/plain.sh" 2>/dev/null)"
-  have "write-launch nono: runs the pinned nono with the profile" "$NBIN run --silent --profile $NO/p.json --" "$w"
-  have "write-launch nono: exports the profile's own TMPDIR" "export TMPDIR=$NTMP" "$w"
-  have "write-launch nono: turns off nono's update check and migration" "export NONO_NO_UPDATE_CHECK=1 NONO_NO_MIGRATE=1" "$w"
-  lack "write-launch nono: no sandbox-exec" "sandbox-exec" "$w"
-  lack "write-launch nono: no token command without --claude-token-cmd" "claude-token" "$w"
+  : >"$NO/nono.calls"
+  env -u CLAUDE_CODE_OAUTH_TOKEN bash "$NO/plain.sh" >/dev/null 2>&1
+  calls="$(cat "$NO/nono.calls" 2>/dev/null)"
+  have "nono wrapper: runs the pinned nono under the profile" "argv=run --silent --profile $NO/p.json -- $BIN -p run the graph" "$calls"
+  have "nono wrapper: the jail gets the profile's own TMPDIR" "tmp=$NTMP " "$calls"
+  have "nono wrapper: nono's update check and migration are off" "upd=1 mig=1 " "$calls"
+  have "nono wrapper: no token without --claude-token-cmd" "tok=<none> " "$calls"
 
   nlaunch tok --claude-token-cmd 'printf tok-123' >/dev/null 2>&1
+  : >"$NO/nono.calls"
+  bash "$NO/tok.sh" >/dev/null 2>&1
+  have "nono wrapper: the token command's token reaches the jailed run" "tok=tok-123 " "$(cat "$NO/nono.calls" 2>/dev/null)"
   w="$(cat "$NO/tok.sh" 2>/dev/null)"
+  # Text, because no run makes the token command fail: a failure must halt the
+  # run through claude-token's alarm rather than jail the agent tokenless.
   have "write-launch nono: the token command runs through claude-token" "claude-token --dir $NO/wd --label com.autopilot.test.nono.tok --cmd" "$w"
-  have "write-launch nono: the token goes to the jail line only" 'CLAUDE_CODE_OAUTH_TOKEN="$tok" '"$NBIN run" "$w"
+  # Text, because the stub sees the token either way: no run observes the
+  # environment supervisor-check and the reporter inherit.
   lack "write-launch nono: the token is never exported" "export CLAUDE_CODE_OAUTH_TOKEN" "$w"
-  have "write-launch nono: the token is unset after the jailed run" "unset tok" "$w"
-  # The token must not reach supervisor-check: it comes after the unset.
+  # Text, for the same reason: the token must not reach supervisor-check, so the
+  # unset comes before it, and no run observes supervisor-check's environment.
   tok_unset_line="$(grep -n '^unset tok$' "$NO/tok.sh" | cut -d: -f1)"
   check_line="$(grep -n 'supervisor-check' "$NO/tok.sh" | cut -d: -f1)"
   if [ -n "$tok_unset_line" ] && [ -n "$check_line" ] && [ "$tok_unset_line" -lt "$check_line" ]; then

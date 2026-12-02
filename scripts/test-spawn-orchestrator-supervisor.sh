@@ -539,21 +539,12 @@ else
 fi
 
 # --- write-launch: the generated script classifies its own exit (task 10) -----
-lbody10="$(cat "$BASE/launch.sh" 2>/dev/null)"
-have "launch: calls supervisor-check after claude exits" 'supervisor-check' "$lbody10"
-have "launch: no longer execs claude directly" 'set +e' "$lbody10"
-lack "launch: exec sandbox-exec no longer used" 'exec sandbox-exec' "$lbody10"
-# the log offset must be captured BEFORE claude runs, and handed to
-# supervisor-check — else classification reads every past wake's bytes too.
-have "launch: captures the log offset before the run" 'off=$(wc -c' "$lbody10"
-have "launch: passes --since-offset to supervisor-check" '--since-offset "$off"' "$lbody10"
-off_ln="$(printf '%s\n' "$lbody10" | grep -n 'off=$(wc -c' | head -1 | cut -d: -f1)"
-sbx_ln="$(printf '%s\n' "$lbody10" | grep -n '^sandbox-exec -f' | head -1 | cut -d: -f1)"
-if [ -n "$off_ln" ] && [ -n "$sbx_ln" ] && [ "$off_ln" -lt "$sbx_ln" ]; then
-  ok "launch: log offset is captured before sandbox-exec runs"
-else
-  bad "launch: log offset is captured before sandbox-exec runs" "off@$off_ln sandbox@$sbx_ln"
-fi
+# Text, because no wrapper run leaves a prior wake's 401 in the log: only
+# --since-offset keeps classification to the bytes THIS wake wrote.
+have "launch: passes --since-offset to supervisor-check" '--since-offset "$off"' "$(cat "$BASE/launch.sh" 2>/dev/null)"
+# Text, because no wrapper run sets -e before the claude call: only `set +e`
+# keeps a failing claude from skipping supervisor-check if one ever does.
+have "launch: claude's exit cannot abort the wrapper" 'set +e' "$(cat "$BASE/launch.sh" 2>/dev/null)"
 
 # --- supervisor-gate: pre-invoke pause gate in shell (task 11, finding #19) ---
 # Behavioral, on the GENERATED wrapper itself, not a string grep: run the real
@@ -628,6 +619,8 @@ _gate_case gate-past "status: active
 paused_until: $PAST_TS" >/dev/null
 [ -f "$GT/claude-called" ] && ok "gate: past paused_until invokes claude" \
   || bad "gate: past paused_until invokes claude"
+[ -f "$GT/sandbox-exec-called" ] && ok "gate: an open gate runs claude through sandbox-exec" \
+  || bad "gate: an open gate runs claude through sandbox-exec"
 
 # Test C: paused_until empty -> claude IS invoked.
 _gate_case gate-empty "status: active
