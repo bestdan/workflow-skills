@@ -144,6 +144,28 @@ run_br() {
   refute_output --partial "different commit than this tip"
 }
 
+# Under --check the stderr becomes exit-worktree-guard's deny reason, which a
+# model reads, so the refusals that would advise a delete leave it out.
+@test "--check with gh unreachable refuses without the delete advice" {
+  mkbranch noghcheck
+  gh_says 1
+  run_br "$REPO" --check noghcheck
+  assert_failure 3
+  assert_output --partial "could not reach gh"
+  refute_output --partial "branch -D"
+  refute_output --partial "kept branch"
+}
+
+@test "--check on a PR merged into a parent refuses without the delete advice" {
+  mkbranch stackedcheck
+  gh_says 0 "$(tip_of stackedcheck) feature/parent"
+  run_br "$REPO" --check stackedcheck
+  assert_failure 3
+  assert_output --partial "merged into feature/parent"
+  refute_output --partial "branch -D"
+  refute_output --partial "kept branch"
+}
+
 @test "a parent-base PR at the tip plus an older default-base PR still keeps the branch" {
   # The case that passes under a naive two-test implementation: gating on the
   # base separately from the OID membership lets one test find the default-base
