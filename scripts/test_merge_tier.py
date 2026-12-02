@@ -172,7 +172,8 @@ class TierTests(unittest.TestCase):
             (
                 "code over cap, test lines named",
                 [("scripts/a.py", 51, 0), ("tests/t.py", 200, 0)],
-                "size 51 changed lines over size_cap 50 (200 added test lines not counted)",
+                "size 51 changed lines over size_cap 50 "
+                "(200 added lines in uncapped_additions not counted)",
             ),
         ]
         for label, files, reason in rows:
@@ -608,6 +609,30 @@ class RepoPolicyTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertEqual(self.tier(path), "human")
+
+    def test_dated_records_are_auto_and_live_docs_human(self):
+        for path, want in (
+            ("dev_docs/research/2026-12-01-x.md", "auto"),
+            ("dev_docs/decisions/2026-12-01-x.md", "auto"),
+            ("dev_docs/README.md", "human"),
+            ("dev_docs/designs/2026-12-01-x.md", "human"),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.tier(path, "docs: record it"), want)
+
+    def test_added_test_lines_stay_out_of_size_cap(self):
+        for path, want in (
+            ("scripts/test_x.py", "auto"),
+            ("scripts/test-x.sh", "auto"),
+            ("scripts/task-dashboard/fixtures/x.json", "auto"),
+            ("test/x.bats", "auto"),
+            ("scripts/x.py", "human"),
+        ):
+            with self.subTest(path=path):
+                files = [("scripts/a.py", 10, 0), (path, 400, 0)]
+                self.assertEqual(
+                    tier_mod.classify(pr(files), self.policy, "on")[0], want
+                )
 
     def test_forecast_splits_a_skills_task_from_a_scripts_task(self):
         self.assertEqual(

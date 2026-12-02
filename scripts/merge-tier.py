@@ -391,7 +391,11 @@ def classify(pr, policy, agent_land):
     )
     size = sum(f["additions"] + f["deletions"] for f in pr["files"]) - uncapped
     if size > policy["size_cap"]:
-        note = f" ({uncapped} added test lines not counted)" if uncapped else ""
+        note = (
+            f" ({uncapped} added lines in uncapped_additions not counted)"
+            if uncapped
+            else ""
+        )
         reasons.append(
             f"size {size} changed lines over size_cap {policy['size_cap']}{note}"
         )

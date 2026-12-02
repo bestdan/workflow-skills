@@ -52,9 +52,10 @@ always_human:
 
 size_cap: 300
 
-# Lines added to tests and fixtures don't count toward size_cap: 44% of changed
-# lines here are tests, and a test pair doubles a script change. Their removed
-# lines still count, so weakening a test is never free.
+# Lines added to tests and fixtures don't count toward size_cap: a test pair
+# roughly doubles a script change, so counting them would push ordinary changes
+# over the cap. Their removed lines still count, so weakening a test is never
+# free.
 uncapped_additions:
   - scripts/test_*.py
   - scripts/test-*.sh
