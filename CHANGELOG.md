@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.244.1] - 2026-12-02
+
+### Fixes
+
+- run the verify broker under a UTF-8 locale [#1397] (#1427) (d6eaa49b)
+
 ## [2.244.0] - 2026-12-02
 
 ### Features
