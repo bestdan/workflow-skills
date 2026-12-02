@@ -3,10 +3,10 @@
 #
 # Every case commits one change on top of the same base commit in one shared
 # `git init` fixture, and asserts the two lines the classifier prints.
-# new_case resets the tree to that base first, so no case sees another's files. The cases that
-# matter most are the fail-safe ones: an empty diff, an unknown ref, a shell
-# file under dev_docs/, and a rename out of scripts/ into dev_docs/ must all
-# read as code, because a wrong `true` skips CI.
+# new_case resets the tree to that base first, so no case sees another's
+# files. The cases that matter most are the fail-safe ones: an empty diff, an
+# unknown ref, a shell file under dev_docs/, and a rename out of scripts/ into
+# dev_docs/ must all read as code, because a wrong `true` skips CI.
 #
 # Run directly: bash scripts/test-ci-docs-only.sh
 set -uo pipefail
