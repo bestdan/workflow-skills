@@ -218,10 +218,11 @@ These are requirements, not choices:
   what was left out, and `?ignored=1` shows it, dimmed; the parameter rides
   along on every link down. A task stays in its epic's graph, dimmed, and in
   the counts, because dropping it would cut the blocking chains through it.
-  Every initiative and epic card, both page headings, and every task box
-  inside the epic carry an ignore control (unignore once ignored), so the
-  ignore is made where the item is seen; outside stubs carry none, as they
-  belong to another epic. The model (`epic_initiatives.build()`, and so
+  Every initiative card, every epic card, the initiative and epic page
+  headings, and every task box inside the epic carry an ignore control
+  (unignore once ignored), so the ignore is made where the item is seen. The
+  No initiative card and its page heading carry none, as No initiative is not
+  a Jira item, and outside stubs carry none, as they belong to another epic. The model (`epic_initiatives.build()`, and so
   `view initiatives --json`) still holds every item, flagged `ignored`.
 - **Done counts are windowed.** The done segment and count cover done items
   the mirror holds, and the card says so ("done in the last N days", N from

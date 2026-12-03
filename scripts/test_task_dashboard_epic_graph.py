@@ -587,6 +587,11 @@ class Page(unittest.TestCase):
             self.epic_cards(self.render(initiative="INI-1", ignored="1")),
             ["EP-1", "EP-2"],
         )
+        # Shown on request, the overview card's row for it is dimmed.
+        self.assertIn(
+            '<li class="ignored"><a href="?ignored=1&amp;initiative=INI-1&amp;epic=EP-2">',
+            self.render(ignored="1"),
+        )
 
     def test_initiative_goes_when_every_epic_is_ignored(self):
         self.ignore("EP-1")

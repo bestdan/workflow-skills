@@ -325,8 +325,10 @@ def _ini_card(
         control = _ignore_button(key, g["ignored"], "initiative")
         item = _item(key)
     shown = g["epics"][:INI_EPICS_SHOWN]
+    dim = ' class="ignored"'
     rows = "".join(
-        f'<li><a href="{_e(to_epic(e["key"]))}">{_e(e["summary"] or e["key"])}</a>'
+        f"<li{dim if e['ignored'] else ''}>"
+        f'<a href="{_e(to_epic(e["key"]))}">{_e(e["summary"] or e["key"])}</a>'
         f'<span class="eg-li-n" title="{e["open"]} open tasks">'
         f"{_icon('open')}{e['open']}</span></li>"
         for e in shown
@@ -687,7 +689,7 @@ def _node(m: views.Mirror, n: dict[str, Any], at: tuple[int, int, int]) -> str:
         f' width="4" height="{NODE_H}" rx="2"/>'
         f'<text class="eg-key" x="{x + 12}" y="{y + 18}">{_e(key)}</text>'
         f"{badge}"
-        f'<text class="eg-sum" x="{x + 12}" y="{y + 38}">{_e(_clip(summary, w))}</text>'
+        f'<text class="eg-sum" x="{x + 12}" y="{y + 38}">{_e(_clip(summary, w if n["stub"] else w - IGN_SIZE - IGN_INSET))}</text>'
     )
     control, item = "", ""
     if not n["stub"]:
@@ -738,6 +740,9 @@ CSS = """
 .eg-card > .eg-ov { position:absolute; right:6px; bottom:6px; opacity:0; }
 .eg-card:hover > .eg-ov, .eg-card:focus-within > .eg-ov,
 .eg-card.ignored > .eg-ov { opacity:1; }
+/* The row just above the control keeps clear of it. */
+.eg-card.ov-item > :nth-last-child(2) { padding-right:28px; }
+.eg-ini-epics li.ignored { opacity:.5; }
 .eg-ign { cursor:pointer; opacity:0; }
 .eg-ign rect { fill:var(--bg); stroke:var(--line); }
 .eg-ign:hover rect, .eg-ign:focus rect { stroke:var(--muted); }
