@@ -58,7 +58,8 @@ them to turn it off when it no longer is.
 
 - Nagging. Silence is the default; a suggestion must be rare enough to mean
   something. Against a snapshot of this repo's graph on 2026-10-18, the rule
-  below suggests 14 of 210 open issues.
+  below suggests 14 of 210 open issues through conditions 1 and 2; condition 3
+  is not yet counted.
 - Slowing the claim. Must not fetch the whole issue graph: a full
   `gh-issue-graph.py` run over this repo took over two minutes.
 - A false sense of precision about cost. The range is labelled an estimate.
@@ -69,7 +70,10 @@ A task **qualifies** when its size is 1, 2 or 3 **and** either:
 
 1. it is the **last open blocker** of at least one open task (finishing it frees
    that task now), or
-2. at least **two** open tasks wait on it, directly or transitively.
+2. at least **two** open tasks wait on it, directly or transitively, or
+3. it **crosses the attention threshold**: estimated at over 3 minutes of
+   wall-clock at standard speed, and under 3 minutes in fast mode (see
+   "Condition 3" below; proposed, not yet validated).
 
 Otherwise the advisor is silent. Size 5 or larger (`est:` allows 5, 8 and
 13), or no size at all, is silent.
@@ -98,13 +102,59 @@ charge — it rebuilds the cache, so the charge applies again to the new
 context — and it throws away the stack context a hand-run session is built
 on.
 
+### Condition 3: the attention threshold (proposed)
+
+Conditions 1 and 2 buy back the stack's blocked time. Condition 3 buys back
+the owner's: a task that finishes while the owner is still watching keeps them
+on it, and one that runs past their patience sends them to another window,
+which costs a context switch on the way out and another on the way back. Fast
+mode is worth 2× when it moves a task from the second kind to the first.
+
+- **Threshold:** 3 minutes of wall-clock, a placeholder the owner picked. A
+  task qualifies when its standard-speed estimate is over the threshold and its
+  fast-mode estimate is under it. A task already under 3 minutes gains nothing
+  the owner would notice; one still over 3 minutes in fast mode loses the
+  owner either way.
+- **Only model time speeds up.** Fast mode raises output speed (up to ~2.5×);
+  tool calls, test runs, builds and `gh` round-trips run at the same speed.
+  So the estimate is two numbers, model time `m` and tool time `t`, and the
+  fast estimate is `m / 2.5 + t`. With `t = 0` the window is `m` between 3 and
+  7.5 minutes; any tool time narrows it, and a task whose `t` alone exceeds
+  3 minutes never qualifies. Without the split, a task dominated by a slow
+  test suite would look like a candidate when fast mode can't save it.
+- **Same size gate.** Sizes 1–3 only, as for conditions 1 and 2. A size 5 or
+  larger task won't fit under 3 minutes in either mode.
+- **Attended only.** No owner watching, no zone to protect. The prose hooks
+  already fire only "in an attended session, and not on `--claim-only`", so
+  condition 3 needs no extra gate. It is not the late-night case under
+  Non-goals: that one paid to protect session context, and this one pays to
+  protect the owner's focus during the day's normal work.
+- **The estimate is the new input.** Nothing in this design or the plugin
+  estimates duration today; `est:` and `size` measure scope, not time.
+  Starting point: a per-size table of median `m` and `t`, measured from the
+  owner's Claude Code transcripts (the same source as the cost figures; each
+  turn's timestamps separate model output from tool execution). A per-task
+  estimate from `assess-task` is the later refinement, if the per-size spread
+  turns out too wide to decide on.
+- **Validate before building.** Conditions 1 and 2 were checked against the
+  live graph (14 of 210) and the owner reviewed every pick. Condition 3 needs
+  the same: run the per-size table over a month of transcripts, count how many
+  tasks land in the window, and check the count against the nagging anti-goal.
+  If most size 1–2 tasks qualify, the threshold or the gate is wrong.
+
+The suggestion line names the reason, so the owner can tell the two kinds of
+pay-off apart: "↯ #694 ≈5 min → ≈2.5 min in fast mode — if fast mode is off,
+`/fast on` (Opus): ≈$5–15 extra."
+
 ## Shape
 
 - **`scripts/fast-advice.py`** (or under `commands/handlers/assets/` if the
   builder judges it handler-specific — builder's call), with a test pair. Inputs:
   the source (`gh-issue` + repo + issue number, or a plan task file path).
-  Output: JSON `{qualifies, size, waiting, frees, cost_range, fast_on}` plus a
-  one-line human message. Reads only.
+  Output: JSON `{qualifies, reason, size, waiting, frees, est_standard_min,
+  est_fast_min, cost_range, fast_on}` plus a one-line human message. Reads
+  only. `reason` names the condition that fired (`frees`, `waiting`,
+  `attention`).
   - `frees`: the open tasks for which this task is the last open blocker
     (condition 1).
   - `waiting`: distinct open tasks that depend on this task, directly or
