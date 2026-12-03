@@ -59,7 +59,7 @@ them to turn it off when it no longer is.
 - Nagging. Silence is the default; a suggestion must be rare enough to mean
   something. Against a snapshot of this repo's graph on 2026-10-18, the rule
   below suggests 14 of 210 open issues through conditions 1 and 2; condition 3
-  is not yet counted.
+  prints nothing while it is in shadow mode.
 - Slowing the claim. Must not fetch the whole issue graph: a full
   `gh-issue-graph.py` run over this repo took over two minutes.
 - A false sense of precision about cost. The range is labelled an estimate.
@@ -73,7 +73,8 @@ A task **qualifies** when its size is 1, 2 or 3 **and** either:
 2. at least **two** open tasks wait on it, directly or transitively, or
 3. it **crosses the attention threshold**: estimated at over 3 minutes of
    wall-clock at standard speed, and under 3 minutes in fast mode (see
-   "Condition 3" below; proposed, not yet validated).
+   "Condition 3" below; runs in shadow mode, logged but not shown, until
+   real plans prove it out).
 
 Otherwise the advisor is silent. Size 5 or larger (`est:` allows 5, 8 and
 13), or no size at all, is silent.
@@ -102,7 +103,7 @@ charge — it rebuilds the cache, so the charge applies again to the new
 context — and it throws away the stack context a hand-run session is built
 on.
 
-### Condition 3: the attention threshold (proposed)
+### Condition 3: the attention threshold (shadow mode)
 
 Conditions 1 and 2 buy back the stack's blocked time. Condition 3 buys back
 the owner's: a task that finishes while the owner is still watching keeps them
@@ -129,32 +130,74 @@ mode is worth 2× when it moves a task from the second kind to the first.
   condition 3 needs no extra gate. It is not the late-night case under
   Non-goals: that one paid to protect session context, and this one pays to
   protect the owner's focus during the day's normal work.
-- **The estimate is the new input.** Nothing in this design or the plugin
-  estimates duration today; `est:` and `size` measure scope, not time.
-  Starting point: a per-size table of median `m` and `t`, measured from the
-  owner's Claude Code transcripts (the same source as the cost figures; each
-  turn's timestamps separate model output from tool execution). A per-task
-  estimate from `assess-task` is the later refinement, if the per-size spread
-  turns out too wide to decide on.
-- **Validate before building.** Conditions 1 and 2 were checked against the
-  live graph (14 of 210) and the owner reviewed every pick. Condition 3 needs
-  the same: run the per-size table over a month of transcripts, count how many
-  tasks land in the window, and check the count against the nagging anti-goal.
-  If most size 1–2 tasks qualify, the threshold or the gate is wrong.
+- **The estimate is the new input: plan, then price.** Nothing in the plugin
+  estimates duration today; `est:` and `size` measure scope, not time. The
+  agent writes the steps it plans (each one a tool and, for Bash, the command)
+  and the script prices them from the owner's transcripts: `t` is the sum of
+  each command's mean recorded duration (the slowest call in a parallel
+  batch), and `m` is the sum of each step's mean model time, by the tool the
+  step calls, plus a final-answer term. Means rather than medians, because the
+  durations are right-skewed and a sum of medians runs about a third low.
+- **Shadow mode first: computed and logged, never shown.** The validation
+  below shows that pricing narrows the guess but doesn't hit a band this
+  narrow. So condition 3 ships logging its estimate (session id, task, `m`,
+  `t`, whether it would have fired) to `/tmp/claude/fast-mode/estimates.jsonl`
+  and prints nothing. An offline script joins that log with the transcripts and
+  reports precision and fast minutes per avoided switch. Condition 3 starts
+  suggesting only once a month of real plans beats always-on by at least 2×
+  on that measure.
 
-The suggestion line names the reason, so the owner can tell the two kinds of
-pay-off apart: "↯ #694 ≈5 min → ≈2.5 min in fast mode — if fast mode is off,
-`/fast on` (Opus): ≈$5–15 extra."
+### Condition 3 validation (2026-12-03)
+
+A backtest over 28 days of the owner's transcripts: 3,982 turns, tables learned
+from the first 21 days and tested on the last 7 (845 turns). A turn runs from a
+human prompt to its last event. Gaps over 15 minutes and subagent work are
+excluded. Each test turn was priced from **the tool calls it actually made**,
+an oracle plan that no real plan will match, so these are upper bounds.
+
+| Policy                                    | Fires | Precision | Recall | Fast min per avoided switch |
+| ----------------------------------------- | ----: | --------: | -----: | --------------------------: |
+| Always on                                 |  100% |      7.5% |   100% |                        16.6 |
+| Priced, literal 3-minute test             |   12% |       19% |    32% |                         9.4 |
+| Priced, window calibrated on train data   |  8.5% |       24% |    27% |                         8.5 |
+| Priced from step count only (no commands) |   13% |       15% |    27% |                        11.9 |
+| Perfect estimator                         |  7.5% |      100% |   100% |                         2.3 |
+
+- The band holds 7.5% of turns. Model time is 52% of a turn's time (median).
+- Median absolute error on a turn's total time is 44%, split evenly between
+  model time and tool time: the same command varies run to run, and so does
+  how much the model writes. The band itself spans 3 to 7.5 minutes, so an
+  error that size lands a typical candidate on either side of it.
+- Naming the commands helps (precision 19% against 15% from the step count
+  alone). Most of the remaining error is variance that a better table can't
+  remove.
+- Pricing from a perfect plan is about twice as efficient as always-on, so
+  real plans will do less well. That is the reason for shadow mode. The
+  backtest script is `scripts/fast-advice-backtest.py`, kept so the shadow log
+  can be scored the same way.
+
+The suggestion line, once condition 3 leaves shadow mode, names the reason, so
+the owner can tell the two kinds of pay-off apart: "↯ #694 ≈5 min → ≈2.5 min
+in fast mode — if fast mode is off, `/fast on` (Opus): ≈$5–15 extra."
 
 ## Shape
 
 - **`scripts/fast-advice.py`** (or under `commands/handlers/assets/` if the
   builder judges it handler-specific — builder's call), with a test pair. Inputs:
-  the source (`gh-issue` + repo + issue number, or a plan task file path).
+  the source (`gh-issue` + repo + issue number, or a plan task file path),
+  and optionally `--plan <file|->`: the agent's planned steps as JSON lines
+  `{"tool": "Bash", "command": "just check"}`, for condition 3.
   Output: JSON `{qualifies, reason, size, waiting, frees, est_standard_min,
-  est_fast_min, cost_range, fast_on}` plus a one-line human message. Reads
-  only. `reason` names the condition that fired (`frees`, `waiting`,
-  `attention`).
+  est_fast_min, attention_shadow, cost_range, fast_on}` plus a one-line human
+  message. `reason` names the condition that fired (`frees`, `waiting`);
+  `attention_shadow` records whether condition 3 would have fired, and never
+  sets `qualifies` while shadow mode is on. Reads only, apart from appending
+  to the shadow log.
+  - Price table: built by `scripts/fast-advice-backtest.py --write-table`
+    from `~/.claude/projects/*/*.jsonl` into
+    `~/.cache/workflow-skills/fast-advice-prices.json`, and rebuilt when older
+    than a week. A missing or unreadable table skips condition 3 silently and
+    says so in the JSON.
   - `frees`: the open tasks for which this task is the last open blocker
     (condition 1).
   - `waiting`: distinct open tasks that depend on this task, directly or
