@@ -58,8 +58,9 @@ them to turn it off when it no longer is.
 
 - Nagging. Silence is the default; a suggestion must be rare enough to mean
   something. Against a snapshot of this repo's graph on 2026-10-18, the rule
-  below suggests 14 of 210 open issues through conditions 1 and 2; condition 3
-  prints nothing while it is in shadow mode.
+  below suggests 14 of 210 open issues through conditions 1 and 2. Condition
+  3 runs at a looser setting during its trial on purpose, to gather data, and
+  only on the owner's personal machines.
 - Slowing the claim. Must not fetch the whole issue graph: a full
   `gh-issue-graph.py` run over this repo took over two minutes.
 - A false sense of precision about cost. The range is labelled an estimate.
@@ -73,7 +74,7 @@ A task **qualifies** when its size is 1, 2 or 3 **and** either:
 2. at least **two** open tasks wait on it, directly or transitively, or
 3. the context switches it is expected to save are worth its extra cost, at
    the owner's dollar value per avoided switch (see "Condition 3" below; runs
-   in shadow mode, logged but not shown, until real plans prove it out).
+   live on the owner's personal machines and tuned from its own log).
 
 Otherwise the advisor is silent. Size 5 or larger (`est:` allows 5, 8 and
 13), or no size at all, is silent.
@@ -102,7 +103,7 @@ charge — it rebuilds the cache, so the charge applies again to the new
 context — and it throws away the stack context a hand-run session is built
 on.
 
-### Condition 3: switches avoided per extra dollar (shadow mode)
+### Condition 3: switches avoided per extra dollar (trial)
 
 Conditions 1 and 2 buy back the stack's blocked time. Condition 3 buys back
 the owner's: while a task runs, the owner may look away to another window,
@@ -130,8 +131,8 @@ avoided switch is worth in dollars.
 - **`c` is fast mode's extra spend per model-minute:** $1.12, measured
   (below). Fast mode bills every token at 2×, so the extra spend on a turn
   equals what the turn costs at standard price.
-- **`V` is the owner's call,** a setting with no default the data can supply.
-  The break-even is about $12 a switch: in the stretch of a turn from 15
+- **`V` is the owner's call.** The trial starts at $12 and tunes it from
+  there (see "Condition 3 trial" below). The break-even is about $12 a switch: in the stretch of a turn from 15
   seconds to 3 minutes, where `h` is about 0.17 a minute, a model-minute
   costs $1.12 and saves 0.6 minutes. Below 15 seconds, and past 5 minutes,
   `h` is lower, so a switch avoided there costs $25–40.
@@ -149,8 +150,10 @@ avoided switch is worth in dollars.
   turn the rate drops), how much of the turn is tool time, and whether the
   switch-on charge still has to be paid. So condition 3 will mostly say
   either "worth it whenever you're watching" or "never", depending on `V`.
-  That is an honest outcome, and it suggests a session-level choice rather
-  than a per-task one. Shadow mode tests it.
+  The work laptop data bears this out: half of all turns score between $11
+  and $13 per avoided switch, so `V = $10` fires on no turns, $12 on 31%,
+  and $15 on 58%. That is an honest outcome, and it may mean a session-level
+  choice rather than a per-task one. The trial tests it.
 - **The estimate: plan, then price.** The agent writes the steps it plans
   (each one a tool and, for Bash, the command) and the script prices them
   from the owner's transcripts. `t` is the sum of each command's mean recorded
@@ -162,21 +165,61 @@ avoided switch is worth in dollars.
   The prose hooks already fire only "in an attended session, and not on
   `--claim-only`": no owner watching, nothing to protect. This is not the
   late-night case under Non-goals, which paid to protect session context.
-- **Shadow mode first: computed and logged, never shown.** Condition 3 logs
-  its estimate (session id, task, `m`, `t`, switches avoided, extra cost,
-  score) to `/tmp/claude/fast-mode/estimates.jsonl` and prints nothing. An
-  offline script joins the log with the transcripts and checks the predicted
-  switches avoided against the switches that happened. It also checks whether
-  scores spread enough across tasks to be worth deciding per task. Condition
-  3 starts suggesting once a month of logs shows both, and the owner has set
-  `V`.
+- **Measured with the rubric in place, then tuned.** Condition 3 suggests
+  `/fast on` for real during the trial, on the owner's personal machines, and
+  logs every decision. See the next section.
+
+### Condition 3 trial: measure with the rubric in place
+
+The switch rate `h(τ)` above was measured with fast mode never on. The owner
+expects Claude to be slow and looks away accordingly, so a faster Claude
+could lower `h` itself, beyond the minutes it saves. If that happens,
+condition 3 undercounts its own benefit. The work laptop data can't show this:
+fast mode is disabled there, and nothing in a standard-speed log measures a
+belief about speed. So the trial runs the rubric live, on the owner's personal
+machines (Max plan, fast mode available), and measures what happens.
+
+- **Starting point:** `V = $12`, which fired on about 31% of turns in the
+  work laptop data. The owner follows the suggestion: `/fast on` when a task
+  qualifies, and off at the reminder.
+- **What gets logged.** At each task start, the advisor appends its decision
+  to `/tmp/claude/fast-mode/estimates.jsonl`: session id, task, the estimates
+  `m` and `t`, switches avoided, extra cost, score, `V`, and whether the task
+  qualified. The status-line writer appends each `fast_mode` change with a
+  timestamp to `/tmp/claude/fast-mode/transitions.jsonl`, so every turn can be
+  labelled with the speed it actually ran at, including turns where the owner
+  ignored the advice. The transcripts provide everything else. The builder should check whether the transcripts mark fast-mode messages. If they do, the transition log is only a cross-check.
+- **Without randomizing, compare across the threshold.** Fast-mode tasks are
+  the ones the rubric picked, so comparing them with the rest mixes the effect
+  of speed with the kind of task. Because scores bunch tightly, tasks just
+  above `1/V` and just below it are nearly the same kind of task, yet one
+  group runs fast and the other doesn't: a regression discontinuity. The
+  analysis compares `h(τ)`, reply time and switches per task for scores
+  within ±15% of the threshold. Qualifying tasks where the owner stayed at
+  standard speed give a second comparison.
+- **The belief effect, separately.** Compare `h(τ)` on standard-speed turns
+  before the trial and during it. If knowing fast mode is often on changes
+  how the owner waits even at standard speed, it shows up there. Compare
+  `h(τ)` on fast-mode turns against the pre-trial curve as well: that is the
+  quantity condition 3 needs.
+- **Tuning.** After two to three weeks, `scripts/fast-advice-backtest.py
+  --score-trial` re-fits `h` from the fast-mode turns, recomputes switches
+  avoided per extra dollar, and reports what each value of `V` would have
+  cost and saved. The owner picks the new `V`. The trial ends when a change
+  of `V` no longer moves the spend or the switch count much. If the scores
+  stay bunched and the measured gain is uniform, condition 3 becomes a
+  session-level recommendation ("fast mode is worth it whenever you're
+  watching") and the per-task estimate is dropped.
+- **Spend guard.** The trial spends from usage credits. The extra spend is $1.12 per model-minute on the tasks that qualify, so it scales with the share of model-minutes they hold, not the share of tasks. The weekly `--score-trial` report
+  shows the spend to date so the owner can stop early.
 
 ### Condition 3 evidence (2026-12-03)
 
 All figures come from the owner's transcripts on the work laptop over 28 days.
 The data sees only switches between Claude sessions on that machine; Slack,
 the browser and other machines are invisible, so the true `h` is higher and
-the break-even lower. A turn runs from a prompt the owner typed
+the break-even lower. Every turn ran at standard speed, so `h` is the rate
+when the owner expects Claude to be slow (see the trial section). A turn runs from a prompt the owner typed
 (`origin.kind == "human"`) to its last event. Subagent work is excluded, and
 so are turns with a silent gap over 10 minutes (permission prompts, hangs).
 
@@ -200,6 +243,15 @@ to leave running. Nothing happens at 3 minutes. Reply time shows one break:
 after turns under 45 seconds the owner replies within a minute 25–38% of the
 time, and after longer turns 10–15% of the time. Each band holds 60–120
 turns, so the 45-second figure is approximate.
+
+Within one turn, the owner's look-aways react to how long they have waited,
+not to how long the turn will take. Among turns still running at 60 seconds,
+the share the owner had already left was 15.6% for turns that ended at 1–2
+minutes, 15.6% at 2–5 minutes, 15.1% at 5–15 minutes, and 11.9% at 15–30
+minutes. So the owner can't tell a long turn from a short one at the start
+either. The belief that Claude is slow is a background setting, applied to
+every turn, and only the trial can measure what changes when it no longer
+holds.
 
 **The extra cost, `c`.** 2,485 Opus turns used 3,813 model-minutes and would
 cost $4,266 at standard Opus 5.5 rates ($4 input, $20 output, $0.40 cache
@@ -226,9 +278,9 @@ the model writes. Naming the commands helps (precision 19% against 15% from
 the step count alone). The rest is variance a better table can't remove.
 
 The scripts behind these figures become `scripts/fast-advice-backtest.py`,
-which also builds the price and switch-rate tables and scores the shadow log.
+which also builds the price and switch-rate tables and scores the trial.
 
-The suggestion line, once condition 3 leaves shadow mode, names the reason, so
+The suggestion line names the reason, so
 the owner can tell the two kinds of pay-off apart: "↯ #694 ≈5 min → ≈2.5 min
 in fast mode, ≈0.3 switches saved — if fast mode is off, `/fast on` (Opus):
 ≈$5 extra."
@@ -241,18 +293,16 @@ in fast mode, ≈0.3 switches saved — if fast mode is off, `/fast on` (Opus):
   and optionally `--plan <file|->`: the agent's planned steps as JSON lines
   `{"tool": "Bash", "command": "just check"}`, for condition 3.
   Output: JSON `{qualifies, reason, size, waiting, frees, est_standard_min,
-  est_fast_min, switches_avoided, extra_cost, attention_score,
-  attention_shadow, cost_range, fast_on}` plus a one-line human message.
-  `reason` names the condition that fired (`frees`, `waiting`);
-  `attention_shadow` records whether condition 3 would have fired, and never
-  sets `qualifies` while shadow mode is on. Reads only, apart from appending
-  to the shadow log.
+  est_fast_min, switches_avoided, extra_cost, attention_score, cost_range,
+  fast_on}` plus a one-line human message. `reason` names the condition that
+  fired (`frees`, `waiting`, `attention`). Reads only, apart from appending to
+  the trial log.
   - Tables: built by `scripts/fast-advice-backtest.py --write-table` from
     `~/.claude/projects/*/*.jsonl` into
     `~/.cache/workflow-skills/fast-advice-prices.json`, and rebuilt when older
     than a week. It holds the per-command durations, the per-tool model time
-    per step, `h(τ)` and `c`. `V` comes from the plugin's config, and while
-    it is unset, `attention_shadow` is null. A missing or unreadable table skips condition 3 silently and
+    per step, `h(τ)` and `c`. `V` comes from the plugin's config, and while it
+    is unset, condition 3 is off. A missing or unreadable table skips condition 3 silently and
     says so in the JSON.
   - `frees`: the open tasks for which this task is the last open blocker
     (condition 1).
