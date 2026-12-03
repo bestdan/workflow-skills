@@ -108,14 +108,16 @@ class CarryTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
 
-    def run_main(self, rec=None, verdict="pass", applied_blocking="0", head=FIX):
+    def run_main(
+        self, rec=None, verdict="pass", applied_blocking="0", head=FIX, extra=()
+    ):
         path = self.tmp / "evidence.json"
         path.write_text(json.dumps(record() if rec is None else rec))
         argv = [
             "--repo", REPO, "--pr", str(PR), "--reviewed", REVIEWED, "--head", head,
             "--verdict", verdict, "--applied-blocking", applied_blocking,
             "--evidence", str(path), "--summary", "claude ✅ · codex ✅ — 4 fixes",
-            "--target-url", f"https://github.com/{REPO}/pull/{PR}",
+            "--target-url", f"https://github.com/{REPO}/pull/{PR}", *extra,
         ]  # fmt: skip
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -158,11 +160,45 @@ class CarryTests(unittest.TestCase):
         self.assertIn("issues", writes[0][3])
         self.assertIn("/statuses/", writes[-1][3])
 
-    def test_pass_with_suggestions_is_refused(self):
-        self.assert_refused("not pass", verdict="pass with suggestions")
+    def suggestions(self, behavioural="0", high="0", **kwargs):
+        extra = ("--applied-behavioural", behavioural, "--unresolved-high", high)
+        kwargs.setdefault("rec", record(unresolved_findings=2))
+        return {"verdict": "pass with suggestions", "extra": extra, **kwargs}
+
+    def test_suggestions_with_wording_fixes_carry_and_keep_the_deferred(self):
+        code, out, _ = self.run_main(**self.suggestions())
+        self.assertEqual(code, 0, out)
+        ((sha, payload),) = self.fake.posted
+        self.assertEqual(sha, FIX)
+        self.assertTrue(
+            payload["description"].startswith(
+                f"carried from {REVIEWED[:7]}, 2 suggestion(s) deferred"
+            ),
+            payload["description"],
+        )
+        got = reader.read_evidence(REPO, PR, FIX)
+        self.assertEqual(got["unresolved_findings"], 2)
+        self.assertEqual(got["carried_from"], REVIEWED)
+
+    def test_suggestions_with_a_behavioural_fix_are_refused(self):
+        self.assert_refused("changed behaviour", **self.suggestions(behavioural="1"))
+
+    def test_suggestions_with_an_unresolved_high_are_refused(self):
+        self.assert_refused("high finding(s) unresolved", **self.suggestions(high="1"))
+
+    def test_suggestions_without_the_counts_are_refused(self):
+        self.assert_refused(
+            "needs --applied-behavioural", verdict="pass with suggestions"
+        )
+
+    def test_suggestions_recommending_another_round_are_refused(self):
+        rec = record(unresolved_findings=1, next_round="another round")
+        self.assert_refused("another round", **self.suggestions(rec=rec))
 
     def test_blocking_is_refused(self):
-        self.assert_refused("not pass", verdict="blocking")
+        self.assert_refused(
+            "verdict is blocking", **self.suggestions(verdict="blocking")
+        )
 
     def test_an_applied_blocking_fix_is_refused(self):
         self.assert_refused("blocking", applied_blocking="1")
@@ -214,6 +250,7 @@ class CarryTests(unittest.TestCase):
             {"rec": record(head=FIX)},
             {"rec": record(carried_from="c" * 40)},
             {"applied_blocking": "-1"},
+            {"extra": ("--unresolved-high", "-1")},
         ):
             code, _, _ = self.run_main(**kwargs)
             self.assertEqual(code, 2, kwargs)
