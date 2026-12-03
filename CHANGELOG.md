@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.247.0] - 2026-12-03
+
+### Features
+
+- ignore from the Initiatives tab and hide ignored items [N/A] (#1668) (935f9124)
+
 ## [2.246.0] - 2026-12-02
 
 ### Features
