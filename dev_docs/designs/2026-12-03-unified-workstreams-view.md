@@ -122,7 +122,9 @@ Where each adapter's levels come from:
   proposed design doc. A work card per row of the `workstreams` table with a
   `ms:` or `design:` id, so the fold of a design doc into its milestone
   (`workstreams._fold_designs`) is unchanged. Its nodes are its open issue
-  members, plus closed ones inside `sync.done_window_days`.
+  members. The mirror holds no closed GitHub issues (`github_fleet.py`
+  searches `is:issue is:open`), so the graph shows no done nodes and the done
+  count comes from the workstream row.
 - **Linear.** A theme per Linear initiative, read with each project (gap 3
   below); a project in no initiative goes in "No initiative". A work card per
   `linear:` workstream row. Its nodes are the mirrored Linear issues whose
@@ -142,8 +144,8 @@ they carry.
 GitHub and Linear know the true size of a body of work, unlike the windowed
 Jira done count:
 
-- a milestone's card uses the milestone's own open and closed issue counts,
-  which `github_fleet` already stores on the workstream row;
+- a milestone's card uses the `done` and `total` its workstream row already
+  holds (`workstreams.build`, from the milestone's closed and open counts);
 - a Linear project's card uses its `progress`;
 - the graph and the ready / in progress / blocked counts still come from the
   mirrored nodes.
@@ -164,6 +166,11 @@ only.
 A design doc with no milestone, and a work card with no members, render as a
 card with an empty bar and "no tasks yet"; clicking it opens the doc or the
 tracker, since there is no graph.
+
+The lane cards carry more than the epic cards do today, and all of it moves
+to the work card, for every tracker: the sync and Linear status notes at the
+top of the tab (`workstreams._notes`), a milestone's "design: <file>" link,
+the last-activity age, and the shared card's pin, snooze and ignore actions.
 
 ### Filters and links
 
@@ -208,9 +215,12 @@ brief, overlay") is updated in the same PR.
    Jira.
 2. **Linear issues of each open project.** The mirror holds issues assigned to
    the owner plus the team backlog (`linear_issues.py`), so a project's graph
-   misses issues assigned to someone else in another team. Fetch the open
-   issues (and those done inside the window) of each project in
-   `linear_api.projects()`, through the same `_issue()` shape.
+   misses issues assigned to someone else in another team, and it holds no
+   done issue at all (`linear_api` asks only for backlog, unstarted and
+   started states). Fetch the open issues, and those done inside
+   `sync.done_window_days`, of each project in `linear_api.projects()`,
+   through the same `_issue()` shape, with completed and canceled mapped to
+   `done` in `linear_issues._CATEGORY`.
 3. **Linear initiatives.** `linear_api.projects()` does not ask for a
    project's initiatives. Add `initiatives { nodes { id name url status } }`
    and store them on the project's workstream row. A project in more than one
@@ -218,7 +228,8 @@ brief, overlay") is updated in the same PR.
 
 ## Plan
 
-Each step is one PR and ships on its own.
+Each step ships on its own. The build plan splits the steps into PR-sized
+tasks.
 
 1. **Make the model and renderer tracker-neutral, with Jira as the first
    adapter.** Rename the model's levels, move Jira's reading into an adapter,
