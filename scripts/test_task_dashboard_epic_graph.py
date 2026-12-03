@@ -514,7 +514,7 @@ class Page(unittest.TestCase):
 
     def test_epic_page_has_one_graph_and_a_breadcrumb(self):
         page = self.render(include="tasks,prs", initiative="INI-1", epic="EP-1")
-        self.assertEqual(page.count("<svg "), 1)
+        self.assertEqual(page.count('<svg class="eg-svg"'), 1)
         self.assertIn('<section class="eg-graph" data-epic="EP-1">', page)
         self.assertNotIn('class="eg-card', page)
         self.assertIn(
@@ -534,7 +534,7 @@ class Page(unittest.TestCase):
 
     def test_epic_page_for_an_unattached_epic(self):
         page = self.render(initiative="INI-1", epic="EP-9")
-        self.assertEqual(page.count("<svg "), 1)
+        self.assertEqual(page.count('<svg class="eg-svg"'), 1)
         self.assertIn('data-key="V-1"', page)
 
     def test_unknown_epic_falls_back_to_the_cards_and_says_so(self):
@@ -551,6 +551,94 @@ class Page(unittest.TestCase):
         self.assertIn("eg-started", nodes["T-3"])
         self.assertIn("ignored", nodes["T-3"])
         self.assertIn("eg-ready", self.nodes("EP-9")["V-1"])
+
+    def ignore(self, key):
+        self.conn.execute(
+            "INSERT INTO ignores (source, item_key) VALUES ('jira', ?)", (key,)
+        )
+        self.conn.commit()
+
+    def initiative_cards(self, page):
+        return re.findall(r'class="eg-card[^"]*" data-initiative="([^"]+)"', page)
+
+    def test_ignored_initiative_leaves_the_overview_until_asked_for(self):
+        self.ignore("INI-1")
+        page = self.render()
+        self.assertEqual(self.initiative_cards(page), ["none"])
+        self.assertIn("1 ignored hidden", page)
+        shown = self.render(ignored="1")
+        self.assertEqual(self.initiative_cards(shown), ["INI-1", "none"])
+        self.assertIn('<a href="/initiatives">Hide ignored</a>', shown)
+        self.assertIn('data-ov="unignore" aria-label="Unignore INI-1"', shown)
+
+    def test_ignored_epic_leaves_its_initiative_page_and_card(self):
+        self.ignore("EP-2")
+        page = self.render(initiative="INI-1")
+        self.assertEqual(self.epic_cards(page), ["EP-1"])
+        self.assertIn("1 ignored hidden", page)
+        card = (
+            self.render()
+            .split('data-initiative="INI-1"')[1]
+            .split("data-initiative=")[0]
+        )
+        self.assertNotIn("Epic two", card)
+        self.assertIn('title="1 epic"', card)
+        self.assertEqual(
+            self.epic_cards(self.render(initiative="INI-1", ignored="1")),
+            ["EP-1", "EP-2"],
+        )
+
+    def test_initiative_goes_when_every_epic_is_ignored(self):
+        self.ignore("EP-1")
+        self.ignore("EP-2")
+        self.assertEqual(self.initiative_cards(self.render()), ["none"])
+        page = self.render(initiative="INI-1")
+        self.assertIn("Every epic under it is ignored.", page)
+
+    def test_show_ignored_carries_down_the_levels(self):
+        titles = re.findall(
+            r'<a class="eg-title" href="([^"]+)">', self.render(ignored="1")
+        )
+        self.assertEqual(titles[0], "?ignored=1&amp;initiative=INI-1")
+
+    def test_cards_and_headings_carry_an_ignore_control(self):
+        card = self.page.split('data-initiative="INI-1"')[1].split("data-initiative=")[
+            0
+        ]
+        self.assertIn(' data-source="jira" data-key="INI-1">', card)
+        self.assertIn('data-ov="ignore" aria-label="Ignore INI-1"', card)
+        # The No initiative card is not a Jira item, so there is nothing to ignore.
+        self.assertNotIn('aria-label="Ignore none"', self.page)
+        page = self.render(initiative="INI-1")
+        self.assertIn(
+            '<h2 class="eg-ini ov-item" data-source="jira" data-key="INI-1">', page
+        )
+        self.assertIn('aria-label="Ignore EP-1"', page)
+        epic = self.render(initiative="INI-1", epic="EP-1")
+        self.assertIn(
+            '<h2 class="eg-epic ov-item" data-source="jira" data-key="EP-1">', epic
+        )
+
+    def test_graph_boxes_have_ignore_controls_but_stubs_do_not(self):
+        page = self.render(initiative="INI-1", epic="EP-1")
+        self.assertIn(
+            'data-ov="ignore" role="button" tabindex="0" aria-label="Ignore T-1"', page
+        )
+        # T-3 is ignored in the fixture: its control undoes that.
+        self.assertIn(
+            'data-ov="unignore" role="button" tabindex="0" aria-label="Unignore T-3"',
+            page,
+        )
+        self.assertNotIn('aria-label="Ignore OUT-1"', page)
+        self.assertIn("ov-item", self.nodes("EP-1")["T-1"])
+        # The control sits outside the box's link, so a click on it stays here.
+        node = page.split('data-key="T-1"')[1].split("</g>", 1)[0]
+        self.assertLess(node.index("</a>"), node.index('class="eg-ign"'))
+
+    def test_overlay_script_reads_ov_items(self):
+        import overlay  # type: ignore[import-not-found]
+
+        self.assertIn("el.closest('.card, .ov-item')", overlay.JS)
 
     def test_outside_blocker_is_a_dashed_stub(self):
         self.assertEqual(self.nodes("EP-1")["OUT-1"], ["eg-node", "eg-stub"])

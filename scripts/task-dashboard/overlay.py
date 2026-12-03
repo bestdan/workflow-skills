@@ -1167,7 +1167,9 @@ JS = """
     }).catch(function () { alert('Not saved: the server did not answer'); });
   }
   function item(el) {
-    var c = el.closest('.card');
+    // .ov-item: an overlay target that is not a card, such as the
+    // Initiatives tab's cards and graph boxes (epic_graph_view.py).
+    var c = el.closest('.card, .ov-item');
     return c && [['source', c.dataset.source], ['key', c.dataset.key]];
   }
   document.addEventListener('click', function (ev) {
