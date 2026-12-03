@@ -16,6 +16,12 @@ Width is a task's story points when it has them and a fixed width otherwise.
 A box's corner shows the task's points, and ↓N, the open tasks it holds up,
 only where it fans out to two or more. A row wider than the page scrolls
 sideways rather than wrapping, so a row stays one blocking depth.
+
+Ignored initiatives and epics are left off the card levels, as other tabs
+leave ignored items off, and a note says how many; `?ignored=1` shows them,
+dimmed. An ignored task stays in its graph, dimmed, because taking it out
+would cut the chains through it. Every card, page heading and in-epic task
+box has an ignore (or unignore) control, which the overlay's script posts.
 """
 
 import html
@@ -26,6 +32,7 @@ from urllib.parse import urlencode
 import epic_graph
 import epic_graph_layout
 import epic_initiatives
+import icons
 import include
 import score
 import views
@@ -48,6 +55,12 @@ REF = ' class="ref"'
 NO_INITIATIVE = "none"
 # An initiative card lists this many of its epics, most open work first.
 INI_EPICS_SHOWN = 4
+# `?ignored=1` shows ignored initiatives and epics on the card levels.
+SHOW_IGNORED = "ignored"
+# The graph's ignore control: a square this many pixels a side, inset this
+# far from the box's bottom-right corner.
+IGN_SIZE = 18
+IGN_INSET = 4
 
 _PRIORITY_CLASS = {"urgent": "p-urgent", "high": "p-high", "medium": "p-medium"}
 
@@ -90,6 +103,7 @@ def render(m: views.Mirror, inc: include.Include) -> str:
     groups = _groups(model)
     asked = _param(m.query, "initiative")
     asked_epic = _param(m.query, "epic")
+    show = _showing_ignored(m)
     out = ['<div id="epic-graph">']
     if asked_epic:
         found = _find_epic(groups, asked, asked_epic)
@@ -103,9 +117,11 @@ def render(m: views.Mirror, inc: include.Include) -> str:
     if asked_epic:
         out.append(f'<p class="note">No epic {_e(asked_epic)} in the mirror.</p>')
     if group is not None:
-        out.append(_initiative_page(m, group, window))
+        out.append(_initiative_page(m, group, window, show))
     else:
-        out.append(_overview(m, groups, window))
+        shown, hidden = _visible(groups, show)
+        out.append(_toggle(m, hidden, show))
+        out.append(_overview(m, shown, window, hidden))
     out.append("</div>")
     return "".join(out)
 
@@ -133,6 +149,72 @@ def _groups(model: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _param(query: "dict[str, list[str]]", name: str) -> "str | None":
     return (query.get(name) or [""])[0].strip() or None
+
+
+def _showing_ignored(m: views.Mirror) -> bool:
+    return _param(m.query, SHOW_IGNORED) == "1"
+
+
+def _visible(
+    groups: list[dict[str, Any]], show: bool
+) -> "tuple[list[dict[str, Any]], int]":
+    """The overview's groups less the ignored, and how many were left out.
+
+    An ignored initiative goes, and so does each ignored epic (one under an
+    ignored initiative is ignored too). A group whose every epic is ignored
+    goes with them. With `show`, everything stays and nothing is counted.
+    """
+    if show:
+        return groups, 0
+    out, hidden = [], 0
+    for g in groups:
+        if g["ignored"]:
+            hidden += 1
+            continue
+        epics = _unignored(g["epics"])
+        hidden += len(g["epics"]) - len(epics)
+        if g["epics"] and not epics:
+            continue
+        out.append({**g, "epics": epics})
+    return out, hidden
+
+
+def _unignored(epics: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [e for e in epics if not e["ignored"]]
+
+
+def _toggle(m: views.Mirror, hidden: int, show: bool) -> str:
+    """The note saying how many ignored items the page leaves out, with the
+    link that shows them; when showing them, the link back."""
+    kept = _kept(m.query, SHOW_IGNORED)
+    if show:
+        link = _e(_href(kept))
+        return f'<p class="note eg-ign-note"><a href="{link}">Hide ignored</a></p>'
+    if not hidden:
+        return ""
+    link = _e(_href(kept + [(SHOW_IGNORED, "1")]))
+    return (
+        f'<p class="note eg-ign-note">{hidden} ignored hidden ·'
+        f' <a href="{link}">Show ignored</a></p>'
+    )
+
+
+def _item(key: str) -> str:
+    """The attributes the overlay's script reads to name the item a control
+    acts on (overlay.py, `.ov-item`)."""
+    return f' data-source="jira" data-key="{_e(key)}"'
+
+
+def _ignore_button(key: str, ignored: bool, what: str) -> str:
+    if ignored:
+        act, glyph, verb, tip = "unignore", "eye", "Unignore", "Stop ignoring it"
+    else:
+        act, glyph, verb = "ignore", "eye-off", "Ignore"
+        tip = f"Hide this {what} and everything under it"
+    return (
+        f'<button type="button" class="eg-ov" data-ov="{act}"'
+        f' aria-label="{verb} {_e(key)}" title="{_e(tip)}">{icons.svg(glyph)}</button>'
+    )
 
 
 def _find_epic(
@@ -177,8 +259,12 @@ def _bar(counts: dict[str, Any], scale: int) -> str:
     return f'<div class="eg-bar" style="width:{pct:.1f}%">{segs}</div>'
 
 
-def _overview(m: views.Mirror, groups: list[dict[str, Any]], window: int) -> str:
+def _overview(
+    m: views.Mirror, groups: list[dict[str, Any]], window: int, hidden: int = 0
+) -> str:
     if not groups:
+        if hidden:
+            return '<p class="empty">Every initiative here is ignored.</p>'
         return '<p class="empty">The mirror holds no epic.</p>'
     scale = max(_rollup(g["epics"])["total"] for g in groups)
     kept = _kept(m.query, "initiative", "epic")
@@ -233,11 +319,16 @@ def _ini_card(
     none = key == NO_INITIATIVE
     if none:
         meta = "Epics the mirror places under no initiative"
+        control, item = "", ""
     else:
         meta = f"{_ext(_jira(m, key), _e(key), REF)}{_pill(g['status'])}"
+        control = _ignore_button(key, g["ignored"], "initiative")
+        item = _item(key)
     shown = g["epics"][:INI_EPICS_SHOWN]
+    dim = ' class="ignored"'
     rows = "".join(
-        f'<li><a href="{_e(to_epic(e["key"]))}">{_e(e["summary"] or e["key"])}</a>'
+        f"<li{dim if e['ignored'] else ''}>"
+        f'<a href="{_e(to_epic(e["key"]))}">{_e(e["summary"] or e["key"])}</a>'
         f'<span class="eg-li-n" title="{e["open"]} open tasks">'
         f"{_icon('open')}{e['open']}</span></li>"
         for e in shown
@@ -254,24 +345,30 @@ def _ini_card(
     n = r["epics"]
     lead = _stat("epics", n, f"{n} epic{'s' if n != 1 else ''}", "epics")
     return (
-        f'<div class="eg-card eg-ini-card {cls}{ignored}" data-initiative="{_e(key)}"'
-        f"{_q(bits)}>"
+        f'<div class="eg-card eg-ini-card {cls}{ignored}{" ov-item" if item else ""}"'
+        f' data-initiative="{_e(key)}"{_q(bits)}{item}>'
         f'<a class="eg-title" href="{_e(_href(kept + [("initiative", key)]))}">'
         f"{_e(g['summary'] or key)}</a>"
         f'<div class="note">{meta}</div>{_bar(r, scale)}'
-        f"{_stats(r, window, lead)}{epics}</div>"
+        f"{_stats(r, window, lead)}{epics}{control}</div>"
     )
 
 
-def _initiative_page(m: views.Mirror, g: dict[str, Any], window: int) -> str:
-    epics = g["epics"]
+def _initiative_page(
+    m: views.Mirror, g: dict[str, Any], window: int, show: bool = False
+) -> str:
+    epics = g["epics"] if show else _unignored(g["epics"])
     back = _href(_kept(m.query, "initiative", "epic"))
     out = [
         f'<p class="eg-back"><a href="{_e(back)}">← All initiatives</a></p>',
         _initiative_head(m, g),
+        _toggle(m, len(g["epics"]) - len(epics), show),
     ]
     if not epics:
-        out.append('<p class="empty">The mirror places no epic under it.</p>')
+        if g["epics"]:
+            out.append('<p class="empty">Every epic under it is ignored.</p>')
+        else:
+            out.append('<p class="empty">The mirror places no epic under it.</p>')
         return "".join(out)
     r = _rollup(epics)
     out.append(
@@ -314,8 +411,9 @@ def _epic_page(
     return (
         f'<p class="eg-back"><a href="{_e(top)}">All initiatives</a> › '
         f'<a href="{_e(up)}">{_e(group["summary"] or group["key"])}</a></p>'
-        f'<h2 class="eg-epic">{_e(e["summary"] or key)} '
-        f"{_ext(_jira(m, key), _e(key), REF)}{status}</h2>"
+        f'<h2 class="eg-epic ov-item"{_item(key)}>{_e(e["summary"] or key)} '
+        f"{_ext(_jira(m, key), _e(key), REF)}{status}"
+        f" {_ignore_button(key, e['ignored'], 'epic')}</h2>"
         f"{_counts(e, window)}{_graph(m, e)}"
     )
 
@@ -326,10 +424,12 @@ def _initiative_head(m: views.Mirror, ini: dict[str, Any]) -> str:
             '<h2 class="eg-ini">No initiative <span class="note">epics the mirror'
             " places under no initiative</span></h2>"
         )
+    key = ini["key"]
     status = f' <span class="note">{_e(ini["status"])}</span>' if ini["status"] else ""
     return (
-        f'<h2 class="eg-ini">{_e(ini["summary"] or ini["key"])} '
-        f"{_ext(_jira(m, ini['key']), _e(ini['key']), REF)}{status}</h2>"
+        f'<h2 class="eg-ini ov-item"{_item(key)}>{_e(ini["summary"] or key)} '
+        f"{_ext(_jira(m, key), _e(key), REF)}{status}"
+        f" {_ignore_button(key, ini['ignored'], 'initiative')}</h2>"
     )
 
 
@@ -415,6 +515,7 @@ def _card(
 ) -> str:
     key = e["key"]
     ignored = " ignored" if e["ignored"] else ""
+    control = _ignore_button(key, e["ignored"], "epic")
     waits = [
         f"waits on {', '.join(w['items'])} {w['epic']}" for w in e.get("waits_on") or []
     ]
@@ -422,11 +523,11 @@ def _card(
     deep = " eg-deep" if depth >= DEEP_CHAIN else ""
     chain = _stat("chain", depth, f"Longest blocking chain: {depth} deep", "deep", deep)
     return (
-        f'<div class="eg-card {_priority_class(e["priority"])}{ignored}"'
-        f' data-epic="{_e(key)}"{_q([key, e["summary"], *waits])}>'
+        f'<div class="eg-card {_priority_class(e["priority"])}{ignored} ov-item"'
+        f' data-epic="{_e(key)}"{_q([key, e["summary"], *waits])}{_item(key)}>'
         f'<a class="eg-title" href="{_e(to_epic(key))}">{_e(e["summary"] or key)}</a>'
         f'<div class="note">{_ext(_jira(m, key), _e(key), REF)}{_pill(e["status"])}</div>'
-        f"{_bar(e, scale)}{_stats(e, window, tail=chain)}{_warnings(e)}</div>"
+        f"{_bar(e, scale)}{_stats(e, window, tail=chain)}{_warnings(e)}{control}</div>"
     )
 
 
@@ -563,6 +664,8 @@ def _node(m: views.Mirror, n: dict[str, Any], at: tuple[int, int, int]) -> str:
     classes = ["eg-node", f"eg-{n['state'].replace('_', '-')}"]
     if n["ignored"]:
         classes.append("ignored")
+    if not n["stub"]:
+        classes.append("ov-item")
     if n["state"] == epic_graph.IN_PROGRESS or (
         not n["stub"] and n["status_category"] == "indeterminate"
     ):
@@ -586,16 +689,67 @@ def _node(m: views.Mirror, n: dict[str, Any], at: tuple[int, int, int]) -> str:
         f' width="4" height="{NODE_H}" rx="2"/>'
         f'<text class="eg-key" x="{x + 12}" y="{y + 18}">{_e(key)}</text>'
         f"{badge}"
-        f'<text class="eg-sum" x="{x + 12}" y="{y + 38}">{_e(_clip(summary, w))}</text>'
+        f'<text class="eg-sum" x="{x + 12}" y="{y + 38}">{_e(_clip(summary, w if n["stub"] else w - IGN_SIZE - IGN_INSET))}</text>'
     )
+    control, item = "", ""
+    if not n["stub"]:
+        control = _node_ignore(key, n["ignored"], x + w, y + NODE_H)
+        item = ' data-source="jira"'
     return (
         f'<g class="{" ".join(classes)}" data-key="{_e(key)}"'
-        f"{_q([key, summary, n.get('status'), n.get('assignee'), *labels])}>"
-        f"{_ext(_jira(m, key), inner, described)}</g>"
+        f"{_q([key, summary, n.get('status'), n.get('assignee'), *labels])}{item}>"
+        f"{_ext(_jira(m, key), inner, described)}{control}</g>"
+    )
+
+
+def _node_ignore(key: str, ignored: bool, right: int, bottom: int) -> str:
+    """A task box's ignore (or unignore) control, at its bottom-right corner
+    and outside the box's link, so a click on it does not open Jira.
+
+    SVG has no <button>, so this is a focusable group with role="button";
+    the page's script turns Enter and Space on it into a click.
+    """
+    if ignored:
+        act, glyph, verb = "unignore", "eye", "Unignore"
+    else:
+        act, glyph, verb = "ignore", "eye-off", "Ignore"
+    x, y = right - IGN_INSET - IGN_SIZE, bottom - IGN_INSET - IGN_SIZE
+    pad = (IGN_SIZE - 14) / 2
+    # Drawn as paths, not a nested <svg>, with no <title>: the box's hover
+    # card is its only tooltip, and aria-label names the control.
+    return (
+        f'<g class="eg-ign" data-ov="{act}" role="button" tabindex="0"'
+        f' aria-label="{verb} {_e(key)}" transform="translate({x} {y})">'
+        f'<rect width="{IGN_SIZE}" height="{IGN_SIZE}" rx="4"/>'
+        f'<g class="eg-ign-glyph" transform="translate({pad:g} {pad:g}) scale({14 / 24:.4g})"'
+        ' fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"'
+        f' stroke-linejoin="round">{icons.paths(glyph)}</g></g>'
     )
 
 
 CSS = """
+.eg-card { position:relative; }
+.eg-ov { display:inline-flex; align-items:center; padding:2px 4px; cursor:pointer;
+  border:1px solid var(--line); border-radius:4px; background:var(--bg); color:var(--fg);
+  vertical-align:middle; }
+.eg-ov:hover { border-color:var(--muted); }
+.eg-ov .glyph { display:block; width:14px; height:14px; }
+/* As a card's own controls do (overlay.py), a card's ignore control waits at
+   its corner until the card is hovered or holds focus, except where it undoes
+   an ignore or the screen cannot hover. */
+.eg-card > .eg-ov { position:absolute; right:6px; bottom:6px; opacity:0; }
+.eg-card:hover > .eg-ov, .eg-card:focus-within > .eg-ov,
+.eg-card.ignored > .eg-ov { opacity:1; }
+/* The row just above the control keeps clear of it. */
+.eg-card.ov-item > :nth-last-child(2) { padding-right:28px; }
+.eg-ini-epics li.ignored { opacity:.5; }
+.eg-ign { cursor:pointer; opacity:0; }
+.eg-ign rect { fill:var(--bg); stroke:var(--line); }
+.eg-ign:hover rect, .eg-ign:focus rect { stroke:var(--muted); }
+.eg-ign-glyph { color:var(--fg); }
+.eg-node:hover .eg-ign, .eg-node:focus-within .eg-ign,
+.eg-node.ignored .eg-ign { opacity:1; }
+@media (pointer:coarse) { .eg-card > .eg-ov, .eg-ign { opacity:1; } }
 .eg-ini-grid { grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); }
 .eg-ini-card { padding:8px 12px; }
 .eg-ini-card a.eg-title { font-size:14px; }
@@ -823,6 +977,15 @@ JS = """
   root.addEventListener('focusin', function (e) {
     var node = e.target.closest('.eg-node');
     if (node) trace(node);
+  });
+  // The graph's ignore control is an SVG group (_node_ignore), which Enter
+  // and Space do not click as they would a button.
+  root.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    var ign = e.target.closest && e.target.closest('.eg-ign');
+    if (!ign) return;
+    e.preventDefault();
+    ign.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
   root.addEventListener('focusout', function (e) {
     var node = e.target.closest('.eg-node');

@@ -79,6 +79,11 @@ PATHS = {
         "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143",
         "m2 2 20 20",
     ),
+    "eye": (
+        "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0",
+        # Lucide's <circle cx="12" cy="12" r="3"/>, as a path.
+        "M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0",
+    ),
     "alarm-clock-off": (
         "M6.87 6.87a8 8 0 1 0 11.26 11.26",
         "M19.9 14.25a8 8 0 0 0-9.15-9.15",
@@ -167,6 +172,12 @@ def _path(d: str) -> str:
     if d.startswith("fill:"):
         return f'<path d="{d[5:]}" fill="currentColor" stroke="none"/>'
     return f'<path d="{d}"/>'
+
+
+def paths(name: str) -> str:
+    """Icon `name`'s paths alone, in its 24-unit box, for drawing it inside
+    an SVG that is already open (epic_graph_view.py's task boxes)."""
+    return "".join(_path(d) for d in PATHS[name])
 
 
 def svg(name: str, cls: str = "glyph") -> str:

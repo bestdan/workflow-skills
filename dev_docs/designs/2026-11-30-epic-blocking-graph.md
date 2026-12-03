@@ -209,10 +209,21 @@ These are requirements, not choices:
   started task that is also blocked (an open blocker or `score.is_blocked`)
   counts as blocked, as it does in `views.epics()` and Now's tier order, and
   keeps the in-progress tint as a marker that someone holds it.
-- **Ignored items are dimmed, not hidden** (owner's decision). They stay in
-  the graph and in the counts, so the view matches Jira; the owner's ignore
-  shows as reduced opacity. This is the first Jira view that ignores do not
-  remove.
+- **Ignored initiatives and epics leave the card levels; ignored tasks are
+  dimmed in the graph** (owner's decision, revised 2026-12-03). An ignore
+  means "not mine", and an initiative or epic card that stays on the page
+  after it reads as still in scope, so the overview drops an ignored
+  initiative, each ignored epic, and an initiative whose every epic is
+  ignored, and an initiative's page drops its ignored epics. A note counts
+  what was left out, and `?ignored=1` shows it, dimmed; the parameter rides
+  along on every link down. A task stays in its epic's graph, dimmed, and in
+  the counts, because dropping it would cut the blocking chains through it.
+  Every initiative card, every epic card, the initiative and epic page
+  headings, and every task box inside the epic carry an ignore control
+  (unignore once ignored), so the ignore is made where the item is seen. The
+  No initiative card and its page heading carry none, as No initiative is not
+  a Jira item, and outside stubs carry none, as they belong to another epic. The model (`epic_initiatives.build()`, and so
+  `view initiatives --json`) still holds every item, flagged `ignored`.
 - **Done counts are windowed.** The done segment and count cover done items
   the mirror holds, and the card says so ("done in the last N days", N from
   `sync.done_window_days`).
