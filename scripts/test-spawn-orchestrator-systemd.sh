@@ -165,6 +165,23 @@ if command -v git >/dev/null 2>&1 && [ -f "$SDP" ]; then
 fi
 
 # --- launch: systemd-run --user, the PID from systemctl, the handle -----------
+# The transient timer + service pair, one flag at a time so their order is free:
+# the unit, a first wake now, later wakes once each ends, and the script, which
+# systemd-run takes as the command only when it comes last.
+sd_pair() { # <name> <unit> <interval> <script>
+  local argv
+  argv="$(cat "$STUB_SYSTEMD_RUN_LOG")"
+  have "$1: the pair runs under the user manager" "--user " "$argv"
+  have "$1: the pair is the unit $2" "--unit=$2 " "$argv"
+  have "$1: the pair is described as the orchestrator" "--description=auto-pilot orchestrator $2 " "$argv"
+  have "$1: a finished or failed unit is collected" "--property=CollectMode=inactive-or-failed " "$argv"
+  have "$1: the first wake is now" "--on-active=0 " "$argv"
+  have "$1: later wakes come $3 after each ends" "--on-unit-inactive=$3 " "$argv"
+  case "$argv" in
+    *" /bin/bash $4") ok "$1: the pair runs $4" ;;
+    *) bad "$1: the pair runs $4" "$argv" ;;
+  esac
+}
 if [ -f "$SDP" ]; then
   : >"$STUB_SYSTEMCTL_LOG"
   : >"$STUB_SYSTEMD_RUN_LOG"
@@ -176,9 +193,7 @@ if [ -f "$SDP" ]; then
     --out-script "$SD/launch/l.sh" --handle "$SD/launch/handle" --report-gh "$GUARD/gh" \
     --handoff-dir "$SD/handoffs" 2>&1)"
   have "launch linux: reports the launched pid" "launched pid=$$ label=com.autopilot.test.sdl" "$out"
-  have "launch linux: one transient timer + service pair, first wake now, later wakes after each ends" \
-    "--user --unit=com.autopilot.test.sdl --description=auto-pilot orchestrator com.autopilot.test.sdl --on-active=0 --on-unit-inactive=120s --property=CollectMode=inactive-or-failed /bin/bash $SD/launch/l.sh" \
-    "$(cat "$STUB_SYSTEMD_RUN_LOG")"
+  sd_pair "launch linux" com.autopilot.test.sdl 120s "$SD/launch/l.sh"
   have "launch linux: the PID comes from systemctl --user show" "--user show -p MainPID --value com.autopilot.test.sdl.service" "$(cat "$STUB_SYSTEMCTL_LOG")"
   have "launch linux: the handle records the wrapper's pid" "orchestrator_pid: $$" "$(cat "$SD/launch/handle" 2>/dev/null)"
   have "launch linux: the smoke ran through nono with the token" "token=tok-sd tmpdir=$SDTMP" "$(cat "$STUB_NONO_LOG")"
@@ -317,9 +332,7 @@ if [ -f "$SDP" ]; then
   : >"$STUB_SYSTEMD_RUN_LOG"
   out="$(AUTO_PILOT_HOST_OS=Linux PATH="$SD_PATH" "$SCRIPT" detach --label com.autopilot.test.vb \
     --script "$VBL/broker.sh" --interval 10 2>&1)"
-  have "detach linux: the broker is its own transient timer + service pair" \
-    "--user --unit=com.autopilot.test.vb --description=auto-pilot orchestrator com.autopilot.test.vb --on-active=0 --on-unit-inactive=10s --property=CollectMode=inactive-or-failed /bin/bash $VBL/broker.sh" \
-    "$(cat "$STUB_SYSTEMD_RUN_LOG")"
+  sd_pair "detach linux" com.autopilot.test.vb 10s "$VBL/broker.sh"
   have "detach linux: clears a stale broker pair first" "--user stop com.autopilot.test.vb.timer" "$(cat "$STUB_SYSTEMCTL_LOG")"
   if o="$(AUTO_PILOT_HOST_OS=Linux PATH="$SD_PATH" "$SCRIPT" detach --script "$VBL/broker.sh" 2>&1)"; then
     bad "detach linux: requires --label" "detach succeeded"

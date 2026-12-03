@@ -528,7 +528,7 @@ USEOF
   # hand-rolled watchdog (macOS ships no coreutils `timeout`).
   SR_HANG="$SR/hangbin"
   mkdir -p "$SR_HANG"
-  printf '#!/bin/sh\nsleep 120\n' >"$SR_HANG/gh"
+  printf '#!/bin/sh\n: >"%s/hang-started"\nsleep 120\n' "$SR" >"$SR_HANG/gh"
   chmod +x "$SR_HANG/gh"
   # A FRESH run dir, with no prior status-report-state: reusing $SR_RUN let the
   # interval gate SKIP the report entirely, so the hang never happened and the
@@ -540,7 +540,12 @@ USEOF
   cp -R "$SR_RUN" "$SR_HRUN"
   rm -f "$SR_HRUN/.auto-pilot/status-report-state" "$SR_HRUN/.auto-pilot/STATUS.md" 2>/dev/null
   srh_start="$(date +%s)"
-  PATH="$GUARD:$PATH" SPAWN_REPORT_TIMEOUT=2 "$SCRIPT" supervisor-scan --dir "$SR_HRUN" \
+  # 10s, not less: the report does the status render and git reads before its
+  # first gh call, and under the gate's concurrent load (or on CI's macOS
+  # runner, where 5s was observed too short) a shorter watchdog fires before the
+  # stub gh has started, leaving the reap check nothing to check. The wake bound
+  # asserted below is 30s, so 10s still proves it.
+  PATH="$GUARD:$PATH" SPAWN_REPORT_TIMEOUT=10 "$SCRIPT" supervisor-scan --dir "$SR_HRUN" \
     --label com.autopilot.sr.hang --report-every 1 --gh "$SR_HANG/gh" >/dev/null 2>"$SR/hang.err"
   srh_rc=$?
   srh_el=$(($(date +%s) - srh_start))
@@ -551,12 +556,29 @@ USEOF
     || bad "status-report [hung gh]: the wake WEDGED — a hung gh stops every future alarm scan and ledger check" "elapsed=${srh_el}s"
   have "status-report [hung gh]: the kill is announced, not silent" \
     'status-report exceeded' "$(cat "$SR/hang.err" 2>/dev/null)"
-  # and the hung gh must not survive as an orphan, accumulating one per interval
-  sleep 1
-  if pgrep -f "$SR_HANG/gh" >/dev/null 2>&1; then
-    bad "status-report [hung gh]: the killed report left an ORPHANED gh running" "pgrep matched"
+  # and the hung gh must not survive as an orphan, accumulating one per interval.
+  # Polled to a deadline, the same shape as the in-wake reap below: the kill is
+  # a group TERM, so the gh can still be exiting when supervisor-scan returns.
+  # An absence poll passes at once for a gh that never started, so the stub's
+  # marker gates it: no marker means there was nothing to reap.
+  if [ ! -f "$SR/hang-started" ]; then
+    bad "status-report [hung gh]: the whole process group is reaped — no orphaned gh" "the hung gh never started"
   else
-    ok "status-report [hung gh]: the whole process group is reaped — no orphaned gh"
+    srh_reaped=0
+    srh_tries=0
+    while [ "$srh_tries" -lt 50 ]; do
+      if ! pgrep -f "$SR_HANG/gh" >/dev/null 2>&1; then
+        srh_reaped=1
+        break
+      fi
+      sleep 0.2
+      srh_tries=$((srh_tries + 1))
+    done
+    if [ "$srh_reaped" = 1 ]; then
+      ok "status-report [hung gh]: the whole process group is reaped — no orphaned gh"
+    else
+      bad "status-report [hung gh]: the killed report left an ORPHANED gh running" "pgrep still matched after 10s"
+    fi
   fi
 
   # --- C: NO MODEL CALL, and still emitted on a GATE-CLOSED wake --------------

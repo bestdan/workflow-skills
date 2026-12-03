@@ -177,12 +177,11 @@ virtualizes the clock outright.
 The orchestrator suite runs its parts concurrently, so its bounds matter most.
 The ones next in line:
 
-| bound                                    | where                                                                      |
-| ---------------------------------------- | -------------------------------------------------------------------------- |
-| `verify-await --timeout 4`               | `test-spawn-orchestrator-supervisor.sh`, in the verify-broker round trip   |
-| a `$SECONDS` elapsed check against 15s   | `test-spawn-orchestrator-doctor.sh`, `grep -n 'scan_t0=\$SECONDS'`         |
-| `SPAWN_REPORT_TIMEOUT=2` and a `sleep 1` | `test-spawn-orchestrator-status-report.sh`, the hung-`gh` reporter fixture |
-| a `sleep 3` claude stub                  | `test-spawn-orchestrator-status-report.sh`, the in-wake reporter fixture   |
+| bound                                                                             | where                                                                      |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `verify-await --timeout 4`                                                        | `test-spawn-orchestrator-supervisor.sh`, in the verify-broker round trip   |
+| a `$SECONDS` elapsed check against 15s                                            | `test-spawn-orchestrator-doctor.sh`, `grep -n 'scan_t0=\$SECONDS'`         |
+| an elapsed check against 30s (`SPAWN_REPORT_TIMEOUT=10` is a floor; lower flakes) | `test-spawn-orchestrator-status-report.sh`, the hung-`gh` reporter fixture |
 
 ```sh
 grep -n 'timeout [0-9]\|SECONDS\|sleep [0-9]' scripts/test-spawn-orchestrator-*.sh

@@ -96,20 +96,27 @@ GHFAILEOF
 
   # Build a real "run root" layout: <root>/run (the run worktree) + a bare
   # origin, matching I5's "lives under the run root's workers/ directory"
-  # convention. Every doctor scenario below gets its own root.
+  # convention. Every doctor scenario below gets its own root, copied from one
+  # template built here: the init, commit and push run once per file rather
+  # than once per scenario. The copy's remote is repointed at its own origin,
+  # so a scenario that pushes never writes into another's.
+  DOC_TEMPLATE="$DOC/.template"
+  mkdir -p "$DOC_TEMPLATE"
+  git init --bare -q "$DOC_TEMPLATE/origin.git"
+  git init -q "$DOC_TEMPLATE/run"
+  git -C "$DOC_TEMPLATE/run" remote add origin "$DOC_TEMPLATE/origin.git"
+  git -C "$DOC_TEMPLATE/run" config user.email t@example.com
+  git -C "$DOC_TEMPLATE/run" config user.name T
+  git -C "$DOC_TEMPLATE/run" checkout -q -b main
+  echo r >"$DOC_TEMPLATE/run/r.txt"
+  git -C "$DOC_TEMPLATE/run" add r.txt
+  git -C "$DOC_TEMPLATE/run" commit -q -m r
+  git -C "$DOC_TEMPLATE/run" push -q origin main
   _doctor_new_run() {
     local root="$1" run_id="$2"
     mkdir -p "$root"
-    git init --bare -q "$root/origin.git"
-    git init -q "$root/run"
-    git -C "$root/run" remote add origin "$root/origin.git"
-    git -C "$root/run" config user.email t@example.com
-    git -C "$root/run" config user.name T
-    git -C "$root/run" checkout -q -b main
-    echo r >"$root/run/r.txt"
-    git -C "$root/run" add r.txt
-    git -C "$root/run" commit -q -m r
-    git -C "$root/run" push -q origin main
+    cp -R "$DOC_TEMPLATE/origin.git" "$DOC_TEMPLATE/run" "$root/"
+    git -C "$root/run" remote set-url origin "$root/origin.git"
     git -C "$root/run" checkout -q -b "auto-pilot/$run_id"
     mkdir -p "$root/run/.auto-pilot"
   }
