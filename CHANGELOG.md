@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.248.1] - 2026-12-04
+
+### Fixes
+
+- move model pins to Gemini 4 after the 3.x retirement [N/A] (#1704) (cd8eb996)
+
 ## [2.248.0] - 2026-12-04
 
 ### Features
