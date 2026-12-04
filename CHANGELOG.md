@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.247.3] - 2026-12-04
+
+### Fixes
+
+- record the rest of a run when one finding's source is unmapped [#1604] (#1699) (a925698f)
+
 ## [2.247.2] - 2026-12-04
 
 ### Fixes
