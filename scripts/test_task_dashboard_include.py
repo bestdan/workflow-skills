@@ -499,6 +499,35 @@ class FleetViewTests(unittest.TestCase):
         self.assertEqual(heads(self.stale("sessions")), {"session"})
 
 
+class JiraWaitingRouteTests(server_harness.ServerCase):
+    """The waiting pages a fleet instance hides, on a Jira instance that serves them."""
+
+    def setUp(self):
+        super().setUp()
+        self.httpd.app.now = lambda: needs_fx.NOW
+        conn = db.connect(self.db_path)
+        needs_fx.seed(conn)
+        server_harness.seed(conn)
+        conn.close()
+
+    def get(self, path):
+        status, page = self.request("GET", path)
+        self.assertEqual(status, 200, (path, page[:200]))
+        return page
+
+    def test_the_waiting_lanes_follow_their_group(self):
+        waiting = self.get("/waiting-on?include=tasks")
+        self.assertIn('data-section="prs" data-filtered="prs"', waiting)
+        self.assertRegex(
+            waiting, r'<section class="lane" data-section="issues"(?: hidden)?>'
+        )
+        waiting = self.get("/waiting-on-me?include=prs")
+        self.assertIn('data-section="issues" data-filtered="tasks"', waiting)
+        self.assertRegex(
+            waiting, r'<section class="lane" data-section="reviews"(?: hidden)?>'
+        )
+
+
 class JiraHealthNavTest(server_harness.ServerCase):
     def test_a_jira_instance_health_tab_hides_the_fleet_only_tabs(self):
         status, page = self.request("GET", "/health")
