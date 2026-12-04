@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.247.2] - 2026-12-04
+
+### Fixes
+
+- run the gate at lower CPU priority [N/A] (#1696) (a9fbba86)
+
 ## [2.247.1] - 2026-12-04
 
 ### Fixes
