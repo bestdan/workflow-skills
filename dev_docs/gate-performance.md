@@ -241,7 +241,12 @@ Four things that look promising do not pay on the laptop:
   `spawn-orchestrator.sh` doing real work. A trace found no hotspot, and the one
   test-side change found saves about 3 CPU-seconds.
 - **Capping concurrency (#1498).** Nine jobs at a time made the gate slower and
-  cut its CPU by only about 4%. No cap ships.
+  cut its CPU by only about 4%. No cap ships. What ships instead is priority:
+  `scripts/check.sh` re-execs itself under `nice -n 10` (`CHECK_NICE`, 0 to opt
+  out), so on a shared box the fan-out yields to interactive work rather than
+  starving it. On lindev (12 cores) one full run pushed the load average to
+  about 85 and starved the T3 server. Niceness costs nothing on an idle box,
+  since it only orders work that is waiting for a CPU.
 - **Batching `research-spike.py` calls (#1497).** That harness is about 3% of
   the gate's CPU, most of it interpreter startup that batching would only
   partly remove.

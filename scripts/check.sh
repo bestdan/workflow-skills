@@ -40,6 +40,27 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 
+# Run the whole gate at a lower CPU priority. The fan-out below starts every
+# check at once (well over 100 processes), which on a shared box saturates
+# every core and starves whatever else is running there: other agent sessions,
+# the T3 server, an interactive shell. Niceness inherits, so re-execing once
+# under `nice` lowers every check and everything they start. On an idle box it
+# costs nothing, because no other work is waiting for the CPU; it only decides
+# who goes first when something else is. That is why this lowers priority
+# rather than capping concurrency, which was measured and made the gate slower
+# (see "Does adding concurrency help?" in dev_docs/gate-performance.md).
+# CHECK_NICE sets the increment (default 10, 0 to opt out); CHECK_NICED marks
+# the re-exec so it happens once.
+check_nice="${CHECK_NICE:-10}"
+if [[ ! "$check_nice" =~ ^[0-9]+$ ]] || ((check_nice > 19)); then
+  echo "CHECK_NICE must be an integer from 0 to 19, got: $check_nice" >&2
+  exit 2
+fi
+if [[ "$check_nice" != 0 && -z "${CHECK_NICED:-}" ]] && command -v nice >/dev/null; then
+  export CHECK_NICED=1
+  exec nice -n "$check_nice" "$BASH" "$ROOT/scripts/check.sh" "$@"
+fi
+
 with_evals=0
 fast=0
 changed=0
