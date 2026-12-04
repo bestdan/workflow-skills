@@ -366,7 +366,7 @@ PR ready. If the read fails, treat it as no write access.
 For an auto-pilot invocation, run the one `reserve-gate` call immediately
 before this co-review boundary. Read `co_review_mode` from the same `--run-state` at this
 step. `off` means **skip `/co-review` entirely** and record `co-review skipped (profile)` in the hand-off summary. `cheap-single` means run `/co-review
---non-interactive --reviewer-set cheap-single`; `default` runs `/co-review --non-interactive`. With no `--run-state`, the flag follows the rule below the list. Its never-prompt guarantee and bounded per-class timeouts make it safe in an unattended run. **Record which reviewer classes ran / timed-out / skipped** — that
+--non-interactive --reviewer-set cheap-single`; `default` runs `/co-review --non-interactive`. With no `--run-state`, the flag follows **Pass `--non-interactive` only when unattended** below. Its never-prompt guarantee and bounded per-class timeouts make it safe in an unattended run. **Record which reviewer classes ran / timed-out / skipped** — that
 line goes into the hand-off summary (step 7). If `/co-review` can't run **at all**
 (every reviewer unavailable, MCP/auth failure, or a pre-flight hard error that
 ends the run before any reviewer is dispatched), don't **Bail** (don't release
@@ -390,8 +390,8 @@ depends on who is waiting:
 passed `--non-interactive`); otherwise call plain `/co-review`, so medium findings
 and the Next round recommendation reach the user as questions. An answered
 `AskUserQuestion` (e.g. the held-issue override) makes the run attended, per
-`${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md`. These defaults
-describe the run, not the user, and say nothing once the delivery ends.
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md`. The choice holds for
+this delivery only; it records nothing about whether the user is present later.
 
 This plugin grants co-review's own scripts when run as the `/deliver-task` command;
 `bypassPermissions` skips the check. Via the Skill tool in `default` mode, with no allow rule or sandbox
@@ -407,14 +407,14 @@ again immediately before every repeated **co-review** when re-running `/co-revie
 `--non-interactive` on the step 5 rule) on the updated PR to gather fresh findings. **Judgment calls** (medium findings)
 are never applied silently:
 
-- append each to the **caller-provided** `--questions <path>` decision log when
-  one is passed (the `/auto-pilot` orchestrator's `QUESTIONS.md`);
+- **unattended, `--questions` passed**: append each to that caller-provided
+  decision log (the `/auto-pilot` orchestrator's `QUESTIONS.md`);
 - **unattended, no `--questions`**: carry them in the hand-off summary — this
   skill never writes run-state files itself;
 - **attended**: ask the user (plain `/co-review` already does) — never defer.
 
 **Co-review's Next round recommendation rides the same path.** After the last
-round, append it to `--questions <path>` as one more entry — the question is
+round of an unattended run, append it to `--questions <path>` as one more entry — the question is
 whether to run another co-review round on this PR, the options are
 `another round` | `no further round`, the call is deferred to the human, and
 the reasoning is co-review's stated reason verbatim. The hand-off summary
@@ -446,8 +446,8 @@ underlying finding/spec) and respect the run's cap on auto-filed follow-ups;
 excess and any `/add-task` failure go to `REPORT.md`'s **Follow-ups** section
 instead — never fatal, the run continues. Full rule and the cap value live in
 [`../auto-pilot/references/run-state.md`](../auto-pilot/references/run-state.md)
-"`REPORT.md`". Standalone (no `--questions`), skip this — findings ride out in
-the hand-off summary as above.
+"`REPORT.md`". Without `--questions`, skip this — findings are asked (attended)
+or ride out in the hand-off summary (unattended), as above.
 
 **Hard bound: 2 rounds** (two review→fix passes total). Stop early when a round
 surfaces no new high-confidence fixes; after the second round, record any
