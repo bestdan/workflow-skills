@@ -64,7 +64,8 @@ For each commit in `merge-base(base, head)..head` whose message has a
 2. Run the block with `bash -eo pipefail` from that worktree's root, with the
    repo's `mise.toml` tools on `PATH`.
 3. Stage everything (`git add -A`, which respects `.gitignore`), compute
-   `git write-tree`, and compare it with the commit's tree.
+   `git write-tree`, and compare it with the commit's tree. So a commit that
+   force-adds an ignored file cannot be `purely`: it shows as a mismatch.
 4. Remove the worktree.
 
 Output: one line per commit, `PURELY: ok <sha>`, `PURELY: mismatch <sha>
@@ -95,7 +96,7 @@ commit, and a range with no `purely` commits.
   agent behaviour, and its command is what the owner judges.
 
 This is where the value is. Mechanical changes ride along inside ordinary
-PRs: renames (#1626, #1631), the `INDEX.md` regeneration every new record
+PRs: renames such as #1626 and #1631, the `INDEX.md` regeneration every new record
 needs, and `.github/copilot-instructions.md` rebuilds.
 
 ## Use 2: recipes that reach `auto`
@@ -115,14 +116,22 @@ hold:
 - every commit in the PR is `purely`;
 - each block, after trimming whitespace from each line, exactly equals one
   listed recipe;
-- the verifier passed on the PR's head;
+- the `purely` check run on the PR's head concluded `success`. A skipped,
+  neutral or missing result counts as not verified, unlike the lander's
+  checks-green rule, which accepts `skipped` and `neutral`;
+- the PR's merge-base is the base branch's tip when the lander judges it (see
+  below);
 - the PR's other demotions do not fire: title type, breaking change, hold
   label, `AGENT_LAND`.
 
-The path rules and `size_cap` do not apply on this route. That is the point:
-the output's location is not what needs judging. `SELF_PATHS`, the
-landing-gate files, still demote. A recipe whose output touches the gate is
-human, like any other edit to it.
+The `auto` and `always_human` path rules and `size_cap` do not apply on this
+route. That is the point: the output's location is not what needs judging, and
+a listed recipe writes into always-human paths by design
+(`build-copilot-instructions.py` writes `.github/copilot-instructions.md`). The
+gate paths still demote on every route: `SELF_PATHS`, plus the two files this
+design adds to it (below). A recipe whose output touches the gate is human,
+like any other edit to it. `just fmt` reformatting `.github/workflows/ci.yml`
+is one such case.
 
 **Why all-`purely` PRs only.** A recipe runs whatever code its parent tree
 holds. In a mixed PR, an earlier `auto`-tier commit could change the generator
@@ -133,6 +142,16 @@ commit runs tools that are either the base's or the output of an approved
 recipe run on the base. Exempting files in mixed PRs, such as taking recipe
 output out of `size_cap`, needs a provenance rule for which files only recipe
 commits touched. That is left out until shadow data shows a need.
+
+**Recipe output must be current against the base it lands on.** The verifier
+proves each commit equals its recipe run on the PR's base, but the squash
+lands on main as it is at merge time. Once main has moved, the landed tree is a
+three-way merge of that output, not the recipe run on main. A stale regenerated
+`INDEX.md` is the usual case. The checks-green rule does not cover it, because
+the `protect-main` ruleset does not require branches to be up to date
+(`strict_required_status_checks_policy: false`, read 2026-12-04), so the checks
+may have run on an old merge ref. So the recipe route holds unless the PR's
+merge-base is the base tip. A rebase re-runs the recipes, which is cheap.
 
 **Recipes must be deterministic.** `mise.toml` pins `dprint`, `shellcheck` and
 `shfmt`, and `dprint.json` pins its plugins. A recipe that resolves anything at
@@ -145,21 +164,29 @@ up as a verifier mismatch, which holds the PR. It cannot cause a wrong landing.
 on every PR, and skips nothing for docs-only changes. It needs `fetch-depth: 0`
 for the range, and the same `mise-action` step the gate uses.
 
-A CI check is the strongest evidence the lander has. The design's accepted
-risk is that the `co-review` status is self-attested: every agent holds the
-same token. The authoring session cannot post a `purely` result, because
-Actions computes it. A PR could edit the job to make it pass, but the job and
-the verifier then run from the PR head, so both must be always-human:
+A CI check can be stronger evidence than the `co-review` status, which the
+merge-autonomy design accepts as self-attested: every agent holds the same
+token. That token can also post a commit status named `purely`, and
+`land-pr.py` today merges statuses and check runs of one name. So the result
+has to come from the GitHub Actions app, not from the token. The required
+`purely` check in `protect-main` names the Actions app as its integration, and
+`land-pr.py` reads `purely` only from a check run by that app and ignores any
+commit status of the same name. A user token cannot create check runs, so this
+closes the status route. A PR could edit the job to make it pass, but the job and
+the verifier then run from the PR head, so both join `merge-tier.py`'s
+`SELF_PATHS`, which demote on every route:
 
-- `.github/**` is already always-human.
-- `scripts/purely-verify.py` joins `always_human` and `merge-tier.py`'s
-  `SELF_PATHS`.
+- `.github/workflows/ci.yml`. `.github/**` is always-human in the policy, but
+  the recipe route skips policy path rules, so that alone does not protect it.
+- `scripts/purely-verify.py`, which also joins `always_human`.
 
-**`land-pr.py`** needs no new check of its own. Every check on the head must
-already be green, and the base branch's rulesets make `purely` required. The
-tier comes from `merge-tier.py`, which receives each commit's message and
-whether the `purely` check passed. That is new input: today it sees only
-files, title, body and labels.
+**`land-pr.py`** gains one hold, the merge-base check above, and only on the
+recipe route. Every check on the head must already be green, and the base
+branch's rulesets make `purely` required. It gathers three new inputs for
+`merge-tier.py`: the PR's commits with their messages, the conclusion of the
+Actions app's `purely` check run on the head, and whether the merge-base is
+the base tip. Today
+`merge-tier.py` sees only files, title, body and labels.
 
 **Locally**, `just purely` runs the verifier against `origin/main`.
 
@@ -179,8 +206,8 @@ each a squash-merged PR.
   the record they index.
 - **Standalone mechanical PRs.** Three dependency bumps from Dependabot
   (#412, #1335, #1446), which no agent delivered.
-- **Mechanical changes inside ordinary PRs.** Several renames (#1414, #1626,
-  #1631, #1241), and every PR that added a record. I have not measured what
+- **Mechanical changes inside ordinary PRs.** Several PRs titled as renames
+  (#1414, #1626, #1631, #1241), and every PR that added a record. I have not measured what
   share of those diffs was mechanical. Use 1's shadow counter is meant to
   measure it.
 
@@ -200,17 +227,30 @@ not measured either.
 3. **Shadow for Use 2.** `merge-tier.py` reports `would be auto via purely
    recipes` as a reason without changing the tier, and `merge-audit.py --mode
    shadow` counts it.
-4. **Make `purely` required** in the `protect-main` ruleset. That needs the
-   owner (`dli as-owner`), and Use 2 is switched on per repo only once its
-   shadow count would meet the merge-autonomy graduation bar.
+4. **Make `purely` required** in the `protect-main` ruleset
+   ([merge autonomy, component 1](2026-10-03-graduated-merge-autonomy.md#1-review-complete-status-check-phase-0)),
+   bound to the GitHub Actions app's integration.
+   That needs the owner (`dli as-owner`), and Use 2 is switched on per repo
+   only once its shadow count would meet the
+   [graduation bar](2026-10-03-graduated-merge-autonomy.md#rollout): at
+   least 30 would-land PRs per repo, none with a substantive owner change and
+   none followed by a fix a gate could not have caught.
 
 ## Risks and what would reopen this
 
 - **Commands are code.** The verifier executes what a commit message says, in
   CI and locally. On a fork PR that would run untrusted input, so the job runs
   only when the PR's head repository is this one
-  (`github.event.pull_request.head.repo.full_name == github.repository`), and
-  a fork PR's `purely` commits stay unverified, which is human tier.
+  (`github.event.pull_request.head.repo.full_name == github.repository`). On
+  a fork PR the job reports `skipped`, and Use 2's success-only condition is
+  what keeps that PR human.
+- **A forged check run from another PR's workflow.** A same-repo PR runs its
+  own version of the workflows, so it could add a job with `checks: write`
+  that posts a check run named `purely`, as the Actions app, on another PR's
+  head. The PR carrying that workflow is human tier, but its workflow runs
+  before anyone reviews it. Accepted residual risk for now. The weekly
+  landing audit should list any `Purely-verified` landing whose check run came
+  from a workflow other than `ci.yml`.
 - **Reading commands is still review.** Use 1 moves the owner's attention from
   400 lines to one, but a subtle `sed` is still subtle. Co-review keeps the
   diff available, and a reviewer may ask for it.
@@ -229,6 +269,7 @@ not measured either.
   have qualified? Recommended: build it only once rollout steps 1–3 show a
   count, or once dotfiles or finplan shows demand.
 - **Q2.** Should `just fmt` be a recipe, or only the two generators? `fmt`
-  touches every file type, and its shfmt step lists files with `git ls-files`
-  inside the recipe, so its output depends on the tree it runs in. Within an
-  all-`purely` PR that tree is safe, but it is the broadest recipe.
+  rewrites every file type, including runtime prompt text under `skills/`,
+  `commands/` and `agents/`. Through the recipe route it would land formatter
+  rewrites of that text with no human review, such as the repo-wide reformat
+  that follows a `dprint` or plugin version bump.
