@@ -33,8 +33,8 @@ A coder is named as `<backend>[:<model>]`:
 The optional `:<model>` suffix pins the model **that backend** runs, passed
 through in whatever form the backend understands (an Anthropic model ID for
 `opus`, a `--model` value for a CLI coder). Examples: `opus:claude-sonnet-5`,
-`agy:Gemini 3.1 Pro (High)`. A model suffix containing spaces must be quoted
-on invocation — `--coder "agy:Gemini 3.1 Pro (High)"` — or the tail bleeds
+`agy:Gemini 4 Neon (High)`. A model suffix containing spaces must be quoted
+on invocation — `--coder "agy:Gemini 4 Neon (High)"` — or the tail bleeds
 into the task description.
 
 ## Invocation
@@ -90,7 +90,7 @@ coders:
   - name: cao-codex
     command: "scripts/cao-coder.sh {SPEC} {WORKTREE} codex:gpt-5.6-terra"
   - name: cao-agy
-    command: "scripts/cao-coder.sh {SPEC} {WORKTREE} 'agy:Gemini 3.6 Flash (High)'"
+    command: "scripts/cao-coder.sh {SPEC} {WORKTREE} 'agy:Gemini 4 Hydrogen (High)'"
 ```
 
 `command:` substitutes only `{SPEC}` and `{WORKTREE}`; it has no model

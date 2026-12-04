@@ -95,11 +95,11 @@ learned in co-review:
 - Guard against empty input: on empty stdin agy silently resumes a **prior
   conversation** and works on stale code with full confidence. Always
   `[ -s "<dir>/.packet-spec.md" ] && cat "<dir>/.packet-spec.md" | agy ...`.
-- Pin `--model` (default `"Gemini 3.6 Flash (High)"`; the `agy:<model>` suffix
+- Pin `--model` (default `"Gemini 4 Hydrogen (High)"`, the one agy model on every plan; the `agy:<model>` suffix
   overrides) so the coder identity doesn't drift between runs.
 
 ```sh
-[ -s "<dir>/.packet-spec.md" ] && cat "<dir>/.packet-spec.md" | agy -p "Your workspace root is <dir>. Every file you touch must be under it — do not edit any path outside it. Implement the task specified on stdin inside this directory only. If stdin is empty, output exactly NO INPUT and stop." --model "Gemini 3.6 Flash (High)"
+[ -s "<dir>/.packet-spec.md" ] && cat "<dir>/.packet-spec.md" | agy -p "Your workspace root is <dir>. Every file you touch must be under it — do not edit any path outside it. Implement the task specified on stdin inside this directory only. If stdin is empty, output exactly NO INPUT and stop." --model "Gemini 4 Hydrogen (High)"
 ```
 
 Run it with cwd `<dir>`. Do **not** pass `--sandbox` here (unlike co-review's
