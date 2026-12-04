@@ -52,7 +52,7 @@ cd "$ROOT" || exit 1
 # CHECK_NICE sets the increment (default 10, 0 to opt out); CHECK_NICED marks
 # the re-exec so it happens once.
 check_nice="${CHECK_NICE:-10}"
-if [[ ! "$check_nice" =~ ^[0-9]+$ ]] || ((check_nice > 19)); then
+if [[ ! "$check_nice" =~ ^[0-9]+$ ]] || ((10#$check_nice > 19)); then
   echo "CHECK_NICE must be an integer from 0 to 19, got: $check_nice" >&2
   exit 2
 fi
