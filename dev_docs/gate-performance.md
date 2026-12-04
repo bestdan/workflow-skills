@@ -165,6 +165,14 @@ hands out two runner types that move a run by about as much. **A new bats test
 with an elapsed-time bound has to hold on a 3-core runner running 41 processes
 at once**: the 40 bats files and the orchestrator suite.
 
+What the fan-out costs a shared box is CPU for everything else on it. On
+lindev (12 cores) one full run pushed the load average to about 85 and starved
+the T3 server. Capping concurrency would trade gate speed for that (below), so
+the gate lowers its priority instead: `scripts/check.sh` re-execs itself under
+`nice -n 10` (`CHECK_NICE` sets the increment, 0 opts out), and every check
+inherits it. Niceness costs nothing on an idle box, since it only orders work
+that is waiting for a CPU.
+
 ## The wall-clock hazard
 
 Widening concurrency breaks tests that measure themselves against elapsed time —
@@ -241,7 +249,8 @@ Four things that look promising do not pay on the laptop:
   `spawn-orchestrator.sh` doing real work. A trace found no hotspot, and the one
   test-side change found saves about 3 CPU-seconds.
 - **Capping concurrency (#1498).** Nine jobs at a time made the gate slower and
-  cut its CPU by only about 4%. No cap ships.
+  cut its CPU by only about 4%. No cap ships; the gate runs at lower priority
+  instead ([above](#does-adding-concurrency-help)).
 - **Batching `research-spike.py` calls (#1497).** That harness is about 3% of
   the gate's CPU, most of it interpreter startup that batching would only
   partly remove.
