@@ -13,20 +13,21 @@ in fast mode — and reuses this design's rule script.
 
 The owner hand-runs stacks of small PRs that must ship together. While a task
 that others wait on is in flight, the rest of the stack — and the owner — sit
-idle. Claude Code's fast mode (Opus at 2× price, up to ~2.5× output speed)
-shortens that wait, but on a Max plan it is billed entirely from usage credits,
-never from plan limits ([fast-mode docs](https://code.claude.com/docs/en/fast-mode)),
-so leaving it on all the time costs roughly $3,000 a month at the owner's
-current volume. The advisor tells the owner, at the moment a task starts,
-whether this task is one where paying 2× buys back blocked time — and reminds
-them to turn it off when it no longer is.
+idle. Claude Code's fast mode (2× the standard per-token price on Opus 5.5, up
+to ~2.5× output speed) shortens that wait, but on a Max plan it is billed
+entirely from usage credits, "even if you have remaining usage on your plan"
+([fast-mode docs](https://code.claude.com/docs/en/fast-mode)), so leaving it
+on all the time costs roughly $3,000 a month at the owner's current volume.
+The advisor tells the owner, at the moment a task starts, whether this task is
+one where paying for fast mode buys back blocked time — and reminds them to
+turn it off when it no longer is.
 
 ## Goals
 
-- At task start, one line: suggest `/fast` (with a rough extra-cost range) when
+- At task start, one line: suggest `/fast on` (with a rough cost range) when
   the task qualifies; say nothing when it doesn't. One line means at most 120
   characters, for example: "↯ #694 frees #693, ≥2 wait on it — if fast mode
-  is off, `/fast on` (Opus): ≈$3–9 extra + ≈$1.60 to turn on now."
+  is off, `/fast on`: ≈$2.24/model-min + ≈$1.60 to turn on now."
 - When fast mode is on and the work moves to a task that doesn't qualify, one
   line suggesting the owner turn it off.
 - Work for the two places the owner keeps stack order: the **gh-issue** handler
@@ -43,8 +44,8 @@ them to turn it off when it no longer is.
   is the thing that deny exists to prevent.
 - Linear and Jira. Their dependency data exists; the owner doesn't keep stacks
   there. Easy to add later behind the same rule.
-- Dispatched workers, `select-coder`, `orchestrate-coders`, `auto-pilot` — the
-  later design. Input for it: the TypeScript Agent SDK's
+- Dispatched workers, `select-coder`, `orchestrate-coders`, `auto-pilot`,
+  `/deliver-task` — the later design. Input for it: the TypeScript Agent SDK's
   `applyFlagSettings({ fastMode: true })` switches a running session on its
   next turn and reports `fast_mode_state` (streaming-input mode only; the
   Python SDK has no equivalent), so one long-lived worker could be switched
@@ -66,15 +67,38 @@ them to turn it off when it no longer is.
   some credit and returns information. It runs only on the owner's personal
   machines.
 - Slowing the claim. Must not fetch the whole issue graph: a full
-  `gh-issue-graph.py` run over this repo took over two minutes.
+  `gh-issue-graph.py` run over this repo took over two minutes. Must not
+  rebuild the price table during a claim either.
 - A false sense of precision about cost. The range is labelled an estimate.
+
+## When advice can take effect
+
+A `/fast` typed while Claude works takes effect "from your next turn"
+([fast-mode docs](https://code.claude.com/docs/en/fast-mode), "Toggle fast mode
+while Claude is working"). The advisor runs inside the turn that starts the
+task, so the owner's answer to it can only change the turns after that one.
+
+- **During the trial, the agent yields.** When the advice changes the speed
+  (`suggest_on` or `suggest_off`), the agent finishes the claim, prints the
+  line, and stops. The owner types `/fast on` or `/fast off` and says go, or
+  just says go to ignore it. The task's work then runs in that next turn, the
+  first one the owner's choice can affect, and that turn is the one scored.
+  When nothing needs to change, the agent stays silent and carries on. The
+  cost is one extra prompt per advised change, which the trial accepts in
+  exchange for clean data.
+- **After the trial, the agent does not yield** (the owner's call). The line
+  prints and the work continues, so `/fast on` takes effect from the owner's
+  next prompt. That helps a task that runs past its first turn and does
+  nothing for one that finishes in it. The trial records what share of tasks
+  finish in their first turn, which says how much the steady-state line is
+  worth.
 
 ## The rule
 
 Conditions 1 and 2 are decided and were validated against this repo's live
 graph. Condition 3 is a trial whose job is to collect data; its threshold
-sets how many tasks get the suggestion and is not yet a judgment of what is
-worth paying for.
+sets how many tasks get the suggestion after the trial, and is not yet a
+judgment of what is worth paying for.
 
 A task **qualifies** when either:
 
@@ -82,10 +106,10 @@ A task **qualifies** when either:
    open task (finishing it frees that task now), or
 2. its size is 1, 2 or 3 and at least **two** open tasks wait on it, directly
    or transitively, or
-3. the context switches its current turn is expected to save are worth that
-   turn's extra cost, at the owner's dollar value per avoided switch, at any
-   size (see "Condition 3" below; runs live on the owner's personal machines
-   and tuned from its own log).
+3. at any size: during the trial, a logged coin flip offers it (see "Condition
+   3 trial"); after the trial, the context switches its scored turn is
+   expected to save are worth that turn's extra cost, at the owner's dollar
+   value per avoided switch (see "Condition 3" below).
 
 Otherwise the advisor is silent. For conditions 1 and 2, size 5 or larger
 (`est:` allows 5, 8 and 13), or no size at all, is silent.
@@ -98,26 +122,44 @@ siblings that all feed one join task (#687–#691 → #686 in this repo) each
 block it, but speeding any one of them frees nothing. Counting any open
 dependent picks 27 tasks here; the extra 13 are siblings like these.
 
-The extra cost in every suggestion comes from the plan, not from the size:
-`c · m̂`, where `c` is the measured $1.12 per model-minute (see "Condition 3
-evidence") and `m̂` is the planned model time for the turn. It is shown as a
-range of ×0.6 to ×1.6 around that figure, from the backtest's 44% median
-error. The agent passes its plan at every task start, so conditions 1 and 2
-show the same figure. With no plan, the line says "≈$1.12 per model-minute"
-and gives no total.
+**The cost in every suggestion.** On a Max plan the whole fast-mode cost comes
+from usage credits, and a standard-speed turn costs no credits while plan
+usage remains, so the marginal credit spend is the full fast price: `c` =
+$2.24 per model-minute on Opus 5.5, twice the $1.12 a model-minute costs at
+standard API rates (see "Condition 3 evidence"). On pay-as-you-go billing the
+marginal spend is only the premium, $1.12. The config's `billing` key picks
+between the two, and the line, the threshold and the weekly report all use
+the same `c`. When condition 3 is on, the agent passes a plan and the line
+shows `c · m̂`, where `m̂` is the planned model time for the scored turn, as a
+range of ×0.6 to ×1.6 around that figure. That range is provisional: the
+trial measures how often actual spend lands inside it (see "Condition 3
+trial"). When condition 3 is off, no plan is asked for, and the line gives
+the rate ("≈$2.24/model-min") with no total.
 
-The estimate leaves out a one-time charge: "The first time you enable fast mode
-in a conversation, you pay the full fast mode uncached input token price for
-the entire conversation context"
-([fast-mode docs](https://code.claude.com/docs/en/fast-mode)). It doesn't
-repeat when fast mode is toggled off and on again in the same conversation.
-The advisor adds it to the estimate rather than advising `/clear`: when fast
-mode is not already on and the status-line file gives the context size, the
-line carries "+ ≈$X one-time to turn on now" (context tokens × $8/MTok on
-Opus 5.5). That is about $1.60 at 200k tokens. `/clear` would only shrink the
-charge — it rebuilds the cache, so the charge applies again to the new
-context — and it throws away the stack context a hand-run session is built
-on.
+**The model sets the price.** The status-line writer records `model.id`
+([statusline docs](https://code.claude.com/docs/en/statusline)), and the
+script looks up fast-mode rates by model: $8/$40 per MTok input/output on
+Opus 5.5, $10/$50 on Opus 5, $16/$80 on Fable 5.2. Those three keep their own
+model when fast mode turns on, so the line carries no model note. On another
+model, `/fast on` switches the session to Opus, so the line adds "(switches to
+Opus)". On Opus 4.8, fast mode was removed on 2026-11-30 and requests with it
+on are rejected, so the advisor stays silent and says why in `error`. When the
+model is unknown, the line suggests `/fast on` without a price.
+
+**The switch-on charge.** "The first time you enable fast mode in a
+conversation, you pay the full fast mode uncached input token price for the
+entire conversation context", and because "Fast mode and standard speed keep
+separate caches, … each later switch reads part or all of the conversation
+uncached again" ([fast-mode docs](https://code.claude.com/docs/en/fast-mode),
+"Understand the cost tradeoff"). The writer records whether this session has
+had fast mode on before (`seen_fast`). On the first switch-on, the line adds
+"+ ≈$X to turn on now" (context tokens × the model's fast uncached input
+rate: about $1.60 at 200k tokens on Opus 5.5). On a later one, it adds "+ up
+to $X to turn on again", and the score uses that upper bound. Switching back
+to standard rereads at standard rates, which on Max come from plan usage, not
+credits. The advisor adds the charge rather than advising `/clear`: `/clear`
+would only shrink it — the charge applies again to the new context — and it
+throws away the stack context a hand-run session is built on.
 
 ### Condition 3: switches avoided per extra dollar (trial)
 
@@ -126,16 +168,15 @@ the owner's: while a task runs, the owner may look away to another window,
 which costs a context switch on the way out and another on the way back. Fast
 mode shortens the wait, so fewer of those happen. Condition 3 prices that.
 
-During the trial, condition 3 is how the data gets collected. Its job is to
-put fast mode on for enough turns, near enough the threshold, that the
-analysis can measure `h(τ)` with fast mode actually on. Its threshold
-decides how many tasks get the suggestion; it is not yet a judgment of what
-fast mode is worth. Everything below is computed for one turn:
+During the trial, condition 3 is how the data gets collected: a coin flip, not
+the score, decides which tasks get the suggestion, and the score is logged
+for every one of them. After the trial, the score becomes the rule, at the
+`V` the trial supports. Everything below is computed for the scored turn:
 
 ```
 S(τ)             = exp(−∫ h(u) du  from 0 to τ)     (still watching at τ)
 switches avoided = S(T_fast) − S(T_std)
-extra cost       = c · m  (+ the one-time switch-on charge, if fast mode is off)
+extra cost       = c · m  (+ the switch-on charge, if fast mode is off)
 score            = switches avoided / extra cost
 ```
 
@@ -143,42 +184,46 @@ It qualifies when `score ≥ 1 / V`, where `V` is what the owner says one
 avoided switch is worth in dollars.
 
 - **`h(τ)` is the owner's switch rate,** in switches per minute, `τ` minutes
-  into a turn. It is measured, not assumed (table below). The minutes fast
-  mode removes come off the end of the turn, so they are weighed at the rate
-  that applies there.
+  into a turn. A switch is the first prompt the owner types into another
+  Claude session on the same machine while the turn runs. It is measured,
+  not assumed (table below). The minutes fast mode removes come off the end
+  of the turn, so they are weighed at the rate that applies there.
 - **Why `S`, not `∫ h`.** A switch here is the owner's first look-away in a
   turn, which is why the table below is a Kaplan–Meier estimate. A turn can
   avoid at most one, and only if the owner is still watching at `T_fast`.
   Integrating `h` alone also counts turns the owner had already left. For a
   turn cut from 5 minutes to 2, `∫ h` is about 0.45 while `S(T_fast) −
-  S(T_std)` is about 0.27, so the integral overstates by roughly 40%.
+  S(T_std)` is about 0.27, so the integral overstates by roughly 40%. Before
+  the trial, `S` is one curve. The trial fits one per speed (see "Condition
+  3 trial"), because the owner may wait differently when Claude is fast.
 - **One turn, not the whole task.** `h` resets each time the owner types a
-  prompt, so the score must too. The plan covers the current turn only: the
-  steps up to the first point where the agent will stop and hand back to the
-  owner (a question, a review, the end of the work). `m`, `t`, `T_std` and
-  `T_fast` are that turn's. The task's later turns aren't scored at task
-  start. Fast mode, once on, stays on for them, so they add both cost and
+  prompt, so the score must too. The scored turn is the first one the
+  owner's `/fast` can affect: during the trial, the turn after the yield.
+  The plan covers that turn only: the steps up to the first point where the
+  agent will stop and hand back to the owner (a question, a review, the end
+  of the work). `m`, `t`, `T_std` and `T_fast` are that turn's. Fast mode,
+  once on, stays on for the task's later turns, so they add both cost and
   savings; while `h` is nearly flat the score is a ratio that barely moves
-  between turns, so the first turn's score stands in for the task's. The
-  trial checks that, turn by turn.
-- **Only model time speeds up.** Fast mode raises output speed by up to ~2.5×;
-  tool calls, tests, builds and `gh` round-trips run at the same speed. With
-  model time `m` and tool time `t`, `T_std = m + t` and `T_fast = m / 2.5 + t`.
-  A task dominated by a slow test suite saves little and scores low, as it
-  should.
-- **`c` is fast mode's extra spend per model-minute:** $1.12, measured
-  (below). Fast mode bills every token at 2×, so the extra spend on a turn
-  equals what the turn costs at standard price.
-- **`V` is the owner's call.** The trial starts where the score fires on
-  about a third of turns and tunes it from there (see "Condition 3 trial"
-  below). The break-even is roughly $15 a switch: in the stretch of a turn
-  from 1 to 3 minutes, where `h` is about 0.17 a minute and about three
-  quarters of turns are still watched, a model-minute costs $1.12 and saves
-  0.6 minutes, which avoids about 0.6 × 0.17 × 0.75 ≈ 0.077 switches. Below
+  between turns, so the scored turn stands in for the task. The trial checks
+  that, turn by turn, and logs predicted against actual task-level spend.
+- **Only output speeds up.** Fast mode raises output speed by up to ~2.5×; it
+  does not shorten time to first token, and tool calls, tests, builds and
+  `gh` round-trips run at the same speed. With model time `m`, tool time `t`
+  and model-time speed-up `k`, `T_std = m + t` and `T_fast = m / k + t`. `k`
+  starts at 2.0 in the config, below the advertised 2.5× because turns with
+  many short calls spend much of `m` waiting for first tokens, and the trial
+  fits it from its own fast and standard turns. A task dominated by a slow
+  test suite saves little and scores low, as it should.
+- **`c` is the credit spend per model-minute** (see "The cost in every
+  suggestion"): $2.24 on a Max plan, $1.12 on pay-as-you-go.
+- **`V` is the owner's call, set after the trial.** Rough break-even before
+  any trial data: in the stretch of a turn from 1 to 3 minutes, where `h` is
+  about 0.17 a minute and about three quarters of turns are still watched, a
+  model-minute saves 0.6 minutes, which avoids about 0.6 × 0.17 × 0.75 ≈
+  0.077 switches. At $2.24 a model-minute, that is about $29 a switch. Below
   15 seconds, and past 5 minutes, `h` is lower, so a switch avoided there
-  costs more. Those figures, and the firing shares in the next bullets, were
-  first computed with `∫ h`, which gave $12; the backtest must rerun them
-  with `S` before the trial starts.
+  costs more. These figures use the work laptop curve; the backtest reruns
+  them on the personal machines' transcripts before the trial starts.
 - **Why not a time threshold.** The first version of this condition used a
   3-minute band: qualify when the task takes over 3 minutes at standard speed
   and under 3 minutes in fast mode. The owner chose 3 minutes as a guess, and
@@ -193,20 +238,21 @@ avoided switch is worth in dollars.
   turn the rate drops), how much of the turn is tool time, and whether the
   switch-on charge still has to be paid. So condition 3 will mostly say
   either "worth it whenever you're watching" or "never", depending on `V`.
-  The work laptop data bears this out: scored with `∫ h`, half of all turns
-  fall between $11 and $13 per avoided switch, so `V = $10` fires on no
-  turns, $12 on 31%, and $15 on 58%. Scoring with `S` scales each turn by
-  the share still watching at `T_fast`, which shifts the cluster up but
-  should not spread it much. That is an honest outcome, and it may mean a session-level
-  choice rather than a per-task one. The trial tests it.
+  The work laptop data bears this out: scored with `∫ h` and `c` = $1.12,
+  half of all turns fall between $11 and $13 per avoided switch. Scoring
+  with `S` and the Max-plan `c` moves that cluster up, to roughly twice
+  that, but should not spread it much. That is an honest outcome, and it may
+  mean a session-level choice rather than a per-task one. The trial tests
+  it.
 - **The estimate: plan, then price.** The agent writes the steps it plans
-  for the current turn (each one a tool and, for Bash, the command) and the
-  script prices them
-  from the owner's transcripts. `t` is the sum of each command's mean recorded
-  duration (the slowest call in a parallel batch). `m` is the sum of each
-  step's mean model time, by the tool the step calls, plus a final-answer
-  term. Means rather than medians, because the durations are right-skewed and
-  a sum of medians runs about a third low.
+  for the scored turn, each one a tool, for Bash the command, and a batch
+  number: steps that share a batch run in parallel
+  (`{"tool": "Bash", "command": "just check", "batch": 2}`). The script
+  prices them from the owner's transcripts. `t` is the sum over batches of
+  the slowest command's mean recorded duration. `m` is the sum of each
+  batch's mean model time, counted once per batch, plus a final-answer term.
+  Means rather than medians, because the durations are right-skewed and a
+  sum of medians runs about a third low.
 - **Any size, attended only.** The size gate on conditions 1 and 2 keeps
   large, expensive tasks out. Condition 3's score already divides by cost,
   so a size gate would count cost twice, and dropping it widens the trial's
@@ -214,24 +260,32 @@ avoided switch is worth in dollars.
   The prose hooks already fire only "in an attended session, and not on
   `--claim-only`": no owner watching, nothing to protect. This is not the
   late-night case under Non-goals, which paid to protect session context.
-- **Measured with the rubric in place, then tuned.** Condition 3 suggests
-  `/fast on` for real during the trial, on the owner's personal machines, and
-  logs every decision. See the next section.
 
 ### Condition 3 trial: measure with the rubric in place
 
 The switch rate `h(τ)` above was measured with fast mode never on. The owner
 expects Claude to be slow and looks away accordingly, so a faster Claude
 could lower `h` itself, beyond the minutes it saves. If that happens,
-condition 3 undercounts its own benefit. The work laptop data can't show this:
-fast mode is disabled there, and nothing in a standard-speed log measures a
-belief about speed. So the trial runs the rubric live, on the owner's personal
-machines (Max plan, fast mode available), and measures what happens.
+condition 3 undercounts its own benefit. A standard-speed log can't show
+this: nothing in it measures a belief about speed. So the trial runs the
+rubric live, on the owner's personal machines (Max plan, fast mode
+available), and measures what happens.
 
-- **Starting point:** the `V` at which the score, rerun with `S`, fires on
-  about 31% of turns in the work laptop data (`V = $12` under `∫ h`). The
-  owner follows the suggestion: `/fast on` when a task qualifies, and off at
-  the reminder. A suggestion the owner ignores is still data.
+- **Baseline first.** Before condition 3 turns on, `scripts/fast-advice-backtest.py`
+  fits `h`, `S`, the price tables and the break-even from the personal
+  machines' own transcripts. The work laptop figures under "Condition 3
+  evidence" motivated the design, but the trial compares against a baseline
+  from the same machines, repos and habits it runs on.
+- **Assignment by coin flip.** A task start is eligible when it fails
+  conditions 1 and 2, the session is known to be at standard speed
+  (`fast_on` false from the status-line file), and the model supports fast
+  mode. For each eligible start, the script draws a logged coin flip with
+  probability `offer_p` (the owner sets it in the config, for example 0.4):
+  the offer arm gets `suggest_on` and the yield, the control arm gets
+  silence. The owner follows offers or not, as they like; the analysis is
+  by arm, not by what the owner did. Starts that qualify under conditions 1
+  or 2, or that begin with fast mode already on, are logged but stay out of
+  the comparison, because their speed was not set by the coin.
 - **What the transcripts already hold.** The analysis must line every turn
   up with how `h` was measured, so it needs each turn's start, end and
   actual speed. The transcripts supply all three. A turn starts at a prompt
@@ -241,48 +295,73 @@ machines (Max plan, fast mode available), and measures what happens.
   96,506 values were `"standard"` and 81 were `null`. A turn whose messages
   mix speeds, because `/fast` was toggled mid-turn, is flagged as mixed
   rather than assigned to either speed. The transcripts also give each
-  turn's model time and tool time.
-- **What gets logged.** Only what the transcripts can't supply: which turn
-  was scored, and what the advisor predicted for it. At each task start,
-  the advisor appends to `/tmp/claude/fast-mode/estimates.jsonl` the session
-  id, the uuid and timestamp of the prompt that began the scored turn, the
-  task and its size, the planned steps, the estimates `m` and `t`, switches
-  avoided, extra cost, score, `V`, and whether the task qualified. The
-  analysis assigns the session's later turns to that task until the next
-  entry. The status-line writer also appends each `fast_mode` change with a
-  timestamp to `/tmp/claude/fast-mode/transitions.jsonl`. That log is a
-  cross-check on `usage.speed`, not the main source.
-- **Without randomizing, compare across the threshold.** Fast-mode tasks are
-  the ones the rubric picked, so comparing them with the rest mixes the effect
-  of speed with the kind of task. Because scores bunch tightly, tasks just
-  above `1/V` and just below it are nearly the same kind of task, yet one
-  group runs fast and the other doesn't: a regression discontinuity. The
-  analysis compares `h(τ)`, reply time and switches per task for scores
-  within ±15% of the threshold. Qualifying tasks where the owner stayed at
-  standard speed give a second comparison.
-- **The belief effect, separately.** Compare `h(τ)` on standard-speed turns
-  before the trial and during it. If knowing fast mode is often on changes
-  how the owner waits even at standard speed, it shows up there. Compare
-  `h(τ)` on fast-mode turns against the pre-trial curve as well: that is the
-  quantity condition 3 needs.
-- **Tuning.** After two to three weeks, `scripts/fast-advice-backtest.py
-  --score-trial` re-fits `h` from the fast-mode turns, recomputes switches
-  avoided per extra dollar, and reports what each value of `V` would have
-  cost and saved. The owner picks the new `V`. The trial ends when a change
-  of `V` no longer moves the spend or the switch count much. If the scores
-  stay bunched and the measured gain is uniform, condition 3 becomes a
-  session-level recommendation ("fast mode is worth it whenever you're
-  watching") and the per-task estimate is dropped.
-- **Spend guard.** The trial spends from usage credits. The extra spend is $1.12 per model-minute on the tasks that qualify, so it scales with the share of model-minutes they hold, not the share of tasks. The weekly `--score-trial` report
-  shows the spend to date so the owner can stop early.
+  turn's model time, tool time and token usage.
+- **What gets logged.** Only what the transcripts can't supply: what the
+  advisor decided and predicted, and when. At each task start the advisor
+  appends one line to `estimates.jsonl`: `session_id`, `scored_at` (UTC
+  ISO-8601), the task, its handler and size, the arm and `offer_p` (or why
+  the start was ineligible), the conditions that matched, the planned steps
+  as normalized command categories, `m`, `t`, `k`, switches avoided, extra
+  cost, score, `V`, `c`, the model, and the action taken. The script never
+  reads a transcript live. The offline analysis matches each entry to the
+  human turn that encloses `scored_at` (the turn that gave the advice) and
+  the session's next human turn (the scored turn), and assigns later turns
+  to the task until the session's next entry. The status-line writer also
+  appends each `fast_mode` change with a timestamp to `transitions.jsonl`, a
+  cross-check on `usage.speed`. Both logs live in
+  `~/.local/state/workflow-skills/fast-advice/`, which survives reboots and
+  temp sweeps for the length of the trial.
+- **Uptake before effect.** The `--score-trial` report first gives the count
+  of eligible starts in each arm and the share of scored turns that actually
+  ran fast in each. If the offer barely changes that share, the comparison
+  is reported as inconclusive and no effect is estimated. Otherwise the
+  report compares the arms on switches, reply time and the survival curves,
+  and divides by the difference in uptake to get the effect of a turn that
+  actually runs fast.
+- **One survival curve per speed.** The quantity condition 3 needs is
+  `S_fast(T_fast) − S_std(T_std)`, with `S_fast` fitted from turns that ran
+  fast and `S_std` from turns that ran standard. Fitting one curve and
+  reading it at both durations would erase the change in how the owner
+  waits, which is the thing the trial exists to measure. The report names
+  the event exactly: the first prompt typed in another Claude session. A
+  look-away to a browser or Slack can happen at either speed and isn't
+  seen, so the data alone can't say which way the break-even for all
+  look-aways moves.
+- **Does the score matter?** The report splits the effect by score bucket.
+  If the benefit grows with the score, the per-task rule earns its keep. If
+  it is uniform, condition 3 becomes a session-level recommendation ("fast
+  mode is worth it whenever you're watching") and the per-task estimate is
+  dropped.
+- **The belief effect, separately.** Compare `S_std` on control-arm turns
+  during the trial with the personal-machine baseline. If knowing fast mode
+  is often on changes how the owner waits even at standard speed, it shows
+  up there.
+- **Calibrating the estimate.** For every scored turn, the report compares
+  the predicted extra cost with the credits the turn actually used, priced
+  from its token usage, and gives the share that landed inside the displayed
+  ×0.6–×1.6 range. It also fits `k` from the model time of fast and standard
+  turns, and records the share of tasks that finished within their first
+  turn (see "When advice can take effect").
+- **Tuning.** After two to three weeks, the owner reads the report and picks
+  `V` (or the session-level recommendation). The trial ends when the
+  estimate is calibrated and a change of `V` no longer moves the spend or
+  the switch count much.
+- **Spend guard.** The trial spends from usage credits at $2.24 per
+  model-minute while fast mode is on, including the later turns of an
+  offered task, so it scales with the share of model-minutes those tasks
+  hold, not the share of tasks. The config's optional `weekly_cap_usd` stops
+  the coin flip once the predicted spend logged over the last 7 days reaches
+  it; conditions 1 and 2 are unaffected. The weekly `--score-trial` report
+  reconciles that prediction against the credits actually used on fast
+  turns, so the owner can stop early.
 
 ### Condition 3 evidence (2026-12-03)
 
 All figures come from the owner's transcripts on the work laptop over 28 days.
 The data sees only switches between Claude sessions on that machine; Slack,
-the browser and other machines are invisible, so the true `h` is higher and
-the break-even lower. Every turn ran at standard speed, so `h` is the rate
-when the owner expects Claude to be slow (see the trial section). A turn runs from a prompt the owner typed
+the browser and other machines are invisible. Every turn ran at standard
+speed, so `h` is the rate when the owner expects Claude to be slow (see the
+trial section). A turn runs from a prompt the owner typed
 (`origin.kind == "human"`) to its last event. Subagent work is excluded, and
 so are turns with a silent gap over 10 minutes (permission prompts, hangs).
 
@@ -316,10 +395,11 @@ either. The belief that Claude is slow is a background setting, applied to
 every turn, and only the trial can measure what changes when it no longer
 holds.
 
-**The extra cost, `c`.** 2,485 Opus turns used 3,813 model-minutes and would
-cost $4,266 at standard Opus 5.5 rates ($4 input, $20 output, $0.40 cache
-read, $5 cache write per MTok). That makes $1.12 per model-minute on
-average, and $1.08 for the median turn.
+**The cost per model-minute.** 2,485 Opus turns used 3,813 model-minutes and
+would cost $4,266 at standard Opus 5.5 rates ($4 input, $20 output, $0.40
+cache read, $5 cache write per MTok). That makes $1.12 per model-minute on
+average, and $1.08 for the median turn. Fast mode bills the same tokens at
+2×, so on a Max plan, where all of it comes from credits, `c` is $2.24.
 
 **Why the estimate can't feed a band.** A backtest learned the price tables
 from the first 21 days and tested on the last 7 (845 turns). Each test turn
@@ -339,87 +419,130 @@ The median error on a turn's total time is 44%, split evenly between model
 time and tool time: the same command varies run to run, and so does how much
 the model writes. Naming the commands helps (precision 19% against 15% from
 the step count alone). The rest is variance a better table can't remove.
+This error comes from the calls each turn actually made, so it says nothing
+yet about how often a range built from a predicted plan holds; the trial
+measures that.
 
 The scripts behind these figures become `scripts/fast-advice-backtest.py`,
 which also builds the price and switch-rate tables and scores the trial.
 
-The suggestion line names the reason, so
-the owner can tell the two kinds of pay-off apart: "↯ #694 ≈5 min → ≈2.5 min
-in fast mode, ≈0.3 switches saved — if fast mode is off, `/fast on` (Opus):
-≈$5 extra."
+The suggestion line names the reason, so the owner can tell the two kinds of
+pay-off apart. For a turn of about 4.2 model-minutes and 0.8 tool-minutes at
+`k` = 2.5: "↯ #694 ≈5 min → ≈2.5 min in fast mode, ≈0.17 switches saved —
+if fast mode is off, `/fast on`: ≈$6–15 extra." When a switch-on charge is
+due, it follows as in the Goals example.
 
 ## Shape
 
 - **`scripts/fast-advice.py`** (or under `commands/handlers/assets/` if the
   builder judges it handler-specific — builder's call), with a test pair. Inputs:
   the source (`gh-issue` + repo + issue number, or a plan task file path),
-  and optionally `--plan <file|->`: the agent's planned steps for the current
-  turn as JSON lines `{"tool": "Bash", "command": "just check"}`, for the
-  extra-cost figure and condition 3.
-  Output: JSON `{qualifies, reason, size, waiting, frees, est_standard_min,
-  est_fast_min, switches_avoided, extra_cost, attention_score, cost_range,
-  fast_on}` plus a one-line human message. `reason` names the condition that
-  fired (`frees`, `waiting`, `attention`). Reads only, apart from appending to
-  the trial log.
-  - Tables: built by `scripts/fast-advice-backtest.py --write-table` from
+  and `--plan <file|->` when condition 3 is on: the agent's planned steps for
+  the scored turn as JSON lines (see "The estimate: plan, then price").
+  Output: JSON `{action, message, yield, matched_conditions, error, size,
+  waiting, frees, frees_complete, arm, est_standard_min, est_fast_min,
+  switches_avoided, extra_cost, attention_score, cost_range, model, fast_on,
+  fast_on_source, table_age_days}`.
+  - **The script decides what to say.** `action` is `suggest_on` when the task
+    qualifies (or draws the offer arm) and `fast_on` is not `true`;
+    `suggest_off` when it doesn't qualify and `fast_on` is `true`; `silent`
+    otherwise, including whenever something failed. `message` is the line to
+    print, or `null` when `action` is `silent`. `yield` is `true` only during
+    the trial and only when `action` isn't `silent`. `matched_conditions`
+    lists every condition that held (`frees`, `waiting`, `attention`), so
+    condition 3's score is logged even when 1 or 2 also fired. `error` is
+    separate (for example `task-scan failed: <stderr tail>`): silence is also
+    the normal answer, so without it a writer that was never installed, or a
+    plan path that always fails, would look like "doesn't qualify" forever.
+    A failed scan with fast mode on returns `silent` with an `error`, never a
+    turn-off reminder.
+  - **Runs unsandboxed, always.** The gh path needs the network, and every
+    path reads `~/.claude/settings.json`, the config and the price table,
+    shells out to the uv-based `task-scan.py`, and appends to the trial log
+    outside the sandbox's write allowlist. Each append is one small
+    `O_APPEND` write, so concurrent sessions don't interleave lines.
+  - **Config:** `~/.config/workflow-skills/fast-advice.json`, per user and per
+    machine, never in a repo's `.task-config.yml`, so condition 3 can't leak
+    into a shared repo or the work laptop. It holds `V`, `billing`
+    (`credits` or `payg`), `k`, and `trial` (`on`, `offer_p`,
+    `weekly_cap_usd`). With no file, or no `V` and no trial, condition 3 is
+    off.
+  - **Tables:** built by `scripts/fast-advice-backtest.py --write-table` from
     `~/.claude/projects/*/*.jsonl` into
-    `~/.cache/workflow-skills/fast-advice-prices.json`, and rebuilt when older
-    than a week. It holds the per-command durations, the per-tool model time
-    per step, `h(τ)` and `c`. `V` comes from the plugin's config, and while it
-    is unset, condition 3 is off. A missing or unreadable table skips condition 3 silently and
-    says so in the JSON.
-  - `frees`: the open tasks for which this task is the last open blocker
-    (condition 1).
+    `~/.cache/workflow-skills/fast-advice-prices.json`. It holds the
+    per-command durations, the per-tool model time per step, `h(τ)`, `c`, and
+    the fast-mode rates by model. The advisor never rebuilds it: a stale table
+    is used as is and its age reported in `table_age_days`, and `/doctor`
+    flags one older than a week and gives the rebuild command. A missing or
+    unreadable table skips condition 3 silently and says so in `error`.
+  - `frees`: open tasks for which this task is the last open blocker
+    (condition 1), as verified examples, with `frees_complete` saying whether
+    the list is exhaustive. The `blocked_by` reads stop at the first freed
+    dependent; when condition 2 already holds, at most three dependents are
+    read, because more reads can't change the decision.
   - `waiting`: distinct open tasks that depend on this task, directly or
     transitively — a lower bound, exact up to 2 and reported as "≥ 2" beyond,
     because the walk stops once condition 2 is decided.
   - The suggestion always says `/fast on`, never bare `/fast`, so following it
-    can't switch fast mode off, and always carries a fixed "(Opus)" because
-    turning fast mode on switches a non-Opus session to Opus. The script
-    cannot read the live session model
-    (the `model` settings key is a default, not live state), so it does not try
-    to condition on it.
-  - gh-issue: fetch the issue, its `blocking` list, and for each dependent its
-    `blocked_by` list — neighbours only, never the whole repo. The transitive
-    walk is breadth-first over `blocking` with a visited set, and stops as soon
-    as two distinct open waiters are found. GitHub's cycle guard is one hop
-    deep (`gh-issue-deps.py`), so longer cycles exist and the visited set is
-    required, not hardening.
+    can't switch fast mode off. The model note and the rates come from the
+    status-line file's `model.id` (see "The model sets the price").
+  - gh-issue: fetch the issue, its `blocking` list, and dependents'
+    `blocked_by` lists as bounded above — neighbours only, never the whole
+    repo. Paginate both lists (`--paginate --slurp`): the endpoints return 30
+    per page, a page of closed dependents can hide open ones on the next,
+    and an open blocker on page 2 would turn a non-qualifying task into a
+    false `frees`. The transitive walk is breadth-first over `blocking` with a
+    visited set, and stops as soon as two distinct open waiters are found.
+    GitHub's cycle guard is one hop deep (`gh-issue-deps.py`), so longer
+    cycles exist and the visited set is required, not hardening.
   - Closed nodes: the walk stops at a closed dependent, and a blocker closed
     for any reason (`not_planned` included) is not open — the same test
     `gh-issue-ready.py` applies (`state == "open"`).
-  - Cross-repo edges, one-sided: skip cross-repo entries (identified by
-    `repository_url`) in the task's own `blocking` list, but count an open
-    cross-repo entry in a dependent's `blocked_by` list when deciding "last
-    open blocker". Both halves err toward silence: the first under-counts
-    `waiting`, the second prevents a false `frees`. The existing helpers are
-    no precedent here — none of them reads `repository_url`.
+  - Cross-repo edges and PRs: reuse `gh-issue-ready.py`'s convention
+    (`repo_of()` and `compute_dependents()`, lines 366–404, shared as a small
+    helper rather than copied): `repository_url` names the repo, compared
+    case-insensitively, a missing one counts as foreign, and entries carrying
+    `pull_request` are skipped. One-sided, as there: skip cross-repo entries
+    in the task's own `blocking` list, but count an open cross-repo entry in
+    a dependent's `blocked_by` list when deciding "last open blocker". Both
+    halves err toward silence: the first under-counts `waiting`, the second
+    prevents a false `frees`.
   - plan: run `scripts/task-scan.py <dev_docs/tasks>` as a subprocess and read
     its JSON (`slug`, `status`, `size`, `is_blocked_by`,
     `unresolved_blockers`). That reuses its slug rules (global filename stems,
     `_archive/` and epics skipped, duplicates fail toward blocked) without
     copying them. A dependent is in `frees` when its `unresolved_blockers` is
-    exactly this task's slug; "open" means status not `done`. A non-zero exit
-    is unknown, and unknown is silent.
+    exactly this task's slug; "open" means status not `done`. The scan covers
+    the whole tasks directory, not just this plan: blockers can cross plans,
+    and `task-scan.py` treats a blocker it can't see as resolved, which would
+    produce a false `frees`. So one malformed file anywhere fails the scan; a
+    non-zero exit is `silent` with the stderr tail in `error`, and `/doctor`
+    Check 4 names the malformed file.
   - `fast_on`, live source first: the status line's input JSON carries the
-    session's live `fast_mode`, its `session_id`, and
-    `context_window.total_input_tokens`
-    ([statusline docs](https://code.claude.com/docs/en/statusline)). Plugins
-    can't ship a `statusLine` setting (only `agent` and `subagentStatusLine`
-    take effect from a plugin's settings), so the plugin ships a small writer
-    script that the owner calls from their existing status-line script, which
-    already reads its input and `session_id`
-    (`~/src/dotfiles/agents/status_line.sh`). The writer stores `fast_mode`
-    and the context token count at
-    `/tmp/claude/fast-mode/<sha256(session_id)>`, hashing the id because it
+    session's live `fast_mode`, its `session_id`, `model.id`, and
+    `context_window.total_input_tokens`, the tokens currently in the context
+    window ([statusline docs](https://code.claude.com/docs/en/statusline)).
+    Plugins can't ship a `statusLine` setting (only `agent` and
+    `subagentStatusLine` take effect from a plugin's settings), so the plugin
+    ships a small writer script that the owner calls from their existing
+    status-line script, which already reads its input and `session_id`
+    (`~/src/dotfiles/agents/status_line.sh`). The call goes through a shim
+    at a stable path that looks up the plugin's `installPath` in
+    `~/.claude/plugins/installed_plugins.json` and runs the writer from
+    there, because the plugin cache path carries the version and a direct
+    call would break on every `claude plugin update`; `/doctor` installs the
+    shim and checks it. The writer stores `fast_mode`, `model.id`, the context
+    token count and `seen_fast` at `/tmp/claude/fast-mode/<sha256(session_id)>`,
+    writing a temp file and renaming it into place so the advisor never reads
+    half a file, in a directory of mode 0700. It hashes the id because it
     arrives as untrusted input and goes into a path, as `status_line.sh`
-    already does for its own state file. It uses the fixed `/tmp/claude` path,
-    not `$TMPDIR`: the status line runs unsandboxed and the advisor sandboxed,
-    and `$TMPDIR` differs across that boundary. The writer prunes files older
-    than a day. The advisor finds the file by hashing
-    `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in Bash subprocesses to
-    the same id as hooks' `session_id` and updates on `/clear`
-    ([env-vars docs](https://code.claude.com/docs/en/env-vars)).
+    already does for its own state file. A per-session name inside its own
+    directory under `/tmp/claude`, not `$TMPDIR`: the status line and the
+    advisor must agree on the path, and `$TMPDIR` differs across the sandbox
+    boundary. The writer prunes files older than a day. The advisor finds the
+    file by hashing `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in Bash
+    subprocesses to the same id as hooks' `session_id` and updates on
+    `/clear` ([env-vars docs](https://code.claude.com/docs/en/env-vars)).
   - The file lags. `/fast` doesn't re-render the status line; the next render
     comes with the next assistant message or the `refreshInterval` tick (30s
     in the owner's settings). A fresh mtime doesn't prove the value is
@@ -429,56 +552,62 @@ in fast mode, ≈0.3 switches saved — if fast mode is off, `/fast on` (Opus):
     and the reminder ("if fast mode is still on…") stay conditional. The file
     makes them better targeted, not unconditional. The mtime only tells a
     live writer from a dead one: older than five minutes counts as missing
-    and falls through to the fallback below. On
+    and falls through to the fallback below. The advisor runs partway
+    through a turn, after assistant messages have re-rendered the status
+    line, so a live writer's file is always younger than that. On
     `--continue` or `--resume` without an explicit id,
     `CLAUDE_CODE_SESSION_ID` may hold the startup id, the file isn't found,
     and the fallback applies; that is expected, not a bug.
   - `fast_on`, fallback when the file is missing (writer not installed, or no
     status-line render yet this session): read `fastMode` from
-    `~/.claude/settings.json` (read is allowed). `/fast` persists its state
-    there: the settings reference says "running `/fast` writes
-    `fastMode: true` to `~/.claude/settings.json`". That key is the **saved
-    preference**, not live session state: fast mode turns off for a session on
-    credit exhaustion or a switch to a non-Opus model while the key stays
+    `~/.claude/settings.json`. `/fast` persists its state there: the settings
+    reference says "running `/fast` writes `fastMode: true` to
+    `~/.claude/settings.json`". That key is the **saved preference**, not
+    live session state: fast mode turns off for a session on credit
+    exhaustion or a switch to an unsupported model while the key stays
     `true`, and `fastModePerSessionOptIn: true` starts every session off. So
     here `fast_on` is a hint: `true` is on; `false` or an absent key is off;
     `fastModePerSessionOptIn: true` or an unreadable file is unknown, and
-    unknown prints no reminder. The fallback reminder is phrased conditionally
-    ("if fast mode is still on, this task doesn't qualify").
-  - The JSON output carries `fast_on_source: file | settings | unknown` and,
-    when the advisor stays silent because something failed, a `reason` (for
-    example `task-scan failed: <stderr tail>`). Silence is also the normal
-    answer, so without these a writer that was never installed, or a plan
-    path that always fails, would look like "doesn't qualify" forever.
-    `/doctor` gets a check that the writer is wired into the status line.
+    unknown prints no reminder. The fallback reminder is phrased
+    conditionally ("if fast mode is still on, this task doesn't qualify").
+    The fallback has no model and no `seen_fast`, so its line carries no
+    price, and a start that used it is never eligible for the coin flip.
+  - `fast_on_source` is `file`, `settings` or `unknown`. `/doctor` gets a
+    check that the shim is installed and wired into the status line, and
+    that a live state file exists for the current session.
 - **Prose hooks** — one sentence each; the logic stays in the script, per the
-  repo's "logic goes in a typed file" rule. Each runs the script and relays its
-  line verbatim when `qualifies`, or when `fast_on` and not `qualifies`. They
-  fire when work starts in this session, and never on `--claim-only` (a
-  reservation, not a start), in batch runs, or on a remote dispatch, where
-  `/fast` in the owner's session buys nothing. The sentence carries those
-  conditions itself: "in an attended session, and not on `--claim-only`".
-  `--claim-only` still runs through "Claim the issue", and the batch path
-  inlines `gh-issue-claim.md` into each dispatched session under a fixed
-  five-substitution contract (`do-tasks.md` §4), so a bare sentence would fire
-  in both. The batch prompt declares "No human is present" (`do-tasks.md` §4
-  step 6), and `commands/handlers/attendedness.md` lists the other hard
-  negatives (`--non-interactive`, `$AUTO_PILOT_UNTIL`, running as a subagent,
-  a `/loop` or routine turn). Together they cover batch, remote and cron in
-  one clause without adding a sixth substitution.
-  A wrong guess costs one printed line. `commands/do-tasks.md` has no
-  shared single-task claim step for gh-issue and repo-pr — each delegates to
-  its handler — so the hooks go in the handlers:
-  - gh-issue: `commands/handlers/gh-issue-claim.md`, at the end of "Claim the
-    issue" (after step 4, before "Branch + execute"), and on the
-    `--no-claim <#n>` entry.
+  repo's "logic goes in a typed file" rule. Each runs the script, relays
+  `message` verbatim when it is non-empty, and stops for the owner's next
+  prompt when `yield` is `true`. They fire when work starts in this session,
+  and never on `--claim-only` (a reservation, not a start), in batch runs,
+  or on a remote dispatch, where `/fast` in the owner's session buys
+  nothing. The sentence carries those conditions itself: "in an attended
+  session, and not on `--claim-only`". The batch path inlines
+  `gh-issue-claim.md` into each dispatched session under a fixed
+  six-substitution contract (`do-tasks.md` §4; listed at
+  `gh-issue-claim.md:11`), so a bare sentence would fire there. The batch
+  prompt declares "No human is present" (`do-tasks.md` §4 step 6), and
+  `commands/handlers/attendedness.md` lists the other hard negatives
+  (`--non-interactive`, `$AUTO_PILOT_UNTIL`, running as a subagent, a `/loop`
+  or routine turn). Together they cover batch, remote and cron in one clause
+  without adding a seventh substitution. A wrong guess costs one printed
+  line. `commands/do-tasks.md` has no shared single-task claim step for
+  gh-issue and repo-pr — each delegates to its handler — so the hooks go in
+  the handlers:
+  - gh-issue: `commands/handlers/gh-issue-claim.md`, at the start of "Branch +
+    execute", before step 2 "Execute". That one place skips `--claim-only`,
+    which stops before it; skips `/deliver-task`, which runs "Claim the
+    issue" verbatim but then hands the work to a coder worker (a Non-goal);
+    and covers `--no-claim <#n>`, which skips the claim and runs "Branch +
+    execute". No second hook is needed.
   - repo-pr: `commands/handlers/repo-pr-execute.md`, in "Local mode
     (`--local`)" step 2, on the branch that executes (a named slug, or
     `size <= auto_execute_max_size`), never on a reserve. Not at the shared
-    Claim protocol's step 4 "Reconcile": remote dispatch, `--local` and the
-    size-gate reserve all run those steps. Also on the repo-pr
-    `--no-claim` resume, whose procedure lives in `do-tasks.md`'s per-handler
-    bullets. Not in the default `--remote` dispatch or its inlined prompt.
+    Claim protocol's step 4 "Reconcile": remote dispatch, `--local`, the
+    size-gate reserve and `/deliver-task` all run those steps. Also on the
+    repo-pr `--no-claim` resume, whose procedure lives in `do-tasks.md`'s
+    per-handler bullets. Not in the default `--remote` dispatch or its
+    inlined prompt.
 - **Plan-file hook**: the owner works plan stacks from the local task files
   first, before (or without) `/push-plan`, even in gh-issue repos. Nothing
   claims a local plan file there, so the trigger is the owner starting a plan
@@ -489,28 +618,34 @@ in fast mode, ≈0.3 switches saved — if fast mode is off, `/fast on` (Opus):
   `<name>_task_N` slug or a `dev_docs/tasks/…` path. That section's rule is
   "claim before the first edit" via `/do-tasks <KEY>`, so the new bullet is a
   carve-out: a plan task file is not a tracker issue on a tracker handler, so
-  skip the claim, run the script on the file, relay its line, and continue as
-  the owner directed. It must not route through `/do-tasks <slug>`, which on a
-  gh-issue repo expects an issue number. On a repo-pr repo the skill hook does
-  nothing: there a plan file is the claimable unit, the skill's normal route
-  to `/do-tasks <slug>` applies, and the repo-pr handler hook owns the advice
-  (on `--local`; a remote dispatch gets none, correctly). That leaves exactly
-  one hook per start, with nothing to de-duplicate. Once a plan is pushed, its
-  tasks are issues and the gh-issue path covers them.
+  skip the claim, run the script on the file, relay its line (and yield when
+  told to), and continue as the owner directed. A task file whose
+  frontmatter carries `tracker_id` has already been pushed, and its issue is
+  the live record, so the hook routes it through that issue instead. It must
+  not route through `/do-tasks <slug>`, which on a gh-issue repo expects an
+  issue number. On a repo-pr repo the skill hook does nothing: there a plan
+  file is the claimable unit, the skill's normal route to `/do-tasks <slug>`
+  applies, and the repo-pr handler hook owns the advice (on `--local`; a
+  remote dispatch gets none, correctly). That leaves exactly one hook per
+  start, with nothing to de-duplicate.
 
 ## Constraints
 
 - Bash 3.2 / Python stdlib only for the new script; no new dependencies. The
   plan path shells out to `scripts/task-scan.py`, an existing uv/pyyaml
   script the plugin already runs from `/do-tasks` and `/list-tasks`.
-- gh calls are network: callers run them unsandboxed, as the other gh-issue
-  helpers already are.
-- Fast mode is research preview; its billing and model list may change. The
-  design rests on: Opus-only (5.5, 5, 4.8; not Fable), credits-only on
-  subscription plans, `fastMode` settings key, the status line's `fast_mode`
-  field, and `CLAUDE_CODE_SESSION_ID`. Source: fast-mode, settings-reference,
-  statusline and env-vars pages on code.claude.com, fetched 2026-10-18 and
-  2026-10-21.
+- The script runs unsandboxed (see "Shape"), as the other gh-issue helpers
+  already do.
+- Fast mode is research preview; its billing and model list change. The
+  design rests on: fast mode on Opus 5.5, Opus 5 and Fable 5.2 (Opus 4.8's
+  removed on 2026-11-30); usage credits only on subscription plans, even with
+  plan usage left; a full uncached reread on the first switch-on and a
+  partial or full one on each later switch; a `/fast` toggled mid-turn taking
+  effect from the next turn; the `fastMode` settings key; the status line's
+  `fast_mode`, `model.id` and `context_window.total_input_tokens`; and
+  `CLAUDE_CODE_SESSION_ID`. Source: fast-mode, settings-reference,
+  statusline and env-vars pages on code.claude.com, fetched 2026-10-18,
+  2026-10-21 and 2026-12-03.
 - No hook or tool lets Claude turn fast mode on in an interactive session.
   Prior requests for one ([#31579](https://github.com/anthropics/claude-code/issues/31579),
   [#29234](https://github.com/anthropics/claude-code/issues/29234)) were
@@ -523,16 +658,20 @@ in fast mode, ≈0.3 switches saved — if fast mode is off, `/fast on` (Opus):
 - Exact file location and CLI flags.
 - Test fixtures: recorded `blocking` / `blocked_by` payloads injected through
   a `run_gh` seam the test stubs, as `scripts/test_gh_issue_ready.py` does, so
-  the suite makes no network calls; add a cycle case. Entries carry
-  `repository_url` (the existing fixtures don't), with one cross-repo entry.
-  Cover the task-scan non-zero-exit branch too, and a plan whose blocker file
+  the suite makes no network calls; reuse its entry shape, which already
+  carries `repository_url`. Cover a cycle, one cross-repo entry, a PR entry,
+  and a `blocking` list longer than one page whose first page is all closed.
+  Cover the task-scan non-zero-exit branch, and a plan whose blocker file
   was deleted: `task-scan.py` treats an absent blocker as resolved.
+- Cover the `action` table, including a failed scan with fast mode on
+  (`silent`, never a reminder), and the switch-on charge across an off → on →
+  off → on sequence in one session (the full charge once, an upper bound
+  after).
+- Check the yield sequence on a two-turn transcript (advice, yield, scored
+  turn) and on a single-turn task that should stay silent.
 - `task-scan.py` groups its output under `cards.<status>`, and its default
   task directory is relative to the cwd, so pass the path from the repo root.
-- Paginate each dependent's `blocked_by` read (`--paginate --slurp`) as
-  `gh-issue-ready.py` does. The endpoint returns 30 per page, and an open
-  blocker on page 2 would turn a non-qualifying task into a false `frees`. These real cases from
-  this repo's graph are good shapes to record — a chain
+- These real cases from this repo's graph are good shapes to record — a chain
   (#700 → #698 → #696 → #694 → #693), a fan-out root (#692), a join with
   siblings (#687–#691 → #686), and size-5 blockers (#674, #760).
 
@@ -542,5 +681,5 @@ The rule was checked by a throwaway prototype run over the full
 `gh-issue-graph.py --json` output for this repo on 2026-10-18; neither was
 kept, so the 14-of-210 figure is a snapshot, not reproducible. The builder's
 script, run over the same repo, replaces it. Usage-cost figures come from the
-owner's Claude Code transcripts,
-2026-09-18 to 2026-10-18, priced at Opus 5.5 rates.
+owner's Claude Code transcripts, 2026-09-18 to 2026-10-18, priced at Opus 5.5
+rates.
