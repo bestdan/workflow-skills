@@ -366,9 +366,7 @@ PR ready. If the read fails, treat it as no write access.
 For an auto-pilot invocation, run the one `reserve-gate` call immediately
 before this co-review boundary. Read `co_review_mode` from the same `--run-state` at this
 step. `off` means **skip `/co-review` entirely** and record `co-review skipped (profile)` in the hand-off summary. `cheap-single` means run `/co-review
---non-interactive --reviewer-set cheap-single`; `default` runs `/co-review --non-interactive`. With no `--run-state`, whether
-the flag is passed follows the rule below the list. Its never-prompt guarantee and bounded per-class timeouts are what make it safe in an
-unattended run. **Record which reviewer classes ran / timed-out / skipped** — that
+--non-interactive --reviewer-set cheap-single`; `default` runs `/co-review --non-interactive`. With no `--run-state`, the flag follows the rule below the list. Its never-prompt guarantee and bounded per-class timeouts make it safe in an unattended run. **Record which reviewer classes ran / timed-out / skipped** — that
 line goes into the hand-off summary (step 7). If `/co-review` can't run **at all**
 (every reviewer unavailable, MCP/auth failure, or a pre-flight hard error that
 ends the run before any reviewer is dispatched), don't **Bail** (don't release
@@ -391,9 +389,9 @@ depends on who is waiting:
 **Pass `--non-interactive` only when unattended** (`--run-state`, or the caller
 passed `--non-interactive`); otherwise call plain `/co-review`, so medium findings
 and the Next round recommendation reach the user as questions. An answered
-`AskUserQuestion` (e.g. the claim's held-issue override) makes the run attended
-per `commands/handlers/attendedness.md`. These defaults describe the run, not the
-user: once the delivery ends they say nothing about whether the user is present.
+`AskUserQuestion` (e.g. the held-issue override) makes the run attended, per
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md`. These defaults
+describe the run, not the user, and say nothing once the delivery ends.
 
 This plugin grants co-review's own scripts when run as the `/deliver-task` command;
 `bypassPermissions` skips the check. Via the Skill tool in `default` mode, with no allow rule or sandbox
