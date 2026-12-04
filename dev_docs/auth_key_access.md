@@ -1,79 +1,162 @@
 # Auth key access
 
-How a credential reference becomes a credential in this plugin. Follow this for **any**
-secret a skill, command, or asset script needs — the Linear API key today, a Jira token
-or a GitHub token tomorrow.
+How a credential reference becomes a credential in this plugin. Follow this for **any** secret a skill, command, or
+asset script needs: the Linear API key today, a Jira token or a GitHub token tomorrow.
 
-The design rationale, the alternatives that were rejected, and why the rules are shaped
-this way live in [`dev_docs/designs/2026-08-01-auth-key-resolution.md`](designs/2026-08-01-auth-key-resolution.md).
-This document is the contract itself.
+This document is the contract. You can follow it without reading the decision records; they hold the reasons and the
+rejected alternatives, for whoever revisits a choice:
 
-## The three names
+- [The environment beats the config on every rung, and the helper reads every rung itself](decisions/2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md)
+- [A raw key in the local config is the last rung, warned about, not refused](decisions/2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md)
+- [A key file is named by a `file://` pointer](decisions/2026-12-01-auth-key-key-file-is-a-file-pointer.md)
+- [The helper reads the config pointer and resolver itself](decisions/2026-11-06-auth-key-helper-reads-config-rungs.md)
+- [The resolver is an allow-listed identifier, never a command](decisions/2026-08-01-auth-key-resolver-is-an-allow-listed-identifier.md)
+- [The resolver is machine-scoped](decisions/2026-08-01-auth-key-resolver-is-machine-scoped.md)
+- [A reference must start with a scheme](decisions/2026-08-01-auth-key-reference-grammar.md)
+- [Failures are typed, redacted categories](decisions/2026-08-01-auth-key-failures-are-redacted-categories.md)
+- [The resolver timeout is 120 seconds](decisions/2026-08-01-auth-key-resolver-timeout.md)
 
-For a credential belonging to service `<SERVICE>`:
+The code does not match all of this yet. See [Current code](#current-code).
 
-| Layer    | Environment                        | Config                            | Holds                              |
-| -------- | ---------------------------------- | --------------------------------- | ---------------------------------- |
-| Secret   | `$<SERVICE>_<CREDENTIAL>`          | local file only                   | the raw secret value               |
-| Pointer  | `$<SERVICE>_<CREDENTIAL>_REF`      | `<service>.<credential>_ref`      | an opaque `<scheme>://…` reference |
-| Resolver | `$<SERVICE>_<CREDENTIAL>_RESOLVER` | `<service>.<credential>_resolver` | an identifier from the allow-list  |
+## Before calling a consumer
 
-For the Linear key that is `$LINEAR_API_KEY`, `$LINEAR_API_KEY_REF` /
-`linear.api_key_ref`, and `$LINEAR_API_KEY_RESOLVER` / `linear.api_key_resolver`.
+A consumer is anything that resolves a credential through `_secret_resolve.py`: the asset scripts, `/doctor`'s probe,
+the live test harnesses.
 
-**A raw secret never goes in the committed config or in a tracked file.** It is accepted
-in the **gitignored `.task-config.local.yml`** for operators who would rather not run a
-secret manager — see [Plaintext keys](#plaintext-keys) for what that costs — and refused
-in the committed `.task-config.yml`.
+1. **Bridge nothing.** Don't read the credential, its pointer or its resolver yourself, and don't put any of them on
+   the command line. Don't `cat` `.task-config.local.yml` to find one. Run the consumer as documented; the helper reads
+   every rung itself.
+2. **Run it from the checkout whose config should apply.** The helper reads `dev_docs/tasks/.task-config.yml` from the
+   checkout it runs in, and `dev_docs/tasks/.task-config.local.yml` from that checkout if it has one, else from the
+   main checkout. From a linked worktree, the main checkout is the parent directory of
+   `git rev-parse --path-format=absolute --git-common-dir`. Name that path when you tell the operator where to change
+   the local file.
+3. **Run it unsandboxed.** A resolver talks to a desktop app over a socket the sandbox blocks, and a `file://` target
+   sits outside every checkout. Sandboxed, both fail, and the failure looks like a misconfiguration.
+4. **On a warning on stderr, carry on.** The consumer still ran. Relay the warning to the operator once, as printed: it
+   names the file and the key, never the value. Don't edit the file or move the key yourself unless asked.
+5. **On a non-zero exit, read the category** from the message (see [Diagnostics](#diagnostics)):
+   - `unconfigured`: say nothing. The consumer floors or stops as its documentation says (see
+     [Failure semantics](#failure-semantics)). Until #1547 lands, add the one line in [Current code](#current-code).
+   - A committed-config refusal: stop, and tell the operator which value belongs in `.task-config.local.yml` or the
+     environment. For a raw key, also tell them it is published and must be rotated.
+   - Any other category: report it once with its usual fix. Don't retry down a lower rung, don't read the config to
+     find the key another way, and don't bridge anything to get past it.
 
-A pointer is not a secret, but it is still sensitive — it advertises where a full-account
-token lives — so its canonical home is that same gitignored file, never the committed
-one. See [What may appear in a committed file](#what-may-appear-in-a-committed-file) for
-what to write in docs and tests instead, and what to do if a real one lands in the tree.
+## The names
 
-## Two ladders
+For a credential named `<NAME>`:
 
-The pointer and the resolver are resolved **independently**. A pointer says _which
-secret_ and belongs to the checkout or the launching environment; a resolver says _how
-this machine unlocks secrets_ and belongs to the machine. Pairing them would mean an
-inherited `$..._REF` silently suppressed the operator's configured resolver.
+| Layer    | Environment        | Config                            | Holds                              |
+| -------- | ------------------ | --------------------------------- | ---------------------------------- |
+| Secret   | `$<NAME>`          | `<service>.<credential>`          | the raw secret value               |
+| Pointer  | `$<NAME>_REF`      | `<service>.<credential>_ref`      | an opaque `<scheme>://…` reference |
+| Resolver | `$<NAME>_RESOLVER` | `<service>.<credential>_resolver` | an identifier from the allow-list  |
 
-**Secret / pointer** — first hit wins:
+**From the name to the config key.** Lowercase `<NAME>` and split it at the **first** underscore: the part before is the
+config section, the rest is the key. So `LINEAR_API_KEY` maps to `linear.api_key`, `linear.api_key_ref` and
+`linear.api_key_resolver`. A two-word service does not stay together: `GOOGLE_CLOUD_TOKEN` maps to `google.cloud_token`,
+not `google_cloud.token`. A name with no underscore has no config rungs, only the environment ones. In YAML:
 
-0. `<service>.<credential>` from `.task-config.local.yml` — a raw secret in the local
-   config, bridged by the agent into `$<NAME>`. Local file only; refused in the committed
-   config. See [Plaintext keys](#plaintext-keys).
-1. `$<NAME>` — the raw secret. Used directly; no resolver runs.
-2. `$<NAME>_REF` — resolve it.
-3. `<service>.<credential>_ref` from the **merged** config. `_secret_resolve.py` reads it
-   itself, so the agent need not bridge it, though a bridged `$<NAME>_REF` (rung 2) still
-   wins. From a linked worktree it finds `.task-config.local.yml` in the main checkout,
-   the only place that gitignored file exists.
-4. Nothing → unavailable (`unconfigured`). The helper's message lists each source it
-   checked, and for each config file whether it was absent or lacked the key.
+```yaml
+linear:
+  api_key_ref: op://Private/Linear API/credential
+```
 
-Rung 0 is numbered from zero because it is not something the helper sees: it is a config
-value the **agent** bridges into the environment, so an inherited `$<NAME>` (rung 1) is
-what the helper actually reads. Rung 3 is read by the helper rather than bridged because a
-missed bridge is indistinguishable from a keyless host (#1426).
+The helper reads block mappings with plain or quoted scalars, one leaf per line. Inline mappings
+(`linear: {api_key_ref: …}`) and quoted keys are not supported.
 
-A consumer **may** also read an [operator key file](#three-shapes-and-which-to-pick)
-between rungs 1 and 2 — the same raw secret as rung 0, kept outside every checkout and
-read directly rather than bridged. It is unnumbered because it is optional and not every
-consumer has it: `_secret_resolve.py` does not, so the handler assets never see it, while
-the Class A instruments under `dev_docs/research/` do, which is what lets a human run one
-by hand. A consumer that implements it says so; one that does not is still conformant.
+## The ladders
 
-**Resolver** — first hit wins:
+The pointer and the resolver are resolved **independently**: any pointer source composes with any resolver source.
+
+**Secret / pointer**, first hit wins:
+
+1. `$<NAME>`: the raw secret in the environment, used directly, with no resolver. It may be injected for one command
+   (`op run`, a wrapper, a CI platform secret) or exported by the operator's own setup. It is never warned about.
+2. `$<NAME>_REF`: a reference, resolved.
+3. `<service>.<credential>_ref` from the **merged** config: the committed file overlaid by the local one, local winning.
+4. `<service>.<credential>` from the `.task-config.local.yml` that [step 2](#before-calling-a-consumer) picks: a raw
+   key, read by the helper and warned about (see [A raw key in the local config](#a-raw-key-in-the-local-config)).
+5. Nothing: `unconfigured`. The message lists each source checked, and for each config file whether it was absent or
+   lacked the key.
+
+**Resolver**, first hit wins:
 
 1. `$<NAME>_RESOLVER`.
-2. `<service>.<credential>_resolver` from `.task-config.local.yml` — see
-   [Provenance](#provenance). `_secret_resolve.py` reads this rung itself too.
+2. `<service>.<credential>_resolver` from `.task-config.local.yml` only (see [Provenance](#provenance)).
 3. Default: `op`.
 
-A **failed** resolve never falls through to the next rung. Falling through would make a
-misconfigured pointer look identical to a host that simply has no key — the exact bug
-this contract exists to prevent.
+A **failed** resolve never falls through to the next rung. A config file the helper cannot parse is an error, not an
+empty file.
+
+## A raw key in the local config
+
+Supported, not recommended. The helper resolves from the one local file [step 2](#before-calling-a-consumer) picks, but
+scans both the worktree's copy and the main checkout's, even when the worktree's shadows it. If either holds a raw
+`<service>.<credential>`, it prints a warning on stderr, whichever rung wins. The warning names the file and the key,
+never the value, and says how to move off it:
+
+- put the key in a secret manager and set `<credential>_ref`, or point at a key file with `file://` (next section);
+- rotate the key if it may already have reached a transcript.
+
+When the same file also holds `<credential>_ref`, the pointer wins and the warning says the raw key is shadowed and can
+be deleted.
+
+When you adopt a new shape, delete the raw key from **both** local files the helper scans, then run `--probe` (see
+[Using it](#using-it)): a clean removal prints no warning.
+
+## Key files: `file://` pointers
+
+A raw key kept in a file outside every checkout is named with a pointer, never read from a conventional path:
+
+```sh
+LINEAR_API_KEY_REF=file:///<absolute path to the key file>
+```
+
+or `linear.api_key_ref: file:///<absolute path>` in `.task-config.local.yml`. The helper reads a `file://` reference
+itself, in-process; every other scheme goes through a resolver.
+
+- The path must be absolute.
+- The file must be a regular file, not a symlink, owned by you, mode 600, and not empty. The helper refuses anything
+  else, each with its own category. A missing file is `not-found`; one it cannot read is `denied`, and the message names
+  the file without guessing why.
+- Masking the file from same-user agent sessions is your job; the plugin cannot install a mask. Run the consumer
+  unsandboxed, so the helper can still read it.
+- A `file://` reference in the committed `.task-config.yml` is refused.
+
+## Which shape to pick
+
+The **recommended** shapes:
+
+| Shape                                                              | Exposure                                                      |
+| ------------------------------------------------------------------ | ------------------------------------------------------------- |
+| A pointer plus a resolver (`op`, `opx`)                            | the reference's location; the secret only inside the consumer |
+| Unattended (cron, launchd): a wrapper that hands `op` its token    | one token, one call at a time; none in the job's environment  |
+| CI: only the scoped credential the job needs, as a platform secret | that one credential, to that job; never a vault token         |
+
+**Supported, but not recommended:**
+
+| Shape                                                           | Exposure                                                                     |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| A `file://` pointer to a mode-600 key file outside any checkout | whatever can read the file; hidden from agent sessions only if you mask it   |
+| A raw `$<NAME>` exported from a shell profile                   | every process of every login session, for as long as the line is there       |
+| An exported `$OP_SERVICE_ACCOUNT_TOKEN`                         | every secret the account can read, to every process in that environment      |
+| A raw key in `.task-config.local.yml` (warned)                  | the repo tree: every agent session, editor index, checkout-wide grep, backup |
+
+A repo whose own conventions define its keys as environment variables follows them; the helper supports that shape
+without comment.
+
+An unattended job's wrapper needs three things: an opt-in flag that turns it on, a profile naming the project whose
+token it hands over, and a `PATH` with the wrapper ahead of the real `op`. Such a job uses the `op` resolver: an
+approval-based resolver like `opx` has no dialog to show unattended, and correctly fails closed. The plugin does not
+ship the wrapper; [`task-dashboard.md`](task-dashboard.md#linear-now-and-workstreams) shows one LaunchAgent set up this way.
+
+## Provenance
+
+`*_resolver` and a `file://` reference are honoured **only** from the environment or `.task-config.local.yml`. In the
+committed `.task-config.yml`, which every clone carries, each is a hard error, as is a raw secret. The committed config
+can name a pointer, never the program that runs or the file that is read.
 
 ## The resolver allow-list
 
@@ -83,229 +166,38 @@ this contract exists to prevent.
 | `opx`          | `["opx", ref]`        |
 
 The config names an **identifier**, never a command line. The argv is built in
-`commands/handlers/assets/_secret_resolve.py`. An identifier not on the list fails with
-`unknown-resolver` — it never falls back to `op`.
+`commands/handlers/assets/_secret_resolve.py`. An identifier not on the list fails with `unknown-resolver`; it never
+falls back to `op`. A `file://` reference needs no resolver.
 
-**Adding a backend.** Add an entry to the allow-list in `_secret_resolve.py`, with a
-test. It must take the reference as its **final** argument, write exactly one secret
-value to stdout, and exit non-zero when it cannot. Until a backend is on the list, its
-users inject the resolved value into the environment instead (ladder rung 1) — for
-example `op run`, `opx run --env NAME=op://… -- CMD`, or a plain export. **Arbitrary
-command execution never becomes a config feature.**
+**Adding a backend.** Add an entry to the allow-list in `_secret_resolve.py`, with a test. It must take the reference
+as its **final** argument, write exactly one secret value to stdout, and exit non-zero when it cannot. Until a backend
+is on the list, inject the resolved value into the environment for one command instead (rung 1), for example with
+`op run` or `opx run --env NAME=op://… -- CMD`. **Arbitrary command execution never becomes a config feature.**
 
 ## Reference grammar
 
-A reference must start with a scheme — `^[a-z][a-z0-9+.-]*://` at position 0 — with no
-leading or trailing whitespace and no newline.
-
-Whitespace **inside** a reference is legal and must stay legal: 1Password item titles
-routinely contain spaces, so `op://Private/Linear API/credential` — note the space in
-the item title — is valid. What the rule rejects is a value
-that begins with something other than a scheme — notably a command-prefixed one like
-`opx op://Private/x/y`, which is a `malformed-ref` failure with its own distinct message
-rather than a generic "no key" error.
-
-## Provenance
-
-`*_resolver` is honored **only** from the environment or the gitignored
-`.task-config.local.yml`. Never from the committed `.task-config.yml`.
-
-A resolver key found in the committed config is a **loud error** — report it, do not
-bridge it. Silently ignoring it recreates the failure mode this contract exists to kill.
-
-Enforcement lives in the **bridging agent**, not in the helper: the helper receives
-environment variables and cannot see where they came from. So the agent must read
-`*_resolver` from the raw `.task-config.local.yml` leaf in isolation — a deliberate
-exception to the repo-wide "always read the merged view" rule, and the only key that has
-one.
-
-What this buys, precisely: it stops an **untrusted checkout** from naming the program
-that runs on your machine. It does not defend against a hostile environment — anyone who
-can set `$..._RESOLVER` can already run commands. And with `op` as the default, a
-committed pointer is **not** inert on a machine with a live `op` session; it resolves.
-The guarantee is that the committed config cannot choose the _program_.
-
-## Plaintext keys
-
-`<service>.<credential>` — a raw secret in `.task-config.local.yml` — is **supported**,
-for operators who don't want to run a secret manager for a single key. It takes
-precedence over the pointer: nothing needs resolving, so no resolver runs and no approval
-is raised.
-
-Two rules, both enforced the same way as the resolver's provenance rule:
-
-- **Local file only.** In the committed `.task-config.yml` a raw secret is refused with a
-  loud error, never merged and never used. The agent must read this key from the raw
-  `.task-config.local.yml` leaf in isolation, not from the merged view.
-- **Never echoed in prose.** It is a secret, so it never appears in a diagnostic, a log
-  line, or a summary — the same rule that governs a resolved value.
-
-There is a third consequence, and it is the one most easily missed: bridging a config
-value into the environment means the agent writes it into the **command it runs**, so a
-plaintext key lands in the session transcript and is briefly visible in `ps`. A pointer
-does not have that problem — only the reference is bridged, and the resolver hands the
-secret to the process directly. This is inherent to the **bridge**, not a defect in it,
-and it is part of what you accept.
-
-It follows from the bridge rather than from plaintext as such, which is worth stating
-because the two get conflated. A script that reads the raw `.task-config.local.yml` leaf
-**itself**, in-process, pays the repo-tree cost below and not this one: nothing is
-bridged, so nothing reaches a command line. `_secret_resolve.py` never does this — it
-reads the config only for the pointer and resolver rungs, never the raw secret, which is
-why rung 0 needs the agent at all — but a Class A
-script outside `commands/handlers/assets/` may, and one does: the instrument in
-[`research/2026-09-17-jev-applications/`](research/2026-09-17-jev-applications/README.md#the-secret-plumbing-already-exists-and-the-name-already-matches),
-which defines its own `resolve_key` and reads the config leaf in-process.
-
-The trade, stated plainly so the choice is informed. `.task-config.local.yml` is ignored
-robustly: `.gitignore` ignores `dev_docs/tasks/*` wholesale and negates only the committed
-config, so this is not one forgotten ignore line away from being committed, and
-`git stash -u` does not sweep ignored files — though `git add -f` would still stage it,
-so this is exclusion from ordinary staging rather than an absolute. What you accept
-instead is twofold: a plaintext full-account token **inside the repo tree**, where every
-agent session, editor index, directory-wide grep, and backup of that folder can read it —
-and, wherever the agent bridges it into the command it runs, the token also appears in the
-**session transcript**.
-
-### Three shapes, and which to pick
-
-All three are legitimate and the plugin nags about none of them. They differ only in what
-they expose.
-
-| Shape                                                 | Rung    | Exposure you accept                                                             |
-| ----------------------------------------------------- | ------- | ------------------------------------------------------------------------------- |
-| Raw value in `.task-config.local.yml`                 | 0       | In the repo tree; in the transcript wherever the agent bridges it               |
-| `export $<NAME>` from the shell profile               | 1       | Every process of every login session, for as long as the line is in the profile |
-| A mode-600 **operator key file** outside any checkout | after 1 | Whatever reads the file, at the moment it reads it                              |
-
-The third is the default worth reaching for, and the one the other two are usually chosen
-instead of by accident. It lives at `~/.config/<tool>/<name>`, mode 600 under a 700
-directory, and is reached two ways.
-
-**A consumer reads it directly.** This is the shape to prefer, because there is nothing to
-remember and nothing to type:
-
-```python
-OPERATOR_KEY_FILE = Path.home() / ".config" / "workflow-skills" / "typesafe_api_key"
-```
-
-placed **after** `$<NAME>` in the consumer's ladder — so a one-off prefix can still
-override it — and **before** any pointer, because a raw secret beats a reference, the same
-precedence rung 0 has over rung 3. `_secret_resolve.py` does **not** do this: it reads no
-key file, and its callers get a raw secret only as one bridged by the agent. The Class A
-instruments under `dev_docs/research/` do, which is what lets a human run one by hand.
-
-**Or bridge it on the command line**, for a consumer that reads only `$<NAME>`:
-
-```bash
-TYPESAFE_API_KEY="$(cat ~/.config/<tool>/<name>)" <command>
-```
-
-Use `$(cat …)`, not bash's `$(<…)` shorthand: it is not POSIX, and where `/bin/sh` is
-`dash` it yields an empty value and **exits 0**. It fails silently, in exactly the place
-this sends a reader who wants the shape unattended.
-
-What it buys, and what it does not:
-
-- **It is not in a checkout.** That closes the repo-tree vectors and only those — a
-  checkout-wide grep, an editor's project index, a backup of the repo folder. A home-wide
-  grep or a backup of `$HOME` still reaches it; `~/.config` is not a hiding place. Against
-  other users, mode 600 under a 700 directory is what narrows it. Against root and your
-  own processes, nothing here does.
-- **It is not exported.** A consumer that reads the file holds the value in its own
-  process and nowhere else; a command-prefix assignment scopes it to the invoked command
-  and its descendants, for that one invocation. The difference from a profile `export` is
-  scope and lifetime, not a count of processes.
-- **It needs no new rung, and no new name.** It is the same raw secret rung 0 holds, in a
-  different place. A consumer that only reads `$<NAME>` still works via the prefix.
-
-The cost is **one branch in each consumer that wants to read it directly** — about five
-lines, and none at all for a consumer reached through the prefix. An earlier draft of this
-section priced the cost as "you must type the prefix" and argued the friction was load-
-bearing. It is not: an operator who will not type it reaches for a profile `export`
-instead, which is the broadest shape here. Making the file directly readable removes the
-friction without widening anything, because the value's lifetime is still one process.
-
-A wrapper script that sets the variable and runs the command is also fine — its assignment
-dies with the command it ran. What it must not become is an `export` in a shell profile,
-which lives in every login session for as long as the line is there.
-
-Unattended, the two split: **cron** hands each entry to a shell, so a crontab line can
-carry the prefix directly — mind `%`, which cron reads as a newline, and the `dash` point
-above. **launchd** execs `ProgramArguments` with no shell at all, so it needs a wrapper or
-an explicit `sh -c`. Where neither is wanted, a service-account token is the answer — see
-[Unattended and cloud](#unattended-and-cloud).
-
-This narrows _location_, not _principals_. Where an audit trail, independent revocation,
-or rotation without touching disk matters, the answer is still a pointer plus a resolver
-(rungs 2–3).
-
-### They do not collide, but they do shadow
-
-Nothing stops you configuring more than one shape, and nothing warns you when you do.
-Across **distinct rungs** the ladder's precedence decides, first hit wins, and a lower
-shape is never wrong — only **inert**.
-
-Two shapes that set the **same variable** are not ranked by the ladder at all. A profile
-`export` and a command-prefix assignment are both `$<NAME>`, so the shell decides: the
-per-command assignment wins for that one invocation, and the export answers every
-invocation made without it. Neither is inert — each is live in different runs. That is
-why adopting the prefix does not retire the export, and why "it worked when I tested it"
-does not establish which one answered.
-
-The hazard in both cases is silence. Adopt a new shape without removing the ones above it
-and the old one keeps answering while you believe the new one is in effect. So:
-
-- **Remove the higher rungs when you adopt a lower one.** Moving from a raw config value
-  to either rung-1 shape means deleting that line in the same change, or nothing has
-  changed at all.
-- **Remove it everywhere the ladder looks**, which is more than one file. A consumer that
-  resolves a config path from `git rev-parse --git-common-dir` scans **both** the checkout
-  it is standing in and the main checkout, in that order — so from a linked worktree the
-  worktree's own copy is read first and shadows the main one, and a raw value in either
-  beats rung 1. Delete the line from both.
-- **Verify by running the consumer with the new shape absent.** What a clean removal looks
-  like depends on what else is configured:
-
-  | Configuration                 | A clean removal looks like                                                       |
-  | ----------------------------- | -------------------------------------------------------------------------------- |
-  | No pointer configured         | the ladder reaches its own "no key" error                                        |
-  | An `op://` pointer configured | resolution **through the pointer** — an approval, or a resolver-specific failure |
-
-  A key returned **without invoking the configured resolver** means a raw value survives
-  in a scanned config — the resolver, not `op` specifically, since `$<NAME>_RESOLVER` may
-  select `opx`. This check errs toward a false alarm rather than a false clear: a raw
-  value returns before the environment is read, so the consumer cannot report "no key"
-  while one survives anywhere the ladder looks. Don't disable the other rungs to isolate
-  rung 0 — the step is easy to forget to undo.
+A reference must start with a scheme, `^[a-z][a-z0-9+.-]*://` at position 0, with no leading or trailing whitespace and
+no newline. Whitespace **inside** a reference is legal and must stay legal: `op://Private/Linear API/credential`, with a
+space in the item title, is valid. A value that begins with something else, such as `opx op://Private/x/y`, fails as
+`malformed-ref`.
 
 ## What may appear in a committed file
 
-Three kinds of secret configuration, and none of them may be committed:
+None of these may be committed:
 
-|                                  | Where it belongs                             | Enforced by                                                         |
-| -------------------------------- | -------------------------------------------- | ------------------------------------------------------------------- |
-| A raw secret                     | `.task-config.local.yml`, or `$<NAME>`       | [Plaintext keys](#plaintext-keys) — refused in the committed config |
-| A `*_resolver` identifier        | `.task-config.local.yml`, or the environment | [Provenance](#provenance) — a loud error in the committed config    |
-| **A personal `op://` reference** | `.task-config.local.yml`                     | **nothing — prose only**                                            |
+|                                  | Where it belongs                                    | Enforced by                          |
+| -------------------------------- | --------------------------------------------------- | ------------------------------------ |
+| A raw secret                     | the environment, or a pointer to where it is stored | a hard error in the committed config |
+| A `*_resolver` identifier        | `.task-config.local.yml`, or the environment        | a hard error in the committed config |
+| A `file://` reference            | `.task-config.local.yml`, or the environment        | a hard error in the committed config |
+| **A personal `op://` reference** | `.task-config.local.yml`                            | **nothing: prose only**              |
 
-The third is the one that gets committed, because it looks harmless. It is a
-pointer, not a key: reading it requires an authorized `op` session for the
-account that owns the vault. That is exactly why it slips through review.
+The last is the one that gets committed, because it looks harmless: it is a pointer, not a key. Committing it publishes
+the **location** of a full-account token (which vault, which item, which field), and on any machine with a live `op`
+session it resolves. `commands/handlers/linear-config.md` forbids advertising it too. This applies to prose and test
+fixtures as well as config.
 
-Commit it anyway and you publish the **location** of a full-account bearer
-token — which vault, which item, which field. A credential can be rotated; the
-fact that a particular named item in a particular named vault is worth
-attacking cannot be. That is what a targeted phishing or social-engineering
-attempt wants, and `commands/handlers/linear-config.md:78` already forbids
-advertising it. Note also that a committed pointer is **not inert**: as
-[Provenance](#provenance) says, on any machine with a live `op` session it
-resolves.
-
-This applies to prose and test fixtures, not only to config. A reference in a
-design doc or an assertion is as public as one in a YAML file.
-
-**Use a non-resolving form in anything committed.** Three are sanctioned:
+**Use a non-resolving form in anything committed:**
 
 | Form                                      | Use                               |
 | ----------------------------------------- | --------------------------------- |
@@ -313,114 +205,69 @@ design doc or an assertion is as public as one in a YAML file.
 | `op://TestVault/Item With Spaces/<field>` | tests and fixtures                |
 | `op://<vault>/<item>/<field>`             | when the shape alone is the point |
 
-The first two keep a **space in the item title** on purpose. That space is the
-property [Reference grammar](#reference-grammar) exists to protect — whitespace
-inside a reference is legal and must stay legal — so a placeholder that drops it
-stops exercising the thing the passage is about. Reach for the bracketed form
-only where no resolution behavior is being demonstrated.
+The first two keep a space in the item title on purpose, so they still exercise the [grammar](#reference-grammar).
 
-## If a reference reaches the tree anyway
+## If a reference or key reaches the tree anyway
 
-**Rotate the referent. Do not reach for a history rewrite.**
+**Rotate the referent. Do not reach for a history rewrite.** Revoke the key, issue a new one, and update the pointer in
+`.task-config.local.yml`. Every copy of the old reference, in history, clones and forks, then names a dead credential.
+Remove it at `HEAD` too, but that is cleanup, not the fix. Renaming a vault, item or field is not a substitute for
+revoking. A rewrite breaks clones, forks and every cited commit hash, and still leaves the blob fetchable by SHA.
 
-Removing it at `HEAD` is worth doing and is not the fix. The reference stays in
-history, in every clone taken since it landed, and in every fork — none of which
-a rewrite can reach.
-
-Rotation can. **Revoke the key and issue a new one**, then update the reference
-in `.task-config.local.yml`. Every copy of the old pointer now names a dead
-credential: the disclosure is not hidden, it is made worthless.
-
-Revocation is the whole mitigation. Renaming a segment of the reference is
-**not** a substitute and is easy to overrate — resolution needs all three
-segments to match, so renaming any one of them breaks the disclosed reference
-equally, and none of it reaches someone who already read the value while it was
-live. Renaming the **item** buys a little residual hygiene, since it is the
-segment that identifies what the item holds; renaming the field buys almost
-none. Neither is worth doing in place of revoking, and after revoking neither is
-worth much at all.
-
-A rewrite, by contrast, renumbers every commit since the reference landed,
-breaks existing clones and forks, invalidates any commit hash cited in
-`dev_docs/`, and still leaves the blob fetchable by SHA until GitHub purges
-unreachable objects. It buys partial removal at high cost, and buys nothing once
-the pointer is already false.
-
-The general rule: **for a leaked pointer or credential, invalidate the referent.**
-Rewriting history is at best cleanup afterwards, never the remedy.
-
-### Searching for one correctly
-
-A search for the whole reference **under-counts**, and will tell you the tree is
-clean when it is not. Two shapes escape it:
-
-- A reference **assembled at runtime** — `f"op://{vault}/{item}/{secret}"` in a
-  test — contains no literal to match.
-- A **truncated** occurrence that keeps the vault/item pair and elides the
-  field, which is common in comments and shell fixtures.
-
-Search for the **vault/item prefix**, not the full reference, and read every hit
-rather than counting them. An audit that missed both shapes once reported a
-third of the real number.
+**Search for the vault/item prefix, not the whole reference**, and read every hit. A full-reference search misses a
+reference assembled at runtime (`f"op://{vault}/{item}/{secret}"`) and a truncated one that elides the field.
 
 ## Failure semantics
 
-Unavailable means the helper raises `SecretUnavailable`; the script exits non-zero with
-an already-redacted message. **What that means is the caller's decision**, and callers
-differ:
+Unavailable means the helper raises `SecretUnavailable`; the script exits non-zero with an already-redacted message.
+**What that means is the caller's decision**, and callers differ:
 
 | Consumer                                                   | On unavailable                                          |
 | ---------------------------------------------------------- | ------------------------------------------------------- |
 | `linear-ready.py`, `linear-scan.py`, `linear-relations.py` | floor to the MCP path; non-fatal, reported once per run |
-| `linear-archive.py`, `linear-false-closures.py`            | fatal — these have no MCP floor, so the command stops   |
+| `linear-archive.py`, `linear-false-closures.py`            | fatal: these have no MCP floor, so the command stops    |
 
-If you add a consumer, say which of these it is in its own documentation. Do not assume
-"floors" is the default.
+If you add a consumer, say which of these it is in its own documentation. Do not assume "floors" is the default.
 
 ## Timeouts
 
-The resolver call is bounded at **120 seconds** — one value for all resolvers. The bound
-has to clear a **human**: `op read` blocks on desktop-app approval and `opx` deliberately
-blocks on a native approval dialog, so a few-second timeout would kill a resolve
-mid-approval. A timeout is unavailability, category `timeout`.
+The resolver call is bounded at **120 seconds**, one value for all resolvers, because `op read` and `opx` both block on
+a human approving a dialog. A timeout is category `timeout`.
 
 ## Diagnostics
 
-- **Never** print a full reference. Reduce it: `op://<vault>/…` for `op://` refs, the
-  phrase "configured secret reference" for anything else.
-- **Never** pass a resolver's stderr through verbatim — it can contain the pointer or
-  worse.
-- Report the **reason category** instead, which is what makes a failure actionable.
-  `unconfigured` is the one category a caller should stay **quiet** about: it means the
-  host named no credential at all, which is a legitimate configuration, not a fault.
-  Every other category means something was configured and did not work, and deserves a
-  line.
+- **Never** print a full reference. Reduce it: `op://<vault>/…` for `op://` refs, the phrase "configured secret
+  reference" for anything else.
+- **Never** print a secret value, and never pass a resolver's stderr through verbatim.
+- Report the **reason category**. `unconfigured` is the one category a caller stays **quiet** about: the host named no
+  credential, which is a legitimate configuration. Until #1547 lands, add the one line in [Current code](#current-code).
+  Every other category deserves a line.
 
-| Category           | Means                                      | Usual fix                                     |
-| ------------------ | ------------------------------------------ | --------------------------------------------- |
-| `unconfigured`     | nothing named a secret or a reference      | none — this host is deliberately keyless      |
-| `no-session`       | no authorized 1Password session            | run `op signin` in your own terminal          |
-| `not-found`        | the vault/item/field doesn't exist         | fix the reference                             |
-| `denied`           | the resolver refused                       | approve the prompt, or check vault access     |
-| `no-binary`        | the resolver isn't installed               | install it, or change the resolver identifier |
-| `timeout`          | no answer within 120s                      | approve the dialog, or use an unattended path |
-| `empty`            | resolver succeeded but returned nothing    | check the field name                          |
-| `malformed-ref`    | the reference isn't a `<scheme>://…` value | fix the reference (see grammar above)         |
-| `unknown-resolver` | identifier not on the allow-list           | fix it, or add the backend in code            |
+| Category           | Means                                                        | Usual fix                                                                                |
+| ------------------ | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `unconfigured`     | nothing named a secret or a reference                        | none: this host is deliberately keyless (until #1547, see [Current code](#current-code)) |
+| `no-session`       | no authorized 1Password session                              | run `op signin` in your own terminal                                                     |
+| `not-found`        | the vault/item/field, or the `file://` target, doesn't exist | fix the reference                                                                        |
+| `denied`           | the resolver refused, or the `file://` target is unreadable  | approve the prompt; check access; run unsandboxed                                        |
+| `no-binary`        | the resolver isn't installed                                 | install it, or change the resolver identifier                                            |
+| `timeout`          | no answer within 120s                                        | approve the dialog, or use an unattended shape                                           |
+| `empty`            | the resolver or the key file returned nothing                | check the field name or the file                                                         |
+| `malformed-ref`    | the reference isn't a `<scheme>://…` value                   | fix the reference (see grammar above)                                                    |
+| `unknown-resolver` | identifier not on the allow-list                             | fix it, or add the backend in code                                                       |
 
-## Unattended and cloud
+A `file://` target that is a symlink, or has the wrong mode or owner, fails with a category of its own, named in its
+message; [issue #1547](https://github.com/bestdan/workflow-skills/issues/1547) sets the names. The fix is to replace
+the symlink with the file itself, `chmod 600` the file, or `chown` it to yourself.
 
-- **Unattended** (cron, `/auto-pilot`, CI) has no UI and therefore no approval dialog.
-  Use the raw secret directly, or `$OP_SERVICE_ACCOUNT_TOKEN` plus a pointer under the
-  default `op` resolver. An approval-based resolver like `opx` correctly fails closed
-  there; a cron that needs it must set the resolver to `op` or inject the secret.
-- **Cloud** sandboxes must never receive a full-account key. The guarantee is enforced by
-  **delivery**, not by this contract: cloud launches receive no `.local.yml`, no
-  `*_REF`, no `*_RESOLVER`, and no raw secret, so resolution fails before any API call
-  and the run floors to the OAuth-scoped MCP path. No resolver design can protect an
-  environment that is deliberately handed the raw secret — so don't hand it one.
+## Cloud
+
+Cloud sessions receive no `.task-config.local.yml`, no `*_REF`, no `*_RESOLVER` and no `file://` target, so resolution
+fails before any API call and the run floors to the OAuth-scoped MCP path. That is enforced by **delivery**, not by this
+contract. Never hand a cloud session a full-account key.
 
 ## Using it
+
+From a script in `commands/handlers/assets/`:
 
 ```python
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -432,19 +279,46 @@ except SecretUnavailable as e:
     sys.exit(str(e))  # already redacted
 ```
 
-To check whether a credential resolves **without** revealing it — this is what
-`/doctor` uses:
+From anywhere else in the repo, put the assets directory on `sys.path` by an absolute path built from the repo root, so
+the script runs from any cwd. The embedded Python in `scripts/test-linear-archive-live.sh` does this:
+
+```python
+sys.path.insert(0, os.path.join(root, "commands/handlers/assets"))
+from _secret_resolve import resolve_key
+```
+
+To check whether a credential resolves **without** revealing it, which is what `/doctor` uses:
 
 ```sh
 python3 commands/handlers/assets/_secret_resolve.py --probe LINEAR_API_KEY
 ```
 
-It writes nothing to stdout ever, prints only a reason category to stderr on failure, and
-exits non-zero when the credential is unavailable.
+It writes nothing to stdout, prints only a reason category to stderr on failure, and exits non-zero when the credential
+is unavailable.
+
+## Current code
+
+[Issue #1547](https://github.com/bestdan/workflow-skills/issues/1547) brings the helper and the handler docs in line
+with this document. Until it lands:
+
+- the helper reads rungs 1 to 3 only. It does not read a raw key in `.task-config.local.yml` and prints no warning
+  about one, so with no other rung set the consumer reports `unconfigured`;
+- a `file://` reference is handed to the resolver, which fails;
+- a `*_resolver` in the committed config is reported on stderr and ignored, not refused, and the helper does not check
+  the committed config for a raw secret or a `file://` reference;
+- a config the leaf reader cannot parse reads as absent;
+- some handler docs still tell the agent to bridge a config value, and handler resolution still prints the whole local
+  config.
+
+Bridge nothing regardless: where a handler or command doc still says to bridge a config value, skip that step; this
+document wins until #1547 updates them. That stops a raw `<service>.<credential>` in `.task-config.local.yml` from
+working until #1547 lands. The regression is deliberate, because the bridge writes the key into the transcript. So
+until then, on `unconfigured` tell the operator once per run that the helper does not yet read that raw key, and that
+an injected `$<NAME>` or a pointer works today. Say it even on a host that may be deliberately keyless; don't read the
+config to check which it is.
 
 ## One gotcha worth knowing
 
-`opx` invalidates the `op` session after every read. So once something resolves through
-`opx`, the next plain `op read` in that shell — `/doctor`'s probe, a live smoke test, a
-manual read — fails until the next approval. That is `opx` working as designed, not a
-broken session.
+`opx` invalidates the `op` session after every read. So once something resolves through `opx`, the next plain `op read`
+in that shell (`/doctor`'s probe, a live smoke test, a manual read) fails until the next approval. That is `opx` working
+as designed, not a broken session.
