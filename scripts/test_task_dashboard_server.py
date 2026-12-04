@@ -1178,9 +1178,12 @@ class JiraDisabledTest(ServerCase):
         self.httpd.app.cfg = config.load(p)
 
     def pages(self):
+        hidden = server.views.hidden_tabs(self.httpd.app.cfg)
         paths = [*server.views.ROUTES, "/board", "/health"]
         out = {}
         for path in paths:
+            if path in hidden:
+                continue
             status, page = self.request("GET", path)
             self.assertEqual(status, 200, path)
             out[path] = page
@@ -1194,6 +1197,15 @@ class JiraDisabledTest(ServerCase):
             self.assertIn('href="/now"', nav, path)
             self.assertIn('href="/stale"', nav, path)
             self.assertNotIn("jira.me is not set", page, path)
+
+    def test_a_hidden_tab_is_a_404_not_an_empty_page(self):
+        for path in ("/initiatives", "/epics", "/board", "/needs"):
+            self.assertEqual(self.request("GET", path)[0], 404, path)
+        self.assertEqual(self.request("GET", "/now")[0], 200)
+
+    def test_jira_enabled_serves_epics(self):
+        self.httpd.app.cfg = self.cfg
+        self.assertEqual(self.request("GET", "/epics")[0], 200)
 
     FLEET_TABS = ('href="/prs"', 'href="/issues"')
 

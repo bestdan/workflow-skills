@@ -48,8 +48,6 @@ VIEW_PATHS = (
     "/",
     "/needs",
     "/now",
-    "/waiting-on-me",
-    "/waiting-on",
     "/prs",
     "/issues",
     "/board",
@@ -427,16 +425,6 @@ class FleetRouteTests(server_harness.ServerCase):
         self.assertIn('data-filtered="tasks"', board)
         self.assertNotIn("browse/ABC-1", board.split("</header>", 1)[1])
         self.assertIn('data-key="ABC-1"', self.get("/board?include=tasks"))
-        waiting = self.get("/waiting-on?include=tasks")
-        self.assertIn('data-section="prs" data-filtered="prs"', waiting)
-        self.assertRegex(
-            waiting, r'<section class="lane" data-section="issues"(?: hidden)?>'
-        )
-        waiting = self.get("/waiting-on-me?include=prs")
-        self.assertIn('data-section="issues" data-filtered="tasks"', waiting)
-        self.assertRegex(
-            waiting, r'<section class="lane" data-section="reviews"(?: hidden)?>'
-        )
         epics = self.get("/epics?include=sessions")
         self.assertIn('data-section="epics" data-filtered="tasks"', epics)
 
@@ -509,6 +497,35 @@ class FleetViewTests(unittest.TestCase):
         self.assertEqual(heads(prs), set())
         self.assertIn(fleet_fx.pr_url(900), prs)
         self.assertEqual(heads(self.stale("sessions")), {"session"})
+
+
+class JiraWaitingRouteTests(server_harness.ServerCase):
+    """The waiting pages a fleet instance hides, on a Jira instance that serves them."""
+
+    def setUp(self):
+        super().setUp()
+        self.httpd.app.now = lambda: needs_fx.NOW
+        conn = db.connect(self.db_path)
+        needs_fx.seed(conn)
+        server_harness.seed(conn)
+        conn.close()
+
+    def get(self, path):
+        status, page = self.request("GET", path)
+        self.assertEqual(status, 200, (path, page[:200]))
+        return page
+
+    def test_the_waiting_lanes_follow_their_group(self):
+        waiting = self.get("/waiting-on?include=tasks")
+        self.assertIn('data-section="prs" data-filtered="prs"', waiting)
+        self.assertRegex(
+            waiting, r'<section class="lane" data-section="issues"(?: hidden)?>'
+        )
+        waiting = self.get("/waiting-on-me?include=prs")
+        self.assertIn('data-section="issues" data-filtered="tasks"', waiting)
+        self.assertRegex(
+            waiting, r'<section class="lane" data-section="reviews"(?: hidden)?>'
+        )
 
 
 class JiraHealthNavTest(server_harness.ServerCase):
