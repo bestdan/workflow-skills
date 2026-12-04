@@ -92,19 +92,28 @@ fix. So at the very end of step 12, after the evidence re-stamp, and
 only when step 12 pushed a fix commit:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py" --repo <owner>/<name> --pr <n> --reviewed <headRefOid> --head <fix sha> --verdict "<pass|pass with suggestions|blocking>" --applied-blocking <n> --evidence <the evidence file> --summary "<the stamp's summary>" --target-url <PR url>
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py" --repo <owner>/<name> --pr <n> --reviewed <headRefOid> --head <fix sha> --verdict "<pass|pass with suggestions|blocking>" --applied-blocking <n> --applied-behavioural <n> --unresolved-high <n> --evidence <the evidence file> --summary "<the stamp's summary>" --target-url <PR url>
 ```
 
 `--verdict` is section 1's verdict word, `--applied-blocking` counts the
-applied fixes decorated `(blocking)`, and `--evidence` is the file step 12
-just stamped with. Pass the verdict as it is: the script decides, so a round
-that did not pass gets a refusal rather than a status. It carries only when
-the verdict is `pass`, no applied fix was blocking, the record says
-`no further round` and counts no unresolved finding, the reviewed head's own `co-review` status is `success`,
-and the fix commit is exactly one commit on top of the reviewed head. Then it
+applied fixes decorated `(blocking)`, `--applied-behavioural` counts the
+applied fixes that change behaviour (anything but a code comment, a
+docstring, test wording, or prose nothing loads at runtime; an edit to prompt
+text such as a skill, command or agent page counts as behavioural),
+`--unresolved-high` counts high findings left unapplied,
+and `--evidence` is the file step 12 just stamped with. Pass the verdict as it
+is: the script decides, so a round that is not carryable gets a refusal
+rather than a status. It carries when the verdict is `pass` and the record counts no
+unresolved finding, or when it is `pass with suggestions`, every applied fix
+was wording and no high finding is left, so only deferred mediums remain. In
+both cases no applied fix was blocking, the record says `no further round`,
+the reviewed head's own `co-review` status is `success`, and the fix commit is
+exactly one commit on top of the reviewed head. Then it
 re-stamps the PR for the fix commit, with `carried_from` naming the reviewed
 head in the record, and posts `success` on the fix commit described as
-`carried from <short sha>`. It writes to GitHub, so run it unsandboxed.
+`carried from <short sha>`, with the count of deferred suggestions when
+there are any; the carried record keeps them in `unresolved_findings`. It
+writes to GitHub, so run it unsandboxed.
 
 - **Exit 0** prints `CARRY: carried from=<short> to=<short> …`. Put
   `status ✅ carried to <short>` on the Next round section's fix-commit line.
