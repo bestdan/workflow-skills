@@ -21,6 +21,7 @@
     ".worktrees/**",
     ".claude/**",
     "dev_docs/.handoffs/**",
+    "scripts/task-dashboard/fixtures/epic_graph/**",
     "**/.mypy_cache"
   ],
   "plugins": [
