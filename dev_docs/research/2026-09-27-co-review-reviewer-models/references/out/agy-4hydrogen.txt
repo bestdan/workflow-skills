@@ -1,0 +1,17 @@
+- `scripts/spawn-orchestrator.sh:6578`
+  issue (blocking): `skipped) break ;;` terminates the entire `doctor()` row-inspection loop on the first `skipped` chained task instead of advancing to the next row, leaving any subsequent chained tasks in `RUN.md` unchecked.
+  Suggested fix: Replace `break` with `continue` (`skipped) continue ;;`).
+
+- `scripts/spawn-orchestrator.sh:5020`
+  issue (blocking): The `status-report:` stdout summary prints `skipped=$counts_parked` instead of `$counts_skipped`, reporting the parked count as the skipped count.
+  Suggested fix: Change `skipped=$counts_parked` to `skipped=$counts_skipped`.
+
+- `scripts/test-spawn-orchestrator-doctor.sh:902`
+  suggestion (non-blocking): `t_skip` is added after `t_child` in the `RUN.md` fixture, so the test does not verify that `doctor()` continues checking rows after a `skipped` row (allowing the `break` bug at `scripts/spawn-orchestrator.sh:6578` to pass).
+  Suggested fix: Put `t_skip` (or an additional `skipped` chained row) before `t_child` in the `RUN.md` fixture so the test fails if `doctor()` exits the loop early.
+
+- `scripts/test-spawn-orchestrator-status-report.sh:173`
+  suggestion (non-blocking): The test checks the `skipped` count only in `STATUS.md` and has equal counts (`1`) for `parked` and `skipped`, so it misses the `skipped=$counts_parked` bug on stdout.
+  Suggested fix: Assert on the `status-report:` stdout summary line as well, and make the `parked` and `skipped` counts distinct in the fixture.
+
+REVIEW_COMPLETE: FINDINGS

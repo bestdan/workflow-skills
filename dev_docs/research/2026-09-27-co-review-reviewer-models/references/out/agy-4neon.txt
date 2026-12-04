@@ -1,0 +1,19 @@
+- `scripts/spawn-orchestrator.sh:5020` — `issue (blocking):` `status_report()` prints `skipped=$counts_parked` instead of `skipped=$counts_skipped` in the stdout summary line, so it reports the parked count as the skipped count whenever they differ.
+  Suggested fix: Replace `skipped=$counts_parked` with `skipped=$counts_skipped`.
+
+- `scripts/spawn-orchestrator.sh:6578` — `issue (blocking):` `skipped) break ;;` exits the entire invariant-I6 loop in `doctor()` rather than skipping only the current row, leaving every subsequent row in `RUN.md` unchecked whenever a chained `skipped` row has a non-empty `base_sha`.
+  Suggested fix: Change `skipped) break ;;` to `skipped) continue ;;` (or combine into `handed-off | skipped) continue ;;`).
+
+- `scripts/test-spawn-orchestrator-doctor.sh:902` — `issue (non-blocking):` The I6 fixture places `t_skip` after `t_child`, so the `break`-instead-of-`continue` bug at `scripts/spawn-orchestrator.sh:6578` still allows `t_child` to be parked and passes the test.
+  Suggested fix: Place the `t_skip` row before `t_child` (or add another divergent chained row after `t_skip`) so the test verifies `doctor` continues inspecting later rows.
+
+- `scripts/test-spawn-orchestrator-status-report.sh:173` — `issue (non-blocking):` The test only asserts the `STATUS.md` heading (not the stdout summary line) and uses equal counts for `parked` (`1`) and `skipped` (`1`), which masks the `skipped=$counts_parked` bug at `scripts/spawn-orchestrator.sh:5020`.
+  Suggested fix: Add a second `skipped` row (so `skipped` and `parked` differ) and assert the counts on both `$srAmd` and the `status-report` stdout output.
+
+- `skills/deliver-task/SKILL.md:241` — `issue (non-blocking):` `skills/auto-pilot/references/run-state.md:438-439` states that `/deliver-task` step 2 emits a claim refusal for "lost race, already in flight under another session, open blockers, a held or oversized issue", but this instruction only triggers `claim refused: <the handler's reason>` on "already claimed / in flight / blocked". A handler declining a held or oversized issue may therefore omit the `claim refused:` prefix that `/auto-pilot` keys off.
+  Suggested fix: Broaden the trigger condition to cover held/oversized (or any non-WIP-limit claim refusal from the handler) so it matches `run-state.md`.
+
+- `skills/auto-pilot/references/run-state.md:453` — `issue (non-blocking):` The cross-reference states "`REPORT.md` lists them under the skipped task (below)", but the `REPORT.md` Outcomes section defining that rule is above at lines 345–349, not below.
+  Suggested fix: Change `(below)` to `(above)` or reference the `REPORT.md` section by heading.
+
+REVIEW_COMPLETE: FINDINGS
