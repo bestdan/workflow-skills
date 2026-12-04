@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.247.4] - 2026-12-04
+
+### Fixes
+
+- return 404 for a tab the instance hides [#1673] (#1697) (f2b8d60e)
+
 ## [2.247.3] - 2026-12-04
 
 ### Fixes
