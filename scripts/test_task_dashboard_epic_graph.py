@@ -942,9 +942,9 @@ def graph_div(page):
 
 
 class Snapshot(unittest.TestCase):
-    """The Initiatives tab's three levels, frozen before the Workstreams
-    refactor (#1669) so it can prove it draws the same thing. Regenerate the
-    fixtures with UPDATE_GOLDEN=1 only for an intended visual change."""
+    """The Initiatives tab's three levels, pinned as fixtures so any change to
+    what they draw shows up as a fixture diff. Regenerate the fixtures with
+    UPDATE_GOLDEN=1 only for an intended visual change."""
 
     setUp = Page.setUp
     tearDown = Page.tearDown
@@ -958,8 +958,10 @@ class Snapshot(unittest.TestCase):
         golden = SNAPSHOTS / name
         if os.environ.get("UPDATE_GOLDEN"):
             golden.parent.mkdir(parents=True, exist_ok=True)
-            golden.write_text(text)
-        self.assertEqual(text, golden.read_text(), f"{name} drifted from its golden")
+            golden.write_text(text, encoding="utf-8")
+        self.assertEqual(
+            text, golden.read_text(encoding="utf-8"), f"{name} drifted from its golden"
+        )
 
     def test_overview(self):
         self.check("overview.html")
