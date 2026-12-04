@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.247.1] - 2026-12-04
+
+### Fixes
+
+- stop forcing co-review --non-interactive on attended runs [#948] (#1471) (8d79da96)
+
 ## [2.247.0] - 2026-12-03
 
 ### Features
