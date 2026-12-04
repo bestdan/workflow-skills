@@ -8,6 +8,7 @@ model reads a views.Mirror over a seeded temporary database. Needs Python
 """
 
 import json
+import os
 import re
 import sys
 import tempfile
@@ -923,6 +924,53 @@ class Geometry(unittest.TestCase):
             for a, b in zip(lane, lane[1:]):
                 ax, _, aw = plan.pos[a]
                 self.assertLess(ax + aw, plan.pos[b][0], (a, b))
+
+
+SNAPSHOTS = ROOT / "scripts" / "task-dashboard" / "fixtures" / "epic_graph"
+
+
+def graph_div(page):
+    """The page's <div id="epic-graph">...</div>, balanced on nested divs,
+    so a nav or header change elsewhere on the page leaves it alone."""
+    start = page.index('<div id="epic-graph">')
+    depth = 0
+    for tag in re.finditer(r"<div\b|</div>", page[start:]):
+        depth += 1 if tag.group() != "</div>" else -1
+        if depth == 0:
+            return page[start : start + tag.end()]
+    raise AssertionError('unbalanced <div id="epic-graph">')
+
+
+class Snapshot(unittest.TestCase):
+    """The Initiatives tab's three levels, pinned as fixtures so any change to
+    what they draw shows up as a fixture diff. Regenerate the fixtures with
+    UPDATE_GOLDEN=1 only for an intended visual change."""
+
+    setUp = Page.setUp
+    tearDown = Page.tearDown
+
+    def render(self, **query):
+        return Page.render(self, **query)  # type: ignore[arg-type]
+
+    def check(self, name, **query):
+        # One <div> per line, so a fixture diff points at the card it changed.
+        text = graph_div(self.render(**query)).replace("><div", ">\n<div") + "\n"
+        golden = SNAPSHOTS / name
+        if os.environ.get("UPDATE_GOLDEN"):
+            golden.parent.mkdir(parents=True, exist_ok=True)
+            golden.write_text(text, encoding="utf-8")
+        self.assertEqual(
+            text, golden.read_text(encoding="utf-8"), f"{name} drifted from its golden"
+        )
+
+    def test_overview(self):
+        self.check("overview.html")
+
+    def test_initiative_page(self):
+        self.check("initiative.html", initiative="INI-1")
+
+    def test_epic_page(self):
+        self.check("epic.html", initiative="INI-1", epic="EP-1")
 
 
 if __name__ == "__main__":
