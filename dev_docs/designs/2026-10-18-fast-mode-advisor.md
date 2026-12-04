@@ -26,7 +26,7 @@ them to turn it off when it no longer is.
 - At task start, one line: suggest `/fast` (with a rough extra-cost range) when
   the task qualifies; say nothing when it doesn't. One line means at most 120
   characters, for example: "↯ #694 frees #693, ≥2 wait on it — if fast mode
-  is off, `/fast on` (Opus): ≈$5–15 extra + ≈$1.60 to turn on now."
+  is off, `/fast on` (Opus): ≈$3–9 extra + ≈$1.60 to turn on now."
 - When fast mode is on and the work moves to a task that doesn't qualify, one
   line suggesting the owner turn it off.
 - Work for the two places the owner keeps stack order: the **gh-issue** handler
@@ -56,28 +56,39 @@ them to turn it off when it no longer is.
 
 ## Anti-goals
 
-- Nagging. Silence is the default; a suggestion must be rare enough to mean
-  something. Against a snapshot of this repo's graph on 2026-10-18, the rule
-  below suggests 14 of 210 open issues through conditions 1 and 2. Condition
-  3 runs at a looser setting during its trial on purpose, to gather data, and
-  only on the owner's personal machines.
+- Nagging, from conditions 1 and 2 and from whatever rule the trial
+  produces. Silence is the default there; a suggestion must be rare enough to
+  mean something. Against a snapshot of this repo's graph on 2026-10-18,
+  conditions 1 and 2 suggest 14 of 210 open issues. This anti-goal does not
+  apply to condition 3 during its trial. There, the advisor is an instrument
+  for collecting data, not a finished rule: every suggestion, followed or
+  ignored, labels a turn with the speed it ran at, so a false positive costs
+  some credit and returns information. It runs only on the owner's personal
+  machines.
 - Slowing the claim. Must not fetch the whole issue graph: a full
   `gh-issue-graph.py` run over this repo took over two minutes.
 - A false sense of precision about cost. The range is labelled an estimate.
 
-## The rule (decided, validated against this repo's live graph)
+## The rule
 
-A task **qualifies** when its size is 1, 2 or 3 **and** either:
+Conditions 1 and 2 are decided and were validated against this repo's live
+graph. Condition 3 is a trial whose job is to collect data; its threshold
+sets how many tasks get the suggestion and is not yet a judgment of what is
+worth paying for.
 
-1. it is the **last open blocker** of at least one open task (finishing it frees
-   that task now), or
-2. at least **two** open tasks wait on it, directly or transitively, or
-3. the context switches it is expected to save are worth its extra cost, at
-   the owner's dollar value per avoided switch (see "Condition 3" below; runs
-   live on the owner's personal machines and tuned from its own log).
+A task **qualifies** when either:
 
-Otherwise the advisor is silent. Size 5 or larger (`est:` allows 5, 8 and
-13), or no size at all, is silent.
+1. its size is 1, 2 or 3 and it is the **last open blocker** of at least one
+   open task (finishing it frees that task now), or
+2. its size is 1, 2 or 3 and at least **two** open tasks wait on it, directly
+   or transitively, or
+3. the context switches its current turn is expected to save are worth that
+   turn's extra cost, at the owner's dollar value per avoided switch, at any
+   size (see "Condition 3" below; runs live on the owner's personal machines
+   and tuned from its own log).
+
+Otherwise the advisor is silent. For conditions 1 and 2, size 5 or larger
+(`est:` allows 5, 8 and 13), or no size at all, is silent.
 Cleanup / graduate-the-design tasks count like any other: the owner reviewed
 the 14 tasks the rule picks in this repo, cleanups included, and accepted all
 of them.
@@ -87,10 +98,15 @@ siblings that all feed one join task (#687–#691 → #686 in this repo) each
 block it, but speeding any one of them frees nothing. Counting any open
 dependent picks 27 tasks here; the extra 13 are siblings like these.
 
-Cost range by size (placeholder, extra spend over standard): size 1 ≈ $2–5,
-size 2 ≈ $5–15, size 3 ≈ $10–30.
+The extra cost in every suggestion comes from the plan, not from the size:
+`c · m̂`, where `c` is the measured $1.12 per model-minute (see "Condition 3
+evidence") and `m̂` is the planned model time for the turn. It is shown as a
+range of ×0.6 to ×1.6 around that figure, from the backtest's 44% median
+error. The agent passes its plan at every task start, so conditions 1 and 2
+show the same figure. With no plan, the line says "≈$1.12 per model-minute"
+and gives no total.
 
-Those ranges leave out a one-time charge: "The first time you enable fast mode
+The estimate leaves out a one-time charge: "The first time you enable fast mode
 in a conversation, you pay the full fast mode uncached input token price for
 the entire conversation context"
 ([fast-mode docs](https://code.claude.com/docs/en/fast-mode)). It doesn't
@@ -108,10 +124,17 @@ on.
 Conditions 1 and 2 buy back the stack's blocked time. Condition 3 buys back
 the owner's: while a task runs, the owner may look away to another window,
 which costs a context switch on the way out and another on the way back. Fast
-mode shortens the wait, so fewer of those happen. Condition 3 prices that:
+mode shortens the wait, so fewer of those happen. Condition 3 prices that.
+
+During the trial, condition 3 is how the data gets collected. Its job is to
+put fast mode on for enough turns, near enough the threshold, that the
+analysis can measure `h(τ)` with fast mode actually on. Its threshold
+decides how many tasks get the suggestion; it is not yet a judgment of what
+fast mode is worth. Everything below is computed for one turn:
 
 ```
-switches avoided = ∫ h(τ) dτ  from T_fast to T_std
+S(τ)             = exp(−∫ h(u) du  from 0 to τ)     (still watching at τ)
+switches avoided = S(T_fast) − S(T_std)
 extra cost       = c · m  (+ the one-time switch-on charge, if fast mode is off)
 score            = switches avoided / extra cost
 ```
@@ -123,6 +146,21 @@ avoided switch is worth in dollars.
   into a turn. It is measured, not assumed (table below). The minutes fast
   mode removes come off the end of the turn, so they are weighed at the rate
   that applies there.
+- **Why `S`, not `∫ h`.** A switch here is the owner's first look-away in a
+  turn, which is why the table below is a Kaplan–Meier estimate. A turn can
+  avoid at most one, and only if the owner is still watching at `T_fast`.
+  Integrating `h` alone also counts turns the owner had already left. For a
+  turn cut from 5 minutes to 2, `∫ h` is about 0.45 while `S(T_fast) −
+  S(T_std)` is about 0.27, so the integral overstates by roughly 40%.
+- **One turn, not the whole task.** `h` resets each time the owner types a
+  prompt, so the score must too. The plan covers the current turn only: the
+  steps up to the first point where the agent will stop and hand back to the
+  owner (a question, a review, the end of the work). `m`, `t`, `T_std` and
+  `T_fast` are that turn's. The task's later turns aren't scored at task
+  start. Fast mode, once on, stays on for them, so they add both cost and
+  savings; while `h` is nearly flat the score is a ratio that barely moves
+  between turns, so the first turn's score stands in for the task's. The
+  trial checks that, turn by turn.
 - **Only model time speeds up.** Fast mode raises output speed by up to ~2.5×;
   tool calls, tests, builds and `gh` round-trips run at the same speed. With
   model time `m` and tool time `t`, `T_std = m + t` and `T_fast = m / 2.5 + t`.
@@ -131,11 +169,16 @@ avoided switch is worth in dollars.
 - **`c` is fast mode's extra spend per model-minute:** $1.12, measured
   (below). Fast mode bills every token at 2×, so the extra spend on a turn
   equals what the turn costs at standard price.
-- **`V` is the owner's call.** The trial starts at $12 and tunes it from
-  there (see "Condition 3 trial" below). The break-even is about $12 a switch: in the stretch of a turn from 15
-  seconds to 3 minutes, where `h` is about 0.17 a minute, a model-minute
-  costs $1.12 and saves 0.6 minutes. Below 15 seconds, and past 5 minutes,
-  `h` is lower, so a switch avoided there costs $25–40.
+- **`V` is the owner's call.** The trial starts where the score fires on
+  about a third of turns and tunes it from there (see "Condition 3 trial"
+  below). The break-even is roughly $15 a switch: in the stretch of a turn
+  from 1 to 3 minutes, where `h` is about 0.17 a minute and about three
+  quarters of turns are still watched, a model-minute costs $1.12 and saves
+  0.6 minutes, which avoids about 0.6 × 0.17 × 0.75 ≈ 0.077 switches. Below
+  15 seconds, and past 5 minutes, `h` is lower, so a switch avoided there
+  costs more. Those figures, and the firing shares in the next bullets, were
+  first computed with `∫ h`, which gave $12; the backtest must rerun them
+  with `S` before the trial starts.
 - **Why not a time threshold.** The first version of this condition used a
   3-minute band: qualify when the task takes over 3 minutes at standard speed
   and under 3 minutes in fast mode. The owner chose 3 minutes as a guess, and
@@ -150,18 +193,24 @@ avoided switch is worth in dollars.
   turn the rate drops), how much of the turn is tool time, and whether the
   switch-on charge still has to be paid. So condition 3 will mostly say
   either "worth it whenever you're watching" or "never", depending on `V`.
-  The work laptop data bears this out: half of all turns score between $11
-  and $13 per avoided switch, so `V = $10` fires on no turns, $12 on 31%,
-  and $15 on 58%. That is an honest outcome, and it may mean a session-level
+  The work laptop data bears this out: scored with `∫ h`, half of all turns
+  fall between $11 and $13 per avoided switch, so `V = $10` fires on no
+  turns, $12 on 31%, and $15 on 58%. Scoring with `S` scales each turn by
+  the share still watching at `T_fast`, which shifts the cluster up but
+  should not spread it much. That is an honest outcome, and it may mean a session-level
   choice rather than a per-task one. The trial tests it.
 - **The estimate: plan, then price.** The agent writes the steps it plans
-  (each one a tool and, for Bash, the command) and the script prices them
+  for the current turn (each one a tool and, for Bash, the command) and the
+  script prices them
   from the owner's transcripts. `t` is the sum of each command's mean recorded
   duration (the slowest call in a parallel batch). `m` is the sum of each
   step's mean model time, by the tool the step calls, plus a final-answer
   term. Means rather than medians, because the durations are right-skewed and
   a sum of medians runs about a third low.
-- **Same size gate, attended only.** Sizes 1–3, as for conditions 1 and 2.
+- **Any size, attended only.** The size gate on conditions 1 and 2 keeps
+  large, expensive tasks out. Condition 3's score already divides by cost,
+  so a size gate would count cost twice, and dropping it widens the trial's
+  sample. The log records each task's size, so the analysis can split by it.
   The prose hooks already fire only "in an attended session, and not on
   `--claim-only`": no owner watching, nothing to protect. This is not the
   late-night case under Non-goals, which paid to protect session context.
@@ -179,16 +228,30 @@ fast mode is disabled there, and nothing in a standard-speed log measures a
 belief about speed. So the trial runs the rubric live, on the owner's personal
 machines (Max plan, fast mode available), and measures what happens.
 
-- **Starting point:** `V = $12`, which fired on about 31% of turns in the
-  work laptop data. The owner follows the suggestion: `/fast on` when a task
-  qualifies, and off at the reminder.
-- **What gets logged.** At each task start, the advisor appends its decision
-  to `/tmp/claude/fast-mode/estimates.jsonl`: session id, task, the estimates
-  `m` and `t`, switches avoided, extra cost, score, `V`, and whether the task
-  qualified. The status-line writer appends each `fast_mode` change with a
-  timestamp to `/tmp/claude/fast-mode/transitions.jsonl`, so every turn can be
-  labelled with the speed it actually ran at, including turns where the owner
-  ignored the advice. The transcripts provide everything else. The builder should check whether the transcripts mark fast-mode messages. If they do, the transition log is only a cross-check.
+- **Starting point:** the `V` at which the score, rerun with `S`, fires on
+  about 31% of turns in the work laptop data (`V = $12` under `∫ h`). The
+  owner follows the suggestion: `/fast on` when a task qualifies, and off at
+  the reminder. A suggestion the owner ignores is still data.
+- **What the transcripts already hold.** The analysis must line every turn
+  up with how `h` was measured, so it needs each turn's start, end and
+  actual speed. The transcripts supply all three. A turn starts at a prompt
+  the owner typed (`origin.kind == "human"`) and ends at its last event, and
+  every assistant message carries its speed in `message.usage.speed`
+  (`"standard"` or `"fast"`). On lindev's transcripts on 2026-12-03, all
+  96,506 values were `"standard"` and 81 were `null`. A turn whose messages
+  mix speeds, because `/fast` was toggled mid-turn, is flagged as mixed
+  rather than assigned to either speed. The transcripts also give each
+  turn's model time and tool time.
+- **What gets logged.** Only what the transcripts can't supply: which turn
+  was scored, and what the advisor predicted for it. At each task start,
+  the advisor appends to `/tmp/claude/fast-mode/estimates.jsonl` the session
+  id, the uuid and timestamp of the prompt that began the scored turn, the
+  task and its size, the planned steps, the estimates `m` and `t`, switches
+  avoided, extra cost, score, `V`, and whether the task qualified. The
+  analysis assigns the session's later turns to that task until the next
+  entry. The status-line writer also appends each `fast_mode` change with a
+  timestamp to `/tmp/claude/fast-mode/transitions.jsonl`. That log is a
+  cross-check on `usage.speed`, not the main source.
 - **Without randomizing, compare across the threshold.** Fast-mode tasks are
   the ones the rubric picked, so comparing them with the rest mixes the effect
   of speed with the kind of task. Because scores bunch tightly, tasks just
@@ -290,8 +353,9 @@ in fast mode, ≈0.3 switches saved — if fast mode is off, `/fast on` (Opus):
 - **`scripts/fast-advice.py`** (or under `commands/handlers/assets/` if the
   builder judges it handler-specific — builder's call), with a test pair. Inputs:
   the source (`gh-issue` + repo + issue number, or a plan task file path),
-  and optionally `--plan <file|->`: the agent's planned steps as JSON lines
-  `{"tool": "Bash", "command": "just check"}`, for condition 3.
+  and optionally `--plan <file|->`: the agent's planned steps for the current
+  turn as JSON lines `{"tool": "Bash", "command": "just check"}`, for the
+  extra-cost figure and condition 3.
   Output: JSON `{qualifies, reason, size, waiting, frees, est_standard_min,
   est_fast_min, switches_avoided, extra_cost, attention_score, cost_range,
   fast_on}` plus a one-line human message. `reason` names the condition that
