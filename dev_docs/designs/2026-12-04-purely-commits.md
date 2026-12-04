@@ -23,11 +23,14 @@ It does two things here, built in this order:
    verified commit's commands instead of its diff.
 2. **A route to `auto` for approved recipes, gated on shadow data.** A PR made
    only of verified commits that each run a recipe listed in the base branch's
-   merge policy is `auto` whatever paths it touches.
+   merge policy is `auto` whatever paths it touches. Its landing route is
+   deferred, and only its shadow count is built now (see
+   [Decisions](#decisions)).
 
 Do not expect much autonomy from the second part in this repo. In the 60 days
-to 2026-12-04, every PR that changed generated output also changed the
-human-tier source it was generated from (see [Evidence](#evidence)). The case
+to 2026-12-04, every PR that changed `.github/copilot-instructions.md` also
+changed the human-tier source it was generated from, and every `INDEX.md`
+change rode with the record it indexes (see [Evidence](#evidence)). The case
 for building the first part is review cost. The second part is cheap once the
 verifier exists, and shadow counts decide whether it is ever switched on.
 
@@ -84,10 +87,11 @@ commit, and a range with no `purely` commits.
 
 ## Use 1: the review aid (no tier effect)
 
-- **Co-review** gives each reviewer a verified `purely` commit's command block
-  and the verifier line instead of its diff, and still reviews every other
-  commit's diff. An unverified or failed `purely` commit is reviewed as a
-  normal diff, and the failure is a finding.
+- **Co-review** assembles reviewer input per commit, in place of today's
+  single `gh pr diff`: the diff of each ordinary or unverified commit, and the
+  command block and verifier line of each verified `purely` commit. An
+  unverified or failed `purely` commit is reviewed as a normal diff, and the
+  failure is a finding.
 - **The hand-off** lists verified `purely` commits by command, so the owner
   reads `rg -l old | xargs sed -i '' s/old/new/g` instead of 400 changed
   lines.
@@ -96,10 +100,15 @@ commit, and a range with no `purely` commits.
   agent behaviour, and its command is what the owner judges.
 
 This is where the value is. Mechanical changes ride along inside ordinary
-PRs: renames such as #1626 and #1631, the `INDEX.md` regeneration every new record
+PRs: renames such as
+[#1626](https://github.com/bestdan/workflow-skills/pull/1626) and
+[#1631](https://github.com/bestdan/workflow-skills/pull/1631), the `INDEX.md` regeneration every new record
 needs, and `.github/copilot-instructions.md` rebuilds.
 
 ## Use 2: recipes that reach `auto`
+
+_The landing route is deferred (see [Decisions](#decisions)). Only the shadow
+reason in rollout step 3 is built now._
 
 A new merge-policy key, read from the base branch like every other key:
 
@@ -135,14 +144,16 @@ like any other edit to it.
 holds. In a mixed PR, an earlier `auto`-tier commit could change the generator
 (`scripts/dev-docs-layout.py` is under `scripts/**`), and a later recipe
 commit would then write that generator's output into human-tier paths. In an
-all-`purely` PR, the first commit runs the base branch's tools, and every later
-commit runs tools that are either the base's or the output of an approved
-recipe run on the base. Exempting files in mixed PRs, such as taking recipe
+all-`purely` PR, the first commit runs on the base, and every later commit runs
+on the base plus earlier verified recipe output. So every byte in the PR is
+base content or the output of a listed recipe, which is what replaying the
+whole sequence from the base would prove. Exempting files in mixed PRs, such as taking recipe
 output out of `size_cap`, needs a provenance rule for which files only recipe
 commits touched. That is left out until shadow data shows a need.
 
 **Recipe output must be current against the base it lands on.** The verifier
-proves each commit equals its recipe run on the PR's base, but the squash
+proves each commit equals its recipe run on its parent, and so the PR on the
+base it branched from, but the squash
 lands on main as it is at merge time. Once main has moved, the landed tree is a
 three-way merge of that output, not the recipe run on main. A stale regenerated
 `INDEX.md` is the usual case. The checks-green rule does not cover it, because
@@ -175,8 +186,10 @@ token. That token can also post a commit status named `purely`, and
 has to come from the GitHub Actions app, not from the token. The required
 `purely` check in `protect-main` names the Actions app as its integration, and
 `land-pr.py` reads `purely` only from a check run by that app and ignores any
-commit status of the same name. A user token cannot create check runs, so this
-closes the status route. A PR could edit the job to make it pass, but the job and
+commit status of the same name. A user token cannot create check runs: GitHub
+allows write access to checks only for GitHub Apps
+([REST docs, check runs](https://docs.github.com/en/rest/checks/runs)). So
+this closes the status route. A PR could edit the job to make it pass, but the job and
 the verifier then run from the PR head, so both join `merge-tier.py`'s
 `SELF_PATHS`, which demote on every route:
 
@@ -184,13 +197,17 @@ the verifier then run from the PR head, so both join `merge-tier.py`'s
   the recipe route skips policy path rules, so that alone does not protect it.
 - `scripts/purely-verify.py`, which also joins `always_human`.
 
-**`land-pr.py`** gains one hold, the merge-base check above, and only on the
-recipe route. Every check on the head must already be green, and the base
-branch's rulesets make `purely` required. It gathers three new inputs for
-`merge-tier.py`: the PR's commits with their messages, the conclusion of the
-Actions app's `purely` check run on the head, and whether the merge-base is
-the base tip. Today
-`merge-tier.py` sees only files, title, body and labels.
+**`land-pr.py`** changes in three ways, all deferred with the landing route:
+
+- one new hold, the merge-base check above, on the recipe route only;
+- a changed read of `purely`: only the Actions app's check run counts, and a
+  commit status of that name is ignored;
+- three new inputs for `merge-tier.py`: the PR's commits with their messages,
+  that check run's conclusion, and whether the merge-base is the base tip.
+  Today `merge-tier.py` sees only files, title, body and labels.
+
+Every check on the head must already be green, and the base branch's rulesets
+make `purely` required.
 
 **Locally**, `just purely` runs the verifier against `origin/main`.
 
@@ -203,15 +220,30 @@ commit, next to the existing `Landed-by` and `Co-review-head` trailers.
 From `git log` on `main`, 2026-10-05 to 2026-12-04: 327 non-release commits,
 each a squash-merged PR.
 
-- **Generated output with no human-tier source.** None. The five PRs that
-  changed `.github/copilot-instructions.md` or `.github/instructions/` (#1262,
-  #1305, #1450, #1491, #1541) all also changed `AGENTS.md` or
-  `CONTRIBUTING.md`, which are human tier anyway. New `INDEX.md` rows ride with
-  the record they index.
+- **Copilot instructions with no human-tier source.** None. The five PRs that
+  changed `.github/copilot-instructions.md` or `.github/instructions/`
+  ([#1262](https://github.com/bestdan/workflow-skills/pull/1262),
+  [#1305](https://github.com/bestdan/workflow-skills/pull/1305),
+  [#1450](https://github.com/bestdan/workflow-skills/pull/1450),
+  [#1491](https://github.com/bestdan/workflow-skills/pull/1491),
+  [#1541](https://github.com/bestdan/workflow-skills/pull/1541)) all also
+  changed `AGENTS.md` or `CONTRIBUTING.md`, which are human tier anyway.
+- **`INDEX.md` changes** ride with the record they index. Under
+  `dev_docs/research/` and `dev_docs/decisions/`, the record and its index are
+  both `auto` already, so the recipe route adds nothing there. Under
+  `dev_docs/designs/` the record is human tier.
 - **Standalone mechanical PRs.** Three dependency bumps from Dependabot
-  (#412, #1335, #1446), which no agent delivered.
+  ([#412](https://github.com/bestdan/workflow-skills/pull/412),
+  [#1335](https://github.com/bestdan/workflow-skills/pull/1335),
+  [#1446](https://github.com/bestdan/workflow-skills/pull/1446)). Each changed
+  only `.github/workflows/ci.yml`, which no recipe produces and this design
+  adds to `SELF_PATHS`, so none would have qualified.
 - **Mechanical changes inside ordinary PRs.** Several PRs titled as renames
-  (#1414, #1626, #1631, #1241), and every PR that added a record. I have not measured what
+  ([#1414](https://github.com/bestdan/workflow-skills/pull/1414),
+  [#1626](https://github.com/bestdan/workflow-skills/pull/1626),
+  [#1631](https://github.com/bestdan/workflow-skills/pull/1631),
+  [#1241](https://github.com/bestdan/workflow-skills/pull/1241)), and every PR
+  that added a record. I have not measured what
   share of those diffs was mechanical. Use 1's shadow counter is meant to
   measure it.
 
@@ -231,7 +263,8 @@ not measured either.
 3. **Shadow for Use 2.** `merge-tier.py` reports `would be auto via purely
    recipes` as a reason without changing the tier, and `merge-audit.py --mode
    shadow` counts it.
-4. **Make `purely` required** in the `protect-main` ruleset
+4. **Deferred (see [Decisions](#decisions)). Make `purely` required** in the
+   `protect-main` ruleset
    ([merge autonomy, component 1](2026-10-03-graduated-merge-autonomy.md#1-review-complete-status-check-phase-0)),
    bound to the GitHub Actions app's integration.
    That needs the owner (`dli as-owner`), and Use 2 is switched on per repo
@@ -256,8 +289,8 @@ not measured either.
   landing audit should list any `Purely-verified` landing whose check run came
   from a workflow other than `ci.yml`.
 - **Reading commands is still review.** Use 1 moves the owner's attention from
-  400 lines to one, but a subtle `sed` is still subtle. Co-review keeps the
-  diff available, and a reviewer may ask for it.
+  400 lines to one, but a subtle `sed` is still subtle. The main agent, the
+  reconciler and the owner can still read the full diff.
 - **Agents stop splitting commits.** Use 1 works only if mechanical changes are
   committed apart from hand edits. If the shadow counter shows few `purely`
   commits after rollout step 2, the coder brief is not landing, and that is
