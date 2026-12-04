@@ -251,6 +251,7 @@ class CarryTests(unittest.TestCase):
             {"rec": record(carried_from="c" * 40)},
             {"applied_blocking": "-1"},
             {"extra": ("--unresolved-high", "-1")},
+            {"extra": ("--applied-behavioural", "-1")},
         ):
             code, _, _ = self.run_main(**kwargs)
             self.assertEqual(code, 2, kwargs)

@@ -13,8 +13,10 @@ evidence file and from GitHub:
    `--verdict`); `blocking` is always refused.
 2. None of the fixes it applied was `(blocking)` (asserted by
    `--applied-blocking`).
-3. For `pass with suggestions` only: every applied fix was a comment, doc or
-   test-wording change (`--applied-behavioural` is 0), and no high finding is
+3. For `pass with suggestions` only: every applied fix was a code comment, a
+   docstring, test wording, or prose nothing loads at runtime; an edit to
+   prompt text (a skill, command or agent page) is behavioural
+   (`--applied-behavioural` is 0), and no high finding is
    left unresolved (`--unresolved-high` is 0). What remains is deferred
    mediums, which a later round would only re-litigate.
 4. Its evidence record recommends `no further round`. On a plain `pass` it
@@ -218,7 +220,7 @@ def parse_args(argv):
     p.add_argument(
         "--applied-behavioural",
         type=int,
-        help="applied fixes that change behaviour, not only comments, docs or test wording",
+        help="applied fixes that change behaviour, prompt text included",
     )
     p.add_argument("--unresolved-high", type=int, help="high findings left unresolved")
     p.add_argument("--evidence", required=True, help="the round's evidence record")

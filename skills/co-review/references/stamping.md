@@ -35,8 +35,9 @@ So once auto-fix pushes, the stamp names the pre-fix head and the gauge reads
 the PR's new head as un-reviewed. That is correct, and it is the signal for
 the next round that step 12 recommends or declines. A later run that reviews
 the new head re-stamps the same comment with that head. The exception is a
-round that passed, or passed with only wording fixes and deferred mediums: `co-review-carry.py` re-stamps for the fix commit with a
-line saying whose pass it carries
+round that passed, or passed with only wording fixes and deferred mediums:
+`co-review-carry.py` re-stamps for the fix commit with a line saying whose
+pass it carries
 ([`status.md`](status.md#carrying-a-pass-to-the-fix-commit)).
 
 ## The call
