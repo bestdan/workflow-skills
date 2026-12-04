@@ -121,7 +121,8 @@ and the user's answers:
 - `post_release` counts `post-release` items: checks that can run only once
   the change is merged, released and installed. The lander never holds on
   them, since they cannot close before the merge it would be waiting on; it
-  names the count in its verdict instead. Omit the key when there are none.
+  names the count in its verdict instead. The example shows a round with one;
+  omit the key when there are none.
 - `consult_calls` has one entry per medium call settled or left provisional
   without the owner: each item step 9's consult decided without asking, and
   each stack-reaching call left provisional under `--non-interactive`. For a
