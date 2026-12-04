@@ -225,8 +225,9 @@ avoided switch is worth in dollars.
 - **`V` is the owner's call, set after the trial.** Rough break-even before
   any trial data: in the stretch of a turn from 1 to 3 minutes, where `h` is
   about 0.17 a minute and about three quarters of turns are still watched, a
-  model-minute saves 0.6 minutes, which avoids about 0.6 × 0.17 × 0.75 ≈
-  0.077 switches. At $2.24 a model-minute, that is about $29 a switch. Below
+  model-minute saves 0.5 minutes at the config's starting `k` of 2.0, which
+  avoids about 0.5 × 0.17 × 0.75 ≈ 0.064 switches. At $2.24 a model-minute,
+  that is about $35 a switch (about $29 at the advertised 2.5×). Below
   15 seconds, and past 5 minutes, `h` is lower, so a switch avoided there
   costs more. These figures use the work laptop curve; the backtest reruns
   them on the personal machines' transcripts before the trial starts.
@@ -245,9 +246,11 @@ avoided switch is worth in dollars.
   switch-on charge still has to be paid. So condition 3 will mostly say
   either "worth it whenever you're watching" or "never", depending on `V`.
   The work laptop data bears this out: scored with `∫ h` and `c` = $1.12,
-  half of all turns fall between $11 and $13 per avoided switch. Scoring
-  with `S` and the Max-plan `c` moves that cluster up, to roughly twice
-  that, but should not spread it much. That is an honest outcome, and it may
+  half of all turns fall between $11 and $13 per avoided switch. The
+  Max-plan `c` doubles that, and scoring with `S` rather than `∫ h` raises it
+  further, because `S` counts fewer avoided switches; the backtest gives the
+  corrected figure. Neither change should spread the cluster much. That is
+  an honest outcome, and it may
   mean a session-level choice rather than a per-task one. The trial tests
   it.
 - **The estimate: plan, then price.** The agent writes the steps it plans
@@ -471,7 +474,9 @@ due, it follows as in the Goals example.
     path reads `~/.claude/settings.json`, the config and the price table,
     shells out to the uv-based `task-scan.py`, and appends to the trial log
     outside the sandbox's write allowlist. Each append is one small
-    `O_APPEND` write, so concurrent sessions don't interleave lines.
+    `O_APPEND` write, so concurrent sessions don't interleave lines. It only
+    reads `~/.claude/settings.json` and never writes it; its only writes are
+    the trial-log appends and the work-tmp cache.
   - **Config:** `~/.config/workflow-skills/fast-advice.json`, per user and per
     machine, never in a repo's `.task-config.yml`, so condition 3 can't leak
     into a shared repo or the work laptop. It holds `V`, `billing`
@@ -510,7 +515,7 @@ due, it follows as in the Goals example.
     for any reason (`not_planned` included) is not open — the same test
     `gh-issue-ready.py` applies (`state == "open"`).
   - Cross-repo edges and PRs: reuse `gh-issue-ready.py`'s convention
-    (`repo_of()` and `compute_dependents()`, lines 366–404, shared as a small
+    (`repo_of()` and `compute_dependents()`, shared as a small
     helper rather than copied): `repository_url` names the repo, compared
     case-insensitively, a missing one counts as foreign, and entries carrying
     `pull_request` are skipped. One-sided, as there: skip cross-repo entries
@@ -596,8 +601,9 @@ due, it follows as in the Goals example.
   nothing. The sentence carries those conditions itself: "in an attended
   session, and not on `--claim-only`". The batch path inlines
   `gh-issue-claim.md` into each dispatched session under a fixed
-  six-substitution contract (`do-tasks.md` §4; listed at
-  `gh-issue-claim.md:11`), so a bare sentence would fire there. The batch
+  six-substitution contract (`do-tasks.md` §4; listed in the "Six things
+  change in a dispatched session" paragraph near the top of
+  `gh-issue-claim.md`), so a bare sentence would fire there. The batch
   prompt declares "No human is present" (`do-tasks.md` §4 step 6), and
   `commands/handlers/attendedness.md` lists the other hard negatives
   (`--non-interactive`, `$AUTO_PILOT_UNTIL`, running as a subagent, a `/loop`
