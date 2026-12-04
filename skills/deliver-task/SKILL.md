@@ -426,7 +426,7 @@ rides in the hand-off summary like the judgment calls above; attended, ask it.
 
 **Verification tests come back with the findings.** Co-review's step 9 hands
 over a list of real-machine checks, each naming the environment it needs and
-who runs it. Run the items marked as yours once, against the final branch tip
+who runs it. Run the `pre-merge` items marked as yours once, against the final branch tip
 — after the last round that changes it, or straight after step 5 when no round
 does — and record what each produced; leave the user's items unrun, since you
 are not the human they need.
@@ -484,12 +484,12 @@ remaining findings and proceed — don't loop.
   4. **Process notes** — deviations from the normal flow, worktree left in
      place. Omit when empty.
   5. **For you**, always last, numbered, highest impact first: outstanding
-     findings (the deferred judgment calls), verification tests left unrun,
-     an acceptance criterion not met, and co-review's **Next round**
-     recommendation from the last round (its verdict and reason, verbatim — the
-     human decides whether to run it). Each item carries its options and what
-     each costs, so the human can answer without scrolling up. Omit the section
-     when it is empty.
+     findings (the deferred judgment calls), `pre-merge` verification tests left
+     unrun, `post-release` checks to run once it ships (these never hold the PR),
+     an acceptance criterion not met, and the last round's **Next round**
+     verdict and reason, verbatim — the human decides whether to run it. Each
+     item carries its options and their cost, so the human can answer in
+     place. Omit the section when it is empty.
 - **Freeze rule:** once a task hands off, its PR is **frozen for the rest of a
   run** — late-arriving findings (e.g. a bot review that lands after co-review's
   timeout) are **logged, never applied**. This keeps a stacked child's base

@@ -508,6 +508,13 @@ class LandTests(unittest.TestCase):
         self.fake.set_evidence(clean_evidence(verification_open=2))
         self.assert_hold("evidence: 2 verification item(s) open")
 
+    def test_a_post_release_check_alone_does_not_hold(self):
+        # It can only run once the PR has landed, so holding on it would deadlock.
+        self.fake.set_evidence(clean_evidence(post_release=1))
+        self.assertEqual(self.land_line(), "LAND: would-land")
+        body = self.fake.lander_comments()[0]["body"]
+        self.assertIn("1 post-release check(s) to run after landing", body)
+
     def test_a_consult_call_below_the_bar_holds(self):
         self.fake.set_evidence(
             clean_evidence(consult_calls=[{"confidence": 84, "kind": "technical"}])

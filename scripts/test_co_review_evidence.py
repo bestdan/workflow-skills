@@ -137,6 +137,7 @@ class EvidenceTests(unittest.TestCase):
             ("extra key", record(extra=1)),
             ("negative count", record(unresolved_findings=-1)),
             ("bool count", record(verification_open=True)),
+            ("negative post_release", record(post_release=-1)),
             ("bad kind", record(consult_calls=[{"confidence": 90, "kind": "vibes"}])),
             (
                 "confidence over 100",
@@ -154,7 +155,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(self.fake.calls, [])
 
     def test_a_carried_record_round_trips(self):
-        rec = record(carried_from=HEAD_B)
+        rec = record(carried_from=HEAD_B, post_release=1)
         self.assertEqual(self.write(rec)[0], 0)
         self.assertEqual(reader_mod.read_evidence(REPO, PR, HEAD_A), rec)
 

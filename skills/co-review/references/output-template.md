@@ -32,7 +32,7 @@ Symbols: ✅ pass / ran / done · 🟡 pass with suggestions · ⛔ blocking · 
 
 **Checks (<N>)**
 
-- <☐ `<command or action>` · <where it runs> · pass = <what a pass looks like> · runs: <you | me> | ➖ none needed — <why>>
+- <☐ `<command or action>` · <where it runs> · pass = <what a pass looks like> · runs: <you | me> · <pre-merge | post-release> | ➖ none needed — <why>>
 
 ## Calls for you to make
 
