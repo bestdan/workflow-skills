@@ -105,7 +105,6 @@ A new merge-policy key, read from the base branch like every other key:
 
 ```yaml
 purely_recipes:
-  - just fmt
   - scripts/dev-docs-layout.sh --write-index
   - python3 scripts/build-copilot-instructions.py
 ```
@@ -130,8 +129,7 @@ a listed recipe writes into always-human paths by design
 (`build-copilot-instructions.py` writes `.github/copilot-instructions.md`). The
 gate paths still demote on every route: `SELF_PATHS`, plus the two files this
 design adds to it (below). A recipe whose output touches the gate is human,
-like any other edit to it. `just fmt` reformatting `.github/workflows/ci.yml`
-is one such case.
+like any other edit to it.
 
 **Why all-`purely` PRs only.** A recipe runs whatever code its parent tree
 holds. In a mixed PR, an earlier `auto`-tier commit could change the generator
@@ -153,10 +151,16 @@ the `protect-main` ruleset does not require branches to be up to date
 may have run on an old merge ref. So the recipe route holds unless the PR's
 merge-base is the base tip. A rebase re-runs the recipes, which is cheap.
 
-**Recipes must be deterministic.** `mise.toml` pins `dprint`, `shellcheck` and
-`shfmt`, and `dprint.json` pins its plugins. A recipe that resolves anything at
-run time without a lockfile does not belong on the list. Nondeterminism shows
-up as a verifier mismatch, which holds the PR. It cannot cause a wrong landing.
+**Recipes must be deterministic.** A recipe that resolves anything at run time
+without a pin does not belong on the list. Nondeterminism shows up as a
+verifier mismatch, which holds the PR. It cannot cause a wrong landing. One
+listed recipe falls short of this: `scripts/dev-docs-layout.sh --write-index`
+runs the agent-guidance plugin's checker, which CI fetches at `@main`
+(`ci.yml`, "Fetch agent-guidance") and a laptop takes from its installed copy.
+A change to that checker's index format can make CI and `just purely`
+disagree, or make an older recipe commit stop verifying. That fails closed, so
+the recipe stays on the list. If shadow data shows mismatches from it, pin the
+fetch to a tag.
 
 ## Where verification runs
 
@@ -263,13 +267,23 @@ not measured either.
   stay compatible: same `purely:` marker, same single block, same `bash -eo
   pipefail` from the repo root.
 
-## Open questions for the owner
+## Decisions
 
-- **Q1.** Should Use 2 be built at all, given no recent PR in this repo would
-  have qualified? Recommended: build it only once rollout steps 1–3 show a
-  count, or once dotfiles or finplan shows demand.
-- **Q2.** Should `just fmt` be a recipe, or only the two generators? `fmt`
-  rewrites every file type, including runtime prompt text under `skills/`,
-  `commands/` and `agents/`. Through the recipe route it would land formatter
-  rewrites of that text with no human review, such as the repo-wide reformat
-  that follows a `dprint` or plugin version bump.
+- **Use 2's landing route is deferred** (owner, 2026-12-04). Rollout steps 1–3
+  go ahead: the verifier, the review aid, and the shadow reason that counts
+  would-be recipe PRs. The `auto` route in `merge-tier.py`, the new
+  `land-pr.py` inputs and hold, and rollout step 4 wait. No PR in this repo's
+  last 60 days would have qualified. What would reopen it: the shadow count
+  reaching the graduation bar, or dotfiles or finplan showing a steady supply
+  of recipe-only PRs.
+- **`just fmt` is not a recipe; only the two generators are** (blind consult,
+  85%). `just check` already fails on any tree `dprint` or `shfmt` would
+  change, so on a main that passed the gate a `just fmt` commit can only be
+  empty. The one large reformat, after a `dprint`, plugin or `shfmt` version
+  bump, ships inside the bump PR, which edits human-tier `mise.toml` or
+  `dprint.json`. So the recipe would only ever be a no-op, or a way for a
+  rewrite of prompt text under `skills/` to skip review if gate enforcement
+  lapsed. Crux: "whether a formatter-only diff can ever reach main without
+  passing through a human-tier PR". `just fmt` stays useful under Use 1. If
+  shadow data shows a generator whose output needs formatting, fix the
+  generator or add a narrow recipe for that file, not `just fmt`.
