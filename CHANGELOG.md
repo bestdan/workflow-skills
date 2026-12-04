@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.247.5] - 2026-12-04
+
+### Fixes
+
+- stop post-release checks from holding the lander [#1700] (#1701) (3df022be)
+
 ## [2.247.4] - 2026-12-04
 
 ### Fixes
