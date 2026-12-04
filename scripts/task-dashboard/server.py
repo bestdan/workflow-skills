@@ -1178,6 +1178,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path in RETIRED_ROUTES:
                 # Since you were away folded into Needs you, a fleet-only tab.
                 self._redirect("/needs" if fleet_views.fleet_pages(app.cfg) else "/")
+            elif path in views.hidden_tabs(app.cfg):
+                self._text(404, "not found\n")
             elif path in ("/", "/board"):
                 self._send(200, app.board_page(query).encode(), html_type)
             elif path in views.ROUTES:

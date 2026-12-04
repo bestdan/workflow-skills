@@ -48,8 +48,6 @@ VIEW_PATHS = (
     "/",
     "/needs",
     "/now",
-    "/waiting-on-me",
-    "/waiting-on",
     "/prs",
     "/issues",
     "/board",
@@ -427,16 +425,6 @@ class FleetRouteTests(server_harness.ServerCase):
         self.assertIn('data-filtered="tasks"', board)
         self.assertNotIn("browse/ABC-1", board.split("</header>", 1)[1])
         self.assertIn('data-key="ABC-1"', self.get("/board?include=tasks"))
-        waiting = self.get("/waiting-on?include=tasks")
-        self.assertIn('data-section="prs" data-filtered="prs"', waiting)
-        self.assertRegex(
-            waiting, r'<section class="lane" data-section="issues"(?: hidden)?>'
-        )
-        waiting = self.get("/waiting-on-me?include=prs")
-        self.assertIn('data-section="issues" data-filtered="tasks"', waiting)
-        self.assertRegex(
-            waiting, r'<section class="lane" data-section="reviews"(?: hidden)?>'
-        )
         epics = self.get("/epics?include=sessions")
         self.assertIn('data-section="epics" data-filtered="tasks"', epics)
 
