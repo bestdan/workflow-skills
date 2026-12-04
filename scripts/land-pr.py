@@ -20,9 +20,10 @@ not is a hold reason of its own:
    `.github/merge-policy.yml` read from the base branch (never the head), and
    the `AGENT_LAND` repo variable, where unset means off.
 3. The co-review evidence record for the exact head (co-review-evidence.py)
-   exists and shows no unresolved finding, no open verification item, no
-   consult-decided technical call below the policy's `consult_bar` (default
-   85), no preference call, no stack-reaching call, and no recommendation of
+   exists and shows no unresolved finding, no open pre-merge verification
+   item (a `post_release` check cannot run before the merge, so it never
+   holds), no consult-decided technical call below the policy's `consult_bar`
+   (default 85), no preference call, no stack-reaching call, and no recommendation of
    another round. merge-tier.py reads no evidence, so these demotions live here.
 4. The `co-review` commit status on the head is `success`. A status
    co-review-carry.py carried from the reviewed head to the round's fix commit
@@ -449,6 +450,11 @@ def judge(repo, pr):
                 f" verification item, {len(record['consult_calls'])} consult call(s),"
                 f" none below the {consult_bar}% bar"
             )
+            if record.get("post_release"):
+                evidence_note += (
+                    f"; {record['post_release']} post-release check(s) to run"
+                    " after landing"
+                )
 
     try:
         statuses = read_statuses(repo, head)

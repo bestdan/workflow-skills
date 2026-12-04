@@ -28,7 +28,10 @@ the facts the merge lander demotes on, as a hidden block after the line:
     -->
 
 `kind` is `technical`, `preference` or `stack`; `next_round` is `another
-round` or `no further round`. The record's `head` must equal `--head`, and an
+round` or `no further round`. `verification_open` counts only `pre-merge`
+verification items; a record may also carry `post_release`, the count of
+checks that can run only once the change is merged, released and installed,
+which the lander never holds on. The record's `head` must equal `--head`, and an
 invalid record is a usage error (exit 2) before any `gh` call. A record may
 also carry `carried_from`, the 40-hex head the round actually reviewed, when
 `head` is the round's own fix commit and co-review-carry.py carried the
@@ -75,6 +78,10 @@ EVIDENCE_KEYS = (
 )
 # Present only on a record co-review-carry.py wrote for a fix commit.
 CARRIED_FROM = "carried_from"
+# Optional: checks that can only run after the merge and a release. Older
+# records omit it, so it stays out of EVIDENCE_KEYS.
+POST_RELEASE = "post_release"
+OPTIONAL_KEYS = (CARRIED_FROM, POST_RELEASE)
 CALL_KINDS = ("technical", "preference", "stack")
 NEXT_ROUNDS = ("another round", "no further round")
 
@@ -82,11 +89,11 @@ NEXT_ROUNDS = ("another round", "no further round")
 def validate_evidence(record, head):
     """Return the record if it is well formed for `head`, else raise ValueError."""
     if not isinstance(record, dict) or sorted(
-        k for k in record if k != CARRIED_FROM
+        k for k in record if k not in OPTIONAL_KEYS
     ) != sorted(EVIDENCE_KEYS):
         raise ValueError(
             f"evidence must have exactly the keys {', '.join(EVIDENCE_KEYS)}"
-            f" (and optionally {CARRIED_FROM})"
+            f" (and optionally {', '.join(OPTIONAL_KEYS)})"
         )
     if record["head"] != head:
         raise ValueError("evidence head does not match --head")
@@ -96,7 +103,9 @@ def validate_evidence(record, head):
             raise ValueError(
                 f"evidence {CARRIED_FROM} must be a 40-hex sha other than head"
             )
-    for key in ("unresolved_findings", "verification_open"):
+    for key in ("unresolved_findings", "verification_open", POST_RELEASE):
+        if key not in record:
+            continue
         value = record[key]
         if type(value) is not int or value < 0:
             raise ValueError(f"evidence {key} must be a non-negative integer")
