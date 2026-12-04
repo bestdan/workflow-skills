@@ -199,6 +199,12 @@ avoided switch is worth in dollars.
 - **One turn, not the whole task.** `h` resets each time the owner types a
   prompt, so the score must too. The scored turn is the first one the
   owner's `/fast` can affect: during the trial, the turn after the yield.
+  After the trial there is no yield, so the advice can only change the
+  task's later turns, which nobody can plan yet. The plan then covers the
+  rest of the current turn, scored as a stand-in for those later turns: the
+  score is a ratio that barely moves between turns while `h` is flat. The
+  trial's first-turn share says how often there are no later turns to
+  change.
   The plan covers that turn only: the steps up to the first point where the
   agent will stop and hand back to the owner (a question, a review, the end
   of the work). `m`, `t`, `T_std` and `T_fast` are that turn's. Fast mode,
@@ -439,7 +445,7 @@ due, it follows as in the Goals example.
   the source (`gh-issue` + repo + issue number, or a plan task file path),
   and `--plan <file|->` when condition 3 is on: the agent's planned steps for
   the scored turn as JSON lines (see "The estimate: plan, then price").
-  Output: JSON `{action, message, yield, matched_conditions, error, size,
+  Output: JSON `{action, message, yield, needs_plan, matched_conditions, error, size,
   waiting, frees, frees_complete, arm, est_standard_min, est_fast_min,
   switches_avoided, extra_cost, attention_score, cost_range, model, fast_on,
   fast_on_source, table_age_days}`.
@@ -448,7 +454,12 @@ due, it follows as in the Goals example.
     `suggest_off` when it doesn't qualify and `fast_on` is `true`; `silent`
     otherwise, including whenever something failed. `message` is the line to
     print, or `null` when `action` is `silent`. `yield` is `true` only during
-    the trial and only when `action` isn't `silent`. `matched_conditions`
+    the trial and only when `action` isn't `silent`. `needs_plan` is `true`
+    when condition 3 is on and the call came without `--plan`; that call
+    prints nothing, and the hook writes the plan and calls again. The second
+    call reuses the first's GitHub reads from a short-lived cache in the
+    directory `scripts/work-tmp.sh` prints, so the claim doesn't pay for the
+    graph twice. `matched_conditions`
     lists every condition that held (`frees`, `waiting`, `attention`), so
     condition 3's score is logged even when 1 or 2 also fired. `error` is
     separate (for example `task-scan failed: <stderr tail>`): silence is also
@@ -576,9 +587,10 @@ due, it follows as in the Goals example.
     check that the shim is installed and wired into the status line, and
     that a live state file exists for the current session.
 - **Prose hooks** — one sentence each; the logic stays in the script, per the
-  repo's "logic goes in a typed file" rule. Each runs the script, relays
-  `message` verbatim when it is non-empty, and stops for the owner's next
-  prompt when `yield` is `true`. They fire when work starts in this session,
+  repo's "logic goes in a typed file" rule. Each runs the script; when it
+  returns `needs_plan`, writes the scored turn's planned steps and runs it
+  again with `--plan`; relays `message` verbatim when it is non-empty; and
+  stops for the owner's next prompt when `yield` is `true`. They fire when work starts in this session,
   and never on `--claim-only` (a reservation, not a start), in batch runs,
   or on a remote dispatch, where `/fast` in the owner's session buys
   nothing. The sentence carries those conditions itself: "in an attended
