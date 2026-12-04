@@ -18,9 +18,14 @@ Usage:
   uv run scripts/co-review-record.py --run <meta.json> --findings <recon.json> \
     --mapping <map.json> [--ledger <path>]
 
-Exit 0 on a write or a duplicate run_id; exit 1 on invalid input, having
-written nothing. The caller treats failure as non-fatal, so a partial write is
-worse than no write.
+Exit 0 on a full write or a duplicate run_id; exit 1 on invalid input or a
+failed write, having written nothing; exit 3 when the run was written but one or
+more findings were rejected. A finding is rejected, and only that finding
+dropped, when a source label is not a string or not in the mapping; the first
+such label of each rejected finding is reported on stderr as
+"findings[<i>]: source <label> is not in the mapping, finding not recorded".
+Every other validation failure stays all-or-nothing. The caller treats failure
+as non-fatal, so a torn write is worse than no write.
 """
 
 from __future__ import annotations
@@ -91,11 +96,19 @@ def validate_run(run) -> dict:
     return run
 
 
-def join_findings(findings, mapping: dict, run_id: str, host: str) -> list[dict]:
-    """Unblind each finding's sources; drop findings only humans raised."""
+def join_findings(
+    findings, mapping: dict, run_id: str, host: str
+) -> tuple[list[dict], list[str]]:
+    """Unblind each finding's sources; drop findings only humans raised.
+
+    Returns (records, rejections). A finding with an unmapped source is left
+    out of records and gets one rejection line naming its index and first bad
+    label.
+    """
     if not isinstance(findings, list):
         raise InputError("findings: expected an array")
-    records = []
+    records: list[dict] = []
+    rejections: list[str] = []
     for i, finding in enumerate(findings):
         if not isinstance(finding, dict):
             raise InputError(f"findings[{i}]: expected an object")
@@ -105,12 +118,15 @@ def join_findings(findings, mapping: dict, run_id: str, host: str) -> list[dict]
         sources = finding.get("sources")
         if not isinstance(sources, list) or not sources:
             raise InputError(f"findings[{i}]: sources must be a non-empty list")
+        unmapped = [x for x in sources if not isinstance(x, str) or x not in mapping]
+        if unmapped:
+            rejections.append(
+                f"findings[{i}]: source {unmapped[0]!r} is not in the mapping, "
+                "finding not recorded"
+            )
+            continue
         agents, human = [], False
         for label in sources:
-            if not isinstance(label, str) or label not in mapping:
-                raise InputError(
-                    f"findings[{i}]: source {label!r} is not in the mapping"
-                )
             ident = mapping[label]
             if ident["kind"] == "human":
                 human = True
@@ -128,7 +144,7 @@ def join_findings(findings, mapping: dict, run_id: str, host: str) -> list[dict]
                 "human_corroborated": human,
             }
         )
-    return records
+    return records, rejections
 
 
 def append(ledger: Path, run: dict, findings: list[dict]) -> bool:
@@ -180,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         run = validate_run(load_json(args.run, "run"))
         mapping = validate_mapping(load_json(args.mapping, "mapping"))
-        records = join_findings(
+        records, rejections = join_findings(
             load_json(args.findings, "findings"), mapping, run["run_id"], run["host"]
         )
     except InputError as exc:
@@ -193,11 +209,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if not written:
         print("RECORDED: duplicate, skipped")
-        return 0
-    print(
-        f"RECORDED: {len(records)} findings, {len(run.get('reviewers', []))} reviewers"
-    )
-    return 0
+    else:
+        print(
+            f"RECORDED: {len(records)} findings, "
+            f"{len(run.get('reviewers', []))} reviewers"
+        )
+    for line in rejections:
+        print(f"co-review-record: {line}", file=sys.stderr)
+    return 3 if written and rejections else 0
 
 
 if __name__ == "__main__":

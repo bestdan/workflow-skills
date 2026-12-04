@@ -158,7 +158,7 @@ files between the write and the call.
 
 **`<run_id>.findings.json`** is the reconciler's JSON array exactly as it
 returned it. Don't edit a verdict or a `sources` list to get it past the
-script: a rejected run stays unrecorded, and the warning says why.
+script: a rejected finding stays unrecorded, and the warning says why.
 
 **`<run_id>.run.json`** is the run metadata:
 
@@ -254,6 +254,15 @@ Read its outcome:
 - **Exit 0** prints one receipt line, `RECORDED: <n> findings, <m> reviewers`
   or `RECORDED: duplicate, skipped`. Put it on section 1's reviewer line as
   `ledger ✅ <receipt>`.
+- **Exit 3** means the run and its valid findings were recorded, but one or
+  more findings named a source missing from the mapping and were left out. The
+  receipt is on stdout; stderr has one `co-review-record: findings[<i>]: source
+  <label> is not in the mapping, finding not recorded` line per rejection. Put
+  `ledger ⚠️ <receipt>, <k> rejected — <the label from each rejection line>`
+  on the reviewer line. It is never a stop. The run is already in the ledger,
+  so don't rerun: a rerun with a corrected mapping prints `RECORDED: duplicate,
+  skipped` and adds nothing, and the rejected findings cannot be recorded
+  through this script.
 - **Any other exit** is a warning, never a stop. Put `ledger ❌ not recorded —
   <the script's error line>` on the reviewer line and carry on to step 9. A
   mistake in your own files, the mapping or the metadata, may be corrected and
