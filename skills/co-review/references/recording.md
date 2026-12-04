@@ -254,6 +254,12 @@ Read its outcome:
 - **Exit 0** prints one receipt line, `RECORDED: <n> findings, <m> reviewers`
   or `RECORDED: duplicate, skipped`. Put it on section 1's reviewer line as
   `ledger ✅ <receipt>`.
+- **Exit 3** means the run and its valid findings were recorded, but one or
+  more findings named a source missing from the mapping and were left out. The
+  receipt is on stdout; stderr has one `co-review-record: findings[<i>]: source
+  <label> is not in the mapping, finding not recorded` line per rejection. Put
+  `ledger ⚠️ <receipt>, <k> rejected — <the rejected labels>` on the reviewer
+  line. It is never a stop.
 - **Any other exit** is a warning, never a stop. Put `ledger ❌ not recorded —
   <the script's error line>` on the reviewer line and carry on to step 9. A
   mistake in your own files, the mapping or the metadata, may be corrected and
