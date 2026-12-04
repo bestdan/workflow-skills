@@ -87,19 +87,28 @@ use that version's equivalent workspace-write/full-auto flag, but keep the
 same non-empty spec-file guard and worktree boundary.
 
 **agy** (Google Antigravity CLI) — agentic, **stateful and memory-backed**,
-needs an Antigravity login and network (run unsandboxed). Three hard rules,
-learned in co-review:
+needs an Antigravity login and network (run unsandboxed). Five hard rules:
 
 - Fresh conversation per packet — never `--continue`/`--conversation`; a
   packet must depend only on its spec.
-- Guard against empty input: on empty stdin agy silently resumes a **prior
-  conversation** and works on stale code with full confidence. Always
-  `[ -s "<dir>/.packet-spec.md" ] && cat "<dir>/.packet-spec.md" | agy ...`.
+- **Name the spec file in the prompt; never pipe it.** `agy -p` does not read
+  piped stdin (verified on agy 1.5.24), so `cat spec | agy -p …` answers
+  `NO INPUT` and writes nothing. co-review's agy reviewer passes its input the
+  same way.
+- Guard against empty input: an agy prompt with nothing to work on can resume
+  a **prior conversation** and work on stale code with full confidence. Keep
+  the `[ -s "<dir>/.packet-spec.md" ] &&` guard, and the prompt's `NO INPUT`
+  instruction for a missing or empty spec.
+- **Tell it not to run commands.** Headless agy cannot ask for the `command`
+  permission, so an attempt to run the spec's verify command is auto-denied
+  and the whole run ends `no output produced`, with no report and no
+  `PACKET_COMPLETE:` line. The orchestrator runs the verify command anyway
+  (step 5).
 - Pin `--model` (default `"Gemini 4 Hydrogen (High)"`, the one agy model on every plan; the `agy:<model>` suffix
   overrides) so the coder identity doesn't drift between runs.
 
 ```sh
-[ -s "<dir>/.packet-spec.md" ] && cat "<dir>/.packet-spec.md" | agy -p "Your workspace root is <dir>. Every file you touch must be under it — do not edit any path outside it. Implement the task specified on stdin inside this directory only. If stdin is empty, output exactly NO INPUT and stop." --model "Gemini 4 Hydrogen (High)"
+[ -s "<dir>/.packet-spec.md" ] && agy -p "Your workspace root is <dir>. Every file you touch must be under it — do not edit any path outside it. Implement the task specified in <dir>/.packet-spec.md inside this directory only. Do not run any commands, including the verification command: the orchestrator runs it. If that file is missing or empty, output exactly NO INPUT and stop." --model "Gemini 4 Hydrogen (High)"
 ```
 
 Run it with cwd `<dir>`. Do **not** pass `--sandbox` here (unlike co-review's
