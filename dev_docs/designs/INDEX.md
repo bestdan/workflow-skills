@@ -4,6 +4,7 @@
 
 | Date       | Design                                                                                                      | Tracks                                                   |
 | ---------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| 2026-12-04 | [`purely` commits: review the commands, not the diff](2026-12-04-purely-commits.md)                         |                                                          |
 | 2026-11-30 | [Epic blocking graph: initiatives as summaries, epics as a top-down DAG](2026-11-30-epic-blocking-graph.md) | <https://github.com/bestdan/workflow-skills/issues/1587> |
 | 2026-11-06 | [Re-promote a completed item's dependents as part of completing it](2026-11-06-promote-after-complete.md)   |                                                          |
 | 2026-11-03 | [One jail for the orchestrator on macOS and Linux: nono](2026-11-03-orchestrator-jail.md)                   | <https://github.com/bestdan/workflow-skills/issues/956>  |
