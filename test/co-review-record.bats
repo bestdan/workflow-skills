@@ -193,12 +193,14 @@ print(len(recs), len(set(runs)), all(len(set(b)) == 1 for b in blocks))'
 @test "a finding with an unmapped source is rejected alone, the rest recorded, exit 3" {
   printf '%s' '[{"file": "a.py", "line": 3, "issue": "ok", "sources": ["Reviewer A"], "verdict": "high"},
  {"file": "z.py", "line": 1, "issue": "ghost", "sources": ["Reviewer A", "Reconciler"], "verdict": "high"},
- {"file": "b.py", "line": 9, "issue": "ok too", "sources": ["Reviewer B"], "verdict": "medium"}]' \
+ {"file": "b.py", "line": 9, "issue": "ok too", "sources": ["Reviewer B"], "verdict": "medium"},
+ {"file": "n.py", "line": 2, "issue": "nested", "sources": [["Reviewer A"]], "verdict": "high"}]' \
     >"$TEST_TMPDIR/partial.json"
   record run-1 "$TEST_TMPDIR/partial.json"
   assert_equal "$status" 3
   assert_line 'RECORDED: 2 findings, 2 reviewers'
   assert_line "co-review-record: findings[1]: source 'Reconciler' is not in the mapping, finding not recorded"
+  assert_line "co-review-record: findings[3]: source ['Reviewer A'] is not in the mapping, finding not recorded"
   run ledger_py 'print([r.get("file") for r in recs])'
   assert_output "[None, 'a.py', 'b.py']"
 }
