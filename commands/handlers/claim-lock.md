@@ -169,7 +169,7 @@ releases a stranded ref that carries no pushed commits (one that does is reporte
 human), but only from a **local** session, because a routine cannot delete refs
 (`gh-issue-claim.md` → **Sweep stale claims**). So the routine default stays the
 election, and a routine that somehow does hold a ref is cleared locally:
-`/sweep-stale-claims --apply`, or `git push origin --delete <branch>`.
+`/sweep-stale-claims --apply`, or the `release-ref` call in "Release the lock" below.
 
 One caveat if the default ever flips: `create_branch` takes `from_branch`, **not a sha**,
 so it cannot pin an exact base. That does not weaken the election — the lock is the
@@ -309,8 +309,14 @@ A claim is released on **bail** (and only there — a successful run's lock ref 
 the PR's head branch and is cleaned up by the merge):
 
 ```bash
-git push origin --delete "<branch>"   # only if this session acquired the ref above
+# only if this session acquired the ref above
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/gh-issue-claim.py" release-ref \
+  --repo "<repo>" --branch "<branch>"
 ```
+
+This is the same API ref delete `gh-issue-claim.py release` runs, against the same
+`<repo>` the acquire wrote to — not `git push origin --delete`, which needs a remote
+named `origin` that is that repo, and push rights on it.
 
 Delete the remote ref **before** clearing the issue's assignee/status, so the issue
 never sits unclaimed while a stale lock ref still blocks the next session's acquire. On
@@ -319,5 +325,4 @@ instead, per step 6 above. Never delete a `<branch>` ref this session did not ac
 
 > **A routine cannot run this step** — which is exactly why routines do not take the
 > ref lock in the first place (see "Cloud routines" above). A stranded ref has to be
-> deleted from a local session, where both `git push origin --delete <ref>` and the
-> equivalent `DELETE .../git/refs/heads/<ref>` API call work.
+> deleted from a local session, where the `release-ref` call above works.

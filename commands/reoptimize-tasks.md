@@ -1,5 +1,5 @@
 ---
-description: Re-optimize an existing tracker backlog — across a project, initiative, or team — by reconciling prose dependencies against native relations, surfacing hidden cross-project blockers, detecting cycles/stale links/priority inversions and overlap, then applying the approved fixes. v1 supports the linear and gh-issue (report-only) handlers; jira is planned; repo-pr is unsupported (re-optimize the plan files directly).
+description: Re-optimize an existing tracker backlog — across a project, initiative, or team — by reconciling prose dependencies against native relations, surfacing hidden cross-project blockers, detecting cycles/stale links/priority inversions and overlap, then applying the approved fixes. Supports the linear and gh-issue handlers; jira is planned; repo-pr is unsupported (re-optimize the plan files directly).
 allowed-tools: Bash(git *), Bash(cat *), Bash(python3 *), Bash(gh *), Glob, Read, AskUserQuestion, mcp__linear__list_teams, mcp__linear__list_projects, mcp__linear__list_initiatives, mcp__linear__list_issues, mcp__linear__get_issue, mcp__linear__list_workflow_states, mcp__linear__save_issue, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_projects, mcp__claude_ai_Linear__list_initiatives, mcp__claude_ai_Linear__list_issues, mcp__claude_ai_Linear__get_issue, mcp__claude_ai_Linear__list_workflow_states, mcp__claude_ai_Linear__save_issue
 argument-hint: "[project|initiative|team] [name]"
 ---
@@ -17,11 +17,12 @@ rather than native relations.
 It is **propose-then-apply**: every analysis is read-only, the findings are
 presented for review, and nothing is mutated until you approve it per group.
 
-This command is a thin dispatcher. **v1 implements the `linear` handler only** —
-its analysis + apply logic lives in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-reoptimize.md`.
-`jira` and `gh-issue` re-optimize are planned follow-ups (see the capability
-matrix in `commands/task-config.md`); until they land, those handlers stop with
-a "planned" message rather than running a half-wired flow.
+This command is a thin dispatcher. It implements the `linear` and `gh-issue`
+handlers; each one's analysis + apply logic lives in its handler file under
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/` (`linear-reoptimize.md`,
+`gh-issue-reoptimize.md`). `jira` re-optimize is a planned follow-up (see the
+capability matrix in `commands/task-config.md`); until it lands, that handler
+stops with a "planned" message rather than running a half-wired flow.
 
 ## 1. Resolve the handler
 

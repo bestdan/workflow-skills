@@ -174,8 +174,8 @@ skills, and the 16 that should load nothing. Measured 2026-09-21: **19.2–19.5s
 pass, ~$0.031 for the four-pass run.** Four passes rather than one because the answers
 move between runs, so a single pass is an anecdote.
 
-`--suite manifest` is the fast smoke check for a single description edit — the 14 rows
-only, ~7s and ~$0.003 per pass. It cannot produce the no-skill rate: the negative
+`--suite manifest` is the fast smoke check for a single description edit — the
+`manifest.tsv` rows only. Measured at 14 rows: ~7s and ~$0.003 per pass. It cannot produce the no-skill rate: the negative
 prompts run only under `--suite negative` or `--suite all`.
 
 **It does not answer this harness's question, and a clean run is not evidence that

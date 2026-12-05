@@ -339,6 +339,17 @@ class ReleaseTests(unittest.TestCase):
         )
         self.assertNotIn("refs/heads/task-142", remote.refs)
 
+    def test_release_ref_deletes_the_named_branch(self):
+        remote = FakeRemote(refs={"refs/heads/task/PLAT-142"})
+        gh_issue_claim.run_gh = remote.run_gh
+
+        code = gh_issue_claim.main(
+            ["release-ref", "--repo", "o/n", "--branch", "task/PLAT-142"]
+        )
+
+        self.assertEqual(code, 0)
+        self.assertNotIn("refs/heads/task/PLAT-142", remote.refs)
+
 
 class WipTests(unittest.TestCase):
     def setUp(self):
