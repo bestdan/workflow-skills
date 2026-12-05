@@ -52,7 +52,9 @@ def step8_bullets():
 class ReconcilerMirrorTests(unittest.TestCase):
     def test_both_lists_are_found(self):
         self.assertGreaterEqual(len(agent_bullets()), 4)
-        self.assertGreaterEqual(len(step8_bullets()), 4)
+        # Complete, not just non-empty: a list cut short after the agent
+        # bullets would otherwise drop a step-8-only bullet unnoticed.
+        self.assertEqual(len(step8_bullets()), len(agent_bullets()) + len(STEP8_ONLY))
 
     def test_every_agent_rule_is_in_step8_verbatim(self):
         step8 = step8_bullets()

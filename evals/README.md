@@ -175,7 +175,7 @@ pass, ~$0.031 for the four-pass run.** Four passes rather than one because the a
 move between runs, so a single pass is an anecdote.
 
 `--suite manifest` is the fast smoke check for a single description edit — the
-`manifest.tsv` rows only, ~7s and ~$0.003 per pass when it held 14. It cannot produce the no-skill rate: the negative
+`manifest.tsv` rows only. Measured at 14 rows: ~7s and ~$0.003 per pass. It cannot produce the no-skill rate: the negative
 prompts run only under `--suite negative` or `--suite all`.
 
 **It does not answer this harness's question, and a clean run is not evidence that
