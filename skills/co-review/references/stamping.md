@@ -136,6 +136,12 @@ and the user's answers:
   reads its confidence.
 - `next_round` is step 12's recommendation, `another round` or
   `no further round`.
+- `generated_omitted` is the `omitted` array from step 5's reviewer diff,
+  copied unchanged: one entry per generated file the reviewers saw only as a
+  stub, with its `path`, `additions`, `deletions`, the `sha256` of the section
+  withheld and its head `blob`. It ties the round to the exact bytes no
+  reviewer read ([`generated-files.md`](generated-files.md)). Omit the key when
+  nothing was omitted.
 - `carried_from` is never written by hand. `co-review-carry.py` adds it, with
   the reviewed head, when it moves the record to the round's fix commit; a
   record without it describes a head that was reviewed.

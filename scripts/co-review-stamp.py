@@ -81,7 +81,12 @@ CARRIED_FROM = "carried_from"
 # Optional: checks that can only run after the merge and a release. Older
 # records omit it, so it stays out of EVIDENCE_KEYS.
 POST_RELEASE = "post_release"
-OPTIONAL_KEYS = (CARRIED_FROM, POST_RELEASE)
+# Optional: the generated files left out of the reviewers' input, each tied to
+# the exact bytes withheld (coreview-reviewer-diff.py's `omitted` array).
+GENERATED_OMITTED = "generated_omitted"
+OMITTED_KEYS = ["additions", "blob", "deletions", "path", "sha256"]
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+OPTIONAL_KEYS = (CARRIED_FROM, POST_RELEASE, GENERATED_OMITTED)
 CALL_KINDS = ("technical", "preference", "stack")
 NEXT_ROUNDS = ("another round", "no further round")
 
@@ -109,6 +114,26 @@ def validate_evidence(record, head):
         value = record[key]
         if type(value) is not int or value < 0:
             raise ValueError(f"evidence {key} must be a non-negative integer")
+    omitted = record.get(GENERATED_OMITTED, [])
+    if not isinstance(omitted, list):
+        raise ValueError(f"evidence {GENERATED_OMITTED} must be a list")
+    for entry in omitted:
+        if not (
+            isinstance(entry, dict)
+            and sorted(entry) == OMITTED_KEYS
+            and isinstance(entry["path"], str)
+            and isinstance(entry["blob"], str)
+            and isinstance(entry["sha256"], str)
+            and SHA256_RE.fullmatch(entry["sha256"])
+            and all(
+                type(entry[k]) is int and entry[k] >= 0
+                for k in ("additions", "deletions")
+            )
+        ):
+            raise ValueError(
+                f"each {GENERATED_OMITTED} entry needs a path, a blob, a 64-hex "
+                "sha256, and non-negative integer additions and deletions"
+            )
     calls = record["consult_calls"]
     if not isinstance(calls, list):
         raise ValueError("evidence consult_calls must be a list")
