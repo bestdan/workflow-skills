@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.248.6] - 2026-12-05
+
+### Fixes
+
+- trust the repo owner's evidence stamp [#1664] (#1713) (24f1e4c8)
+
 ## [2.248.5] - 2026-12-05
 
 ### Fixes
