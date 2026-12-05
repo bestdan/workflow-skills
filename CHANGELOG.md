@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.248.4] - 2026-12-05
+
+### Fixes
+
+- validate crush v0.105.0 for the crush reviewer [N/A] (#1709) (12c278ea)
+
 ## [2.248.3] - 2026-12-05
 
 ### Fixes
