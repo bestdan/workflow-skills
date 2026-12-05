@@ -119,19 +119,17 @@ It is still a **configuration** check, not a wire check. It proves the file says
 
 ## Invocation (assemble + dispatch in one shell call)
 
-- **GitHub mode, with requests** → `mkdir -p "<NEUTRAL>" && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-input-lock.py" grok && cat "<this skill dir>/review_prompt.md" <CONVENTIONS> "<REQUESTS>" > "<INPUT>" && gh pr diff <n> --repo <owner>/<name> >> "<INPUT>" && [ -s "<INPUT>" ] && grok --cwd "<NEUTRAL>" --sandbox strict --permission-mode auto --tools read_file --prompt-file "<INPUT>" --model "grok-4.6" 2>&1`
-- **GitHub mode, no requests** → drop the `"<REQUESTS>"` argument: `mkdir -p "<NEUTRAL>" && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-input-lock.py" grok && cat "<this skill dir>/review_prompt.md" <CONVENTIONS> > "<INPUT>" && gh pr diff <n> --repo <owner>/<name> >> "<INPUT>" && [ -s "<INPUT>" ] && grok --cwd "<NEUTRAL>" --sandbox strict --permission-mode auto --tools read_file --prompt-file "<INPUT>" --model "grok-4.6" 2>&1`
-- **`--local` mode** → swap the `gh pr diff …` segment for `git diff <base>` and append any untracked files you read, per the shared `--local` rule in SKILL.md. Keep the `--prompt-file "<INPUT>"` tail — there is no `cat "<INPUT>" |` pipe for grok — and keep the trailing `2>&1`.
+- **GitHub mode, with requests** → `mkdir -p "<NEUTRAL>" && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-input-lock.py" grok && cat "<this skill dir>/review_prompt.md" <CONVENTIONS> "<REQUESTS>" "<REVIEWER-DIFF>" > "<INPUT>" && [ -s "<INPUT>" ] && grok --cwd "<NEUTRAL>" --sandbox strict --permission-mode auto --tools read_file --prompt-file "<INPUT>" --model "grok-4.6" 2>&1`
+- **GitHub mode, no requests** → drop the `"<REQUESTS>"` argument: `mkdir -p "<NEUTRAL>" && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-input-lock.py" grok && cat "<this skill dir>/review_prompt.md" <CONVENTIONS> "<REVIEWER-DIFF>" > "<INPUT>" && [ -s "<INPUT>" ] && grok --cwd "<NEUTRAL>" --sandbox strict --permission-mode auto --tools read_file --prompt-file "<INPUT>" --model "grok-4.6" 2>&1`
+- **`--local` mode** → the chain is unchanged: `<REVIEWER-DIFF>` already holds the local diff and its untracked files, per the shared `--local` rule in SKILL.md. Keep the `--prompt-file "<INPUT>"` tail — there is no `cat "<INPUT>" |` pipe for grok — and keep the trailing `2>&1`.
 
 **Type the input lock's path as SKILL.md's Built-in invocations renders it**, the absolute plugin path. `${CLAUDE_PLUGIN_ROOT}` is not expanded in this file or in the Bash tool, so a literal copy runs `/scripts/coreview-input-lock.py`, exits `2`, and the `&&` chain drops the reviewer.
 
-`<owner>/<name>` is the repo resolved in SKILL.md step 2 — never `cwd`'s by default, since a `--post` review commonly targets a PR that isn't checked out here.
-
 There is **no `-p "<POINTER>"` argument**: `--prompt-file` carries the whole assembled `rubric + conventions + requests + diff`, and the rubric itself carries the read-only instruction, exactly as for `devin`. The `[ -s "<INPUT>" ] &&` empty-input guard is the same one `agy` and `devin` use — never hand an agentic reviewer an empty prompt file.
 
-**The whole chain is `&&`, not `;`.** A failed `mkdir` would otherwise leave `<INPUT>` unwritable and dispatch grok against a stale or missing file, and a failed `gh pr diff` would produce a confident review of a rubric with no diff attached (the `[ -s ]` guard cannot catch that — the rubric is written first, so `<INPUT>` is non-empty either way). `&&` is in the matcher's splitter set, so the approve-once rules are unaffected.
+**The whole chain is `&&`, not `;`.** A failed `mkdir` would otherwise leave `<INPUT>` unwritable and dispatch grok against a stale or missing file, and a missing `<REVIEWER-DIFF>` would produce a confident review of a rubric with no diff attached (the `[ -s ]` guard cannot catch that — the rubric is written first, so `<INPUT>` is non-empty either way). `&&` is in the matcher's splitter set, so the approve-once rules are unaffected.
 
-`--model` stays last, the convention `agy` and `devin` follow. Order matters elsewhere in the line too: `gh pr diff` runs while the shell's cwd is still the repo, and `--cwd` retargets grok alone, not the shell — which is why grok needs no `cd` segment where `devin` does.
+`--model` stays last, the convention `agy` and `devin` follow. `--cwd` retargets grok alone, not the shell, which is why grok needs no `cd` segment where `devin` does.
 
 The trailing `2>&1` folds stderr into the captured output. grok exits `0` on success and `1` on an auth, network, or runtime error; which stream carries a given failure is **unverified here**, so take the redirection as precautionary and consistent with `copilot`, `crush`, and `devin` rather than as evidence about grok. The redirection is transparent to the permission matcher.
 

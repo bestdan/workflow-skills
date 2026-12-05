@@ -36,6 +36,15 @@ REPO, PR = stamp_tests.REPO, stamp_tests.PR
 HEAD_A, HEAD_B = stamp_tests.HEAD_A, stamp_tests.HEAD_B
 
 
+OMITTED = {
+    "path": "uv.lock",
+    "additions": 956,
+    "deletions": 887,
+    "sha256": "9" * 64,
+    "blob": "401ae6794",
+}
+
+
 def record(head=HEAD_A, **overrides):
     rec = {
         "head": head,
@@ -179,6 +188,19 @@ class EvidenceTests(unittest.TestCase):
             ("bad next_round", record(next_round="maybe")),
             ("carried from itself", record(carried_from=HEAD_A)),
             ("carried from a short sha", record(carried_from="abc1234")),
+            ("generated_omitted not a list", record(generated_omitted={})),
+            (
+                "generated_omitted short sha256",
+                record(generated_omitted=[dict(OMITTED, sha256="abc")]),
+            ),
+            (
+                "generated_omitted missing key",
+                record(
+                    generated_omitted=[
+                        {k: v for k, v in OMITTED.items() if k != "blob"}
+                    ]
+                ),
+            ),
         ]
         for name, rec in cases:
             with self.subTest(name=name):
@@ -188,7 +210,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(self.fake.calls, [])
 
     def test_a_carried_record_round_trips(self):
-        rec = record(carried_from=HEAD_B, post_release=1)
+        rec = record(carried_from=HEAD_B, post_release=1, generated_omitted=[OMITTED])
         self.assertEqual(self.write(rec)[0], 0)
         self.assertEqual(reader_mod.read_evidence(REPO, PR, HEAD_A), rec)
 

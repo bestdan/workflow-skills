@@ -14,7 +14,7 @@ Symbols: ✅ pass / ran / done · 🟡 pass with suggestions · ⛔ blocking · 
 <only when too big: the split prompt, a fenced block>
 **Coverage:** <✅ **full** — every reviewable file read line by line | full — <paths> · skim — <paths> · none — <paths>>
 
-<reviewer> <✅ ran | ❌ failed | ⏱️ timed out | ➖ skipped — reason> · … · conventions <✅ attached | ➖ not attached — reason> · ledger <✅ <receipt> | ❌ not recorded — reason> · stamp <✅ <receipt> | ⚠️ <receipt> — warning | ❌ not written — reason | ➖ not applicable — `--local`>
+<reviewer> <✅ ran | ❌ failed | ⏱️ timed out | ➖ skipped — reason> · … · conventions <✅ attached | ➖ not attached — reason> · generated <➖ none | <N> omitted from reviewer input — <path> (+<a> / -<d>), …> · ledger <✅ <receipt> | ❌ not recorded — reason> · stamp <✅ <receipt> | ⚠️ <receipt> — warning | ❌ not written — reason | ➖ not applicable — `--local`>
 
 ## Findings & verification
 

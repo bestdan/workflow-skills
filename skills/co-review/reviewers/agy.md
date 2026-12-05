@@ -26,7 +26,7 @@ The failure is silent and looks like a co-review success. Given a stdin-worded p
 
 The trade is worth naming: `agy` performs the read itself, so you lose the hard guarantee that it saw exactly the bytes you assembled. `--sandbox` bounds that read to read-only, and the pointer forbids reading anything else — which beats a transport that can't run at all.
 
-- **Chain the assembly with `&&`, not `;`.** The `[ -s "<INPUT>" ]` guard **cannot** catch a failed `gh pr diff`: the rubric is written to `<INPUT>` first, so the file is non-empty whether or not the diff landed, and `;` dispatches anyway on a non-zero `gh`. That yields a confident, successful-looking review of a rubric with **no diff attached** — the same silent-success class of bug this page exists to kill. `&&` between every assembly step is what actually gates the dispatch on the diff arriving.
+- **Chain the assembly with `&&`, not `;`.** The `[ -s "<INPUT>" ]` guard **cannot** catch a missing `<REVIEWER-DIFF>`: `cat` writes the rubric to `<INPUT>` before it fails on the missing file, so the file is non-empty whether or not the diff landed, and `;` dispatches anyway on a non-zero `cat`. That yields a confident, successful-looking review of a rubric with **no diff attached** — the same silent-success class of bug this page exists to kill. `&&` between every assembly step is what actually gates the dispatch on the diff arriving.
 - **Never place `<INPUT>` under `.git/`.** In a git **worktree** `.git` is a _file_ (a gitdir pointer), not a directory, so a redirect into `.git/…` fails and `<INPUT>` never gets written. Use a real directory.
 
 ## Headless `-p` gates `read_file` — trust the input dir with `--add-dir` (agy ≥ 1.1.5)
@@ -59,13 +59,13 @@ It persists every session to a per-conversation SQLite store and keeps cross-ses
 **GitHub mode, with requests** — note the `&&` between every step: dispatch happens only if the diff actually landed.
 
 ```sh
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-input-lock.py" agy && cat "<this skill dir>/review_prompt.md" <CONVENTIONS> "<REQUESTS>" > "<INPUT>" && gh pr diff <n> --repo <owner>/<name> >> "<INPUT>" && agy --sandbox --add-dir "<INPUT-DIR>" -p "<AGY-POINTER>" --model "Gemini 4 Hydrogen (High)"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-input-lock.py" agy && cat "<this skill dir>/review_prompt.md" <CONVENTIONS> "<REQUESTS>" "<REVIEWER-DIFF>" > "<INPUT>" && agy --sandbox --add-dir "<INPUT-DIR>" -p "<AGY-POINTER>" --model "Gemini 4 Hydrogen (High)"
 ```
 
-`--sandbox` enables `agy`'s read-only terminal restrictions. `--add-dir "<INPUT-DIR>"` (the directory holding `<INPUT>`) trusts the input's workspace so headless `read_file` auto-allows while `write_file` stays gated — **omit it and every headless dispatch auto-denies with "no output produced"** (see the read_file-gate section above). `--model "Gemini 4 Hydrogen (High)"` pins a non-Claude model for genuine reviewer diversity at low quota cost — swap in `"Gemini 4 Neon (High)"` for a deeper (higher-consumption) review; both are pre-approved via their own exact-match allow-rule below, so switching between the two does not re-prompt (see the note under the allow-rules for why the tail is **not** wildcarded). `agy` needs network + an Antigravity login, so this line must run **unsandboxed** in the Bash tool — it cannot run under a restrictive sandbox. `<owner>/<name>` is the repo resolved in SKILL.md step 2 — never `cwd`'s by default.
+`--sandbox` enables `agy`'s read-only terminal restrictions. `--add-dir "<INPUT-DIR>"` (the directory holding `<INPUT>`) trusts the input's workspace so headless `read_file` auto-allows while `write_file` stays gated — **omit it and every headless dispatch auto-denies with "no output produced"** (see the read_file-gate section above). `--model "Gemini 4 Hydrogen (High)"` pins a non-Claude model for genuine reviewer diversity at low quota cost — swap in `"Gemini 4 Neon (High)"` for a deeper (higher-consumption) review; both are pre-approved via their own exact-match allow-rule below, so switching between the two does not re-prompt (see the note under the allow-rules for why the tail is **not** wildcarded). `agy` needs network + an Antigravity login, so this line must run **unsandboxed** in the Bash tool — it cannot run under a restrictive sandbox.
 
 - **GitHub mode, no requests** → drop the `"<REQUESTS>"` argument from the assembling `cat`; the dispatch tail is unchanged.
-- **`--local` mode** → swap the `gh pr diff …` segment for `git diff <base>` and append any untracked files you read, per the shared `--local` rule in SKILL.md — keeping the `&&` chain.
+- **`--local` mode** → the chain is unchanged: `<REVIEWER-DIFF>` already holds the local diff and its untracked files, per the shared `--local` rule in SKILL.md — keeping the `&&` chain.
 
 **Type the input lock's path as SKILL.md's Built-in invocations renders it**, the absolute plugin path. `${CLAUDE_PLUGIN_ROOT}` is not expanded in this file or in the Bash tool, so a literal copy runs `/scripts/coreview-input-lock.py`, exits `2`, and the `&&` chain drops the reviewer.
 
