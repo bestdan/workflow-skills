@@ -44,8 +44,9 @@ Three modes, all read-only:
   `revert`, `follow-up to` or `regression from` before `#N`, or any `#N` in a
   `revert:` PR. A revert made with GitHub's Revert button needs retitling as
   `revert: ...` to be counted. A fix PR that cites `#N` without such a word
-  ("same approach as #N") is listed as a mention and not counted. Whether a later commit was a substantive owner change is the
-  owner's call: the report lists, it does not judge.
+  ("same approach as #N") is listed as a mention and not counted. Whether a
+  later commit was a substantive owner change is the owner's call: the
+  report lists, it does not judge.
   With `--policy <file>`, each shadowed PR is re-tiered by merge-tier.py under
   that candidate policy (with AGENT_LAND on) instead of trusting the posted
   verdict. It counts as would-land when the candidate tiers it `auto` and the
@@ -130,7 +131,8 @@ FOLLOW_UP_TYPES = ("fix", "revert")
 # Words that, right before `#N`, say a PR fixes or reverts N rather than only
 # mentioning it.
 FOLLOW_UP_LINK = (
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|revert(?:s|ed|ing)?"
+    r"\b(?:close[sd]?|fix(?:e[sd]|ing|\s+for)?|resolve[sd]?|revert(?:s|ed|ing)?"
+    r"|und(?:o(?:es|ing)?|id)|roll(?:s|ed|ing)?\s+back"
     r"|follow[- ]?ups?\s+(?:to|for|on|of)"
     r"|regression\s+(?:from|in|introduced\s+(?:by|in)))"
 )
@@ -435,21 +437,21 @@ def later_commits(commits, judged):
     return None
 
 
-def follow_ups(p, prs):
+def follow_ups(p, prs, repo):
     """(follow-ups, mentions): fix or revert PRs merged within the window that cite P.
 
     A follow-up says it fixes or reverts P: a closing keyword, `revert`,
     `follow-up to` or `regression from` right before `#P`, or any `#P` in a
     `revert:` PR. A bare `#P` ("same approach as #P") is only a mention. It is
     listed so a loosely worded fix still reaches the owner, but it does not
-    make P an owner call.
+    make P an owner call. `#P` may be written `<repo>#P` for this repo only,
+    as GitHub's Revert button writes it; another repo's `#P` is not P.
     """
     merged = _when(p["mergedAt"])
     n = p["number"]
-    cite = re.compile(rf"(?<![\w/])#{n}\b")
-    link = re.compile(
-        rf"{FOLLOW_UP_LINK}\s*:?\s+(?:[\w.-]+/[\w.-]+)?#{n}\b", re.IGNORECASE
-    )
+    ref = rf"(?<![\w/.-])(?:{re.escape(repo)})?#{n}\b"
+    cite = re.compile(ref, re.IGNORECASE)
+    link = re.compile(rf"{FOLLOW_UP_LINK}\s*:?\s+{ref}", re.IGNORECASE)
     fixes, mentions = [], []
     for q in prs:
         if q is p:
@@ -544,7 +546,7 @@ def shadow(repo, prs, policy_text):
                 print(
                     f"    later commit {c['sha'][:7]} by {who}: {headline[0] if headline else ''}"
                 )
-        fixes, mentions = follow_ups(p, prs)
+        fixes, mentions = follow_ups(p, prs, repo)
         for q in fixes:
             print(
                 f"    follow-up #{q['number']} merged {q['mergedAt'][:10]}: {q.get('title', '')}"
@@ -581,7 +583,7 @@ def landed(repo, prs):
         if land.LANDED_LABEL not in labels:
             unlabeled += 1
             print(f"    lacks the `{land.LANDED_LABEL}` label")
-        fixes, mentions = follow_ups(p, prs)
+        fixes, mentions = follow_ups(p, prs, repo)
         followed += bool(fixes)
         for q in fixes:
             print(
@@ -627,7 +629,7 @@ def backfill_verdict(repo, p, prs, policy_text):
             headline = message.splitlines()[:1]
             text = headline[0] if headline else ""
             notes.append(f"after review passed: {c['sha'][:7]} {text}")
-    fixes, mentions = follow_ups(p, prs)
+    fixes, mentions = follow_ups(p, prs, repo)
     notes += [f"follow-up #{q['number']}: {q.get('title', '')}" for q in fixes]
     kind = "owner-call" if notes else "clean"
     return kind, notes + [mention_line(q) for q in mentions]

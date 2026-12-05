@@ -377,15 +377,22 @@ class ShadowTests(Base):
     def test_only_a_citation_that_links_the_pr_is_a_follow_up(self):
         landed = pr(10, "2026-11-02T10:00:00Z")
         cites = [
-            ("fix(scripts): a", "Fixes #10.", True),
-            ("fix(scripts): b", "Follow-up to #10: the wording.", True),
-            ("fix(scripts): c", "A regression from #10.", True),
-            ("fix(scripts): d", "Reverts bestdan/workflow-skills#10", True),
-            ("revert: tidy", "Undo #10.", True),
-            ("fix(scripts): e", "Same approach as #10.", False),
-            ("fix(scripts): f", "See #10 for background.", False),
+            ("fix(scripts): a", "Fixes #10.", "fix"),
+            ("fix(scripts): b", "Follow-up to #10: the wording.", "fix"),
+            ("fix(scripts): c", "A regression from #10.", "fix"),
+            ("fix(scripts): d", f"Reverts {REPO}#10", "fix"),
+            ("revert: tidy", "Undo #10.", "fix"),
+            ("fix(scripts): g", "Fixing #10's wording.", "fix"),
+            ("fix(scripts): h", "Rolls back #10.", "fix"),
+            ("fix(scripts): i", "A fix for #10.", "fix"),
+            ("fix(scripts): j", "Undoes #10.", "fix"),
+            ("fix(scripts): e", "Same approach as #10.", "mention"),
+            ("fix(scripts): f", "See #10 for background.", "mention"),
+            ("fix(scripts): k", "Fixes #11. Same approach as #10.", "mention"),
+            ("fix(scripts): l", f"Same approach as {REPO}#10.", "mention"),
+            ("fix(scripts): m", "Fixes other/repo#10.", None),
         ]
-        for title, body, counted in cites:
+        for title, body, want in cites:
             with self.subTest(body):
                 self.fake.prs = [
                     landed,
@@ -394,13 +401,8 @@ class ShadowTests(Base):
                 self.fake.comments = {10: [lander_comment("yes", sha(10), [])]}
                 _, lines = self.run_audit("--mode", "shadow")
                 text = "\n".join(lines)
-                if counted:
-                    self.assertIn("    follow-up #11", text)
-                    self.assertNotIn("mention #11", text)
-                else:
-                    self.assertNotIn("follow-up #11", text)
-                    self.assertIn("    mention #11", text)
-                    self.assertIn("not counted", text)
+                self.assertEqual("    follow-up #11" in text, want == "fix", text)
+                self.assertEqual("    mention #11" in text, want == "mention", text)
 
     def test_a_judged_head_missing_from_the_commits_is_said_and_still_counted(self):
         self.fake.prs = [pr(40, "2026-11-02T10:00:00Z")]
@@ -633,6 +635,23 @@ class LandedTests(Base):
         self.assertEqual(text.count("lacks the `landed-by-agent` label"), 1)
         self.assertEqual(
             lines[-1], "AUDIT: landed landed=2 followed-up=1 unlabeled=1 unknown=0"
+        )
+
+    def test_a_mention_is_listed_but_not_a_follow_up(self):
+        mention = pr(
+            57,
+            "2026-11-03T10:00:00Z",
+            title="fix(scripts): other",
+            body="Same approach as #50.",
+        )
+        self.fake.prs = [pr(50, "2026-11-02T10:00:00Z"), mention]
+        self.fake.messages = {sha(1050): LANDED_MESSAGE}
+        _, lines = self.run_audit("--mode", "landed")
+        text = "\n".join(lines)
+        self.assertIn("    mention #57", text)
+        self.assertNotIn("follow-up #57", text)
+        self.assertEqual(
+            lines[-1], "AUDIT: landed landed=1 followed-up=0 unlabeled=1 unknown=0"
         )
 
     def test_a_trailer_quoted_mid_line_is_not_a_landing(self):
