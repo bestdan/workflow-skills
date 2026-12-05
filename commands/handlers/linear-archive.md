@@ -162,7 +162,7 @@ entirely, and the form to schedule on a cron / GitHub Action. The retire flow
 (paginated query → candidate list → per-id `issueArchive` loop, or the
 `--issues` lookup) is packaged as a runnable script:
 
-**`commands/handlers/assets/linear-archive.py`** (Glob `**/handlers/assets/linear-archive.py` if the relative path doesn't resolve).
+**`commands/handlers/assets/linear-archive.py`** (if `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/linear-archive.py`).
 
 It **defaults to a dry run** and only mutates with `--apply` — preserve that. It
 reads the key from `$LINEAR_API_KEY`, else resolves `$LINEAR_API_KEY_REF` with the

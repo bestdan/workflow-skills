@@ -7,10 +7,12 @@ question: "How much of this repo's agent-facing prose restates code, could be a 
 
 **About a quarter of the runtime prose restates code or carries history, and
 the ablation found that a stated rule does not get an agent to comply. A check
-the agent runs does.** Across 84 `claude -p` runs, four rules that the current
-`AGENTS.md` states outright were followed in 2 of 14 runs under that file. When
-the prompt told the agent to run the validator, the three enforced rules passed
-18 of 18, including with no `AGENTS.md` at all.
+the agent runs does.** Across 84 `claude -p` runs, four rules that `main`'s
+`AGENTS.md` (the `full` condition) states outright — the README count,
+`GIT_CONFIG_GLOBAL`, the capability matrix and merge status — were followed in
+2 of 14 runs under that file. When the prompt told the agent to run the
+validator, the three enforced rules passed 18 of 18, including with no
+`AGENTS.md` at all.
 
 ## Inventory
 
@@ -68,7 +70,7 @@ Converted to checks in `scripts/validate.py`, each with a fixture in
 Deleted as restatement: `gh-issue-reconcile.md`'s 5 KB walk of
 `gh-issue-reconcile.py`'s docstring, now a pointer to it.
 
-`AGENTS.md` went from 13,378 to 6,777 bytes. It keeps the map, the two facts
+`AGENTS.md` went from 13,378 to 6,776 bytes. It keeps the map, the two facts
 about the plugin that surprise people (prose ships to every user; the command
 `description` routes, not the skill's), the instruction to run the gate, and the
 rules no check can see: the PR title's release semantics, logic written as
@@ -126,7 +128,9 @@ What it shows:
 
 Limits: two to four reps per cell, one model, short single-turn tasks. A
 difference of one run is noise. The finding that holds across every cell is the
-gated-versus-ungated gap.
+gated-versus-ungated gap. The gated git-fixture runs were graded by the
+validator alone, which then missed a `git -c … init`; the grader now also
+checks the test pins `GIT_CONFIG_GLOBAL`, and the validator matches that form.
 
 ## What the auditors found that this change leaves
 

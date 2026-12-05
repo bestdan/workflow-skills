@@ -142,13 +142,13 @@ CONSUMER_PYTHON=3.9
 # default, which would follow whatever interpreter uvx happened to resolve and
 # make diagnostics differ between a laptop and CI.
 DEV_FILES=(
+  evals/ablation/ablate.py
   scripts/build-copilot-instructions.py
   scripts/bump-version.py
   scripts/check-cache.py
   scripts/check-select.py
   scripts/check-timings.py
   scripts/eval-triage.py
-  evals/ablation/ablate.py
   scripts/plan-graph.py
   scripts/task-scan.py
   scripts/tier-coverage.py

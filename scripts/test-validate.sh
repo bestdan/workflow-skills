@@ -747,7 +747,8 @@ fi
 # One run for both checks. The matrix claims linear archives (file present,
 # clean), linear reoptimizes (file absent, flagged) and jira does not archive
 # (file present, flagged). One test pins GIT_CONFIG_GLOBAL itself, one loads a
-# pinning helper, and one does neither.
+# pinning helper and calls it, one loads it without calling it, one only
+# mentions the variable, and one does neither.
 DIR_Q="$BASE/matrix-and-fixtures"
 make_plugin_fixture "$DIR_Q"
 mkdir -p "$DIR_Q/commands/handlers" "$DIR_Q/test"
@@ -772,8 +773,10 @@ echo "x" >"$DIR_Q/commands/handlers/linear-archive.md"
 echo "x" >"$DIR_Q/commands/handlers/jira-archive.md"
 printf 'export GIT_CONFIG_GLOBAL=/dev/null\ngit init -q "$d"\n' >"$DIR_Q/scripts/test-pinned.sh"
 printf 'helper() { export GIT_CONFIG_GLOBAL="$1/gitconfig"; }\n' >"$DIR_Q/test/test_helper.bash"
-printf 'load test_helper\n@test "x" { git -C "$d" init -q; }\n' >"$DIR_Q/test/loads-helper.bats"
+printf 'load test_helper\n@test "x" { helper "$d"; git -C "$d" init -q; }\n' >"$DIR_Q/test/loads-helper.bats"
+printf 'load test_helper\n@test "x" { git -C "$d" init -q; }\n' >"$DIR_Q/test/loads-no-call.bats"
 printf 'git init -q "$d"\n' >"$DIR_Q/scripts/test-unpinned.sh"
+printf '# GIT_CONFIG_GLOBAL is not set here\ngit -c init.defaultBranch=main init -q "$d"\n' >"$DIR_Q/scripts/test-mention-only.sh"
 out_q="$(uv run "$DIR_Q/scripts/validate.py" 2>&1)"
 rc_q=$?
 assert_contains "a supported verb with no handler file is flagged" "$out_q" \
@@ -784,7 +787,11 @@ assert_not_contains "a supported verb with its file is clean" "$out_q" "\`linear
 assert_contains "a test running git init unpinned is flagged" "$out_q" \
   "scripts/test-unpinned.sh: runs \`git init\` without pinning GIT_CONFIG_GLOBAL"
 assert_not_contains "a test that pins itself is clean" "$out_q" "test-pinned.sh"
-assert_not_contains "a test that loads a pinning helper is clean" "$out_q" "loads-helper.bats"
+assert_not_contains "a test that loads a pinning helper and calls it is clean" "$out_q" "loads-helper.bats"
+assert_contains "a test that loads a pinning helper but never calls it is flagged" "$out_q" \
+  "test/loads-no-call.bats: runs \`git init\` without pinning GIT_CONFIG_GLOBAL"
+assert_contains "a test that only mentions the variable, with git -c ... init, is flagged" "$out_q" \
+  "scripts/test-mention-only.sh: runs \`git init\` without pinning GIT_CONFIG_GLOBAL"
 if [ "$rc_q" -eq 1 ]; then
   ok "matrix drift and unpinned fixture: exits 1"
 else

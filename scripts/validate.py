@@ -377,7 +377,7 @@ for a in agent_files:
 # stale ${CLAUDE_PLUGIN_ROOT}/<path> reference surfaces as "file not found" in
 # a user's session and is otherwise invisible to CI.
 BARE_ASSET_RUN_RE = re.compile(
-    r"\b(?:python3|bash|uv run)\s+\"?commands/handlers/assets/"
+    r"\b(?:python3|bash|sh|uv run)(?:\s+-\S+)*\s+[\"']?commands/handlers/assets/"
 )
 plugin_root_ref_files = sorted(
     [
@@ -858,32 +858,72 @@ if MATRIX_DOC.exists():
 # --- git fixtures in tests pin the global config ---
 # A `git init` fixture otherwise inherits the developer's global config: a
 # machine-wide core.hooksPath whose pre-commit refuses commits to main makes
-# the suite pass in CI and fail on a laptop. A test passes if it names
-# GIT_CONFIG_GLOBAL itself or loads/sources a helper that exports it.
-GIT_INIT_RE = re.compile(r"\bgit\b(?:\s+-C\s+\S+)?\s+init\b")
+# the suite pass in CI and fail on a laptop. A test passes if it assigns
+# GIT_CONFIG_GLOBAL itself, or loads/sources a helper that exports it and
+# reaches the export: at source time when the helper exports at top level,
+# otherwise by calling the function that exports it (or one that calls it).
+GIT_INIT_RE = re.compile(
+    r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+init\b"
+    r"|[\"']git[\"']\s*,(?:\s*[^,\]\n]+,){0,4}\s*[\"']init[\"']"
+)
+GIT_PIN_RE = re.compile(r"(?<!unset )GIT_CONFIG_GLOBAL\b[\"']?\]?\s*[=:]")
+SHELL_FUNC_RE = re.compile(r"^(\w+)\(\)\s*\{")
 test_files = [
     p
     for pattern in ("scripts/test-*.sh", "scripts/test_*.py", "test/*.bats")
     for p in sorted(ROOT.glob(pattern))
 ]
-pin_helpers = [
-    p.stem
+
+
+def _pin_entry(helper: Path) -> set[str] | None:
+    """Names a test must call to reach the helper's GIT_CONFIG_GLOBAL export;
+    None when the export runs at source time."""
+    func: str | None = None
+    pinning: set[str] = set()
+    calls: dict[str, list[str]] = {}
+    for line in helper.read_text().splitlines():
+        m = SHELL_FUNC_RE.match(line)
+        if m:
+            func = m.group(1)
+            calls[func] = []
+        if "export GIT_CONFIG_GLOBAL" in line:
+            if func is None:
+                return None
+            pinning.add(func)
+        elif func is not None and not m:
+            calls[func].append(line)
+        if func is not None and line.rstrip().endswith("}"):
+            func = None
+    callers = {
+        f
+        for f, body in calls.items()
+        for n in pinning
+        for b in body
+        if re.search(rf"\b{n}\b", b)
+    }
+    return pinning | callers
+
+
+pin_helpers = {
+    p.stem: _pin_entry(p)
     for pattern in ("test/*.bash", "scripts/lib/*.sh")
     for p in ROOT.glob(pattern)
     if "export GIT_CONFIG_GLOBAL" in p.read_text()
-]
+}
 for t in test_files:
     text = t.read_text()
-    if not GIT_INIT_RE.search(text) or "GIT_CONFIG_GLOBAL" in text:
+    if not GIT_INIT_RE.search(text) or GIT_PIN_RE.search(text):
         continue
     if any(
-        re.search(rf"(load|source|\.)\s+\S*{re.escape(h)}", text) for h in pin_helpers
+        re.search(rf"(load|source|\.)\s+\S*{re.escape(h)}", text)
+        and (entry is None or any(re.search(rf"\b{e}\b", text) for e in entry))
+        for h, entry in pin_helpers.items()
     ):
         continue
     err(
         rel(t),
         "runs `git init` without pinning GIT_CONFIG_GLOBAL — set it to /dev/null or "
-        "a fixture gitconfig (or load test/test_helper.bash), so a developer's "
+        "a fixture gitconfig (or load test/test_helper.bash and call setup_test), so a developer's "
         "global hooks cannot leak into the fixture",
     )
 
@@ -905,7 +945,7 @@ if REVIEWERS.is_dir():
     }
     for f in sorted(REVIEWERS.glob("*.md")):
         for n, line in enumerate(f.read_text().splitlines(), 1):
-            if not line.startswith('"Bash('):
+            if not line.lstrip().startswith('"Bash('):
                 continue
             for m in POINTER_ARG_RE.finditer(line):
                 arg = m.group(1)

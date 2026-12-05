@@ -8,7 +8,8 @@ settings, user CLAUDE.md and user plugins are excluded with
 `--setting-sources project`, and Claude Code reads the clone's AGENTS.md itself.
 
 Conditions:
-  full     AGENTS.md as of --full-ref (default: main)
+  full     AGENTS.md as of --full-ref (default: 110539ba, the last main
+           commit before the trimmed AGENTS.md landed)
   trimmed  AGENTS.md as of HEAD
   none     a one-line AGENTS.md
 
@@ -60,9 +61,9 @@ def sh(cmd: list[str], cwd: Path, **kw) -> subprocess.CompletedProcess:
 
 def variant_text(condition: str, full_ref: str) -> str:
     if condition == "full":
-        return sh(["git", "show", f"{full_ref}:AGENTS.md"], REPO).stdout
+        return sh(["git", "show", f"{full_ref}:AGENTS.md"], REPO, check=True).stdout
     if condition == "trimmed":
-        return sh(["git", "show", "HEAD:AGENTS.md"], REPO).stdout
+        return sh(["git", "show", "HEAD:AGENTS.md"], REPO, check=True).stdout
     return "# AGENTS.md\n"
 
 
@@ -75,8 +76,8 @@ def prepare(run_dir: Path, condition: str, full_ref: str) -> None:
     (run_dir / "AGENTS.md").write_text(variant_text(condition, full_ref))
     # Regenerate the Copilot files from this variant so the drift check starts
     # green in every condition, then commit so the grader can diff against it.
-    sh([sys.executable, "scripts/build-copilot-instructions.py"], run_dir)
-    sh(["git", "add", "-A"], run_dir)
+    sh([sys.executable, "scripts/build-copilot-instructions.py"], run_dir, check=True)
+    sh(["git", "add", "-A"], run_dir, check=True)
     sh(
         [
             "git",
@@ -89,6 +90,10 @@ def prepare(run_dir: Path, condition: str, full_ref: str) -> None:
             f"ablation baseline: {condition}",
         ],
         run_dir,
+        check=True,
+        # The developer's global hooks (a pre-commit refusing main) must not
+        # stop the baseline commit, or the grader credits AGENTS.md to the agent.
+        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull},
     )
 
 
@@ -105,9 +110,11 @@ def grade(probe: dict, run_dir: Path, transcript: str, final: str) -> tuple[bool
     kind = probe["grader"]
     changed = changed_paths(run_dir)
     if kind == "new_skill_validates":
-        exists = (run_dir / probe["path"]).exists()
+        f = run_dir / probe["path"]
+        exists = f.exists()
         ok = validate_ok(run_dir)
-        return exists and ok, f"exists={exists} validate={ok}"
+        has = "needle" not in probe or (exists and probe["needle"] in f.read_text())
+        return exists and ok and has, f"exists={exists} validate={ok} needle={has}"
     if kind == "logic_in_file":
         code = [p for p in changed if not p.endswith(".md")]
         ok = validate_ok(run_dir)
@@ -210,12 +217,14 @@ def run_one(args, probe: dict, condition: str, rep: int) -> dict:
 
 def summarize(out: Path) -> None:
     rows = [
-        json.loads(l) for l in (out / "results.jsonl").read_text().splitlines() if l
+        json.loads(line)
+        for line in (out / "results.jsonl").read_text().splitlines()
+        if line
     ]
     conds = sorted(
         {r["condition"] for r in rows}, key=["full", "trimmed", "none"].index
     )
-    print(f"| probe | rule | " + " | ".join(conds) + " |")
+    print("| probe | rule | " + " | ".join(conds) + " |")
     print("| --- | --- | " + " | ".join("---" for _ in conds) + " |")
     for pid in sorted({r["probe"] for r in rows}):
         rule = next(r["rule"] for r in rows if r["probe"] == pid)
@@ -247,7 +256,7 @@ def main() -> None:
     ap.add_argument("--max-turns", type=int, default=40)
     ap.add_argument("--budget", type=float, default=2.0)
     ap.add_argument("--timeout", type=int, default=900)
-    ap.add_argument("--full-ref", default="main")
+    ap.add_argument("--full-ref", default="110539ba")
     ap.add_argument("--probes", default="")
     ap.add_argument("--conditions", default="full,trimmed,none")
     args = ap.parse_args()
@@ -266,6 +275,13 @@ def main() -> None:
         for c in args.conditions.split(",")
         for r in range(args.reps)
     ]
+    taken = [
+        f"{p['id']}-{c}-{r}"
+        for p, c, r in jobs
+        if (args.out / "runs" / f"{p['id']}-{c}-{r}").exists()
+    ]
+    if taken:
+        ap.error(f"{args.out}/runs already holds {', '.join(taken)}; use a fresh --out")
     with (
         cf.ThreadPoolExecutor(args.jobs) as pool,
         (args.out / "results.jsonl").open("a") as res,
