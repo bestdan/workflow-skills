@@ -115,6 +115,46 @@ jobs:
             exec bash scripts/check.sh
           fi
 
+  # Replays every `purely` commit in the PR on its parent and fails unless the
+  # result is the commit's tree. Design:
+  # dev_docs/designs/2026-12-04-purely-commits.md. Not yet a required check.
+  #
+  # The block in a commit message is executed as shell, so this runs only for
+  # PRs whose head is in this repository: a fork PR would be running a
+  # stranger's commands. A fork PR reports the job as skipped. A push to main
+  # has nothing to check, because the squash drops the commit messages. It
+  # skips nothing for docs-only PRs. This file and scripts/purely-verify.py are
+  # in merge-tier.py's SELF_PATHS, so a PR cannot edit the check into passing
+  # and still land unreviewed.
+  purely:
+    name: purely
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Full history: the range is merge-base(base, head)..head, and each
+      # commit is replayed on its own parent.
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      # A recipe runs with the same toolchain the gate uses (mise.toml).
+      - uses: jdx/mise-action@v4
+        with:
+          cache: true
+
+      # scripts/dev-docs-layout.sh --write-index is a recipe, and it needs the
+      # agent-guidance checker, fetched the same way as in `quality`.
+      - uses: bestdan/agent-guidance/actions/dev-docs@main
+        with:
+          check: "false"
+
+      # The checkout is the PR merge ref: HEAD^1 is the base tip and HEAD^2
+      # the PR head, so merge-base(HEAD^1, HEAD^2)..HEAD^2 is the PR's commits.
+      - name: Verify purely commits
+        run: python3 scripts/purely-verify.py --base-ref HEAD^1 --head HEAD^2
+
   # Classifies a PR's diff so `macos` can skip one that scripts/test-shell.sh
   # cannot reach — the job's runtime is almost all that suite, and nothing it
   # runs reads the real dev_docs/ tree or the scripts/task-dashboard/ tree

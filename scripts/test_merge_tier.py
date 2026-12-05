@@ -263,6 +263,8 @@ class TierTests(unittest.TestCase):
             "scripts/land-pr.py",
             "scripts/co-review-evidence.py",
             "scripts/co-review-stamp.py",
+            ".github/workflows/ci.yml",
+            "scripts/purely-verify.py",
         ):
             self.assert_human(
                 self.run_tier(pr(files=[(path, 1, 0)])),

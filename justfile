@@ -33,6 +33,10 @@ fmt:
     @files=""; for file in $(git ls-files --cached --others --exclude-standard '*.sh' '*.bash'); do [ ! -f "$file" ] || files="$files $file"; done; [ -z "$files" ] || shfmt -i 2 -ci -bn -w $files
     @files=""; for file in $(git ls-files --cached --others --exclude-standard '*.bats'); do [ ! -f "$file" ] || files="$files $file"; done; [ -z "$files" ] || shfmt -ln bats -i 2 -ci -bn -w $files
 
+# Replay each `purely` commit on this branch and compare trees (as CI's `purely` job).
+purely base="origin/main":
+    python3 scripts/purely-verify.py --base-ref "$1"
+
 # Check Bash syntax, formatting, and ShellCheck findings.
 lint-shell:
     scripts/lint-shell.sh

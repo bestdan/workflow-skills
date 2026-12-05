@@ -146,6 +146,7 @@ DEV_FILES=(
   scripts/check-timings.py
   scripts/eval-triage.py
   scripts/plan-graph.py
+  scripts/purely-verify.py
   scripts/task-scan.py
   scripts/tier-coverage.py
   scripts/validate.py

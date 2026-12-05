@@ -82,6 +82,10 @@ SELF_PATHS = (
     "scripts/land-pr-shadow.sh",
     "scripts/co-review-evidence.py",
     "scripts/co-review-stamp.py",
+    # The `purely` check and the job that runs it: a PR that edits either
+    # could make its own check pass (dev_docs/designs/2026-12-04-purely-commits.md).
+    ".github/workflows/ci.yml",
+    "scripts/purely-verify.py",
 )
 # Title types that cut a release in this plugin (.github/workflows/release.yml).
 RELEASING_TYPES = ("feat", "fix", "perf")
