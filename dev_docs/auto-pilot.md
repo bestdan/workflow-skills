@@ -85,8 +85,9 @@ things deliberately _not_ built.
   spend less Claude quota, a run can send each task's implementation to a CAO
   worker (Codex or Antigravity through `scripts/cao-coder.sh`) and turn
   co-review down. That is a run profile, not a second delivery loop: the CAO
-  wrapper is an ordinary `orchestrate-coders` custom coder, `/deliver-task` is
-  unchanged, a flat task list is a plan directory with no `is_blocked_by` edges
+  wrapper is an ordinary `orchestrate-coders` custom coder, `/deliver-task`
+  keeps its delivery flow and gains only an opt-in `--run-state` reserve gate
+  and the less-claude coder routing, a flat task list is a plan directory with no `is_blocked_by` edges
   read by the existing plan adapter, and pause and resume are the existing
   rate-window machinery. A dedicated `cao-run` loop that bypassed
   `/deliver-task` was rejected: implementation is offloaded either way and

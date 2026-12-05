@@ -146,10 +146,10 @@ fast_skips=(
 # --base classifies <ref>..HEAD with scripts/ci-docs-only.sh and, only on an
 # exact `docs_only=true` line, skips the shell/bats suites entirely — their
 # `dev_docs` references are fixture paths under mktemp, so a diff confined to
-# the real dev_docs/ tree cannot regress them. The one exception is
-# pair scripts/test-handoffs-untracked.sh and scripts/test-tasks-untracked.sh,
-# which read the tracked dev_docs/.handoffs/ and dev_docs/tasks/ and so always run; a new harness that reads the
-# real dev_docs/ tree must join that exemption in the test loop below. Anything else — a non-docs-only diff, an unknown ref, or the
+# the real dev_docs/ tree cannot regress them. The exceptions are
+# scripts/test-handoffs-untracked.sh and scripts/test-tasks-untracked.sh,
+# which read the tracked dev_docs/.handoffs/ and dev_docs/tasks/ and so
+# always run; a new harness that reads the real dev_docs/ tree must join that exemption in the test loop below. Anything else — a non-docs-only diff, an unknown ref, or the
 # classifier exiting non-zero — runs the full gate; this flag only ever
 # narrows the gate on positive evidence, never on the absence of a reason not
 # to. Combined with --fast: docs-only skips take precedence (they are the
