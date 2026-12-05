@@ -120,6 +120,29 @@ class EvidenceTests(unittest.TestCase):
         self.fake.comments.append({"id": 7, "login": "someone", "body": body})
         self.assertEqual(self.read()[0], 3)
 
+    def test_the_repo_owners_record_is_read(self):
+        # The owner ran the round; a bot account is landing it (#1664).
+        body = stamp_mod.stamp_body(HEAD_A, "x", record())
+        self.fake.comments.append({"id": 7, "login": REPO.split("/")[0], "body": body})
+        code, out, _ = self.read()
+        self.assertEqual((code, json.loads(out)), (0, record()))
+
+    def test_own_record_for_the_head_wins_over_the_owners_stale_one(self):
+        owner = REPO.split("/")[0]
+        stale = stamp_mod.stamp_body(HEAD_B, "x", record(head=HEAD_B))
+        self.fake.comments.append({"id": 5, "login": owner, "body": stale})
+        self.write(record(unresolved_findings=0))
+        code, out, _ = self.read()
+        self.assertEqual((code, json.loads(out)), (0, record(unresolved_findings=0)))
+
+    def test_the_owners_record_counts_when_own_stamp_is_for_another_head(self):
+        self.write(record(head=HEAD_B), head=HEAD_B)
+        owner = REPO.split("/")[0]
+        body = stamp_mod.stamp_body(HEAD_A, "x", record())
+        self.fake.comments.append({"id": 9999, "login": owner, "body": body})
+        code, out, _ = self.read()
+        self.assertEqual((code, json.loads(out)), (0, record()))
+
     def test_an_unreadable_record_is_exit_1(self):
         body = (
             stamp_mod.stamp_body(HEAD_A, "x")
