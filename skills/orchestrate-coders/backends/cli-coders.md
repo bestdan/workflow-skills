@@ -95,15 +95,17 @@ needs an Antigravity login and network (run unsandboxed). Five hard rules:
   piped stdin (verified on agy 1.5.24), so `cat spec | agy -p …` answers
   `NO INPUT` and writes nothing. co-review's agy reviewer passes its input the
   same way.
-- Guard against empty input: an agy prompt with nothing to work on can resume
-  a **prior conversation** and work on stale code with full confidence. Keep
-  the `[ -s "<dir>/.packet-spec.md" ] &&` guard, and the prompt's `NO INPUT`
-  instruction for a missing or empty spec.
+- Guard against empty input: an agy run with no real input does not fail
+  cleanly. It goes looking for the input it was promised, in its conversation
+  store and the filesystem, and can time out (co-review's
+  [`reviewers/agy.md`](../../co-review/reviewers/agy.md)). Keep the
+  `[ -s "<dir>/.packet-spec.md" ] &&` guard so a missing or empty spec never
+  launches agy, and keep the prompt's `NO INPUT` instruction as a backstop.
 - **Tell it not to run commands.** Headless agy cannot ask for the `command`
   permission, so an attempt to run the spec's verify command is auto-denied
   and the whole run ends `no output produced`, with no report and no
   `PACKET_COMPLETE:` line. The orchestrator runs the verify command anyway
-  (step 5).
+  (shared contract step 5 above).
 - Pin `--model` (default `"Gemini 4 Hydrogen (High)"`, the one agy model on every plan; the `agy:<model>` suffix
   overrides) so the coder identity doesn't drift between runs.
 
