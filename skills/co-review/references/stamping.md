@@ -146,4 +146,5 @@ the intended failure mode. Read it back with
 `scripts/co-review-evidence.py --repo <owner>/<name> --pr <n> --head <sha>`,
 which prints the record or exits 3 when there is none for that head. It reads
 the calling account's stamp and the repo owner's, so a round the owner ran
-still counts when a bot account lands the PR.
+still counts when a bot account lands the PR. On an org-owned repo only the
+calling account's stamp counts.

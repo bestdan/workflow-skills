@@ -45,7 +45,7 @@ def trusted_logins(repo):
     """Whose stamps count: this account's, then the repo owner's.
 
     The owner runs co-review on some machines while a bot account lands on
-    others, so a round's stamp may carry either login (#1664). An org owns no
+    others, so a round's stamp may carry either login. An org owns no
     comments, so for an org repo only this account's stamp counts.
     """
     viewer = stamp.viewer_login()

@@ -121,19 +121,29 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(self.read()[0], 3)
 
     def test_the_repo_owners_record_is_read(self):
-        # The owner ran the round; a bot account is landing it (#1664).
+        # The owner ran the round; a bot account is landing it.
         body = stamp_mod.stamp_body(HEAD_A, "x", record())
         self.fake.comments.append({"id": 7, "login": REPO.split("/")[0], "body": body})
         code, out, _ = self.read()
         self.assertEqual((code, json.loads(out)), (0, record()))
 
-    def test_own_record_for_the_head_wins_over_the_owners_stale_one(self):
+    def test_own_record_for_the_head_wins_over_the_owners(self):
         owner = REPO.split("/")[0]
-        stale = stamp_mod.stamp_body(HEAD_B, "x", record(head=HEAD_B))
-        self.fake.comments.append({"id": 5, "login": owner, "body": stale})
+        theirs = stamp_mod.stamp_body(HEAD_A, "x", record(unresolved_findings=3))
+        self.fake.comments.append({"id": 5, "login": owner, "body": theirs})
         self.write(record(unresolved_findings=0))
         code, out, _ = self.read()
         self.assertEqual((code, json.loads(out)), (0, record(unresolved_findings=0)))
+
+    def test_the_owners_login_matches_whatever_case_the_repo_is_typed_in(self):
+        owner, name = REPO.split("/")
+        body = stamp_mod.stamp_body(HEAD_A, "x", record())
+        self.fake.comments.append({"id": 7, "login": owner, "body": body})
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["--repo", f"{owner.upper()}/{name}", "--pr", str(PR), "--head", HEAD_A]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = reader_mod.main(argv)
+        self.assertEqual((code, json.loads(out.getvalue())), (0, record()))
 
     def test_the_owners_record_counts_when_own_stamp_is_for_another_head(self):
         self.write(record(head=HEAD_B), head=HEAD_B)

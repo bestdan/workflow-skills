@@ -215,7 +215,10 @@ def own_stamps(repo, pr, login):
         except json.JSONDecodeError as exc:
             raise StampError(f"unreadable comment listing: {exc}") from exc
         body = c.get("body") or ""
-        if c.get("login") == login and body.lstrip().startswith(MARKER_PREFIX):
+        # Logins are case-insensitive on GitHub; one typed in `--repo` may
+        # not match the API's spelling.
+        author = (c.get("login") or "").lower()
+        if author == login.lower() and body.lstrip().startswith(MARKER_PREFIX):
             stamps.append(c)
     stamps.sort(key=lambda c: c["id"])
     return stamps
