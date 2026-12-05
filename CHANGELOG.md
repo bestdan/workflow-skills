@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.248.3] - 2026-12-05
+
+### Fixes
+
+- hold a shadow PR on a check created after its comment [#1662] (#1708) (17ceb100)
+
 ## [2.248.2] - 2026-12-05
 
 ### Fixes
