@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.248.5] - 2026-12-05
+
+### Fixes
+
+- count a follow-up only when it says it fixes the PR [#1667] (#1711) (a0deb362)
+
 ## [2.248.4] - 2026-12-05
 
 ### Fixes
