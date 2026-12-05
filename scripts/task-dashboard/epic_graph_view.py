@@ -3,7 +3,7 @@ initiative's epics as cards, and one epic's open tasks as a top-down blocking
 graph drawn in inline SVG.
 
 dev_docs/designs/2026-11-30-epic-blocking-graph.md is the spec, except that
-each level is its own page; the facts come from epic_initiatives.build() and
+each level is its own page; the facts come from jira_themes.build() and
 epic_graph.build(), and this module only draws them.
 
 With no parameters the page shows the initiative cards, grouped by the
@@ -31,10 +31,11 @@ from urllib.parse import urlencode
 
 import epic_graph
 import epic_graph_layout
-import epic_initiatives
 import icons
 import include
+import jira_themes
 import score
+import themes
 import views
 
 _e = html.escape
@@ -98,7 +99,7 @@ def _clip(text: str, width: int) -> str:
 def render(m: views.Mirror, inc: include.Include) -> str:
     if not inc.has(views.TICKETS):
         return views._lane("initiatives", None, [], "", views.TICKETS, inc)
-    model = epic_initiatives.build(m)
+    model = jira_themes.build(m)
     window = model["done_window_days"]
     groups = _groups(model)
     asked = _param(m.query, "initiative")
@@ -129,10 +130,8 @@ def render(m: views.Mirror, inc: include.Include) -> str:
 def _groups(model: dict[str, Any]) -> list[dict[str, Any]]:
     """The overview's cards: each initiative, most open tasks first, then the
     epics no initiative holds as one more group under NO_INITIATIVE."""
-    groups = sorted(
-        model["initiatives"], key=lambda i: (-epic_initiatives.open_tasks(i), i["key"])
-    )
-    unattached = model["unattached"]["epics"]
+    groups = sorted(model["themes"], key=lambda i: (-themes.open_tasks(i), i["key"]))
+    unattached = model["unattached"]["works"]
     if unattached:
         groups.append(
             {
@@ -141,7 +140,7 @@ def _groups(model: dict[str, Any]) -> list[dict[str, Any]]:
                 "status": None,
                 "priority": None,
                 "ignored": False,
-                "epics": unattached,
+                "works": unattached,
             }
         )
     return groups
@@ -171,11 +170,11 @@ def _visible(
         if g["ignored"]:
             hidden += 1
             continue
-        epics = _unignored(g["epics"])
-        hidden += len(g["epics"]) - len(epics)
-        if g["epics"] and not epics:
+        epics = _unignored(g["works"])
+        hidden += len(g["works"]) - len(epics)
+        if g["works"] and not epics:
             continue
-        out.append({**g, "epics": epics})
+        out.append({**g, "works": epics})
     return out, hidden
 
 
@@ -222,7 +221,7 @@ def _find_epic(
 ) -> "tuple[dict[str, Any], dict[str, Any]] | None":
     """The epic and the group holding it: the asked group first, then any."""
     for group in sorted(groups, key=lambda g: g["key"] != asked):
-        for e in group["epics"]:
+        for e in group["works"]:
             if e["key"] == key:
                 return group, e
     return None
@@ -266,7 +265,7 @@ def _overview(
         if hidden:
             return '<p class="empty">Every initiative here is ignored.</p>'
         return '<p class="empty">The mirror holds no epic.</p>'
-    scale = max(_rollup(g["epics"])["total"] for g in groups)
+    scale = max(_rollup(g["works"])["total"] for g in groups)
     kept = _kept(m.query, "initiative", "epic")
     out = []
     for title, members in _by_space(m.cfg["initiatives"], groups):
@@ -314,7 +313,7 @@ def _ini_card(
     kept: list[tuple[str, str]],
 ) -> str:
     key = g["key"]
-    r = _rollup(g["epics"])
+    r = _rollup(g["works"])
     to_epic = _epic_href(m.query, g)
     none = key == NO_INITIATIVE
     if none:
@@ -324,7 +323,7 @@ def _ini_card(
         meta = f"{_ext(_jira(m, key), _e(key), REF)}{_pill(g['status'])}"
         control = _ignore_button(key, g["ignored"], "initiative")
         item = _item(key)
-    shown = g["epics"][:INI_EPICS_SHOWN]
+    shown = g["works"][:INI_EPICS_SHOWN]
     dim = ' class="ignored"'
     rows = "".join(
         f"<li{dim if e['ignored'] else ''}>"
@@ -333,14 +332,14 @@ def _ini_card(
         f"{_icon('open')}{e['open']}</span></li>"
         for e in shown
     )
-    more = len(g["epics"]) - len(shown)
+    more = len(g["works"]) - len(shown)
     if more:
         rows += f'<li class="note">+{more} more</li>'
     epics = f'<ul class="eg-ini-epics">{rows}</ul>' if rows else ""
     cls = "eg-none" if none else _priority_class(g["priority"])
     ignored = " ignored" if g["ignored"] else ""
     bits = [key, g["summary"]] + [
-        b for e in g["epics"] for b in (e["key"], e["summary"])
+        b for e in g["works"] for b in (e["key"], e["summary"])
     ]
     n = r["epics"]
     lead = _stat("epics", n, f"{n} epic{'s' if n != 1 else ''}", "epics")
@@ -357,15 +356,15 @@ def _ini_card(
 def _initiative_page(
     m: views.Mirror, g: dict[str, Any], window: int, show: bool = False
 ) -> str:
-    epics = g["epics"] if show else _unignored(g["epics"])
+    epics = g["works"] if show else _unignored(g["works"])
     back = _href(_kept(m.query, "initiative", "epic"))
     out = [
         f'<p class="eg-back"><a href="{_e(back)}">← All initiatives</a></p>',
         _initiative_head(m, g),
-        _toggle(m, len(g["epics"]) - len(epics), show),
+        _toggle(m, len(g["works"]) - len(epics), show),
     ]
     if not epics:
-        if g["epics"]:
+        if g["works"]:
             out.append('<p class="empty">Every epic under it is ignored.</p>')
         else:
             out.append('<p class="empty">The mirror places no epic under it.</p>')

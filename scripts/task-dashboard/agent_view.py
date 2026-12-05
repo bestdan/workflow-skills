@@ -38,7 +38,7 @@ count from today); and in Plan `plan`, the live plan less its entries, with
 `counts` of its entries per state, or null when none is live, and then
 `no_plan`, the page's line saying so and how to make one.
 
-`initiatives` is one initiative's epics (epic_initiatives.py): the one
+`initiatives` is one initiative's epics (jira_themes.py): the one
 `initiative` names, else the one with the most open epic tasks. Each epic is a
 lane, largest open work first, carrying its `epic` summary (counts, chain
 depth, `waits_on`, `cyclic`) and its `levels`, the graph's rows of keys from
@@ -47,7 +47,7 @@ stubs, each with `state` (ready, in_progress, blocked or stub), `depth`,
 `level`, `unlocks`, `blockers` and `ignored`; ignored tasks stay in, as on the
 page. `notes` carry the `initiative`, every initiative's key with its open
 task count (`initiatives`), `unattached` (the epics no initiative holds: their
-count and summaries) and `done_window_days`.
+`count` and their summaries as `works`) and `done_window_days`.
 """
 
 import json
@@ -58,14 +58,15 @@ from typing import Any, Callable
 import fleet_now
 import fleet_tabs
 import fleet_views
-import epic_initiatives
 import github_fleet
 import include
+import jira_themes
 import needs
 import overlay
 import score
 import server
 import sync
+import themes
 import view_model
 import views
 import workstreams
@@ -508,29 +509,29 @@ def _summary(epic: dict[str, Any]) -> dict[str, Any]:
 
 
 def _epic_graph(ctx: "Ctx") -> list[dict[str, Any]]:
-    model = epic_initiatives.build(ctx.mirror())
-    chosen = epic_initiatives.select(model, ctx.initiative)
+    model = jira_themes.build(ctx.mirror())
+    chosen = themes.select(model, ctx.initiative)
     if chosen is None and ctx.initiative is not None:
-        known = ", ".join(i["key"] for i in model["initiatives"]) or "none"
+        known = ", ".join(i["key"] for i in model["themes"]) or "none"
         raise ViewError(
             f"no initiative {ctx.initiative!r} in the mirror; initiatives: {known}"
         )
     unattached = model["unattached"]
     ctx.notes.update(
-        initiative=chosen and {k: v for k, v in chosen.items() if k != "epics"},
+        initiative=chosen and {k: v for k, v in chosen.items() if k != "works"},
         initiatives=[
             {"key": i["key"], "summary": i["summary"],
-             "open": epic_initiatives.open_tasks(i)}
-            for i in model["initiatives"]
+             "open": themes.open_tasks(i)}
+            for i in model["themes"]
         ],
         unattached={
             "count": unattached["count"],
-            "epics": [_summary(e) for e in unattached["epics"]],
+            "works": [_summary(e) for e in unattached["works"]],
         },
         done_window_days=model["done_window_days"],
     )  # fmt: skip
     out = []
-    for epic in chosen["epics"] if chosen else []:
+    for epic in chosen["works"] if chosen else []:
         graph = epic["graph"]
         items = [graph_item(ctx.cfg, n, epic["key"]) for n in graph["nodes"]]
         out.append(
