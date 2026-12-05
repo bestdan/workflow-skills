@@ -145,7 +145,7 @@ class RevertTests(Base):
             "title": rl.revert_title(7, "feat(x): thing"),
             "body": "",
         }
-        self.assertEqual(audit.follow_ups(original, [original, revert]), [revert])
+        self.assertEqual(audit.follow_ups(original, [original, revert]), ([revert], []))
 
     def test_files_not_yet_computed_are_read_again(self):
         self.fake.empty_reads = 2

@@ -5,7 +5,7 @@ The undo for a bad landing is a revert PR and the next release. This opens it
 through GitHub's `revertPullRequest` mutation, the one behind the Revert
 button, so no local checkout is needed. The revert PR is titled
 `fix: revert #<pr> (<original title>)`: the `fix` type makes it release, and
-the bare `#<pr>` is what `merge-audit.py`'s follow-up rule matches.
+`revert #<pr>` is what `merge-audit.py`'s follow-up rule matches.
 
 Before opening it, the PR must be merged with a merge commit. A merge commit
 without the `Landed-by: land-pr.sh` trailer is reverted all the same, with a

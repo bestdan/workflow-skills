@@ -374,6 +374,34 @@ class ShadowTests(Base):
         self.assertNotIn("follow-up #14", text)  # cites #100, not #10
         self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=1/30")
 
+    def test_only_a_citation_that_links_the_pr_is_a_follow_up(self):
+        landed = pr(10, "2026-11-02T10:00:00Z")
+        cites = [
+            ("fix(scripts): a", "Fixes #10.", True),
+            ("fix(scripts): b", "Follow-up to #10: the wording.", True),
+            ("fix(scripts): c", "A regression from #10.", True),
+            ("fix(scripts): d", "Reverts bestdan/workflow-skills#10", True),
+            ("revert: tidy", "Undo #10.", True),
+            ("fix(scripts): e", "Same approach as #10.", False),
+            ("fix(scripts): f", "See #10 for background.", False),
+        ]
+        for title, body, counted in cites:
+            with self.subTest(body):
+                self.fake.prs = [
+                    landed,
+                    pr(11, "2026-11-03T10:00:00Z", title=title, body=body),
+                ]
+                self.fake.comments = {10: [lander_comment("yes", sha(10), [])]}
+                _, lines = self.run_audit("--mode", "shadow")
+                text = "\n".join(lines)
+                if counted:
+                    self.assertIn("    follow-up #11", text)
+                    self.assertNotIn("mention #11", text)
+                else:
+                    self.assertNotIn("follow-up #11", text)
+                    self.assertIn("    mention #11", text)
+                    self.assertIn("not counted", text)
+
     def test_a_judged_head_missing_from_the_commits_is_said_and_still_counted(self):
         self.fake.prs = [pr(40, "2026-11-02T10:00:00Z")]
         self.fake.comments = {40: [lander_comment("yes", "b" * 40, ["checks green"])]}
@@ -717,6 +745,18 @@ class BackfillTests(Base):
                 "    follow-up #80: fix(scripts): undo",
             ),
             (
+                "a fix that only mentions it is clean, and listed",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(head, "fix: tidy")],
+                "Same approach as #70.",
+                None,
+                "clean=1 owner-call=0 unknown=0 would-land=1/30",
+                "    mention #80 merged 2026-11-04: fix(scripts): undo"
+                " (cites it without saying it fixes or reverts it; not counted)",
+            ),
+            (
                 "no co-review success on the merged head",
                 "scripts/a.py",
                 "pending",
@@ -770,7 +810,7 @@ class BackfillTests(Base):
                             80,
                             "2026-11-04T10:00:00Z",
                             title="fix(scripts): undo",
-                            body="Fixes #70.",
+                            body=follow if isinstance(follow, str) else "Fixes #70.",
                         )
                     )
                 self.fake.files = {
