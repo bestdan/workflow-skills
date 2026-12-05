@@ -38,11 +38,15 @@ Three modes, all read-only:
   A check the comment did not name (one created after it, or one that was
   green then and has since failed) holds the PR when it is not green now.
   For each would-land PR it lists the commits pushed after the head that
-  comment judged, and every fix or revert PR merged within 7 days that cites
-  it by number. A follow-up is found by its Conventional Commit title
-  (`fix:` or `revert:`) and a bare `#N`, so a revert made with GitHub's Revert
-  button needs retitling as `revert: ...` to be counted. Whether a later commit was a substantive owner change is the
-  owner's call: the report lists, it does not judge.
+  comment judged, and every fix or revert PR merged within 7 days that says it
+  fixes or reverts it. A follow-up is found by its Conventional Commit title
+  (`fix:` or `revert:`) and a citation that links it: a closing keyword,
+  `revert`, `undo`, `roll back`, `follow-up to` or `regression from` before
+  `#N`, or any `#N` in a `revert:` PR. A revert made with GitHub's Revert button needs retitling as
+  `revert: ...` to be counted. A fix PR that cites `#N` without such a word
+  ("same approach as #N") is listed as a mention and not counted. Whether a
+  later commit was a substantive owner change is the owner's call: the
+  report lists, it does not judge.
   With `--policy <file>`, each shadowed PR is re-tiered by merge-tier.py under
   that candidate policy (with AGENT_LAND on) instead of trusting the posted
   verdict. It counts as would-land when the candidate tiers it `auto` and the
@@ -124,6 +128,14 @@ PR_LIMIT = 1000
 RULE_SUITE_DAYS = 30
 FOLLOW_UP_DAYS = 7
 FOLLOW_UP_TYPES = ("fix", "revert")
+# Words that, right before `#N`, say a PR fixes or reverts N rather than only
+# mentioning it.
+FOLLOW_UP_LINK = (
+    r"\b(?:close[sd]?|fix(?:e[sd]|ing|\s+for)?|resolve[sd]?|revert(?:s|ed|ing)?"
+    r"|und(?:o(?:es|ing)?|id)|roll(?:s|ed|ing)?\s+back"
+    r"|follow[- ]?ups?\s+(?:to|for|on|of)"
+    r"|regression\s+(?:from|in|introduced\s+(?:by|in)))"
+)
 LANDED_TRAILER = "Landed-by: land-pr.sh"
 # Posted hold reasons that come from the tier, which --policy recomputes.
 TIER_HOLDS = (
@@ -425,23 +437,46 @@ def later_commits(commits, judged):
     return None
 
 
-def follow_ups(p, prs):
+def follow_ups(p, prs, repo):
+    """(follow-ups, mentions): fix or revert PRs merged within the window that cite P.
+
+    A follow-up says it fixes or reverts P: a closing keyword, `revert`,
+    `undo`, `roll back`, `follow-up to` or `regression from` right before
+    `#P`, or any `#P` in a `revert:` PR. A bare `#P` ("same approach as #P") is only a mention. It is
+    listed so a loosely worded fix still reaches the owner, but it does not
+    make P an owner call. `#P` may be written `<repo>#P` for this repo only,
+    as GitHub's Revert button writes it; another repo's `#P` is not P.
+    """
     merged = _when(p["mergedAt"])
-    cite = re.compile(rf"(?<![\w/])#{p['number']}\b")
-    out = []
+    n = p["number"]
+    ref = rf"(?<![\w/.-])(?:{re.escape(repo)})?#{n}\b"
+    cite = re.compile(ref, re.IGNORECASE)
+    link = re.compile(rf"{FOLLOW_UP_LINK}\s*:?\s+{ref}", re.IGNORECASE)
+    fixes, mentions = [], []
     for q in prs:
         if q is p:
             continue
         gap = _when(q["mergedAt"]) - merged
         kind = TYPE_RE.match(q.get("title") or "")
-        if (
+        if not (
             dt.timedelta(0) < gap <= dt.timedelta(days=FOLLOW_UP_DAYS)
             and kind
             and kind.group(1) in FOLLOW_UP_TYPES
-            and cite.search(f"{q.get('title') or ''}\n{q.get('body') or ''}")
         ):
-            out.append(q)
-    return out
+            continue
+        text = f"{q.get('title') or ''}\n{q.get('body') or ''}"
+        if link.search(text) or (kind.group(1) == "revert" and cite.search(text)):
+            fixes.append(q)
+        elif cite.search(text):
+            mentions.append(q)
+    return fixes, mentions
+
+
+def mention_line(q):
+    return (
+        f"mention #{q['number']} merged {q['mergedAt'][:10]}: {q.get('title', '')}"
+        " (cites it without saying it fixes or reverts it; not counted)"
+    )
 
 
 def shadow(repo, prs, policy_text):
@@ -511,10 +546,13 @@ def shadow(repo, prs, policy_text):
                 print(
                     f"    later commit {c['sha'][:7]} by {who}: {headline[0] if headline else ''}"
                 )
-        for q in follow_ups(p, prs):
+        fixes, mentions = follow_ups(p, prs, repo)
+        for q in fixes:
             print(
                 f"    follow-up #{q['number']} merged {q['mergedAt'][:10]}: {q.get('title', '')}"
             )
+        for q in mentions:
+            print(f"    {mention_line(q)}")
     print(f"AUDIT: shadow shadowed={shadowed} would-land={len(landing)}/{GRADUATION}")
 
 
@@ -545,12 +583,14 @@ def landed(repo, prs):
         if land.LANDED_LABEL not in labels:
             unlabeled += 1
             print(f"    lacks the `{land.LANDED_LABEL}` label")
-        fixes = follow_ups(p, prs)
+        fixes, mentions = follow_ups(p, prs, repo)
         followed += bool(fixes)
         for q in fixes:
             print(
                 f"    follow-up #{q['number']} merged {q['mergedAt'][:10]}: {q.get('title', '')}"
             )
+        for q in mentions:
+            print(f"    {mention_line(q)}")
     print(
         f"AUDIT: landed landed={count} followed-up={followed} "
         f"unlabeled={unlabeled} unknown={unknown}"
@@ -589,10 +629,10 @@ def backfill_verdict(repo, p, prs, policy_text):
             headline = message.splitlines()[:1]
             text = headline[0] if headline else ""
             notes.append(f"after review passed: {c['sha'][:7]} {text}")
-    notes += [
-        f"follow-up #{q['number']}: {q.get('title', '')}" for q in follow_ups(p, prs)
-    ]
-    return ("owner-call" if notes else "clean"), notes
+    fixes, mentions = follow_ups(p, prs, repo)
+    notes += [f"follow-up #{q['number']}: {q.get('title', '')}" for q in fixes]
+    kind = "owner-call" if notes else "clean"
+    return kind, notes + [mention_line(q) for q in mentions]
 
 
 def backfill(repo, prs, policy_text):

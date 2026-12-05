@@ -374,6 +374,39 @@ class ShadowTests(Base):
         self.assertNotIn("follow-up #14", text)  # cites #100, not #10
         self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=1/30")
 
+    def test_only_a_citation_that_links_the_pr_is_a_follow_up(self):
+        landed = pr(10, "2026-11-02T10:00:00Z")
+        cites = [
+            ("fix(scripts): a", "Fixes #10.", "fix"),
+            ("fix(scripts): b", "Follow-up to #10: the wording.", "fix"),
+            ("fix(scripts): c", "A regression from #10.", "fix"),
+            ("fix(scripts): d", f"Reverts {REPO}#10", "fix"),
+            ("fix(scripts): n", "Undo #10.", "fix"),
+            ("revert: tidy", "See #10.", "fix"),
+            ("fix(scripts): g", "Fixing #10's wording.", "fix"),
+            ("fix(scripts): h", "Rolls back #10.", "fix"),
+            ("fix(scripts): i", "A fix for #10.", "fix"),
+            ("fix(scripts): j", "Undoes #10.", "fix"),
+            ("fix(scripts): e", "Same approach as #10.", "mention"),
+            ("fix(scripts): f", "See #10 for background.", "mention"),
+            ("fix(scripts): k", "Fixes #11. Same approach as #10.", "mention"),
+            ("fix(scripts): l", f"Same approach as {REPO}#10.", "mention"),
+            ("fix(scripts): m", "Fixes other/repo#10.", None),
+            ("fix(scripts): o", "Fixes #9, #10.", "mention"),
+            ("fix(scripts): p", "Revert of #10.", "mention"),
+        ]
+        for title, body, want in cites:
+            with self.subTest(body):
+                self.fake.prs = [
+                    landed,
+                    pr(11, "2026-11-03T10:00:00Z", title=title, body=body),
+                ]
+                self.fake.comments = {10: [lander_comment("yes", sha(10), [])]}
+                _, lines = self.run_audit("--mode", "shadow")
+                text = "\n".join(lines)
+                self.assertEqual("    follow-up #11" in text, want == "fix", text)
+                self.assertEqual("    mention #11" in text, want == "mention", text)
+
     def test_a_judged_head_missing_from_the_commits_is_said_and_still_counted(self):
         self.fake.prs = [pr(40, "2026-11-02T10:00:00Z")]
         self.fake.comments = {40: [lander_comment("yes", "b" * 40, ["checks green"])]}
@@ -607,6 +640,23 @@ class LandedTests(Base):
             lines[-1], "AUDIT: landed landed=2 followed-up=1 unlabeled=1 unknown=0"
         )
 
+    def test_a_mention_is_listed_but_not_a_follow_up(self):
+        mention = pr(
+            57,
+            "2026-11-03T10:00:00Z",
+            title="fix(scripts): other",
+            body="Same approach as #50.",
+        )
+        self.fake.prs = [pr(50, "2026-11-02T10:00:00Z"), mention]
+        self.fake.messages = {sha(1050): LANDED_MESSAGE}
+        _, lines = self.run_audit("--mode", "landed")
+        text = "\n".join(lines)
+        self.assertIn("    mention #57", text)
+        self.assertNotIn("follow-up #57", text)
+        self.assertEqual(
+            lines[-1], "AUDIT: landed landed=1 followed-up=0 unlabeled=1 unknown=0"
+        )
+
     def test_a_trailer_quoted_mid_line_is_not_a_landing(self):
         self.fake.prs = [pr(55, "2026-11-02T10:00:00Z")]
         self.fake.messages = {
@@ -717,6 +767,18 @@ class BackfillTests(Base):
                 "    follow-up #80: fix(scripts): undo",
             ),
             (
+                "a fix that only mentions it is clean, and listed",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(head, "fix: tidy")],
+                "Same approach as #70.",
+                None,
+                "clean=1 owner-call=0 unknown=0 would-land=1/30",
+                "    mention #80 merged 2026-11-04: fix(scripts): undo"
+                " (cites it without saying it fixes or reverts it; not counted)",
+            ),
+            (
                 "no co-review success on the merged head",
                 "scripts/a.py",
                 "pending",
@@ -770,7 +832,7 @@ class BackfillTests(Base):
                             80,
                             "2026-11-04T10:00:00Z",
                             title="fix(scripts): undo",
-                            body="Fixes #70.",
+                            body=follow if isinstance(follow, str) else "Fixes #70.",
                         )
                     )
                 self.fake.files = {
