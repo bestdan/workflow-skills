@@ -35,8 +35,9 @@ Three modes, all read-only:
   empty: the AGENT_LAND hold is dropped, since every shadow comment carries
   it, and each `check X is pending` hold is replaced by that check's state on
   the judged head now, because the dry run usually posts before CI finishes.
-  A check the comment never named, created after it, holds the PR when it is
-  not green now. For each would-land PR it lists the commits pushed after the head that
+  A check the comment did not name (one created after it, or one that was
+  green then and has since failed) holds the PR when it is not green now.
+  For each would-land PR it lists the commits pushed after the head that
   comment judged, and every fix or revert PR merged within 7 days that cites
   it by number. A follow-up is found by its Conventional Commit title
   (`fix:` or `revert:`) and a bare `#N`, so a revert made with GitHub's Revert
@@ -387,9 +388,10 @@ def settle_checks(repo, p, judged, holds):
     The dry run posts at hand-off, usually before CI finishes, so the checks a
     comment names say when it was written, not whether the head was green. A
     pending check that has since passed drops out; one that failed, or no
-    longer reports at all, stays a hold. A check the comment never named,
-    because it was created after the comment, is read too: if it is not green
-    now it becomes a hold, so a late failure cannot count a PR as would-land.
+    longer reports at all, stays a hold. A check the comment did not name is
+    read too, whether it was created after the comment or was green then and
+    has since failed: if it is not green now it becomes a hold, so a late
+    failure cannot count a PR as would-land.
     """
     if not judged:
         return holds

@@ -527,6 +527,14 @@ class ShadowTests(Base):
         _, lines = self.run_with_policy(POLICY_400)
         self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
 
+    def test_policy_does_not_override_a_late_failing_check(self):
+        self._sized_pr()
+        self.fake.runs = {
+            sha(30): [{"name": "late", "status": "completed", "conclusion": "failure"}]
+        }
+        _, lines = self.run_with_policy(POLICY_400)
+        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+
     def test_a_hold_only_for_being_a_draft_counts(self):
         self.fake.prs = [pr(60, "2026-11-02T10:00:00Z")]
         self.fake.comments = {60: [lander_comment("no", sha(60), ["PR is a draft"])]}
