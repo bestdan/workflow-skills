@@ -81,6 +81,25 @@ things deliberately _not_ built.
   this prevents `gh-issue-pr-sync.yml` from setting `status:4_needs_review`
   before co-review completes. A readiness failure parks an auto-pilot task and
   leaves the tracker at `started`.
+- **The less-Claude profile rides the existing loop (CAO, PRs #224–#228).** To
+  spend less Claude quota, a run can send each task's implementation to a CAO
+  worker (Codex or Antigravity through `scripts/cao-coder.sh`) and turn
+  co-review down. That is a run profile, not a second delivery loop: the CAO
+  wrapper is an ordinary `orchestrate-coders` custom coder, `/deliver-task`
+  keeps its delivery flow and gains only an opt-in `--run-state` reserve gate
+  and the less-claude coder routing, a flat task list is a plan directory with no `is_blocked_by` edges
+  read by the existing plan adapter, and pause and resume are the existing
+  rate-window machinery. A dedicated `cao-run` loop that bypassed
+  `/deliver-task` was rejected: implementation is offloaded either way and
+  co-review is already a knob, so that loop would save only the claim, PR and
+  hand-off bookkeeping while duplicating the delivery and recovery logic.
+  Revisit only if the per-task usage deltas show the profile missing its
+  target. The orchestrator still judges every worker's diff, because nothing
+  else tells a real success from a stalled or empty worker. Treat the diff as
+  the result and `cao-run`'s own exit and stderr as advisory: in the live smoke
+  test it reported `Timed out after 300s waiting for terminal` on a task that
+  had succeeded, and a trivial task took over five minutes, so a per-task
+  timeout has to be sized well above that.
 
 ## Out of scope (v1)
 

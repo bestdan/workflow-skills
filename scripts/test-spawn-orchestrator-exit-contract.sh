@@ -974,7 +974,7 @@ LCFEOF
   fi
 
   # --- task 23: the pause exemption needs an authority the agent cannot forge ---
-  # (dev_docs/tasks/autopilot_hardening_plan/autopilot_hardening_task_23.md).
+  # (landed in PR #196).
   # `status: paused` ALONE used to exempt the no-progress guard — corroborated
   # only by a second field (or nothing at all) the same agent writes. These
   # drive the REAL generated wrapper end to end (never supervisor-check
