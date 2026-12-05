@@ -41,8 +41,8 @@ Three modes, all read-only:
   comment judged, and every fix or revert PR merged within 7 days that says it
   fixes or reverts it. A follow-up is found by its Conventional Commit title
   (`fix:` or `revert:`) and a citation that links it: a closing keyword,
-  `revert`, `follow-up to` or `regression from` before `#N`, or any `#N` in a
-  `revert:` PR. A revert made with GitHub's Revert button needs retitling as
+  `revert`, `undo`, `roll back`, `follow-up to` or `regression from` before
+  `#N`, or any `#N` in a `revert:` PR. A revert made with GitHub's Revert button needs retitling as
   `revert: ...` to be counted. A fix PR that cites `#N` without such a word
   ("same approach as #N") is listed as a mention and not counted. Whether a
   later commit was a substantive owner change is the owner's call: the
@@ -441,8 +441,8 @@ def follow_ups(p, prs, repo):
     """(follow-ups, mentions): fix or revert PRs merged within the window that cite P.
 
     A follow-up says it fixes or reverts P: a closing keyword, `revert`,
-    `follow-up to` or `regression from` right before `#P`, or any `#P` in a
-    `revert:` PR. A bare `#P` ("same approach as #P") is only a mention. It is
+    `undo`, `roll back`, `follow-up to` or `regression from` right before
+    `#P`, or any `#P` in a `revert:` PR. A bare `#P` ("same approach as #P") is only a mention. It is
     listed so a loosely worded fix still reaches the owner, but it does not
     make P an owner call. `#P` may be written `<repo>#P` for this repo only,
     as GitHub's Revert button writes it; another repo's `#P` is not P.

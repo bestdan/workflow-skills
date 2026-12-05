@@ -381,7 +381,8 @@ class ShadowTests(Base):
             ("fix(scripts): b", "Follow-up to #10: the wording.", "fix"),
             ("fix(scripts): c", "A regression from #10.", "fix"),
             ("fix(scripts): d", f"Reverts {REPO}#10", "fix"),
-            ("revert: tidy", "Undo #10.", "fix"),
+            ("fix(scripts): n", "Undo #10.", "fix"),
+            ("revert: tidy", "See #10.", "fix"),
             ("fix(scripts): g", "Fixing #10's wording.", "fix"),
             ("fix(scripts): h", "Rolls back #10.", "fix"),
             ("fix(scripts): i", "A fix for #10.", "fix"),
@@ -391,6 +392,8 @@ class ShadowTests(Base):
             ("fix(scripts): k", "Fixes #11. Same approach as #10.", "mention"),
             ("fix(scripts): l", f"Same approach as {REPO}#10.", "mention"),
             ("fix(scripts): m", "Fixes other/repo#10.", None),
+            ("fix(scripts): o", "Fixes #9, #10.", "mention"),
+            ("fix(scripts): p", "Revert of #10.", "mention"),
         ]
         for title, body, want in cites:
             with self.subTest(body):
