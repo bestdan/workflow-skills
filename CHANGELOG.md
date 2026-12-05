@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.249.1] - 2026-12-05
+
+### Fixes
+
+- plugin-root asset calls; move prose rules into checks [N/A] (#1721) (d63accf6)
+
 ## [2.249.0] - 2026-12-05
 
 ### Features
