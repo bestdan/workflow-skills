@@ -17,7 +17,7 @@ nothing — `linear-common.md` → `active_issue_quota` owns that figure), so a 
 terminal-state work past an age threshold.
 
 Like `/do-tasks` and `/promote-tasks`, this command is a **thin dispatcher**: it
-resolves the **handler** from `dev_docs/tasks/.task-config.yml` (absent →
+resolves the **handler** from the merged config view (§1; absent →
 `repo-pr`) and then reads and follows `${CLAUDE_PLUGIN_ROOT}/commands/handlers/<handler>-archive.md`,
 which owns the tracker-specific terminal-state query and the retire operation.
 The mechanics live in the handler files this command **references rather than
@@ -138,8 +138,9 @@ typed. Go straight to the handler with those refs.
 Otherwise resolve the effective threshold in this order:
 
 1. **`--older-than <N>d`** from `$ARGUMENTS`, if present.
-2. else the **`archive_after`** key (days) from `dev_docs/tasks/.task-config.yml`
-   (top-level, the same level as `wip_limit`).
+2. else the **`archive_after`** key (days) from the merged config view (§1 —
+   `dev_docs/tasks/.task-config.yml` overlaid with `.task-config.local.yml`;
+   top-level, the same level as `wip_limit`).
 3. else **no threshold** → **refuse to mutate.** Without a cutoff there is no
    candidate list to compute, so **stop** and explain: "No archive threshold set.
    Pass `--older-than <N>d`, or set `archive_after: <N>` in

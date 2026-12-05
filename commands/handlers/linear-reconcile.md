@@ -441,10 +441,8 @@ Print, grouped by rule:
   (`linear-sweep-complete.md` → "Re-check dependents"), as that file's report
   prints it. Omit it when row 1 completed nothing.
 - Never write a bare `<TEAM>-NNN` token in this report or anywhere else in
-  this file — see `linear-claim.md` "PR body magic words" for why a bare id
-  auto-closes on merge; every mention here is wrapped in a non-closing phrase
-  (`related to <id>`) for the same reason, even though this is a report and
-  not a PR body — the same habit is what keeps the two from ever drifting
-  apart.
+  this file — wrap every mention in a non-closing phrase (`related to <id>`).
+  A report is not a PR body, but it keeps the same habit `linear-claim.md`
+  "PR body magic words" sets for PR text, so the two never drift apart.
 - On dry-run, the same table with no outcome column, plus "nothing changed
   (dry-run)."
