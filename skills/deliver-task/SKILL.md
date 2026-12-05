@@ -374,7 +374,7 @@ the task back to the backlog): the work stays in flight. What happens next
 depends on who is waiting:
 
 - **Under `--run-state`: park, don't hand off.** Zero reviewer classes ran, so
-  `needs_review` would tell the morning reader the PR was reviewed when it
+  `needs_review` would tell the reader the PR was reviewed when it
   wasn't. Set the task's phase to `parked` and flag it for a human through the
   adapter's `flag_for_human` contract
   ([`../auto-pilot/references/adapters.md`](../auto-pilot/references/adapters.md)
@@ -420,7 +420,7 @@ whether to run another co-review round on this PR, the options are
 the reasoning is co-review's stated reason verbatim. The hand-off summary
 (step 7) is never written to run state, and `REPORT.md` is rebuilt from
 `RUN.md` and `QUESTIONS.md` alone, so this entry is what puts the
-recommendation in front of the morning reader; without it the recommendation
+recommendation in front of the reader; without it the recommendation
 exists only in transient command output. Unattended without `--questions`, it
 rides in the hand-off summary like the judgment calls above; attended, ask it.
 
@@ -473,7 +473,7 @@ remaining findings and proceed — don't loop.
   terminal state unless the PR lands.
 - **Landing**, never fatal: [`references/landing.md`](references/landing.md) — a
   shadow verdict, then the real lander (`auto` tier, `AGENT_LAND` on).
-- **Hand-off summary** (structured — for a human, or the `/auto-pilot` morning
+- **Hand-off summary** (structured — for a human, or the `/auto-pilot`
   report). It ends on what the human must act on, because the end is what a
   terminal leaves on screen. In order:
   1. **Verdict line** — task id, PR URL, the tracker state set (if any), and how many

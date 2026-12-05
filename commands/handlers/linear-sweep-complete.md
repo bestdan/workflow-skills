@@ -208,7 +208,7 @@ an agent procedure — because each of them has a failure mode that reads as a
 clean result. Build its input, run it, read its rows:
 
 ```bash
-python3 commands/handlers/assets/linear-pr-resolve.py \
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-pr-resolve.py" \
   --config dev_docs/tasks/.task-config.yml \
   --repo "$(gh repo view --json nameWithOwner --jq .nameWithOwner)" \
   < issues.json

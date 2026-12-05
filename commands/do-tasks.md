@@ -958,19 +958,9 @@ step 5's self-check stops each session loudly on its own issue.
    proof that it is (the self-check below is the proof), so address them the way
    an installed plugin is addressed: have the session call them at
    **`$CLAUDE_PLUGIN_ROOT`**, the spelling `CONTRIBUTING.md` mandates and the one
-   used above. `gh-issue-claim.md` still writes its asset calls repo-relative,
-   which resolves only when the cwd is the plugin's own repo — so those are the
-   calls that need rewriting as you inline.
+   used above.
 
-   **Rewrite the paths as you inline, and check the inlined text before you
-   dispatch.** `gh-issue-claim.md` spells every asset call repo-relative, with no
-   root prefix, so copying its steps verbatim carries that spelling into the prompt and the session's first script call fails — after the
-   self-check has passed, since the self-check probes `$CLAUDE_PLUGIN_ROOT` and the
-   copied call does not. Each becomes
-   `python3 "$CLAUDE_PLUGIN_ROOT/commands/handlers/assets/…"`. The check is on the
-   **unprefixed** spelling: no `python3 commands/` may survive in the dispatched
-   prompt. Search for that literal, not for the bare path alone, which the
-   prefixed form also contains. **Never** inline a token or any other secret —
+   **Never** inline a token or any other secret —
    the dispatched session authenticates through its own `gh` — **documented, not
    measured; the probed session's `gh` had no working credential at all**, so whose
    account it would present was never observed. That is also what step 2's bound
