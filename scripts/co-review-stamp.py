@@ -124,7 +124,7 @@ def validate_evidence(record, head):
             and isinstance(entry["path"], str)
             and isinstance(entry["blob"], str)
             and isinstance(entry["sha256"], str)
-            and SHA256_RE.match(entry["sha256"])
+            and SHA256_RE.fullmatch(entry["sha256"])
             and all(
                 type(entry[k]) is int and entry[k] >= 0
                 for k in ("additions", "deletions")

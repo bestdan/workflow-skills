@@ -92,7 +92,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/references/status.md, co-review-carry.py the same way by
 # the same file, pr-complexity.py the same way by
 # skills/co-review/references/complexity.md, coreview-reviewer-diff.py, which
-# loads it, the same way by skills/co-review/SKILL.md step 5, land-pr.py, the lander, which runs
+# loads pr-complexity.py, the same way by skills/co-review/SKILL.md step 5,
+# land-pr.py, the lander, which runs
 # from the installed plugin, and merge-tier.py and co-review-evidence.py, which
 # it loads from there, merge-audit.py, the weekly audit, and review-queue.py,
 # the owner's queue, and revert-landing.py, which /revert-landing runs,

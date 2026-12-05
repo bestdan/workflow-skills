@@ -8,6 +8,8 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -128,6 +130,16 @@ class ReviewerDiff(unittest.TestCase):
                 rd.sys.stdin = old
             self.assertEqual(code, rd.NO_DIFF)
             self.assertFalse(stale.exists())
+
+    def test_root_gitattributes_marks_a_file_generated(self):
+        env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+        snap = section("schemas/ab12.json", ["+{}"])
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True, env=env)
+            Path(d, ".gitattributes").write_text("schemas/** linguist-generated\n")
+            r = Run(["--root", d, "--json"], snap + CODE)
+        paths = [e["path"] for e in json.loads(r.stdout)["omitted"]]
+        self.assertEqual(paths, ["schemas/ab12.json"])
 
     def test_untracked_files_go_through_the_same_rule(self):
         with tempfile.TemporaryDirectory() as d:

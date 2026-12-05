@@ -12,14 +12,15 @@ check those files yourself.
 
 In step 5, before any reviewer is dispatched, fetch the diff once and write
 the reviewers' copy of it. `<RAW>` and `<REVIEWER-DIFF>` are
-`$HOME/.claude/co-review-input/diff/<run_id>.raw.diff` and
-`…/<run_id>.reviewer.diff`, with `<run_id>` minted as
+`$HOME/.claude/co-review-input/co-review-diff.<run_id>.raw` and
+`…/co-review-diff.<run_id>.reviewer`, beside the reviewers' own `<INPUT>`
+files, with `<run_id>` minted as
 [`recording.md`](recording.md#timing-every-reviewer) says; `<config>` and
 `<checkout>` are what [`complexity.md`](complexity.md) passes to
 `pr-complexity.py`. Run it unsandboxed, since `gh` needs the network.
 
 ```bash
-mkdir -p "$HOME/.claude/co-review-input/diff" && gh pr diff <n> --repo <owner>/<name> > "<RAW>" && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-diff.py" --config "<config>" --root "<checkout>" --json --out "<REVIEWER-DIFF>" < "<RAW>"
+gh pr diff <n> --repo <owner>/<name> > "<RAW>" && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-diff.py" --config "<config>" --root "<checkout>" --json --out "<REVIEWER-DIFF>" < "<RAW>"
 ```
 
 Type the script's path as SKILL.md renders `${CLAUDE_PLUGIN_ROOT}`: the
@@ -42,9 +43,10 @@ exclusions, the `complexity.exclude` list in `.co-review.yml`,
 marks it `linguist-generated`; that also collapses it in GitHub's own diff
 view.
 
-**If the call fails, dispatch no reviewer.** Exit `3` means `gh` produced no
-diff, and the script has removed `<REVIEWER-DIFF>`, so a reviewer chain cannot read an
-older one. Record every local reviewer as ➖ skipped — `reviewer diff not
+**If the call exits non-zero, dispatch no reviewer.** A failed diff command
+stops the `&&` chain before the script runs, so no `<REVIEWER-DIFF>` is
+written. Exit `3` is the case where the diff command succeeded but printed
+nothing; the script then removes any `<REVIEWER-DIFF>` at that path. Record every local reviewer as ➖ skipped — `reviewer diff not
 written: <stderr line>`, and carry on with your own review. Never fatal.
 
 Each reviewer chain then `cat`s `<REVIEWER-DIFF>` into its `<INPUT>` after the rubric,
@@ -70,8 +72,8 @@ touch nothing still stands out to them.
 The `--json` output lists every omitted file, with its counts, the sha256 of
 the exact section withheld and its head blob id. Use it three ways:
 
-- **Summary:** the reviewer line in section 1 gains
-  `generated <➖ none | N omitted — <path> (+a / -d), …>`.
+- **Summary:** the reviewer line in section 1 gains a `generated` field, in
+  the shape [`output-template.md`](output-template.md) gives.
 - **Evidence record:** copy the `omitted` array, unchanged, into the record's
   `generated_omitted` key ([`stamping.md`](stamping.md#the-evidence-record)),
   so the round is tied to the exact bytes nobody else read. Omit the key when
@@ -81,6 +83,8 @@ the exact section withheld and its head blob id. Use it three ways:
   source, index or registry URL, a dependency no manifest change in the diff
   explains, a hand edit in a file that says `DO NOT EDIT`. A finding about a
   generated file is yours alone, so it goes to the reconciler like any other.
+  Under `--local`, a file passed with `--untracked` is not in `<RAW>`; read it
+  from the working tree at that path.
 
 A repo-configured command that checks a file against its source, such as
 `uv lock --check`, is a planned follow-up, not part of this step.
