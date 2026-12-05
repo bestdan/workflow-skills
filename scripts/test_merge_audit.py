@@ -399,6 +399,8 @@ class ShadowTests(Base):
         pending = "check `gate` is pending"
         passed = {"name": "gate", "status": "completed", "conclusion": "success"}
         failed = {"name": "gate", "status": "completed", "conclusion": "failure"}
+        late = {"name": "late", "status": "completed", "conclusion": "failure"}
+        late_ok = {"name": "late", "status": "completed", "conclusion": "success"}
         rows = [
             ("only AGENT_LAND", [off], [], {}, 1),
             ("pending check since passed", [off, pending], [passed], {}, 1),
@@ -412,6 +414,16 @@ class ShadowTests(Base):
                 1,
             ),
             ("pending status since failed", [off, pending], [], {"gate": "failure"}, 0),
+            ("a check created after the comment, failing", [off], [late], {}, 0),
+            (
+                "a late check failing beside a settled pending one",
+                [off, pending],
+                [passed, late],
+                {},
+                0,
+            ),
+            ("a late status failing", [off], [], {"late": "failure"}, 0),
+            ("a late check that passed", [off], [late_ok], {}, 1),
             (
                 "a real tier hold beside AGENT_LAND",
                 [off, "tier human: README.md matches no auto glob"],
@@ -439,6 +451,15 @@ class ShadowTests(Base):
                 self.assertEqual(
                     lines[-1], f"AUDIT: shadow shadowed=1 would-land={want}/30"
                 )
+
+    def test_a_yes_verdict_is_held_by_a_check_that_failed_after_it(self):
+        self.fake.prs = [pr(61, "2026-11-02T10:00:00Z")]
+        self.fake.comments = {61: [lander_comment("yes", sha(61), [])]}
+        self.fake.runs = {
+            sha(61): [{"name": "late", "status": "completed", "conclusion": "failure"}]
+        }
+        _, lines = self.run_audit("--mode", "shadow")
+        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
 
     def test_unreadable_checks_on_a_pending_hold_are_unknown(self):
         self.fake.prs = [pr(60, "2026-11-02T10:00:00Z")]
@@ -503,6 +524,14 @@ class ShadowTests(Base):
                 ],
             )
         ]
+        _, lines = self.run_with_policy(POLICY_400)
+        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+
+    def test_policy_does_not_override_a_late_failing_check(self):
+        self._sized_pr()
+        self.fake.runs = {
+            sha(30): [{"name": "late", "status": "completed", "conclusion": "failure"}]
+        }
         _, lines = self.run_with_policy(POLICY_400)
         self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
 

@@ -35,6 +35,8 @@ Three modes, all read-only:
   empty: the AGENT_LAND hold is dropped, since every shadow comment carries
   it, and each `check X is pending` hold is replaced by that check's state on
   the judged head now, because the dry run usually posts before CI finishes.
+  A check the comment did not name (one created after it, or one that was
+  green then and has since failed) holds the PR when it is not green now.
   For each would-land PR it lists the commits pushed after the head that
   comment judged, and every fix or revert PR merged within 7 days that cites
   it by number. A follow-up is found by its Conventional Commit title
@@ -380,16 +382,18 @@ def _is_switch(reason):
     )
 
 
-def settle_pending(repo, p, judged, holds):
-    """Replace each `check X is pending` hold with that check's state now.
+def settle_checks(repo, p, judged, holds):
+    """Settle the comment's check holds against the judged head's checks now.
 
-    The dry run posts at hand-off, usually before CI finishes, so a pending
-    check there says when the comment was written, not whether the head was
-    green. A check that has since passed drops out; a check that failed, or
-    no longer reports at all, stays a hold.
+    The dry run posts at hand-off, usually before CI finishes, so the checks a
+    comment names say when it was written, not whether the head was green. A
+    pending check that has since passed drops out; one that failed, or no
+    longer reports at all, stays a hold. A check the comment did not name is
+    read too, whether it was created after the comment or was green then and
+    has since failed: if it is not green now it becomes a hold, so a late
+    failure cannot count a PR as would-land.
     """
-    pending = {m.group(1) for r in holds if (m := PENDING_RE.fullmatch(r))}
-    if not pending or not judged:
+    if not judged:
         return holds
     head = p["headRefOid"] if p["headRefOid"].startswith(judged) else judged
     statuses = land.read_statuses(repo, head)
@@ -400,12 +404,15 @@ def settle_pending(repo, p, judged, holds):
         for r in land.check_holds(statuses, runs, set())
         if (m := CHECK_RE.fullmatch(r))
     }
+    pending = {m.group(1) for r in holds if (m := PENDING_RE.fullmatch(r))}
     out = [r for r in holds if not PENDING_RE.fullmatch(r)]
+    named = {m.group(1) for r in holds if (m := CHECK_RE.fullmatch(r))}
     for name in sorted(pending):
         if name not in seen:
             out.append(f"check `{name}` is pending")
         elif name in now:
             out.append(now[name])
+    out.extend(r for name, r in sorted(now.items()) if name not in named)
     return out
 
 
@@ -455,15 +462,15 @@ def shadow(repo, prs, policy_text):
             else [r for r in reasons if not _is_switch(r) and r not in LIFECYCLE_HOLDS]
         )
         try:
-            holds = settle_pending(repo, p, judged, holds)
+            holds = settle_checks(repo, p, judged, holds)
         except ReadError as exc:
             print(f"#{p['number']} unknown  cannot re-read checks: {exc}")
             continue
         if policy_text is None:
             # A `no` with no parsed reasons is a comment this script could not
             # read, not one with nothing holding it.
-            would = verdict == "yes" or (
-                verdict == "no" and bool(reasons) and not holds
+            would = (verdict == "yes" or (verdict == "no" and bool(reasons))) and (
+                not holds
             )
             if verdict == "yes":
                 why = "posted verdict yes"
