@@ -26,7 +26,7 @@ resolution; never merge the table by hand.
 | `research/`           | evidence gathered to answer a question, including run and review records      |
 | `workflow-review/`    | recurring reviews of the task workflow as a whole                             |
 | `tasks/`              | `.task-config.yml` and `/plan-with-docs` scaffolding                          |
-| `.handoffs/`          | notes from one session to the next                                            |
+| `.handoffs/`          | a pointer: handoffs now live outside the checkout                             |
 | `co-review/`          | `/co-review`'s machine-local config                                           |
 | `orchestrate-coders/` | `/orchestrate-coders`' machine-local config                                   |
 
@@ -40,8 +40,9 @@ and the convention doc links to it.
 - **`tasks/` is ignored except `.task-config.yml`.** This repo's handler is
   `gh-issue`, so GitHub owns task state and plan scaffolding stays local. The
   reasoning is in the `.gitignore` comment block.
-- **`.handoffs/` is ignored except its `README.md`**, which is force-added.
-  Every note in it stays untracked, and that asymmetry is deliberate — see
-  [`.handoffs/README.md`](.handoffs/README.md).
+- **`.handoffs/` is ignored except its `README.md`**, which is force-added and
+  says where handoffs live now:
+  `$HOME/src/worktrees/workflow-skills/.handoffs/`, outside every checkout
+  ([`.handoffs/README.md`](.handoffs/README.md)).
 - **`co-review/` and `orchestrate-coders/`** are the machine-local config
   directories the layout allows one per skill, both ignored.

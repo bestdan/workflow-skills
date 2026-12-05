@@ -192,3 +192,12 @@ well. For quality scoring, layer an LLM-as-judge tool (e.g. promptfoo's
 `llm-rubric`, or Anthropic's JSON `expected_behavior` rubric format) over the
 same prompts. Deliberately out of scope here — kept separate so a flaky judge
 never blocks the deterministic gate.
+
+## Prose ablation
+
+[`ablation/ablate.py`](ablation/ablate.py) asks a different question: does a
+block of `AGENTS.md` change what an agent does? It runs each task in
+[`ablation/probes.json`](ablation/probes.json) in a throwaway clone under
+several `AGENTS.md` variants and grades the result with a deterministic check.
+Opt-in and paid, like the rest of this directory. The first run and what it
+found: [the 2026-12-05 audit](../dev_docs/research/2026-12-05-prose-audit/).

@@ -743,6 +743,87 @@ else
   bad "forbidden wording and dangling pointer: should exit 1, got $rc_o"
 fi
 
+# --- Fixture (q): capability matrix vs handler files, unpinned git fixtures --
+# One run for both checks. The matrix claims linear archives (file present,
+# clean), linear reoptimizes (file absent, flagged) and jira does not archive
+# (file present, flagged). One test pins GIT_CONFIG_GLOBAL itself, one loads a
+# pinning helper, and one does neither.
+DIR_Q="$BASE/matrix-and-fixtures"
+make_plugin_fixture "$DIR_Q"
+mkdir -p "$DIR_Q/commands/handlers" "$DIR_Q/test"
+cat >"$DIR_Q/commands/task-config.md" <<'MD'
+---
+description: fixture command
+---
+
+## Handler capability matrix
+
+| Verb (command)                             | `jira` | `linear` |
+| ------------------------------------------ | ------ | -------- |
+| archive (`/archive-tasks`)                 | no     | yes      |
+| reoptimize (`/reoptimize-tasks`)           | no     | yes      |
+| reconcile (`/reconcile-tasks`)             | no     | no       |
+| garden (`/garden-backlog`)                 | no     | no       |
+| sweep for complete (`/sweep-for-complete`) | n/a    | no       |
+
+## Steps
+MD
+echo "x" >"$DIR_Q/commands/handlers/linear-archive.md"
+echo "x" >"$DIR_Q/commands/handlers/jira-archive.md"
+printf 'export GIT_CONFIG_GLOBAL=/dev/null\ngit init -q "$d"\n' >"$DIR_Q/scripts/test-pinned.sh"
+printf 'helper() { export GIT_CONFIG_GLOBAL="$1/gitconfig"; }\n' >"$DIR_Q/test/test_helper.bash"
+printf 'load test_helper\n@test "x" { git -C "$d" init -q; }\n' >"$DIR_Q/test/loads-helper.bats"
+printf 'git init -q "$d"\n' >"$DIR_Q/scripts/test-unpinned.sh"
+out_q="$(uv run "$DIR_Q/scripts/validate.py" 2>&1)"
+rc_q=$?
+assert_contains "a supported verb with no handler file is flagged" "$out_q" \
+  "\`linear\` reoptimize is 'yes' but commands/handlers/linear-reoptimize.md does not exist"
+assert_contains "an unsupported verb with a handler file is flagged" "$out_q" \
+  "\`jira\` archive is 'no' but commands/handlers/jira-archive.md exists"
+assert_not_contains "a supported verb with its file is clean" "$out_q" "\`linear\` archive"
+assert_contains "a test running git init unpinned is flagged" "$out_q" \
+  "scripts/test-unpinned.sh: runs \`git init\` without pinning GIT_CONFIG_GLOBAL"
+assert_not_contains "a test that pins itself is clean" "$out_q" "test-pinned.sh"
+assert_not_contains "a test that loads a pinning helper is clean" "$out_q" "loads-helper.bats"
+if [ "$rc_q" -eq 1 ]; then
+  ok "matrix drift and unpinned fixture: exits 1"
+else
+  bad "matrix drift and unpinned fixture: should exit 1, got $rc_q"
+fi
+
+# --- Fixture (r): co-review allow-rule pointer vs its blockquote ------------
+# good.md quotes its pointer exactly; bad.md quotes it with backticks the rule
+# lacks; a `<NEUTRAL>`-style placeholder argument is never compared.
+DIR_R="$BASE/reviewer-pointers"
+make_plugin_fixture "$DIR_R"
+mkdir -p "$DIR_R/skills/co-review/reviewers"
+cat >"$DIR_R/skills/co-review/reviewers/good.md" <<'MD'
+> Read the file at <INPUT> and review it.
+
+"Bash(good -p \"Read the file at <INPUT> and review it.\")"
+"Bash(other -p \"<NEUTRAL>\")"
+MD
+cat >"$DIR_R/skills/co-review/reviewers/bad.md" <<'MD'
+> Review the file at `<INPUT>` only.
+
+"Bash(bad -p \"Review the file at <INPUT> only.\")"
+MD
+cat >"$DIR_R/commands/c.md" <<'MD'
+---
+description: fixture command
+---
+
+Run `python3 commands/handlers/assets/thing.py --x`.
+MD
+echo "This fixture plugin has 1 skill, 2 commands, and 0 subagents." >"$DIR_R/README.md"
+out_r="$(uv run "$DIR_R/scripts/validate.py" 2>&1)"
+assert_contains "a bare plugin-asset invocation is flagged" "$out_r" \
+  "commands/c.md: line 5: runs a plugin asset by a bare path"
+assert_contains "an allow-rule pointer that differs from its quote is flagged" "$out_r" \
+  "reviewers/bad.md: line 3: allow-rule pointer matches no blockquoted pointer"
+assert_not_contains "an identical pointer and a placeholder argument are clean" "$out_r" \
+  "reviewers/good.md"
+
 echo
 echo "test-validate: $pass_count passed, $fail_count failed"
 [ "$fail" -eq 0 ] || exit 1

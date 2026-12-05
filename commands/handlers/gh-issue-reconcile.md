@@ -33,82 +33,9 @@ starting point. Do not add a fifth row, and do not widen these four.
 | 3 | issue **closed** although it was never labelled `status:4_needs_review` | **flag only**                            |
 | 4 | issue **closed** still carrying a `status:` or an `auto:` rung          | strip both, keep `prio:`/`est:`          |
 
-A row checks that the labels it asks about are provisioned, because a label
-namespace is per-repo and an absent rung makes the question unanswerable rather
-than answered "no". Row 3 is **void** where its one review label is absent. Row 2
-skips only a `status:`/`auto:` group with no vocabulary member provisioned, and
-still runs for the other. Each reports the gap once instead of flagging every
-issue. Rows 1 and 4 need no guard: they read labels the issue already carries.
-
-**Rows 1 and 4 are the rows that write**, and only under `--apply`. Row 1 keeps the
-highest rung because the ladder is numbered (`0_untriaged` … `4_needs_review`)
-exactly so that "highest" is a fact rather than a judgment — and keeping it is
-the same forward-only doctrine the Linear rows follow: a wrong read leaves an
-issue ahead of where it belongs, never retires live work.
-
-**Row 2 refuses to guess on purpose.** Which rung a bare issue should carry is a
-human's call. Defaulting it to `0_untriaged` would quietly demote started work;
-defaulting it to anything else would invent state. "Carrying a rung" means
-carrying one the vocabulary defines — the same reading `gh-issue-state.py`'s
-`validate()` enforces. A hand-typed `status:blocked` is not a rung, and testing
-the bare prefix instead would leave that issue invisible to every row, since
-row 1 has no ladder position to rank it by either.
-
-**Row 3 is the backstop for merge-as-completion.** Closing IS completion under
-this schema, so a stray or mistaken `Closes #<n>` in an unrelated PR body
-retires an issue that never passed review, and nothing else in the loop notices.
-It reads the issue's `labeled` events rather than its current labels, because
-those labels are unreliable evidence either way: three things strip a closed
-issue's rungs (`/complete-task`, row 4, and the merged-PR branch of
-`gh-issue-pr-sync.py`), and which of them ran says nothing about whether the
-issue passed review. So the labels a closed issue carries now are unreliable,
-not absent (that unreliability is row 4's subject). It reports rather than
-reopens: an issue can be legitimately closed without review (abandoned,
-duplicate, filed by hand), and the finding carries GitHub's `state_reason` so
-those are dismissible on sight.
-
-**Row 4 repairs because its target state is written down, not judged.**
-`labels.yml` states that "done" is the absence of both rungs, so unlike rows 2
-and 3 there is nothing to defer to a human. A stale `auto:eligible` on a closed
-issue is the hazard `labels.yml` names: a live instruction to a scheduler, left
-on work that is over.
-
-**This row is the sweep, not the primary guard.** Two other things strip the
-rungs: `/complete-task` (`gh-issue-complete.md` step 5, via `gh-issue-state.py
---done`), and the merged-PR branch of `gh-issue-pr-sync.py`, which acts on the
-`Closes #<n>` auto-close GitHub performs without knowing this vocabulary. Those
-two share `gh-issue-state.py`'s `done_label_set()`, so they cannot disagree
-about what "done" is; `/complete-task` hand-assembles its `prio:`/`est:` set and
-passes it to `gh-issue-state.py --done`, which enforces the same rule through
-`validate(done=True)`. The row still
-earns its place: it catches an issue closed **by hand** in the web UI, a repo
-where that workflow does not run (it acts on `github.repository`, so a
-`gh-issue.repo` pointing elsewhere must not run it), and anything that drifted
-before the workflow existed.
-The row fires on any **vocabulary** rung, so a hand-typed `status:blocked` is not
-on its own a finding; it never reopens the issue, and the repair is validated
-in-process by `gh-issue-state.py`'s `validate(done=True)` — the same rule the
-`--done` CLI flag enforces — so it refuses rather than write a set that would
-still be illegal.
-
-**Two things about that guard were decided, not inherited**, and a reader of the
-table would otherwise re-derive them. Row 2 is guarded by **group, not
-completeness** — its premise is that a rung was assignable, which still holds
-while its group has any member provisioned. And the report says **absent**, never
-"never created": several histories produce the same current label set, and the
-row cannot tell them apart. The measurement behind both, and what provisioning
-the label does and does not fix, live in `gh-issue-reconcile.py`'s module
-docstring.
-
-> **This is an audit, not a load-bearing repair.** Every status write goes
-> through `gh-issue-state.py`'s validate-then-one-PATCH path, which replaces the
-> whole label set in a single request — so row 1's drift cannot arise on the
-> happy path. It arises from the web UI, which is a supported way to work with
-> this board. **Row 4 is the exception**: its drift arises on the happy path,
-> because the happy path is GitHub's auto-close, which knows nothing of this
-> vocabulary. A write of ours does now run there — the merged-PR branch of
-> `gh-issue-pr-sync.py` — so row 4 sees this drift only where that branch cannot
-> reach: a hand-closed issue, a fork PR, a repo that does not run the workflow.
+The script applies the table, including each row's guard for labels a repo has
+not provisioned. Why each row and guard is shaped the way it is lives in
+`gh-issue-reconcile.py`'s module docstring; read it before changing a row.
 
 ## Steps
 

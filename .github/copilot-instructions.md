@@ -4,105 +4,35 @@
 # Reviewing changes to workflow-skills
 
 A **Claude Code plugin**. The product is prompt text, not a program:
+`skills/`, `commands/` (with per-tracker `commands/handlers/`) and `agents/` are
+loaded into an agent's context at runtime; `scripts/` holds both CI tooling and
+runtime helpers the prompts shell out to, so check who calls a script before
+treating it as disposable.
 
-- **`skills/<name>/SKILL.md`** — auto-triggering skills. A frontmatter
-  `description` is interface, not documentation — but **`SKILL.md`'s is not
-  always the one that decides whether the skill fires.** Where a
-  `commands/<name>.md` sits beside it, the **command's** `description` is what
-  reaches the model's skill listing and routes; the `SKILL.md` one never gets
-  there. Check for the twin before tuning either, or the edit changes nothing:
-  `dev_docs/decisions/2026-09-21-command-descriptions-shadow-skill-descriptions.md`.
-  Body ≤500 lines (enforced); overflow goes in sibling `references/` files the
-  skill links to.
-- **`commands/<name>.md`** — slash commands. `commands/handlers/` holds the
-  per-tracker (`linear`, `gh-issue`, `jira`, `repo-pr`) implementations the task
-  commands dispatch into.
-- **`agents/<name>.md`** — bundled subagents.
-- **`scripts/`** — dev/CI tooling _and_ runtime helpers the skills shell out to
-  (`research-spike.py`, `task-scan.py`, `spawn-orchestrator.sh`, …). Not all of
-  it is dev-only; check who calls a script before treating it as disposable.
-- **`evals/`** — behavioral checks that each skill auto-triggers from a naive
-  prompt. Opt-in, never blocking.
-- **`dev_docs/`** — durable design docs and runbooks.
+- **Editing a skill or command body changes agent behavior for every installed
+  user.** Treat it as production code, and treat its length as a cost: every
+  line is tokens in someone's context window.
+- **Where `commands/<name>.md` sits beside `skills/<name>/SKILL.md`, the
+  command's `description` is the one that routes**; the skill's never reaches
+  the model's listing. Tune the command's, or the edit changes nothing
+  (decision record).
 
-The practical consequence: **editing a skill or command body changes agent
-behavior at runtime for every installed user.** Treat those files with the care
-you'd give production code, and treat their length as a cost — every line is
-tokens in someone's context window.
-
-- **Run `just check` before pushing.** It is exactly what CI runs
-  (`scripts/check.sh`), it runs everything concurrently, and it reports every
-  failure rather than stopping at the first. Don't discover formatting drift in
-  CI — `just fmt` fixes it. It needs network (`uvx` reaches pypi on every run),
-  so under Claude Code's Bash sandbox run it unsandboxed from the first call: a
-  sandboxed run fails in unrelated suites and costs a full rerun to diagnose.
-- **Never commit to `main`.** It's protected, and every qualifying merge
-  auto-bumps the version. Branch (`bestdan/...` for this repo's owner),
-  PR, squash-merge.
 - **The PR title is the release lever.** Merges are squashed, so the title's
-  Conventional Commit type
-  (`feat` / `fix` / `chore` / …) is what decides whether a version ships and how
-  big the bump is. Getting it wrong ships a wrong release, not a wrong label.
-- **Logic goes in a typed file, not a fenced block.** A skill/command/handler
-  body is runtime prompt text, and nothing in the gate lints or runs shell
-  inside markdown — that gap shipped seven defects in one 36-line block. Put the
-  code in `commands/handlers/assets/<name>.py` (or `scripts/<name>.sh`), give it
-  a test pair, and call it from the prose. `validate.py` fails a fenced block
-  that carries two or more control-flow statements and closes one on its own
-  line, or that carries three or more pipes. Full rule, including what stays
-  inline:
-  CONTRIBUTING.md.
-- **Adding a skill or command means editing `README.md` in the same PR.**
-  `validate.py` fails the build if the "N skills, M commands, and K subagent"
-  sentence drifts from reality.
-- **Adding or extending a handler means editing the capability matrix in
-  `commands/task-config.md` in the same PR.** That table is the single source of
-  truth `/task-config` reads to warn users about gaps; nothing detects its drift.
-- **`plugin.json` and `marketplace.json` versions must stay equal**, as plain
-  `X.Y.Z` — `validate.py` rejects a `v` prefix. The Release workflow normally
-  owns both; if you bump by hand, bump both.
-- **`dev_docs/` follows the shared layout, and `just check` enforces it.** A
-  date in a filename means a record; no date means a live file kept current.
-  Which directory holds what is `dev_docs/README.md`, and
-  the convention itself is `dev_docs_layout.md` in the `agent-guidance` plugin.
-  `scripts/dev-docs-layout.sh` runs that plugin's checker and **fails when the
-  plugin is missing** rather than skipping, so CI clones it. A new or retitled
-  record means regenerating its directory's `INDEX.md` with
-  `scripts/dev-docs-layout.sh --write-index`, and an `INDEX.md` merge conflict
-  is resolved the same way, never by hand.
-- **`dev_docs/tasks/` is ignored except `.task-config.yml`.** Plan scaffolding
-  there is ephemeral in-flight state — durable wisdom graduates to a top-level
-  `dev_docs/<name>.md`. See the comment block in `.gitignore` before trying to
-  force-track anything under it. Tracking that config is atypical: for every
-  handler but `repo-pr` a consumer's copy is normally untracked
-  (`commands/task-config.md`), so a change to how the config is read must be
-  exercised with it both tracked and untracked.
-- **`.github/copilot-instructions.md` and `.github/instructions/` are
-  generated.** Copilot code review cannot follow links, so those files are a
-  flat copy of the marked spans in `AGENTS.md` and `CONTRIBUTING.md`. Edit the
-  rule where it lives, then rerun
-  `python3 scripts/build-copilot-instructions.py`; the gate fails on drift.
-- **Temp files go in the directory `scripts/work-tmp.sh` prints, never a bare
-  name in `/tmp/claude/` or `$TMPDIR`.** `/tmp/claude/` is shared by every
-  session on the machine, so a fixed name there is overwritten by a concurrent
-  session or worker (#1011). Machine-local guidance that says "a fixed path
-  under `/tmp/claude/`" means a path _inside_ that directory.
-  `scripts/lint-temp-paths.sh` fails a skill, command or agent page that names
-  one; a line that only describes such a path carries
-  `<!-- temp-path-lint: allow -->`.
-- **Don't commit state another system owns.** Linear, GitHub, and the changelog
+  Conventional Commit type (`feat` / `fix` / `chore` / …) decides whether a
+  version ships and how big the bump is. A wrong type ships a wrong release.
+- **Logic goes in a typed file, not prose.** The gate catches fenced shell
+  blocks; it cannot catch a procedure written out in sentences. Put the logic
+  in `commands/handlers/assets/<name>.py` or `scripts/<name>.sh` with a test
+  pair, and call it from the prose
+  (rule and exceptions).
+- **Don't commit state another system owns.** Linear, GitHub and the changelog
   already know their own facts; write a link, not a copy. A file that records a
   moment carries its date in the name.
 
-- Don't over-engineer: no error handling for impossible cases, no feature flags,
-  no backwards-compat shims. Three similar lines beat a premature abstraction.
-- Don't refactor surrounding code, add comments/docstrings/type annotations to
-  code you didn't change, or add unasked-for functionality.
-- Don't disable or delete tests to make the gate pass. Removing a redundant
-  test is a different change and is allowed: its PR names the test that still
-  covers the behavior, or says why the behavior needs no test.
+- Don't delete or disable a test to make the gate pass. Removing a redundant
+  test is allowed when its PR names the test that still covers the behavior.
 - Don't add dependencies without discussing it first. `scripts/validate.py`'s
-  single dependency is hash-locked in `scripts/validate.py.lock`.
+  one dependency is hash-locked in `scripts/validate.py.lock`.
 
 - **Determine merge status from PR state, not commit ancestry.** This repo
   squash-merges, so `git merge-base --is-ancestor` reports every landed branch

@@ -148,6 +148,7 @@ DEV_FILES=(
   scripts/check-select.py
   scripts/check-timings.py
   scripts/eval-triage.py
+  evals/ablation/ablate.py
   scripts/plan-graph.py
   scripts/task-scan.py
   scripts/tier-coverage.py
