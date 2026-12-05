@@ -6,9 +6,8 @@
 # and once a handoff is tracked it outlives its `expires:` condition with
 # nothing marking it stale: the next session reads it as current. A tracked
 # 2026-09-21 handoff did exactly that, sending a later session to the wrong
-# repo's lint setup and a recipe that no longer existed. See
-# dev_docs/.handoffs/README.md for what a handoff is and where its durable
-# content belongs instead.
+# repo's lint setup and a recipe that no longer existed. Handoffs now live
+# outside the checkout; dev_docs/.handoffs/README.md says where.
 #
 # Run directly: bash scripts/test-handoffs-untracked.sh
 set -uo pipefail

@@ -169,7 +169,7 @@ Push in dependency order so every blocker is created before its dependents (spik
 a hand-executed Kahn's algorithm:
 
 ```bash
-scripts/plan-graph.py "<plan dir>" --id-shape linear
+"${CLAUDE_PLUGIN_ROOT}/scripts/plan-graph.py" "<plan dir>" --id-shape linear
 ```
 
 It scans the plan dir's task files (a string or list `is_blocked_by` â€” it honors
@@ -423,7 +423,7 @@ slugs â€” **stop** and report it; an unresolvable bare slug is `unknown-slug` â€
 edge:
 
 ```bash
-scripts/plan-graph.py "<plan dir>" --id-shape gh
+"${CLAUDE_PLUGIN_ROOT}/scripts/plan-graph.py" "<plan dir>" --id-shape gh
 ```
 
 ### 5.4 Create issues (reuse `gh-issue.md` create-flow, create-missing-only)
@@ -613,7 +613,7 @@ slugs â€” **stop** and report it; an unresolvable bare slug is `unknown-slug` â€
 ordering edge:
 
 ```bash
-scripts/plan-graph.py "<plan dir>" --id-shape jira
+"${CLAUDE_PLUGIN_ROOT}/scripts/plan-graph.py" "<plan dir>" --id-shape jira
 ```
 
 ### 5b.4 Create issues (reuse `jira.md` create-flow, create-missing-only)

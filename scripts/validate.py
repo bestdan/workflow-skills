@@ -96,7 +96,8 @@ DEV_DOCS_LINK_RE = re.compile(r"\]\((\.\./[^)\s]*dev_docs/[^)#\s]*)")
 # edit and on no bug.
 _TIME_OF_DAY = (
     "overnight|tonight|3am|goes to bed|user wakes to|whole night|morning report"
-    "|morning summary|morning handoff|next morning|multi-night|light nights"
+    "|morning summary|morning handoff|morning reader|next morning|multi-night"
+    "|light nights"
 )
 FORBIDDEN_WORDING = (
     # Every auto-pilot guarantee serves a run with no human attached, which
@@ -108,6 +109,7 @@ FORBIDDEN_WORDING = (
             "commands/auto-pilot.md",
             "dev_docs/auto-pilot.md",
             "dev_docs/auto-pilot-hardening.md",
+            "skills/deliver-task",
         ),
         re.compile(rf"(?<!\w)(?:{_TIME_OF_DAY})(?!\w)", re.IGNORECASE),
         "time-of-day framing: an auto-pilot run is unattended, not nocturnal, "
@@ -374,6 +376,9 @@ for a in agent_files:
 # Skills/commands are markdown instruction files an agent reads at runtime; a
 # stale ${CLAUDE_PLUGIN_ROOT}/<path> reference surfaces as "file not found" in
 # a user's session and is otherwise invisible to CI.
+BARE_ASSET_RUN_RE = re.compile(
+    r"\b(?:python3|bash|sh|uv run)(?:\s+-\S+)*\s+[\"']?commands/handlers/assets/"
+)
 plugin_root_ref_files = sorted(
     [
         *(ROOT / "skills").rglob("*.md"),
@@ -392,6 +397,15 @@ for f in plugin_root_ref_files:
                     rel(f),
                     f"line {n}: ${{CLAUDE_PLUGIN_ROOT}}/{captured} does not exist",
                 )
+        # A bare asset invocation runs from the consumer repo's cwd, where the
+        # plugin's commands/handlers/assets/ does not exist.
+        if BARE_ASSET_RUN_RE.search(line):
+            err(
+                rel(f),
+                f"line {n}: runs a plugin asset by a bare path — write "
+                f'"${{CLAUDE_PLUGIN_ROOT}}/commands/handlers/assets/<name>", which '
+                f"resolves from any cwd",
+            )
 
 # --- bare handler paths in command and skill bodies ---
 # Claude Code substitutes ${CLAUDE_PLUGIN_ROOT} into command and SKILL.md text,
@@ -785,9 +799,164 @@ else:
     if claimed != actual:
         err(
             "README.md",
-            f"claims (skills,commands,subagents)={claimed} but actual={actual}",
+            f"claims (skills,commands,subagents)={claimed} but actual={actual} — "
+            f"update that sentence in README.md in the same PR that adds or removes one",
         )
 
+
+# --- handler capability matrix vs handler files ---
+# commands/task-config.md's matrix is what /task-config reads to tell a user
+# which verbs a handler supports. For the verbs dispatched to a per-handler
+# file, `commands/handlers/<handler>-<suffix>.md`, a supported cell (anything
+# but `no`/`n/a`) must have that file and an unsupported one must not.
+MATRIX_DOC = ROOT / "commands" / "task-config.md"
+MATRIX_FILE_VERBS = {
+    "archive": "archive",
+    "reoptimize": "reoptimize",
+    "reconcile": "reconcile",
+    "garden": "garden",
+    "sweep for complete": "sweep-complete",
+}
+MATRIX_UNSUPPORTED = {"no", "n/a"}
+if MATRIX_DOC.exists():
+    lines = MATRIX_DOC.read_text().splitlines()
+    heading = "## Handler capability matrix"
+    rows = []
+    if heading not in lines:
+        err(rel(MATRIX_DOC), f"missing the '{heading}' heading")
+    else:
+        for line in lines[lines.index(heading) + 1 :]:
+            if line.startswith("## "):
+                break
+            if line.startswith("|"):
+                rows.append([c.strip() for c in line.strip("|").split("|")])
+    if len(rows) < 3:
+        if heading in lines:
+            err(rel(MATRIX_DOC), "capability matrix table not found")
+    else:
+        handlers = [h.strip("`") for h in rows[0][1:]]
+        seen = set()
+        for row in rows[2:]:
+            label = row[0].split("(")[0].strip().lower()
+            suffix = MATRIX_FILE_VERBS.get(label)
+            if suffix is None:
+                continue
+            seen.add(label)
+            for handler, cell in zip(handlers, row[1:]):
+                supported = cell.lower() not in MATRIX_UNSUPPORTED
+                f = ROOT / "commands" / "handlers" / f"{handler}-{suffix}.md"
+                if supported != f.exists():
+                    err(
+                        rel(MATRIX_DOC),
+                        f"capability matrix says `{handler}` {label} is '{cell}' but "
+                        f"{rel(f)} {'does not exist' if supported else 'exists'} — "
+                        f"update the matrix row or the handler file",
+                    )
+        for label in sorted(set(MATRIX_FILE_VERBS) - seen):
+            err(rel(MATRIX_DOC), f"capability matrix has no '{label}' row")
+
+# --- git fixtures in tests pin the global config ---
+# A `git init` fixture otherwise inherits the developer's global config: a
+# machine-wide core.hooksPath whose pre-commit refuses commits to main makes
+# the suite pass in CI and fail on a laptop. A test passes if it assigns
+# GIT_CONFIG_GLOBAL itself, or loads/sources a helper that exports it and
+# reaches the export: at source time when the helper exports at top level,
+# otherwise by calling the function that exports it (or one that calls it).
+GIT_INIT_RE = re.compile(
+    r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+init\b"
+    r"|[\"']git[\"']\s*,(?:\s*[^,\]\n]+,){0,4}\s*[\"']init[\"']"
+)
+GIT_PIN_RE = re.compile(r"(?<!unset )GIT_CONFIG_GLOBAL\b[\"']?\]?\s*[=:]")
+SHELL_FUNC_RE = re.compile(r"^(\w+)\(\)\s*\{")
+test_files = [
+    p
+    for pattern in ("scripts/test-*.sh", "scripts/test_*.py", "test/*.bats")
+    for p in sorted(ROOT.glob(pattern))
+]
+
+
+def _pin_entry(helper: Path) -> set[str] | None:
+    """Names a test must call to reach the helper's GIT_CONFIG_GLOBAL export;
+    None when the export runs at source time."""
+    func: str | None = None
+    pinning: set[str] = set()
+    calls: dict[str, list[str]] = {}
+    for line in helper.read_text().splitlines():
+        m = SHELL_FUNC_RE.match(line)
+        if m:
+            func = m.group(1)
+            calls[func] = []
+        if "export GIT_CONFIG_GLOBAL" in line:
+            if func is None:
+                return None
+            pinning.add(func)
+        elif func is not None and not m:
+            calls[func].append(line)
+        if func is not None and line.rstrip().endswith("}"):
+            func = None
+    callers = {
+        f
+        for f, body in calls.items()
+        for n in pinning
+        for b in body
+        if re.search(rf"\b{n}\b", b)
+    }
+    return pinning | callers
+
+
+pin_helpers = {
+    p.stem: _pin_entry(p)
+    for pattern in ("test/*.bash", "scripts/lib/*.sh")
+    for p in ROOT.glob(pattern)
+    if "export GIT_CONFIG_GLOBAL" in p.read_text()
+}
+for t in test_files:
+    text = t.read_text()
+    if not GIT_INIT_RE.search(text) or GIT_PIN_RE.search(text):
+        continue
+    if any(
+        re.search(rf"(load|source|\.)\s+\S*{re.escape(h)}", text)
+        and (entry is None or any(re.search(rf"\b{e}\b", text) for e in entry))
+        for h, entry in pin_helpers.items()
+    ):
+        continue
+    err(
+        rel(t),
+        "runs `git init` without pinning GIT_CONFIG_GLOBAL — set it to /dev/null or "
+        "a fixture gitconfig (or load test/test_helper.bash and call setup_test), so a developer's "
+        "global hooks cannot leak into the fixture",
+    )
+
+# --- co-review reviewer pointers match their allow-rules ---
+# A reviewer's `-p "<pointer>"` is substituted by hand from a blockquoted
+# pointer in its reviewer file or SKILL.md, and the exact-match allow-rule only
+# matches a byte-identical command. A literal pointer in an allow-rule must
+# therefore equal one of those blockquotes exactly — backticks in the quote
+# once made a literal copy run `<INPUT>` as command substitution.
+REVIEWERS = ROOT / "skills" / "co-review" / "reviewers"
+POINTER_ARG_RE = re.compile(r' -p \\"(.*?)\\"')
+if REVIEWERS.is_dir():
+    quoted = {
+        line[2:].strip()
+        for f in [*REVIEWERS.glob("*.md"), REVIEWERS.parent / "SKILL.md"]
+        if f.exists()
+        for line in f.read_text().splitlines()
+        if line.startswith("> ")
+    }
+    for f in sorted(REVIEWERS.glob("*.md")):
+        for n, line in enumerate(f.read_text().splitlines(), 1):
+            if not line.lstrip().startswith('"Bash('):
+                continue
+            for m in POINTER_ARG_RE.finditer(line):
+                arg = m.group(1)
+                if re.fullmatch(r"<[A-Z-]+>", arg) or arg in quoted:
+                    continue
+                err(
+                    rel(f),
+                    f"line {n}: allow-rule pointer matches no blockquoted pointer "
+                    f"byte-for-byte, so a pointer copied from the quote will not "
+                    f"match this rule — make the quote and the rule identical",
+                )
 
 # --- crush reviewer asset drift ---
 # skills/co-review/reviewers/crush.md carries three prose facts that must stay
