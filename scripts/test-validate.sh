@@ -777,6 +777,12 @@ printf 'load test_helper\n@test "x" { helper "$d"; git -C "$d" init -q; }\n' >"$
 printf 'load test_helper\n@test "x" { git -C "$d" init -q; }\n' >"$DIR_Q/test/loads-no-call.bats"
 printf 'git init -q "$d"\n' >"$DIR_Q/scripts/test-unpinned.sh"
 printf '# GIT_CONFIG_GLOBAL is not set here\ngit -c init.defaultBranch=main init -q "$d"\n' >"$DIR_Q/scripts/test-mention-only.sh"
+printf '# GIT_CONFIG_GLOBAL=/dev/null\n[ "${GIT_CONFIG_GLOBAL:-}" ] && git init -q "$d"\n' >"$DIR_Q/scripts/test-comment-pin.sh"
+printf 'setup_env() {\n  d=${TMPDIR}\n  export GIT_CONFIG_GLOBAL=/dev/null\n}\nwrap() {\n  setup_env\n}\n' >"$DIR_Q/test/wrap_helper.bash"
+printf 'load wrap_helper\n@test "x" { wrap; git init -q "$d"; }\n' >"$DIR_Q/test/calls-wrapper.bats"
+printf 'load wrap_helper\n@test "x" { git init -q "$d"; }\n' >"$DIR_Q/test/wrapper-no-call.bats"
+printf 'env = {"GIT_CONFIG_GLOBAL": "/dev/null"}\nrun(["git", "-C", d, "init"], env=env)\n' >"$DIR_Q/scripts/test_pinned_py.py"
+printf 'run(["git", "-C", d, "init"])\n' >"$DIR_Q/scripts/test_unpinned_py.py"
 out_q="$(uv run "$DIR_Q/scripts/validate.py" 2>&1)"
 rc_q=$?
 assert_contains "a supported verb with no handler file is flagged" "$out_q" \
@@ -792,6 +798,14 @@ assert_contains "a test that loads a pinning helper but never calls it is flagge
   "test/loads-no-call.bats: runs \`git init\` without pinning GIT_CONFIG_GLOBAL"
 assert_contains "a test that only mentions the variable, with git -c ... init, is flagged" "$out_q" \
   "scripts/test-mention-only.sh: runs \`git init\` without pinning GIT_CONFIG_GLOBAL"
+assert_contains "a commented pin and a read of the variable are flagged" "$out_q" \
+  "scripts/test-comment-pin.sh: runs \`git init\` without pinning GIT_CONFIG_GLOBAL"
+assert_not_contains "a test that calls a helper's wrapper of the pin is clean" "$out_q" "calls-wrapper.bats"
+assert_contains "a helper whose pin follows a \${…} line still needs its call" "$out_q" \
+  "test/wrapper-no-call.bats: runs \`git init\` without pinning GIT_CONFIG_GLOBAL"
+assert_not_contains "a Python test pinning through an env dict is clean" "$out_q" "test_pinned_py.py"
+assert_contains "a Python list-form git init unpinned is flagged" "$out_q" \
+  "scripts/test_unpinned_py.py: runs \`git init\` without pinning GIT_CONFIG_GLOBAL"
 if [ "$rc_q" -eq 1 ]; then
   ok "matrix drift and unpinned fixture: exits 1"
 else

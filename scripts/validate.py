@@ -866,8 +866,22 @@ GIT_INIT_RE = re.compile(
     r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+init\b"
     r"|[\"']git[\"']\s*,(?:\s*[^,\]\n]+,){0,4}\s*[\"']init[\"']"
 )
-GIT_PIN_RE = re.compile(r"(?<!unset )GIT_CONFIG_GLOBAL\b[\"']?\]?\s*[=:]")
-SHELL_FUNC_RE = re.compile(r"^(\w+)\(\)\s*\{")
+# An assignment (shell `X=`, `env["X"] =`, `{"X": …}`) or an env-setting call
+# (`setenv("X", …)`, `setdefault("X", …)`), never a read such as `${X:-}`, a
+# comparison, or a comment.
+GIT_PIN_RE = re.compile(
+    r"(?<![{\w])GIT_CONFIG_GLOBAL=(?!=)"
+    r"|[\"']GIT_CONFIG_GLOBAL[\"']\]?\s*=(?!=)"
+    r"|[\"']GIT_CONFIG_GLOBAL[\"']\s*:"
+    r"|(?:setenv|setdefault)\(\s*[\"']GIT_CONFIG_GLOBAL[\"']\s*,"
+)
+SHELL_FUNC_RE = re.compile(r"^(?:function\s+)?(\w+)\s*(?:\(\))?\s*\{")
+
+
+def _code_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+
+
 test_files = [
     p
     for pattern in ("scripts/test-*.sh", "scripts/test_*.py", "test/*.bats")
@@ -881,7 +895,7 @@ def _pin_entry(helper: Path) -> set[str] | None:
     func: str | None = None
     pinning: set[str] = set()
     calls: dict[str, list[str]] = {}
-    for line in helper.read_text().splitlines():
+    for line in _code_lines(helper.read_text()):
         m = SHELL_FUNC_RE.match(line)
         if m:
             func = m.group(1)
@@ -892,7 +906,10 @@ def _pin_entry(helper: Path) -> set[str] | None:
             pinning.add(func)
         elif func is not None and not m:
             calls[func].append(line)
-        if func is not None and line.rstrip().endswith("}"):
+        # A function ends at a bare `}`, or on its own line when written inline.
+        if func is not None and (
+            line.rstrip() == "}" or (m and line.rstrip().endswith("}"))
+        ):
             func = None
     callers = {
         f
@@ -908,11 +925,12 @@ pin_helpers = {
     p.stem: _pin_entry(p)
     for pattern in ("test/*.bash", "scripts/lib/*.sh")
     for p in ROOT.glob(pattern)
-    if "export GIT_CONFIG_GLOBAL" in p.read_text()
+    if any("export GIT_CONFIG_GLOBAL" in line for line in _code_lines(p.read_text()))
 }
 for t in test_files:
     text = t.read_text()
-    if not GIT_INIT_RE.search(text) or GIT_PIN_RE.search(text):
+    code = "\n".join(_code_lines(text))
+    if not GIT_INIT_RE.search(code) or GIT_PIN_RE.search(code):
         continue
     if any(
         re.search(rf"(load|source|\.)\s+\S*{re.escape(h)}", text)

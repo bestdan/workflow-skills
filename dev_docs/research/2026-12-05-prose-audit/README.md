@@ -7,8 +7,8 @@ question: "How much of this repo's agent-facing prose restates code, could be a 
 
 **About a quarter of the runtime prose restates code or carries history, and
 the ablation found that a stated rule does not get an agent to comply. A check
-the agent runs does.** Across 84 `claude -p` runs, four rules that `main`'s
-`AGENTS.md` (the `full` condition) states outright — the README count,
+the agent runs does.** Across 84 `claude -p` runs, four rules that the pre-trim
+`AGENTS.md` (the `full` condition, at `110539ba`) states outright — the README count,
 `GIT_CONFIG_GLOBAL`, the capability matrix and merge status — were followed in
 2 of 14 runs under that file. When the prompt told the agent to run the
 validator, the three enforced rules passed 18 of 18, including with no
@@ -82,7 +82,7 @@ generic coding advice.
 
 [`evals/ablation/ablate.py`](../../../evals/ablation/ablate.py) runs each probe
 task in a throwaway clone under three `AGENTS.md` variants: **full** (as on
-`main`), **trimmed** (this change), and **none** (a one-line file). It uses
+`main` before this change, `110539ba`), **trimmed** (this change), and **none** (a one-line file). It uses
 `--setting-sources project`, so the user's own `CLAUDE.md`, settings and plugins
 are not loaded, and Claude Code reads the clone's `AGENTS.md` itself. Each run
 is graded by a deterministic check of the clone or the final answer. Model:
