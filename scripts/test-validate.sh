@@ -777,7 +777,7 @@ printf 'load test_helper\n@test "x" { helper "$d"; git -C "$d" init -q; }\n' >"$
 printf 'load test_helper\n@test "x" { git -C "$d" init -q; }\n' >"$DIR_Q/test/loads-no-call.bats"
 printf 'git init -q "$d"\n' >"$DIR_Q/scripts/test-unpinned.sh"
 printf '# GIT_CONFIG_GLOBAL is not set here\ngit -c init.defaultBranch=main init -q "$d"\n' >"$DIR_Q/scripts/test-mention-only.sh"
-printf '# GIT_CONFIG_GLOBAL=/dev/null\n[ "${GIT_CONFIG_GLOBAL:-}" ] && git init -q "$d"\n' >"$DIR_Q/scripts/test-comment-pin.sh"
+printf '# GIT_CONFIG_GLOBAL=/dev/null\n[ "${GIT_CONFIG_GLOBAL:-}" ] && git init -q "$d" # GIT_CONFIG_GLOBAL=/dev/null\n' >"$DIR_Q/scripts/test-comment-pin.sh"
 printf 'setup_env() {\n  d=${TMPDIR}\n  export GIT_CONFIG_GLOBAL=/dev/null\n}\nwrap() {\n  setup_env\n}\n' >"$DIR_Q/test/wrap_helper.bash"
 printf 'load wrap_helper\n@test "x" { wrap; git init -q "$d"; }\n' >"$DIR_Q/test/calls-wrapper.bats"
 printf 'load wrap_helper\n@test "x" { git init -q "$d"; }\n' >"$DIR_Q/test/wrapper-no-call.bats"

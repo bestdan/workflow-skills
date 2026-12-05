@@ -879,7 +879,13 @@ SHELL_FUNC_RE = re.compile(r"^(?:function\s+)?(\w+)\s*(?:\(\))?\s*\{")
 
 
 def _code_lines(text: str) -> list[str]:
-    return [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    """Lines with shell/Python comments removed: whole-line ones, and a
+    trailing `  # …` after code."""
+    return [
+        re.sub(r"\s#\s.*$", "", line)
+        for line in text.splitlines()
+        if not line.lstrip().startswith("#")
+    ]
 
 
 test_files = [
