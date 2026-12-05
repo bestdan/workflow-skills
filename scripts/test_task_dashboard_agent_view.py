@@ -509,7 +509,7 @@ class EpicGraphTests(Case):
             [("INI-1", 5), ("INI-2", 1)],
         )
         self.assertEqual(notes["unattached"]["count"], 1)
-        self.assertEqual(notes["unattached"]["epics"][0]["key"], "EP-9")
+        self.assertEqual(notes["unattached"]["works"][0]["key"], "EP-9")
         self.assertEqual([lane["id"] for lane in doc["lanes"]], ["EP-1", "EP-2"])
         ep1 = doc["lanes"][0]
         self.assertEqual(ep1["levels"], [["T-1", "T-4"], ["T-2"], ["T-3"]])

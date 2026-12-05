@@ -93,7 +93,7 @@ exactly the lanes the page shows.
 | Workstreams                                | [`workstreams.py`](../scripts/task-dashboard/workstreams.py)                                                                                                                 | fleet                               |
 | Stale                                      | [`views.py`](../scripts/task-dashboard/views.py), [`fleet_views.py`](../scripts/task-dashboard/fleet_views.py)                                                               | every instance                      |
 | Board, Epics                               | [`views.py`](../scripts/task-dashboard/views.py)                                                                                                                             | Jira on                             |
-| Initiatives                                | [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py), [`epic_initiatives.py`](../scripts/task-dashboard/epic_initiatives.py)                                 | Jira on                             |
+| Initiatives                                | [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py), [`jira_themes.py`](../scripts/task-dashboard/jira_themes.py)                                           | Jira on                             |
 | Waiting on me, I'm waiting on              | [`views.py`](../scripts/task-dashboard/views.py)                                                                                                                             | Jira on, not fleet                  |
 | Health                                     | [`health.py`](../scripts/task-dashboard/health.py), [`whynot.py`](../scripts/task-dashboard/whynot.py)                                                                       | every instance                      |
 
@@ -130,9 +130,10 @@ initiative. It opens on a card per initiative and drills down from there. The
 design is
 [`designs/2026-11-30-epic-blocking-graph.md`](designs/2026-11-30-epic-blocking-graph.md);
 where it and the code differ, the code wins. One epic's graph is built in
-[`epic_graph.py`](../scripts/task-dashboard/epic_graph.py), the initiative
-level in [`epic_initiatives.py`](../scripts/task-dashboard/epic_initiatives.py),
-and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py).
+[`epic_graph.py`](../scripts/task-dashboard/epic_graph.py), the model's
+shape and ordering in [`themes.py`](../scripts/task-dashboard/themes.py), its
+Jira adapter (initiatives as themes, epics as works) in
+[`jira_themes.py`](../scripts/task-dashboard/jira_themes.py), and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py).
 
 - **Three pages.** With no parameters the page shows one card per
   initiative: its status, a done/doing/to-do bar, its epic count, its open
@@ -197,7 +198,7 @@ None of these needs the server running:
 - **`view <name> [--json] [--all] [--mode M] [--initiative KEY]`** prints one
   tab's lanes as the page shows them. `--all` adds the hidden items, each with
   the reason it was hidden. `initiatives` reads the same model as its page
-  ([`epic_initiatives.py`](../scripts/task-dashboard/epic_initiatives.py)):
+  ([`jira_themes.py`](../scripts/task-dashboard/jira_themes.py)):
   one lane per epic of the chosen initiative, its items the blocking graph's
   nodes.
 - **`scopes [query]`** and **`items --scope X`**

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Hermetic tests for scripts/task-dashboard/epic_graph.py and
-epic_initiatives.py.
+jira_themes.py.
 
 epic_graph.build() is pure, so its cases are hand-built epics; the initiative
 model reads a views.Mirror over a seeded temporary database. Needs Python
@@ -27,8 +27,8 @@ import db  # type: ignore[import-not-found]  # noqa: E402
 import epic_graph  # type: ignore[import-not-found]  # noqa: E402
 import epic_graph_layout  # type: ignore[import-not-found]  # noqa: E402
 import epic_graph_view  # type: ignore[import-not-found]  # noqa: E402
-import epic_initiatives  # type: ignore[import-not-found]  # noqa: E402
 import include  # type: ignore[import-not-found]  # noqa: E402
+import jira_themes  # type: ignore[import-not-found]  # noqa: E402
 import views  # type: ignore[import-not-found]  # noqa: E402
 
 
@@ -347,7 +347,7 @@ class Initiatives(unittest.TestCase):
             "INSERT INTO ignores (source, item_key) VALUES ('jira', 'T-3')"
         )
         self.conn.commit()
-        self.model = epic_initiatives.build(views.Mirror(self.conn, CFG, NOW))
+        self.model = jira_themes.build(views.Mirror(self.conn, CFG, NOW))
 
     def tearDown(self):
         self.conn.close()
@@ -356,22 +356,22 @@ class Initiatives(unittest.TestCase):
     def epic(self, key):
         found = [
             e
-            for group in self.model["initiatives"]
-            for e in group["epics"]
+            for group in self.model["themes"]
+            for e in group["works"]
             if e["key"] == key
-        ] + [e for e in self.model["unattached"]["epics"] if e["key"] == key]
+        ] + [e for e in self.model["unattached"]["works"] if e["key"] == key]
         return found[0]
 
     def test_initiative_lists_its_two_epics_by_open_work(self):
-        [ini] = self.model["initiatives"]
+        [ini] = self.model["themes"]
         self.assertEqual(ini["key"], "INI-1")
         self.assertTrue(ini["mirrored"])
-        self.assertEqual([e["key"] for e in ini["epics"]], ["EP-1", "EP-2"])
+        self.assertEqual([e["key"] for e in ini["works"]], ["EP-1", "EP-2"])
 
     def test_parent_only_epic_is_unattached(self):
         unattached = self.model["unattached"]
         self.assertEqual(unattached["count"], 1)
-        [ep9] = unattached["epics"]
+        [ep9] = unattached["works"]
         self.assertEqual(ep9["key"], "EP-9")
         self.assertFalse(ep9["mirrored"])
         self.assertEqual(ep9["summary"], "Parent-only epic")
@@ -405,6 +405,19 @@ class Initiatives(unittest.TestCase):
         )
         self.assertEqual(ep1["doing"] + ep1["to_do"], ep1["open"])
         self.assertEqual(ep1["chain_depth"], 2)
+
+    def test_theme_section_follows_the_configured_spaces(self):
+        cases = [
+            ({"spaces": [], "space_names": {}}, None),
+            ({"spaces": ["INI"], "space_names": {"INI": "Insights"}}, "Insights"),
+            ({"spaces": ["INI"], "space_names": {}}, "INI"),
+            ({"spaces": ["GDNC"], "space_names": {}}, "Other spaces"),
+        ]
+        for spaces, want in cases:
+            cfg = config.deep_merge(CFG, {"initiatives": spaces})
+            model = jira_themes.build(views.Mirror(self.conn, cfg, NOW))
+            [ini] = model["themes"]
+            self.assertEqual(ini["section"], want, spaces)
 
 
 class Page(unittest.TestCase):
