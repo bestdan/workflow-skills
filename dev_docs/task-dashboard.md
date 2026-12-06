@@ -133,7 +133,8 @@ where it and the code differ, the code wins. One epic's graph is built in
 [`epic_graph.py`](../scripts/task-dashboard/epic_graph.py), the model's
 shape and ordering in [`themes.py`](../scripts/task-dashboard/themes.py), its
 Jira adapter (initiatives as themes, epics as works) in
-[`jira_themes.py`](../scripts/task-dashboard/jira_themes.py), and the page in [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py).
+[`jira_themes.py`](../scripts/task-dashboard/jira_themes.py), and the page in
+[`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py).
 
 - **Three pages.** With no parameters the page shows one card per
   initiative: its status, a done/doing/to-do bar, its epic count, its open
