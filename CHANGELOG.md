@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.254.0] - 2026-12-06
+
+### Features
+
+- Linear projects on the Workstreams graph [#1678] (#1746) (8375e92c)
+
 ## [2.253.0] - 2026-12-06
 
 ### Features
