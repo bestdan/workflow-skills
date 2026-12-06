@@ -72,29 +72,17 @@ What each one is for:
 
 ## Pre-flight gates — both are skips, never fatal
 
-Run both before dispatching. Either one failing means **skip `grok`** (noted in the run summary, never fatal). Neither is an auth check.
+`coreview-reviewer-gate.py pre grok` runs both, in order, and either one failing skips `grok` with the failing gate's reason. Neither is an auth check.
 
 > **There is a cheap auth probe if you want one, and it is not currently wired in.** `grok models` prints `You are logged in with grok.com`, the default model, and the servable roster, in about a second and with no inference — the same shape as `agy models`. It was not added as a third gate because grok's auth failure is caught from dispatch output like `copilot`'s and does not hang the way `agy`'s does, so a third gate would buy latency, not correctness. It is the right command to reach for by hand when a dispatch comes back empty, and it is also how to confirm the `--model` pin: on this account the roster is exactly `grok-4.6 (default)`, so the pin names the only model available.
 
-**Gate 1 — the telemetry pin is actually in effect.** This is the one that matters. Run:
+**Gate 1 — the telemetry pin is actually in effect.** This is the one that matters. The gate script runs [`scripts/grok-telemetry-gate.py`](../../../scripts/grok-telemetry-gate.py), which passes only when every key from the one-time setup above sits in its own table and nothing in the environment overrides it. Failing closed costs one reviewer. Failing open ships the reviewed diff, and the contents of anything grok reads, to xAI's trace channel.
 
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/grok-telemetry-gate.py"
-```
-
-**Type the gate's path as SKILL.md renders `${CLAUDE_PLUGIN_ROOT}`**, the absolute plugin path (the `--plugin-root` value in its allow-rule pre-flight). The variable is not expanded in this file or in the Bash tool, so a literal copy runs `/scripts/grok-telemetry-gate.py`, which Python cannot open: it exits `2` with `can't open file` before the gate runs. Skip grok as for any non-zero exit, but carry that line as the reason, not "config absent".
-
-**Exit 0** means pinned. **Exit 1** means a key is missing, wrong, in the wrong table, or overridden by the environment. **Exit 2** means the config is absent or unparseable. On anything but 0, **skip grok** and carry the script's one-line reason into the run summary. Failing closed costs one reviewer. Failing open ships the reviewed diff, and the contents of anything grok reads, to xAI's trace channel.
-
-> **This started as a `grep` one-liner and had two fail-opens, both found by review.** The first counted **commented-out** lines, so `# trace_upload = false` satisfied it. Anchoring the pattern fixed that and left the second: a `grep` cannot tell which **table** an assignment landed in, so a real, uncommented `trace_upload = false` under the wrong table also satisfied it, while grok went on using its uploading default. Both are regression cases in [`../../../scripts/test-grok-telemetry-gate.sh`](../../../scripts/test-grok-telemetry-gate.sh). Parsing the file is what closes them, which is why this gate is a script and not a fenced one-liner.
->
 > It also checks the **environment**, which outranks the file: the layer order is env > config > remote, so a truthy `GROK_TELEMETRY_ENABLED` or `GROK_TELEMETRY_TRACE_UPLOAD` in your shell profile re-enables uploads over a correct config. Set them to `0` or leave them unset.
 
 It is still a **configuration** check, not a wire check. It proves the file says the right thing and nothing in the environment contradicts it; it cannot prove the binary honoured it. Only a proxy capture could, and co-review is not going to run one per dispatch. Read a pass as "this build is configured not to upload", not as "nothing is uploading".
 
-**Gate 2 — version.** Run bare `grok --version` and compare its **version field** to the pinned **`1.0.34`**. On a mismatch, skip with the reason: `grok <version> is not validated — re-verify the telemetry pin and the tool allowlist, then bump the pin in reviewers/grok.md`. The gate exists because `disable_codebase_upload` is undocumented (an update may rename or drop it), because `--disallowed-tools` was measured failing open (see Driving rules), and because this tool's history is precisely that of behaviour changing underneath a stable-looking surface. It is the same argument as `crush`'s version gate, for stronger reasons.
-
-> **Match the version field, not the whole line.** Unlike `crush`, whose entire `--version` line is stable, grok prints a build hash that moves independently of the version — measured output is `grok 1.0.34 (3736acbc8658) [stable]`. A byte-for-byte comparison against the full line would skip the reviewer after a rebuild of the same version, for no reason. Compare the second whitespace-separated field.
+**Gate 2 — version.** The gate script compares the second field of `grok --version` to `GROK_VERSION` in [`scripts/coreview-reviewer-gate.py`](../../../scripts/coreview-reviewer-gate.py); the build hash after it moves independently of the version, so it is not compared. Bump `GROK_VERSION` only after re-verifying the telemetry pin and the tool allowlist. It exists because `disable_codebase_upload` is undocumented (an update may rename or drop it), because `--disallowed-tools` was measured failing open (see Driving rules), and because this tool's history is precisely that of behaviour changing underneath a stable-looking surface. It is the same argument as `crush`'s version gate, for stronger reasons.
 
 ## Driving rules
 
@@ -135,7 +123,7 @@ The trailing `2>&1` folds stderr into the captured output. grok exits `0` on suc
 
 ## Reading the result
 
-Check the output for the rubric's terminal `REVIEW_COMPLETE: PASS` / `REVIEW_COMPLETE: FINDINGS` line — that, not the exit code, is what proves a review happened. Missing it means **incomplete, not PASS**: treat it as a skipped reviewer (noted, never fatal). See the "Long reviews" note in [`../SKILL.md`](../SKILL.md) for the backgrounding pattern.
+`coreview-reviewer-gate.py classify grok` decides whether the review happened, from the output rather than the exit code. See the "Long reviews" note in [`../SKILL.md`](../SKILL.md) for the backgrounding pattern.
 
 > **Background it, and expect a large diff to hit the 15-minute bound.** grok buffers: `--output-format plain` writes **nothing** until the run ends, so a partially-complete review is indistinguishable from a hung one by byte count alone. Two measurements on the same machine and model: a **24KB** input (rubric plus a two-file diff) returned findings in a few minutes, while a **93KB** input (rubric, conventions and this PR's full diff) was still at **zero bytes past 25 minutes** — comfortably beyond the **15-min** CLI bound in [`../SKILL.md`](../SKILL.md), so `--non-interactive` would record it as timed-out. This is a latency limit, not the context window: 93KB is a fraction of grok's 500K. Treat grok as the slowest reviewer in the pool on a large PR, always dispatch it with `run_in_background: true`, and read a timeout as a skip rather than as a failure of the pin or the config.
 
@@ -146,12 +134,11 @@ Two failures worth naming before you reach for the pin or the config:
 
 ## Permission allow-rules (exact-match, approve once)
 
-Merge into the `permissions.allow` array (see [`../references/permissions.md`](../references/permissions.md)). The first is gate 2, the second prepares the neutral cwd, and the third is the reviewer command. **Gate 1 needs no rule of its own** — it is a `python3` script shipped by this plugin, so `SKILL.md`'s `allowed-tools` grants it, the same way it grants the allow-rule pre-flight (see [`../references/permissions.md`](../references/permissions.md#plugin-scripts)). That is a side benefit of moving the gate out of a one-liner: one fewer exact-match rule to keep in sync.
+Merge into the `permissions.allow` array (see [`../references/permissions.md`](../references/permissions.md)). The first prepares the neutral cwd, and the second is the reviewer command. **The gates need no rule**: `coreview-reviewer-gate.py` runs both, and `SKILL.md`'s `allowed-tools` grants it (see [`../references/permissions.md`](../references/permissions.md#plugin-scripts)).
 
 Replace `<NEUTRAL>` with a fixed absolute path — **grok's own**, so this `mkdir` rule is a third entry beside `devin`'s and `crush`'s rather than the same one — and `<INPUT>` with the fixed absolute path the invocation writes to, which must sit **inside** `<NEUTRAL>` (e.g. `$HOME/.claude/co-review-grok/in.grok`). **Spell the home-rooted part `$HOME/…` — required, not merely permitted** — and spell it identically in the rule and the invocation: `/Users/you/…` on one side and `$HOME` on the other do not match, and under `--non-interactive` a non-matching dispatch is denied silently. Why the literal `$HOME` is what matches: [`../references/permissions.md`](../references/permissions.md#home-rooted-paths).
 
 ```json
-"Bash(grok --version)",
 "Bash(mkdir -p \"<NEUTRAL>\")",
 "Bash(grok --cwd \"<NEUTRAL>\" --sandbox strict --permission-mode auto --tools read_file --prompt-file \"<INPUT>\" --model \"grok-4.6\")"
 ```
