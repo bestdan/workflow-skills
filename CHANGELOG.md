@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.255.1] - 2026-12-06
+
+### Fixes
+
+- stop the epic graph scale test flaking on slow runners [N/A] (#1748) (ebd0f1b3)
+
 ## [2.255.0] - 2026-12-06
 
 ### Features
