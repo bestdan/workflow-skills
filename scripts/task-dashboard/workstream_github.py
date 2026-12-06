@@ -24,7 +24,11 @@ blocker the work does not hold is an outside stub, named from its mirrored
 row when there is one, else from its URL. The mirror holds no closed GitHub
 issue, so a graph has no done node; `unplaced` counts the open issues a
 milestone's row has that its graph could not place (outside `github.orgs`,
-or past the mirror's cap). `waits_on` lists the repo's other works holding an
+or past the mirror's cap). An open PR member marks each node issue it
+closes (workstream_prs.mark: the in-progress tint, and the PR in the hover
+card); one that closes no node issue in the work is a node of its own, so a
+milestone PR whose issue the mirror does not hold, or a PR a design doc
+names, still shows. `waits_on` lists the repo's other works holding an
 open blocker of an open issue in this one, as the Jira adapter lists sibling
 epics.
 
@@ -44,6 +48,7 @@ import github_fleet
 import overlay
 import score
 import themes
+import workstream_prs
 import workstreams
 
 TRACKER = "github"
@@ -85,12 +90,18 @@ def build(
     for ws, keys in nodes_of.items():
         for key in keys:
             work_of.setdefault(key, []).append(ws)
+    ready = workstream_prs.readiness(conn, cfg)
+    pr_items = {
+        i["key"]: i for i in workstreams.mirror_items(conn) if i["kind"] == "pr"
+    }
+    key_of = {(r.get("repo"), r.get("number")): k for k, r in issues.items()}
     repo_of = {c.id: c.ws.get("repo") for c in cards}
     title_of = {c.id: c.ws.get("title") or c.id for c in cards}
 
     by_repo: dict[str, list[dict[str, Any]]] = {}
     for c in cards:
-        work = _work(c, nodes_of[c.id], issues, ignored)
+        prs_of, loose = _pr_members(c, nodes_of[c.id], pr_items, ready, key_of)
+        work = _work(c, nodes_of[c.id], issues, ignored, prs_of, loose)
         work["waits_on"] = _waits_on(
             c.id, nodes_of[c.id], issues, work_of, repo_of, title_of
         )
@@ -165,6 +176,36 @@ def _open_issues(c: workstreams.Card, issues: dict[str, dict]) -> list[str]:
     )
 
 
+def _pr_members(
+    c: workstreams.Card,
+    keys: list[str],
+    pr_items: dict[str, dict],
+    ready: dict[str, str],
+    key_of: dict[tuple[Any, Any], str],
+) -> "tuple[dict[str, list[dict]], list[dict]]":
+    """The work's open PR members as (node key -> the PRs closing that node
+    issue, the PRs closing none), each named from its mirror item."""
+    held = set(keys)
+    prs_of: dict[str, list[dict]] = {}
+    loose = []
+    for m in c.members:
+        if m["kind"] != "pr" or not m["is_open"]:
+            continue
+        item = pr_items.get(m["item_key"]) or {"key": m["item_key"]}
+        other = workstream_prs.READINESS["other"]
+        pr = workstream_prs.card(item, ready.get(m["item_key"], other))
+        closes = {
+            key_of.get((i.get("repo"), i.get("number")))
+            for i in item.get("closes") or []
+        }
+        targets = sorted(k for k in closes & held if k)
+        for k in targets:
+            prs_of.setdefault(k, []).append(pr)
+        if not targets:
+            loose.append(pr)
+    return prs_of, sorted(loose, key=lambda p: p["ref"])
+
+
 def _ref(url: str, row: "dict[str, Any] | None" = None) -> str:
     """`owner/repo#N`, from the mirrored row, else the URL; the URL when
     neither names one."""
@@ -220,8 +261,15 @@ def _work(
     keys: list[str],
     issues: dict[str, dict],
     ignored: "set[tuple[str, str]]",
+    prs_of: "dict[str, list[dict]] | None" = None,
+    loose: "list[dict] | None" = None,
 ) -> dict[str, Any]:
     tasks = [_task(k, issues[k], ignored) for k in keys]
+    workstream_prs.mark(tasks, prs_of or {})
+    tasks += [
+        workstream_prs.pr_task(p, (github_fleet.SOURCE, p["url"]) in ignored)
+        for p in loose or []
+    ]
     edges: list[tuple[str, str]] = []
     outside: dict[str, dict[str, Any]] = {}
     held = set(keys)
@@ -242,7 +290,7 @@ def _work(
     done, total = int(c.done or 0), int(c.total or 0)
     doing = sum(1 for t in tasks if t["status_category"] == "indeterminate")
     still_open = max(0, total - done)
-    unplaced = max(0, still_open - len(tasks)) if ws["source"] == "milestone" else 0
+    unplaced = max(0, still_open - len(keys)) if ws["source"] == "milestone" else 0
     return {
         "key": c.id,
         "ref": workstreams.ref(ws),

@@ -96,7 +96,7 @@ Three things follow from those numbers:
 | Section heading (page 1) | Space (`[initiatives] spaces`) | "Linear"             | "GitHub"                              |
 | Theme card (page 1)      | Initiative                     | Linear initiative    | Repo                                  |
 | Work card (page 2)       | Epic                           | Project              | Milestone, or a proposed design doc   |
-| Graph node (page 3)      | Task under the epic            | Issue in the project | Issue in the milestone                |
+| Graph node (page 3)      | Task under the epic            | Issue in the project | Issue in the work, or an unmatched PR |
 | Edge                     | Jira Blocks link               | `blocks` relation    | Native issue dependency (`blockedBy`) |
 | Catch-all theme card     | No initiative                  | No initiative        | (none: every milestone has a repo)    |
 
@@ -122,9 +122,10 @@ Where each adapter's levels come from:
   proposed design doc. A work card per row of the `workstreams` table with a
   `ms:` or `design:` id, so the fold of a design doc into its milestone
   (`workstreams._fold_designs`) is unchanged. Its nodes are its open issue
-  members. The mirror holds no closed GitHub issues (`github_fleet.py`
-  searches `is:issue is:open`), so the graph shows no done nodes and the done
-  count comes from the workstream row.
+  members, plus any open PR member that closes none of them (below). The
+  mirror holds no closed GitHub issues (`github_fleet.py` searches
+  `is:issue is:open`), so the graph shows no done nodes and the done count
+  comes from the workstream row.
 - **Linear.** A theme per Linear initiative, read with each project (gap 3
   below); a project in no initiative goes in "No initiative". A work card per
   `linear:` workstream row. Its nodes are the mirrored Linear issues whose
@@ -133,11 +134,18 @@ Where each adapter's levels come from:
 
 ### Pull requests on the graph
 
-A node is a tracker issue. A PR is not a node when it closes or names an issue
-that is a node: it marks that node instead (an in-progress tint, and the PR's
-readiness in the hover card). A PR in a milestone with no issue in it becomes a node of its own.
-A Linear project's PRs (today's only members) mark the Linear issue whose key
-they carry.
+A node is a tracker issue, with one exception. An open PR member that closes
+or names an issue that is a node of its work marks that node instead of adding
+one: an in-progress tint, and the PR's ref, readiness and link in the hover
+card. An open PR member that closes or names no node of its work becomes a node
+of its own. On GitHub that is a milestone PR whose closed issue the mirror does
+not hold, or a PR a design doc names directly. A Linear project's PRs (today's
+only members) mark the Linear issue whose key they carry.
+
+The marking is one tracker-neutral step (`workstream_prs.mark`), taking a map
+from node key to PRs. Each adapter builds the map its own way: the GitHub
+adapter from the issues a PR closes, the Linear adapter from the key a PR
+names.
 
 ### Card counts
 

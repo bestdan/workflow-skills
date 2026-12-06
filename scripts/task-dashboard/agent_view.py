@@ -84,6 +84,7 @@ import view_model
 import views
 import workstream_github
 import workstream_model
+import workstream_prs
 import workstreams
 
 SCHEMA_VERSION = 1
@@ -532,12 +533,22 @@ def _chosen_works(
     return chosen, chosen["works"]
 
 
+def _work_node(node: dict[str, Any], work: dict[str, Any]) -> Item:
+    """A work's graph node as an item: a PR node (workstream_prs.pr_task) is
+    a GitHub `pr`, anything else an `issue` of the work's tracker; `prs`
+    lists the PRs marking it (workstream_prs.mark)."""
+    if node.get("issue_type") == workstream_prs.ISSUE_TYPE:
+        item = graph_item(node, work["key"], "github", "pr")
+    else:
+        item = graph_item(node, work["key"], work["tracker"], "issue")
+    item["prs"] = list(node.get("prs") or [])
+    return item
+
+
 def _work_lane(work: dict[str, Any]) -> dict[str, Any]:
     """One work as a lane: its open issues and outside blockers as items."""
     graph = work["graph"]
-    items = [
-        graph_item(n, work["key"], work["tracker"], "issue") for n in graph["nodes"]
-    ]
+    items = [_work_node(n, work) for n in graph["nodes"]]
     return {
         "id": work["key"],
         "title": work.get("summary") or work["key"],
