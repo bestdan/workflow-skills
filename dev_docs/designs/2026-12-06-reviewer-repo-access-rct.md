@@ -166,8 +166,19 @@ The live review runs as it does today. Its reconciler receives the main
 review, every other reviewer's findings and the **diff-only** instance of each
 enrolled reviewer. It proceeds as soon as those inputs are ready, including a
 terminal failure of a diff-only instance, and never waits for a repo-access
-instance. Only the live report drives fixes and ordinary ledger entries. The
-user never sees repo-access findings during the trial.
+instance. Only the live report drives automatic fixes and ordinary ledger
+entries.
+
+After the grading runs below finish, append a separately labelled section to
+the user's review: each repo-access finding its swap run graded `high` that
+matches no finding in the live report by location and defect claim. Present
+these as judgment calls the user can accept, never as automatic fixes. Under
+`--non-interactive`, record them as deferred judgment calls. Grading has
+already finished, so a fix the user accepts cannot reach any grade. The live
+report still appears as soon as it is ready. The appendix extends the run
+until the last grading reconciler finishes, bounded by the shared deadline;
+report that extra time separately from the live-report latency. Appendix
+findings stay in the trial records, not the ordinary ledger.
 
 The live reconciler grades nothing for the trial. It runs on the user's
 path, before fixes, and can fall back to a different agent type, so its
@@ -262,7 +273,7 @@ under repo access, replace the target’s diff-only finish time with its
 repo-access sibling’s observed finish time, holding the other inputs and
 readiness times fixed. Report the resulting change in time until
 reconciliation could start. Label this a replay under the trial’s concurrent
-load: no user waits on a repo-access instance during the trial.
+load: no live report waits on a repo-access instance during the trial.
 
 Record ties at clock resolution as joint last with zero exclusive seconds.
 Exclude skipped reviewers. Label single-input runs and incomplete timestamps
