@@ -355,6 +355,7 @@ def build(
                 "progress": p["progress"],
                 "due": p.get("target"),
                 "teams": list(p.get("teams") or []),
+                "initiatives": list(p.get("initiatives") or []),
                 "updated": p.get("updated"),
             }
         )

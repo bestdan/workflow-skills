@@ -177,6 +177,7 @@ class FakeLinear:
                     "updatedAt": ts(1),
                     "status": {"name": p["status"].title(), "type": p["status"]},
                     "teams": {"nodes": [{"key": "WID"}]},
+                    "initiatives": {"nodes": p.get("initiatives", [])},
                 }
                 for p in self.projects
             ]  # fmt: skip
@@ -1154,6 +1155,108 @@ class LinearAdapterTests(Case):
         middle = next(i for i in lane["items"] if i["key"] == "WID-2")
         self.assertEqual((middle["source"], middle["ref"]), ("linear", "WID-2"))
         self.assertEqual([p["ref"] for p in middle["prs"]], [f"{REPO}#62"])
+
+
+def initiative(iid, name, status="Active"):
+    """A Linear initiative node, as the projects query returns it."""
+    url = f"https://linear.app/acme/initiative/{iid}"
+    return {"id": iid, "name": name, "url": url, "status": status}
+
+
+ALPHA = initiative("i-a", "Alpha")
+BETA = initiative("i-b", "beta")
+DONE = initiative("i-d", "Done work", "Completed")
+ZETA = initiative("i-z", "Zeta", "Planned")
+# p-1 and p-2 share Alpha; p-4 is in Alpha and beta, so it goes under Alpha
+# (first by name) and says "also in 1 other"; p-5 is only in a Completed
+# initiative; p-6 is in a Completed one and Zeta, so it goes under Zeta;
+# p-7 is in none.
+INITIATIVE_PROJECTS = [
+    {**PROJECTS[0], "initiatives": [ALPHA]},
+    {**PROJECTS[1], "initiatives": [ALPHA]},
+    {**PROJECTS[3], "initiatives": [BETA, ALPHA]},
+    {"id": "p-5", "name": "Legacy", "status": "started", "progress": 0.5,
+     "initiatives": [DONE]},
+    {"id": "p-6", "name": "Revival", "status": "planned", "progress": 0.0,
+     "initiatives": [DONE, ZETA]},
+    {"id": "p-7", "name": "Loose", "status": "planned", "progress": 0.0},
+]  # fmt: skip
+P5, P6, P7 = (workstreams.linear_id(p) for p in ("p-5", "p-6", "p-7"))
+
+
+class LinearInitiativeTests(Case):
+    """Linear projects grouped by Linear initiative (workstream_linear.py,
+    design "Data gaps" item 3)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = fleet_cfg(enabled=True)
+        self.step(self.cfg, linear=FakeLinear(projects=INITIATIVE_PROJECTS))
+        self.model = workstream_linear.build(self.conn, self.cfg, NOW)
+        self.themes = {t["key"]: t for t in self.model["themes"]}
+
+    def works(self, theme):
+        return sorted(w["key"] for w in self.themes[theme]["works"])
+
+    def test_the_projects_query_asks_for_initiatives_and_sorts_them_by_name(self):
+        [body, _] = self.linear.calls[0]
+        self.assertIn("initiatives(first: 10) { nodes { id name url status } }",
+                      body["query"])  # fmt: skip
+        got = linear_api.projects("k", FakeLinear(projects=INITIATIVE_PROJECTS))
+        p4 = next(p for p in got if p["id"] == "p-4")
+        self.assertEqual([i["name"] for i in p4["initiatives"]], ["Alpha", "beta"])
+        self.assertEqual(next(p for p in got if p["id"] == "p-7")["initiatives"], [])
+
+    def test_two_projects_in_one_initiative_share_one_theme(self):
+        alpha = self.themes[workstream_linear.initiative_key("i-a")]
+        self.assertEqual(self.works(alpha["key"]), sorted([P1, P2, P4]))
+        self.assertEqual(
+            (alpha["summary"], alpha["url"], alpha["status"], alpha["section"]),
+            ("Alpha", ALPHA["url"], "Active", "Linear"),
+        )
+        self.assertFalse(alpha["complete"])
+        self.assertEqual(self.works(workstream_linear.THEME_KEY), [P7])
+
+    def test_a_project_in_two_initiatives_is_drawn_once_saying_also_in_one(self):
+        every = [w["key"] for t in self.model["themes"] for w in t["works"]]
+        self.assertEqual(every.count(P4), 1)
+        self.assertNotIn(workstream_linear.initiative_key("i-b"), self.themes)
+        p4 = workstream_github.find_work(self.model, P4)[1]
+        self.assertEqual(p4["also_in"], "also in 1 other initiative: beta")
+        self.assertNotIn("also_in", workstream_github.find_work(self.model, P1)[1])
+        page = self.theme_page(self.cfg, workstream_linear.initiative_key("i-a"))
+        self.assertIn("also in 1 other initiative: beta", card(page, P4))
+        self.assertNotIn("also in", card(page, P1))
+
+    def test_a_completed_initiative_shows_but_sorts_last(self):
+        done = workstream_linear.initiative_key("i-d")
+        zeta = workstream_linear.initiative_key("i-z")
+        self.assertEqual(self.works(done), [P5])
+        self.assertTrue(self.themes[done]["complete"])
+        # A project also in an open initiative goes under that one.
+        self.assertEqual(self.works(zeta), [P6])
+        order = [t["key"] for t in themes.in_page_order(self.model)]
+        self.assertEqual(order[-1], done)
+        overview = self.page(self.cfg)
+        cards = re.findall(r'eg-ini-card[^"]*" data-initiative="([^"]+)"', overview)
+        linear_cards = [k for k in cards if k.startswith("linear:")]
+        self.assertEqual(linear_cards[-1], done)
+        self.assertEqual(
+            sorted(linear_cards),
+            sorted([workstream_linear.initiative_key("i-a"), zeta, done,
+                    workstream_linear.THEME_KEY]),
+        )  # fmt: skip
+        self.assertIn("Linear (4)", overview)
+
+    def test_a_row_synced_before_initiatives_stays_under_no_initiative(self):
+        self.conn.execute(
+            "UPDATE workstreams SET raw_json = json_remove(raw_json, '$.initiatives')"
+            " WHERE source = 'linear'"
+        )
+        self.conn.commit()
+        model = workstream_linear.build(self.conn, self.cfg, NOW)
+        self.assertEqual([t["key"] for t in model["themes"]],
+                         [workstream_linear.THEME_KEY])  # fmt: skip
 
 
 class GraphPageTests(Case):

@@ -241,8 +241,8 @@ Each epic is a lane with its `epic` summary and `levels` (rows of keys, Ready
 first); each item adds `state`, `depth`, `level`, `unlocks`, `blockers` and
 `ignored`. `notes` list every initiative's open count and the `unattached`
 epics no initiative holds.
-`workstreams` lists each theme the page shows (a GitHub repo, then Linear's
-No initiative) as a lane, its works as items with their own `workstream_lane`,
+`workstreams` lists each theme the page shows (a GitHub repo, then each Linear
+initiative, and Linear's No initiative) as a lane, its works as items with their own `workstream_lane`,
 and its `notes.themes` hold each theme's works with counts, `lane`, `next` and
 `unplaced`. `--theme repo:<owner>/<name>` lists that repo's works, as the
 page's `?theme=`, and `--work ms:<owner>/<name>#<n>` (or

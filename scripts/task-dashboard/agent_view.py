@@ -38,11 +38,11 @@ count from today); and in Plan `plan`, the live plan less its entries, with
 `counts` of its entries per state, or null when none is live, and then
 `no_plan`, the page's line saying so and how to make one.
 
-`workstreams` lists the page's first level: each theme (a GitHub repo, or
-Linear's "No initiative") a lane, in the page's order, its works the items,
-each a workstream with its own lane as `workstream_lane`; an ignored theme or
-work is left out, as on the page. Its `notes` add the model
-(workstream_model.py, in themes.py's shape): `themes`, each with its works'
+`workstreams` lists the page's first level: each theme (a GitHub repo, a
+Linear initiative, or Linear's "No initiative") a lane, in the page's order,
+its works the items, each a workstream with its own lane as
+`workstream_lane`; an ignored theme or work is left out, as on the page. Its
+`notes` add the model (workstream_model.py, in themes.py's shape): `themes`, each with its works'
 summaries (counts, `lane`, `next`, `unplaced`, `chain_depth`, `waits_on`) but
 no graph, and `sections` and `done_window_days`. `theme` (a theme's key,
 `repo:<owner>/<name>`) instead lists that theme's works, each a lane carrying
