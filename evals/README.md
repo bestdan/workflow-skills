@@ -169,9 +169,10 @@ D=dev_docs/research/2026-09-17-jev-applications/references
 python3 $D/jev-description-collision.py --suite all --runs 4    # needs a TypeSafe key
 ```
 
-38 prompts per pass — the 14 manifest rows, 8 probes written to straddle neighbouring
-skills, and the 16 that should load nothing. Measured 2026-09-21: **19.2–19.5s per
-pass, ~$0.031 for the four-pass run.** Four passes rather than one because the answers
+Measured 2026-09-21, when the manifest had 14 rows: 38 prompts per pass — those 14,
+8 probes written to straddle neighbouring skills, and the 16 that should load nothing —
+at **19.2–19.5s per pass, ~$0.031 for the four-pass run.** The manifest has grown
+since, so a pass now runs more prompts. Four passes rather than one because the answers
 move between runs, so a single pass is an anecdote.
 
 `--suite manifest` is the fast smoke check for a single description edit — the

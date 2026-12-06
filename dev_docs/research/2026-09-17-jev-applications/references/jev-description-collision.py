@@ -19,7 +19,7 @@ false-positive rate is measured from.
 
 Three suites:
 
-  manifest    the 14 cases in evals/manifest.tsv. Each was written to trigger one
+  manifest    the cases in evals/manifest.tsv, read at run time. Each was written to trigger one
               specific skill, so these are the easy cases and a clean sweep here
               says little on its own.
   ambiguous   prompts written to sit BETWEEN near-neighbour skills. This is where a
