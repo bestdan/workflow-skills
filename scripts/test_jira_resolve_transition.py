@@ -307,7 +307,61 @@ class TestTwg(ResolveTestCase):
         self.assertEqual(code, 1)
 
 
+class TestInReviewHop(ResolveTestCase):
+    """jira-claim.md's hand-off: an `indeterminate` transition named exactly
+    In Review or Review, or no transition at all."""
+
+    ARGV = [
+        "--category",
+        "indeterminate",
+        "--prefer",
+        "^(in review|review)$",
+        "--require-prefer",
+    ]
+
+    def test_picks_in_review_among_several(self):
+        payload = {
+            "transitions": [
+                _transition("21", "In Progress", "indeterminate"),
+                _transition("22", "In Review", "indeterminate"),
+                _transition("23", "Done", "done"),
+            ]
+        }
+        self.assertEqual(self.call(payload, self.ARGV), (0, "22\tIn Review\n"))
+
+    def test_a_lone_non_review_transition_is_none_not_the_pick(self):
+        """Without --require-prefer the lone In Progress would be returned."""
+        payload = {
+            "transitions": [
+                _transition("21", "In Progress", "indeterminate"),
+                _transition("23", "Done", "done"),
+            ]
+        }
+        code, out = self.call(payload, self.ARGV)
+        self.assertEqual(code, 2)
+        self.assertEqual(out.splitlines()[0], "NONE")
+        self.assertEqual(self.call(payload, self.ARGV[:-1]), (0, "21\tIn Progress\n"))
+
+    def test_a_lone_review_transition_resolves(self):
+        payload = {"transitions": [_transition("24", "Review", "indeterminate")]}
+        self.assertEqual(self.call(payload, self.ARGV), (0, "24\tReview\n"))
+
+    def test_a_done_category_review_is_never_picked(self):
+        payload = {"transitions": [_transition("25", "In Review", "done")]}
+        self.assertEqual(self.call(payload, self.ARGV)[0], 2)
+
+    def test_a_name_merely_containing_review_is_not_picked(self):
+        payload = {
+            "transitions": [_transition("26", "Ready for Review", "indeterminate")]
+        }
+        self.assertEqual(self.call(payload, self.ARGV)[0], 2)
+
+
 class TestArgValidation(unittest.TestCase):
+    def test_require_prefer_needs_prefer(self):
+        with self.assertRaises(SystemExit):
+            resolve.main(["--category", "done", "--require-prefer"])
+
     def test_requires_exactly_one_of_category_or_exact(self):
         with self.assertRaises(SystemExit):
             resolve.main([])

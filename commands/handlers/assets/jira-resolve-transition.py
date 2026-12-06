@@ -2,16 +2,18 @@
 """Resolve a Jira transition id out of a `getTransitionsForJiraIssue` response.
 
 Five handlers (`jira-claim.md`, `jira-complete.md`, `jira-promote.md`,
-`jira.md`, `jira-archive.md`) each hand-walk "pick the right transition out of
-`transitions[]`". Two policies exist:
+`jira.md`, `jira-archive.md`) each pick a transition out of `transitions[]`,
+and each pick goes through this script. Two policies exist:
 
-- **Category mode** (claim, complete) — filter to a target `statusCategory`,
-  drop excluded names, then disambiguate by name or stop. `jira-complete.md`
-  records why the order matters: filtering cancellation-style names before
-  counting is what stops a board whose only terminal transition is `Canceled`
-  from being completed with the wrong resolution.
-- **Exact mode** (promote, create, archive) — match a configured status name
-  exactly, falling back to the transition's own name, and skip when absent.
+- **Category mode** (claim's start and In-Review hops, complete) — filter to
+  a target `statusCategory`, drop excluded names, then disambiguate by name or
+  stop. `jira-complete.md` records why the order matters: filtering
+  cancellation-style names before counting is what stops a board whose only
+  terminal transition is `Canceled` from being completed with the wrong
+  resolution.
+- **Exact mode** (promote, create, archive, claim's bail) — match a
+  configured status name exactly, falling back to the transition's own name,
+  and skip when absent.
 
 ## Output contract
 
@@ -51,6 +53,8 @@ id, which `twg jira workitem transition --transition-id` takes.
 Usage:
   python3 jira-resolve-transition.py --category indeterminate \\
       --exclude 'hold|block|review|validation|wait' --prefer 'in progress' < transitions.json
+  python3 jira-resolve-transition.py --category indeterminate \\
+      --prefer '^(in review|review)$' --require-prefer < transitions.json
   python3 jira-resolve-transition.py --exact 'Selected for Development' < transitions.json
 """
 
@@ -139,11 +143,16 @@ def statuses_from_search(payload):
     return list(seen.values())
 
 
-def resolve_category(transitions, category, exclude, prefer):
+def resolve_category(transitions, category, exclude, prefer, require_prefer=False):
     """Category-mode resolution. Returns (Transition, None) or (None, report).
 
     `report` is `(status, [candidate names])` with `status` one of
     `AMBIGUOUS`/`NONE`, used only when no single transition resolves.
+
+    `require_prefer` applies `prefer` even when one transition is left, so a
+    lone non-matching one is `NONE` rather than the pick. The In-Review hop
+    needs it: the only `indeterminate` transition is often back to In
+    Progress itself, and that is not a review status.
     """
     filtered = [t for t in transitions if t.category == category]
     if exclude:
@@ -153,12 +162,12 @@ def resolve_category(transitions, category, exclude, prefer):
     else:
         excluded_names = filtered
 
-    if len(filtered) == 1:
+    if len(filtered) == 1 and not (prefer and require_prefer):
         return filtered[0], None
     if len(filtered) == 0:
         return None, ("NONE", [t.to_name for t in excluded_names])
 
-    # Several left after category + exclude.
+    # Several left after category + exclude, or one left under --require-prefer.
     if prefer:
         pattern = re.compile(prefer, re.IGNORECASE)
         preferred = [t for t in filtered if pattern.search(t.to_name)]
@@ -199,6 +208,11 @@ def main(argv=None):
         help="regex (case-insensitive) of to.name values to prefer when several remain",
     )
     parser.add_argument(
+        "--require-prefer",
+        action="store_true",
+        help="with --prefer: a lone remaining transition must match it too",
+    )
+    parser.add_argument(
         "--exact", help="status name to match exactly (to.name, then name)"
     )
     parser.add_argument(
@@ -219,6 +233,8 @@ def main(argv=None):
         parser.error("exactly one of --category or --exact is required")
     if args.exact and (args.exclude or args.prefer):
         parser.error("--exclude/--prefer only apply to --category mode")
+    if args.require_prefer and not args.prefer:
+        parser.error("--require-prefer needs --prefer")
 
     try:
         payload = json.loads(sys.stdin.read())
@@ -239,7 +255,7 @@ def main(argv=None):
 
     if args.category:
         found, report = resolve_category(
-            transitions, args.category, args.exclude, args.prefer
+            transitions, args.category, args.exclude, args.prefer, args.require_prefer
         )
     else:
         found, report = resolve_exact(transitions, args.exact)

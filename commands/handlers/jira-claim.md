@@ -297,7 +297,15 @@ If readiness fails, leave the issue In Progress and report a pending human hand-
 Transition the issue to an In-Review status if the workflow has one; otherwise leave
 it In Progress.
 
-1. **Resolve the transition.** Call `getTransitionsForJiraIssue` (`cloudId`, `issueIdOrKey: <KEY>`). Look for a transition whose target status is still in the `indeterminate` category and whose `to.name` (case-insensitive) is `In Review` (or `Review`). If found, capture its id; if none exists, **skip the transition** — the issue stays In Progress, and the open PR plus the PR-URL comment are the review signal. Never pick a `done`-category transition here, regardless of how done the work feels.
+1. **Resolve the transition.** Call `getTransitionsForJiraIssue` (`cloudId`, `issueIdOrKey: <KEY>`), write the response to a file, and let the helper pick an `indeterminate`-category transition named exactly `In Review` or `Review`:
+
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/jira-resolve-transition.py" \
+     --category indeterminate --prefer '^(in review|review)$' --require-prefer \
+     < <transitions-response.json>
+   ```
+
+   On success it prints `<id>\t<to.name>` — capture the id. On exit 2 (`NONE` or `AMBIGUOUS`), **skip the transition**: the issue stays In Progress, and the open PR plus the PR-URL comment are the review signal. The helper never returns a `done`-category transition here.
 
 2. **Transition** (only if step 1 found one):
 
@@ -335,7 +343,7 @@ took or moved the issue during the build: skip steps 1 and 2, which would clobbe
 claim, and say so in the step-3 comment.
 
 1. **Unassign** — `editJiraIssue` (`cloudId`, `issueIdOrKey: <KEY>`, `fields: { "assignee": null }`).
-2. **Transition back** to `ready_status` (resolve its transition id via `getTransitionsForJiraIssue`, matching `to.name == <ready_status>`) so the issue returns to the lane it came from. If a `human-approval-requested` label is configured on the board, re-read the issue's current labels (`getJiraIssue`, `fields: ["labels"]`), append `human-approval-requested` to that list, and write the combined list back via `editJiraIssue` (`fields: { "labels": [<existing…>, "human-approval-requested"] }`) so a human knows to look — `editJiraIssue` **replaces** the whole label set, so omitting the existing labels would drop them. Otherwise the comment below carries that signal.
+2. **Transition back** to `ready_status` so the issue returns to the lane it came from: fetch `getTransitionsForJiraIssue`, write the response to a file, and resolve the id with `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/jira-resolve-transition.py" --exact "<ready_status>" < <transitions-response.json>`. On exit 2 (`NONE` or `AMBIGUOUS`), do not guess: leave the status as it is and name the problem in the step-3 comment. If a `human-approval-requested` label is configured on the board, re-read the issue's current labels (`getJiraIssue`, `fields: ["labels"]`), append `human-approval-requested` to that list, and write the combined list back via `editJiraIssue` (`fields: { "labels": [<existing…>, "human-approval-requested"] }`) so a human knows to look — `editJiraIssue` **replaces** the whole label set, so omitting the existing labels would drop them. Otherwise the comment below carries that signal.
 3. **Comment** the bail reason via `addCommentToJiraIssue` (`commentBody: "Bailed by /do-tasks: <what was tried, what tripped the bail>"`).
 
 Stop — do not auto-pick another candidate after a bail; a human should look before more work is auto-claimed.
