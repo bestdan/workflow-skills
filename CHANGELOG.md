@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.251.1] - 2026-12-06
+
+### Fixes
+
+- resolve the task handler with one helper [#1726] (#1739) (7548528c)
+
 ## [2.251.0] - 2026-12-06
 
 ### Features
