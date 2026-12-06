@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.252.0] - 2026-12-06
+
+### Features
+
+- draw Workstreams with the epic graph renderer [#1675] (#1744) (e7b4a106)
+
 ## [2.251.2] - 2026-12-06
 
 ### Fixes
