@@ -17,7 +17,8 @@ Ignored items stay in, flagged `ignored`, unlike views.epics(). Done children co
 
 A theme's `section` is the overview heading it sits under: the name of its
 Jira space when `[initiatives] spaces` lists that space, "Other spaces" when
-it lists others, and None when it lists none.
+it lists others, and None when it lists none. The model's `sections` lists
+those headings in the order the overview draws them.
 """
 
 from datetime import datetime, timedelta
@@ -32,6 +33,10 @@ EPIC = "Epic"
 INITIATIVE = "Initiative"
 TRACKER = "jira"
 OTHER_SPACES = "Other spaces"
+# What a theme's works are called, and the catch-all theme's words.
+WORK_LABEL = "epic"
+UNATTACHED = "No initiative"
+UNATTACHED_NOTE = "epics the mirror places under no initiative"
 
 
 def build(m: views.Mirror) -> dict[str, Any]:
@@ -75,20 +80,33 @@ def build(m: views.Mirror) -> dict[str, Any]:
         out.append(
             {
                 **_head(m, key, refs),
-                "tracker": TRACKER,
                 "section": _section(m.cfg["initiatives"], key),
+                "work_label": WORK_LABEL,
                 "works": themes.by_open_work(works),
             }
         )
     unattached = [s for k, s in summaries.items() if k not in initiative_of]
     return {
         "done_window_days": window_days,
+        "sections": _sections(m.cfg["initiatives"]),
         "themes": out,
         "unattached": {
+            "summary": UNATTACHED,
+            "note": UNATTACHED_NOTE,
+            "work_label": WORK_LABEL,
             "count": len(unattached),
             "works": themes.by_open_work(unattached),
         },
     }
+
+
+def _sections(cfg: dict[str, Any]) -> list[str]:
+    """The overview's headings in order: each configured space, then "Other
+    spaces"; none when no space is configured."""
+    order = list(dict.fromkeys(cfg["spaces"]))
+    if not order:
+        return []
+    return [cfg["space_names"].get(s, s) for s in order] + [OTHER_SPACES]
 
 
 def _section(cfg: dict[str, Any], key: str) -> "str | None":
@@ -141,6 +159,8 @@ def _head(m: views.Mirror, key: str, refs: dict[str, dict[str, Any]]) -> dict:
         return {
             "key": key,
             "url": _url(m, key),
+            "ref": key,
+            "tracker": TRACKER,
             "summary": ref["summary"],
             "status": ref["status"],
             "status_category": ref["status_category"],
@@ -151,6 +171,8 @@ def _head(m: views.Mirror, key: str, refs: dict[str, dict[str, Any]]) -> dict:
     return {
         "key": key,
         "url": _url(m, key),
+        "ref": key,
+        "tracker": TRACKER,
         "summary": row.get("summary"),
         "status": row.get("status_name"),
         "status_category": row.get("status_category"),
@@ -192,6 +214,8 @@ def _epic_summary(
                 "points": views.story_points(kid),
                 "ignored": m.is_ignored(kid),
                 "blocked_by_signals": bool(signals),
+                "url": _url(m, kid["key"]),
+                "ref": kid["key"],
                 **_card_facts(kid),
             }
         )
@@ -208,6 +232,8 @@ def _epic_summary(
                 "status": link.get("linked_status_name"),
                 "status_category": link.get("linked_status_category"),
                 "priority": row.get("priority"),
+                "url": _url(m, blocker),
+                "ref": blocker,
                 **_card_facts(row),
             }
     graph = epic_graph.build(tasks, edges, outside)
@@ -218,8 +244,7 @@ def _epic_summary(
     counts = graph["counts"]
     return {
         **_head(m, key, refs),
-        "ref": key,
-        "kind_label": "epic",
+        "kind_label": WORK_LABEL,
         "lane": None,
         "next": None,
         "total": len(tasks),

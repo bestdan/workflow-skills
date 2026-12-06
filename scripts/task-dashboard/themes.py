@@ -5,14 +5,21 @@ it.
 dev_docs/designs/2026-12-03-unified-workstreams-view.md ("Three levels, one
 adapter per tracker") is the spec. An adapter (jira_themes.py) returns:
 
-    {themes: [{key, summary, status, priority, url, tracker, section,
-               ignored, works: [work]}],
-     unattached: {count, works: [work]},
+    {themes: [{key, ref, summary, status, priority, url, tracker, section,
+               work_label, ignored, works: [work]}],
+     unattached: {summary, note, work_label, count, works: [work]},
+     sections: [heading],
      done_window_days}
 
 A theme is the top level (a Jira initiative); a work is one body of work
-under it (a Jira epic) carrying its task counts and blocking graph.
-`unattached` holds the works no theme holds. This module imports nothing from
+under it (a Jira epic) carrying its task counts and blocking graph, and
+`key, ref, url, tracker, kind_label` of its own; every node of that graph
+carries its own `url` and `ref` (epic_graph.CARD_FIELDS). `ref` is the short
+name a page shows and `url` where it links; the key need not be either.
+`unattached` holds the works no theme holds, drawn as one more theme titled
+by its `summary`. `section` is the overview heading a theme sits under, and
+`sections` orders those headings; a theme in none of them goes last, under
+no heading. `work_label` names a theme's works ("epic"). This module imports nothing from
 the dashboard, so any module may import it at load time.
 """
 

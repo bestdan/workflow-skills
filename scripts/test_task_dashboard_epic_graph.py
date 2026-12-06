@@ -16,6 +16,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "task-dashboard"))
@@ -44,6 +45,8 @@ def task(key, category="new", **extra):
         "points": None,
         "ignored": False,
         "blocked_by_signals": False,
+        "url": f"https://tracker.test/{key}",
+        "ref": key,
         **extra,
     }
 
@@ -477,12 +480,15 @@ class Page(unittest.TestCase):
         self.assertNotIn('<svg class="eg-svg"', page)
         self.assertIn('<a href="/initiatives">← All initiatives</a>', page)
 
-    def test_overview_sections_follow_the_configured_spaces(self):
-        groups = [
-            {"key": k} for k in ("UE-4", "IX-3", "none", "GDNC-1", "IP-2", "IP-5")
-        ]
+    def test_overview_sections_follow_the_model_order(self):
         cfg = {"spaces": ["GDNC", "IP", "IX"], "space_names": {"IP": "Insights"}}
-        sections = epic_graph_view._by_space(cfg, groups)
+        groups = [
+            {"key": k, "section": jira_themes._section(cfg, k)}
+            for k in ("UE-4", "IX-3", "none", "GDNC-1", "IP-2", "IP-5")
+        ]
+        order = jira_themes._sections(cfg)
+        self.assertEqual(order, ["GDNC", "Insights", "IX", "Other spaces"])
+        sections = epic_graph_view._by_section(order, groups)
         self.assertEqual(
             [(t, [g["key"] for g in gs]) for t, gs in sections],
             [
@@ -494,7 +500,10 @@ class Page(unittest.TestCase):
             ],
         )
         # With no spaces configured, one unheaded section keeps the old order.
-        sections = epic_graph_view._by_space({"spaces": [], "space_names": {}}, groups)
+        bare: dict[str, Any] = {"spaces": [], "space_names": {}}
+        self.assertEqual(jira_themes._sections(bare), [])
+        groups = [{**g, "section": None} for g in groups]
+        sections = epic_graph_view._by_section([], groups)
         self.assertEqual(
             [(t, [g["key"] for g in gs]) for t, gs in sections],
             [(None, ["UE-4", "IX-3", "GDNC-1", "IP-2", "IP-5", "none"])],
@@ -763,7 +772,9 @@ class Page(unittest.TestCase):
     def test_unknown_initiative_falls_back_and_says_so(self):
         m = views.Mirror(self.conn, CFG, NOW)
         m.query = {"initiative": ["NOPE-1"]}
-        page = epic_graph_view.render(m, include.everything("initiatives"))
+        page = epic_graph_view.render(
+            m, include.everything("initiatives"), jira_themes.build
+        )
         self.assertIn("No initiative NOPE-1 in the mirror.", page)
         self.assertIn('data-initiative="INI-1"', page)
 
@@ -823,7 +834,7 @@ class Page(unittest.TestCase):
     def test_svg_draws_each_edge_on_its_planned_path(self):
         g = epic_graph.build([task(k) for k in IP_998_TASKS], IP_998_EDGES)
         plan = epic_graph_view.layout(g)
-        out = epic_graph_view.svg(views.Mirror(self.conn, CFG, NOW), g)
+        out = epic_graph_view.svg(g, "jira")
         drawn = {
             (a, b): d
             for a, b, d in re.findall(
@@ -952,6 +963,88 @@ def graph_div(page):
         if depth == 0:
             return page[start : start + tag.end()]
     raise AssertionError('unbalanced <div id="epic-graph">')
+
+
+class NeutralModel(unittest.TestCase):
+    """The page draws whatever model it is handed, with no tracker's names:
+    a node whose key is a URL shows its `ref` and links to its `url`."""
+
+    setUp = Initiatives.setUp
+    tearDown = Initiatives.tearDown
+
+    def test_url_shaped_key_shows_its_ref_and_links_its_url(self):
+        key = "https://github.com/o/r/issues/7"
+        url = "https://github.com/o/r/issues/7#node"
+        node = task(key, url=url, ref="o/r#7")
+        graph = epic_graph.build([node], [])
+        work = {
+            "key": "ms:o/r/1",
+            "ref": "o/r milestone 1",
+            "url": "https://github.com/o/r/milestone/1",
+            "tracker": "github",
+            "kind_label": "milestone",
+            "summary": "First milestone",
+            "status": "open",
+            "priority": None,
+            "ignored": False,
+            "waits_on": [],
+            "total": 1, "done": 0, "doing": 0, "to_do": 1, "open": 1,
+            "ready": 1, "in_progress": 0, "blocked": 0,
+            "chain_depth": graph["chain_depth"], "cyclic": False,
+            "graph": graph,
+        }  # fmt: skip
+        theme = {
+            "key": "github:o/r",
+            "ref": "o/r",
+            "url": "https://github.com/o/r",
+            "tracker": "github",
+            "section": "GitHub",
+            "work_label": "milestone",
+            "summary": "o/r",
+            "status": None,
+            "priority": None,
+            "ignored": False,
+            "works": [work],
+        }
+        model = {
+            "done_window_days": 14,
+            "sections": ["GitHub"],
+            "themes": [theme],
+            "unattached": {
+                "summary": "No repo",
+                "note": "milestones no repo holds",
+                "work_label": "milestone",
+                "count": 0,
+                "works": [],
+            },
+        }
+        m = views.Mirror(self.conn, CFG, NOW)
+        inc = include.everything("initiatives")
+
+        def page(**query):
+            m.query = {k: [v] for k, v in query.items()}
+            return epic_graph_view.render(m, inc, lambda _m: model)
+
+        graph_page = page(initiative=theme["key"], epic=work["key"])
+        self.assertIn('<text class="eg-key"', graph_page)
+        self.assertIn(">o/r#7</text>", graph_page)
+        self.assertIn(f'<a href="{url}" target="_blank"', graph_page)
+        self.assertIn('data-source="github"', graph_page)
+        self.assertNotIn(f">{key}</text>", graph_page)
+        self.assertIn(
+            f'<a href="{work["url"]}" target="_blank" rel="noopener" class="ref">'
+            "o/r milestone 1</a>",
+            graph_page,
+        )
+        overview = page()
+        self.assertIn('<h2 class="eg-group">GitHub (1)</h2>', overview)
+        self.assertIn(
+            f'<a href="{theme["url"]}" target="_blank" rel="noopener" class="ref">'
+            "o/r</a>",
+            overview,
+        )
+        self.assertIn('title="1 milestone"', overview)
+        self.assertNotIn("browse", overview + graph_page)
 
 
 class Snapshot(unittest.TestCase):

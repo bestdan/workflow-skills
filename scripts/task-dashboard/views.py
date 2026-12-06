@@ -827,11 +827,12 @@ def render_epics(m: Mirror, inc: include.Include) -> str:
 
 
 def render_epic_graph(m: Mirror, inc: include.Include) -> str:
-    # Imported here: epic_graph_view imports jira_themes, which imports
-    # this module and reads views.Mirror while it loads.
+    # Imported here: each imports this module and reads views.Mirror while
+    # it loads.
     import epic_graph_view
+    import jira_themes
 
-    return epic_graph_view.render(m, inc)
+    return epic_graph_view.render(m, inc, jira_themes.build)
 
 
 ROUTES = {
