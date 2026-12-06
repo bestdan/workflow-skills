@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.250.2] - 2026-12-06
+
+### Fixes
+
+- one title-prs check for the claim pre-flight [#1726] (#1731) (d513cd7f)
+
 ## [2.250.1] - 2026-12-06
 
 ### Fixes
