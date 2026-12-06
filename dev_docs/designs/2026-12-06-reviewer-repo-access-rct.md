@@ -3,15 +3,19 @@ created: 2026-12-06
 status: proposed
 ---
 
-# Reviewer repo access: a randomized trial
+# Reviewer repo access in paired co-reviews
 
-Codex and agy each get an independent 50% chance of read-only snapshot
-access whenever they are eligible for a run. Each is compared with its own
-diff-only control. A review that already dispatches both can contribute one
-assignment to each comparison. Other reviewers use their usual inputs.
+For each eligible review, launch two fresh instances of the same pinned
+reviewer on the same frozen diff. One can inspect a read-only snapshot of the
+reviewed tree. The other receives the diff alone. A run with both codex and
+agy produces two separate pairs and four reviewer dispatches. Other reviewers
+run once. Comparing each reviewer with itself on the same change controls for
+the number and difficulty of the defects available to find.
+
 We expect access to callers and surrounding code to reduce mistaken findings
-and preserve or increase useful findings for each reviewer. Those checks
-may take time and consume tokens. Measure both costs alongside the grades.
+and preserve or increase useful findings. Measure the change in grades, time
+and tokens within pairs. Only one instance per reviewer supplies findings to
+the live review. Its sibling supplies an independent comparison.
 
 The proposed reconciler panel follows this trial so it can reuse the snapshot
 and `context` field with stable reviewer inputs.
@@ -43,8 +47,7 @@ reviewers shown. Two explanations fit the observation.
   flagged path. The CLI rubric forbids filesystem exploration, and grok and
   crush use dedicated working directories outside the repo.
 
-Random assignment isolates the effect of offering each reviewer repo access on
-these grades. The later panel can then compare graders on a stable input.
+Within each pair, the controlled difference is access to the snapshot. The later panel can then compare graders on a stable input.
 
 ## Why the CLI reviewers are diff-only today
 
@@ -97,7 +100,7 @@ file can be read only in treatment, an outside canary is inaccessible in
 both, local changes match the capture and interruption releases the export.
 
 Agy’s print mode reads the rubric and diff from a file using `--add-dir`.
-Give each dispatch a private input directory in both arms. Only treatment can
+Give the siblings separate input directories, locks and output files. Only treatment can
 also read its private export. Preserve the file-input guard and the auth
 probe. Before enrolling agy, verify on the pinned CLI that neither arm can
 retrieve a marker from a preceding session or read a sibling reviewer’s input.
@@ -106,19 +109,20 @@ can start as soon as its own checks pass. [Agy dispatch contract](../../skills/c
 
 ### Recording and dispatch
 
-Use a durable assignment record keyed by `(host, run_id, reviewer)`. The ordinary
-recorder appends a run and its findings **after** reconciliation, skips a
-duplicate key and can drop individual findings with unmapped labels. Writing
-a placeholder run through it would suppress the final grades. Join the two
-records after completion and retain the assignment even if recording fails.
+Reserve a durable pair keyed by `(trial_version, host, run_id, reviewer)`
+before dispatch, with two child records keyed by `diff` and `repo`. Store the
+input digest, intended condition, live role, timing and terminal disposition
+for each child. Record the access actually offered in `context`, using null
+for unknown or never dispatched. A reviewer offered the snapshot may make zero
+reads. Historical rows have no measured context.
+
+The ordinary recorder writes one live review per `(host, run_id)`, deduplicates
+sources by reviewer name and can reject findings with unmapped labels. Keep
+trial copies and their grades in the trial records. Join the live grade back
+to its child by the stored source mapping. Writing both siblings as ordinary
+reviewers would distort the historical scores and erase their distinction.
 See [the recording contract](../../skills/co-review/references/recording.md)
 and [the recorder](../../scripts/co-review-record.py).
-
-Add validated `arm` (assigned `diff` or `repo`, otherwise null) and `context`
-(access actually offered, `diff` or `repo`, null if never dispatched or
-unknown) to reviewer metadata. Historical rows have no measured context or
-assignment. A successful treatment dispatch counts as offered even when the reviewer
-chooses to make zero reads.
 
 Use the same neutral launch configuration, model pin, conventions, review
 criteria, diff bytes and deadline across each reviewer’s arms. Control can
@@ -135,18 +139,45 @@ selected reviewer with its pinned model (codex `gpt-5.6-terra`, agy
 `Gemini 4 Hydrogen (High)`). Require operator-controlled consent per provider,
 for example `repo_access_trial: [codex, agy]`, resolved outside the candidate
 checkout. Exclude `--post`, unselected reviewers and skips known before
-assignment. Freeze the eligible reviewer set before revealing either arm.
+enrollment. A run with only one eligible reviewer contributes one pair.
 
-Across hosts, the allocator reserves up to **570 codex assignments** and
-**200 agy assignments**, each with its own enrollment order. Persist the
-eligible assignments and input identity atomically before setup or dispatch.
-Use the low bit of the last byte of HMAC-SHA-256 over the UTF-8 trial version,
-host, run ID and reviewer name separated by NUL bytes (1 assigns `repo`).
-Publish the random key’s SHA-256 digest before enrollment and reveal the key
-for audit after both cohorts close. Including the reviewer name gives runs
-with both reviewers four equally likely access combinations. A run with only
-one eligible reviewer contributes to that reviewer alone. Mint the run ID
-once and reuse each assignment on retry. Abandonment consumes the slot.
+Reserve **285 codex pairs** and **100 agy pairs** in enrollment order across
+hosts. Reserve both children atomically with the frozen input identity. Mint
+the run ID once. Retries reuse the same child record and deadline. An aborted
+pair consumes its slot. For each pair, randomly assign the repo condition to
+one of two launch slots and independently select which slot serves the live
+review. Persist both choices before either result is visible. Use two
+domain-separated HMAC draws keyed by a trial secret over the pair key. Commit
+to the key before enrollment and release it after both cohorts close.
+
+Launch siblings concurrently from the same start barrier, with equal model
+settings, priority, deadlines and retry policy. Give each an isolated
+session, workspace and tool state. Neither can read the other's inputs,
+findings or logs. Attribute queueing, throttling and startup time to each
+child. Record failures even when only one child starts. Test concurrent same-model dispatch,
+input isolation and snapshot cleanup on each supported CLI before enrollment.
+
+### Blinded grading and the live review
+
+The live reconciler receives exactly one set of findings per reviewer. It
+can proceed as soon as its normal inputs are ready, including a terminal
+failure of a selected live reviewer. Never substitute the first finisher.
+For each enrolled reviewer, run a fresh comparison reconciler with a copy of
+the live packet, replacing just that reviewer’s output with its sibling’s.
+Use the same neutral source labels, source positions, model, rubric, other
+reviewers’ findings and frozen reviewed tree. Both judges work against this
+tree even if the live review has since applied fixes. Only the live report
+drives fixes and ordinary ledger entries. Schedule comparison grading off
+the live path so a late sibling cannot hold up the user’s report.
+
+With both reviewers enrolled, this takes one live reconciliation and two
+comparison reconciliations. Each packet contains at most one instance of a
+given reviewer. A repo citation therefore cannot rescue a diff-only sibling’s
+claim through deduplication or appear as independent corroboration. Retain
+grades for the target reviewer from its two packets. For a descriptive
+comparison after grading, match equivalent issues by location and defect
+claim, reporting which high findings both found and which only one found.
+This matching never changes either grade.
 
 Keep the arm, command, snapshot path and read logs out of the reconciler's
 input. Preserve relative source citations and use the same neutral labels,
@@ -158,10 +189,12 @@ separate reference judgment.
 
 ### Outcomes
 
-Analyze each reviewer by **its own assigned arm**, including setup failures,
-crossovers, timeouts and successful runs with zero findings. Count each
-deduplicated finding once for every enrolled reviewer in its `sources`.
-A shared grade contributes once to each applicable comparison.
+Analyze codex and agy separately by intended condition. Include every
+enrolled pair, even when a child fails setup, crosses over, times out or
+returns no findings. Count a deduplicated finding once for a child if its
+source label appears in that child’s grading packet. A known failure with
+no output contributes zero findings and one operational failure. Preserve
+the other child’s observed result.
 
 - **Primary** — the reviewer’s `wrong` grades divided by all its grades in the
   arm. A run producing no findings adds zero to both counts. Report the
@@ -177,7 +210,8 @@ A shared grade contributes once to each applicable comparison.
   Count each failed assignment once and record its reason separately.
 - **Elapsed time** — compare median and 90th-percentile seconds for each reviewer
   from assignment through result or failure, including snapshot preparation.
-  Record preparation and CLI dispatch time separately. Also time co-review
+  Compare within-pair elapsed seconds. Record preparation and CLI dispatch
+  time separately. Also time the live co-review
   from invocation to the first reconciled report, before user decisions or
   fixes. Reviewers run in parallel, so extra time on one reviewer may add little to
   the user's wait. Report timeouts, missing timings and runs that produced
@@ -186,7 +220,9 @@ A shared grade contributes once to each applicable comparison.
   assignment using CLI-reported usage summed over its model calls, including
   any retries. Record cached input separately when available. Record a
   verified pre-model failure as zero and missing usage as unknown. Give the
-  measured count per arm and label means based on partial coverage.
+  measured count per arm and label means based on partial coverage. Report
+  the per-pair reviewer total and extra grading usage separately so the cost
+  of running the experiment is visible.
 - **Other secondary outcomes** — `not-applicable` and `out-of-scope` shares,
   findings and `unique-high` per assignment.
 
@@ -200,20 +236,34 @@ Also record when non-review prerequisites were ready. The time spent waiting
 solely for the last reviewer is the interval from the later of that timestamp
 and the runner-up’s finish to the last finish, floored at zero.
 
+Compute actual last-finisher and exclusive wait from the live inputs only.
+For a paired estimate, replace the target’s live finish time with its
+sibling’s observed finish time, holding the other inputs and readiness times
+fixed. Report the resulting change in time until reconciliation could start.
+Label this a replay under the trial’s concurrent load. Report observed
+invocation-to-live-report latency separately by randomized live condition.
+
 Record ties at clock resolution as joint last with zero exclusive seconds.
 Exclude skipped reviewers. Label single-input runs and incomplete timestamps
-separately. For each randomized reviewer and arm, report how often it was
-last among comparable runs, the median and 90th-percentile gap when uniquely
-last, and mean exclusive wait counting zero when another reviewer was last.
-Show timeouts separately. Keep these identities out of the grader’s packet.
+separately. By reviewer and live condition, report how often it was last,
+median and 90th-percentile gap when uniquely last, and mean exclusive wait
+counting zero when another reviewer was last. Report timeout waits separately.
+Keep timing, identity and live-role metadata out of the graders’ packets.
 
-Verify that every assignment has a terminal disposition and every returned
+Verify that every enrolled child has a terminal disposition and every returned
 finding has a grade or a documented duplicate. Recover missing grades from
 the frozen inputs under the same blinded contract. Unresolved recording or
 grading loss is missing data. Report it by arm and withhold adoption if a
 decision metric cannot be reconstructed.
 
 ### Sample size
+
+Plan for the same observations per condition as in an unpaired calculation.
+The historical ledger has no linked diff-only and repo-access results for
+the same reviewer on the same input, so their covariance is unknown. The figures below assume
+zero covariance between their contributions to each estimate. Positive
+covariance improves precision and negative covariance reduces it. A pair
+contributes one observation to each condition.
 
 **Codex.** In the dated ledger cut above, 171 of 732 codex findings under Opus were
 `wrong` (23.4%). For planning, restrict further to the specified codex model
@@ -232,12 +282,12 @@ normal approximation needs 230.52 independent findings per arm. With
 `Σm² / Σm = 1514 / 720 = 2.103`. The design effect for the pooled proportion
 is approximately `1 + ICC × (2.103 − 1)`. At ICC 0.22 this is 1.243, or 276
 assignments per arm. The one-way unequal-size ANOVA estimate on the nonempty
-runs is 0.251, giving 1.277 and 284 assignments per arm. Round to **570 total**
-for approximately 285 per arm. This calculation assumes similar yields and
+runs is 0.251, giving 1.277 and 284 assignments per arm. Round to **285 pairs**, giving 285 dispatches per
+condition and 570 total. This calculation assumes similar yields and
 clustering across arms. [Unequal cluster sizes and design effects](https://pubmed.ncbi.nlm.nih.gov/16943232/)
 
 This powers the primary comparison alone. In the planning cohort, the
-per-attempt high count had SD 0.614. With equal true yields and 285 per arm,
+per-attempt high count had SD 0.614. With equal true yields, zero covariance and 285 pairs,
 the standard error of their difference is about 0.051. A two-sided 95%
 lower bound would clear −0.1 only about half the time. In the 30 days before
 the cutoff the ledger contained 499 matching attempts across all repos.
@@ -248,10 +298,10 @@ model produced 434 graded findings, 81 wrong (18.7%). For a ten-point fall
 from 19% to 9%, the same two-sided calculation needs 187.82 independent
 findings per arm. Among 118 nonempty runs, `Σm² / Σm = 2100 / 434` and the
 estimated ICC is 0.152. The design effect is 1.584. At 434/135 findings per
-dispatch, that gives 93 assignments per arm, rounded to **200 agy assignments
-total**. Its smaller historical cohort makes this estimate less certain.
+dispatch, that gives 93 per condition, rounded to **100 agy pairs**
+(200 total dispatches). Its smaller historical cohort makes this estimate less certain.
 With unchanged high yield and its historical SD of 1.19, the chance of
-clearing the same yield guardrail at 100 per arm is only about 9%. An
+clearing the same yield guardrail at 100 pairs is about 9% under zero covariance. An
 informative primary result can therefore leave adoption undecided.
 
 ### Analysis and safety look
@@ -260,24 +310,28 @@ At each reviewer’s fixed target, the proposed `co-review-stats.py --trial
 repo-access` reports that reviewer’s arms and `repo − diff` for each metric.
 Use two prespecified reviewer-specific comparisons at nominal 5% each.
 Neither interval supports a combined claim about co-reviewers.
-On jointly randomized runs, also report counts and descriptive outcomes for
-all four combinations. Shared findings can affect both grades, and reviewers
-can overlap in wall time. These cells help interpret interactions. Count each
-run once per cell for whole-run latency.
 
-For the primary and yield intervals, bootstrap whole assignments within each arm,
-including zero-output runs, and recompute the pooled ratios each time. Use
-the same run resamples for secondary intervals. Use
-10,000 draws, seed 20261206, and the 2.5th and 97.5th percentiles. An arm
-with no graded findings has an undefined primary result and cannot pass.
-Report a 95% Newcombe score interval for the difference in failure proportions
-even when one arm has zero failures. Report repo-specific counts and repeat
+Resample enrolled **pairs** with replacement within each reviewer. Each draw
+carries both children, their whole sets of findings and any operational
+failures. In each resample recompute the two pooled wrong fractions and take
+their difference. This retains zero-output reviews without dividing by their
+finding count. Compute paired high yield, elapsed time, token and wait
+contrasts from the same draws. Report the number of pairs contributing to
+each cost metric when measurements are missing. Use 10,000 draws, seed
+20261206 and percentile 95% intervals. If a primary denominator vanishes,
+flag the undefined estimate or interval and withhold adoption.
+
+For operational failures show pairs with neither, diff-only, repo-only and
+both children failing. Use a 95% score interval for the **paired** difference
+in proportions. [Newcombe’s paired interval, method 10](https://pubmed.ncbi.nlm.nih.gov/9839354/)
+
+Report repo-specific counts and repeat
 the primary comparison standardized to the overall enrolled repo mix where
 both arms have findings. Check sensitivity to repeat reviews of a PR by
 retaining the first enrolled review of each identifiable PR.
 
-For each reviewer, take one safety look at its first 50 **assignments in enrollment order** in
-each arm. Wait for their operational outcomes, including slow runs, and
+For each reviewer, take one safety look at its **first 50 enrolled pairs**.
+Wait for both terminal dispositions in all 50 pairs, including timeouts, and
 inspect only the observed failure proportions. If treatment exceeds control
 by more than 10 percentage points, pause that reviewer’s enrollment, finish accounting for
 in-flight assignments and investigate. Resume the same cohort only after an
@@ -306,11 +360,12 @@ rule sets no separate adoption threshold for either cost.
 Before the first slot, version the eligibility, allocation and stopping rules,
 each CLI version and both of its invocations, reviewer and grader models, rubrics and
 conventions, diff and snapshot policy, tool permissions, shared deadline,
-grade mapping, analysis and thresholds. If a material change is required,
+live-slot selection, grading packets, grade mapping, analysis and thresholds.
+If a material change is required,
 close and report the interrupted cohort. Start any revised trial under a new
 version and sample target. Only a complete reviewer cohort under one frozen protocol
 can authorize its adoption. Report each result when ready. After its last
-assignment, return that reviewer to its usual diff-only dispatch until both
+pair, return that reviewer to its usual diff-only dispatch until both
 cohorts close, so an early rollout cannot change the other comparison.
 
 ## After the trial
