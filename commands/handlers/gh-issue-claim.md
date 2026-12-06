@@ -94,7 +94,7 @@ none.
 
 > **Hard rule for every phase below: never close a gh issue manually, and never move it to a `completed`/`canceled` state.** Merge is the only completion signal — GitHub closes the issue automatically when the PR (with `Closes #<n>` in its body) merges. If you are about to `gh issue close` from this file, you have a bug — stop.
 
-**Repo.** If `gh-issue.repo` is set in `dev_docs/tasks/.task-config.yml`, pass it as `--repo <repo>` on every `gh` call below. Otherwise omit `--repo` to act on the current repo, matching the create/list/promote flows. The asset scripts **require** `--repo`, so resolve it once when the key is unset: `repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`.
+**Repo.** `<repo>` is what `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo` prints: `gh-issue.repo`, else the current repo (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop). Resolve it once and pass it as `--repo <repo>` on every `gh` call and asset below.
 
 ## Modes: atomic vs. claim/execute split
 

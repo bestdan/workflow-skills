@@ -18,7 +18,7 @@ Scoring writes **both** rungs because they answer different questions: `status:`
 
 ## Steps
 
-> **`backfill-only` short-circuits this flow.** If `$ARGUMENTS` also contains `after=`, refuse the pair by name and stop instead (see the next note). If `$ARGUMENTS` contains `backfill-only`, run step 1 (auth) and step 2 (repo), then go straight to **step 7** and stop. Step 7's helper requires `--repo`, so resolve it even when step 2 would have omitted the flag: `<repo>` is `gh-issue.repo` from `.task-config.yml` if set, else `gh repo view --json nameWithOwner --jq .nameWithOwner`. Steps 2a–6 are the scoring flow, and `backfill-only` does not score: no candidate query, no confidence check, no transition, no report of promotions that did not happen.
+> **`backfill-only` short-circuits this flow.** If `$ARGUMENTS` also contains `after=`, refuse the pair by name and stop instead (see the next note). If `$ARGUMENTS` contains `backfill-only`, run step 1 (auth) and step 2 (repo), then go straight to **step 7** and stop. Steps 2a–6 are the scoring flow, and `backfill-only` does not score: no candidate query, no confidence check, no transition, no report of promotions that did not happen.
 
 > **`after=<n>[,<n>…]` replaces step 3's query and nothing else.** If `$ARGUMENTS` contains `after=`, refuse it alongside `backfill-only` by name, skip step 2a (the ids are the scope; `all` has no effect), and in step 3 read the candidates through **"`after=` candidates"** below instead of `gh issue list`. Step 3's author gate, 3a, 3b, 4, 4b, 5 and 6 then run unchanged on what it returns, so a dependent with a second open blocker is held by 3b like any other.
 
@@ -28,14 +28,14 @@ Run `gh auth status 2>&1`. If it fails, use the same handling as the gh-issue cr
 
 ### 2. Resolve the repo
 
-If `gh-issue.repo` is set in `dev_docs/tasks/.task-config.yml`, pass it as `--repo <repo>` on every `gh` call below. Otherwise omit `--repo` to act on the current repo, matching the create and list flows.
+`<repo>` is what `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo` prints: `gh-issue.repo`, else the current repo (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop). Pass it as `--repo <repo>` on every `gh` call and asset below.
 
 ### 2a. Resolve the milestone scope
 
 By default this flow scores a **single** milestone's issues, not the whole repo backlog (the gh analogue of `linear-promote.md` step 4 scoping to one project). The gh-issue handler has no pin key — scope is always detected, or explicitly widened with `all`. Resolve one milestone title (`<scope-milestone>`) or none, in this order:
 
 1. **`all` override.** If `$ARGUMENTS` contains `all`, set **no** `<scope-milestone>` — score the whole repo backlog. Note `scope: whole backlog (all)` in the step-6 report and skip the rest of this step.
-2. **Detect.** Else enumerate open milestones (`<repo>` is `gh-issue.repo` if set, else `gh repo view --json nameWithOwner --jq .nameWithOwner`):
+2. **Detect.** Else enumerate open milestones:
 
    ```bash
    gh api "repos/<repo>/milestones?state=open" --jq '.[] | {number, title, updated_at}'
@@ -62,7 +62,7 @@ gh issue list --state open --search '-label:"status:1_needs_refinement" -label:"
 
 #### `after=` candidates
 
-Under `after=`, ask for the dependents of exactly the given numbers. `<repo>` is resolved as for the other helpers (`gh-issue.repo`, else `gh repo view --json nameWithOwner --jq .nameWithOwner`):
+Under `after=`, ask for the dependents of exactly the given numbers:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/gh-issue-ready.py" --repo "<repo>" \
@@ -91,7 +91,7 @@ Set aside any candidate that is a **parent rollup** — an issue broken into sub
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/gh-issue-rollups.py" --repo "<repo>"
 ```
 
-If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/gh-issue-rollups.py` (the same fallback step 5 uses for `gh-issue-state.py`). `<repo>` is `gh-issue.repo` from `.task-config.yml` if set (step 2), else `gh repo view --json nameWithOwner --jq .nameWithOwner`.
+If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/gh-issue-rollups.py` (the same fallback step 5 uses for `gh-issue-state.py`).
 
 The helper paginates to exhaustion, validates every page's shape, and fails closed on any doubt. It is a file rather than a fenced block here for a reason: seven defects were found in the block this replaces, every one of them a wrong or empty result that read as a clean run, and none of them reachable by the gate. Its docstring names each one; `scripts/test_gh_issue_rollups.py` pins them.
 
@@ -245,7 +245,7 @@ Then, for each scored candidate (`<managed>` is the set just assembled):
 
 - **Forecast** — a candidate that reached step 4's forecast always gets the comment, HIGH with no backfill included, and the comment also carries the forecast and, for `human`, the Intent block and verdict (see the reference). Still one comment per issue.
 
-If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/gh-issue-state.py`. `--repo` is required by the helper, so resolve the current repo with `gh repo view --json nameWithOwner --jq .nameWithOwner` when `gh-issue.repo` is unset; drop `--apply` to see the resulting set without writing it. No `gh label create` step is needed here — the raw PATCH creates a missing label rather than rejecting it, and `/task-config` provisions the vocabulary with its intended colors (`commands/handlers/gh-issue-config.md` step 3).
+If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/gh-issue-state.py`. Drop `--apply` to see the resulting set without writing it. No `gh label create` step is needed here — the raw PATCH creates a missing label rather than rejecting it, and `/task-config` provisions the vocabulary with its intended colors (`commands/handlers/gh-issue-config.md` step 3).
 
 **Never close an issue here**, and never reach for `--done`/`--reopen`: promotion only moves an open issue between rungs.
 

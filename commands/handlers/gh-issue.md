@@ -86,7 +86,7 @@ gh-issue:
 
    (Omit `--repo` to use the current repo; omit `--label`/`--assignee` flags that have no configured values.)
 
-   Then stamp the new issue's initial state. Take `<n>` from the trailing path segment of the URL `gh issue create` printed, and `<repo>` from `gh-issue.repo` — the writer's `--repo` is required, so when the key is unset resolve it with `gh repo view --json nameWithOwner --jq .nameWithOwner` rather than omitting the flag:
+   Then stamp the new issue's initial state. Take `<n>` from the trailing path segment of the URL `gh issue create` printed, and `<repo>` from `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo` (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop):
 
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/gh-issue-backfill.py" \
@@ -130,7 +130,7 @@ Invoked from `/list-tasks` when `handler: gh-issue` is configured. Read-only —
      --repo "<repo>" --board --label "<label>" --label "<label2>" --limit 50
    ```
 
-   - `--repo` is required; resolve it with `gh repo view --json nameWithOwner --jq .nameWithOwner` when `gh-issue.repo` is unset.
+   - `--repo` is required: `<repo>` is what `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo` prints (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop).
    - Pass one `--label` per entry in `gh-issue.labels` (AND filter) so the board shows only the issues this loop files. Omit `--label` entirely when no labels are configured.
    - It lists `--state all`, so closed issues populate the `done` section.
    - Each row under `issues` carries `number`, `labels`, `assignees`, `state`, `createdAt`, `author`, `association` and `trusted`, plus `title` when `trusted` is true. A non-zero exit means the read failed: report it and stop, rather than rendering a partial board.
@@ -166,7 +166,7 @@ Invoked from `/list-tasks` when `handler: gh-issue` is configured. Read-only —
 
      Pass one `--label` per entry in `gh-issue.labels`, the same filters step 2 used. Without them the helper draws its own 50-issue window over the **whole** repo, so an in-scope issue can fall outside it and get no verdict at all — and a missing verdict is indistinguishable from a ready one, which the intersection below cannot detect.
 
-     If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/gh-issue-ready.py`. `--repo` is required, so resolve the current repo with `gh repo view --json nameWithOwner --jq .nameWithOwner` when `gh-issue.repo` is unset. **Intersect its output with the issue numbers step 2 returned**, then for each of those it reports as blocked, add `blocked` to that issue's `labels` row field (annotated with the open blockers it names) before calling the helper. The helper queries the whole repo, while step 2 may be narrowed by `gh-issue.labels` (which defaults to `[follow-up]`), so applying its verdicts unfiltered would put a card on the board that this board never listed.
+     If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/gh-issue-ready.py`. `<repo>` is the one step 2 resolved. **Intersect its output with the issue numbers step 2 returned**, then for each of those it reports as blocked, add `blocked` to that issue's `labels` row field (annotated with the open blockers it names) before calling the helper. The helper queries the whole repo, while step 2 may be narrowed by `gh-issue.labels` (which defaults to `[follow-up]`), so applying its verdicts unfiltered would put a card on the board that this board never listed.
 
 4. **Render** the helper's `sections` in the fixed render order stated in its header, using the same `## <section> (N)` header, single-line bullet, and `---` separator layout as `commands/list-tasks.md` step 4 (don't re-specify it). Card line:
 
