@@ -12,7 +12,8 @@ signals, without its link test, because the edges here carry that. An edge is
 a `(blocker, blocked)` key pair for an open Blocks link. `outside` maps an
 outside blocker's key to the `summary` and `status` its stub card shows. A
 task or an `outside` entry may also carry the CARD_FIELDS its node passes
-through.
+through: `url` is where its box links and `ref` the short name the box
+shows, which an adapter sets because a key need not be either.
 """
 
 from typing import Any
@@ -25,6 +26,8 @@ STUB = "stub"
 # Passed through from a task, or an outside blocker's entry, to its node for
 # the page's hover card.
 CARD_FIELDS = (
+    "url",
+    "ref",
     "issue_type",
     "assignee",
     "labels",

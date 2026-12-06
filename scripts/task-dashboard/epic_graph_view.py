@@ -3,14 +3,16 @@ initiative's epics as cards, and one epic's open tasks as a top-down blocking
 graph drawn in inline SVG.
 
 dev_docs/designs/2026-11-30-epic-blocking-graph.md is the spec, except that
-each level is its own page; the facts come from jira_themes.build() and
-epic_graph.build(), and this module only draws them.
+each level is its own page. The facts come from the tracker-neutral model
+themes.py describes, which the caller's adapter builds; this module only
+draws it, and reads no tracker's names: every link is a node's, work's or
+theme's own `url`, and every key it prints is that item's `ref`.
 
-With no parameters the page shows the initiative cards, grouped by the
-configured `[initiatives] spaces` and then "Other spaces", most open tasks
-first within each group, and a last "No initiative" card holding the epics no
-initiative holds. `?initiative=<KEY>` (`none` for that last card) shows its
-epics, and `?epic=<KEY>` that epic's graph; each card links one level down.
+With no parameters the page shows the theme cards, grouped under the model's
+`sections` in order, most open tasks first within each group, and a last
+catch-all card, titled by the model, holding the works no theme holds.
+`?initiative=<KEY>` (`none` for that last card) shows its epics, and
+`?epic=<KEY>` that epic's graph; each card links one level down.
 
 Width is a task's story points when it has them and a fixed width otherwise.
 A box's corner shows the task's points, and ↓N, the open tasks it holds up,
@@ -33,7 +35,6 @@ import epic_graph
 import epic_graph_layout
 import icons
 import include
-import jira_themes
 import score
 import themes
 import views
@@ -52,7 +53,8 @@ DEEP_CHAIN = 8
 # A task holding up at least this many open items has its ↓N emphasised.
 MANY_UNLOCKS = 5
 REF = ' class="ref"'
-# The overview's group for epics no initiative holds; no Jira key is lowercase.
+# The key of the overview's catch-all group, the works no theme holds; no
+# adapter's key is this bare lowercase word.
 NO_INITIATIVE = "none"
 # An initiative card lists this many of its epics, most open work first.
 INI_EPICS_SHOWN = 4
@@ -77,8 +79,10 @@ def _q(bits: "list[Any]") -> str:
     return f' data-q="{_e(text)}"'
 
 
-def _jira(m: views.Mirror, key: str) -> str:
-    return f"https://{m.cfg['jira']['site']}/browse/{key}"
+def _ref(n: dict[str, Any]) -> str:
+    """What a node's box and hover card call it: its `ref`, else its key, as
+    for an outside blocker the adapter told nothing about."""
+    return n.get("ref") or n["key"]
 
 
 def _ext(href: str, inner: str, attrs: str = "") -> str:
@@ -96,10 +100,20 @@ def _clip(text: str, width: int) -> str:
     return text if len(text) <= room else text[: room - 1] + "…"
 
 
-def render(m: views.Mirror, inc: include.Include) -> str:
+def _plural(label: str) -> str:
+    return f"{label}s"
+
+
+def render(
+    m: views.Mirror,
+    inc: include.Include,
+    build: "Callable[[views.Mirror], dict[str, Any]]",
+) -> str:
+    """The page for `build`'s model (themes.py), which is only built when
+    the page shows tickets."""
     if not inc.has(views.TICKETS):
         return views._lane("initiatives", None, [], "", views.TICKETS, inc)
-    model = jira_themes.build(m)
+    model = build(m)
     window = model["done_window_days"]
     groups = _groups(model)
     asked = _param(m.query, "initiative")
@@ -122,25 +136,27 @@ def render(m: views.Mirror, inc: include.Include) -> str:
     else:
         shown, hidden = _visible(groups, show)
         out.append(_toggle(m, hidden, show))
-        out.append(_overview(m, shown, window, hidden))
+        out.append(_overview(m, model["sections"], shown, window, hidden))
     out.append("</div>")
     return "".join(out)
 
 
 def _groups(model: dict[str, Any]) -> list[dict[str, Any]]:
-    """The overview's cards: each initiative, most open tasks first, then the
-    epics no initiative holds as one more group under NO_INITIATIVE."""
+    """The overview's cards: each theme, most open tasks first, then the
+    works no theme holds as one more group under NO_INITIATIVE."""
     groups = sorted(model["themes"], key=lambda i: (-themes.open_tasks(i), i["key"]))
-    unattached = model["unattached"]["works"]
-    if unattached:
+    unattached = model["unattached"]
+    if unattached["works"]:
         groups.append(
             {
                 "key": NO_INITIATIVE,
-                "summary": "No initiative",
+                "summary": unattached["summary"],
+                "note": unattached["note"],
+                "work_label": unattached["work_label"],
                 "status": None,
                 "priority": None,
                 "ignored": False,
-                "works": unattached,
+                "works": unattached["works"],
             }
         )
     return groups
@@ -198,10 +214,10 @@ def _toggle(m: views.Mirror, hidden: int, show: bool) -> str:
     )
 
 
-def _item(key: str) -> str:
+def _item(item: dict[str, Any]) -> str:
     """The attributes the overlay's script reads to name the item a control
     acts on (overlay.py, `.ov-item`)."""
-    return f' data-source="jira" data-key="{_e(key)}"'
+    return f' data-source="{_e(item["tracker"])}" data-key="{_e(item["key"])}"'
 
 
 def _ignore_button(key: str, ignored: bool, what: str) -> str:
@@ -241,7 +257,7 @@ def _rollup(epics: list[dict[str, Any]]) -> dict[str, int]:
             "blocked",
         )
     }
-    return {**sums, "epics": len(epics)}
+    return {**sums, "works": len(epics)}
 
 
 def _bar(counts: dict[str, Any], scale: int) -> str:
@@ -259,7 +275,11 @@ def _bar(counts: dict[str, Any], scale: int) -> str:
 
 
 def _overview(
-    m: views.Mirror, groups: list[dict[str, Any]], window: int, hidden: int = 0
+    m: views.Mirror,
+    order: list[str],
+    groups: list[dict[str, Any]],
+    window: int,
+    hidden: int = 0,
 ) -> str:
     if not groups:
         if hidden:
@@ -268,7 +288,7 @@ def _overview(
     scale = max(_rollup(g["works"])["total"] for g in groups)
     kept = _kept(m.query, "initiative", "epic")
     out = []
-    for title, members in _by_space(m.cfg["initiatives"], groups):
+    for title, members in _by_section(order, groups):
         cards = "".join(_ini_card(m, g, scale, window, kept) for g in members)
         head = (
             f'<h2 class="eg-group">{_e(title)} ({len(members)})</h2>' if title else ""
@@ -280,28 +300,25 @@ def _overview(
     return "".join(out)
 
 
-def _by_space(
-    cfg: dict[str, Any], groups: list[dict[str, Any]]
+def _by_section(
+    order: list[str], groups: list[dict[str, Any]]
 ) -> "list[tuple[str | None, list[dict[str, Any]]]]":
-    """The overview's sections: one per configured space, in its order, then
-    "Other spaces", then the No initiative card under no heading. With no
-    spaces configured, everything is one unheaded section with the No
-    initiative card last. Each keeps the groups' own order; an empty section
-    is left out."""
-    order = list(dict.fromkeys(cfg["spaces"]))
-    names = cfg["space_names"]
+    """The overview's sections: one per heading of the model's `sections`, in
+    that order, then, under no heading, the groups whose `section` is none of
+    them, with the catch-all card last. Each keeps the groups' own order; an
+    empty section is left out."""
     named: dict[str, list[dict[str, Any]]] = {s: [] for s in order}
-    others: list[dict[str, Any]] = []
+    loose: list[dict[str, Any]] = []
     none: list[dict[str, Any]] = []
     for g in groups:
         if g["key"] == NO_INITIATIVE:
             none.append(g)
         else:
-            named.get(g["key"].split("-")[0], others).append(g)
-    if not order:
-        return [(None, others + none)] if others or none else []
-    sections = [(names.get(s, s), named[s]) for s in order]
-    sections += [("Other spaces", others), (None, none)]
+            named.get(g.get("section") or "", loose).append(g)
+    sections: "list[tuple[str | None, list[dict[str, Any]]]]" = [
+        (s, named[s]) for s in named
+    ]
+    sections.append((None, loose + none))
     return [(t, gs) for t, gs in sections if gs]
 
 
@@ -317,12 +334,12 @@ def _ini_card(
     to_epic = _epic_href(m.query, g)
     none = key == NO_INITIATIVE
     if none:
-        meta = "Epics the mirror places under no initiative"
+        meta = _e(g["note"][:1].upper() + g["note"][1:])
         control, item = "", ""
     else:
-        meta = f"{_ext(_jira(m, key), _e(key), REF)}{_pill(g['status'])}"
+        meta = f"{_ext(g['url'], _e(g['ref']), REF)}{_pill(g['status'])}"
         control = _ignore_button(key, g["ignored"], "initiative")
-        item = _item(key)
+        item = _item(g)
     shown = g["works"][:INI_EPICS_SHOWN]
     dim = ' class="ignored"'
     rows = "".join(
@@ -341,8 +358,11 @@ def _ini_card(
     bits = [key, g["summary"]] + [
         b for e in g["works"] for b in (e["key"], e["summary"])
     ]
-    n = r["epics"]
-    lead = _stat("epics", n, f"{n} epic{'s' if n != 1 else ''}", "epics")
+    n = r["works"]
+    label = g["work_label"]
+    lead = _stat(
+        "epics", n, f"{n} {_plural(label) if n != 1 else label}", _plural(label)
+    )
     return (
         f'<div class="eg-card eg-ini-card {cls}{ignored}{" ov-item" if item else ""}"'
         f' data-initiative="{_e(key)}"{_q(bits)}{item}>'
@@ -357,28 +377,33 @@ def _initiative_page(
     m: views.Mirror, g: dict[str, Any], window: int, show: bool = False
 ) -> str:
     epics = g["works"] if show else _unignored(g["works"])
+    label = g["work_label"]
     back = _href(_kept(m.query, "initiative", "epic"))
     out = [
         f'<p class="eg-back"><a href="{_e(back)}">← All initiatives</a></p>',
-        _initiative_head(m, g),
+        _initiative_head(g),
         _toggle(m, len(g["works"]) - len(epics), show),
     ]
     if not epics:
         if g["works"]:
-            out.append('<p class="empty">Every epic under it is ignored.</p>')
+            out.append(f'<p class="empty">Every {_e(label)} under it is ignored.</p>')
         else:
-            out.append('<p class="empty">The mirror places no epic under it.</p>')
+            out.append(
+                f'<p class="empty">The mirror places no {_e(label)} under it.</p>'
+            )
         return "".join(out)
     r = _rollup(epics)
     out.append(
-        f'<div class="eg-counts">{r["epics"]} epics · {r["total"]} tasks'
+        f'<div class="eg-counts">{r["works"]} {_e(_plural(label))} · {r["total"]} tasks'
         f" · {r['open']} open · {r['done']} done in the last {window} days</div>"
     )
     scale = max(e["total"] for e in epics)
     to_epic = _epic_href(m.query, g)
-    cards = "".join(_card(m, e, scale, window, to_epic) for e in epics)
+    cards = "".join(_card(e, scale, window, to_epic) for e in epics)
     out.append(f'<div class="eg-grid">{cards}</div>')
-    out.append('<p class="empty eg-nomatch" hidden>No epic matches the filter.</p>')
+    out.append(
+        f'<p class="empty eg-nomatch" hidden>No {_e(label)} matches the filter.</p>'
+    )
     return "".join(out)
 
 
@@ -410,24 +435,24 @@ def _epic_page(
     return (
         f'<p class="eg-back"><a href="{_e(top)}">All initiatives</a> › '
         f'<a href="{_e(up)}">{_e(group["summary"] or group["key"])}</a></p>'
-        f'<h2 class="eg-epic ov-item"{_item(key)}>{_e(e["summary"] or key)} '
-        f"{_ext(_jira(m, key), _e(key), REF)}{status}"
-        f" {_ignore_button(key, e['ignored'], 'epic')}</h2>"
-        f"{_counts(e, window)}{_graph(m, e)}"
+        f'<h2 class="eg-epic ov-item"{_item(e)}>{_e(e["summary"] or key)} '
+        f"{_ext(e['url'], _e(e['ref']), REF)}{status}"
+        f" {_ignore_button(key, e['ignored'], e['kind_label'])}</h2>"
+        f"{_counts(e, window)}{_graph(e)}"
     )
 
 
-def _initiative_head(m: views.Mirror, ini: dict[str, Any]) -> str:
+def _initiative_head(ini: dict[str, Any]) -> str:
     if ini["key"] == NO_INITIATIVE:
         return (
-            '<h2 class="eg-ini">No initiative <span class="note">epics the mirror'
-            " places under no initiative</span></h2>"
+            f'<h2 class="eg-ini">{_e(ini["summary"])} <span class="note">'
+            f"{_e(ini['note'])}</span></h2>"
         )
     key = ini["key"]
     status = f' <span class="note">{_e(ini["status"])}</span>' if ini["status"] else ""
     return (
-        f'<h2 class="eg-ini ov-item"{_item(key)}>{_e(ini["summary"] or key)} '
-        f"{_ext(_jira(m, key), _e(key), REF)}{status}"
+        f'<h2 class="eg-ini ov-item"{_item(ini)}>{_e(ini["summary"] or key)} '
+        f"{_ext(ini['url'], _e(ini['ref']), REF)}{status}"
         f" {_ignore_button(key, ini['ignored'], 'initiative')}</h2>"
     )
 
@@ -506,7 +531,6 @@ def _pill(status: "str | None") -> str:
 
 
 def _card(
-    m: views.Mirror,
     e: dict[str, Any],
     scale: int,
     window: int,
@@ -514,7 +538,7 @@ def _card(
 ) -> str:
     key = e["key"]
     ignored = " ignored" if e["ignored"] else ""
-    control = _ignore_button(key, e["ignored"], "epic")
+    control = _ignore_button(key, e["ignored"], e["kind_label"])
     waits = [
         f"waits on {', '.join(w['items'])} {w['epic']}" for w in e.get("waits_on") or []
     ]
@@ -523,14 +547,14 @@ def _card(
     chain = _stat("chain", depth, f"Longest blocking chain: {depth} deep", "deep", deep)
     return (
         f'<div class="eg-card {_priority_class(e["priority"])}{ignored} ov-item"'
-        f' data-epic="{_e(key)}"{_q([key, e["summary"], *waits])}{_item(key)}>'
+        f' data-epic="{_e(key)}"{_q([key, e["summary"], *waits])}{_item(e)}>'
         f'<a class="eg-title" href="{_e(to_epic(key))}">{_e(e["summary"] or key)}</a>'
-        f'<div class="note">{_ext(_jira(m, key), _e(key), REF)}{_pill(e["status"])}</div>'
+        f'<div class="note">{_ext(e["url"], _e(e["ref"]), REF)}{_pill(e["status"])}</div>'
         f"{_bar(e, scale)}{_stats(e, window, tail=chain)}{_warnings(e)}{control}</div>"
     )
 
 
-def _graph(m: views.Mirror, e: dict[str, Any]) -> str:
+def _graph(e: dict[str, Any]) -> str:
     g = e["graph"]
     head = (
         f'<h3>Blocking graph <span class="note">{g["counts"]["open"]} open'
@@ -539,9 +563,10 @@ def _graph(m: views.Mirror, e: dict[str, Any]) -> str:
     attrs = f'class="eg-graph" data-epic="{_e(e["key"])}"'
     if not g["nodes"]:
         return f'<section {attrs}>{head}<p class="empty">No open tasks.</p></section>'
-    cards = "".join(hover_card(n) for n in g["nodes"])
+    refs = {n["key"]: _ref(n) for n in g["nodes"]}
+    cards = "".join(hover_card(n, e["kind_label"], refs) for n in g["nodes"])
     return (
-        f'<section {attrs}>{head}<div class="eg-scroll">{svg(m, g)}</div>'
+        f'<section {attrs}>{head}<div class="eg-scroll">{svg(g, e["tracker"])}</div>'
         f'<div class="eg-hcs">{cards}</div></section>'
     )
 
@@ -554,13 +579,17 @@ def _day(value: Any) -> "str | None":
     return value[:10] if isinstance(value, str) and value else None
 
 
-def hover_card(n: dict[str, Any]) -> str:
-    """A task's hover card, hidden until its box is hovered or focused.
+def hover_card(
+    n: dict[str, Any], work_label: str, refs: "dict[str, str] | None" = None
+) -> str:
+    """A task's hover card, hidden until its box is hovered or focused;
+    `work_label` names the work whose graph holds it, and `refs` maps each
+    node's key in that graph to what the page calls it.
 
     Every value is escaped here; the page's script only shows and places it.
     """
     key = n["key"]
-    head = " · ".join(_e(s) for s in (key, n.get("issue_type")) if s)
+    head = " · ".join(_e(s) for s in (_ref(n), n.get("issue_type")) if s)
     facts = [n.get("status"), n.get("assignee") or "Unassigned", n.get("priority")]
     extra = []
     points = n.get("points")
@@ -585,11 +614,12 @@ def hover_card(n: dict[str, Any]) -> str:
         _row(extra),
     ]
     if n["blockers"]:
-        rows.append(_row(["Blocked by: " + ", ".join(n["blockers"])]))
+        names = [(refs or {}).get(b, b) for b in n["blockers"]]
+        rows.append(_row(["Blocked by: " + ", ".join(names)]))
     rows.append(_row([f"Unlocks {n['unlocks']}"]))
     rows.append(_row(dates))
     if n["stub"]:
-        rows.append(_row(["Outside this epic"]))
+        rows.append(_row([f"Outside this {work_label}"]))
     if n.get("description"):
         rows.append(f'<div class="eg-hc-desc">{_e(n["description"])}</div>')
     return (
@@ -609,7 +639,9 @@ def layout(g: dict[str, Any]) -> epic_graph_layout.Plan:
     return epic_graph_layout.plan(g["lanes"], g["edges"], widths, left=GUTTER)
 
 
-def svg(m: views.Mirror, g: dict[str, Any]) -> str:
+def svg(g: dict[str, Any], source: str) -> str:
+    """The graph `g` (epic_graph.build) as inline SVG; `source` is the
+    tracker its tasks come from, which the overlay's controls name."""
     plan = layout(g)
     pos = plan.pos
     parts = [
@@ -635,7 +667,7 @@ def svg(m: views.Mirror, g: dict[str, Any]) -> str:
             f'<circle cx="{tx}" cy="{ty - 3}" r="3"/></g>'
         )
     for n in g["nodes"]:
-        parts.append(_node(m, n, pos[n["key"]]))
+        parts.append(_node(n, pos[n["key"]], source))
     parts.append("</svg>")
     return "".join(parts)
 
@@ -657,7 +689,7 @@ def corner(n: dict[str, Any]) -> list[tuple[str, str]]:
     return parts
 
 
-def _node(m: views.Mirror, n: dict[str, Any], at: tuple[int, int, int]) -> str:
+def _node(n: dict[str, Any], at: tuple[int, int, int], source: str) -> str:
     x, y, w = at
     key = n["key"]
     classes = ["eg-node", f"eg-{n['state'].replace('_', '-')}"]
@@ -686,24 +718,24 @@ def _node(m: views.Mirror, n: dict[str, Any], at: tuple[int, int, int]) -> str:
         f'<rect class="eg-box" x="{x}" y="{y}" width="{w}" height="{NODE_H}" rx="6"/>'
         f'<rect class="eg-prio {_priority_class(n["priority"])}" x="{x}" y="{y}"'
         f' width="4" height="{NODE_H}" rx="2"/>'
-        f'<text class="eg-key" x="{x + 12}" y="{y + 18}">{_e(key)}</text>'
+        f'<text class="eg-key" x="{x + 12}" y="{y + 18}">{_e(_ref(n))}</text>'
         f"{badge}"
         f'<text class="eg-sum" x="{x + 12}" y="{y + 38}">{_e(_clip(summary, w if n["stub"] else w - IGN_SIZE - IGN_INSET))}</text>'
     )
     control, item = "", ""
     if not n["stub"]:
         control = _node_ignore(key, n["ignored"], x + w, y + NODE_H)
-        item = ' data-source="jira"'
+        item = f' data-source="{_e(source)}"'
     return (
         f'<g class="{" ".join(classes)}" data-key="{_e(key)}"'
         f"{_q([key, summary, n.get('status'), n.get('assignee'), *labels])}{item}>"
-        f"{_ext(_jira(m, key), inner, described)}{control}</g>"
+        f"{_ext(n['url'], inner, described) if n.get('url') else inner}{control}</g>"
     )
 
 
 def _node_ignore(key: str, ignored: bool, right: int, bottom: int) -> str:
     """A task box's ignore (or unignore) control, at its bottom-right corner
-    and outside the box's link, so a click on it does not open Jira.
+    and outside the box's link, so a click on it does not open the tracker.
 
     SVG has no <button>, so this is a focusable group with role="button";
     the page's script turns Enter and Space on it into a click.
