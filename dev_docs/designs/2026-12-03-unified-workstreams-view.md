@@ -110,9 +110,9 @@ returns today, generalized:
 work = {key, summary, status, lane, next, url, kind_label, ...counts, graph, waits_on}
 ```
 
-The rename from `initiatives`/`epics` to `themes`/`works` is the only change to
-the Jira model's shape, so the Jira page draws the same thing. `lane` and
-`next` are new and empty for Jira.
+Beyond renaming `initiatives`/`epics` to `themes`/`works`, the model gains
+`tracker` on a theme and `url`, `kind_label`, `lane` and `next` on a work. For
+Jira they are fixed or empty, so the Jira page draws the same thing.
 
 Where each adapter's levels come from:
 
@@ -152,7 +152,7 @@ Jira done count:
 
 Where those disagree (a milestone issue outside `github.orgs` scope, a
 Linear issue the fetch missed), the card says how many it could not place, as
-the Jira page says "N epics in the mirror have no known initiative".
+the Jira page's No initiative card counts the epics it cannot place.
 
 ### Status pill and lanes
 
@@ -181,15 +181,14 @@ page's own parameters generalize: `?theme=<key>` and `?work=<key>`, replacing
 adapter prefixes them as `workstreams` ids already are (`ms:`, `linear:`,
 `design:`); Jira keys stay bare.
 
-### Hidden tabs return 404
+### Retiring `/initiatives`
 
-Today `hidden_tabs()` (`views.py`) only removes a Jira-only tab from the nav:
-`/initiatives`, `/epics` and `/board` still return 200 with an empty page on a
-fleet instance, while `view initiatives` refuses. With one Workstreams tab,
-`/initiatives` goes away. The server also returns 404 for any tab
-`hidden_tabs()` leaves out, so the page and the agent view agree. There is no
-redirect from `/initiatives`: it shipped days ago (#1626), and only the owner
-has it bookmarked.
+The server already returns 404 for every tab `hidden_tabs()` (`views.py`)
+leaves out (#1697), including `/epics` and `/board` on a Jira-off instance, so
+the page and the agent view agree. With one Workstreams tab, retiring
+`/initiatives` only removes its route. There is no redirect from
+`/initiatives`: it shipped days ago (#1626), and only the owner has it
+bookmarked.
 
 ### Config
 
@@ -237,8 +236,8 @@ tasks.
    HTML is unchanged on the fake-twg fixture.
 2. **Fetch GitHub blocker keys** (gap 1).
 3. **Move Workstreams onto the shared renderer.** Add the GitHub and Linear
-   adapters (Linear projects show their mirrored issues, with holes until step
-   4), the lane pill, the 404 for hidden tabs, and the config move. Retire the
+   adapters (Linear projects show their mirrored issues, with holes, and all
+   sit under No initiative until step 4), the lane pill, and the config move. Retire the
    old lane renderer and the Initiatives tab and route. Update `agent_view`
    (`PATHS`, the `initiatives` and `workstreams` views) and the skill's view
    list.
