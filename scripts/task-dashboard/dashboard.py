@@ -214,8 +214,8 @@ def build_parser(
     )
     view_p.add_argument(
         "--work",
-        help="workstreams only: a workstream id (ms:<repo>#<n>); lists its"
-        " blocking graph",
+        help="workstreams only: a workstream id (ms:<owner>/<name>#<n> or"
+        " design:<owner>/<name>/<path>); lists its blocking graph",
     )
     _paths(view_p)
     scopes_p = sub.add_parser(

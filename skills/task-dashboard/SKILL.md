@@ -244,8 +244,8 @@ epics no initiative holds.
 `workstreams` lists the page's lanes, and its `notes.themes` hold each GitHub
 repo's milestones and design docs as works, with counts, `lane`, `next` and
 `unplaced`. `--theme repo:<owner>/<name>` lists that repo's works, and
-`--work ms:<owner>/<name>#<n>` one work, as `initiatives` lists epics: a lane
-per work with its `work` summary, `levels` and its open issues as items.
+`--work ms:<owner>/<name>#<n>` (or `design:<owner>/<name>/<path>`) one work,
+as `initiatives` lists epics: a lane per work with its `work` summary, `levels` and its open issues as items.
 Each item carries its `source`, `key`, `kind`, `lane`, `title`, `url`, `host`
 and `path`, its `evidence` and `risks`, and its `action` as
 `{"review": ..., "command": [...]}`; a Now item adds its `tier` and, for
