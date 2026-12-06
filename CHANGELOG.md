@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.250.3] - 2026-12-06
+
+### Fixes
+
+- resolve jira-claim's last two transitions by helper [#1726] (#1732) (da14aaa1)
+
 ## [2.250.2] - 2026-12-06
 
 ### Fixes
