@@ -82,21 +82,18 @@ very read that cannot run. So every in-flight issue lands in
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb sweep-complete
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
+Exit `3` or `4` → relay its stderr and stop. For `linear` and `jira`, read and
+follow the `read:` file, passing `--apply`, `--all`, and `--project` through.
+Each finds in-flight issues, resolves each one's own PR, checks its merge
+state, and calls the `/complete-task` phase per verified match.
 
-- `handler: linear` → read and follow
-  **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-sweep-complete.md`** (resolves scope, finds
-  started-type issues, resolves each one's own linked PR, checks its merge
-  state, and calls the `/complete-task` linear phase per verified match).
-- File absent, or `handler: repo-pr` → **UNSUPPORTED.** Print: "unsupported for
+- `handler: repo-pr` → **UNSUPPORTED.** Print: "unsupported for
   handler repo-pr — a merged PR **is** the done signal for repo-pr; there is no
   separate tracker state to reconcile. `/sweep-for-complete` has nothing to
   do."
@@ -106,19 +103,6 @@ Overlay the local override on the committed config — mappings merge recursivel
   that auto-close didn't fire, complete the issue with `/complete-task` (or
   `gh-issue-state.py --issue <n> --done --apply`). Don't use a bare
   `gh issue close` — it leaves live `status:`/`auto:` rungs on a closed issue."
-- `handler: jira` → read and follow
-  **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-sweep-complete.md`** (resolves the backend — `twg`,
-  `acli` or the Atlassian MCP — finds in-progress issues, resolves each one's own PR
-  from the plugin's `PR opened:` comment or its key and branch, checks its
-  merge state, and calls the `/complete-task` jira phase per verified match).
-  Where Jira's GitHub integration or smart commits already close issues on
-  merge, it finds nothing to do.
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
-
-If that path does not exist (the plugin root was not substituted), find the handler file with **Glob**
-(`**/commands/handlers/<handler>-sweep-complete.md`) and Read the result. Pass
-`--apply`, `--all`, and `--project` through.
 
 ## 2. Report
 

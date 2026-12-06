@@ -21,20 +21,17 @@ It is the resolution of the `/promote-tasks` size gate, and the sibling of `plan
 
 ## Resolve the handler first
 
-The task store is handler-defined (`dev_docs/tasks/.task-config.yml`; absent → `repo-pr`). Resolve `handler:` from the **merged view** the same way `/promote-tasks` does (see `commands/task-config.md` → "Resolving the handler"):
+The task store is handler-defined. Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
+Exit `3` or `4` → relay its stderr and stop.
 
-- **`repo-pr`** (default, or file absent / no `handler:`) → the file path below. Fully supported.
+- **`repo-pr`** → the file path below. Fully supported.
 - **`linear`** → the source task is a Linear issue. Do the same analysis, then either (a) **convert the original into a parent issue** and create the components as **child issues** under it — leave the original open, it now tracks the children — or (b) create the components as **independent issues linked by a relation** and cancel the original. Don't cancel an issue that still has children. Use the Linear MCP tools the task commands already use (`<linear-mcp>__list_teams`, `<linear-mcp>__list_issues`, `<linear-mcp>__save_issue`, `<linear-mcp>__save_comment` — substitute the prefix loaded in your session, per `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-common.md`). Honor the same HIGH/LOW gate — on LOW, leave the issue intact and comment the proposed split for a human.
 - **`gh-issue` / `jira`** → **stop** with: "breakdown isn't automated for `<handler>`; split the issue in the tracker directly." (Same stance `/promote-tasks` takes for these.) You may still print the proposed slices so the human can paste them in.
-- **Unknown value** → stop with: "Unknown task handler `<value>` in dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
 
 The rest of this skill describes the **`repo-pr` file path**; the analysis (shear points, confidence) is handler-independent.
 

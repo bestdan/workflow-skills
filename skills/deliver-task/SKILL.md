@@ -102,27 +102,15 @@ remains authoritatively classified by auto-pilot's `supervisor-check` /
 
 ## 0. Resolve the handler
 
-If `--handler <h>` was given, it is authoritative — skip the config read and
-map `<h>` directly (below). Otherwise resolve `handler:` from the **merged
-view** (absent → `repo-pr`), exactly as `/do-tasks` does (see
-`commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes,
+adding `--handler <h>` when `--handler <h>` was given (it is authoritative and
+skips the config):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb execute [--handler <h>]
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
-
-- absent / `handler: repo-pr` → `${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-execute.md`
-- `handler: linear` → `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-claim.md` (+ `linear-common.md`)
-- `handler: gh-issue` → `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-claim.md`
-- `handler: jira` → `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-claim.md`
-- any other value → **stop**: "Unknown task handler `<value>` … Run /task-config."
-
-If that path does not exist (the plugin root was not substituted), find it with **Glob**
-(`**/commands/handlers/<name>.md`) and Read it.
+Read the `read:` files. Exit `3` or `4` → relay its stderr and stop.
 
 **This read is provisional.** Where `.task-config.yml` is tracked, step 1's fetch
 can move it — so resolve which handler file to read here, but do not carry any
@@ -177,7 +165,8 @@ shared shell state, so step 0's copy is not in scope, and the `2>/dev/null` on
 the override would hide the miss rather than report it. If `$CLAUDE_PLUGIN_ROOT`
 is unset, find the helper with **Glob** (`**/handlers/assets/task-config-resolve.py`).
 
-Overlay them as step 0 does. The helper prints the committed layer on stdout
+Overlay the override on the committed layer (mappings merge recursively, local
+leaf values win). The helper prints the committed layer on stdout
 (possibly empty) and names the source it chose on stderr; **exit `4` means git
 could not answer, so stop rather than overlaying a guessed layer.** The three
 cases it exists to keep apart, any pair of which collapses back into #748:

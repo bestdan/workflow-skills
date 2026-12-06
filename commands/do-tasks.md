@@ -162,35 +162,21 @@ already-claimed task, so `--all` / `-n N` do not apply to it.
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb execute
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
+Read and follow the `read:` files. Exit `3` or `4` → relay its stderr and stop.
+The handler also picks this file's section:
 
-- File absent, or `handler: repo-pr` → **file path** (section 2 below). Read and
-  follow `${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-execute.md`.
-- `handler: linear` → **tracker path** (section 3 below). Follow
-  `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-claim.md` (with `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-common.md`
-  for config/preflight/kanban mapping) for the full claim flow.
-- `handler: gh-issue` → **gh-issue path** (section 4 below). Follow
-  `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-claim.md` for the full claim/execute flow —
-  foreground single in the current session by default, or batch remote dispatch
-  for `--all` / `-n N` (section 4, "gh-issue batch").
-- `handler: jira` → **jira path** (section 5 below). Follow
-  `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-claim.md` for the full claim/execute flow
-  (foreground single, current session).
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
-
-If those paths do not exist (the plugin root was not substituted), find the handler files with **Glob**
-(`**/commands/handlers/repo-pr-execute.md`, `**/commands/handlers/linear-claim.md`,
-`**/commands/handlers/linear-common.md`, `**/commands/handlers/gh-issue-claim.md`,
-`**/commands/handlers/jira-claim.md`) and Read the results.
+- `repo-pr` → **file path** (section 2 below).
+- `linear` → **tracker path** (section 3 below).
+- `gh-issue` → **gh-issue path** (section 4 below): foreground single in the
+  current session by default, or batch remote dispatch for `--all` / `-n N`
+  (section 4, "gh-issue batch").
+- `jira` → **jira path** (section 5 below): foreground single, current session.
 
 ### 1a. Review-queue gate
 

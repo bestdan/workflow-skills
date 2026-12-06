@@ -26,33 +26,18 @@ When the configured handler is an external tracker, the same scoring runs agains
 
 ### 0. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb promote
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
+Exit `3` or `4` → relay its stderr and stop.
 
 If `$ARGUMENTS` contains `after=` and the handler is `jira`, stop with "`/promote-tasks after=` is not supported on `<handler>` yet — run `/promote-tasks` to score the backlog." before dispatching (the reason is under **Arguments** above).
 
-- File absent, or no `handler:` key → `repo-pr` (default). Continue to step 1 below (file-based path).
 - `handler: repo-pr` → continue to step 1 below (file-based path).
-- `handler: linear` → **dispatch to the Linear handler.** Read `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-common.md` (shared config/preflight/kanban mapping) and `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-promote.md` (the promote flow), passing `$ARGUMENTS` (the optional `dry-run`, `all` and `after=` tokens) through. The handler owns the tracker-specific scoring and transitions. Skip steps 1–4 of this file.
-
-  If that path does not exist (the plugin root was not substituted), find the file with **Glob** (`**/commands/handlers/linear-*.md`) and Read the result.
-
-- `handler: gh-issue` → **dispatch to the gh-issue handler.** Read `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-promote.md` (the promote flow; it cites the `## List` section of `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue.md` for the shared label vocabulary), passing `$ARGUMENTS` (the optional `dry-run`, `all`, `backfill-only` and `after=` tokens) through. The handler owns the gh-issue scoring and label transitions. Skip steps 1–4 of this file.
-
-  If that path does not exist (the plugin root was not substituted), find the file with **Glob** (`**/commands/handlers/gh-issue-promote.md`) and Read the result.
-
-- `handler: jira` → **dispatch to the jira handler.** Read `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-promote.md` (the promote flow; it cites `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira.md` step 1 for the shared preflight, which resolves `twg` or the Atlassian MCP, and `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-config.md` for the optional `ready_status`/`refinement_status` config keys it uses — prompting for them when unset), passing `$ARGUMENTS` (the optional `dry-run` and `all` tokens) through. The handler owns the jira scoring and status transitions. Skip steps 1–4 of this file.
-
-  If that path does not exist (the plugin root was not substituted), find the file with **Glob** (`**/commands/handlers/jira-promote.md`) and Read the result.
-
-- Any other (unknown) value → stop with: "Unknown task handler `<value>` in dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
+- Any other handler → read and follow the `read:` files, passing `$ARGUMENTS` through (`dry-run`, `all`, and, where the handler takes them, `after=` and gh-issue's `backfill-only`). The handler owns the tracker-specific scoring and transitions. Skip steps 1–4 of this file.
 
 ### 1. Find candidates
 
