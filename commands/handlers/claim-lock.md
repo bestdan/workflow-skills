@@ -63,7 +63,7 @@ real lock instead of a TOCTOU probe spanning the whole execution.
 **Acquire** — run this as the _first_ mutating step of "Claim the issue", before any
 assignee/status/label write. `<repo>` is what
 `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo`
-prints (`gh-issue.repo`, else the current repo); `<base>` is the handler's configured base branch, else the repo
+prints (`gh-issue.repo`, else the current repo) (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop); `<base>` is the handler's configured base branch, else the repo
 default. The POST/422 dispatch is not hand-walked here — the handler calls the one
 implementation in `commands/handlers/assets/gh-issue-claim.py`, named for gh-issue but
 tracker-neutral at this entry point (it takes the branch name directly, not an issue

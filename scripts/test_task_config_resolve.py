@@ -428,12 +428,14 @@ class RepoTests(RootsTestCase):
     def setUp(self):
         super().setUp()
         self.gh_calls: list = []
+        self.gh_roots: list = []
         self.gh_reply = (0, "bestdan/current\n", "")
         real = task_config_resolve.run_gh
         self.addCleanup(setattr, task_config_resolve, "run_gh", real)
 
         def fake(args, root=None):
             self.gh_calls.append(args)
+            self.gh_roots.append(root)
             return self.gh_reply
 
         task_config_resolve.run_gh = fake
@@ -458,6 +460,23 @@ class RepoTests(RootsTestCase):
                 code, out, err = self.run_main(["repo"])
                 self.assertEqual((code, out), (4, ""))
                 self.assertIn("cannot resolve the repo", err)
+
+    def test_an_empty_configured_repo_falls_back_to_gh(self):
+        self.write(self.main, ".task-config.yml", 'gh-issue:\n  repo: ""\n')
+        code, out, _ = self.run_main(["repo"])
+        self.assertEqual((code, out), (0, "bestdan/current\n"))
+        self.assertEqual(len(self.gh_calls), 1)
+
+    def test_gh_runs_in_the_given_root(self):
+        code, _, _ = self.run_main(["repo", "--root", str(self.here)])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gh_roots, [str(self.here)])
+
+    def test_a_malformed_configured_repo_exits_4_without_asking_gh(self):
+        self.write(self.main, ".task-config.yml", "gh-issue:\n  repo: [a\n")
+        code, out, _ = self.run_main(["repo"])
+        self.assertEqual((code, out), (4, ""))
+        self.assertEqual(self.gh_calls, [])
 
 
 def git(*args, cwd):

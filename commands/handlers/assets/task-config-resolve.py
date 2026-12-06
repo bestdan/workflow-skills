@@ -227,7 +227,7 @@ def resolve_repo(cwd=None):
     """(owner/name, source): `gh-issue.repo` from the merged view, else the
     current checkout's GitHub repo. Raises ConfigError when neither answers."""
     value, path = merged("gh-issue.repo", cwd=cwd)
-    if value is not None:
+    if value:
         return value, str(path)
     code, out, err = run_gh(
         ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],

@@ -189,7 +189,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review-queue.py" --repo <owner/name> --li
 
 - `<owner/name>` is the repo the PR will open in: what
   `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo`
-  prints (`gh-issue.repo`, else the current repo).
+  prints (`gh-issue.repo`, else the current repo) (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop).
 - `<review_queue_limit>` is the top-level `review_queue_limit` key, default
   `8`, or a `review-queue-limit=<n>` token (`commands/task-config.md`
   "Run-scoped overrides").

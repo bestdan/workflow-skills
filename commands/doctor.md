@@ -125,7 +125,9 @@ claim. Unset means empty, and empty is only correct for a repo that really does
 push bare `task-<n>` branches.
 
 Read what the repo pushes rather than guessing. `<repo>` is what
-`python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo` prints:
+`python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo` prints (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob
+`**/handlers/assets/task-config-resolve.py`; exit `4` → `WARN`: "`branch_prefix`
+check skipped — repo unresolved (`<its stderr>`)."):
 
 ```bash
 gh pr list --repo "<repo>" --state merged --limit 20 --json headRefName,isCrossRepository \

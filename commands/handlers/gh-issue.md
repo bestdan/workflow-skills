@@ -130,7 +130,7 @@ Invoked from `/list-tasks` when `handler: gh-issue` is configured. Read-only —
      --repo "<repo>" --board --label "<label>" --label "<label2>" --limit 50
    ```
 
-   - `--repo` is required: `<repo>` is what `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo` prints.
+   - `--repo` is required: `<repo>` is what `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo` prints (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop).
    - Pass one `--label` per entry in `gh-issue.labels` (AND filter) so the board shows only the issues this loop files. Omit `--label` entirely when no labels are configured.
    - It lists `--state all`, so closed issues populate the `done` section.
    - Each row under `issues` carries `number`, `labels`, `assignees`, `state`, `createdAt`, `author`, `association` and `trusted`, plus `title` when `trusted` is true. A non-zero exit means the read failed: report it and stop, rather than rendering a partial board.

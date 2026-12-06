@@ -34,9 +34,10 @@ or re-derive them here.
    on the assignee, which a human can clear." Write nothing.
 2. **Read three values.** `<repo>` is what
    `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo`
-   prints. `gh-issue.branch_prefix` (else empty) and
+   prints (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop). `gh-issue.branch_prefix` (else empty) and
    `gh-issue.stale_claim_hours` (else omit `--hours`) come from
-   `task-config-resolve.py get --key gh-issue.<key>` (exit `1` → unset). Pass the prefix on every call: a dropped prefix
+   `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" get --key gh-issue.<key>`
+   (exit `1` → unset; exit `4` → report its stderr and stop). Pass the prefix on every call: a dropped prefix
    names a different lock ref (`gh-issue-claim.md` → "Branch name").
 3. **Run the sweep, unsandboxed** (it calls `gh`). `$CLAUDE_PLUGIN_ROOT` falls
    back to a Glob for `**/handlers/assets/gh-issue-claim.py`:
