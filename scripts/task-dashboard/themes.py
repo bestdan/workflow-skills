@@ -24,8 +24,8 @@ by its `summary`. `section` is the overview heading a theme sits under, and
 `sections` orders those headings; a theme in none of them goes last, under
 no heading. `work_label` names a theme's works ("epic") and `theme_label` the
 theme itself ("initiative"); a theme marked `complete` (a Completed Linear
-initiative) sorts after the others in its section; the model's own `theme_label` names its themes
-as a whole, for the page's "All initiatives". A work's `waits_on` entries
+initiative) sorts after the others in its section; the model's own
+`theme_label` names its themes as a whole, for the page's "All initiatives". A work's `waits_on` entries
 name the other work and its blocking items by key (`epic`, `items`) and by
 what a page prints for them (`epic_ref`, `item_refs`).
 

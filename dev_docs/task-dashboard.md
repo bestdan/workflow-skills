@@ -749,8 +749,9 @@ Each view's rules are its module's docstring:
   [`workstream_model.py`](../scripts/task-dashboard/workstream_model.py): a
   card per repo under GitHub, then a card per Linear initiative under Linear
   (a project in none under No initiative, one in several under the first by
-  name with "also in N other", a Completed initiative last), then `?theme=` a repo's milestones and
-  designs and `?work=` one milestone's open issues as a blocking graph. Each
+  name not Completed, else the first by name, with "also in N other", a
+  Completed initiative last), then `?theme=` a repo's milestones and designs
+  and `?work=` one milestone's open issues as a blocking graph. Each
   work card carries its lane (Complete, In progress, Planned, Design or
   Stalled) as a pill beside its status, Stalled in the warning style and
   Complete last; its next action; its last activity; its design docs; its
