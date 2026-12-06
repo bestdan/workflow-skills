@@ -16,8 +16,9 @@ The primary reconciler, its verdicts, and everything a review applies or posts
 stay exactly as they are. Nothing here rotates the reconciler per run.
 
 The panel starts collecting only after the reviewer repo-access trial has
-finished, so it measures stable reviewer inputs. That trial gives codex
-read-only access to the repository on a random half of runs; while it runs,
+finished, so it measures stable reviewer inputs. That
+[trial](2026-12-06-reviewer-repo-access-rct.md) runs codex and agy twice per
+enrolled review, with and without read-only repository access; while it runs,
 the reviewers' inputs are themselves the variable under test.
 
 ## Why
@@ -72,8 +73,13 @@ in a `finally` path. A runner killed mid-run still leaks its files, so step 8
 first sweeps every run's snapshot, bundle, meta file and agy input directory
 whose runner is no longer alive, by the runner's pid in its meta file.
 
-The repo-access trial needs the same snapshot. Whichever lands first builds
-`scripts/co-review-snapshot.py`, and the other reuses it.
+The repo-access trial needs the same snapshot. Its design replaces the linked
+worktree above with an export of ordinary files built from a frozen capture,
+because a linked checkout exposes `.git` and can run hooks or filters, and
+applying the displayed diff under `--local` replays committed changes. Build
+`scripts/co-review-snapshot.py` to
+[that design](2026-12-06-reviewer-repo-access-rct.md#the-snapshot), and reuse
+it here.
 
 ## Finding IDs: the one change to the primary contract
 

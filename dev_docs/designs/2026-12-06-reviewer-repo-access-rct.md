@@ -14,13 +14,17 @@ the number and difficulty of the defects available to find.
 
 We expect access to callers and surrounding code to reduce mistaken findings
 and preserve or increase useful findings. Measure the change in grades, time
-and tokens within pairs. The user's review is unchanged: its reconciler sees
-only the diff-only instance. Grading for the trial happens separately, off
-the user's path, in reconciler runs that differ only in which instance they
-see.
+and tokens within pairs. The live report and its fixes use only the diff-only
+instance and never wait on a repo-access instance. Grading for the trial runs
+off the live path, in reconciler runs that differ only in which instance they
+see. Afterwards, repo-access findings graded `high` that the live report lacks
+are appended to the review as judgment calls. That appendix extends the run's
+total time, which is reported separately from live-report latency.
 
-The proposed reconciler panel follows this trial so it can reuse the snapshot
-and `context` field with stable reviewer inputs.
+The [reconciler panel](2026-12-06-reconciler-panel.md) follows this trial so
+it can reuse the snapshot and `context` field with stable reviewer inputs.
+This trial's exported snapshot, described below, supersedes the linked
+worktree the panel design describes for the shared `co-review-snapshot.py`.
 
 ## Why
 
@@ -53,12 +57,12 @@ Within each pair, the controlled difference is access to the snapshot. The later
 
 ## Why the CLI reviewers are diff-only today
 
-| Reason                                                                                | Recorded in                                   | How the trial keeps it                                                           |
-| ------------------------------------------------------------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------- |
-| Memory-backed agents wander, and with no diff agy reviewed a stale prior conversation | `skills/co-review/SKILL.md`, the pointer note | Verify fresh agy sessions with memory disabled in both arms before enrolling agy |
-| Grok and crush discover project configuration from their working directories          | `reviewers/grok.md`, `reviewers/crush.md`     | Use a confined snapshot reader. Grok and crush keep their existing dispatches    |
-| Cloud reviewers send what they read to their provider                                 | `reviewers/grok.md`                           | Require operator opt-in per repo and exclude `--post`                            |
-| Each dispatch is an exact-match allow rule                                            | `references/permissions.md`                   | Verify the rule for each trial dispatch                                          |
+| Reason                                                                                | Recorded in                                                                                                                        | How the trial keeps it                                                           |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Memory-backed agents wander, and with no diff agy reviewed a stale prior conversation | [`SKILL.md`](../../skills/co-review/SKILL.md), the pointer note                                                                    | Verify fresh agy sessions with memory disabled in both arms before enrolling agy |
+| Grok and crush discover project configuration from their working directories          | [`reviewers/grok.md`](../../skills/co-review/reviewers/grok.md), [`reviewers/crush.md`](../../skills/co-review/reviewers/crush.md) | Use a confined snapshot reader. Grok and crush keep their existing dispatches    |
+| Cloud reviewers send what they read to their provider                                 | [`reviewers/grok.md`](../../skills/co-review/reviewers/grok.md)                                                                    | Require operator opt-in per repo and exclude `--post`                            |
+| Each dispatch is an exact-match allow rule                                            | [`references/permissions.md`](../../skills/co-review/references/permissions.md)                                                    | Verify the rule for each trial dispatch                                          |
 
 The codex playbook pins `gpt-5.6-terra` and runs `codex exec --sandbox
 read-only` from the checkout. Both its exact-match pointer and the rubric on
@@ -94,9 +98,22 @@ beneath this export. Enforce that boundary outside the model, with shell,
 project hooks and unapproved tools, including configured MCP servers, disabled. A read-only sandbox alone
 can still read unrelated files.
 
+Generated files stay readable in the export, including changed ones that the
+reviewer diff reduces to stubs. Both arms receive the same stubbed diff, and
+treatment may open the full file the way the main agent can. Reading them is
+part of the access under test, and a rollout would allow it too.
+
 The builder owns cleanup. Release each reviewer’s private export when its reader exits,
 including setup failure, timeout and cancellation. On restart, reclaim only
 expired exports owned by the builder after confirming no reader is active.
+The grading reconcilers need the reviewed state after every reviewer export
+is gone. When every child of a review is terminal, build one grader export
+from the same frozen capture under the same exposure policy. Release it when
+grading finishes or the grading deadline passes. For missing-grade recovery,
+persist the capture itself (HEAD, the captured local bytes and their digest)
+so the export can be rebuilt on demand. A `--local` capture holds uncommitted
+and untracked bytes, so delete it when the recovery window closes, at the
+latest when the cohort's results are published.
 Before enrollment, exercise both arms separately with each pinned CLI. Confirm a known
 file can be read only in treatment, an outside canary is inaccessible in
 both, local changes match the capture and interruption releases the export.
@@ -106,6 +123,13 @@ Give the siblings separate input directories, locks and output files. Only treat
 also read its private export. Preserve the file-input guard and the auth
 probe. Before enrolling agy, verify on the pinned CLI that neither arm can
 retrieve a marker from a preceding session or read a sibling reviewer’s input.
+`--add-dir` makes the export part of agy's workspace, and agy has no known
+flag that turns project discovery off. Its binary names candidate
+project paths such as `.antigravity`, `.antigravity-plugin/`,
+`mcp_config.json`, `.gemini/` and `GEMINI.md`. Plant a marker instruction at
+each candidate inside an `--add-dir` export and confirm it never reaches the
+output. Exclude any path whose marker does reach the output.
+`AGENTS.md` stays readable as data only if its marker is not auto-loaded.
 Use a fresh session with memory disabled on every dispatch. Codex enrollment
 can start as soon as its own checks pass. [Agy dispatch contract](../../skills/co-review/reviewers/agy.md)
 
@@ -145,7 +169,11 @@ checkout. Exclude `--post`, unselected reviewers and skips known before
 enrollment. A run with only one eligible reviewer contributes one pair.
 
 Reserve **285 codex pairs** and **100 agy pairs** in enrollment order across
-hosts. Reserve both children atomically with the frozen input identity. Mint
+hosts. The ledger is per host and syncs only at session end, so it cannot fix
+that order. Reserve each pair in one store every enrolling host writes
+atomically, which assigns the global enrollment position and refuses
+reservations past the target. Until such a store exists, enroll from a single
+host. Reserve both children atomically with the frozen input identity. Mint
 the run ID once. Retries reuse the same child record and deadline. An aborted
 pair consumes its slot. For each pair, randomly assign the repo condition to
 one of two launch slots, so neither condition always starts first. Persist
@@ -176,8 +204,11 @@ these as judgment calls the user can accept, never as automatic fixes. Under
 `--non-interactive`, record them as deferred judgment calls. Grading has
 already finished, so a fix the user accepts cannot reach any grade. The live
 report still appears as soon as it is ready. The appendix extends the run
-until the last grading reconciler finishes, bounded by the shared deadline;
-report that extra time separately from the live-report latency. Appendix
+until the last grading reconciler finishes. Bound that with a separate
+grading deadline that starts when every child of the review is terminal.
+When it expires, skip the appendix and leave the missing grades to the
+recovery step under Outcomes. Report the extra time separately from the
+live-report latency. Appendix
 findings stay in the trial records, not the ordinary ledger.
 
 The live reconciler grades nothing for the trial. It runs on the user's
@@ -255,7 +286,9 @@ the other child’s observed result.
   the per-pair reviewer total and extra grading usage separately so the cost
   of running the experiment is visible.
 - **Other secondary outcomes** — `not-applicable` and `out-of-scope` shares,
-  findings and `unique-high` per assignment.
+  findings and `unique-high` per assignment, and findings on generated paths
+  stubbed in the reviewer diff, so changes from reading those files can be
+  told apart.
 
 **Which reviewer held up reconciliation?** On the coordinator’s clock, stamp
 when each awaited review input becomes available (including the main review)
@@ -312,9 +345,11 @@ For 23% versus 13%, two-sided α = 0.05 and 80% power, the usual two-sample
 normal approximation needs 230.52 independent findings per arm. With
 `m` findings in a run, the finding-weighted cluster size is
 `Σm² / Σm = 1514 / 720 = 2.103`. The design effect for the pooled proportion
-is approximately `1 + ICC × (2.103 − 1)`. At ICC 0.22 this is 1.243, or 276
-assignments per arm. The one-way unequal-size ANOVA estimate on the nonempty
-runs is 0.251, giving 1.277 and 284 assignments per arm. Round to **285 pairs**, giving 285 dispatches per
+is approximately `1 + ICC × (2.103 − 1)`. At ICC 0.22 this is 1.243:
+`230.52 × 1.243 = 286.5` findings, divided by 1.039 findings per attempt,
+gives 276 assignments per arm. The one-way unequal-size ANOVA estimate on the
+nonempty runs is 0.251, giving 1.277: `230.52 × 1.277 = 294.4` findings, or
+284 assignments per arm. Round to **285 pairs**, giving 285 dispatches per
 condition and 570 total. This calculation assumes similar yields and
 clustering across arms. [Unequal cluster sizes and design effects](https://pubmed.ncbi.nlm.nih.gov/16943232/)
 
@@ -328,7 +363,7 @@ Calendar time depends on eligible, opted-in traffic.
 **Agy.** In the same ledger cut, 135 dispatches of the pinned Hydrogen
 model produced 434 graded findings, 81 wrong (18.7%). For a ten-point fall
 from 19% to 9%, the same two-sided calculation needs 187.82 independent
-findings per arm. Among 118 nonempty runs, `Σm² / Σm = 2100 / 434` and the
+findings per arm. Among 118 nonempty runs, `Σm² / Σm = 2100 / 434 = 4.839` and the
 estimated ICC is 0.152. The design effect is 1.584. At 434/135 findings per
 dispatch, that gives 93 per condition, rounded to **100 agy pairs**
 (200 total dispatches). Its smaller historical cohort makes this estimate less certain.
@@ -392,6 +427,7 @@ rule sets no separate adoption threshold for either cost.
 Before the first slot, version the eligibility, allocation and stopping rules,
 each CLI version and both of its invocations, reviewer and grader models, rubrics and
 conventions, diff and snapshot policy, tool permissions, shared deadline,
+grading deadline, reservation store,
 launch-slot assignment, grading packets, grade mapping, analysis and thresholds.
 If a material change is required,
 close and report the interrupted cohort. Start any revised trial under a new
@@ -404,5 +440,6 @@ cohorts close, so an early rollout cannot change the other comparison.
 
 Report which repos, modes, model pins and grader each result covers. Retain
 per-provider consent for any rollout. Copilot, grok, crush, devin, the main
-agent and `--post` are outside this experiment. The reconciler panel can reuse
+agent and `--post` are outside this experiment. The
+[reconciler panel](2026-12-06-reconciler-panel.md) can reuse
 the snapshot once both comparisons close.
