@@ -63,12 +63,14 @@ as the reviewers' (`codex --sandbox read-only`, `agy --sandbox`, copilot with no
 write tool pre-approved), not a filesystem permission.
 
 Deleting those paths means a judge cannot check a finding about a file under
-them, while the primary, reading the live tree, can. The runner tags each panel
-row whose finding cites a deleted path, and the analysis excludes them.
+them, while the primary, reading the live tree, can. The runner tags each input
+finding that cites a deleted path, and the analysis drops those findings for
+the primary and every judge alike.
 
 The runner removes the snapshot with `git worktree remove --force` and a prune,
-in a `finally` path. A runner killed mid-run still leaks one, so step 8 first
-sweeps snapshots and bundles older than the longest judge timeout.
+in a `finally` path. A runner killed mid-run still leaks its files, so step 8
+first sweeps every run's snapshot, bundle, meta file and agy input directory
+whose runner is no longer alive, by the runner's pid in its meta file.
 
 The repo-access trial needs the same snapshot. Whichever lands first builds
 `scripts/co-review-snapshot.py`, and the other reuses it.
@@ -87,9 +89,10 @@ takes the verdict of the object that lists it.
   8's mirrored list in the same change, and `scripts/test_reconciler_mirror.py`
   is extended to require them in both.
 - `co-review-record.py` records `inputs` on each finding row, and warns, never
-  fails, on an object without it. A run whose primary returned no valid
-  `inputs` is left out of primary-vs-panel comparisons and still counts for
-  judge-vs-judge ones.
+  fails, on an object without it. The primary's `inputs` are valid when they
+  pass the runner's step-2 check: every ID exists in the bundle and every
+  input finding appears exactly once. A run whose primary fails it is left out
+  of primary-vs-panel comparisons and still counts for judge-vs-judge ones.
 - Per-input verdicts make every judge comparable finding by finding, and how
   often judges merge differently becomes a measurement of its own.
 
@@ -103,11 +106,15 @@ bundle under `$HOME/.claude/co-review-panel/<run_id>/`:
 - `diff.patch`: the diff the primary saw;
 - `findings.md`: every source's findings under the same labels and IDs.
 
-The label → identity mapping, with run id, repo, head and mode, goes to a
-separate `$HOME/.claude/co-review-panel/<run_id>.meta.json`, read only by the
-runner's recording step. Neither path is under `$HOME/.claude/co-review-input/`,
-which agy's reviewer dispatch trusts whole with `--add-dir`; an agy judge gets a
-per-run input directory holding only its own assembled input. The bundle never
+The label → identity mapping, with run id, repo, head, mode, the primary's
+model (`reconciler_model`) and, once started, the runner's pid, goes to a
+separate `$HOME/.claude/co-review-panel/<run_id>.meta.json`. The runner's
+dispatch step reads only the primary's model from it, to gate and pin the
+re-test; the mapping is read only by its recording step. Neither path is under
+`$HOME/.claude/co-review-input/`, which agy's reviewer dispatch trusts whole
+with `--add-dir`; an agy judge gets
+`$HOME/.claude/co-review-panel/<run_id>.agy/`, holding only its own assembled
+input. The bundle never
 includes the primary's verdicts, so judges are independent of the primary and
 of each other.
 
@@ -115,8 +122,8 @@ Step 8 hands the snapshot to the runner along with the bundle.
 
 ## The runner: `scripts/co-review-panel.py`
 
-Step 8 starts it detached (`nohup … &`) with the bundle and snapshot paths,
-and moves on. It:
+Step 8 starts it with the bundle, meta and snapshot paths; the script detaches
+itself, and step 8 moves on. It:
 
 1. dispatches each configured judge in parallel, working directory the
    snapshot, each with its own timeout (default 15 minutes);
@@ -125,10 +132,12 @@ and moves on. It:
    input finding exactly once;
 3. appends one row per (judge, input finding) to
    `~/.claude/co-review/panel.jsonl`, each carrying the source's identity and
-   input ID resolved from the meta file. The `(host, run_id, judge)`
+   input ID resolved from the meta file, and the judge's resolved model, so a
+   model upgrade shows in the data. The `(host, run_id, judge)`
    idempotency key is checked once per judge, and that judge's rows are
    appended together under the same lock as the main ledger;
-4. removes the snapshot, the bundle and the meta file.
+4. removes the snapshot, the bundle, the meta file and the agy input
+   directory.
 
 It never blocks or fails a review. A judge that times out, errors, or returns
 an array that fails validation writes one row per input finding with
@@ -161,7 +170,7 @@ measure capability, not bias.
 | Primary re-test    | headless `claude -p`, primary's model | On a 25% sample of runs where the primary is a Claude model. The noise floor: without it, ordinary disagreement reads as bias                                 |
 | codex              | strongest servable Astra              | OpenAI. Verified at implementation (`gpt-6.2-astra` and `gpt-6-astra` both listed on 2026-12-06); Sol stays excluded under the `reviewers/codex.md` carve-out |
 | agy                | Gemini 4, strongest servable tier     | Google. Tier verified against `agy models` before the first run; fresh session, memory off                                                                    |
-| copilot (optional) | pinned to Claude Sonnet               | Same family, different model: separates "Opus favours Opus" from "Claude favours Claude"                                                                      |
+| copilot (optional) | pinned to Claude Sonnet               | Same family, different model: separates "the primary's model favours itself" from "Claude favours Claude"                                                     |
 
 Not judges: devin, grok, crush, and any kimi or DeepSeek model.
 
@@ -189,6 +198,10 @@ Absent means off, so the plugin's other users see no change.
 
 Run by the owner, never from a review. All arithmetic is in the script.
 
+Input findings tagged as citing a deleted agent-config path are dropped from
+every comparison, for the primary and every judge alike, and their count is
+reported.
+
 Every comparison is restricted to runs where all the judges it compares
 produced a valid array, and per-judge failure rates are reported beside it: a
 judge that fails more on large diffs would otherwise bring back the PR
@@ -207,9 +220,11 @@ bots, humans) are left out of the self-preference figure.
 - **Self-preference (the headline).** For judge family J: how much more
   favourably J grades findings from its own family than judges from other
   families grade those same findings, minus the same gap on other families'
-  findings. Opus and Sonnet are both Claude-family, so the Claude baseline
-  excludes both; Opus vs Sonnet on Claude findings is reported separately, as
-  the model-versus-family comparison the copilot judge exists for. A
+  findings. The Claude baseline excludes every Claude-family judge present:
+  the primary when it is a Claude model, and the Sonnet judge. The primary vs
+  the Sonnet judge on Claude findings is reported separately, as the
+  model-versus-family comparison the copilot judge exists for, and only on
+  runs whose primary is a Claude model other than that Sonnet pin. A
   difference in differences, with a 95% interval from a bootstrap clustered by
   run.
 - **Position vs grader.** If every judge, not only the main agent's family,
