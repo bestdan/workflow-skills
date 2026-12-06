@@ -204,18 +204,20 @@ def build_parser(
     )
     view_p.add_argument(
         "--initiative",
-        help="initiatives only: the initiative's key, as the page's ?initiative="
+        help="initiatives only: the initiative's key, as the page's ?theme="
         " (default: the one with the most open epic tasks)",
     )
     view_p.add_argument(
         "--theme",
-        help="workstreams only: a theme's key (repo:<owner>/<name>); lists its"
+        help="workstreams only: a theme's key (repo:<owner>/<name>, or"
+        " linear:none for Linear's projects), as the page's ?theme=; lists its"
         " works' blocking graphs",
     )
     view_p.add_argument(
         "--work",
-        help="workstreams only: a workstream id (ms:<owner>/<name>#<n> or"
-        " design:<owner>/<name>/<path>); lists its blocking graph",
+        help="workstreams only: a workstream id (ms:<owner>/<name>#<n>,"
+        " design:<owner>/<name>/<path> or linear:<id>), as the page's ?work=;"
+        " lists its blocking graph",
     )
     _paths(view_p)
     scopes_p = sub.add_parser(

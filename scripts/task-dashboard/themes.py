@@ -26,11 +26,26 @@ no heading. `work_label` names a theme's works ("epic") and `theme_label` the
 theme itself ("initiative"); the model's own `theme_label` names its themes
 as a whole, for the page's "All initiatives". A work's `waits_on` entries
 name the other work and its blocking items by key (`epic`, `items`) and by
-what a page prints for them (`epic_ref`, `item_refs`). This module imports
-nothing from the dashboard, so any module may import it at load time.
+what a page prints for them (`epic_ref`, `item_refs`).
+
+A work may also carry what the Workstreams cards showed, which the page draws
+where it is set: `lane` (workstreams.py's, or None for a Jira epic) and
+`lane_title`, the name its pill shows, and `next`, with `todo` saying whether `next` is something to do;
+`last_activity`, an ISO timestamp; `designs`, each {name, url}; `filters`,
+the Pull requests and Issues pages filtered to its members, each {href,
+count}; `progress`, a line standing in for the bar where the work has no
+task counts (a Linear project's "40% done"); and `item`, the overlay's
+(source, key) for the card's pin, snooze and ignore, when that is not
+(`tracker`, `key`). This module imports nothing from the dashboard, so any
+module may import it at load time.
 """
 
 from typing import Any
+
+# A work in this lane is finished, and sorts last within its theme.
+COMPLETE = "complete"
+# A work in this lane has gone quiet, and its pill carries the warning style.
+STALLED = "stalled"
 
 
 def open_tasks(theme: dict[str, Any]) -> int:
@@ -38,7 +53,7 @@ def open_tasks(theme: dict[str, Any]) -> int:
 
 
 def select(model: dict[str, Any], key: "str | None" = None) -> "dict[str, Any] | None":
-    """The theme a page's `?initiative=<key>` opens on: the one with that key
+    """The theme a page's `?theme=<key>` opens on: the one with that key
     (None when the model has none), else the one with the most open tasks,
     ties by key (None when there are no themes)."""
     themes = model["themes"]
@@ -48,5 +63,38 @@ def select(model: dict[str, Any], key: "str | None" = None) -> "dict[str, Any] |
 
 
 def by_open_work(works: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Works, most open tasks first, ties by key."""
-    return sorted(works, key=lambda w: (-w["open"], w["key"]))
+    """Works, most open tasks first, ties by key; a Complete work last."""
+    return sorted(
+        works, key=lambda w: (w.get("lane") == COMPLETE, -w["open"], w["key"])
+    )
+
+
+def in_page_order(model: dict[str, Any]) -> list[dict[str, Any]]:
+    """The themes as a page's overview draws them: by the model's `sections`
+    in order, then those under none of them; within each, most open tasks
+    first, ties by key."""
+    rank = {s: i for i, s in enumerate(model["sections"])}
+    return sorted(
+        model["themes"],
+        key=lambda t: (
+            rank.get(t.get("section") or "", len(rank)),
+            -open_tasks(t),
+            t["key"],
+        ),
+    )
+
+
+def merge(*models: dict[str, Any]) -> dict[str, Any]:
+    """One model of several adapters' (each themes.py's shape): their themes
+    and sections in the order given. The first model's `theme_label`,
+    `unattached` and `done_window_days` stand for all; an adapter whose works
+    all have a theme leaves its `unattached` empty."""
+    first = models[0]
+    sections: list[str] = []
+    for m in models:
+        sections += [s for s in m["sections"] if s not in sections]
+    return {
+        **first,
+        "sections": sections,
+        "themes": [t for m in models for t in m["themes"]],
+    }

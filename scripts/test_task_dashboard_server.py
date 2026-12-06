@@ -1242,9 +1242,9 @@ class JiraDisabledTest(ServerCase):
         self.assertIn('href="/initiatives" aria-current=page', page)
         self.assertIn('<div id="epic-graph">', page)
 
-    def test_the_initiatives_tab_reads_epic_from_the_url(self):
+    def test_the_initiatives_tab_reads_work_from_the_url(self):
         self.httpd.app.cfg = self.cfg
-        status, page = self.request("GET", "/initiatives?epic=NOPE-1")
+        status, page = self.request("GET", "/initiatives?work=NOPE-1")
         self.assertEqual(status, 200)
         self.assertIn("No epic NOPE-1 in the mirror.", page)
         self.assertNotIn('<svg class="eg-svg"', page)

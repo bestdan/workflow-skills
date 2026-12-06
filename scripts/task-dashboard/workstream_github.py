@@ -12,9 +12,9 @@ A THEME is a repo holding at least one `ms:` or `design:` workstream, under
 the "GitHub" section. Its key is `repo:<owner>/<name>`, prefixed as the
 workstream ids are, so no Jira key can collide with it.
 
-A WORK is one such workstream. Its `lane` and `next` are the Workstreams
-card's (workstreams.card: `_base_lane`, the stall rule, the next action), and
-`todo` says whether `next` is something to do or only a status line. A
+A WORK is one such workstream. Its `lane`, `next`, `todo`, `last_activity`,
+`designs`, `filters` and overlay `item` are workstreams.work_fields' (the
+lane rules, the stall rule and the next action). A
 milestone's `done` and `total` are its row's (the milestone's closed and open
 issue counts); a design doc's are its members', as its card counts them.
 
@@ -70,18 +70,21 @@ def build(
     doc the last `workstreams` sync wrote. Empty when that step has never
     succeeded or the fleet's GitHub read is off."""
     ignored = overlay.load(conn).ignored
-    cards = (
-        [c for c in workstreams.cards(conn, cfg, now) if c.ws["source"] in SOURCES]
-        if workstreams.enabled(cfg) and workstreams.synced(conn)
-        else []
-    )
+    cards = [
+        c for c in workstreams.shown_cards(conn, cfg, now) if c.ws["source"] in SOURCES
+    ]
     issues = {
         str(r.get("key") or r.get("url")): r
         for r in _rows(conn)
         if r.get("key") or r.get("url")
     }
     nodes_of = {c.id: _open_issues(c, issues) for c in cards}
-    work_of = {key: ws for ws, keys in nodes_of.items() for key in keys}
+    # An issue can be in more than one work (two design docs naming it), so
+    # each key maps to every work holding it.
+    work_of: dict[str, list[str]] = {}
+    for ws, keys in nodes_of.items():
+        for key in keys:
+            work_of.setdefault(key, []).append(ws)
     repo_of = {c.id: c.ws.get("repo") for c in cards}
     title_of = {c.id: c.ws.get("title") or c.id for c in cards}
 
@@ -252,12 +255,7 @@ def _work(
         "mirrored": True,
         "ignored": (TRACKER, c.id) in ignored or (workstreams.KIND, c.id) in ignored,
         "kind_label": KIND_LABELS[ws["source"]],
-        "lane": c.lane,
-        "next": c.next or None,
-        "todo": c.todo,
-        "designs": [
-            {"name": d["name"], "url": d.get("url")} for d in ws.get("designs") or []
-        ],
+        **workstreams.work_fields(c),
         "total": total,
         "done": done,
         "doing": min(doing, still_open),
@@ -277,7 +275,7 @@ def _waits_on(
     ws: str,
     keys: list[str],
     issues: dict[str, dict],
-    work_of: dict[str, str],
+    work_of: dict[str, list[str]],
     repo_of: dict[str, Any],
     title_of: dict[str, str],
 ) -> list[dict[str, Any]]:
@@ -287,9 +285,9 @@ def _waits_on(
     found: dict[str, set[str]] = {}
     for k in keys:
         for blocker in issues[k].get("blocked_by_keys") or []:
-            other = work_of.get(blocker)
-            if other and other != ws and repo_of.get(other) == repo_of.get(ws):
-                found.setdefault(other, set()).add(blocker)
+            for other in work_of.get(blocker, []):
+                if other != ws and repo_of.get(other) == repo_of.get(ws):
+                    found.setdefault(other, set()).add(blocker)
     return [
         {
             "epic": other,

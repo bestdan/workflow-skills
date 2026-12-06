@@ -1,6 +1,7 @@
-"""The Initiatives tab, in three levels: every initiative as a card, one
-initiative's epics as cards, and one epic's open tasks as a top-down blocking
-graph drawn in inline SVG.
+"""The Initiatives and Workstreams tabs, in three levels: every theme (a Jira
+initiative, a GitHub repo) as a card, one theme's works (epics, milestones,
+design docs, Linear projects) as cards, and one work's open tasks as a
+top-down blocking graph drawn in inline SVG.
 
 dev_docs/designs/2026-11-30-epic-blocking-graph.md is the spec, except that
 each level is its own page. The facts come from the tracker-neutral model
@@ -12,8 +13,17 @@ naming a theme is the model's `theme_label`.
 With no parameters the page shows the theme cards, grouped under the model's
 `sections` in order, most open tasks first within each group, and a last
 catch-all card, titled by the model, holding the works no theme holds.
-`?initiative=<KEY>` (`none` for that last card) shows its epics, and
-`?epic=<KEY>` that epic's graph; each card links one level down.
+`?theme=<KEY>` (`none` for that last card) shows its works, and
+`?work=<KEY>` that work's graph; each card links one level down. A work with
+no open task in the graph links to its own `url` instead, and one with no
+task at all shows an empty bar and "no tasks yet".
+
+A work card also shows whatever of themes.py's optional work fields the work
+carries: its `lane` as a pill beside its status (Stalled in the warning
+style), its `next` under the counts, its last activity, its design docs and
+its filtered Pull requests and Issues links. Every work card carries the
+shared card's pin and snooze controls (overlay.card_controls) beside its
+ignore control, all acting on the work's overlay `item`.
 
 Width is a task's story points when it has them and a fixed width otherwise.
 A box's corner shows the task's points, and ↓N, the open tasks it holds up,
@@ -34,8 +44,10 @@ from urllib.parse import urlencode
 
 import epic_graph
 import epic_graph_layout
+import cards
 import icons
 import include
+import overlay
 import score
 import themes
 import views
@@ -54,6 +66,9 @@ DEEP_CHAIN = 8
 # A task holding up at least this many open items has its ↓N emphasised.
 MANY_UNLOCKS = 5
 REF = ' class="ref"'
+# The page's own query parameters: the theme it opens on, and the work.
+THEME = "theme"
+WORK = "work"
 # The key of the overview's catch-all group, the works no theme holds; no
 # adapter's key is this bare lowercase word.
 NO_INITIATIVE = "none"
@@ -65,6 +80,7 @@ SHOW_IGNORED = "ignored"
 # far from the box's bottom-right corner.
 IGN_SIZE = 18
 IGN_INSET = 4
+PIN_TIP = "Pin: mark it pinned"
 
 _PRIORITY_CLASS = {"urgent": "p-urgent", "high": "p-high", "medium": "p-medium"}
 
@@ -86,7 +102,10 @@ def _ref(n: dict[str, Any]) -> str:
     return n.get("ref") or n["key"]
 
 
-def _ext(href: str, inner: str, attrs: str = "") -> str:
+def _ext(href: "str | None", inner: str, attrs: str = "") -> str:
+    """A link out to the tracker; the bare text where there is no URL."""
+    if not href:
+        return f"<span{attrs}>{inner}</span>"
     return f'<a href="{_e(href)}" target="_blank" rel="noopener"{attrs}>{inner}</a>'
 
 
@@ -109,38 +128,60 @@ def render(
     m: views.Mirror,
     inc: include.Include,
     build: "Callable[[views.Mirror], dict[str, Any]]",
+    path: str = "/initiatives",
+    notes: str = "",
 ) -> str:
-    """The page for `build`'s model (themes.py), which is only built when
-    the page shows tickets."""
+    """The page at `path` for `build`'s model (themes.py), which is only
+    built when the page shows tickets; `notes` is HTML drawn above it."""
     if not inc.has(views.TICKETS):
-        return views._lane("initiatives", None, [], "", views.TICKETS, inc)
+        return notes + views._lane(path.strip("/"), None, [], "", views.TICKETS, inc)
     model = build(m)
     window = model["done_window_days"]
     label = model["theme_label"]
+    work = model["unattached"]["work_label"]
     groups = _groups(model)
-    asked = _param(m.query, "initiative")
-    asked_epic = _param(m.query, "epic")
+    asked = _param(m.query, THEME)
+    asked_work = _param(m.query, WORK)
     show = _showing_ignored(m)
-    out = ['<div id="epic-graph">']
-    if asked_epic:
-        found = _find_epic(groups, asked, asked_epic)
+    pg = _Page(m, path, window, label)
+    out = ['<div id="epic-graph">', notes]
+    if asked_work:
+        found = _find_epic(groups, asked, asked_work)
         if found is not None:
-            out.append(_epic_page(m, *found, window, label))
+            out.append(_epic_page(pg, *found))
             out.append("</div>")
             return "".join(out)
     group = next((g for g in groups if g["key"] == asked), None)
     if asked and group is None:
         out.append(f'<p class="note">No {_e(label)} {_e(asked)} in the mirror.</p>')
-    if asked_epic:
-        out.append(f'<p class="note">No epic {_e(asked_epic)} in the mirror.</p>')
+    if asked_work:
+        out.append(f'<p class="note">No {_e(work)} {_e(asked_work)} in the mirror.</p>')
     if group is not None:
-        out.append(_initiative_page(m, group, window, label, show))
+        out.append(_initiative_page(pg, group, show))
     else:
         shown, hidden = _visible(groups, show)
-        out.append(_toggle(m, hidden, show))
-        out.append(_overview(m, model["sections"], shown, window, label, hidden))
+        out.append(_toggle(pg, hidden, show))
+        out.append(_overview(pg, model["sections"], shown, work, hidden))
     out.append("</div>")
     return "".join(out)
+
+
+class _Page:
+    """What every level reads besides its model: the request, the tab's
+    path, the done window and what the model calls a theme."""
+
+    def __init__(self, m: views.Mirror, path: str, window: int, label: str) -> None:
+        self.m = m
+        self.path = path
+        self.window = window
+        self.label = label
+
+    @property
+    def query(self) -> "dict[str, list[str]]":
+        return self.m.query
+
+    def href(self, pairs: list[tuple[str, str]]) -> str:
+        return "?" + urlencode(pairs, safe=",") if pairs else self.path
 
 
 def _groups(model: dict[str, Any]) -> list[dict[str, Any]]:
@@ -200,26 +241,34 @@ def _unignored(epics: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [e for e in epics if not e["ignored"]]
 
 
-def _toggle(m: views.Mirror, hidden: int, show: bool) -> str:
+def _toggle(pg: _Page, hidden: int, show: bool) -> str:
     """The note saying how many ignored items the page leaves out, with the
     link that shows them; when showing them, the link back."""
-    kept = _kept(m.query, SHOW_IGNORED)
+    kept = _kept(pg.query, SHOW_IGNORED)
     if show:
-        link = _e(_href(kept))
+        link = _e(pg.href(kept))
         return f'<p class="note eg-ign-note"><a href="{link}">Hide ignored</a></p>'
     if not hidden:
         return ""
-    link = _e(_href(kept + [(SHOW_IGNORED, "1")]))
+    link = _e(pg.href(kept + [(SHOW_IGNORED, "1")]))
     return (
         f'<p class="note eg-ign-note">{hidden} ignored hidden ·'
         f' <a href="{link}">Show ignored</a></p>'
     )
 
 
+def _ov_item(item: dict[str, Any]) -> "tuple[str, str]":
+    """The overlay's (source, key) for a theme or work: its `item` when the
+    adapter sets one, else its tracker and key."""
+    source, key = item.get("item") or (item["tracker"], item["key"])
+    return str(source), str(key)
+
+
 def _item(item: dict[str, Any]) -> str:
     """The attributes the overlay's script reads to name the item a control
     acts on (overlay.py, `.ov-item`)."""
-    return f' data-source="{_e(item["tracker"])}" data-key="{_e(item["key"])}"'
+    source, key = _ov_item(item)
+    return f' data-source="{_e(source)}" data-key="{_e(key)}"'
 
 
 def _ignore_button(key: str, ignored: bool, what: str) -> str:
@@ -263,6 +312,8 @@ def _rollup(epics: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def _bar(counts: dict[str, Any], scale: int) -> str:
+    if not counts["total"]:
+        return '<div class="eg-bar eg-empty"></div>'
     pct = 100 * counts["total"] / scale if scale else 0
     segs = "".join(
         f'<span class="{cls}" style="flex:{n}"></span>'
@@ -277,22 +328,22 @@ def _bar(counts: dict[str, Any], scale: int) -> str:
 
 
 def _overview(
-    m: views.Mirror,
+    pg: _Page,
     order: list[str],
     groups: list[dict[str, Any]],
-    window: int,
-    label: str,
+    work: str,
     hidden: int = 0,
 ) -> str:
+    label = pg.label
     if not groups:
         if hidden:
             return f'<p class="empty">Every {_e(label)} here is ignored.</p>'
-        return '<p class="empty">The mirror holds no epic.</p>'
+        return f'<p class="empty">The mirror holds no {_e(work)}.</p>'
     scale = max(_rollup(g["works"])["total"] for g in groups)
-    kept = _kept(m.query, "initiative", "epic")
+    kept = _kept(pg.query, THEME, WORK)
     out = []
     for title, members in _by_section(order, groups):
-        cards = "".join(_ini_card(m, g, scale, window, kept) for g in members)
+        cards = "".join(_ini_card(pg, g, scale, kept) for g in members)
         head = (
             f'<h2 class="eg-group">{_e(title)} ({len(members)})</h2>' if title else ""
         )
@@ -326,15 +377,14 @@ def _by_section(
 
 
 def _ini_card(
-    m: views.Mirror,
+    pg: _Page,
     g: dict[str, Any],
     scale: int,
-    window: int,
     kept: list[tuple[str, str]],
 ) -> str:
     key = g["key"]
     r = _rollup(g["works"])
-    to_epic = _epic_href(m.query, g)
+    to_epic = _epic_href(pg, g)
     none = key == NO_INITIATIVE
     if none:
         meta = _e(g["note"][:1].upper() + g["note"][1:])
@@ -347,7 +397,7 @@ def _ini_card(
     dim = ' class="ignored"'
     rows = "".join(
         f"<li{dim if e['ignored'] else ''}>"
-        f'<a href="{_e(to_epic(e["key"]))}">{_e(e["summary"] or e["key"])}</a>'
+        f"{_work_link(e, to_epic, _e(e['summary'] or e['key']))}"
         f'<span class="eg-li-n" title="{e["open"]} open tasks">'
         f"{_icon('open')}{e['open']}</span></li>"
         for e in shown
@@ -369,23 +419,22 @@ def _ini_card(
     return (
         f'<div class="eg-card eg-ini-card {cls}{ignored}{" ov-item" if item else ""}"'
         f' data-initiative="{_e(key)}"{_q(bits)}{item}>'
-        f'<a class="eg-title" href="{_e(_href(kept + [("initiative", key)]))}">'
+        f'<a class="eg-title" href="{_e(pg.href(kept + [(THEME, key)]))}">'
         f"{_e(g['summary'] or key)}</a>"
         f'<div class="note">{meta}</div>{_bar(r, scale)}'
-        f"{_stats(r, window, lead)}{epics}{control}</div>"
+        f"{_stats(r, pg.window, lead)}{epics}{control}</div>"
     )
 
 
-def _initiative_page(
-    m: views.Mirror, g: dict[str, Any], window: int, label: str, show: bool = False
-) -> str:
+def _initiative_page(pg: _Page, g: dict[str, Any], show: bool = False) -> str:
     epics = g["works"] if show else _unignored(g["works"])
     work = g["work_label"]
-    back = _href(_kept(m.query, "initiative", "epic"))
+    window = pg.window
+    back = pg.href(_kept(pg.query, THEME, WORK))
     out = [
-        f'<p class="eg-back"><a href="{_e(back)}">← All {_e(_plural(label))}</a></p>',
+        f'<p class="eg-back"><a href="{_e(back)}">← All {_e(_plural(pg.label))}</a></p>',
         _initiative_head(g),
-        _toggle(m, len(g["works"]) - len(epics), show),
+        _toggle(pg, len(g["works"]) - len(epics), show),
     ]
     if not epics:
         if g["works"]:
@@ -401,8 +450,8 @@ def _initiative_page(
         f" · {r['open']} open · {r['done']} done in the last {window} days</div>"
     )
     scale = max(e["total"] for e in epics)
-    to_epic = _epic_href(m.query, g)
-    cards = "".join(_card(e, scale, window, to_epic) for e in epics)
+    to_epic = _epic_href(pg, g)
+    cards = "".join(_card(pg, e, scale, to_epic) for e in epics)
     out.append(f'<div class="eg-grid">{cards}</div>')
     out.append(
         f'<p class="empty eg-nomatch" hidden>No {_e(work)} matches the filter.</p>'
@@ -414,34 +463,40 @@ def _kept(query: "dict[str, list[str]]", *drop: str) -> list[tuple[str, str]]:
     return [(k, v) for k, vs in query.items() if k not in drop for v in vs]
 
 
-def _href(pairs: list[tuple[str, str]]) -> str:
-    return "?" + urlencode(pairs, safe=",") if pairs else "/initiatives"
+def _epic_href(pg: _Page, group: dict[str, Any]) -> "Callable[[str], str]":
+    """A link to a work's page: the request's other query parameters, then
+    the group holding it, then the work."""
+    kept = _kept(pg.query, THEME, WORK) + [(THEME, group["key"])]
+    return lambda key: pg.href(kept + [(WORK, key)])
 
 
-def _epic_href(
-    query: "dict[str, list[str]]", group: dict[str, Any]
-) -> "Callable[[str], str]":
-    """A link to an epic's page: the request's other query parameters, then
-    the group holding it, then the epic."""
-    kept = _kept(query, "initiative", "epic") + [("initiative", group["key"])]
-    return lambda key: _href(kept + [("epic", key)])
+def _has_graph(e: dict[str, Any]) -> bool:
+    return bool(e["graph"]["nodes"])
 
 
-def _epic_page(
-    m: views.Mirror, group: dict[str, Any], e: dict[str, Any], window: int, label: str
+def _work_link(
+    e: dict[str, Any], to_epic: "Callable[[str], str]", inner: str, attrs: str = ""
 ) -> str:
+    """A link to the work's graph page, or, when it has no graph to show, to
+    the work itself in its tracker (its doc, milestone or project)."""
+    if _has_graph(e) or not e.get("url"):
+        return f'<a{attrs} href="{_e(to_epic(e["key"]))}">{inner}</a>'
+    return _ext(e["url"], inner, attrs)
+
+
+def _epic_page(pg: _Page, group: dict[str, Any], e: dict[str, Any]) -> str:
     key = e["key"]
-    kept = _kept(m.query, "initiative", "epic")
-    top = _href(kept)
-    up = _href(kept + [("initiative", group["key"])])
+    kept = _kept(pg.query, THEME, WORK)
+    top = pg.href(kept)
+    up = pg.href(kept + [(THEME, group["key"])])
     status = f' <span class="note">{_e(e["status"])}</span>' if e["status"] else ""
     return (
-        f'<p class="eg-back"><a href="{_e(top)}">All {_e(_plural(label))}</a> › '
+        f'<p class="eg-back"><a href="{_e(top)}">All {_e(_plural(pg.label))}</a> › '
         f'<a href="{_e(up)}">{_e(group["summary"] or group["key"])}</a></p>'
         f'<h2 class="eg-epic ov-item"{_item(e)}>{_e(e["summary"] or key)} '
-        f"{_ext(e['url'], _e(e['ref']), REF)}{status}"
+        f"{_ext(e['url'], _e(e['ref']), REF)}{status}{_lane_pill(e)}"
         f" {_ignore_button(key, e['ignored'], e['kind_label'])}</h2>"
-        f"{_counts(e, window)}{_graph(e)}"
+        f"{_counts(e, pg.window)}{_next(e)}{_graph(e)}"
     )
 
 
@@ -540,28 +595,99 @@ def _pill(status: "str | None") -> str:
     return f' <span class="eg-pill">{_e(status)}</span>' if status else ""
 
 
+def _lane_pill(e: dict[str, Any]) -> str:
+    """The work's Workstreams lane beside its status; Stalled in the warning
+    style the chain-depth and cycle warnings use. None for a Jira epic."""
+    lane = e.get("lane")
+    if not lane:
+        return ""
+    warn = " eg-warn" if lane == themes.STALLED else ""
+    return (
+        f' <span class="eg-pill eg-lane{warn}" data-lane="{_e(lane)}">'
+        f"{_e(e.get('lane_title') or lane)}</span>"
+    )
+
+
+def _next(e: dict[str, Any]) -> str:
+    """The work's next action, or the status line standing in for one."""
+    text = e.get("next")
+    if not text:
+        return ""
+    if e.get("todo"):
+        return f'<div class="eg-next">→ <code>{_e(text)}</code></div>'
+    return f'<div class="note eg-next">{_e(text)}</div>'
+
+
+def _meta(pg: _Page, e: dict[str, Any]) -> str:
+    """The line of what the work's Workstreams card linked and dated: its
+    last activity, Pull requests and Issues filtered to its members, and its
+    design docs."""
+    bits = []
+    since = score.parse_ts(e.get("last_activity"))
+    if since is not None:
+        age = cards.age_text(since, pg.m.now)
+        day = since.date().isoformat()
+        bits.append(
+            f'<span class="eg-age" title="last activity {day}">'
+            f"last activity {_e(age)}</span>"
+        )
+    filters = e.get("filters") or {}
+    for name, title in (("prs", "Pull requests"), ("issues", "Issues")):
+        f = filters.get(name)
+        if f:
+            bits.append(f'<a href="{_e(f["href"])}">{title} ({f["count"]})</a>')
+    for d in e.get("designs") or []:
+        bits.append(_ext(d.get("url"), _e(f"design: {d['name']}")))
+    return f'<div class="note eg-links">{" · ".join(bits)}</div>' if bits else ""
+
+
+def _controls(pg: _Page, e: dict[str, Any]) -> str:
+    """The work's pin and snooze, as the shared card has them, then its
+    ignore, which can also undo an ignore."""
+    item = _ov_item(e)
+    # A work with an overlay item of its own (a workstream) is pinned only
+    # here; a tracker item's pin also ranks it on Now and the Board.
+    tip = PIN_TIP if e.get("item") else overlay.PIN_TIP
+    shared = overlay.card_controls(
+        item, pg.m.ov, pg.m.now, reorder=False, ignore=False, pin_tip=tip
+    )
+    return shared + _ignore_button(e["key"], e["ignored"], e["kind_label"])
+
+
 def _card(
+    pg: _Page,
     e: dict[str, Any],
     scale: int,
-    window: int,
     to_epic: "Callable[[str], str]",
 ) -> str:
     key = e["key"]
-    ignored = " ignored" if e["ignored"] else ""
-    control = _ignore_button(key, e["ignored"], e["kind_label"])
+    window = pg.window
+    snoozed = pg.m.ov.is_snoozed(_ov_item(e), pg.m.now)
+    flags = (" ignored" if e["ignored"] else "") + (" snoozed" if snoozed else "")
     waits = [
         f"waits on {', '.join(items)} {epic}"
         for items, epic in map(_waits_refs, e.get("waits_on") or [])
     ]
-    depth = e["chain_depth"]
-    deep = " eg-deep" if depth >= DEEP_CHAIN else ""
-    chain = _stat("chain", depth, f"Longest blocking chain: {depth} deep", "deep", deep)
+    if e["total"] or _has_graph(e):
+        depth = e["chain_depth"]
+        deep = " eg-deep" if depth >= DEEP_CHAIN else ""
+        chain = _stat(
+            "chain", depth, f"Longest blocking chain: {depth} deep", "deep", deep
+        )
+        counts = _stats(e, window, tail=chain)
+    else:
+        counts = '<div class="note eg-none-yet">no tasks yet</div>'
+    if e.get("progress"):
+        counts += f'<div class="note eg-progress">{_e(e["progress"])}</div>'
+    q = [key, e["summary"], e.get("lane_title"), e.get("next"), *waits]
+    title = _work_link(e, to_epic, _e(e["summary"] or key), ' class="eg-title"')
     return (
-        f'<div class="eg-card {_priority_class(e["priority"])}{ignored} ov-item"'
-        f' data-epic="{_e(key)}"{_q([key, e["summary"], *waits])}{_item(e)}>'
-        f'<a class="eg-title" href="{_e(to_epic(key))}">{_e(e["summary"] or key)}</a>'
-        f'<div class="note">{_ext(e["url"], _e(e["ref"]), REF)}{_pill(e["status"])}</div>'
-        f"{_bar(e, scale)}{_stats(e, window, tail=chain)}{_warnings(e)}{control}</div>"
+        f'<div class="eg-card {_priority_class(e["priority"])}{flags} ov-item"'
+        f' data-epic="{_e(key)}"{_q(q)}{_item(e)}>{title}'
+        f'<div class="note">{_ext(e["url"], _e(e["ref"]), REF)}{_pill(e["status"])}'
+        f"{_lane_pill(e)}</div>"
+        f"{_bar(e, scale)}{counts}{_next(e)}{_warnings(e)}{_meta(pg, e)}"
+        f"{_controls(pg, e)}</div>"
     )
 
 
@@ -785,13 +911,29 @@ CSS = """
 /* The row just above the control keeps clear of it. */
 .eg-card.ov-item > :nth-last-child(2) { padding-right:28px; }
 .eg-ini-epics li.ignored { opacity:.5; }
+/* A work card's pin and snooze (overlay.card_controls), as a shared card
+   shows them: at the card's foot, waiting for hover or focus. */
+.eg-card .ov { display:flex; gap:6px; align-items:center; margin-top:4px; opacity:0; }
+.eg-card:hover .ov, .eg-card:focus-within .ov { opacity:1; }
+.eg-card .ov .ov-icon { display:inline-flex; align-items:center; padding:2px 4px;
+  cursor:pointer; border:1px solid var(--line); border-radius:4px; background:var(--bg);
+  color:var(--fg); }
+.eg-card .ov .ov-icon:hover { border-color:var(--muted); }
+.eg-card .ov .ov-icon .glyph { display:block; width:14px; height:14px; }
+.eg-card .ov .badge { font-size:11px; color:var(--muted); }
+.eg-card.snoozed { opacity:.6; }
+.eg-pill.eg-lane.eg-warn { border-color:var(--warn); }
+.eg-next { margin-top:4px; font-size:12px; }
+.eg-next code { white-space:pre-wrap; word-break:break-word; }
+.eg-links a { color:var(--accent); }
+.eg-bar.eg-empty { width:100%; }
 .eg-ign { cursor:pointer; opacity:0; }
 .eg-ign rect { fill:var(--bg); stroke:var(--line); }
 .eg-ign:hover rect, .eg-ign:focus rect { stroke:var(--muted); }
 .eg-ign-glyph { color:var(--fg); }
 .eg-node:hover .eg-ign, .eg-node:focus-within .eg-ign,
 .eg-node.ignored .eg-ign { opacity:1; }
-@media (pointer:coarse) { .eg-card > .eg-ov, .eg-ign { opacity:1; } }
+@media (pointer:coarse) { .eg-card > .eg-ov, .eg-ign, .eg-card .ov { opacity:1; } }
 .eg-ini-grid { grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); }
 .eg-ini-card { padding:8px 12px; }
 .eg-ini-card a.eg-title { font-size:14px; }

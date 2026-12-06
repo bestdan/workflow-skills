@@ -1276,9 +1276,12 @@ def card_controls(
     pin: bool = True,
     pin_tip: str = PIN_TIP,
     why_not: bool = False,
+    ignore: bool = True,
 ) -> str:
     """The pin toggle, snooze, ignore and refresh buttons, and
-    (pinned lane) up/down. `pin=False` drops Pin where nothing ranks by it;
+    (pinned lane) up/down. `ignore=False` drops Ignore where the page draws
+    its own (epic_graph_view.py's, which can also undo one).
+    `pin=False` drops Pin where nothing ranks by it;
     `pin_tip` is Pin's tooltip, for a page whose pin does something else.
     `why_not=True` makes Snooze hide the card in place and show its "why
     not now" line (whynot.picker, which the caller puts in the card) instead
@@ -1318,10 +1321,11 @@ def card_controls(
             f' title="Snooze {SNOOZE_DAYS}d, until {back}: hidden from Now and'
             f' Needs, dimmed elsewhere">{icons.svg("alarm-clock")}</button>'
         )
-    parts.append(
-        '<button type="button" class="ov-icon" data-ov="ignore" aria-label="Ignore"'
-        f' title="Ignore: not mine, hide it">{icons.svg("eye-off")}</button>'
-    )
+    if ignore:
+        parts.append(
+            '<button type="button" class="ov-icon" data-ov="ignore" aria-label="Ignore"'
+            f' title="Ignore: not mine, hide it">{icons.svg("eye-off")}</button>'
+        )
     if refreshable(item):
         # refresh.JS handles it: POST /refresh, then the card follows the item.
         parts.append(

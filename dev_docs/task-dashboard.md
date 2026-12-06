@@ -144,16 +144,16 @@ Jira adapter (initiatives as themes, epics as works) in
   `space_names`), then "Other spaces"; with no spaces configured they are one
   ungrouped list. Within a group, most open tasks come first. The epics no
   initiative holds are one more card, No initiative, shown last.
-  `?initiative=<KEY>` (`none` for that card) shows one card per epic under it,
+  `?theme=<KEY>` (`none` for that card) shows one card per epic under it,
   largest open work first, with the same counts plus chain depth, the other
   epics it waits on, and a warning when its graph had a cycle. A card's title
-  links to `?initiative=<KEY>&epic=<EPIC>`, keeping the page's other query
+  links to `?theme=<KEY>&work=<EPIC>`, keeping the page's other query
   parameters. That page shows only that epic: a header with its title, Jira
   key and counts, a breadcrumb back up, and its open tasks as a top-down
   graph. The top row is ready now, and each row waits on the rows above it.
   Hovering a task, or tabbing to it, traces what it waits on and what it
-  unlocks; a click opens it in Jira. An `epic=` the mirror does not hold falls
-  back to the cards with a note, as an unknown `initiative=` does. The design
+  unlocks; a click opens it in Jira. A `work=` the mirror does not hold falls
+  back to the cards with a note, as an unknown `theme=` does. The design
   record puts everything on one page; the code gives each level its own.
 - **Hover card.** Hovering or focusing a task also shows a card beside it,
   drawn from the page with no extra request: type, status, assignee,
@@ -743,9 +743,20 @@ Each view's rules are its module's docstring:
   of the Jira waiting tabs.
 - **Workstreams** ([`workstreams.py`](../scripts/task-dashboard/workstreams.py))
   groups the mirror by theme: GitHub milestones, Linear projects, and designs
-  at `proposed`. A design folds into the milestone it describes. The lanes are
-  Complete, In progress, Planned, Design and Stalled, and a Complete
-  milestone becomes a close-out on Now.
+  at `proposed`. A design folds into the milestone it describes. The page is
+  the Initiatives tab's renderer
+  ([`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py)) over
+  [`workstream_model.py`](../scripts/task-dashboard/workstream_model.py): a
+  card per repo under GitHub, then Linear's projects under one No initiative
+  card until their issues are mirrored, then `?theme=` a repo's milestones and
+  designs and `?work=` one milestone's open issues as a blocking graph. Each
+  work card carries its lane (Complete, In progress, Planned, Design or
+  Stalled) as a pill beside its status, Stalled in the warning style and
+  Complete last; its next action; its last activity; its design docs; its
+  links to Pull requests and Issues filtered to it (`?ws=`); and pin, snooze
+  and ignore. A work with no task shows an empty bar and "no tasks yet", and
+  links to its doc, milestone or project. A Complete milestone becomes a
+  close-out on Now.
 
 ## History
 

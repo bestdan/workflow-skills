@@ -458,7 +458,7 @@ class Page(unittest.TestCase):
 
     def nodes(self, epic):
         """The epic page's task nodes: key -> the node's classes."""
-        page = self.render(initiative="INI-1", epic=epic)
+        page = self.render(theme="INI-1", work=epic)
         return {
             key: cls.split()
             for cls, key in re.findall(
@@ -483,7 +483,7 @@ class Page(unittest.TestCase):
         self.assertNotIn('role="button"', self.page)
 
     def test_initiative_page_has_its_epic_cards(self):
-        page = self.render(initiative="INI-1")
+        page = self.render(theme="INI-1")
         self.assertEqual(self.epic_cards(page), ["EP-1", "EP-2"])
         self.assertNotIn('<svg class="eg-svg"', page)
         self.assertIn('<a href="/initiatives">← All initiatives</a>', page)
@@ -527,30 +527,30 @@ class Page(unittest.TestCase):
              "1 in progress, nothing blocking it", "2 blocked",
              "1 done in the last 14 days"],
         )  # fmt: skip
-        self.assertIn('href="?initiative=INI-1&amp;epic=EP-1">Epic one</a>', card)
+        self.assertIn('href="?theme=INI-1&amp;work=EP-1">Epic one</a>', card)
 
     def test_card_links_carry_the_other_parameters(self):
         titles = r'<a class="eg-title" href="([^"]+)">'
         self.assertEqual(
             re.findall(titles, self.render(include="tasks,prs")),
-            [f"?include=tasks,prs&amp;initiative={k}" for k in ("INI-1", "none")],
+            [f"?include=tasks,prs&amp;theme={k}" for k in ("INI-1", "none")],
         )
         self.assertEqual(
-            re.findall(titles, self.render(include="tasks,prs", initiative="INI-1")),
+            re.findall(titles, self.render(include="tasks,prs", theme="INI-1")),
             [
-                f"?include=tasks,prs&amp;initiative=INI-1&amp;epic={k}"
+                f"?include=tasks,prs&amp;theme=INI-1&amp;work={k}"
                 for k in ("EP-1", "EP-2")
             ],
         )
 
     def test_epic_page_has_one_graph_and_a_breadcrumb(self):
-        page = self.render(include="tasks,prs", initiative="INI-1", epic="EP-1")
+        page = self.render(include="tasks,prs", theme="INI-1", work="EP-1")
         self.assertEqual(page.count('<svg class="eg-svg"'), 1)
         self.assertIn('<section class="eg-graph" data-epic="EP-1">', page)
         self.assertNotIn('class="eg-card', page)
         self.assertIn(
             '<a href="?include=tasks,prs">All initiatives</a> › '
-            '<a href="?include=tasks,prs&amp;initiative=INI-1">Initiative</a>',
+            '<a href="?include=tasks,prs&amp;theme=INI-1">Initiative</a>',
             page,
         )
         self.assertIn(
@@ -564,12 +564,12 @@ class Page(unittest.TestCase):
         self.assertNotIn('role="img"', page)
 
     def test_epic_page_for_an_unattached_epic(self):
-        page = self.render(initiative="INI-1", epic="EP-9")
+        page = self.render(theme="INI-1", work="EP-9")
         self.assertEqual(page.count('<svg class="eg-svg"'), 1)
         self.assertIn('data-key="V-1"', page)
 
     def test_unknown_epic_falls_back_to_the_cards_and_says_so(self):
-        page = self.render(initiative="INI-1", epic="NOPE-1")
+        page = self.render(theme="INI-1", work="NOPE-1")
         self.assertIn("No epic NOPE-1 in the mirror.", page)
         self.assertNotIn('<svg class="eg-svg"', page)
         self.assertIn('data-epic="EP-1"', page)
@@ -604,7 +604,7 @@ class Page(unittest.TestCase):
 
     def test_ignored_epic_leaves_its_initiative_page_and_card(self):
         self.ignore("EP-2")
-        page = self.render(initiative="INI-1")
+        page = self.render(theme="INI-1")
         self.assertEqual(self.epic_cards(page), ["EP-1"])
         self.assertIn("1 ignored hidden", page)
         card = (
@@ -615,12 +615,12 @@ class Page(unittest.TestCase):
         self.assertNotIn("Epic two", card)
         self.assertIn('title="1 epic"', card)
         self.assertEqual(
-            self.epic_cards(self.render(initiative="INI-1", ignored="1")),
+            self.epic_cards(self.render(theme="INI-1", ignored="1")),
             ["EP-1", "EP-2"],
         )
         # Shown on request, the overview card's row for it is dimmed.
         self.assertIn(
-            '<li class="ignored"><a href="?ignored=1&amp;initiative=INI-1&amp;epic=EP-2">',
+            '<li class="ignored"><a href="?ignored=1&amp;theme=INI-1&amp;work=EP-2">',
             self.render(ignored="1"),
         )
 
@@ -628,14 +628,14 @@ class Page(unittest.TestCase):
         self.ignore("EP-1")
         self.ignore("EP-2")
         self.assertEqual(self.initiative_cards(self.render()), ["none"])
-        page = self.render(initiative="INI-1")
+        page = self.render(theme="INI-1")
         self.assertIn("Every epic under it is ignored.", page)
 
     def test_show_ignored_carries_down_the_levels(self):
         titles = re.findall(
             r'<a class="eg-title" href="([^"]+)">', self.render(ignored="1")
         )
-        self.assertEqual(titles[0], "?ignored=1&amp;initiative=INI-1")
+        self.assertEqual(titles[0], "?ignored=1&amp;theme=INI-1")
 
     def test_cards_and_headings_carry_an_ignore_control(self):
         card = self.page.split('data-initiative="INI-1"')[1].split("data-initiative=")[
@@ -645,18 +645,18 @@ class Page(unittest.TestCase):
         self.assertIn('data-ov="ignore" aria-label="Ignore INI-1"', card)
         # The No initiative card is not a Jira item, so there is nothing to ignore.
         self.assertNotIn('aria-label="Ignore none"', self.page)
-        page = self.render(initiative="INI-1")
+        page = self.render(theme="INI-1")
         self.assertIn(
             '<h2 class="eg-ini ov-item" data-source="jira" data-key="INI-1">', page
         )
         self.assertIn('aria-label="Ignore EP-1"', page)
-        epic = self.render(initiative="INI-1", epic="EP-1")
+        epic = self.render(theme="INI-1", work="EP-1")
         self.assertIn(
             '<h2 class="eg-epic ov-item" data-source="jira" data-key="EP-1">', epic
         )
 
     def test_graph_boxes_have_ignore_controls_but_stubs_do_not(self):
-        page = self.render(initiative="INI-1", epic="EP-1")
+        page = self.render(theme="INI-1", work="EP-1")
         self.assertIn(
             'data-ov="ignore" role="button" tabindex="0" aria-label="Ignore T-1"', page
         )
@@ -684,14 +684,14 @@ class Page(unittest.TestCase):
 
     def test_unattached_epics_are_the_no_initiative_group(self):
         self.assertIn('eg-none" data-initiative="none"', self.page)
-        page = self.render(initiative="none")
+        page = self.render(theme="none")
         self.assertEqual(self.epic_cards(page), ["EP-9"])
         self.assertIn('<h2 class="eg-ini">No initiative ', page)
-        crumb = self.render(epic="EP-9")
-        self.assertIn('<a href="?initiative=none">No initiative</a>', crumb)
+        crumb = self.render(work="EP-9")
+        self.assertIn('<a href="?theme=none">No initiative</a>', crumb)
 
     def test_card_text_and_jira_links(self):
-        page = self.render(initiative="INI-1")
+        page = self.render(theme="INI-1")
         card = page.split('data-epic="EP-1"')[1].split('<div class="eg-card')[0]
         self.assertEqual(
             self.stats(card),
@@ -709,17 +709,17 @@ class Page(unittest.TestCase):
         self.assertIn("waits on T-1 (EP-1)", ep2)
         self.assertIn(
             '<a href="https://example.invalid/browse/T-1" target="_blank"',
-            self.render(epic="EP-1"),
+            self.render(work="EP-1"),
         )
 
     def test_cards_carry_the_text_the_filter_matches(self):
         epic_q = r'data-epic="([^"]+)" data-q="([^"]*)"'
-        page = self.render(initiative="INI-1")
+        page = self.render(theme="INI-1")
         q = dict(re.findall(epic_q, page))
         self.assertEqual(q["EP-1"], "ep-1 epic one")
         self.assertEqual(q["EP-2"], "ep-2 epic two waits on t-1 ep-1")
         self.assertEqual(
-            dict(re.findall(epic_q, self.render(initiative="none")))["EP-9"],
+            dict(re.findall(epic_q, self.render(theme="none")))["EP-9"],
             "ep-9 parent-only epic",
         )
         self.assertIn('class="empty eg-nomatch" hidden>No epic matches', page)
@@ -736,7 +736,7 @@ class Page(unittest.TestCase):
             " WHERE key = 'T-2'"
         )
         self.conn.commit()
-        page = self.render(initiative="INI-1", epic="EP-1")
+        page = self.render(theme="INI-1", work="EP-1")
         q = dict(
             re.findall(
                 r'<g class="eg-node[^"]*" data-key="([^"]+)" data-q="([^"]*)"', page
@@ -779,7 +779,7 @@ class Page(unittest.TestCase):
 
     def test_unknown_initiative_falls_back_and_says_so(self):
         m = views.Mirror(self.conn, CFG, NOW)
-        m.query = {"initiative": ["NOPE-1"]}
+        m.query = {"theme": ["NOPE-1"]}
         page = epic_graph_view.render(
             m, include.everything("initiatives"), jira_themes.build
         )
@@ -799,7 +799,7 @@ class Page(unittest.TestCase):
              "2026-11-01T09:00:00Z", "2026-11-28T10:00:00Z"),
         )  # fmt: skip
         self.conn.commit()
-        page = self.render(initiative="INI-1", epic="EP-1")
+        page = self.render(theme="INI-1", work="EP-1")
         keys = re.findall(r'<div class="eg-hc" id="eg-hc-([^"]+)"', page)
         self.assertEqual(sorted(keys), sorted(self.nodes("EP-1")))
         card = page.split('id="eg-hc-T-2"')[1].split('<div class="eg-hc" ')[0]
@@ -1039,7 +1039,7 @@ class NeutralModel(unittest.TestCase):
             m.query = {k: [v] for k, v in query.items()}
             return epic_graph_view.render(m, inc, lambda _m: model)
 
-        graph_page = page(initiative=theme["key"], epic=work["key"])
+        graph_page = page(theme=theme["key"], work=work["key"])
         self.assertIn('<text class="eg-key"', graph_page)
         self.assertIn(">o/r#7</text>", graph_page)
         self.assertIn(f'<a href="{url}" target="_blank"', graph_page)
@@ -1065,15 +1065,13 @@ class NeutralModel(unittest.TestCase):
         self.assertIn(">All repos</a> › ", graph_page)
         self.assertIn("waits on o/r#9 (Second milestone)", graph_page)
         self.assertNotIn("issues/9", graph_page)
-        theme_page = page(initiative=theme["key"])
+        theme_page = page(theme=theme["key"])
         self.assertIn(">← All repos</a>", theme_page)
         self.assertIn('title="Hide this repo and everything under it"', theme_page)
-        self.assertIn(
-            "No repo github:o/x in the mirror.", page(initiative="github:o/x")
-        )
+        self.assertIn("No repo github:o/x in the mirror.", page(theme="github:o/x"))
         self.assertNotIn(
             "initiative",
-            overview.replace("?initiative=", "").replace("data-initiative=", ""),
+            overview.replace("?theme=", "").replace("data-initiative=", ""),
         )
 
 
@@ -1103,10 +1101,10 @@ class Snapshot(unittest.TestCase):
         self.check("overview.html")
 
     def test_initiative_page(self):
-        self.check("initiative.html", initiative="INI-1")
+        self.check("initiative.html", theme="INI-1")
 
     def test_epic_page(self):
-        self.check("epic.html", initiative="INI-1", epic="EP-1")
+        self.check("epic.html", theme="INI-1", work="EP-1")
 
 
 if __name__ == "__main__":
