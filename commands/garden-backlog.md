@@ -86,8 +86,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/garden-overlay.py" --val
 It prints the absolute path; that path is what §4's fan-out and §5's report
 carry. Otherwise **stop**, with the message that fits:
 
-- the `get` call exits `4` (the value is not a plain string) →
-  "`garden.importance_overlay` must be a path string. Fix it or unset the key."
+- the `get` call exits `4` (an unreadable config, or a value that is not a
+  plain string) → "`garden.importance_overlay`: `<the get call's stderr>`.
+  Fix the config or unset the key."
 - the helper exits `2` (it prints no path) → "`garden.importance_overlay`:
   `<the helper's stderr line>`. Fix it or unset the key."
 - the helper exits `3` → "`garden.importance_overlay` must name a file;

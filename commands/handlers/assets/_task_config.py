@@ -81,6 +81,8 @@ def _scalar(raw):
     """A plain or quoted YAML scalar, minus any trailing comment. None for an
     empty or null value."""
     raw = raw.strip()
+    if raw.startswith("#"):
+        return None  # `key: # comment` is YAML null
     quoted = re.match(r"(['\"])(.*?)\1\s*(#.*)?$", raw)
     if quoted:
         return quoted.group(2)

@@ -21,7 +21,7 @@ carries the message to relay), 4 a config file that could not be read.
   python3 task-config-resolve.py get --key archive_after
   python3 task-config-resolve.py get --key garden.importance_overlay
 
-stdout is the value. Exit 0 set, 1 unset, 4 unreadable. Only a top-level key
+stdout is the value. Exit 0 set, 1 unset, 4 unreadable, 2 a malformed `--key`. Only a top-level key
 or a `section.key` scalar is read (see `_task_config.py`).
 
 Both look for each config file in this checkout, then in the main checkout:
@@ -158,7 +158,7 @@ def resolve_handler(override=None, cwd=None):
     else:
         value, path = merged("handler", cwd=cwd)
         source = str(path) if path is not None else "default"
-        if value is None:
+        if not value:  # unset, or an empty `handler: ""`
             value = DEFAULT_HANDLER
     if value not in HANDLERS:
         where = source if source != "default" else CONFIG_PATH

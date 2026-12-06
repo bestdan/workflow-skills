@@ -140,7 +140,7 @@ Otherwise resolve the effective threshold in this order:
 1. **`--older-than <N>d`** from `$ARGUMENTS`, if present.
 2. else the top-level **`archive_after`** key (days) from the merged config
    view: `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" get --key archive_after`
-   prints it (exit `1` → unset).
+   prints it (exit `1` → unset; exit `4` → relay its stderr and stop).
 3. else **no threshold** → **refuse to mutate.** Without a cutoff there is no
    candidate list to compute, so **stop** and explain: "No archive threshold set.
    Pass `--older-than <N>d`, or set `archive_after: <N>` in

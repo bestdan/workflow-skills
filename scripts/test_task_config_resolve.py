@@ -256,6 +256,12 @@ class HandlerTests(RootsTestCase):
         self.write(self.main, ".task-config.yml", "handler: gh-issue\n")
         self.assertIn("handler: gh-issue\n", self.run_main(["handler"])[1])
 
+    def test_a_comment_or_empty_value_is_the_default(self):
+        for text in ("handler: # todo\n", 'handler: ""\n', "handler:\n"):
+            with self.subTest(text=text):
+                self.write(self.here, ".task-config.yml", text)
+                self.assertIn("handler: repo-pr\n", self.run_main(["handler"])[1])
+
     def test_this_checkouts_own_copy_beats_the_main_checkouts(self):
         self.write(self.main, ".task-config.yml", "handler: gh-issue\n")
         self.write(self.here, ".task-config.yml", "handler: jira\n")
@@ -342,6 +348,13 @@ class GetTests(RootsTestCase):
         self.assertEqual(self.run_main(["get", "--key", "garden.x"])[:2], (1, ""))
         self.assertEqual(self.run_main(["get", "--key", "archive_after"])[:2], (1, ""))
 
+    def test_a_comment_only_value_is_unset(self):
+        self.write(
+            self.here, ".task-config.yml", "archive_after: # unset\ngarden:\n  x: # c\n"
+        )
+        self.assertEqual(self.run_main(["get", "--key", "archive_after"])[:2], (1, ""))
+        self.assertEqual(self.run_main(["get", "--key", "garden.x"])[:2], (1, ""))
+
     def test_a_nested_key_is_not_read_from_another_section(self):
         self.write(self.here, ".task-config.yml", "a:\n  x: 1\nb:\n  y: 2\n")
         self.assertEqual(self.run_main(["get", "--key", "a.y"])[0], 1)
@@ -390,8 +403,9 @@ class CheckoutRootsTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         env = dict(os.environ)
-        self.addCleanup(os.environ.clear)
+        # Cleanups run last-in first-out: clear, then restore.
         self.addCleanup(os.environ.update, env)
+        self.addCleanup(os.environ.clear)
         os.environ["GIT_CONFIG_GLOBAL"] = "/dev/null"
         os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
         self.main = Path(tmp.name).resolve() / "main"

@@ -176,7 +176,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" 
 
 If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/task-config-resolve.py`. It prints `handler: <name>` (a missing or empty value is the default `repo-pr`), `source: <path or default>`, and one `read: <absolute path>` line per handler file the verb reads for that handler, in order. Read and follow those files. No `read:` line means the command handles that handler itself, as its own dispatch list says. Exit `3` is an unknown `handler:` value: relay the stderr message and stop. Exit `4` is a config file it could not read, or a value in YAML it does not parse: report the stderr and stop. A command with no per-handler files omits `--verb`.
 
-To read one other key from the merged view, use `task-config-resolve.py get --key <key>` or `--key <section>.<key>`: it prints the value and exits `0`, exits `1` when the key is unset, and `4` as above.
+To read one other key from the merged view, use `task-config-resolve.py get --key <key>` or `--key <section>.<key>`: it prints the value and exits `0`, exits `1` when the key is unset, `2` on a malformed `--key`, and `4` as above.
 
 ### Run-scoped overrides
 
