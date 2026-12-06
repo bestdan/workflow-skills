@@ -43,6 +43,8 @@ cat >"$BASE/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$PCC_CALLS"
 [ -n "${PCC_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; }
+# A real gh prints notices to stderr on success; they must not reach the parse.
+echo "A new release of gh is available: 9.9.9" >&2
 cat "$PCC_FIXTURE"
 EOF
 chmod +x "$BASE/bin/gh"
