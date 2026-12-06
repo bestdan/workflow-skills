@@ -69,6 +69,21 @@ def by_open_work(works: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+def in_page_order(model: dict[str, Any]) -> list[dict[str, Any]]:
+    """The themes as a page's overview draws them: by the model's `sections`
+    in order, then those under none of them; within each, most open tasks
+    first, ties by key."""
+    rank = {s: i for i, s in enumerate(model["sections"])}
+    return sorted(
+        model["themes"],
+        key=lambda t: (
+            rank.get(t.get("section") or "", len(rank)),
+            -open_tasks(t),
+            t["key"],
+        ),
+    )
+
+
 def merge(*models: dict[str, Any]) -> dict[str, Any]:
     """One model of several adapters' (each themes.py's shape): their themes
     and sections in the order given. The first model's `theme_label`,

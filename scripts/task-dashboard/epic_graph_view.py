@@ -134,7 +134,7 @@ def render(
     """The page at `path` for `build`'s model (themes.py), which is only
     built when the page shows tickets; `notes` is HTML drawn above it."""
     if not inc.has(views.TICKETS):
-        return views._lane(path.strip("/"), None, [], "", views.TICKETS, inc)
+        return notes + views._lane(path.strip("/"), None, [], "", views.TICKETS, inc)
     model = build(m)
     window = model["done_window_days"]
     label = model["theme_label"]

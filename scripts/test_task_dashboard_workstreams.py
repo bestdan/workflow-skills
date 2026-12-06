@@ -32,6 +32,7 @@ import github_fleet  # type: ignore[import-not-found]  # noqa: E402
 import lane_tabs  # type: ignore[import-not-found]  # noqa: E402
 import linear_api  # type: ignore[import-not-found]  # noqa: E402
 import sync  # type: ignore[import-not-found]  # noqa: E402
+import themes  # type: ignore[import-not-found]  # noqa: E402
 import views  # type: ignore[import-not-found]  # noqa: E402
 import whynot  # type: ignore[import-not-found]  # noqa: E402
 import workstream_github  # type: ignore[import-not-found]  # noqa: E402
@@ -426,6 +427,9 @@ class SourcesTests(Case):
             'github.scope is not "owner"',
             workstreams.notes(cfg, workstreams.status(self.conn, cfg)),
         )
+        # The page says so even with the Tasks switch off.
+        page = self.page(cfg, query={"include": ["prs"]})
+        self.assertIn('github.scope is not "owner"', page)
 
 
 class StalledTests(Case):
@@ -893,6 +897,24 @@ class GithubAdapterTests(Case):
         self.assertNotIn("graph", ms7)
         # Issue 31 is started, so the milestone is in progress.
         self.assertEqual((ms7["lane"], ms7["unplaced"]), ("in-progress", 1))
+
+    def test_themes_come_in_the_pages_order(self):
+        def theme(key, section, n):
+            return {"key": key, "section": section, "works": [{"open": n}]}
+
+        model = {
+            "sections": ["GitHub", "Linear"],
+            "themes": [
+                theme("linear:none", "Linear", 9),
+                theme("repo:a/one", "GitHub", 1),
+                theme("loose", None, 5),
+                theme("repo:a/two", "GitHub", 3),
+            ],
+        }
+        self.assertEqual(
+            [t["key"] for t in themes.in_page_order(model)],
+            ["repo:a/two", "repo:a/one", "linear:none", "loose"],
+        )
 
 
 class GraphPageTests(Case):

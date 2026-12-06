@@ -481,8 +481,9 @@ def _theme_lanes(ctx: "Ctx", model: dict[str, Any]) -> list[dict[str, Any]]:
     by_id = {c.id: c for c in workstreams.shown_cards(ctx.conn, ctx.cfg, ctx.now)}
     group = include.group_of(workstreams.KIND)
     out, every = [], []
-    for theme in model["themes"]:
+    for theme in themes.in_page_order(model):
         cards = [by_id[w["key"]] for w in theme["works"] if w["key"] in by_id]
+        every += [workstream_item(c, theme["key"], ctx.now) for c in cards]
         shown = {
             w["key"] for w in theme["works"] if not (w["ignored"] or theme["ignored"])
         }
@@ -496,7 +497,6 @@ def _theme_lanes(ctx: "Ctx", model: dict[str, Any]) -> list[dict[str, Any]]:
         out.append(
             _lane(lane, ctx.inc, lambda c, lid: workstream_item(c, lid, ctx.now))
         )
-        every += [workstream_item(c, theme["key"], ctx.now) for c in cards]
     if ctx.show_all:
         _hidden(out, every, lambda item: "ignored")
     return out

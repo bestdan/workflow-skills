@@ -209,8 +209,9 @@ def build_parser(
     )
     view_p.add_argument(
         "--theme",
-        help="workstreams only: a theme's key (repo:<owner>/<name>), as the"
-        " page's ?theme=; lists its works' blocking graphs",
+        help="workstreams only: a theme's key (repo:<owner>/<name>, or"
+        " linear:none for Linear's projects), as the page's ?theme=; lists its"
+        " works' blocking graphs",
     )
     view_p.add_argument(
         "--work",
