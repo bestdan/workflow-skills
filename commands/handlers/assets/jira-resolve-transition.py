@@ -5,13 +5,15 @@ Five handlers (`jira-claim.md`, `jira-complete.md`, `jira-promote.md`,
 `jira.md`, `jira-archive.md`) each pick a transition out of `transitions[]`,
 and each pick goes through this script. Two policies exist:
 
-- **Category mode** (claim's start and In-Review hops, complete) — filter to a target `statusCategory`,
-  drop excluded names, then disambiguate by name or stop. `jira-complete.md`
-  records why the order matters: filtering cancellation-style names before
-  counting is what stops a board whose only terminal transition is `Canceled`
-  from being completed with the wrong resolution.
-- **Exact mode** (promote, create, archive, claim's bail) — match a configured status name
-  exactly, falling back to the transition's own name, and skip when absent.
+- **Category mode** (claim's start and In-Review hops, complete) — filter to
+  a target `statusCategory`, drop excluded names, then disambiguate by name or
+  stop. `jira-complete.md` records why the order matters: filtering
+  cancellation-style names before counting is what stops a board whose only
+  terminal transition is `Canceled` from being completed with the wrong
+  resolution.
+- **Exact mode** (promote, create, archive, claim's bail) — match a
+  configured status name exactly, falling back to the transition's own name,
+  and skip when absent.
 
 ## Output contract
 
@@ -165,7 +167,7 @@ def resolve_category(transitions, category, exclude, prefer, require_prefer=Fals
     if len(filtered) == 0:
         return None, ("NONE", [t.to_name for t in excluded_names])
 
-    # Several left after category + exclude.
+    # Several left after category + exclude, or one left under --require-prefer.
     if prefer:
         pattern = re.compile(prefer, re.IGNORECASE)
         preferred = [t for t in filtered if pattern.search(t.to_name)]
