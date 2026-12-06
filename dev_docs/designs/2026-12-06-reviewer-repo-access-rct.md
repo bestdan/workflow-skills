@@ -5,11 +5,12 @@ status: proposed
 
 # Reviewer repo access: a randomized trial
 
-Only the codex CLI reviewer is randomized. In half of eligible runs, codex
-can read a snapshot of the reviewed repository. The main agent and other
-configured reviewers, including agy, use their usual inputs in both arms.
-We expect codex to discard more mistaken findings and preserve or increase
-its useful findings by checking callers and surrounding code. Those checks
+Codex and agy each get an independent 50% chance of read-only snapshot
+access whenever they are eligible for a run. Each is compared with its own
+diff-only control. A review that already dispatches both can contribute one
+assignment to each comparison. Other reviewers use their usual inputs.
+We expect access to callers and surrounding code to reduce mistaken findings
+and preserve or increase useful findings for each reviewer. Those checks
 may take time and consume tokens. Measure both costs alongside the grades.
 
 The proposed reconciler panel follows this trial so it can reuse the snapshot
@@ -42,17 +43,17 @@ reviewers shown. Two explanations fit the observation.
   flagged path. The CLI rubric forbids filesystem exploration, and grok and
   crush use dedicated working directories outside the repo.
 
-Random assignment isolates the effect of offering repo access to codex on
+Random assignment isolates the effect of offering each reviewer repo access on
 these grades. The later panel can then compare graders on a stable input.
 
 ## Why the CLI reviewers are diff-only today
 
-| Reason                                                                                | Recorded in                                   | How the trial keeps it                                                        |
-| ------------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------------------- |
-| Memory-backed agents wander, and with no diff agy reviewed a stale prior conversation | `skills/co-review/SKILL.md`, the pointer note | The prior-memory prohibition stays. Only codex is enrolled                    |
-| Grok and crush discover project configuration from their working directories          | `reviewers/grok.md`, `reviewers/crush.md`     | Use a confined snapshot reader. Grok and crush keep their existing dispatches |
-| Cloud reviewers send what they read to their provider                                 | `reviewers/grok.md`                           | Require operator opt-in per repo and exclude `--post`                         |
-| Each dispatch is an exact-match allow rule                                            | `references/permissions.md`                   | Verify the rule for each trial dispatch                                       |
+| Reason                                                                                | Recorded in                                   | How the trial keeps it                                                           |
+| ------------------------------------------------------------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------- |
+| Memory-backed agents wander, and with no diff agy reviewed a stale prior conversation | `skills/co-review/SKILL.md`, the pointer note | Verify fresh agy sessions with memory disabled in both arms before enrolling agy |
+| Grok and crush discover project configuration from their working directories          | `reviewers/grok.md`, `reviewers/crush.md`     | Use a confined snapshot reader. Grok and crush keep their existing dispatches    |
+| Cloud reviewers send what they read to their provider                                 | `reviewers/grok.md`                           | Require operator opt-in per repo and exclude `--post`                            |
+| Each dispatch is an exact-match allow rule                                            | `references/permissions.md`                   | Verify the rule for each trial dispatch                                          |
 
 The codex playbook pins `gpt-5.6-terra` and runs `codex exec --sandbox
 read-only` from the checkout. Both its exact-match pointer and the rubric on
@@ -88,16 +89,24 @@ beneath this export. Enforce that boundary outside the model, with shell,
 project hooks and unapproved tools, including configured MCP servers, disabled. A read-only sandbox alone
 can still read unrelated files.
 
-The builder owns cleanup. Release the per-run export when its reader exits,
+The builder owns cleanup. Release each reviewer’s private export when its reader exits,
 including setup failure, timeout and cancellation. On restart, reclaim only
 expired exports owned by the builder after confirming no reader is active.
-Before enrollment, exercise both arms with the pinned CLI. Confirm a known
+Before enrollment, exercise both arms separately with each pinned CLI. Confirm a known
 file can be read only in treatment, an outside canary is inaccessible in
 both, local changes match the capture and interruption releases the export.
 
+Agy’s print mode reads the rubric and diff from a file using `--add-dir`.
+Give each dispatch a private input directory in both arms. Only treatment can
+also read its private export. Preserve the file-input guard and the auth
+probe. Before enrolling agy, verify on the pinned CLI that neither arm can
+retrieve a marker from a preceding session or read a sibling reviewer’s input.
+Use a fresh session with memory disabled on every dispatch. Codex enrollment
+can start as soon as its own checks pass. [Agy dispatch contract](../../skills/co-review/reviewers/agy.md)
+
 ### Recording and dispatch
 
-Use a durable trial enrollment record keyed by `(host, run_id)`. The ordinary
+Use a durable assignment record keyed by `(host, run_id, reviewer)`. The ordinary
 recorder appends a run and its findings **after** reconciliation, skips a
 duplicate key and can drop individual findings with unmapped labels. Writing
 a placeholder run through it would suppress the final grades. Join the two
@@ -108,35 +117,36 @@ and [the recorder](../../scripts/co-review-record.py).
 Add validated `arm` (assigned `diff` or `repo`, otherwise null) and `context`
 (access actually offered, `diff` or `repo`, null if never dispatched or
 unknown) to reviewer metadata. Historical rows have no measured context or
-assignment. A successful treatment dispatch counts as offered even when codex
+assignment. A successful treatment dispatch counts as offered even when the reviewer
 chooses to make zero reads.
 
 Use the same neutral launch configuration, model pin, conventions, review
-criteria, diff bytes and deadline in both arms. Control receives the current
-diff-only instructions and no file reader. In treatment, change the access
-clause in **both** the pointer and the stdin rubric to permit the confined
-reader for premise checks. Keep the prohibitions on commands, writes and
-prior memory. Ship and verify the matching dispatch permission rules.
+criteria, diff bytes and deadline across each reviewer’s arms. Control can
+access only its assembled review input. In treatment, change the access
+clause in both the pointer and the rubric (stdin for codex, input file for
+agy) to permit the confined reader for premise checks. Keep the prohibitions
+on commands, writes and prior memory. Ship and verify the matching dispatch permission rules.
 
 ## Protocol
 
-Enroll interactive and unattended own-repo reviews where codex was selected
-and the primary reconciler uses `claude-opus-5-5`, the grader used for sizing.
-Require operator-controlled opt-in for sending the permitted source tree to
-the provider. Resolve `repo_access_trial: [codex]` outside the candidate
-checkout and reject repo-supplied consent. Exclude `--post`, runs without
-codex and pre-dispatch skips known before assignment. Freeze eligibility
-before revealing an arm.
+Enroll interactive and unattended own-repo reviews using the
+`claude-opus-5-5` reconciler. Determine eligibility separately for each
+selected reviewer with its pinned model (codex `gpt-5.6-terra`, agy
+`Gemini 4 Hydrogen (High)`). Require operator-controlled consent per provider,
+for example `repo_access_trial: [codex, agy]`, resolved outside the candidate
+checkout. Exclude `--post`, unselected reviewers and skips known before
+assignment. Freeze the eligible reviewer set before revealing either arm.
 
-Allocate each eligible run independently with probability ½. The allocator
-atomically claims one of **570 slots total** across participating
-hosts and persists the run identity, order, reviewed input identity and arm
-before setup or dispatch. Use the low bit of the last digest byte of HMAC-SHA-256, keyed with a
-trial-specific random key, over the UTF-8 trial version, host and run ID
-separated by NUL bytes (1 assigns `repo`). Publish the key’s SHA-256 digest
-before enrollment and reveal the key for audit after closure.
-Mint the ID once per review and reuse its assignment on retry. An abandoned
-or failed assignment consumes its slot. Arm sizes can differ at closure.
+Across hosts, the allocator reserves up to **570 codex assignments** and
+**200 agy assignments**, each with its own enrollment order. Persist the
+eligible assignments and input identity atomically before setup or dispatch.
+Use the low bit of the last byte of HMAC-SHA-256 over the UTF-8 trial version,
+host, run ID and reviewer name separated by NUL bytes (1 assigns `repo`).
+Publish the random key’s SHA-256 digest before enrollment and reveal the key
+for audit after both cohorts close. Including the reviewer name gives runs
+with both reviewers four equally likely access combinations. A run with only
+one eligible reviewer contributes to that reviewer alone. Mint the run ID
+once and reuse each assignment on retry. Abandonment consumes the slot.
 
 Keep the arm, command, snapshot path and read logs out of the reconciler's
 input. Preserve relative source citations and use the same neutral labels,
@@ -148,14 +158,15 @@ separate reference judgment.
 
 ### Outcomes
 
-Analyze by **assigned arm**, including setup failures, crossovers, timeouts
-and successful runs with zero findings. Count each deduplicated graded
-finding whose `sources` contains codex once, including shared findings.
+Analyze each reviewer by **its own assigned arm**, including setup failures,
+crossovers, timeouts and successful runs with zero findings. Count each
+deduplicated finding once for every enrolled reviewer in its `sources`.
+A shared grade contributes once to each applicable comparison.
 
-- **Primary** — total codex `wrong` grades divided by all codex grades in the
+- **Primary** — the reviewer’s `wrong` grades divided by all its grades in the
   arm. A run producing no findings adds zero to both counts. Report the
   denominator so a change in the mix of findings is visible.
-- **Useful yield** — total codex `high` grades divided by all assignments in
+- **Useful yield** — the reviewer’s total `high` grades divided by its assignments in
   the arm. A verified empty run contributes zero highs. Report the change in
   either direction. A reviewer can lower its wrong share by reporting fewer
   findings overall, so the share alone cannot show how many useful findings
@@ -164,20 +175,37 @@ finding whose `sources` contains codex once, including shared findings.
   return no usable reviewer result divided by all assignments. Use one 15-minute
   deadline in both modes, from assignment through setup to reviewer result.
   Count each failed assignment once and record its reason separately.
-- **Elapsed time** — compare median and 90th-percentile seconds for codex
+- **Elapsed time** — compare median and 90th-percentile seconds for each reviewer
   from assignment through result or failure, including snapshot preparation.
   Record preparation and CLI dispatch time separately. Also time co-review
   from invocation to the first reconciled report, before user decisions or
-  fixes. Reviewers run in parallel, so extra codex time may add little to
+  fixes. Reviewers run in parallel, so extra time on one reviewer may add little to
   the user's wait. Report timeouts, missing timings and runs that produced
   no report separately.
-- **Token consumption** — compare mean input and output tokens per codex
+- **Token consumption** — compare mean input and output tokens per reviewer
   assignment using CLI-reported usage summed over its model calls, including
   any retries. Record cached input separately when available. Record a
   verified pre-model failure as zero and missing usage as unknown. Give the
   measured count per arm and label means based on partial coverage.
 - **Other secondary outcomes** — `not-applicable` and `out-of-scope` shares,
   findings and `unique-high` per assignment.
+
+**Which reviewer held up reconciliation?** On the coordinator’s clock, stamp
+when each awaited review input becomes available (including the main review)
+or its wait ends in failure or timeout. Record reviewer name, model if known,
+and disposition. Rank these terminal timestamps. The gap between the last
+and second-to-last is the number of seconds the final reviewer trailed the
+rest. Dispatch durations alone cannot recover that gap when starts differ.
+Also record when non-review prerequisites were ready. The time spent waiting
+solely for the last reviewer is the interval from the later of that timestamp
+and the runner-up’s finish to the last finish, floored at zero.
+
+Record ties at clock resolution as joint last with zero exclusive seconds.
+Exclude skipped reviewers. Label single-input runs and incomplete timestamps
+separately. For each randomized reviewer and arm, report how often it was
+last among comparable runs, the median and 90th-percentile gap when uniquely
+last, and mean exclusive wait counting zero when another reviewer was last.
+Show timeouts separately. Keep these identities out of the grader’s packet.
 
 Verify that every assignment has a terminal disposition and every returned
 finding has a grade or a documented duplicate. Recover missing grades from
@@ -187,7 +215,7 @@ decision metric cannot be reconstructed.
 
 ### Sample size
 
-In the dated ledger cut above, 171 of 732 codex findings under Opus were
+**Codex.** In the dated ledger cut above, 171 of 732 codex findings under Opus were
 `wrong` (23.4%). For planning, restrict further to the specified codex model
 and count all dispatched attempts, including failures. From October 18 to the
 cutoff, 693 attempts produced 720 graded findings, 171 wrong. That is 1.04
@@ -215,11 +243,29 @@ lower bound would clear −0.1 only about half the time. In the 30 days before
 the cutoff the ledger contained 499 matching attempts across all repos.
 Calendar time depends on eligible, opted-in traffic.
 
+**Agy.** In the same ledger cut, 135 dispatches of the pinned Hydrogen
+model produced 434 graded findings, 81 wrong (18.7%). For a ten-point fall
+from 19% to 9%, the same two-sided calculation needs 187.82 independent
+findings per arm. Among 118 nonempty runs, `Σm² / Σm = 2100 / 434` and the
+estimated ICC is 0.152. The design effect is 1.584. At 434/135 findings per
+dispatch, that gives 93 assignments per arm, rounded to **200 agy assignments
+total**. Its smaller historical cohort makes this estimate less certain.
+With unchanged high yield and its historical SD of 1.19, the chance of
+clearing the same yield guardrail at 100 per arm is only about 9%. An
+informative primary result can therefore leave adoption undecided.
+
 ### Analysis and safety look
 
-At closure, the proposed `co-review-stats.py --trial repo-access` reports
-each arm and the difference `repo − diff` for each metric. For the
-primary and yield intervals, bootstrap whole assignments within each arm,
+At each reviewer’s fixed target, the proposed `co-review-stats.py --trial
+repo-access` reports that reviewer’s arms and `repo − diff` for each metric.
+Use two prespecified reviewer-specific comparisons at nominal 5% each.
+Neither interval supports a combined claim about co-reviewers.
+On jointly randomized runs, also report counts and descriptive outcomes for
+all four combinations. Shared findings can affect both grades, and reviewers
+can overlap in wall time. These cells help interpret interactions. Count each
+run once per cell for whole-run latency.
+
+For the primary and yield intervals, bootstrap whole assignments within each arm,
 including zero-output runs, and recompute the pooled ratios each time. Use
 the same run resamples for secondary intervals. Use
 10,000 draws, seed 20261206, and the 2.5th and 97.5th percentiles. An arm
@@ -230,17 +276,17 @@ the primary comparison standardized to the overall enrolled repo mix where
 both arms have findings. Check sensitivity to repeat reviews of a PR by
 retaining the first enrolled review of each identifiable PR.
 
-Take one safety look at the first 50 **assignments in enrollment order** in
+For each reviewer, take one safety look at its first 50 **assignments in enrollment order** in
 each arm. Wait for their operational outcomes, including slow runs, and
 inspect only the observed failure proportions. If treatment exceeds control
-by more than 10 percentage points, pause enrollment, finish accounting for
+by more than 10 percentage points, pause that reviewer’s enrollment, finish accounting for
 in-flight assignments and investigate. Resume the same cohort only after an
 external incident resolves with the frozen protocol intact. A protocol
 change closes the cohort. There is no interim efficacy decision.
 
 ### Decision and freeze
 
-Adopt repo access for codex in opted-in repos only when all three hold:
+Apply these three conditions separately to each reviewer in opted-in repos:
 
 1. The upper end of the primary 95% interval is below zero.
 2. The lower end of the 95% interval for high findings per assignment exceeds
@@ -250,25 +296,26 @@ Adopt repo access for codex in opted-in repos only when all three hold:
    points. This operational threshold can pass while its interval includes a
    larger increase.
 
-Otherwise retain the diff-only default. Report inconclusive results separately
-from evidence of harm. Publish the run accounting, arm estimates, intervals
+A reviewer that passes all three qualifies for repo access. Otherwise retain
+its diff-only default. Report inconclusive results separately from evidence
+of harm. Publish the run accounting, arm estimates, intervals
 and decision as a dated record under `dev_docs/research/`. Report the
 additional seconds and tokens alongside the quality changes. The proposed
 rule sets no separate adoption threshold for either cost.
 
 Before the first slot, version the eligibility, allocation and stopping rules,
-both CLI invocations and versions, reviewer and grader models, rubrics and
+each CLI version and both of its invocations, reviewer and grader models, rubrics and
 conventions, diff and snapshot policy, tool permissions, shared deadline,
 grade mapping, analysis and thresholds. If a material change is required,
 close and report the interrupted cohort. Start any revised trial under a new
-version and sample target. Only a complete cohort under one frozen protocol
-can authorize adoption.
+version and sample target. Only a complete reviewer cohort under one frozen protocol
+can authorize its adoption. Report each result when ready. After its last
+assignment, return that reviewer to its usual diff-only dispatch until both
+cohorts close, so an early rollout cannot change the other comparison.
 
 ## After the trial
 
-Report which repos, modes and grader the result covers. If codex earns repo
-access, retain per-repo consent. The next candidate is agy, after verifying a
-fresh session with memory off. Its baseline and failure modes warrant a
-separate trial. Copilot, grok, crush, devin, the main agent and `--post` are
-outside this experiment. The reconciler panel can reuse the snapshot once
-the trial closes.
+Report which repos, modes, model pins and grader each result covers. Retain
+per-provider consent for any rollout. Copilot, grok, crush, devin, the main
+agent and `--post` are outside this experiment. The reconciler panel can reuse
+the snapshot once both comparisons close.
