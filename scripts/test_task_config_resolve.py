@@ -424,6 +424,42 @@ class GetTests(RootsTestCase):
         )
 
 
+class RepoTests(RootsTestCase):
+    def setUp(self):
+        super().setUp()
+        self.gh_calls: list = []
+        self.gh_reply = (0, "bestdan/current\n", "")
+        real = task_config_resolve.run_gh
+        self.addCleanup(setattr, task_config_resolve, "run_gh", real)
+
+        def fake(args, root=None):
+            self.gh_calls.append(args)
+            return self.gh_reply
+
+        task_config_resolve.run_gh = fake
+
+    def test_the_configured_repo_wins_and_gh_is_not_asked(self):
+        self.write(self.main, ".task-config.yml", "gh-issue:\n  repo: bestdan/other\n")
+        code, out, err = self.run_main(["repo"])
+        self.assertEqual((code, out), (0, "bestdan/other\n"))
+        self.assertEqual(self.gh_calls, [])
+        self.assertIn(".task-config.yml", err)
+
+    def test_unset_falls_back_to_the_current_repo(self):
+        self.write(self.here, ".task-config.yml", "gh-issue:\n  labels: [x]\n")
+        code, out, err = self.run_main(["repo"])
+        self.assertEqual((code, out), (0, "bestdan/current\n"))
+        self.assertIn("gh repo view", err)
+
+    def test_a_gh_failure_exits_4_with_nothing_on_stdout(self):
+        for reply in ((1, "", "HTTP 401"), (0, "\n", "")):
+            with self.subTest(reply=reply):
+                self.gh_reply = reply
+                code, out, err = self.run_main(["repo"])
+                self.assertEqual((code, out), (4, ""))
+                self.assertIn("cannot resolve the repo", err)
+
+
 def git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 

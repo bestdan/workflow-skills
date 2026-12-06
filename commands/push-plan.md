@@ -352,8 +352,9 @@ Run the `gh-issue` create-flow preflight: `gh auth status 2>&1`. On failure use
 the create-flow's handling (TLS/x509 → sandbox keychain hint; otherwise report
 the auth failure) and **stop** — do not fall back to another handler. Read
 `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue.md` for the auth and create steps reused below; if that path does not exist (the plugin root was not substituted), find it with **Glob**
-(`**/commands/handlers/gh-issue.md`). Resolve `<repo>` from `gh-issue.repo`
-(omit `--repo` to use the current repo, matching the create flow).
+(`**/commands/handlers/gh-issue.md`). `<repo>` is what
+`python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo`
+prints (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop).
 
 ### 5.2 Resolve the container (epic → milestone)
 
@@ -387,9 +388,7 @@ The overview epic maps to a GitHub **milestone** (spike §3.1). Resolve it
    Do not take the `plan:<name>` label fallback for this: that fallback is for a
    token without milestone write, not for a hook (#540).
 
-   (Use the resolved `<repo>`, or the current repo's `OWNER/NAME` from
-   `gh repo view --json nameWithOwner -q .nameWithOwner` when `gh-issue.repo` is
-   unset — the `gh api` path needs an explicit repo.) `<overview body>` is the
+   (`<repo>` is §5.1's — the `gh api` path needs an explicit repo.) `<overview body>` is the
    epic file's markdown below its frontmatter. On **create**, the milestone owns
    the overview — set `overview_written` (§4.2). On **reuse-by-title**, the
    milestone is plan-dedicated by construction (its title equals the epic title),
@@ -490,9 +489,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/gh-issue-deps.py" \
 ```
 
 If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob
-`**/handlers/assets/gh-issue-deps.py`. `--repo` is required: resolve it with
-`gh repo view --json nameWithOwner -q .nameWithOwner` when `gh-issue.repo` is
-unset, matching §5.2.
+`**/handlers/assets/gh-issue-deps.py`. `<repo>` is §5.1's.
 
 Four things the helper settles, so don't re-derive them here:
 

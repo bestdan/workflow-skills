@@ -124,8 +124,8 @@ acquire different refs, neither sees the other, and both believe they hold the
 claim. Unset means empty, and empty is only correct for a repo that really does
 push bare `task-<n>` branches.
 
-Read what the repo pushes rather than guessing. `<repo>` is `gh-issue.repo` if set,
-else `gh repo view --json nameWithOwner --jq .nameWithOwner`:
+Read what the repo pushes rather than guessing. `<repo>` is what
+`python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo` prints:
 
 ```bash
 gh pr list --repo "<repo>" --state merged --limit 20 --json headRefName,isCrossRepository \

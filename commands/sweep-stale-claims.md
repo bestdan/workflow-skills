@@ -32,10 +32,11 @@ or re-derive them here.
    `handler: gh-issue` → stop with: "`/sweep-stale-claims` is gh-issue only.
    linear and repo-pr recover claims through their own flows, and jira claims
    on the assignee, which a human can clear." Write nothing.
-2. **Read three keys** from the same merged view: `gh-issue.repo` (else
-   `gh repo view --json nameWithOwner --jq .nameWithOwner`),
-   `gh-issue.branch_prefix` (else empty) and `gh-issue.stale_claim_hours`
-   (else omit `--hours`). Pass the prefix on every call: a dropped prefix
+2. **Read three values.** `<repo>` is what
+   `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo`
+   prints. `gh-issue.branch_prefix` (else empty) and
+   `gh-issue.stale_claim_hours` (else omit `--hours`) come from
+   `task-config-resolve.py get --key gh-issue.<key>` (exit `1` → unset). Pass the prefix on every call: a dropped prefix
    names a different lock ref (`gh-issue-claim.md` → "Branch name").
 3. **Run the sweep, unsandboxed** (it calls `gh`). `$CLAUDE_PLUGIN_ROOT` falls
    back to a Glob for `**/handlers/assets/gh-issue-claim.py`:

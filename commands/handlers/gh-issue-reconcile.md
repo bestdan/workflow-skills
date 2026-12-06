@@ -39,10 +39,10 @@ not provisioned. Why each row and guard is shaped the way it is lives in
 
 ## Steps
 
-1. **Resolve config.** Read the `gh-issue:` block from
-   `dev_docs/tasks/.task-config.yml` for `repo` (default: the current repo via
-   `gh repo view --json nameWithOwner --jq .nameWithOwner`) and `labels` (the
-   task-loop labels, e.g. `[follow-up]`).
+1. **Resolve config.** `<repo>` is what
+   `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo`
+   prints (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop). Read `labels` (the task-loop labels, e.g.
+   `[follow-up]`) from the `gh-issue:` block of the task config.
 
 2. **Scope to task-loop issues.** Pass one `--label` per configured label. This
    is not hygiene: every issue in the repo that is _not_ part of the task loop —

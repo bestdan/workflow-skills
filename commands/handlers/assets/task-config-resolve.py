@@ -24,7 +24,14 @@ carries the message to relay), 4 a config file that could not be read.
 stdout is the value. Exit 0 set, 1 unset, 4 unreadable, 2 a malformed `--key`.
 Only a top-level key or a `section.key` scalar is read (see `_task_config.py`).
 
-Both look for each config file in this checkout, then in the main checkout:
+`repo` -- the `<repo>` (owner/name) every gh-issue handler file passes as
+`--repo`: `gh-issue.repo` from the merged view, else the current checkout's
+GitHub repo from `gh repo view`. stdout is the repo, stderr names the source.
+Exit 0, or 4 when the config is unreadable or `gh` cannot answer.
+
+  python3 task-config-resolve.py repo
+
+All three look for each config file in this checkout, then in the main checkout:
 the files are usually untracked, so a linked worktree does not hold them.
 
 `committed` -- the committed layer as of a fetched base, below.
@@ -207,6 +214,45 @@ def cmd_get(args):
     return 0
 
 
+def run_gh(args, root=None):
+    """Run `gh` and return (returncode, stdout, stderr). The seam the tests stub."""
+    try:
+        proc = subprocess.run(["gh", *args], capture_output=True, text=True, cwd=root)
+    except OSError as exc:
+        return 127, "", str(exc)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def resolve_repo(cwd=None):
+    """(owner/name, source): `gh-issue.repo` from the merged view, else the
+    current checkout's GitHub repo. Raises ConfigError when neither answers."""
+    value, path = merged("gh-issue.repo", cwd=cwd)
+    if value is not None:
+        return value, str(path)
+    code, out, err = run_gh(
+        ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
+        root=cwd,
+    )
+    repo = out.strip()
+    if code != 0 or not repo:
+        raise ConfigError(
+            "gh-issue.repo is unset and gh could not name the current repo: "
+            + (err.strip() or f"gh exited {code}")
+        )
+    return repo, "gh repo view"
+
+
+def cmd_repo(args):
+    try:
+        repo, source = resolve_repo(cwd=args.root)
+    except ConfigError as exc:
+        print(f"cannot resolve the repo: {exc}", file=sys.stderr)
+        return 4
+    print(f"repo source: {source}", file=sys.stderr)
+    print(repo)
+    return 0
+
+
 def run_git(args, root=None):
     """Run `git` and return (returncode, stdout, stderr). The seam the tests stub."""
     cmd = ["git"]
@@ -320,6 +366,12 @@ def main(argv=None):
     p.add_argument("--key", required=True, help="`key` or `section.key`")
     p.add_argument("--root", default=None, help="repository root (default: cwd)")
     p.set_defaults(func=cmd_get)
+
+    p = subparsers.add_parser(
+        "repo", help="the gh-issue repo, owner/name (0 ok / 4 unresolved)"
+    )
+    p.add_argument("--root", default=None, help="repository root (default: cwd)")
+    p.set_defaults(func=cmd_repo)
 
     args = parser.parse_args(argv)
     return args.func(args)
