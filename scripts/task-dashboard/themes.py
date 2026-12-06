@@ -34,7 +34,9 @@ where it is set: `lane` (workstreams.py's, or None for a Jira epic) and
 `last_activity`, an ISO timestamp; `designs`, each {name, url}; `filters`,
 the Pull requests and Issues pages filtered to its members, each {href,
 count}; `progress`, a line standing in for the bar where the work has no
-task counts (a Linear project's "40% done"); and `item`, the overlay's
+task counts, or beneath it (a Linear project's "40% done"); `note`, what
+its graph cannot show (a Linear project's holds only the mirror's open
+issues); and `item`, the overlay's
 (source, key) for the card's pin, snooze and ignore, when that is not
 (`tracker`, `key`). This module imports nothing from the dashboard, so any
 module may import it at load time.
