@@ -185,9 +185,9 @@ class _Page:
 
 
 def _groups(model: dict[str, Any]) -> list[dict[str, Any]]:
-    """The overview's cards: each theme, most open tasks first, then the
+    """The overview's cards: each theme in themes.rank order, then the
     works no theme holds as one more group under NO_INITIATIVE."""
-    groups = sorted(model["themes"], key=lambda i: (-themes.open_tasks(i), i["key"]))
+    groups = sorted(model["themes"], key=themes.rank)
     unattached = model["unattached"]
     if unattached["works"]:
         groups.append(
@@ -689,6 +689,8 @@ def _card(
     if e.get("progress"):
         counts += f'<div class="note eg-progress">{_e(e["progress"])}</div>'
     counts += _limit(e)
+    if e.get("also_in"):
+        counts += f'<div class="note eg-also">{_e(e["also_in"])}</div>'
     q = [key, e["summary"], e.get("lane_title"), e.get("next"), *waits]
     title = _work_link(e, to_epic, _e(e["summary"] or key), ' class="eg-title"')
     return (

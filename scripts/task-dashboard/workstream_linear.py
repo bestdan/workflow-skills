@@ -1,14 +1,22 @@
 """The Linear adapter for the Workstreams page: each open Linear project a
-work, all under one theme, and the project's mirrored issues as its graph.
+work under its Linear initiative, and the project's mirrored issues as its
+graph.
 
 themes.py states the model every adapter returns; this module fills it from
 the `linear:` rows the `workstreams` sync step writes (workstreams.py) and
 the Linear issues linear_issues.py mirrors. It is shaped as
 workstream_github.py is. dev_docs/designs/2026-12-03-unified-workstreams-
-view.md ("Three levels, one adapter per tracker", its Linear column, and
-"Pull requests on the graph") is the spec, less the project's Linear
-initiative, which the mirror does not hold (#1680): every project sits under
-one "No initiative" theme in the "Linear" section.
+view.md ("Three levels, one adapter per tracker", its Linear column, "Pull
+requests on the graph", and "Data gaps" item 3) is the spec.
+
+A THEME is one Linear initiative, in the "Linear" section, keyed
+`linear:initiative:<id>`. A project goes under one initiative: the first by
+name of those not Completed, else the first by name, and its card says
+"also in N other initiative(s)" when it is in more than one. A project in
+none, or one the last sync wrote before initiatives were read, goes under
+the "No initiative" theme (THEME_KEY). A Completed initiative's theme still
+shows, since its projects are open work, but is `complete` and sorts after
+the section's other themes (themes.rank).
 
 A WORK is one `linear:` workstream. Its `lane`, `next` and the rest are
 workstreams.work_fields', as the GitHub adapter's are; `progress` is the
@@ -64,6 +72,15 @@ TRACKER = "linear"
 SECTION = "Linear"
 THEME_KEY = "linear:none"
 THEME_LABEL = "initiative"
+# The theme key of one Linear initiative.
+INITIATIVE_PREFIX = "linear:initiative:"
+# Linear's initiative status as the theme's status category.
+_INITIATIVE_CATEGORY = {
+    "Planned": "new",
+    "Active": "indeterminate",
+    "Completed": "done",
+}
+COMPLETED = "Completed"
 KIND_LABEL = "project"
 SOURCE = "linear"
 # What every Linear card says of its graph: the mirror's limit, plainly.
@@ -81,7 +98,8 @@ def build(
     conn: sqlite3.Connection, cfg: dict[str, Any], now: datetime
 ) -> dict[str, Any]:
     """The model (themes.py) of every open Linear project the last
-    `workstreams` sync wrote: one theme, or none when there is no project."""
+    `workstreams` sync wrote: a theme per initiative holding one, plus "No
+    initiative" for the rest; no theme when there is no project."""
     ignored = overlay.load(conn).ignored
     cards = [
         c for c in workstreams.shown_cards(conn, cfg, now) if c.ws["source"] == SOURCE
@@ -94,32 +112,19 @@ def build(
     pr_items = {
         i["key"]: i for i in workstreams.mirror_items(conn) if i["kind"] == "pr"
     }
-    works = []
+    by_theme: dict[str, list[dict[str, Any]]] = {}
+    heads: dict[str, dict[str, Any]] = {}
     for c in cards:
         prs_of, loose = _pr_members(c, nodes_of[c.id], pr_items, ready)
         work = _work(c, nodes_of[c.id], issues, ignored, prs_of, loose)
         work["waits_on"] = _waits_on(c.id, nodes_of[c.id], issues, work_of, title_of)
-        works.append(work)
-    out = []
-    if works:
-        out.append(
-            {
-                "key": THEME_KEY,
-                "ref": SECTION,
-                "url": None,
-                "tracker": TRACKER,
-                "summary": "No initiative",
-                "status": None,
-                "status_category": None,
-                "priority": None,
-                "mirrored": False,
-                "ignored": (TRACKER, THEME_KEY) in ignored,
-                "section": SECTION,
-                "theme_label": THEME_LABEL,
-                "work_label": KIND_LABEL,
-                "works": themes.by_open_work(works),
-            }
-        )
+        home, others = _home(c)
+        if others:
+            work["also_in"] = _also_in(others)
+        key = initiative_key(home["id"]) if home else THEME_KEY
+        heads.setdefault(key, home or {})
+        by_theme.setdefault(key, []).append(work)
+    out = [_theme(key, heads[key], works, ignored) for key, works in by_theme.items()]
     return {
         "done_window_days": int(cfg["sync"]["done_window_days"]),
         "sections": [SECTION] if out else [],
@@ -132,6 +137,57 @@ def build(
             "count": 0,
             "works": [],
         },
+    }
+
+
+def initiative_key(initiative_id: str) -> str:
+    """The theme key of the Linear initiative with this id."""
+    return f"{INITIATIVE_PREFIX}{initiative_id}"
+
+
+def _home(c: workstreams.Card) -> "tuple[dict[str, Any] | None, list[dict]]":
+    """(the initiative the project goes under, its other initiatives): the
+    first by name not Completed, else the first by name; (None, []) for a
+    project in none. The sync stores them sorted by name."""
+    held = [i for i in c.ws.get("initiatives") or [] if i and i.get("id")]
+    if not held:
+        return None, []
+    home = next((i for i in held if i.get("status") != COMPLETED), held[0])
+    return home, [i for i in held if i is not home]
+
+
+def _also_in(others: list[dict[str, Any]]) -> str:
+    """The card's line naming the project's other initiatives."""
+    n = len(others)
+    names = ", ".join(str(i.get("name") or i["id"]) for i in others)
+    return f"also in {n} other initiative{'s' if n != 1 else ''}: {names}"
+
+
+def _theme(
+    key: str,
+    head: dict[str, Any],
+    works: list[dict[str, Any]],
+    ignored: "set[tuple[str, str]]",
+) -> dict[str, Any]:
+    """One theme: an initiative from its `head` ({id, name, url, status}),
+    or "No initiative" when the head is empty."""
+    status = head.get("status")
+    return {
+        "key": key,
+        "ref": SECTION,
+        "url": head.get("url"),
+        "tracker": TRACKER,
+        "summary": head.get("name") or "No initiative",
+        "status": status,
+        "status_category": _INITIATIVE_CATEGORY.get(str(status)),
+        "priority": None,
+        "mirrored": bool(head),
+        "ignored": (TRACKER, key) in ignored,
+        "complete": status == COMPLETED,
+        "section": SECTION,
+        "theme_label": THEME_LABEL,
+        "work_label": KIND_LABEL,
+        "works": themes.by_open_work(works),
     }
 
 

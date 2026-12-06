@@ -23,8 +23,9 @@ where it links; the key need not be either.
 by its `summary`. `section` is the overview heading a theme sits under, and
 `sections` orders those headings; a theme in none of them goes last, under
 no heading. `work_label` names a theme's works ("epic") and `theme_label` the
-theme itself ("initiative"); the model's own `theme_label` names its themes
-as a whole, for the page's "All initiatives". A work's `waits_on` entries
+theme itself ("initiative"); a theme marked `complete` (a Completed Linear
+initiative) sorts after the others in its section; the model's own
+`theme_label` names its themes as a whole, for the page's "All initiatives". A work's `waits_on` entries
 name the other work and its blocking items by key (`epic`, `items`) and by
 what a page prints for them (`epic_ref`, `item_refs`).
 
@@ -36,7 +37,8 @@ the Pull requests and Issues pages filtered to its members, each {href,
 count}; `progress`, a line standing in for the bar where the work has no
 task counts, or beneath it (a Linear project's "40% done"); `note`, what
 its graph cannot show (a Linear project's holds only the mirror's open
-issues); and `item`, the overlay's
+issues); `also_in`, the other themes the work is also in (a Linear project
+in several initiatives); and `item`, the overlay's
 (source, key) for the card's pin, snooze and ignore, when that is not
 (`tracker`, `key`). This module imports nothing from the dashboard, so any
 module may import it at load time.
@@ -71,18 +73,19 @@ def by_open_work(works: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+def rank(theme: dict[str, Any]) -> "tuple[bool, int, str]":
+    """A theme's place among its section's: a `complete` one last, then most
+    open tasks first, ties by key."""
+    return (bool(theme.get("complete")), -open_tasks(theme), theme["key"])
+
+
 def in_page_order(model: dict[str, Any]) -> list[dict[str, Any]]:
     """The themes as a page's overview draws them: by the model's `sections`
-    in order, then those under none of them; within each, most open tasks
-    first, ties by key."""
-    rank = {s: i for i, s in enumerate(model["sections"])}
+    in order, then those under none of them; within each, by `rank`."""
+    order = {s: i for i, s in enumerate(model["sections"])}
     return sorted(
         model["themes"],
-        key=lambda t: (
-            rank.get(t.get("section") or "", len(rank)),
-            -open_tasks(t),
-            t["key"],
-        ),
+        key=lambda t: (order.get(t.get("section") or "", len(order)), *rank(t)),
     )
 
 
