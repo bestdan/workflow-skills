@@ -8,19 +8,17 @@ status: proposed
 co-review's CLI reviewers judge a diff without the repository around it, while
 the main agent reviews with the whole repo in reach. This design gives codex
 read-only access to a snapshot of the reviewed tree on a random half of runs,
-and measures whether its findings get more accurate. It is a randomized
-controlled trial with its protocol fixed here, before the first run.
+and measures whether the primary reconciler grades a smaller share of its
+findings `wrong`. Fix the protocol before the first assignment.
 
-It runs before the reconciler panel
-([`2026-12-06-reconciler-panel.md`](2026-12-06-reconciler-panel.md)), which
-reuses its snapshot and its `context` field, and which starts once this trial
-has finished so the panel measures stable reviewer inputs.
+The proposed reconciler panel follows this trial so it can reuse the snapshot
+and `context` field with stable reviewer inputs.
 
 ## Why
 
 The reviewer ledger (`~/.claude/co-review/findings.jsonl`, 797 runs and 5,338
-graded findings on 2026-12-06), cut by the run's `reconciler_model`, rows with
-n ≥ 15:
+graded findings through run timestamp 2026-12-06 15:05:26 UTC) gives the
+following selected comparisons by `reconciler_model`. Each row has n ≥ 15.
 
 | Reconciler                  | Reviewer        |    n | wrong | high |
 | --------------------------- | --------------- | ---: | ----: | ---: |
@@ -32,175 +30,222 @@ n ≥ 15:
 | claude-fable-5-2            | `claude` (main) |   46 |    2% |  15% |
 | gpt-6-astra (Codex session) | `codex`         |   19 |    0% |  79% |
 
-Counts are per source: a finding two reviewers raised counts once for each.
+A finding raised by two reviewers counts once in each reviewer’s row.
 
-The main agent's findings are graded far better than any CLI reviewer's. Two
-explanations fit, and the ledger cannot separate them:
+Under the Opus grader the main agent has the lowest wrong share among the
+reviewers shown. Two explanations fit the observation.
 
-- **Grader self-preference:** the reconciler runs on the main agent's model
-  and favours its family's findings. The reconciler panel tests this.
-- **Context advantage:** the main agent checks its premises against the
-  repository; the CLI reviewers are told `do not explore the filesystem`
-  (`skills/co-review/review_prompt.md`), and grok and crush run from an empty
-  directory. A reviewer that cannot read the caller of a function it flags
-  cannot know the flagged path is unreachable. This trial tests that.
+- **Grader self-preference.** The reconciler inherits the main session’s
+  model and may favor findings from its model family.
+- **Context advantage.** The main agent can check whether a caller reaches a
+  flagged path. The CLI rubric forbids filesystem exploration, and grok and
+  crush use dedicated working directories outside the repo.
 
-If repo access closes much of codex's gap, co-review gets better findings for
-free, and the panel's later comparison is not dominated by a context gap
-masquerading as grader bias.
+Random assignment isolates the effect of offering repo access to codex on
+these grades. The later panel can then compare graders on a stable input.
 
 ## Why the CLI reviewers are diff-only today
 
-| Reason                                                                                                                                               | Recorded in                                   | How the trial keeps it                                                      |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------- |
-| Memory-backed agents wander, and with no diff agy reviewed a stale prior conversation                                                                | `skills/co-review/SKILL.md`, the pointer note | The "no prior conversation or memory" clause stays; agy is not in the trial |
-| Agentic CLIs load hooks, MCP servers and project config from their working directory; SlowMist found two grok zero-day chains through planted config | `reviewers/grok.md`, `reviewers/crush.md`     | The snapshot strips agent-config paths; grok and crush stay diff-only       |
-| Cloud reviewers send what they read to their provider                                                                                                | `reviewers/grok.md`                           | Per-repo opt-in; `--post` (someone else's repo) is never in the trial       |
-| Each dispatch is an exact-match allow rule                                                                                                           | `references/permissions.md`                   | One new pointer string for codex, shipped with its rule                     |
+| Reason                                                                                | Recorded in                                   | How the trial keeps it                                                        |
+| ------------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------------------- |
+| Memory-backed agents wander, and with no diff agy reviewed a stale prior conversation | `skills/co-review/SKILL.md`, the pointer note | The prior-memory prohibition stays. Only codex is enrolled                    |
+| Grok and crush discover project configuration from their working directories          | `reviewers/grok.md`, `reviewers/crush.md`     | Use a confined snapshot reader. Grok and crush keep their existing dispatches |
+| Cloud reviewers send what they read to their provider                                 | `reviewers/grok.md`                           | Require operator opt-in per repo and exclude `--post`                         |
+| Each dispatch is an exact-match allow rule                                            | `references/permissions.md`                   | Verify the rule for each trial dispatch                                       |
 
-codex is the natural first subject: it is stateless, `--sandbox read-only`
-already allows it to read, and it already runs in the repository. Only the
-rubric's prose keeps it from reading today.
+The codex playbook pins `gpt-5.6-terra` and runs `codex exec --sandbox
+read-only` from the checkout. Both its exact-match pointer and the rubric on
+stdin forbid filesystem exploration. The current run record cannot tell us
+what project instructions the CLI loaded at startup.
 
 ## Machinery
 
 ### The snapshot
 
-A disposable copy of the tree the review judged, built by a new
-`scripts/co-review-snapshot.py`:
+The proposed `co-review-snapshot.py` builds a private, disposable directory
+of ordinary files. Export committed blobs from the exact reviewed head.
+A linked checkout exposes a `.git` pointer into the live repository, and
+checkout machinery can run hooks or filters before any paths are stripped.
 
-- `create`: `git worktree add --detach <dir> <head_sha>` under
-  `$HOME/src/worktrees/<repo>/.co-review-snapshots/<run_id>`, on the sandbox
-  write allowlist and outside every checkout. Under `--local`, the uncommitted
-  diff and untracked files are applied on top, so the snapshot is the tree the
-  reviewers were sent.
-- Agent-config paths are deleted from the copy: `.claude/`, `.codex/`,
-  `.grok/`, `.crush/`, `.agents/`, `.mcp.json`. `AGENTS.md` and `CLAUDE.md`
-  stay, as conventions a reviewer may read.
-- `remove`: `git worktree remove --force` and a prune, never `rm -rf`, so no
-  worktree entry is stranded. Step 8 calls it once the reconciler has returned.
+Under `--local`, freeze the input once. Capture HEAD and the final working
+bytes of tracked changes relative to **HEAD**, including staged and unstaged
+changes, renames and deletions. Include the same nonignored untracked paths
+collected for the local review. Derive the merge-base review diff and the
+snapshot from this capture, with the usual generated-file filtering on the
+reviewer diff. Applying that displayed diff to HEAD would replay committed
+changes. If the capture changes underneath the builder, discard it before
+dispatch. Read only regular files without traversing links or submodules.
 
-### The `context` field
+Apply the exposure policy to the final tree, including local additions. Omit
+Git metadata and agent configuration at every depth, including `.git`,
+`.claude`, `.codex`, `.agents`, `.grok`, `.crush`, `.mcp.json`,
+`crush.json`, `.crush.json`, `crushrc` and `.crushrc`. Launch from a neutral
+directory with trusted configuration and project instruction discovery off.
+Expose convention files such as `AGENTS.md` and `CLAUDE.md` only as data on
+an explicit read. The only reviewer file tool lists and reads ordinary files
+beneath this export. Enforce that boundary outside the model, with shell,
+project hooks and unapproved tools, including configured MCP servers, disabled. A read-only sandbox alone
+can still read unrelated files.
 
-Each reviewer row in `<run_id>.run.json` gains `context: "diff" | "repo"`,
-validated by `co-review-record.py`, plus `arm: "diff" | "repo" | null`, set
-only for a reviewer assigned by the trial. Rows written before the field read
-as `diff` for CLI reviewers and `repo` for `claude`, which is true of every run
-so far.
+The builder owns cleanup. Release the per-run export when its reader exits,
+including setup failure, timeout and cancellation. On restart, reclaim only
+expired exports owned by the builder after confirming no reader is active.
+Before enrollment, exercise both arms with the pinned CLI. Confirm a known
+file can be read only in treatment, an outside canary is inaccessible in
+both, local changes match the capture and interruption releases the export.
 
-### The treatment
+### Recording and dispatch
 
-A second codex dispatch variant, working directory the snapshot, whose pointer
-replaces "Do NOT explore the filesystem" with:
+Use a durable trial enrollment record keyed by `(host, run_id)`. The ordinary
+recorder appends a run and its findings **after** reconciliation, skips a
+duplicate key and can drop individual findings with unmapped labels. Writing
+a placeholder run through it would suppress the final grades. Join the two
+records after completion and retain the assignment even if recording fails.
+See [the recording contract](../../skills/co-review/references/recording.md)
+and [the recorder](../../scripts/co-review-record.py).
 
-> You may read files under the current directory to verify a finding's
-> premises. Do not run commands, write files, or retrieve any prior
-> conversation or memory.
+Add validated `arm` (assigned `diff` or `repo`, otherwise null) and `context`
+(access actually offered, `diff` or `repo`, null if never dispatched or
+unknown) to reviewer metadata. Historical rows have no measured context or
+assignment. A successful treatment dispatch counts as offered even when codex
+chooses to make zero reads.
 
-Everything else is identical to the control dispatch: model pin
-(`gpt-5.6-terra`), sandbox flag, rubric, conventions, diff, timeout.
+Use the same neutral launch configuration, model pin, conventions, review
+criteria, diff bytes and deadline in both arms. Control receives the current
+diff-only instructions and no file reader. In treatment, change the access
+clause in **both** the pointer and the stdin rubric to permit the confined
+reader for premise checks. Keep the prohibitions on commands, writes and
+prior memory. Ship and verify the matching dispatch permission rules.
 
 ## Protocol
 
-| Element             | Value                                                                                                      |
-| ------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Unit                | One codex dispatch in one co-review run                                                                    |
-| Population          | Runs in a repo whose `.co-review.yml` carries `repo_access_trial: [codex]`, interactive and unattended     |
-| Excluded            | `--post`; `--reviewer-set cheap-single` runs without codex; runs where codex was skipped before assignment |
-| Arms                | `diff` (control, today's dispatch) and `repo` (treatment)                                                  |
-| Allocation          | 1:1, simple randomization                                                                                  |
-| Assignment          | `co-review-snapshot.py assign <run_id>`: the low bit of SHA-256 of `run_id` + a fixed trial salt           |
-| Assignment timing   | Before dispatch; written to the run record whatever happens next                                           |
-| Blinding            | The reconciler is told nothing of the trial; codex is not told it is in one                                |
-| Analysis population | Intent to treat: every assigned run, in its assigned arm, including timeouts and failures                  |
+Enroll interactive and unattended own-repo reviews where codex was selected
+and the primary reconciler uses `claude-opus-5-5`, the grader used for sizing.
+Require operator-controlled opt-in for sending the permitted source tree to
+the provider. Resolve `repo_access_trial: [codex]` outside the candidate
+checkout and reject repo-supplied consent. Exclude `--post`, runs without
+codex and pre-dispatch skips known before assignment. Freeze eligibility
+before revealing an arm.
 
-The assignment comes from a script, not an agent, so no agent can pick an arm
-for a diff it thinks suits it, and the hash makes it reproducible from the
-ledger alone.
+Allocate each eligible run independently with probability ½. The allocator
+atomically claims one of **570 slots total** across participating
+hosts and persists the run identity, order, reviewed input identity and arm
+before setup or dispatch. Use the low bit of the last digest byte of HMAC-SHA-256, keyed with a
+trial-specific random key, over the UTF-8 trial version, host and run ID
+separated by NUL bytes (1 assigns `repo`). Publish the key’s SHA-256 digest
+before enrollment and reveal the key for audit after closure.
+Mint the ID once per review and reuse its assignment on retry. An abandoned
+or failed assignment consumes its slot. Arm sizes can differ at closure.
 
-The reconciler's blinding is partial: a `repo`-arm finding may cite a file it
-read. That is part of the treatment, since a premise backed by a citation is
-what repo access is for, and the reconciler checks premises itself regardless
-of who claims to have.
+Keep the arm, command, snapshot path and read logs out of the reconciler's
+input. Preserve relative source citations and use the same neutral labels,
+access to the reviewed state and premise checks in both arms. A citation to
+an unchanged caller may reveal treatment or persuade the grader. The outcome
+therefore measures a change in reconciler grades, including the value it
+places on verifiable evidence. Independent factual accuracy would require a
+separate reference judgment.
 
 ### Outcomes
 
-**Primary:** the share of codex's findings that the primary reconciler grades
-`wrong`.
+Analyze by **assigned arm**, including setup failures, crossovers, timeouts
+and successful runs with zero findings. Count each deduplicated graded
+finding whose `sources` contains codex once, including shared findings.
 
-**Guardrails**, which can block adoption on their own:
+- **Primary** — total codex `wrong` grades divided by all codex grades in the
+  arm. A run producing no findings adds zero to both counts. Report the
+  denominator so a change in the mix of findings is visible.
+- **Useful yield** — total codex `high` grades divided by all assignments in
+  the arm. A verified empty run contributes zero highs.
+- **Operational failure** — assignments that fail setup, time out, are abandoned or
+  return no usable reviewer result divided by all assignments. Use one 15-minute
+  deadline in both modes, from assignment through setup to reviewer result.
+  Count each failed assignment once and record its reason separately.
+- **Secondary** — `not-applicable` and `out-of-scope` shares, findings and
+  `unique-high` per assignment, and p50 and p90 elapsed time to result or
+  failure. Report unmeasured durations and timeouts separately.
 
-- `high` findings per run (useful yield). Repo access must not buy accuracy by
-  saying less.
-- Timeout and failure rate, against the 15-minute bound unattended runs use.
-
-**Secondary**, reported, not decided on: `not-applicable` and `out-of-scope`
-shares, findings per run, `unique-high` per run, p50 and p90 `duration_s`.
+Verify that every assignment has a terminal disposition and every returned
+finding has a grade or a documented duplicate. Recover missing grades from
+the frozen inputs under the same blinded contract. Unresolved recording or
+grading loss is missing data. Report it by arm and withhold adoption if a
+decision metric cannot be reconstructed.
 
 ### Sample size
 
-From the ledger's codex runs under Opus (684 runs, 2026-10-18 to 2026-12-06):
-23% of codex findings are graded `wrong`; codex reports 1.07 findings per run,
-1.63 in runs with any; between-run clustering gives an intra-class correlation
-near 0.22, a design effect of about 1.14.
+In the dated ledger cut above, 171 of 732 codex findings under Opus were
+`wrong` (23.4%). For planning, restrict further to the specified codex model
+and count all dispatched attempts, including failures. From October 18 to the
+cutoff, 693 attempts produced 720 graded findings, 171 wrong. That is 1.04
+findings per attempt and 1.61 per nonempty run (448 runs).
 
-To detect a fall from 23% to 13% wrong (10 percentage points) at α = 0.05,
-two-sided, with 80% power: 227 findings per arm unclustered, 259 with the
-design effect, which is about **250 runs per arm, 500 in all**. At the last 30
-days' rate of 505 codex runs, that is about a month across opted-in repos.
+For 23% versus 13%, two-sided α = 0.05 and 80% power, the usual two-sample
+normal approximation needs 230.52 independent findings per arm. With
+`m` findings in a run, the finding-weighted cluster size is
+`Σm² / Σm = 1514 / 720 = 2.103`. The design effect for the pooled proportion
+is approximately `1 + ICC × (2.103 − 1)`. At ICC 0.22 this is 1.243, or 276
+assignments per arm. The one-way unequal-size ANOVA estimate on the nonempty
+runs is 0.251, giving 1.277 and 284 assignments per arm. Round to **570 total**
+for approximately 285 per arm. This calculation assumes similar yields and
+clustering across arms. [Unequal cluster sizes and design effects](https://pubmed.ncbi.nlm.nih.gov/16943232/)
 
-A smaller true effect will likely come back inconclusive; the trial is sized
-for an effect worth changing the default for.
+This powers the primary comparison alone. In the planning cohort, the
+per-attempt high count had SD 0.614. With equal true yields and 285 per arm,
+the standard error of their difference is about 0.051. A two-sided 95%
+lower bound would clear −0.1 only about half the time. In the 30 days before
+the cutoff the ledger contained 499 matching attempts across all repos.
+Calendar time depends on eligible, opted-in traffic.
 
-### Analysis
+### Analysis and safety look
 
-Run once, at the fixed sample size, by a new
-`co-review-stats.py --trial repo-access`:
+At closure, the proposed `co-review-stats.py --trial repo-access` reports
+each arm and the difference `repo − diff` for each metric. For the
+primary and yield intervals, bootstrap whole assignments within each arm,
+including zero-output runs, and recompute the pooled ratios each time. Use
+the same run resamples for secondary intervals. Use
+10,000 draws, seed 20261206, and the 2.5th and 97.5th percentiles. An arm
+with no graded findings has an undefined primary result and cannot pass.
+Report a 95% Newcombe score interval for the difference in failure proportions
+even when one arm has zero failures. Report repo-specific counts and repeat
+the primary comparison standardized to the overall enrolled repo mix where
+both arms have findings. Check sensitivity to repeat reviews of a PR by
+retaining the first enrolled review of each identifiable PR.
 
-- The primary difference in wrong rate (`repo` − `diff`), with a 95% interval
-  from a bootstrap that resamples runs, not findings.
-- A sensitivity analysis stratified by repo, since repos differ in base rates
-  and a month's mix may be uneven between arms.
-- Every guardrail and secondary outcome with its own run-clustered interval.
+Take one safety look at the first 50 **assignments in enrollment order** in
+each arm. Wait for their operational outcomes, including slow runs, and
+inspect only the observed failure proportions. If treatment exceeds control
+by more than 10 percentage points, pause enrollment, finish accounting for
+in-flight assignments and investigate. Resume the same cohort only after an
+external incident resolves with the frozen protocol intact. A protocol
+change closes the cohort. There is no interim efficacy decision.
 
-No interim look at the primary outcome. The one interim check is safety: if,
-after 50 runs per arm, the `repo` arm's timeout and failure rate exceeds the
-`diff` arm's by more than 10 percentage points, pause the trial and find out
-why.
+### Decision and freeze
 
-### Decision rule
+Adopt repo access for codex in opted-in repos only when all three hold:
 
-Adopt `repo` as codex's default when all three hold:
+1. The upper end of the primary 95% interval is below zero.
+2. The lower end of the 95% interval for high findings per assignment exceeds
+   −0.1.
+3. The **observed** increase in operational failures is at most 5 percentage
+   points. This operational threshold can pass while its interval includes a
+   larger increase.
 
-1. The wrong rate is lower, with the 95% interval excluding zero.
-2. `high` findings per run are not lower by more than 0.1 (lower interval bound
-   above −0.1).
-3. Timeout and failure rate is not higher by more than 5 percentage points.
+Otherwise retain the diff-only default. Report inconclusive results separately
+from evidence of harm. Publish the run accounting, arm estimates, intervals
+and decision as a dated record under `dev_docs/research/`.
 
-Otherwise keep `diff` and drop the variant. Either way the result is written up
-as a dated record under `dev_docs/research/`, and the design's status updated.
-
-### What may not change during the trial
-
-The codex model pin, the rubric (`review_prompt.md`), the reconciler contract,
-and the snapshot's strip list. A change to any of them splits the trial: record
-the date, and analyse the two periods separately. The reconciler panel does not
-start until the trial ends, so its shadow judges cannot affect this one.
+Before the first slot, version the eligibility, allocation and stopping rules,
+both CLI invocations and versions, reviewer and grader models, rubrics and
+conventions, diff and snapshot policy, tool permissions, shared deadline,
+grade mapping, analysis and thresholds. If a material change is required,
+close and report the interrupted cohort. Start any revised trial under a new
+version and sample target. Only a complete cohort under one frozen protocol
+can authorize adoption.
 
 ## After the trial
 
-- **If `repo` is adopted for codex:** the variant becomes codex's only dispatch
-  in opted-in repos, and agy becomes the next candidate, once a fresh session
-  with memory off is verified and recorded. agy would get its own trial, not a
-  stratum of this one, since its baseline and failure modes differ.
-- **Either way:** the reconciler panel starts, reusing the snapshot.
-
-## Not in this trial
-
-- **agy, copilot, grok, crush and devin.** agy needs the memory check first;
-  copilot auto-routes its model; grok, crush and devin are excluded for their
-  sandboxes (their files under `skills/co-review/reviewers/`).
-- **Changing the main agent's review.** Making it diff-only would equalize the
-  arms the other way, at the cost of the best reviewer's main strength.
-- **`--post`.** Someone else's repository is not sent to a provider beyond its
-  diff.
+Report which repos, modes and grader the result covers. If codex earns repo
+access, retain per-repo consent. The next candidate is agy, after verifying a
+fresh session with memory off. Its baseline and failure modes warrant a
+separate trial. Copilot, grok, crush, devin, the main agent and `--post` are
+outside this experiment. The reconciler panel can reuse the snapshot once
+the trial closes.
