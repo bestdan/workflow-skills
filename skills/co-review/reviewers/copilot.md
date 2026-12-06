@@ -6,7 +6,7 @@ Read the shared dispatch contract in [`../SKILL.md`](../SKILL.md) — single-she
 
 ## No pre-flight probe — catch failures from output
 
-Auth resolves from a token or the credential store — there is **no `auth status` subcommand**. `copilot` uses, in precedence order, `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, else the OS credential store written by `copilot login`. Unlike `agy`/`devin` there is **no cheap offline probe**, so co-review runs **no** pre-flight probe for it. Instead it fails **fast** (~1–2s) with a diagnostic first line, so catch that from its **captured output** (the invocation appends `2>&1` so stderr is folded in) — not its exit code, which is unreliable (an org-policy denial still exits `0`, observed on `1.0.68`). If the first line of output is an error (`Access denied by policy`, `not authenticated`/login errors) rather than a review, skip it (note it, never fatal).
+Auth resolves from a token or the credential store — there is **no `auth status` subcommand**. `copilot` uses, in precedence order, `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, else the OS credential store written by `copilot login`. Unlike `agy`/`devin` there is **no cheap offline probe**, so co-review runs **no** pre-flight probe for it. Instead it fails **fast** (~1–2s) with a diagnostic first line, so catch that from its **captured output** (the invocation appends `2>&1` so stderr is folded in) — not its exit code, which is unreliable (an org-policy denial still exits `0`, observed on `1.0.68`). `coreview-reviewer-gate.py classify copilot` reports an error first line (`Access denied by policy`, `not authenticated` and other login errors) as `failed class=auth`.
 
 ## Driving quirks (verified against `GitHub Copilot CLI 1.0.98`)
 

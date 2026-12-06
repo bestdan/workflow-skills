@@ -22,16 +22,16 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CRUSH_MD="$ROOT/skills/co-review/reviewers/crush.md"
+CRUSH_GATE="$ROOT/scripts/coreview-reviewer-gate.py"
 CRUSH_ASSET="$ROOT/skills/co-review/reviewers/assets/crush-readonly.json"
 
-# Read the pin out of crush.md rather than hardcoding it, so this test tracks
-# whatever reviewers/crush.md says today, not whatever version this script
-# was last edited against.
-PIN="$(grep -oE 'pinned \*\*`crush version v[0-9]+\.[0-9]+\.[0-9]+`\*\*' "$CRUSH_MD" \
+# Read the pin out of the gate script rather than hardcoding it, so this test
+# tracks the version co-review actually gates on, not whatever version this
+# script was last edited against.
+PIN="$(grep -oE '^CRUSH_VERSION = "crush version v[0-9]+\.[0-9]+\.[0-9]+"' "$CRUSH_GATE" \
   | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')"
 if [ -z "$PIN" ]; then
-  echo "test-crush-roster-live: FAIL — could not read the pinned version out of $CRUSH_MD" >&2
+  echo "test-crush-roster-live: FAIL — could not read CRUSH_VERSION out of $CRUSH_GATE" >&2
   exit 1
 fi
 
