@@ -562,12 +562,30 @@ class TestTitlePrs(SeamTestCase):
 
     def test_a_failed_probe_exits_4_not_1(self):
         """An empty stdout on a failed `gh` is no answer, not 'no PR'."""
-        for reply in (fail("HTTP 502"), (0, "not json", "")):
+        for reply in (fail("HTTP 502"), (0, "not json", ""), (0, '{"a": 1}', "")):
             with self.subTest(reply=reply):
                 self.stub(reply)
                 code, out, err = self.run_cli(["--identifier", "PRE-73"])
                 self.assertEqual((code, out), (4, ""))
                 self.assertIn("probe failed", err)
+
+    def test_gh_that_cannot_run_exits_4(self):
+        """A missing `gh` raises OSError; uncaught, Python would exit 1, 'none'."""
+
+        def boom(args):
+            raise FileNotFoundError("gh")
+
+        resolve.run_gh = boom
+        code, out, err = self.run_cli(["--identifier", "PRE-73"])
+        self.assertEqual((code, out), (4, ""))
+        self.assertIn("could not run gh", err)
+
+    def test_an_empty_identifier_is_a_usage_error_not_none(self):
+        for identifier in ("", "  "):
+            with self.subTest(identifier=identifier):
+                with self.assertRaises(SystemExit) as cm:
+                    self.run_cli(["--identifier", identifier])
+                self.assertEqual(cm.exception.code, 2)
 
     def test_repo_scopes_the_search(self):
         gh = self.stub(ok([]))

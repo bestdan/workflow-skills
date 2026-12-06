@@ -49,7 +49,7 @@ Usage:
 `linear-claim.md` and `jira-claim.md`: the open PRs whose title carries the
 identifier as a whole token (`identifier_in_title`). Its exit code is the
 contract -- 0 found (one `<number> <url>` per line), 1 none, 4 the probe failed
-(no answer, which is never "none"). Without `--repo`, `gh` searches the repo of
+(no answer, which is never "none"), 2 a usage error (argparse's exit). Without `--repo`, `gh` searches the repo of
 the current checkout.
 
 Output (stdout): a JSON array, one row per input issue, in input order:
@@ -480,7 +480,10 @@ def title_prs(identifier, repo=None):
     ]
     if repo:
         args += ["-R", repo]
-    rc, out, err = run_gh(args)
+    try:
+        rc, out, err = run_gh(args)
+    except OSError as exc:
+        return [], f"title probe could not run gh for {identifier}: {exc}"
     if rc != 0:
         return [], f"title probe failed for {identifier}: {err.strip()}"
     try:
@@ -497,7 +500,7 @@ def title_prs(identifier, repo=None):
 
 
 def cmd_title_prs(argv):
-    """Exit code is the contract: 0 found, 1 none, 4 no answer."""
+    """Exit code is the contract: 0 found, 1 none, 4 no answer, 2 usage."""
     ap = argparse.ArgumentParser(
         prog="linear-pr-resolve.py title-prs",
         description="Open PRs whose title carries the identifier as a whole token.",
@@ -507,7 +510,7 @@ def cmd_title_prs(argv):
     args = ap.parse_args(argv)
     identifier = args.identifier.strip()
     if not identifier:
-        die("title-prs: --identifier is empty")
+        ap.error("--identifier is empty")
     prs, err = title_prs(identifier, args.repo)
     if err:
         print(f"probe failed: {err}", file=sys.stderr)
