@@ -43,6 +43,15 @@ Usage:
   python3 linear-pr-resolve.py --config dev_docs/tasks/.task-config.yml \\
       --repo "$(gh repo view --json nameWithOwner --jq .nameWithOwner)" < issues.json
 
+  python3 linear-pr-resolve.py title-prs --identifier PRE-73 [--repo owner/name]
+
+`title-prs` is the claim pre-flight's open-PR-by-identifier check, run by both
+`linear-claim.md` and `jira-claim.md`: the open PRs whose title carries the
+identifier as a whole token (`identifier_in_title`). Its exit code is the
+contract -- 0 found (one `<number> <url>` per line), 1 none, 4 the probe failed
+(no answer, which is never "none"), 2 a usage error (argparse's exit).
+Without `--repo`, `gh` searches the repo of the current checkout.
+
 Output (stdout): a JSON array, one row per input issue, in input order:
 
   {"id", "identifier", "repo", "prs", "resolved_via", "state", "unresolved",
@@ -449,7 +458,85 @@ def resolve_issue(issue, repos, fallback_repo):
     }
 
 
+TITLE_PRS_LIMIT = 100
+
+
+def title_prs(identifier, repo=None):
+    """Open PRs whose title carries `identifier` as a whole token.
+
+    Returns (prs, error), each PR as {"number", "url"}. The same coarse search
+    and `identifier_in_title` post-filter as `probe_title`, restricted to open
+    PRs: the claim pre-flight asks "is work already in flight?", not "did it
+    merge?".
+    """
+    args = [
+        "pr",
+        "list",
+        "--state",
+        "open",
+        "--search",
+        f"{identifier} in:title",
+        "--json",
+        "number,url,title",
+        "--limit",
+        str(TITLE_PRS_LIMIT),
+    ]
+    if repo:
+        args += ["-R", repo]
+    try:
+        rc, out, err = run_gh(args)
+    except OSError as exc:
+        return [], f"title probe could not run gh for {identifier}: {exc}"
+    if rc != 0:
+        return [], f"title probe failed for {identifier}: {err.strip()}"
+    try:
+        hits = json.loads(out or "[]")
+    except json.JSONDecodeError as exc:
+        return [], f"title probe returned invalid JSON for {identifier}: {exc}"
+    if not isinstance(hits, list):
+        return [], f"title probe returned a non-array for {identifier}"
+    prs = [
+        {"number": h.get("number"), "url": h.get("url")}
+        for h in hits
+        if isinstance(h, dict) and identifier_in_title(identifier, h.get("title"))
+    ]
+    if not prs and len(hits) >= TITLE_PRS_LIMIT:
+        # A full page with no hit may have cut the hit off: no answer, not "none".
+        return (
+            [],
+            f"title probe for {identifier} filled its {TITLE_PRS_LIMIT}-row limit",
+        )
+    return prs, None
+
+
+def cmd_title_prs(argv):
+    """Exit code is the contract: 0 found, 1 none, 4 no answer, 2 usage."""
+    ap = argparse.ArgumentParser(
+        prog="linear-pr-resolve.py title-prs",
+        description="Open PRs whose title carries the identifier as a whole token.",
+    )
+    ap.add_argument("--identifier", required=True, help="e.g. PRE-73 or PROJ-45")
+    ap.add_argument("--repo", help="owner/name; defaults to the current checkout's")
+    args = ap.parse_args(argv)
+    identifier = args.identifier.strip()
+    if not identifier:
+        ap.error("--identifier is empty")
+    prs, err = title_prs(identifier, args.repo)
+    if err:
+        print(f"probe failed: {err}", file=sys.stderr)
+        return 4
+    if not prs:
+        return 1
+    for pr in prs:
+        print(f"{pr['number']} {pr['url']}")
+    return 0
+
+
 def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] == "title-prs":
+        return cmd_title_prs(argv[1:])
     ap = argparse.ArgumentParser(
         description="Resolve each in-flight Linear issue's PRs and classify its merge state."
     )
