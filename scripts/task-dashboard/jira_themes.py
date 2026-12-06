@@ -1,11 +1,10 @@
-"""The epic graph's initiative level: initiatives, their epics' summaries, and
-the epics the mirror cannot place under any initiative.
+"""The Jira adapter for the epic graph: initiatives as themes, their epics as
+works, and the epics the mirror cannot place under any initiative.
 
-dev_docs/designs/2026-11-30-epic-blocking-graph.md ("Initiative level" and
-"Semantics the builder must pin down") is the spec. build() reads a
-views.Mirror and returns a JSON-ready record that the page and the agent view
-both read; each epic's blocking graph comes from epic_graph.build().
-select() picks the initiative both open on.
+themes.py states the model every adapter returns; this module fills it from a
+views.Mirror. dev_docs/designs/2026-11-30-epic-blocking-graph.md ("Initiative
+level" and "Semantics the builder must pin down") is the spec for what the
+Jira levels hold. Each epic's blocking graph comes from epic_graph.build().
 
 An epic is placed under an initiative by its own `parent_key`, when that
 parent's type is Initiative. The sync's parent pass fetches each epic a
@@ -15,6 +14,10 @@ it lands in `unattached` with every other epic whose initiative is unknown.
 Ignored items stay in, flagged `ignored`, unlike views.epics(). Done children count only inside
 `sync.done_window_days`, judged by `resolution_date` (else
 `status_category_changed`); a done child with neither date is left out.
+
+A theme's `section` is the overview heading it sits under: the name of its
+Jira space when `[initiatives] spaces` lists that space, "Other spaces" when
+it lists others, and None when it lists none.
 """
 
 from datetime import datetime, timedelta
@@ -22,10 +25,13 @@ from typing import Any
 
 import epic_graph
 import score
+import themes
 import views
 
 EPIC = "Epic"
 INITIATIVE = "Initiative"
+TRACKER = "jira"
+OTHER_SPACES = "Other spaces"
 
 
 def build(m: views.Mirror) -> dict[str, Any]:
@@ -63,30 +69,36 @@ def build(m: views.Mirror) -> dict[str, Any]:
     for key, s in summaries.items():
         s["waits_on"] = _waits_on(m, key, children.get(key, []), epic_of, initiative_of)
 
-    initiatives = []
+    out = []
     for key in sorted(initiative_keys):
-        epics = [summaries[e] for e, i in initiative_of.items() if i == key]
-        initiatives.append({**_head(m, key, refs), "epics": _by_open_work(epics)})
+        works = [summaries[e] for e, i in initiative_of.items() if i == key]
+        out.append(
+            {
+                **_head(m, key, refs),
+                "tracker": TRACKER,
+                "section": _section(m.cfg["initiatives"], key),
+                "works": themes.by_open_work(works),
+            }
+        )
     unattached = [s for k, s in summaries.items() if k not in initiative_of]
     return {
         "done_window_days": window_days,
-        "initiatives": initiatives,
-        "unattached": {"count": len(unattached), "epics": _by_open_work(unattached)},
+        "themes": out,
+        "unattached": {
+            "count": len(unattached),
+            "works": themes.by_open_work(unattached),
+        },
     }
 
 
-def open_tasks(initiative: dict[str, Any]) -> int:
-    return sum(e["open"] for e in initiative["epics"])
-
-
-def select(model: dict[str, Any], key: "str | None" = None) -> "dict[str, Any] | None":
-    """The initiative a page's `?initiative=<key>` opens on: the one with that
-    key (None when the model has none), else the one with the most open epic
-    tasks, ties by key (None when there are no initiatives)."""
-    initiatives = model["initiatives"]
-    if key is not None:
-        return next((i for i in initiatives if i["key"] == key), None)
-    return min(initiatives, key=lambda i: (-open_tasks(i), i["key"]), default=None)
+def _section(cfg: dict[str, Any], key: str) -> "str | None":
+    spaces = cfg["spaces"]
+    if not spaces:
+        return None
+    space = key.split("-")[0]
+    if space not in spaces:
+        return OTHER_SPACES
+    return cfg["space_names"].get(space, space)
 
 
 def _parent_refs(m: views.Mirror) -> dict[str, dict[str, Any]]:
@@ -118,12 +130,17 @@ def _name(value: Any, field: str = "name") -> "str | None":
     return found if isinstance(found, str) and found else None
 
 
+def _url(m: views.Mirror, key: str) -> str:
+    return f"https://{m.cfg['jira']['site']}/browse/{key}"
+
+
 def _head(m: views.Mirror, key: str, refs: dict[str, dict[str, Any]]) -> dict:
     row = m.issues.get(key)
     if row is None:
         ref = refs[key]
         return {
             "key": key,
+            "url": _url(m, key),
             "summary": ref["summary"],
             "status": ref["status"],
             "status_category": ref["status_category"],
@@ -133,6 +150,7 @@ def _head(m: views.Mirror, key: str, refs: dict[str, dict[str, Any]]) -> dict:
         }
     return {
         "key": key,
+        "url": _url(m, key),
         "summary": row.get("summary"),
         "status": row.get("status_name"),
         "status_category": row.get("status_category"),
@@ -200,6 +218,10 @@ def _epic_summary(
     counts = graph["counts"]
     return {
         **_head(m, key, refs),
+        "ref": key,
+        "kind_label": "epic",
+        "lane": None,
+        "next": None,
         "total": len(tasks),
         "done": by_category["done"],
         "doing": by_category["indeterminate"],
@@ -249,7 +271,3 @@ def _waits_on(
             if other and other != epic and initiative_of.get(other) == initiative:
                 found.setdefault(other, set()).add(blocker)
     return [{"epic": e, "items": sorted(found[e])} for e in sorted(found)]
-
-
-def _by_open_work(epics: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return sorted(epics, key=lambda s: (-s["open"], s["key"]))
