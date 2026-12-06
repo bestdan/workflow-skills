@@ -140,7 +140,9 @@ one: an in-progress tint, and the PR's ref, readiness and link in the hover
 card. An open PR member that closes or names no node of its work becomes a node
 of its own. On GitHub that is a milestone PR whose closed issue the mirror does
 not hold, or a PR a design doc names directly. A Linear project's PRs (today's
-only members) mark the Linear issue whose key they carry.
+only members) mark each of its issues whose key they carry. One naming no issue
+the mirror holds (a triage issue, or one created since the last read) is a node
+of its own, as on GitHub.
 
 The marking is one tracker-neutral step (`workstream_prs.mark`), taking a map
 from node key to PRs. Each adapter builds the map its own way: the GitHub
@@ -154,7 +156,9 @@ Jira done count:
 
 - a milestone's card uses the `done` and `total` its workstream row already
   holds (`workstreams.build`, from the milestone's closed and open counts);
-- a Linear project's card uses its `progress`;
+- a Linear project's card uses its `progress`: its bar is the open issues the
+  mirror holds, with a done part sized so it is that share of the whole, and
+  the card says plainly that its graph shows only open issues from the mirror;
 - the graph and the ready / in progress / blocked counts still come from the
   mirrored nodes.
 

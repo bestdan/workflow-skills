@@ -496,7 +496,7 @@ def _epic_page(pg: _Page, group: dict[str, Any], e: dict[str, Any]) -> str:
         f'<h2 class="eg-epic ov-item"{_item(e)}>{_e(e["summary"] or key)} '
         f"{_ext(e['url'], _e(e['ref']), REF)}{status}{_lane_pill(e)}"
         f" {_ignore_button(key, e['ignored'], e['kind_label'])}</h2>"
-        f"{_counts(e, pg.window)}{_next(e)}{_graph(e)}"
+        f"{_counts(e, pg.window)}{_next(e)}{_limit(e)}{_graph(e)}"
     )
 
 
@@ -608,6 +608,15 @@ def _lane_pill(e: dict[str, Any]) -> str:
     )
 
 
+def _limit(e: dict[str, Any]) -> str:
+    """The work's `note`: what its graph cannot show, where the adapter
+    says (a Linear project's graph holds only the mirror's open issues)."""
+    text = e.get("note")
+    if not text:
+        return ""
+    return f'<div class="note eg-limit">{_e(text[:1].upper() + text[1:])}.</div>'
+
+
 def _next(e: dict[str, Any]) -> str:
     """The work's next action, or the status line standing in for one."""
     text = e.get("next")
@@ -679,6 +688,7 @@ def _card(
         counts = '<div class="note eg-none-yet">no tasks yet</div>'
     if e.get("progress"):
         counts += f'<div class="note eg-progress">{_e(e["progress"])}</div>'
+    counts += _limit(e)
     q = [key, e["summary"], e.get("lane_title"), e.get("next"), *waits]
     title = _work_link(e, to_epic, _e(e["summary"] or key), ' class="eg-title"')
     return (
