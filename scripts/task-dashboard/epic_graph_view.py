@@ -10,8 +10,9 @@ theme's own `url`, and every key it prints is that item's `ref`.
 
 With no parameters the page shows the theme cards, grouped under the model's
 `sections` in order, most open tasks first within each group, and a last
-catch-all card, titled by the model, holding the works no theme holds. `?initiative=<KEY>` (`none` for that last card) shows its
-epics, and `?epic=<KEY>` that epic's graph; each card links one level down.
+catch-all card, titled by the model, holding the works no theme holds.
+`?initiative=<KEY>` (`none` for that last card) shows its epics, and
+`?epic=<KEY>` that epic's graph; each card links one level down.
 
 Width is a task's story points when it has them and a fixed width otherwise.
 A box's corner shows the task's points, and ↓N, the open tasks it holds up,
@@ -562,7 +563,8 @@ def _graph(e: dict[str, Any]) -> str:
     attrs = f'class="eg-graph" data-epic="{_e(e["key"])}"'
     if not g["nodes"]:
         return f'<section {attrs}>{head}<p class="empty">No open tasks.</p></section>'
-    cards = "".join(hover_card(n, e["kind_label"]) for n in g["nodes"])
+    refs = {n["key"]: _ref(n) for n in g["nodes"]}
+    cards = "".join(hover_card(n, e["kind_label"], refs) for n in g["nodes"])
     return (
         f'<section {attrs}>{head}<div class="eg-scroll">{svg(g, e["tracker"])}</div>'
         f'<div class="eg-hcs">{cards}</div></section>'
@@ -577,9 +579,12 @@ def _day(value: Any) -> "str | None":
     return value[:10] if isinstance(value, str) and value else None
 
 
-def hover_card(n: dict[str, Any], work_label: str) -> str:
+def hover_card(
+    n: dict[str, Any], work_label: str, refs: "dict[str, str] | None" = None
+) -> str:
     """A task's hover card, hidden until its box is hovered or focused;
-    `work_label` names the work whose graph holds it.
+    `work_label` names the work whose graph holds it, and `refs` maps each
+    node's key in that graph to what the page calls it.
 
     Every value is escaped here; the page's script only shows and places it.
     """
@@ -609,7 +614,8 @@ def hover_card(n: dict[str, Any], work_label: str) -> str:
         _row(extra),
     ]
     if n["blockers"]:
-        rows.append(_row(["Blocked by: " + ", ".join(n["blockers"])]))
+        names = [(refs or {}).get(b, b) for b in n["blockers"]]
+        rows.append(_row(["Blocked by: " + ", ".join(names)]))
     rows.append(_row([f"Unlocks {n['unlocks']}"]))
     rows.append(_row(dates))
     if n["stub"]:

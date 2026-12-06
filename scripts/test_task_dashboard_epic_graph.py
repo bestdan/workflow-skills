@@ -976,7 +976,8 @@ class NeutralModel(unittest.TestCase):
         key = "https://github.com/o/r/issues/7"
         url = "https://github.com/o/r/issues/7#node"
         node = task(key, url=url, ref="o/r#7")
-        graph = epic_graph.build([node], [])
+        blocked = task("https://github.com/o/r/issues/8", ref="o/r#8")
+        graph = epic_graph.build([node, blocked], [(key, blocked["key"])])
         work = {
             "key": "ms:o/r/1",
             "ref": "o/r milestone 1",
@@ -988,8 +989,8 @@ class NeutralModel(unittest.TestCase):
             "priority": None,
             "ignored": False,
             "waits_on": [],
-            "total": 1, "done": 0, "doing": 0, "to_do": 1, "open": 1,
-            "ready": 1, "in_progress": 0, "blocked": 0,
+            "total": 2, "done": 0, "doing": 0, "to_do": 2, "open": 2,
+            "ready": 1, "in_progress": 0, "blocked": 1,
             "chain_depth": graph["chain_depth"], "cyclic": False,
             "graph": graph,
         }  # fmt: skip
@@ -1031,6 +1032,7 @@ class NeutralModel(unittest.TestCase):
         self.assertIn(f'<a href="{url}" target="_blank"', graph_page)
         self.assertIn('data-source="github"', graph_page)
         self.assertNotIn(f">{key}</text>", graph_page)
+        self.assertIn("Blocked by: o/r#7</div>", graph_page)
         self.assertIn(
             f'<a href="{work["url"]}" target="_blank" rel="noopener" class="ref">'
             "o/r milestone 1</a>",

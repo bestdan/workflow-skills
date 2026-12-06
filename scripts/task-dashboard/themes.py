@@ -19,8 +19,8 @@ name a page shows and `url` where it links; the key need not be either.
 `unattached` holds the works no theme holds, drawn as one more theme titled
 by its `summary`. `section` is the overview heading a theme sits under, and
 `sections` orders those headings; a theme in none of them goes last, under
-no heading. `work_label` names a theme's works ("epic"). This module imports nothing from
-the dashboard, so any module may import it at load time.
+no heading. `work_label` names a theme's works ("epic"). This module imports
+nothing from the dashboard, so any module may import it at load time.
 """
 
 from typing import Any
