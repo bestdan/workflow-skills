@@ -49,8 +49,8 @@ Usage:
 `linear-claim.md` and `jira-claim.md`: the open PRs whose title carries the
 identifier as a whole token (`identifier_in_title`). Its exit code is the
 contract -- 0 found (one `<number> <url>` per line), 1 none, 4 the probe failed
-(no answer, which is never "none"), 2 a usage error (argparse's exit). Without `--repo`, `gh` searches the repo of
-the current checkout.
+(no answer, which is never "none"), 2 a usage error (argparse's exit).
+Without `--repo`, `gh` searches the repo of the current checkout.
 
 Output (stdout): a JSON array, one row per input issue, in input order:
 
