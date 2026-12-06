@@ -23,8 +23,8 @@ total time, which is reported separately from live-report latency.
 
 The [reconciler panel](2026-12-06-reconciler-panel.md) follows this trial so
 it can reuse the snapshot and `context` field with stable reviewer inputs.
-This trial's exported snapshot, described below, supersedes the linked
-worktree the panel design describes for the shared `co-review-snapshot.py`.
+The panel builds its snapshot with the same `co-review-snapshot.py`, to the
+design below.
 
 ## Why
 
@@ -42,7 +42,10 @@ following selected comparisons by `reconciler_model`. Each row has n ≥ 15.
 | claude-fable-5-2            | `claude` (main) |   46 |    2% |  15% |
 | gpt-6-astra (Codex session) | `codex`         |   19 |    0% |  79% |
 
-A finding raised by two reviewers counts once in each reviewer’s row.
+A finding raised by two reviewers counts once in each reviewer’s row. The
+rows are observational and come from different PRs, repos and periods. The
+gpt-6-astra row comes from Codex-driven sessions, where the reconciler shares
+the codex reviewer's model family, and has n = 19.
 
 Under the Opus grader the main agent has the lowest wrong share among the
 reviewers shown. Two explanations fit the observation.
@@ -90,9 +93,11 @@ dispatch. Read only regular files without traversing links or submodules.
 Apply the exposure policy to the final tree, including local additions. Omit
 Git metadata and agent configuration at every depth, including `.git`,
 `.claude`, `.codex`, `.agents`, `.grok`, `.crush`, `.mcp.json`,
-`crush.json`, `.crush.json`, `crushrc` and `.crushrc`. Launch from a neutral
-directory with trusted configuration and project instruction discovery off.
-Expose convention files such as `AGENTS.md` and `CLAUDE.md` only as data on
+`crush.json`, `.crush.json`, `crushrc`, `.crushrc`, `.antigravity`,
+`.antigravity-plugin`, `mcp_config.json` and `.gemini`. Launch from a neutral
+directory with trusted configuration, and with project instruction discovery
+off wherever the CLI can disable it. Agy cannot, so its marker test below
+substitutes. Expose convention files such as `AGENTS.md` and `CLAUDE.md` only as data on
 an explicit read. The only reviewer file tool lists and reads ordinary files
 beneath this export. Enforce that boundary outside the model, with shell,
 project hooks and unapproved tools, including configured MCP servers, disabled. A read-only sandbox alone
@@ -108,7 +113,11 @@ including setup failure, timeout and cancellation. On restart, reclaim only
 expired exports owned by the builder after confirming no reader is active.
 The grading reconcilers need the reviewed state after every reviewer export
 is gone. When every child of a review is terminal, build one grader export
-from the same frozen capture under the same exposure policy. Release it when
+from the same frozen capture under the base exposure policy above, without
+any agy-only exclusions. Graders then cannot read omitted paths, while the
+live reconciler, reading the live checkout, can. Tag every input finding that
+cites an omitted path, report those findings per arm, and leave them out of
+the live-versus-base agreement measure. Release the grader export when
 grading finishes or the grading deadline passes. For missing-grade recovery,
 persist the capture itself (HEAD, the captured local bytes and their digest)
 so the export can be rebuilt on demand. A `--local` capture holds uncommitted
@@ -124,12 +133,13 @@ also read its private export. Preserve the file-input guard and the auth
 probe. Before enrolling agy, verify on the pinned CLI that neither arm can
 retrieve a marker from a preceding session or read a sibling reviewer’s input.
 `--add-dir` makes the export part of agy's workspace, and agy has no known
-flag that turns project discovery off. Its binary names candidate
-project paths such as `.antigravity`, `.antigravity-plugin/`,
-`mcp_config.json`, `.gemini/` and `GEMINI.md`. Plant a marker instruction at
-each candidate inside an `--add-dir` export and confirm it never reaches the
-output. Exclude any path whose marker does reach the output.
-`AGENTS.md` stays readable as data only if its marker is not auto-loaded.
+flag that turns project discovery off. Its configuration and plugin paths
+are omitted by the exposure policy above. For instruction files that stay
+readable as data (`GEMINI.md`, `AGENTS.md` and `CLAUDE.md`, at any depth),
+plant a marker instruction in each inside an `--add-dir` export and confirm
+it never reaches the output. Omit any file whose marker does reach the output
+from agy's reviewer export only. Codex's export and the grader export keep
+it.
 Use a fresh session with memory disabled on every dispatch. Codex enrollment
 can start as soon as its own checks pass. [Agy dispatch contract](../../skills/co-review/reviewers/agy.md)
 
@@ -159,6 +169,26 @@ agy) to permit the confined reader for premise checks. Keep the prohibitions
 on commands, writes and prior memory. Ship and verify the matching dispatch permission rules.
 
 ## Protocol
+
+### Before enrollment
+
+Each gate is specified where linked. A reviewer's cohort starts only when all
+of its gates pass:
+
+- consent and opted-in repos, under [Protocol](#protocol);
+- the reservation store, or enrollment from a single host, under
+  [Protocol](#protocol);
+- the HMAC key commitment, under [Protocol](#protocol);
+- per-CLI arm, canary, capture and cleanup checks, under
+  [The snapshot](#the-snapshot);
+- concurrent dispatch and input isolation, under [Protocol](#protocol);
+- for agy, the session-memory, sibling-input and instruction-marker tests,
+  under [The snapshot](#the-snapshot);
+- the treatment dispatch permission rules, under
+  [Recording and dispatch](#recording-and-dispatch);
+- the versioned protocol, under [Decision and freeze](#decision-and-freeze).
+
+### Eligibility and assignment
 
 Enroll interactive and unattended own-repo reviews using the
 `claude-opus-5-5` reconciler. Determine eligibility separately for each
@@ -199,8 +229,10 @@ entries.
 
 After the grading runs below finish, append a separately labelled section to
 the user's review: each repo-access finding its swap run graded `high` that
-matches no finding in the live report by location and defect claim. Present
-these as judgment calls the user can accept, never as automatic fixes. Under
+matches no finding in the live report by location and defect claim. When
+codex and agy are both enrolled, match the survivors across their swap runs
+the same way and list each issue once, naming every reviewer that raised it.
+Present these as judgment calls the user can accept, never as automatic fixes. Under
 `--non-interactive`, record them as deferred judgment calls. Grading has
 already finished, so a fix the user accepts cannot reach any grade. The live
 report still appears as soon as it is ready. The appendix extends the run

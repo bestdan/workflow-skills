@@ -17,8 +17,9 @@ stay exactly as they are. Nothing here rotates the reconciler per run.
 
 The panel starts collecting only after the reviewer repo-access trial has
 finished, so it measures stable reviewer inputs. That
-[trial](2026-12-06-reviewer-repo-access-rct.md) runs codex and agy twice per
-enrolled review, with and without read-only repository access; while it runs,
+[trial](2026-12-06-reviewer-repo-access-rct.md) runs each enrolled reviewer
+(codex, agy or both) twice per review, with and without read-only repository
+access; while it runs,
 the reviewers' inputs are themselves the variable under test.
 
 ## Why
@@ -54,32 +55,26 @@ judge.
 ## The snapshot
 
 Judges check premises against the repository, but they run after step 10 has
-already changed the live tree. So step 8 builds a disposable copy of the
-reviewed tree: `git worktree add --detach` at `head_sha` under
-`$HOME/src/worktrees/<repo>/.co-review-snapshots/<run_id>`, with any
-uncommitted diff applied under `--local`, and agent-config paths (`.claude/`,
-`.codex/`, `.agents/`, `.mcp.json`) deleted so no judge's CLI loads project
-hooks or MCP servers. Read-only is each judge's own dispatch posture, the same
-as the reviewers' (`codex --sandbox read-only`, `agy --sandbox`, copilot with no
-write tool pre-approved), not a filesystem permission.
+already changed the live tree. So step 8 builds a disposable snapshot of the
+reviewed tree with `scripts/co-review-snapshot.py`, as the
+[repo-access trial specifies it](2026-12-06-reviewer-repo-access-rct.md#the-snapshot):
+an export of ordinary files from a frozen capture, under that design's
+exposure policy, read through its confined reader by judges launched from a
+neutral directory. Read-only is also each judge's own dispatch posture, the
+same as the reviewers' (`codex --sandbox read-only`, `agy --sandbox`, copilot
+with no write tool pre-approved).
 
-Deleting those paths means a judge cannot check a finding about a file under
-them, while the primary, reading the live tree, can. The runner tags each input
-finding that cites a deleted path, and the analysis drops those findings for
-the primary and every judge alike.
+The exposure policy omits paths, so a judge cannot check a finding about a
+file under them, while the primary, reading the live tree, can. The runner
+tags each input finding that cites an omitted path, and the analysis drops
+those findings for the primary and every judge alike.
 
-The runner removes the snapshot with `git worktree remove --force` and a prune,
-in a `finally` path. A runner killed mid-run still leaks its files, so step 8
-first sweeps every run's snapshot, bundle, meta file and agy input directory
-whose runner is no longer alive, by the runner's pid in its meta file.
-
-The repo-access trial needs the same snapshot. Its design replaces the linked
-worktree above with an export of ordinary files built from a frozen capture,
-because a linked checkout exposes `.git` and can run hooks or filters, and
-applying the displayed diff under `--local` replays committed changes. Build
-`scripts/co-review-snapshot.py` to
-[that design](2026-12-06-reviewer-repo-access-rct.md#the-snapshot), and reuse
-it here.
+The builder owns the export's cleanup, as in the trial design. The runner
+asks it to release the export once every judge has finished, failed or timed
+out. A runner killed mid-run still leaks its files, so step 8 first sweeps
+every run's bundle, meta file and agy input directory whose runner is no
+longer alive, by the runner's pid in its meta file, and has the builder
+reclaim that run's export.
 
 ## Finding IDs: the one change to the primary contract
 
@@ -131,8 +126,9 @@ Step 8 hands the snapshot to the runner along with the bundle.
 Step 8 starts it with the bundle, meta and snapshot paths; the script detaches
 itself, and step 8 moves on. It:
 
-1. dispatches each configured judge in parallel, working directory the
-   snapshot, each with its own timeout (default 15 minutes);
+1. dispatches each configured judge in parallel from a neutral working
+   directory, with the snapshot readable through the confined reader, each
+   with its own timeout (default 15 minutes);
 2. extracts the JSON array from each judge's stdout, validates every `inputs`
    ID against the bundle, and keeps a judge's array only if it covers every
    input finding exactly once;
@@ -142,8 +138,8 @@ itself, and step 8 moves on. It:
    model upgrade shows in the data. The `(host, run_id, judge)`
    idempotency key is checked once per judge, and that judge's rows are
    appended together under the same lock as the main ledger;
-4. removes the snapshot, the bundle, the meta file and the agy input
-   directory.
+4. removes the bundle, the meta file and the agy input directory, and asks
+   the snapshot builder to release the export.
 
 It never blocks or fails a review. A judge that times out, errors, or returns
 an array that fails validation writes one row per input finding with
