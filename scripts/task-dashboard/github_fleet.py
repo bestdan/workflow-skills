@@ -138,10 +138,10 @@ query($q: String!, $after: String) {
         labels(first: 20) { nodes { name } }
         milestone { number title }
         blocking(first: 50) {
-          nodes { url number state repository { nameWithOwner } }
+          nodes { url state }
         }
         blockedBy(first: 50) {
-          nodes { url number state repository { nameWithOwner } }
+          nodes { url state }
         }
       }
     }

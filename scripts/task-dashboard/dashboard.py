@@ -207,6 +207,16 @@ def build_parser(
         help="initiatives only: the initiative's key, as the page's ?initiative="
         " (default: the one with the most open epic tasks)",
     )
+    view_p.add_argument(
+        "--theme",
+        help="workstreams only: a theme's key (repo:<owner>/<name>); lists its"
+        " works' blocking graphs",
+    )
+    view_p.add_argument(
+        "--work",
+        help="workstreams only: a workstream id (ms:<owner>/<name>#<n> or"
+        " design:<owner>/<name>/<path>); lists its blocking graph",
+    )
     _paths(view_p)
     scopes_p = sub.add_parser(
         "scopes",
@@ -651,6 +661,8 @@ def cmd_view(args: argparse.Namespace) -> int:
             args.all,
             mode=args.mode,
             initiative=args.initiative,
+            theme=args.theme,
+            work=args.work,
         )
     except (agent_view.ViewError, include.IncludeError, fleet_now.ModeError) as exc:
         print(f"task-dashboard: {exc}", file=sys.stderr)

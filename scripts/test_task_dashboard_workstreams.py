@@ -34,7 +34,9 @@ import linear_api  # type: ignore[import-not-found]  # noqa: E402
 import sync  # type: ignore[import-not-found]  # noqa: E402
 import views  # type: ignore[import-not-found]  # noqa: E402
 import whynot  # type: ignore[import-not-found]  # noqa: E402
+import workstream_github  # type: ignore[import-not-found]  # noqa: E402
 import workstreams  # type: ignore[import-not-found]  # noqa: E402
+import overlay  # type: ignore[import-not-found]  # noqa: E402
 import test_task_dashboard_server as server_harness  # noqa: E402
 
 NOW = datetime(2026, 10, 25, 12, 0, tzinfo=timezone.utc)
@@ -53,12 +55,13 @@ def issue_url(n):
     return f"https://github.com/{REPO}/issues/{n}"
 
 
-def issue(n, *labels, milestone=None, title=None, updated=1):
+def issue(n, *labels, milestone=None, title=None, updated=1, blocked_by=()):
     return {
         "kind": "issue", "key": issue_url(n), "url": issue_url(n), "repo": REPO,
         "number": n, "title": title or f"issue {n}", "labels": list(labels),
         "milestone": {"number": milestone, "title": f"m{milestone}"} if milestone else None,
         "created": ts(30), "updated": ts(updated),
+        "blocked_by_keys": list(blocked_by) or None,
     }  # fmt: skip
 
 
@@ -664,6 +667,175 @@ class AgentViewTests(Case):
         names = re.findall(r'<a href="(/[a-z-]+)"', nav)
         self.assertEqual(names[names.index("/issues") + 1], "/workstreams")
         self.assertNotIn("/workstreams", views.nav("/board", config.DEFAULTS))
+
+
+# Milestone 7: issue 30 blocks 31 blocks 32, all open; 32 is also blocked by
+# 33 in milestone 8, and by an issue in a repo the mirror does not hold. The
+# milestone counts 4 open issues, so one is not in the mirror.
+OUTSIDE = "https://github.com/other/repo/issues/5"
+CHAIN_ROWS = ROWS + [
+    issue(30, "prio:1", "est:3", milestone=7),
+    issue(31, "status:3_started", milestone=7, blocked_by=[issue_url(30)]),
+    issue(
+        32, "blocked", milestone=7, blocked_by=[issue_url(31), issue_url(33), OUTSIDE]
+    ),
+    issue(33, milestone=8, title="the other milestone's issue"),
+]
+CHAIN_MILESTONES = MILESTONES + [
+    (7, "Chain", "approved: yes", 4, 2, 1),
+    (8, "Other", "approved: yes", 1, 0, 1),
+]
+MS7, MS8 = (workstreams.ms_id(REPO, n) for n in (7, 8))
+
+
+class GithubAdapterTests(Case):
+    """workstream_github.build: repos as themes, workstreams as works, open
+    issue members as the graph's nodes."""
+
+    def setUp(self):
+        super().setUp()
+        github_fleet.write(self.conn, CHAIN_ROWS, NOW)
+        self.cfg = fleet_cfg(enabled=True)
+        self.step(self.cfg, gh=FakeGh(CHAIN_MILESTONES))
+        self.model = workstream_github.build(self.conn, self.cfg, NOW)
+
+    def work(self, key):
+        found = workstream_github.find_work(self.model, key)
+        assert found, key
+        return found[1]
+
+    def test_a_theme_per_repo_holding_its_milestones_and_design_docs(self):
+        [theme] = self.model["themes"]
+        self.assertEqual(
+            {k: theme[k] for k in ("key", "ref", "url", "tracker", "section",
+                                   "theme_label", "work_label")},
+            {"key": "repo:acme/widgets", "ref": REPO,
+             "url": f"https://github.com/{REPO}", "tracker": "github",
+             "section": "GitHub", "theme_label": "repo",
+             "work_label": "workstream"},
+        )  # fmt: skip
+        self.assertEqual(self.model["sections"], ["GitHub"])
+        self.assertEqual(self.model["theme_label"], "repo")
+        kinds = {w["key"]: w["kind_label"] for w in theme["works"]}
+        self.assertEqual(kinds[MS7], "milestone")
+        # The design doc that folds into no milestone is a work of its own;
+        # Linear projects are not this adapter's.
+        self.assertEqual(kinds[DOC], "design doc")
+        self.assertFalse([k for k in kinds if k.startswith("linear:")])
+
+    def test_a_three_issue_chain_is_three_levels(self):
+        ms7 = self.work(MS7)
+        graph = ms7["graph"]
+        a, b, c = issue_url(30), issue_url(31), issue_url(32)
+        nodes = {n["key"]: n for n in graph["nodes"]}
+        self.assertEqual(len(graph["rows"]), 3)
+        self.assertEqual([nodes[k]["row"] for k in (a, b, c)], [0, 1, 2])
+        self.assertEqual([nodes[k]["internal_depth"] for k in (a, b, c)], [0, 1, 2])
+        # chain_depth counts the chain's levels, as a Jira epic's does.
+        self.assertEqual(ms7["chain_depth"], 3)
+        self.assertEqual(
+            (nodes[a]["state"], nodes[b]["state"], nodes[c]["state"]),
+            ("ready", "blocked", "blocked"),
+        )
+        self.assertEqual(
+            (
+                nodes[a]["ref"],
+                nodes[a]["url"],
+                nodes[a]["points"],
+                nodes[a]["priority"],
+            ),
+            (f"{REPO}#30", a, 3, "High"),
+        )
+        self.assertEqual(nodes[b]["status_category"], "indeterminate")
+
+    def test_blockers_outside_the_work_are_stubs_named_by_ref(self):
+        nodes = {n["key"]: n for n in self.work(MS7)["graph"]["nodes"]}
+        self.assertTrue(nodes[issue_url(33)]["stub"])
+        self.assertEqual(nodes[issue_url(33)]["summary"], "the other milestone's issue")
+        self.assertEqual(nodes[issue_url(33)]["ref"], f"{REPO}#33")
+        self.assertTrue(nodes[OUTSIDE]["stub"])
+        self.assertEqual((nodes[OUTSIDE]["ref"], nodes[OUTSIDE]["url"]),
+                         ("other/repo#5", OUTSIDE))  # fmt: skip
+
+    def test_counts_come_from_the_row_and_say_what_the_graph_could_not_place(self):
+        ms7 = self.work(MS7)
+        self.assertEqual(
+            {k: ms7[k] for k in ("total", "done", "doing", "to_do", "open", "unplaced",
+                                 "ready", "in_progress", "blocked")},
+            {"total": 6, "done": 2, "doing": 1, "to_do": 3, "open": 3, "unplaced": 1,
+             "ready": 1, "in_progress": 0, "blocked": 2},
+        )  # fmt: skip
+        self.assertEqual(ms7["graph"]["counts"]["done"], 0)
+
+    def test_waits_on_names_the_other_work_and_its_blockers_by_ref(self):
+        self.assertEqual(
+            self.work(MS7)["waits_on"],
+            [{"epic": MS8, "items": [issue_url(33)], "epic_ref": "Other",
+              "item_refs": [f"{REPO}#33"]}],
+        )  # fmt: skip
+        self.assertEqual(self.work(MS8)["waits_on"], [])
+
+    def test_lane_and_next_are_the_workstream_cards(self):
+        ms5 = self.work(MS5)
+        self.assertEqual((ms5["lane"], ms5["next"], ms5["todo"]),
+                         ("stalled", "no activity for 20d", False))  # fmt: skip
+        ms4 = self.work(MS4)
+        self.assertEqual(ms4["lane"], "planned")
+        self.assertTrue(ms4["todo"])
+        self.assertIn("approve the milestone", ms4["next"])
+
+    def test_ignores_hold_under_the_tracker_and_the_lane_cards_item(self):
+        overlay.apply(self.conn, "ignore", {"source": [workstreams.KIND], "key": [MS4]})
+        overlay.apply(
+            self.conn, "ignore", {"source": ["github"], "key": [issue_url(30)]}
+        )
+        self.model = workstream_github.build(self.conn, self.cfg, NOW)
+        self.assertTrue(self.work(MS4)["ignored"])
+        nodes = {n["key"]: n for n in self.work(MS7)["graph"]["nodes"]}
+        self.assertTrue(nodes[issue_url(30)]["ignored"])
+
+    def test_empty_until_the_step_has_run(self):
+        conn = db.connect(Path(self.tmp.name) / "fresh.db")
+        self.addCleanup(conn.close)
+        model = workstream_github.build(conn, self.cfg, NOW)
+        self.assertEqual((model["themes"], model["sections"]), ([], []))
+
+    def test_view_workstreams_theme_and_work_levels(self):
+        doc = agent_view.build(self.conn, self.cfg, "workstreams", NOW, work=MS7)
+        [lane] = doc["lanes"]
+        self.assertEqual((lane["id"], lane["work"]["chain_depth"]), (MS7, 3))
+        self.assertNotIn("graph", lane["work"])
+        self.assertEqual(len(lane["levels"]), 3)
+        self.assertEqual(lane["levels"][2], [issue_url(32)])
+        a = next(i for i in lane["items"] if i["key"] == issue_url(30))
+        self.assertEqual(
+            (a["source"], a["kind"], a["ref"], a["url"], a["state"], a["level"]),
+            ("github", "issue", f"{REPO}#30", issue_url(30), "ready", 0),
+        )
+        self.assertEqual(doc["notes"]["theme"]["key"], "repo:acme/widgets")
+        self.assertEqual(doc["notes"]["work"]["key"], MS7)
+        doc = agent_view.build(
+            self.conn, self.cfg, "workstreams", NOW, theme="repo:acme/widgets"
+        )
+        self.assertIn(MS7, [lane["id"] for lane in doc["lanes"]])
+        self.assertNotIn("work", doc["notes"])
+        for bad in ({"work": "ms:acme/widgets#99"}, {"theme": "repo:nope/nope"},
+                    {"theme": "repo:nope/nope", "work": MS7}):  # fmt: skip
+            with self.assertRaises(agent_view.ViewError):
+                agent_view.build(self.conn, self.cfg, "workstreams", NOW, **bad)
+
+    def test_view_workstreams_default_keeps_the_lanes_and_adds_the_themes(self):
+        doc = agent_view.build(self.conn, self.cfg, "workstreams", NOW)
+        self.assertIn("stalled", [lane["id"] for lane in doc["lanes"]])
+        # Linear projects keep their lane items until their adapter lands.
+        keys = {i["key"] for lane in doc["lanes"] for i in lane["items"]}
+        self.assertIn(P1, keys)
+        [theme] = doc["notes"]["themes"]
+        self.assertEqual(theme["key"], "repo:acme/widgets")
+        ms7 = next(w for w in theme["works"] if w["key"] == MS7)
+        self.assertNotIn("graph", ms7)
+        # Issue 31 is started, so the milestone is in progress.
+        self.assertEqual((ms7["lane"], ms7["unplaced"]), ("in-progress", 1))
 
 
 class ServerTests(server_harness.ServerCase):
