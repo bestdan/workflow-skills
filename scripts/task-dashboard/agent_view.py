@@ -38,6 +38,17 @@ count from today); and in Plan `plan`, the live plan less its entries, with
 `counts` of its entries per state, or null when none is live, and then
 `no_plan`, the page's line saying so and how to make one.
 
+`workstreams` lists the Workstreams lanes, each workstream an item, as the
+page does. Its `notes` add the GitHub model (workstream_github.py, in
+themes.py's shape): `themes`, each repo with its works' summaries (counts,
+`lane`, `next`, `unplaced`, `chain_depth`, `waits_on`) but no graph, and
+`sections` and `done_window_days`. `theme` (a theme's key, `repo:<owner>/
+<name>`) instead lists that theme's works, each a lane carrying its `work`
+summary and `levels`, its items the graph's nodes as `initiatives` lists them;
+`work` (a workstream id, `ms:<repo>#<n>` or `design:<repo>/<path>`) lists only
+that work. `notes` then carry the `theme` and, for `work`, the `work`.
+Linear projects are only in the lanes.
+
 `initiatives` is one initiative's epics (jira_themes.py): the one
 `initiative` names, else the one with the most open epic tasks. Each epic is a
 lane, largest open work first, carrying its `epic` summary (counts, chain
@@ -69,6 +80,7 @@ import sync
 import themes
 import view_model
 import views
+import workstream_github
 import workstreams
 
 SCHEMA_VERSION = 1
@@ -432,12 +444,79 @@ def _issues(ctx: "Ctx") -> list[dict[str, Any]]:
 
 def _workstreams(ctx: "Ctx") -> list[dict[str, Any]]:
     tab = workstreams.lanes(ctx.conn, ctx.cfg, ctx.now)
-    ctx.notes["workstreams_synced"] = tab.synced
-    ctx.notes["linear"] = tab.linear
-    return [
-        _lane(lane, ctx.inc, lambda c, lid: workstream_item(c, lid, ctx.now))
-        for lane in tab.lanes
+    model = workstream_github.build(ctx.conn, ctx.cfg, ctx.now)
+    ctx.notes.update(
+        workstreams_synced=tab.synced,
+        linear=tab.linear,
+        sections=model["sections"],
+        themes=[
+            {**_head(t), "open": themes.open_tasks(t),
+             "works": [_summary(w) for w in t["works"]]}
+            for t in model["themes"]
+        ],
+        done_window_days=model["done_window_days"],
+    )  # fmt: skip
+    if ctx.theme is None and ctx.work is None:
+        return [
+            _lane(lane, ctx.inc, lambda c, lid: workstream_item(c, lid, ctx.now))
+            for lane in tab.lanes
+        ]
+    theme, works = _chosen_works(model, ctx.theme, ctx.work)
+    ctx.notes["theme"] = _head(theme)
+    if ctx.work is not None:
+        ctx.notes["work"] = _summary(works[0])
+    out = [_work_lane(w) for w in works]
+    if not ctx.inc.shows(workstreams.KIND):
+        return _one_off_lane("workstreams", "Workstreams", out)
+    return out
+
+
+def _head(theme: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in theme.items() if k != "works"}
+
+
+def _chosen_works(
+    model: dict[str, Any], theme_key: "str | None", work_key: "str | None"
+) -> "tuple[dict[str, Any], list[dict[str, Any]]]":
+    """The theme `--theme` names and its works, or the theme holding the one
+    work `--work` names; ViewError for a key the model has none of."""
+    known = ", ".join(t["key"] for t in model["themes"]) or "none"
+    if work_key is not None:
+        found = workstream_github.find_work(model, work_key)
+        if found is None:
+            works = [w["key"] for t in model["themes"] for w in t["works"]]
+            raise ViewError(
+                f"no work {work_key!r} in the mirror; works:"
+                f" {', '.join(works) or 'none'}"
+            )
+        theme, work = found
+        if theme_key is not None and theme["key"] != theme_key:
+            raise ViewError(
+                f"work {work_key!r} is in {theme['key']!r}, not {theme_key!r}"
+            )
+        return theme, [work]
+    chosen = themes.select(model, theme_key)
+    if chosen is None:
+        raise ViewError(f"no theme {theme_key!r} in the mirror; themes: {known}")
+    return chosen, chosen["works"]
+
+
+def _work_lane(work: dict[str, Any]) -> dict[str, Any]:
+    """One work as a lane: its open issues and outside blockers as items."""
+    graph = work["graph"]
+    items = [
+        graph_item(n, work["key"], work["tracker"], "issue") for n in graph["nodes"]
     ]
+    return {
+        "id": work["key"],
+        "title": work.get("summary") or work["key"],
+        "count": len(items),
+        "off": False,
+        "items": items,
+        "_off": [],
+        "work": _summary(work),
+        "levels": graph["rows"],
+    }
 
 
 def _jira_lanes(ctx: "Ctx", lanes: list[view_model.Lane]) -> list[dict[str, Any]]:
@@ -488,14 +567,18 @@ def _board(ctx: "Ctx") -> list[dict[str, Any]]:
     return out
 
 
-def graph_item(cfg: dict[str, Any], node: dict, lane: str) -> Item:
+def graph_item(
+    node: dict, lane: str, source: str = "jira", kind: str = "ticket"
+) -> Item:
+    """A graph node (epic_graph.build) as an item of `source`'s `kind`; its
+    ref and link are the node's own."""
     state = node["state"]
     meta = [node.get("status"), state.replace("_", " ")]
     if node["unlocks"]:
         meta.append(f"unlocks {node['unlocks']}")
     return _item(
-        ("jira", node["key"]), "ticket", lane, node.get("summary") or "",
-        ref=node["key"], url=_jira_url(cfg, node["key"]), evidence=state,
+        (source, node["key"]), kind, lane, node.get("summary") or "",
+        ref=node.get("ref") or node["key"], url=node.get("url"), evidence=state,
         why=" · ".join(str(v) for v in meta if v),
         state=state, status=node.get("status"), priority=node.get("priority"),
         points=node.get("points"), depth=node["depth"], level=node["row"],
@@ -533,7 +616,7 @@ def _epic_graph(ctx: "Ctx") -> list[dict[str, Any]]:
     out = []
     for epic in chosen["works"] if chosen else []:
         graph = epic["graph"]
-        items = [graph_item(ctx.cfg, n, epic["key"]) for n in graph["nodes"]]
+        items = [graph_item(n, epic["key"]) for n in graph["nodes"]]
         out.append(
             {
                 "id": epic["key"],
@@ -576,11 +659,14 @@ class Ctx:
         show_all: bool,
         mode: "str | None" = None,
         initiative: "str | None" = None,
+        theme: "str | None" = None,
+        work: "str | None" = None,
     ) -> None:
         self.conn, self.cfg, self.now, self.inc = conn, cfg, now, inc
         self.show_all = show_all
         self.mode = mode
         self.initiative = initiative
+        self.theme, self.work = theme, work
         self.ov = overlay.load(conn)
         self.reason = _reason(self.ov, inc, now)
         self.notes: dict[str, Any] = {}
@@ -647,16 +733,19 @@ def build(
     show_all: bool = False,
     mode: "str | None" = None,
     initiative: "str | None" = None,
+    theme: "str | None" = None,
+    work: "str | None" = None,
 ) -> dict[str, Any]:
-    """The view's document. Raises ViewError for a view the nav leaves out or
-    an `initiative` the mirror has none of (only initiatives reads it), and
+    """The view's document. Raises ViewError for a view the nav leaves out,
+    an `initiative` the mirror has none of (only initiatives reads it), or a
+    `theme` or `work` it has none of (only workstreams reads them), and
     fleet_now.ModeError for an unknown `mode`, which only Now reads."""
     if view not in available(cfg):
         raise ViewError(
             f"no view {view!r} on this instance; views: {', '.join(available(cfg))}"
         )
     inc = inc or include.everything(view)
-    ctx = Ctx(conn, cfg, now, inc, show_all, mode, initiative)
+    ctx = Ctx(conn, cfg, now, inc, show_all, mode, initiative, theme, work)
     lanes = BUILDERS[view](ctx)
     for lane in lanes:
         off = lane.pop("_off")

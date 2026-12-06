@@ -35,10 +35,12 @@ import lane_tabs  # type: ignore[import-not-found]  # noqa: E402
 import overlay  # type: ignore[import-not-found]  # noqa: E402
 import server  # type: ignore[import-not-found]  # noqa: E402
 import snapshot_adapter  # type: ignore[import-not-found]  # noqa: E402
+import sync  # type: ignore[import-not-found]  # noqa: E402
 import test_task_dashboard_fleet_now as now_fx  # noqa: E402
 import test_task_dashboard_needs as needs_fx  # noqa: E402
 import test_task_dashboard_fleet_views as stale_fx  # noqa: E402
 import test_task_dashboard_server as server_harness  # noqa: E402
+import test_task_dashboard_workstreams as ws_fx  # noqa: E402
 import views  # type: ignore[import-not-found]  # noqa: E402
 
 TAG = re.compile(r"<[a-zA-Z/!]")
@@ -640,6 +642,64 @@ class CliTests(Case):
         code, _, err = self.run_cli("view", "initiatives", "--initiative", "NOPE-1")
         self.assertEqual(code, 2)
         self.assertIn("no initiative 'NOPE-1'", err)
+
+
+class WorkstreamsCliTest(unittest.TestCase):
+    """`view workstreams --json --work <id>`: one milestone's blocking graph
+    (workstream_github.py) from the CLI."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.db_path = Path(self._td.name) / "d.db"
+        self.conn = conn = db.connect(self.db_path)
+        self.addCleanup(conn.close)
+        ws_fx.seed(conn)
+        github_fleet.write(conn, ws_fx.CHAIN_ROWS, ws_fx.NOW)
+        cfg = ws_fx.fleet_cfg()
+        sync.run_workstreams(
+            cfg, conn, ws_fx.NOW, runner=ws_fx.FakeGh(ws_fx.CHAIN_MILESTONES),
+            linear_runner=ws_fx.FakeLinear(), resolve_key=lambda: "unused",
+            clock=lambda: ws_fx.NOW,
+        )  # fmt: skip
+        self.cfg_path = Path(self._td.name) / "config.toml"
+        self.cfg_path.write_text(CONFIG_TOML + 'orgs = ["acme"]\n')
+        now = dashboard._now
+        dashboard._now = lambda: ws_fx.NOW
+        self.addCleanup(setattr, dashboard, "_now", now)
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = dashboard.main(
+                [*argv, "--db", str(self.db_path), "--config", str(self.cfg_path)]
+            )
+        return code, out.getvalue(), err.getvalue()
+
+    def test_work_lists_its_graph(self):
+        code, out, err = self.run_cli(
+            "view", "workstreams", "--json", "--work", ws_fx.MS7
+        )
+        self.assertEqual((code, err), (0, ""))
+        doc = json.loads(out)
+        [lane] = doc["lanes"]
+        self.assertEqual(lane["id"], ws_fx.MS7)
+        self.assertEqual(lane["work"]["chain_depth"], 3)
+        self.assertEqual(len(lane["levels"]), 3)
+        refs = {i["ref"] for i in lane["items"] if not i["stub"]}
+        self.assertEqual(refs, {f"{ws_fx.REPO}#{n}" for n in (30, 31, 32)})
+        self.assertEqual(doc["notes"]["theme"]["key"], f"repo:{ws_fx.REPO}")
+        self.assertFalse(TAG.search(out))
+
+    def test_theme_lists_its_works_and_an_unknown_work_exits_2(self):
+        code, out, _ = self.run_cli(
+            "view", "workstreams", "--json", "--theme", f"repo:{ws_fx.REPO}"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(ws_fx.MS7, [lane["id"] for lane in json.loads(out)["lanes"]])
+        code, _, err = self.run_cli("view", "workstreams", "--work", "ms:nope#1")
+        self.assertEqual(code, 2)
+        self.assertIn("no work 'ms:nope#1'", err)
 
 
 class ServerMessageTest(server_harness.ServerCase):

@@ -382,7 +382,15 @@ class Initiatives(unittest.TestCase):
 
     def test_cross_epic_blocker_names_the_blocking_epic(self):
         self.assertEqual(
-            self.epic("EP-2")["waits_on"], [{"epic": "EP-1", "items": ["T-1"]}]
+            self.epic("EP-2")["waits_on"],
+            [
+                {
+                    "epic": "EP-1",
+                    "items": ["T-1"],
+                    "epic_ref": "EP-1",
+                    "item_refs": ["T-1"],
+                }
+            ],
         )
         self.assertEqual(self.epic("EP-1")["waits_on"], [])
         self.assertEqual(self.epic("EP-2")["blocked"], 1)
@@ -988,7 +996,10 @@ class NeutralModel(unittest.TestCase):
             "status": "open",
             "priority": None,
             "ignored": False,
-            "waits_on": [],
+            "waits_on": [
+                {"epic": "ms:o/r/2", "items": ["https://github.com/o/r/issues/9"],
+                 "epic_ref": "Second milestone", "item_refs": ["o/r#9"]},
+            ],
             "total": 2, "done": 0, "doing": 0, "to_do": 2, "open": 2,
             "ready": 1, "in_progress": 0, "blocked": 1,
             "chain_depth": graph["chain_depth"], "cyclic": False,
@@ -1000,6 +1011,7 @@ class NeutralModel(unittest.TestCase):
             "url": "https://github.com/o/r",
             "tracker": "github",
             "section": "GitHub",
+            "theme_label": "repo",
             "work_label": "milestone",
             "summary": "o/r",
             "status": None,
@@ -1010,6 +1022,7 @@ class NeutralModel(unittest.TestCase):
         model = {
             "done_window_days": 14,
             "sections": ["GitHub"],
+            "theme_label": "repo",
             "themes": [theme],
             "unattached": {
                 "summary": "No repo",
@@ -1047,6 +1060,21 @@ class NeutralModel(unittest.TestCase):
         )
         self.assertIn('title="1 milestone"', overview)
         self.assertNotIn("browse", overview + graph_page)
+        # The theme's words are the model's, and a waits-on warning prints
+        # refs, never the keys behind them.
+        self.assertIn(">All repos</a> › ", graph_page)
+        self.assertIn("waits on o/r#9 (Second milestone)", graph_page)
+        self.assertNotIn("issues/9", graph_page)
+        theme_page = page(initiative=theme["key"])
+        self.assertIn(">← All repos</a>", theme_page)
+        self.assertIn('title="Hide this repo and everything under it"', theme_page)
+        self.assertIn(
+            "No repo github:o/x in the mirror.", page(initiative="github:o/x")
+        )
+        self.assertNotIn(
+            "initiative",
+            overview.replace("?initiative=", "").replace("data-initiative=", ""),
+        )
 
 
 class Snapshot(unittest.TestCase):

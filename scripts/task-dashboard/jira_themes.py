@@ -33,7 +33,8 @@ EPIC = "Epic"
 INITIATIVE = "Initiative"
 TRACKER = "jira"
 OTHER_SPACES = "Other spaces"
-# What a theme's works are called, and the catch-all theme's words.
+# What a theme and its works are called, and the catch-all theme's words.
+THEME_LABEL = "initiative"
 WORK_LABEL = "epic"
 UNATTACHED = "No initiative"
 UNATTACHED_NOTE = "epics the mirror places under no initiative"
@@ -81,6 +82,7 @@ def build(m: views.Mirror) -> dict[str, Any]:
             {
                 **_head(m, key, refs),
                 "section": _section(m.cfg["initiatives"], key),
+                "theme_label": THEME_LABEL,
                 "work_label": WORK_LABEL,
                 "works": themes.by_open_work(works),
             }
@@ -89,6 +91,7 @@ def build(m: views.Mirror) -> dict[str, Any]:
     return {
         "done_window_days": window_days,
         "sections": _sections(m.cfg["initiatives"]),
+        "theme_label": THEME_LABEL,
         "themes": out,
         "unattached": {
             "summary": UNATTACHED,
@@ -283,7 +286,8 @@ def _waits_on(
     initiative_of: dict[str, str],
 ) -> list[dict[str, Any]]:
     """Other epics of the same initiative holding an open blocker of an open
-    item in this one, each with the blocking items."""
+    item in this one, each with the blocking items. A Jira key is its own
+    ref, so `epic_ref` and `item_refs` repeat the keys."""
     initiative = initiative_of.get(epic)
     if initiative is None:
         return []
@@ -295,4 +299,12 @@ def _waits_on(
             other = epic_of.get(blocker)
             if other and other != epic and initiative_of.get(other) == initiative:
                 found.setdefault(other, set()).add(blocker)
-    return [{"epic": e, "items": sorted(found[e])} for e in sorted(found)]
+    return [
+        {
+            "epic": e,
+            "items": sorted(found[e]),
+            "epic_ref": e,
+            "item_refs": sorted(found[e]),
+        }
+        for e in sorted(found)
+    ]
