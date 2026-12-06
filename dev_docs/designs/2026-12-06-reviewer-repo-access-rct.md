@@ -5,11 +5,12 @@ status: proposed
 
 # Reviewer repo access: a randomized trial
 
-co-review's CLI reviewers judge a diff without the repository around it, while
-the main agent reviews with the whole repo in reach. This design gives codex
-read-only access to a snapshot of the reviewed tree on a random half of runs,
-and measures whether the primary reconciler grades a smaller share of its
-findings `wrong`. Fix the protocol before the first assignment.
+Only the codex CLI reviewer is randomized. In half of eligible runs, codex
+can read a snapshot of the reviewed repository. The main agent and other
+configured reviewers, including agy, use their usual inputs in both arms.
+We expect codex to discard more mistaken findings and preserve or increase
+its useful findings by checking callers and surrounding code. Those checks
+may take time and consume tokens. Measure both costs alongside the grades.
 
 The proposed reconciler panel follows this trial so it can reuse the snapshot
 and `context` field with stable reviewer inputs.
@@ -155,14 +156,28 @@ finding whose `sources` contains codex once, including shared findings.
   arm. A run producing no findings adds zero to both counts. Report the
   denominator so a change in the mix of findings is visible.
 - **Useful yield** — total codex `high` grades divided by all assignments in
-  the arm. A verified empty run contributes zero highs.
+  the arm. A verified empty run contributes zero highs. Report the change in
+  either direction. A reviewer can lower its wrong share by reporting fewer
+  findings overall, so the share alone cannot show how many useful findings
+  reach the user.
 - **Operational failure** — assignments that fail setup, time out, are abandoned or
   return no usable reviewer result divided by all assignments. Use one 15-minute
   deadline in both modes, from assignment through setup to reviewer result.
   Count each failed assignment once and record its reason separately.
-- **Secondary** — `not-applicable` and `out-of-scope` shares, findings and
-  `unique-high` per assignment, and p50 and p90 elapsed time to result or
-  failure. Report unmeasured durations and timeouts separately.
+- **Elapsed time** — compare median and 90th-percentile seconds for codex
+  from assignment through result or failure, including snapshot preparation.
+  Record preparation and CLI dispatch time separately. Also time co-review
+  from invocation to the first reconciled report, before user decisions or
+  fixes. Reviewers run in parallel, so extra codex time may add little to
+  the user's wait. Report timeouts, missing timings and runs that produced
+  no report separately.
+- **Token consumption** — compare mean input and output tokens per codex
+  assignment using CLI-reported usage summed over its model calls, including
+  any retries. Record cached input separately when available. Record a
+  verified pre-model failure as zero and missing usage as unknown. Give the
+  measured count per arm and label means based on partial coverage.
+- **Other secondary outcomes** — `not-applicable` and `out-of-scope` shares,
+  findings and `unique-high` per assignment.
 
 Verify that every assignment has a terminal disposition and every returned
 finding has a grade or a documented duplicate. Recover missing grades from
@@ -177,6 +192,11 @@ In the dated ledger cut above, 171 of 732 codex findings under Opus were
 and count all dispatched attempts, including failures. From October 18 to the
 cutoff, 693 attempts produced 720 graded findings, 171 wrong. That is 1.04
 findings per attempt and 1.61 per nonempty run (448 runs).
+
+Of the 678 attempts recorded as `ran`, 665 have a measured CLI duration.
+Their median was 39 seconds and their 90th percentile was 113 seconds. These
+historical values cover codex dispatch through return. The concurrent control
+arm supplies the comparison for both latency and token use.
 
 For 23% versus 13%, two-sided α = 0.05 and 80% power, the usual two-sample
 normal approximation needs 230.52 independent findings per arm. With
@@ -224,14 +244,17 @@ Adopt repo access for codex in opted-in repos only when all three hold:
 
 1. The upper end of the primary 95% interval is below zero.
 2. The lower end of the 95% interval for high findings per assignment exceeds
-   −0.1.
+   −0.1. One fewer high finding per ten reviews is the proposed maximum
+   tolerable loss. The expected effect is flat or positive.
 3. The **observed** increase in operational failures is at most 5 percentage
    points. This operational threshold can pass while its interval includes a
    larger increase.
 
 Otherwise retain the diff-only default. Report inconclusive results separately
 from evidence of harm. Publish the run accounting, arm estimates, intervals
-and decision as a dated record under `dev_docs/research/`.
+and decision as a dated record under `dev_docs/research/`. Report the
+additional seconds and tokens alongside the quality changes. The proposed
+rule sets no separate adoption threshold for either cost.
 
 Before the first slot, version the eligibility, allocation and stopping rules,
 both CLI invocations and versions, reviewer and grader models, rubrics and
