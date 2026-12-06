@@ -60,7 +60,7 @@ def mark(tasks: list[dict[str, Any]], prs_of: dict[str, list[dict]]) -> set[str]
     """Mark each task whose key `prs_of` names with those PRs, in place: its
     `prs`, sorted by ref, for the hover card, and an in-progress tint when
     it had not started. A done task keeps its status. Returns the keys
-    marked, so an adapter can tell which PRs found no node."""
+    marked."""
     marked = set()
     for t in tasks:
         prs = prs_of.get(t["key"])

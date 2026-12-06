@@ -122,9 +122,10 @@ Where each adapter's levels come from:
   proposed design doc. A work card per row of the `workstreams` table with a
   `ms:` or `design:` id, so the fold of a design doc into its milestone
   (`workstreams._fold_designs`) is unchanged. Its nodes are its open issue
-  members, plus any open PR member that closes none of them (below). The mirror holds no closed GitHub issues (`github_fleet.py`
-  searches `is:issue is:open`), so the graph shows no done nodes and the done
-  count comes from the workstream row.
+  members, plus any open PR member that closes none of them (below). The
+  mirror holds no closed GitHub issues (`github_fleet.py` searches
+  `is:issue is:open`), so the graph shows no done nodes and the done count
+  comes from the workstream row.
 - **Linear.** A theme per Linear initiative, read with each project (gap 3
   below); a project in no initiative goes in "No initiative". A work card per
   `linear:` workstream row. Its nodes are the mirrored Linear issues whose
