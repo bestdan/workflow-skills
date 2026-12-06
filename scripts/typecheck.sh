@@ -91,7 +91,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # commands/doctor.md, co-review-stamp.py the same way by
 # skills/co-review/references/stamping.md, co-review-status.py the same way by
 # skills/co-review/references/status.md, co-review-carry.py the same way by
-# the same file, pr-complexity.py the same way by
+# the same file, co-review-route.py the same way by
+# skills/co-review/references/routes.md, pr-complexity.py the same way by
 # skills/co-review/references/complexity.md, coreview-reviewer-diff.py, which
 # loads pr-complexity.py, the same way by skills/co-review/SKILL.md step 5,
 # land-pr.py, the lander, which runs
@@ -118,6 +119,7 @@ CONSUMER_FILES=(
   scripts/co-review-evidence.py
   scripts/co-review-status.py
   scripts/co-review-carry.py
+  scripts/co-review-route.py
   scripts/pr-complexity.py
   scripts/coreview-reviewer-diff.py
   scripts/merge-tier.py

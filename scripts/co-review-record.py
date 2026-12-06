@@ -142,6 +142,28 @@ def validate_run(run) -> dict:
                 f"run: reviewers[{i}].ready_disposition must be "
                 "'ran', 'failed', 'timed-out' or null"
             )
+
+        # A reviewer dispatched over a named route says which model it asked
+        # for, and `model` is the one that produced a review: a reviewer that
+        # returned nothing has none, so a skip can never read as a model's run.
+        route = reviewer.get("route")
+        if route is not None:
+            if not isinstance(route, str) or not route:
+                raise InputError(
+                    f"run: reviewers[{i}].route must be a non-empty string"
+                )
+            requested = reviewer.get("requested_model")
+            if requested is not None and not isinstance(requested, str):
+                raise InputError(
+                    f"run: reviewers[{i}].requested_model must be a string or null"
+                )
+            if (
+                reviewer.get("disposition") != "ran"
+                and reviewer.get("model") is not None
+            ):
+                raise InputError(
+                    f"run: reviewers[{i}] did not return a review, so model must be null"
+                )
     return run
 
 

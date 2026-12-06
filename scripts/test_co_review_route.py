@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Hermetic tests for scripts/co-review-route.py (stdlib unittest, no network)."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location(
+    "co_review_route", HERE / "co-review-route.py"
+)
+assert spec is not None and spec.loader is not None
+cr = importlib.util.module_from_spec(spec)
+sys.modules["co_review_route"] = cr
+spec.loader.exec_module(cr)
+
+PIN = "gpt-5.6-terra"
+REPLACEMENT = "gpt-6.1-terra"
+
+
+def codex(models: list, **extra: Any) -> Dict[str, Any]:
+    return {
+        "providerInstanceId": "codex",
+        "driverKind": "codex",
+        "models": [{"id": m} for m in models],
+        "canRunChildTask": True,
+        "constraints": [],
+        **extra,
+    }
+
+
+# The disabled shape T3 reported for Antigravity: its models still listed.
+ANTIGRAVITY_DISABLED = {
+    "providerInstanceId": "antigravity",
+    "driverKind": "antigravity",
+    "models": [{"id": "gemini-4-hydrogen"}],
+    "canRunChildTask": False,
+    "constraints": ["Provider instance is disabled."],
+}
+
+
+def run(argv: list, caps: Optional[dict] = None) -> tuple:
+    """Run main() with `caps` in a temp file; return (exit code, parsed stdout)."""
+    out, err = io.StringIO(), io.StringIO()
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        contextlib.redirect_stdout(out),
+        contextlib.redirect_stderr(err),
+    ):
+        argv = list(argv)
+        if caps is not None:
+            path = Path(tmp) / "caps.json"
+            path.write_text(json.dumps(caps))
+            argv += ["--capabilities", str(path)]
+        code = cr.main(argv)
+    text = out.getvalue().strip()
+    return code, (json.loads(text) if text else {"stderr": err.getvalue()})
+
+
+def resolve(caps: dict, *extra: str, reviewer: str = "codex", pin: str = PIN) -> tuple:
+    return run(["resolve", "--reviewer", reviewer, "--pin", pin, *extra], caps)
+
+
+class ResolveTests(unittest.TestCase):
+    def test_served_pin_is_used(self) -> None:
+        code, r = resolve({"providers": [codex([PIN, REPLACEMENT])]})
+        self.assertEqual((code, r["status"], r["model"]), (0, "ok", PIN))
+
+    def test_served_pin_beats_an_approved_replacement(self) -> None:
+        code, r = resolve(
+            {"providers": [codex([PIN, REPLACEMENT])]}, "--approve", REPLACEMENT
+        )
+        self.assertEqual((code, r["model"]), (0, PIN))
+
+    def test_missing_pin_names_the_request_and_the_choices(self) -> None:
+        code, r = resolve({"providers": [codex([REPLACEMENT])]})
+        self.assertEqual(code, 3)
+        self.assertEqual(r["status"], "model_unavailable")
+        self.assertEqual(r["requested_model"], PIN)
+        self.assertEqual(r["available"], [REPLACEMENT])
+        self.assertIsNone(r["model"])
+
+    def test_approved_replacement_runs_without_touching_the_pin(self) -> None:
+        code, r = resolve(
+            {"providers": [codex([REPLACEMENT])]}, "--approve", REPLACEMENT
+        )
+        self.assertEqual((code, r["status"], r["model"]), (0, "replaced", REPLACEMENT))
+        self.assertEqual(r["requested_model"], PIN)
+
+    def test_approved_replacement_must_itself_be_served(self) -> None:
+        code, r = resolve({"providers": [codex(["other"])]}, "--approve", REPLACEMENT)
+        self.assertEqual((code, r["status"]), (3, "model_unavailable"))
+        self.assertIn(REPLACEMENT, r["detail"])
+
+    def test_config_override_replaces_the_pin(self) -> None:
+        caps = {"providers": [codex([PIN, "gpt-6.1-luna"])]}
+        _, r = resolve(caps, "--override", "gpt-6.1-luna")
+        self.assertEqual(
+            (r["requested_model"], r["model"]), ("gpt-6.1-luna", "gpt-6.1-luna")
+        )
+        _, r = resolve({"providers": [codex([PIN])]}, "--override", "gpt-6.1-luna")
+        self.assertEqual(
+            (r["status"], r["requested_model"]), ("model_unavailable", "gpt-6.1-luna")
+        )
+
+    def test_sol_is_refused_as_a_replacement_and_not_offered(self) -> None:
+        caps = {"providers": [codex(["gpt-6.1-sol", REPLACEMENT])]}
+        code, r = resolve(caps, "--approve", "gpt-6.1-sol")
+        self.assertEqual((code, r["status"]), (3, "replacement_refused"))
+        _, r = resolve(caps)
+        self.assertEqual(r["eligible"], [REPLACEMENT])
+        self.assertIn("gpt-6.1-sol", r["available"])
+
+    def test_disabled_provider_is_not_a_missing_model(self) -> None:
+        code, r = resolve(
+            {"providers": [ANTIGRAVITY_DISABLED]},
+            "--approve",
+            "gemini-4-hydrogen",
+            reviewer="agy",
+            pin="gemini-4-hydrogen",
+        )
+        self.assertEqual(
+            (code, r["status"], r["disabled"]), (3, "provider_unavailable", True)
+        )
+        self.assertIn("disabled", r["detail"])
+        self.assertNotIn("available", r)
+
+    def test_provider_that_cannot_run_tasks_is_unavailable_not_disabled(self) -> None:
+        p = codex([PIN], canRunChildTask=False)
+        _, r = resolve({"providers": [p]})
+        self.assertEqual((r["status"], r["disabled"]), ("provider_unavailable", False))
+
+    def test_absent_provider_and_unmapped_reviewer(self) -> None:
+        _, r = resolve({"providers": []})
+        self.assertEqual(r["status"], "provider_unavailable")
+        _, r = resolve({"providers": [codex([PIN])]}, reviewer="crush")
+        self.assertEqual(r["status"], "provider_unavailable")
+        _, r = resolve(
+            {"providers": [codex([PIN])]},
+            "--provider-instance",
+            "codex",
+            reviewer="crush",
+        )
+        self.assertEqual(r["status"], "ok")
+
+    def test_a_second_instance_that_works_is_chosen(self) -> None:
+        dead = codex(
+            [PIN], canRunChildTask=False, constraints=["Provider instance is disabled."]
+        )
+        dead["providerInstanceId"] = "codex-old"
+        _, r = resolve({"providers": [dead, codex([PIN])]})
+        self.assertEqual((r["status"], r["provider_instance"]), ("ok", "codex"))
+
+
+class PartialListTests(unittest.TestCase):
+    def partial(self, models: list, omitted: Any = 3) -> dict:
+        return {"providers": [codex(models, omittedModels=omitted)]}
+
+    def test_partial_list_never_proves_absence(self) -> None:
+        for omitted in (3, True, ["x"]):
+            code, r = resolve(self.partial([REPLACEMENT], omitted))
+            self.assertEqual(
+                (code, r["status"], r["search"]), (3, "model_unconfirmed", PIN)
+            )
+            self.assertTrue(r["partial"])
+
+    def test_pin_found_in_a_partial_list_is_still_served(self) -> None:
+        self.assertEqual(resolve(self.partial([PIN]))[1]["status"], "ok")
+
+    def test_top_level_omitted_models_counts(self) -> None:
+        caps = {"providers": [codex([REPLACEMENT])], "omittedModels": 2}
+        self.assertEqual(resolve(caps)[1]["status"], "model_unconfirmed")
+
+    def test_zero_or_empty_omitted_is_complete(self) -> None:
+        omitted_values: list = [0, [], False, None]
+        for omitted in omitted_values:
+            caps = {"providers": [codex([REPLACEMENT], omittedModels=omitted)]}
+            self.assertEqual(resolve(caps)[1]["status"], "model_unavailable")
+
+    def test_targeted_search_finds_the_pin(self) -> None:
+        _, r = resolve({"providers": [codex([PIN])]}, "--searched", PIN)
+        self.assertEqual((r["status"], r["model"]), ("ok", PIN))
+
+    def test_targeted_search_confirms_absence_then_searches_the_replacement(
+        self,
+    ) -> None:
+        _, r = resolve(
+            {"providers": [codex([])]}, "--searched", PIN, "--approve", REPLACEMENT
+        )
+        self.assertEqual((r["status"], r["search"]), ("model_unconfirmed", REPLACEMENT))
+        _, r = resolve(
+            {"providers": [codex([REPLACEMENT])]},
+            "--searched",
+            REPLACEMENT,
+            "--approve",
+            REPLACEMENT,
+        )
+        self.assertEqual((r["status"], r["model"]), ("replaced", REPLACEMENT))
+
+    def test_missing_replacement_after_its_own_search_is_unavailable(self) -> None:
+        _, r = resolve(
+            {"providers": [codex([])]},
+            "--searched",
+            REPLACEMENT,
+            "--approve",
+            REPLACEMENT,
+        )
+        self.assertEqual(r["status"], "model_unavailable")
+
+    def test_a_search_that_is_itself_partial_stays_unconfirmed(self) -> None:
+        _, r = resolve(self.partial([]), "--searched", PIN)
+        self.assertEqual((r["status"], r["search"]), ("model_unconfirmed", None))
+
+    def test_no_approval_after_a_confirmed_miss_is_unavailable(self) -> None:
+        _, r = resolve({"providers": [codex([])]}, "--searched", PIN)
+        self.assertEqual(r["status"], "model_unavailable")
+
+
+class CliAndInputTests(unittest.TestCase):
+    def test_cli_route_uses_the_pin_unverified(self) -> None:
+        code, r = run(
+            ["resolve", "--reviewer", "codex", "--pin", PIN, "--route", "cli"]
+        )
+        self.assertEqual(
+            (code, r["status"], r["model"], r["verified"]), (0, "ok", PIN, False)
+        )
+
+    def test_cli_route_keeps_a_config_override(self) -> None:
+        _, r = run(
+            [
+                "resolve",
+                "--reviewer",
+                "devin",
+                "--pin",
+                "swe-2-high",
+                "--route",
+                "cli",
+                "--override",
+                "swe-2-max",
+            ]
+        )
+        self.assertEqual((r["requested_model"], r["model"]), ("swe-2-max", "swe-2-max"))
+
+    def test_t3_route_needs_capabilities(self) -> None:
+        code, r = run(["resolve", "--reviewer", "codex", "--pin", PIN])
+        self.assertEqual(code, 2)
+        self.assertIn("--capabilities", r["stderr"])
+
+    def test_unreadable_or_malformed_capabilities_exit_2(self) -> None:
+        code, _ = run(
+            [
+                "resolve",
+                "--reviewer",
+                "codex",
+                "--pin",
+                PIN,
+                "--capabilities",
+                "/nonexistent",
+            ]
+        )
+        self.assertEqual(code, 2)
+        code, _ = resolve({"nope": []})
+        self.assertEqual(code, 2)
+
+
+class CountTests(unittest.TestCase):
+    def count(self, reviewers: list) -> dict:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run.json"
+            path.write_text(json.dumps({"reviewers": reviewers}))
+            return run(["count", "--run", str(path)])[1]
+
+    def test_only_reviewers_that_returned_a_review_count(self) -> None:
+        r = self.count(
+            [
+                {"name": "claude", "disposition": "ran"},
+                {
+                    "name": "codex",
+                    "disposition": "skipped",
+                    "reason": "model_unavailable",
+                },
+                {
+                    "name": "agy",
+                    "disposition": "skipped",
+                    "reason": "provider_unavailable",
+                },
+            ]
+        )
+        self.assertEqual((r["ran"], r["minimum_met"]), (1, False))
+        self.assertEqual(
+            [s["reason"] for s in r["skipped"]],
+            ["model_unavailable", "provider_unavailable"],
+        )
+
+    def test_two_ran_meets_the_minimum(self) -> None:
+        r = self.count(
+            [{"disposition": "ran"}, {"disposition": "ran"}, {"disposition": "skipped"}]
+        )
+        self.assertTrue(r["minimum_met"])
+
+    def test_a_failed_or_timed_out_reviewer_fails_the_run(self) -> None:
+        for bad in ("failed", "timed-out"):
+            r = self.count(
+                [{"disposition": "ran"}, {"disposition": "ran"}, {"disposition": bad}]
+            )
+            self.assertEqual((r["failed"], r["minimum_met"]), (1, False))
+
+
+if __name__ == "__main__":
+    unittest.main()
