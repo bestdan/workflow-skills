@@ -21,8 +21,8 @@ carries the message to relay), 4 a config file that could not be read.
   python3 task-config-resolve.py get --key archive_after
   python3 task-config-resolve.py get --key garden.importance_overlay
 
-stdout is the value. Exit 0 set, 1 unset, 4 unreadable, 2 a malformed `--key`. Only a top-level key
-or a `section.key` scalar is read (see `_task_config.py`).
+stdout is the value. Exit 0 set, 1 unset, 4 unreadable, 2 a malformed `--key`.
+Only a top-level key or a `section.key` scalar is read (see `_task_config.py`).
 
 Both look for each config file in this checkout, then in the main checkout:
 the files are usually untracked, so a linked worktree does not hold them.

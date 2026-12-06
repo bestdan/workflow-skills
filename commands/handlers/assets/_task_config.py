@@ -77,15 +77,20 @@ def config_paths(cwd=None):
     return first(COMMITTED_CONFIG), first(LOCAL_CONFIG)
 
 
+# A double-quoted value without escapes, or a single-quoted one without doubled
+# quotes, then an optional comment. Any other quoting is refused, not misread.
+_QUOTED = re.compile(r"\"([^\"\\]*)\"\s*(#.*)?$|'([^']*)'\s*(#.*)?$")
+
+
 def _scalar(raw):
     """A plain or quoted YAML scalar, minus any trailing comment. None for an
     empty or null value."""
     raw = raw.strip()
     if raw.startswith("#"):
         return None  # `key: # comment` is YAML null
-    quoted = re.match(r"(['\"])(.*?)\1\s*(#.*)?$", raw)
+    quoted = _QUOTED.match(raw)
     if quoted:
-        return quoted.group(2)
+        return quoted.group(1) if quoted.group(1) is not None else quoted.group(3)
     value = re.split(r"\s+#", raw, maxsplit=1)[0].strip()
     return None if value in ("", "~", "null") else value
 
@@ -96,7 +101,10 @@ _UNREAD = ("{", "[", "|", ">", "&", "*", "!")
 
 def _checked_scalar(raw, where):
     stripped = raw.strip()
-    if stripped.startswith(_UNREAD):
+    if stripped.startswith(_UNREAD) or (
+        # escapes, doubled quotes, an unclosed quote, or text after the close
+        stripped.startswith(("'", '"')) and not _QUOTED.match(stripped)
+    ):
         raise ConfigError(f"{where}: `{stripped}` is YAML this reader does not parse")
     return _scalar(raw)
 
@@ -141,7 +149,9 @@ def read_leaf(text, section, key):
     for i, line in enumerate(lines):
         m = re.match(rf"{re.escape(section)}:(\s.*)?$", line)
         if m:
-            rest = (m.group(1) or "").strip()
+            rest = re.split(r"\s+#", (m.group(1) or ""), maxsplit=1)[0].strip()
+            if rest in ("~", "null"):
+                return None  # a null section sets nothing under it
             if rest and not rest.startswith("#"):
                 raise ConfigError(
                     f"{section}: `{rest}` is YAML this reader does not parse"
@@ -157,6 +167,10 @@ def read_leaf(text, section, key):
             continue
         width = len(line) - len(line.lstrip())
         if width == 0:
+            if line.startswith("-"):
+                raise ConfigError(
+                    f"{section}: a block sequence is YAML this reader does not parse"
+                )
             return None
         indent = width if indent is None else indent
         m = re.match(rf"\s+{re.escape(key)}:(\s.*)?$", line)

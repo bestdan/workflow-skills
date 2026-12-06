@@ -355,6 +355,33 @@ class GetTests(RootsTestCase):
         self.assertEqual(self.run_main(["get", "--key", "archive_after"])[:2], (1, ""))
         self.assertEqual(self.run_main(["get", "--key", "garden.x"])[:2], (1, ""))
 
+    def test_an_indentless_sequence_under_a_section_exits_4(self):
+        self.write(self.here, ".task-config.yml", "garden:\n- importance_overlay: x\n")
+        self.assertEqual(
+            self.run_main(["get", "--key", "garden.importance_overlay"])[0], 4
+        )
+
+    def test_a_null_section_is_unset(self):
+        for text in ("garden: null\n", "garden: ~  # off\n"):
+            with self.subTest(text=text):
+                self.write(self.here, ".task-config.yml", text)
+                self.assertEqual(self.run_main(["get", "--key", "garden.x"])[0], 1)
+
+    def test_quoting_it_does_not_read_exits_4(self):
+        for value in ("'it''s'", '"a \\"b\\""', '"abc', '"abc" x'):
+            with self.subTest(value=value):
+                self.write(self.here, ".task-config.yml", f"archive_after: {value}\n")
+                self.assertEqual(self.run_main(["get", "--key", "archive_after"])[0], 4)
+
+    def test_plain_quoting_reads(self):
+        for value, want in (("'a' # c", "a"), ('"a # b"', "a # b"), ("''", "")):
+            with self.subTest(value=value):
+                self.write(self.here, ".task-config.yml", f"branch_prefix: {value}\n")
+                self.assertEqual(
+                    self.run_main(["get", "--key", "branch_prefix"])[:2],
+                    (0, want + "\n"),
+                )
+
     def test_a_nested_key_is_not_read_from_another_section(self):
         self.write(self.here, ".task-config.yml", "a:\n  x: 1\nb:\n  y: 2\n")
         self.assertEqual(self.run_main(["get", "--key", "a.y"])[0], 1)
@@ -406,6 +433,10 @@ class CheckoutRootsTests(unittest.TestCase):
         # Cleanups run last-in first-out: clear, then restore.
         self.addCleanup(os.environ.update, env)
         self.addCleanup(os.environ.clear)
+        # A git hook exports these; they would point the fixture's git at the
+        # caller's repo instead of the temp directory.
+        for var in [v for v in os.environ if v.startswith("GIT_")]:
+            del os.environ[var]
         os.environ["GIT_CONFIG_GLOBAL"] = "/dev/null"
         os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
         self.main = Path(tmp.name).resolve() / "main"
