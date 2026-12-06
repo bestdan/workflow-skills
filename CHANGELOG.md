@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.255.0] - 2026-12-06
+
+### Features
+
+- group Linear projects by initiative [#1680] (#1747) (a7ac7634)
+
 ## [2.254.0] - 2026-12-06
 
 ### Features
