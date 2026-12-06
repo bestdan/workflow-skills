@@ -129,13 +129,13 @@ Runs on the **top-ranked candidate** immediately **before "Claim the issue"** �
 
    If any PR is returned, **skip** — report `Skipped <IDENTIFIER>: open PR already exists (<url>)`.
 
-3. **Open PR by identifier.** The execute path ends every PR title with `[<IDENTIFIER>]` (see "PR" in `/do-tasks` section 3), so also catch a PR opened from a non-standard branch:
+3. **Open PR by identifier.** Also catch a PR opened from a non-standard branch, including a hand-opened one titled `… (<IDENTIFIER>)`:
 
    ```bash
-   gh pr list --state open --search "<IDENTIFIER> in:title" --json number,url,title
+   python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-pr-resolve.py" title-prs --identifier "<IDENTIFIER>"
    ```
 
-   GitHub search tokenizes on punctuation, so this is a **coarse** pre-filter (`PRE-12` matches the tokens `PRE` and `12`, which can also hit unrelated titles). Before skipping, post-filter each returned PR's `title` with the one implementation of that rule — `identifier_in_title()` in `commands/handlers/assets/linear-pr-resolve.py`, whose docstring states it and whose tests pin it — and **skip** only on a hit, with the same message. It is deliberately **not** the `[<IDENTIFIER>]` bracket form; narrowing it there is the 2026-09-02 defect that script exists to close. Here the looser match is also the safer one: this check exists to avoid starting work someone else already has in flight, and a hand-opened PR titled `… (<IDENTIFIER>)` is exactly such work. (The branch check in step 2 is exact and needs no post-filter.)
+   The helper runs the search and its whole-token title post-filter; do not run the `gh pr list` search yourself. Exit `0` → **skip** with the same message, using a printed `<number> <url>`. Exit `1` → no such PR, continue. Exit `4` → the search failed, which is **not** a free issue: stop and report the probe as unusable. Exit `2` → the installed helper predates `title-prs`: stop and report the plugin as too old.
 
 4. **Remote branch (no PR yet).** A pushed branch with no PR is a strong signal another session is mid-build:
 

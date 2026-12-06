@@ -145,13 +145,13 @@ The **assignee** gate on a direct key admits two values, not one: empty, or **th
 
 Runs on the candidate **before "Judge feasibility" and "Claim the issue"**, on every claiming path (single, direct `<KEY>`, and `--claim-only`). The same cheap, high-value guard as `linear-claim.md`'s pre-flight: catch an issue whose work is already published, or that cannot be branched cleanly, before spending the full issue-description read and feasibility judgment. If **any** check trips, **do not judge, do not claim, and do not build** — skip and report.
 
-1. **Open PR by key.** The execute path titles PRs `<type>(scope): <description> [<KEY>]`, so an open PR carrying the key is an in-flight build:
+1. **Open PR by key.** An open PR whose title carries the key — the execute path's `… [<KEY>]`, or a hand-opened `… (<KEY>)` — is an in-flight build:
 
    ```bash
-   gh pr list --state open --search "[<KEY>] in:title" --json number,url,title
+   python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-pr-resolve.py" title-prs --identifier "<KEY>"
    ```
 
-   GitHub search tokenizes on punctuation, so `[PROJ-45]` searches the tokens `PROJ` and `45` and can over-match. Before skipping, confirm a returned PR's `title` actually contains the literal `[<KEY>]` token — only then **skip** with `Skipped <KEY>: open PR already exists (<url>)`. (The `task/<KEY>` branch check in step 2 is exact and needs no post-filter.)
+   The helper runs the search and its whole-token title post-filter, the same one `linear-claim.md` uses; do not run the `gh pr list` search yourself. Exit `0` → **skip** with `Skipped <KEY>: open PR already exists (<url>)`, using a printed `<number> <url>`. Exit `1` → no such PR, continue. Exit `4` → the search failed, which is **not** a free issue: stop and report the probe as unusable. Exit `2` → the installed helper predates `title-prs`: stop and report the plugin as too old. (The `task/<KEY>` branch check in step 2 is exact and needs no post-filter.)
 
 2. **Stale work branch.** The work branch is the handler's deterministic `task/<KEY>` (Jira publishes no branch of its own), and "Branch + execute" creates it fresh from base. A branch of that name that already exists — locally or on origin — with no open PR (step 1 caught that case) is **not** a claim: the claim lives in the assignee field, and this issue was admitted as unassigned (or, on a direct key, as this caller's own). It is a leftover from an earlier attempt, typically one whose PR was closed unmerged, and it would make the branch step fail. Find it now rather than after claiming:
 
