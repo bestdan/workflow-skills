@@ -137,8 +137,12 @@ query($q: String!, $after: String) {
         repository { nameWithOwner }
         labels(first: 20) { nodes { name } }
         milestone { number title }
-        blocking(first: 50) { nodes { state } }
-        blockedBy(first: 50) { nodes { state } }
+        blocking(first: 50) {
+          nodes { url number state repository { nameWithOwner } }
+        }
+        blockedBy(first: 50) {
+          nodes { url number state repository { nameWithOwner } }
+        }
       }
     }
   }
@@ -310,6 +314,8 @@ def _issue_row(node: dict) -> dict:
         "updated": node.get("updatedAt"),
         "blocks": _blocks(node.get("blocking")),
         "blocked_by": _blocks(node.get("blockedBy")),
+        "blocks_keys": _block_keys(node.get("blocking")),
+        "blocked_by_keys": _block_keys(node.get("blockedBy")),
     }
 
 
@@ -321,6 +327,19 @@ def _blocks(node: "dict | None") -> "int | None":
     if not node:
         return None
     return sum(1 for n in node.get("nodes") or [] if (n or {}).get("state") == "OPEN")
+
+
+def _block_keys(node: "dict | None") -> "list[str] | None":
+    """The keys (URLs, as a GitHub row is keyed) of the open issues counted
+    by `_blocks`, so a graph can draw which issue blocks which; None on the
+    same no-evidence read `_blocks` returns None for."""
+    if not node:
+        return None
+    return [
+        n["url"]
+        for n in node.get("nodes") or []
+        if (n or {}).get("state") == "OPEN" and n.get("url")
+    ]
 
 
 def _milestone(node: "dict | None") -> "dict | None":

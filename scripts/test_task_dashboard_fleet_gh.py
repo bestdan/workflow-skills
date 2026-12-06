@@ -741,6 +741,39 @@ class OpenIssuesTests(unittest.TestCase):
         # No `blocking` field is no evidence, not zero.
         self.assertEqual(got, {1: 2, 2: 0, 3: None})
 
+    def test_blocked_by_keys_keep_the_open_blockers_beside_the_count(self):
+        url = "https://github.com/bestdan/workflow-skills/issues/{}".format
+        blocked = issue_node(1)
+        blocked["blockedBy"] = {
+            "nodes": [
+                {"url": url(7), "number": 7, "state": "OPEN"},
+                {"url": url(8), "number": 8, "state": "CLOSED"},
+            ]
+        }
+        rows, _ = fleet.open_issues(
+            ["bestdan"], self.runner([], [blocked, issue_node(2)])
+        )
+        got = {r["number"]: (r["blocked_by"], r["blocked_by_keys"]) for r in rows}
+        # One open blocker: one key, and the count stays 1. A read with no
+        # `blockedBy` field is no evidence, so None rather than [].
+        self.assertEqual(got, {1: (1, [url(7)]), 2: (None, None)})
+
+    def test_blocks_keys_keep_the_open_blocked_issues_beside_the_count(self):
+        url = "https://github.com/bestdan/workflow-skills/issues/{}".format
+        blocking = issue_node(1)
+        blocking["blocking"] = {
+            "nodes": [
+                {"url": url(9), "number": 9, "state": "OPEN"},
+                {"url": url(10), "number": 10, "state": "CLOSED"},
+            ]
+        }
+        rows, _ = fleet.open_issues(
+            ["bestdan"], self.runner([], [blocking, issue_node(2)])
+        )
+        got = {r["number"]: (r["blocks"], r["blocks_keys"]) for r in rows}
+        # Read from `blocking`, not `blockedBy`: issue 1 has no `blockedBy`.
+        self.assertEqual(got, {1: (1, [url(9)]), 2: (None, None)})
+
     def test_a_cap_met_exactly_on_the_last_page_is_not_truncation(self):
         rest = [issue_node(n) for n in range(1, 5)]
         rows, truncated = fleet.open_issues(["bestdan"], self.runner([], rest), cap=4)
