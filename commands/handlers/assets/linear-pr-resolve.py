@@ -458,6 +458,9 @@ def resolve_issue(issue, repos, fallback_repo):
     }
 
 
+TITLE_PRS_LIMIT = 100
+
+
 def title_prs(identifier, repo=None):
     """Open PRs whose title carries `identifier` as a whole token.
 
@@ -476,7 +479,7 @@ def title_prs(identifier, repo=None):
         "--json",
         "number,url,title",
         "--limit",
-        "100",
+        str(TITLE_PRS_LIMIT),
     ]
     if repo:
         args += ["-R", repo]
@@ -492,11 +495,18 @@ def title_prs(identifier, repo=None):
         return [], f"title probe returned invalid JSON for {identifier}: {exc}"
     if not isinstance(hits, list):
         return [], f"title probe returned a non-array for {identifier}"
-    return [
+    prs = [
         {"number": h.get("number"), "url": h.get("url")}
         for h in hits
         if isinstance(h, dict) and identifier_in_title(identifier, h.get("title"))
-    ], None
+    ]
+    if not prs and len(hits) >= TITLE_PRS_LIMIT:
+        # A full page with no hit may have cut the hit off: no answer, not "none".
+        return (
+            [],
+            f"title probe for {identifier} filled its {TITLE_PRS_LIMIT}-row limit",
+        )
+    return prs, None
 
 
 def cmd_title_prs(argv):

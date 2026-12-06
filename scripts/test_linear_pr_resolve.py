@@ -534,8 +534,8 @@ class TestTitlePrs(SeamTestCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_a_hand_opened_title_is_found(self):
-        """The PRE-73 shape, and a Jira key: parentheses at the title's end.
-        The bracket-only filter jira-claim used to apply would miss both."""
+        """A whole-token identifier in parentheses at the title's end is found,
+        for a Linear and a Jira key alike."""
         for identifier, title in (
             ("PRE-73", PRE73_TITLE),
             ("PROJ-45", "fix: hand-opened (PROJ-45)"),
@@ -568,6 +568,17 @@ class TestTitlePrs(SeamTestCase):
                 code, out, err = self.run_cli(["--identifier", "PRE-73"])
                 self.assertEqual((code, out), (4, ""))
                 self.assertIn("probe failed", err)
+
+    def test_a_full_page_with_no_hit_exits_4_not_1(self):
+        """The hit may sit past the limit, so a full page is no answer."""
+        rows = [
+            {"number": n, "url": f"u/{n}", "title": "PRE work 73"}
+            for n in range(resolve.TITLE_PRS_LIMIT)
+        ]
+        self.stub(ok(rows))
+        code, out, err = self.run_cli(["--identifier", "PRE-73"])
+        self.assertEqual((code, out), (4, ""))
+        self.assertIn("limit", err)
 
     def test_gh_that_cannot_run_exits_4(self):
         """A missing `gh` raises OSError; uncaught, Python would exit 1, 'none'."""
