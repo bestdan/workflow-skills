@@ -1,0 +1,1 @@
+Review PR #42 with the configured reviewers. This session launches them through T3. If Codex's usual model is missing, show me the available choices. Reconcile the reviews that come back and fix the findings you're confident about.
