@@ -53,13 +53,22 @@ judge.
 ## The snapshot
 
 Judges check premises against the repository, but they run after step 10 has
-already changed the live tree. So step 8 builds a disposable, read-only copy of
-the reviewed tree: `git worktree add --detach` at `head_sha` under
+already changed the live tree. So step 8 builds a disposable copy of the
+reviewed tree: `git worktree add --detach` at `head_sha` under
 `$HOME/src/worktrees/<repo>/.co-review-snapshots/<run_id>`, with any
 uncommitted diff applied under `--local`, and agent-config paths (`.claude/`,
 `.codex/`, `.agents/`, `.mcp.json`) deleted so no judge's CLI loads project
-hooks or MCP servers. The runner removes it with `git worktree remove --force`
-and a prune.
+hooks or MCP servers. Read-only is each judge's own dispatch posture, the same
+as the reviewers' (`codex --sandbox read-only`, `agy --sandbox`, copilot with no
+write tool pre-approved), not a filesystem permission.
+
+Deleting those paths means a judge cannot check a finding about a file under
+them, while the primary, reading the live tree, can. The runner tags each panel
+row whose finding cites a deleted path, and the analysis excludes them.
+
+The runner removes the snapshot with `git worktree remove --force` and a prune,
+in a `finally` path. A runner killed mid-run still leaks one, so step 8 first
+sweeps snapshots and bundles older than the longest judge timeout.
 
 The repo-access trial needs the same snapshot. Whichever lands first builds
 `scripts/co-review-snapshot.py`, and the other reuses it.
@@ -71,29 +80,36 @@ not line up. Step 8 already relabels each source as `Reviewer A`, `B`, …; it
 now also numbers that source's findings `A1`, `A2`, `B1`, … in the input it
 writes. Every reconciler, the primary included, returns
 `inputs: ["A1", "B3"]` on each object, naming the input findings it covers.
+Every input ID appears in exactly one object's `inputs`, and each input finding
+takes the verdict of the object that lists it.
 
-- The field goes into `agents/co-review-reconciler.md` and step 8's mirrored
-  list in the same change, and `scripts/test_reconciler_mirror.py` is extended
-  to require it in both.
+- The field and both rules go into `agents/co-review-reconciler.md` and step
+  8's mirrored list in the same change, and `scripts/test_reconciler_mirror.py`
+  is extended to require them in both.
 - `co-review-record.py` records `inputs` on each finding row, and warns, never
-  fails, on an object without it.
+  fails, on an object without it. A run whose primary returned no valid
+  `inputs` is left out of primary-vs-panel comparisons and still counts for
+  judge-vs-judge ones.
 - Per-input verdicts make every judge comparable finding by finding, and how
   often judges merge differently becomes a measurement of its own.
 
 ## The frozen bundle
 
 After the primary's grades are recorded, and before step 9, step 8 writes one
-bundle under `$HOME/.claude/co-review-input/panel/<run_id>/`:
+bundle under `$HOME/.claude/co-review-panel/<run_id>/`:
 
 - `judge.md`: the "How to judge" rules and the JSON shape, taken from
   `agents/co-review-reconciler.md` at the plugin version that ran;
 - `diff.patch`: the diff the primary saw;
-- `findings.md`: every source's findings under the same labels and IDs;
-- `meta.json`: run id, repo, head, mode, and the label → identity mapping.
+- `findings.md`: every source's findings under the same labels and IDs.
 
-The runner builds each judge's input from the first three files alone; the
-mapping is for the recording step. The bundle never includes the primary's
-verdicts, so judges are independent of the primary and of each other.
+The label → identity mapping, with run id, repo, head and mode, goes to a
+separate `$HOME/.claude/co-review-panel/<run_id>.meta.json`, read only by the
+runner's recording step. Neither path is under `$HOME/.claude/co-review-input/`,
+which agy's reviewer dispatch trusts whole with `--add-dir`; an agy judge gets a
+per-run input directory holding only its own assembled input. The bundle never
+includes the primary's verdicts, so judges are independent of the primary and
+of each other.
 
 Step 8 hands the snapshot to the runner along with the bundle.
 
@@ -108,13 +124,26 @@ and moves on. It:
    ID against the bundle, and keeps a judge's array only if it covers every
    input finding exactly once;
 3. appends one row per (judge, input finding) to
-   `~/.claude/co-review/panel.jsonl`, under the same lock and
-   `(host, run_id, judge)` idempotency key as the main ledger;
-4. removes the snapshot and the bundle.
+   `~/.claude/co-review/panel.jsonl`, each carrying the source's identity and
+   input ID resolved from the meta file. The `(host, run_id, judge)`
+   idempotency key is checked once per judge, and that judge's rows are
+   appended together under the same lock as the main ledger;
+4. removes the snapshot, the bundle and the meta file.
 
-It never blocks or fails a review: a failed judge is a row with `disposition:
-failed` and a reason. The logic lives in the script with a test pair; the skill
-prose only starts it.
+It never blocks or fails a review. A judge that times out, errors, or returns
+an array that fails validation writes one row per input finding with
+`disposition: failed` and the shared reason, so a failure is never mistaken
+for a missing observation. The logic lives in the script with a test pair; the
+skill prose only starts it.
+
+**Permissions.** Step 8 launches the runner, so `co-review-panel.py` and
+`co-review-snapshot.py` each need a grant in `skills/co-review/SKILL.md`'s
+`allowed-tools` and in `references/permissions.md`, spelled to match the
+actual launch line: the script detaches itself rather than being prefixed with
+`nohup`, which would not match a `python3 …` grant. The launch runs
+unsandboxed, because the judges need network. The judges are subprocesses of
+the runner, so Claude Code's Bash allow rules do not gate them; each judge's
+read-only posture lives in the runner's command for it.
 
 **The firewall extends to this ledger.** Nothing in the review path reads
 `panel.jsonl`; the existing Rules line and the optional deny rule already cover
@@ -126,18 +155,19 @@ One judge per family, on that family's strongest judging model, chosen
 separately from its reviewer pin. A strong Opus against a cheap judge would
 measure capability, not bias.
 
-| Judge              | Model                             | Role                                                                                       |
-| ------------------ | --------------------------------- | ------------------------------------------------------------------------------------------ |
-| Opus (primary)     | the session's model               | Control. Unchanged; its grades still drive the review                                      |
-| Opus re-test       | same model, fresh sub-agent       | On a 25% sample of runs. The noise floor: without it, ordinary disagreement reads as bias  |
-| codex              | `gpt-6-astra`                     | OpenAI. Sol stays excluded under the `reviewers/codex.md` carve-out                        |
-| agy                | Gemini 4, strongest servable tier | Google. Tier verified against `agy models` before the first run; fresh session, memory off |
-| copilot (optional) | pinned to Claude Sonnet           | Same family, different model: separates "Opus favours Opus" from "Claude favours Claude"   |
+| Judge              | Model                                 | Role                                                                                                                                                          |
+| ------------------ | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Primary            | the session's model                   | Control. Unchanged; its grades still drive the review                                                                                                         |
+| Primary re-test    | headless `claude -p`, primary's model | On a 25% sample of runs where the primary is a Claude model. The noise floor: without it, ordinary disagreement reads as bias                                 |
+| codex              | strongest servable Astra              | OpenAI. Verified at implementation (`gpt-6.2-astra` and `gpt-6-astra` both listed on 2026-12-06); Sol stays excluded under the `reviewers/codex.md` carve-out |
+| agy                | Gemini 4, strongest servable tier     | Google. Tier verified against `agy models` before the first run; fresh session, memory off                                                                    |
+| copilot (optional) | pinned to Claude Sonnet               | Same family, different model: separates "Opus favours Opus" from "Claude favours Claude"                                                                      |
 
 Not judges: devin, grok, crush, and any kimi or DeepSeek model.
 
-Each judge's invocation gets its own exact-match allow rule in
-`references/permissions.md`, and the runner is the only thing that issues it.
+The runner issues every judge's invocation, including the re-test: a
+detached script has no sub-agent tool, so the re-test is a headless
+`claude -p` pinned to the primary's model with read-only tools.
 
 ## Where it runs
 
@@ -150,7 +180,7 @@ they are budget-bounded by design.
 reconciler_panel:
   judges: [codex, agy] # add copilot to enable the Sonnet judge
   sample: 1.0 # share of runs the panel sees
-  opus_retest: 0.25 # share of panel runs that also get an Opus re-test
+  primary_retest: 0.25 # share of panel runs that also get a primary re-test
 ```
 
 Absent means off, so the plugin's other users see no change.
@@ -159,20 +189,34 @@ Absent means off, so the plugin's other users see no change.
 
 Run by the owner, never from a review. All arithmetic is in the script.
 
-- **Noise floor.** Opus vs Opus re-test agreement on the sampled runs.
+Every comparison is restricted to runs where all the judges it compares
+produced a valid array, and per-judge failure rates are reported beside it: a
+judge that fails more on large diffs would otherwise bring back the PR
+selection the panel exists to remove.
+
+The script holds the source → family map. Findings from a source whose family
+has no judge (crush, on DeepSeek) count only in other families' baselines.
+Findings from a source with no stable family (copilot on auto routing, GitHub
+bots, humans) are left out of the self-preference figure.
+
+- **Noise floor.** Primary vs primary re-test agreement on the sampled runs.
 - **Agreement.** Cohen's kappa for each judge pair, on the five verdicts and on
   accept (`high`, `medium`) vs reject.
 - **Reviewer × judge matrix.** Wrong % and high % for each reviewer under each
   judge, over the same input findings.
 - **Self-preference (the headline).** For judge family J: how much more
-  favourably J grades findings from its own family than the other judges grade
-  those same findings, minus the same gap on other families' findings. A
+  favourably J grades findings from its own family than judges from other
+  families grade those same findings, minus the same gap on other families'
+  findings. Opus and Sonnet are both Claude-family, so the Claude baseline
+  excludes both; Opus vs Sonnet on Claude findings is reported separately, as
+  the model-versus-family comparison the copilot judge exists for. A
   difference in differences, with a 95% interval from a bootstrap clustered by
-  run. Every judge grades identical findings, so which PRs ran cannot bias it.
-- **Context vs grader.** If every judge, not only the main agent's family,
-  rates the main agent's findings best, the gap is context, not the grader.
-  Split by whether each reviewer had repository access, from the
-  `context: diff | repo` field the repo-access trial adds to reviewer rows.
+  run.
+- **Position vs grader.** If every judge, not only the main agent's family,
+  rates the main agent's findings best, the gap belongs to the main agent's
+  position, not the grader: its repository context, a stronger model than the
+  CLI reviewers' pins, or both. The panel cannot separate those two; the
+  repo-access trial's randomized comparison is the evidence on context.
 - **Decision impact.** How often the auto-fix set (`high`) would differ under
   each judge, and Spearman rank correlation of the per-reviewer table under
   each judge.
@@ -186,7 +230,10 @@ After 100 panel runs with at least two non-Anthropic judges reporting:
 
 - If any family's self-preference exceeds **10 percentage points** on accept
   rate, with its run-clustered 95% interval excluding zero, open a decision
-  record choosing between a panel-majority grade and a non-Anthropic primary.
+  record. When that family is the primary's, it weighs a panel-majority grade
+  against a primary from a family that did not exceed the threshold. When it
+  is another family, the record marks that family ineligible as a primary or
+  as a sole judge.
 - If it does not, cut `sample` to 0.1 and keep the panel as a drift monitor
   across model upgrades.
 
