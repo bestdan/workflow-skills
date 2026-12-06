@@ -754,6 +754,7 @@ def hover_card(
         names = [(refs or {}).get(b, b) for b in n["blockers"]]
         rows.append(_row(["Blocked by: " + ", ".join(names)]))
     rows.append(_row([f"Unlocks {n['unlocks']}"]))
+    rows += [_pr_row(pr) for pr in n.get("prs") or []]
     rows.append(_row(dates))
     if n["stub"]:
         rows.append(_row([f"Outside this {work_label}"]))
@@ -762,6 +763,16 @@ def hover_card(
     return (
         f'<div class="eg-hc" id="{_e(_card_id(key))}" data-for="{_e(key)}"'
         f' role="tooltip" hidden>{"".join(rows)}</div>'
+    )
+
+
+def _pr_row(pr: dict[str, Any]) -> str:
+    """A PR standing for the task (workstream_prs.mark): its ref, linked,
+    and its readiness."""
+    link = _ext(pr.get("url"), _e(pr.get("ref") or pr.get("url") or ""))
+    return (
+        f'<div class="eg-hc-row eg-hc-pr">Pull request {link}'
+        f" · {_e(pr.get('readiness') or '')}</div>"
     )
 
 

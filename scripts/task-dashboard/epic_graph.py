@@ -35,6 +35,8 @@ CARD_FIELDS = (
     "created",
     "updated",
     "description",
+    # The open PRs standing for the task (workstream_prs.mark), else None.
+    "prs",
 )
 
 # Joins a long edge's ends and row into the id of its pass-through slot; no

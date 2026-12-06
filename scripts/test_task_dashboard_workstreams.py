@@ -38,6 +38,7 @@ import whynot  # type: ignore[import-not-found]  # noqa: E402
 import workstream_github  # type: ignore[import-not-found]  # noqa: E402
 import workstream_linear  # type: ignore[import-not-found]  # noqa: E402
 import workstream_model  # type: ignore[import-not-found]  # noqa: E402
+import workstream_prs  # type: ignore[import-not-found]  # noqa: E402
 import workstreams  # type: ignore[import-not-found]  # noqa: E402
 import overlay  # type: ignore[import-not-found]  # noqa: E402
 import test_task_dashboard_server as server_harness  # noqa: E402
@@ -914,6 +915,93 @@ class GithubAdapterTests(Case):
         self.assertEqual(
             [t["key"] for t in themes.in_page_order(model)],
             ["repo:a/two", "repo:a/one", "linear:none", "loose"],
+        )
+
+
+class PullRequestNodeTests(Case):
+    """Pull requests on the graph (workstream_prs.py): a PR closing a node
+    issue marks that node; one closing no node issue is a node of its own."""
+
+    def setUp(self):
+        super().setUp()
+        rows = CHAIN_ROWS + [
+            awaiting(60, "feat: the first link", closes=[(30, 7)]),
+            # Issue 99 is in milestone 7 but outside the mirror.
+            awaiting(61, "fix: a lost issue", closes=[(99, 7)]),
+        ]
+        github_fleet.write(self.conn, rows, NOW)
+        self.cfg = fleet_cfg()
+        self.step(self.cfg, gh=FakeGh(CHAIN_MILESTONES))
+        model = workstream_github.build(self.conn, self.cfg, NOW)
+        found = workstream_github.find_work(model, MS7)
+        assert found
+        self.ms7 = found[1]
+        self.nodes = {n["key"]: n for n in self.ms7["graph"]["nodes"]}
+
+    def test_a_pr_closing_a_node_issue_marks_it_and_adds_no_node(self):
+        self.assertNotIn(pr_url(60), self.nodes)
+        first = self.nodes[issue_url(30)]
+        self.assertEqual(
+            first["prs"],
+            [{"url": pr_url(60), "ref": f"{REPO}#60", "title": "feat: the first link",
+              "readiness": "open", "updated": ts(1)}],
+        )  # fmt: skip
+        # Ready until a PR closed it; now in progress, and tinted so.
+        self.assertEqual((first["status_category"], first["state"]),
+                         ("indeterminate", "in_progress"))  # fmt: skip
+        self.assertIsNone(self.nodes[issue_url(32)]["prs"])
+
+    def test_a_pr_closing_no_member_issue_is_a_node(self):
+        lost = self.nodes[pr_url(61)]
+        self.assertEqual(
+            (lost["ref"], lost["url"], lost["summary"], lost["issue_type"],
+             lost["status"], lost["state"], lost["stub"]),
+            (f"{REPO}#61", pr_url(61), "fix: a lost issue", "pull request",
+             "open", "in_progress", False),
+        )  # fmt: skip
+        # It stands in for no placed issue, so the issue it closes is still
+        # counted as unplaced.
+        self.assertEqual(self.ms7["unplaced"], 1)
+
+    def test_the_hover_card_names_the_pr_and_its_readiness(self):
+        page = self.page(self.cfg, query={"theme": [THEME], "work": [MS7]})
+        nodes = re.findall(r'<g class="eg-node[^"]*" data-key="([^"]+)"', page)
+        self.assertNotIn(pr_url(60), nodes)
+        self.assertIn(pr_url(61), nodes)
+        hc = page.split(f'data-for="{issue_url(30)}"')[1].split("</div></div>")[0]
+        self.assertIn(
+            f'Pull request <a href="{pr_url(60)}" target="_blank" rel="noopener">'
+            f"{REPO}#60</a> · open",
+            hc,
+        )
+        started = re.search(
+            rf'<g class="([^"]*)" data-key="{re.escape(issue_url(30))}"', page
+        )
+        assert started
+        self.assertIn("eg-started", started.group(1))
+
+    def test_view_workstreams_names_a_pr_node_and_the_prs_marking_a_node(self):
+        doc = agent_view.build(self.conn, self.cfg, "workstreams", NOW, work=MS7)
+        by_key = {i["key"]: i for i in doc["lanes"][0]["items"]}
+        self.assertEqual((by_key[pr_url(61)]["source"], by_key[pr_url(61)]["kind"]),
+                         ("github", "pr"))  # fmt: skip
+        self.assertEqual(
+            [p["ref"] for p in by_key[issue_url(30)]["prs"]], [f"{REPO}#60"]
+        )
+
+    def test_mark_is_tracker_neutral(self):
+        pr = {"url": "u2", "ref": "o/r#2", "title": "t", "readiness": "draft",
+              "updated": None}  # fmt: skip
+        tasks = [
+            {"key": "WID-1", "status_category": "new"},
+            {"key": "WID-2", "status_category": "done"},
+            {"key": "WID-3", "status_category": "new"},
+        ]
+        marked = workstream_prs.mark(tasks, {"WID-1": [pr, pr], "WID-2": [pr]})
+        self.assertEqual(marked, {"WID-1", "WID-2"})
+        self.assertEqual(
+            [(t["status_category"], t.get("prs")) for t in tasks],
+            [("indeterminate", [pr]), ("done", [pr]), ("new", None)],
         )
 
 
