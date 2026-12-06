@@ -85,8 +85,11 @@ for ref in ${expected[@]+"${expected[@]}"}; do
 done
 want="$(printf '%s' "$want" | sed '/^$/d' | sort -u)"
 
-if ! raw="$(gh pr view "$pr" --repo "$repo" --json closingIssuesReferences 2>&1)"; then
-  echo "pr-closing-check: could not read PR #$pr in $repo: $raw" >&2
+# stdout only: gh writes notices to stderr even on success, and they are not JSON.
+errf="$(mktemp "${TMPDIR:-/tmp}/pr-closing-check.XXXXXX")" || exit 4
+trap 'rm -f "$errf"' EXIT
+if ! raw="$(gh pr view "$pr" --repo "$repo" --json closingIssuesReferences 2>"$errf")"; then
+  echo "pr-closing-check: could not read PR #$pr in $repo: $(cat "$errf")" >&2
   exit 4
 fi
 # A reference URL is https://github.com/<owner>/<name>/issues/<n>.
