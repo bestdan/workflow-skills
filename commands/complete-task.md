@@ -45,52 +45,16 @@ drift.
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes:
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb complete
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
-
-- `handler: linear` → read and follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-complete.md`**
-  (resolves the team's `completed`-type state, checks idempotence, confirms
-  before mutating, applies the transition via `save_issue`, optionally posts a
-  comment).
-- `handler: gh-issue` → read and follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-complete.md`**
-  (resolves the issue via `gh issue view`, checks idempotence — including the
-  `NOT_PLANNED` closed-reason distinction — confirms before mutating, applies
-  the transition via `gh issue close --reason completed`, optionally posts a
-  comment). GitHub still closes issues natively on merge via `Closes #<n>` in
-  the PR body; this handler is the explicit escape hatch for when that
-  auto-close didn't fire.
-- File absent, or `handler: repo-pr` → read and follow
-  **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-complete.md`** (resolves the task file by slug,
-  checks idempotence via `status: done` or a missing file, confirms before
-  mutating, flips the frontmatter via `Edit`, optionally appends a completion
-  note under `## Consumer Notes`). A merged PR (and the claim protocol's
-  file-delete on review) is still the **primary** done signal for `repo-pr` —
-  this handler only covers the residual case of a task file left behind in a
-  non-terminal status whose work landed some other way.
-- `handler: jira` → read and follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-complete.md`**
-  (resolves a `Done`-category transition via `twg`, `acli` or the Atlassian MCP, checks
-  idempotence by status category, confirms before mutating, applies the
-  transition via `transitionJiraIssue`, optionally posts a comment). Jira's
-  completion path is normally its GitHub integration or **smart commits**
-  (`<issue-key> #done` / `#comment` in a commit/PR) transitioning the issue
-  natively on merge; this handler is the explicit replacement for when that
-  integration is off, unconfigured, or didn't fire.
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
-
-If that path does not exist (the plugin root was not substituted), find the handler file with **Glob**
-(`**/commands/handlers/linear-complete.md`,
-`**/commands/handlers/gh-issue-complete.md`,
-`**/commands/handlers/repo-pr-complete.md`, or
-`**/commands/handlers/jira-complete.md`) and Read the result. Pass the
-identifier and the `--dry-run` flag through.
+Read and follow the `read:` file, passing the identifier and the `--dry-run`
+flag through. Every handler has one; each resolves the item, checks
+idempotence, confirms before mutating, applies the transition and optionally
+comments. Exit `3` or `4` → relay its stderr and stop.
 
 When the handler asks before mutating, make it one question that names both
 steps: `<its planned-transition line>, then re-check dependents of <id>`.

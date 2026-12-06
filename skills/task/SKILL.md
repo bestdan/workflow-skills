@@ -52,9 +52,8 @@ That cannot tell two sessions on the same account apart — an accepted tradeoff
 jira execution runs one ticket at a time, in exchange for a claim that lives entirely in
 Jira (see `jira-claim.md` → "Claim the issue").
 
-**Resolve the handler from the merged view** — `dev_docs/tasks/.task-config.yml`
-overlaid with the optional `dev_docs/tasks/.task-config.local.yml` — never from the
-committed file alone (see `commands/task-config.md` → "Resolving the handler"). If the
+**Resolve the handler** with `task-config-resolve.py handler` (see
+`commands/task-config.md` → "Resolving the handler"). If the
 resolved handler isn't the issue's tracker — including the missing-config case, which
 resolves to `repo-pr` rather than to "no handler" — say so and offer
 `/task-config jira` (or the right tracker) rather than editing the issue ad hoc over

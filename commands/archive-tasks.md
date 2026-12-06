@@ -138,9 +138,9 @@ typed. Go straight to the handler with those refs.
 Otherwise resolve the effective threshold in this order:
 
 1. **`--older-than <N>d`** from `$ARGUMENTS`, if present.
-2. else the **`archive_after`** key (days) from the merged config view (§1 —
-   `dev_docs/tasks/.task-config.yml` overlaid with `.task-config.local.yml`;
-   top-level, the same level as `wip_limit`).
+2. else the top-level **`archive_after`** key (days) from the merged config
+   view: `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" get --key archive_after`
+   prints it (exit `1` → unset).
 3. else **no threshold** → **refuse to mutate.** Without a cutoff there is no
    candidate list to compute, so **stop** and explain: "No archive threshold set.
    Pass `--older-than <N>d`, or set `archive_after: <N>` in
@@ -155,35 +155,15 @@ there.
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes:
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb archive
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
-
-- File absent, or `handler: repo-pr` → read and follow
-  **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-archive.md`** (move stale `done` task files to an
-  archive dir).
-- `handler: linear` → read and follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-archive.md`**
-  (native auto-archive guidance + the GraphQL `issueArchive` backstop; uses
-  `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-common.md` for preflight/state-type mapping).
-- `handler: gh-issue` → read and follow
-  **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-archive.md`** (close/label stale completed
-  issues; hygiene-only, GitHub has no cap).
-- `handler: jira` → read and follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-archive.md`**
-  (transition terminal issues to an archived status where one exists; default to
-  a documented no-op otherwise).
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
-
-If that path does not exist (the plugin root was not substituted), find the handler file with **Glob**
-(`**/commands/handlers/<handler>-archive.md`) and Read the result. Pass the
-resolved threshold — **or the `--issues` refs** — and the `--all` and `dry-run`
-flags through.
+Read and follow the `read:` file, passing the resolved threshold — **or the
+`--issues` refs** — and the `--all` and `dry-run` flags through. Exit `3` or
+`4` → relay its stderr and stop.
 
 ## 2. Report
 

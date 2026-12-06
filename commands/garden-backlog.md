@@ -55,23 +55,29 @@ If a path does not resolve (the plugin root was not substituted), find it with
 
 ## 1. Resolve the handler
 
-Resolve `handler:` from the **merged view**, exactly as `/reoptimize-tasks` §1
-does (`commands/task-config.md` → "Resolving the handler").
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes:
 
-- `handler: jira` → follow `${CLAUDE_PLUGIN_ROOT}/commands/handlers/<handler>-garden.md`
-  with `<handler>` = `jira`. If that file does not exist in the installed
-  plugin, **stop** with: "`/garden-backlog`: the installed workflow-skills
-  plugin has no jira garden handler. Update the plugin."
-- Any other handler (`gh-issue`, `linear`, `repo-pr`, absent) → **stop** with:
-  "`/garden-backlog` is not yet implemented for the `<handler>` handler."
-- Unknown value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb garden
+```
 
-Then read `garden.importance_overlay` from the same merged view. Unset → the
-generic rubric alone. Set → the overlay `importance.md` → **Repo overlay**
-describes: an absolute path, a `$HOME` or `~` path, or a path relative to the
-repo root (`git rev-parse --show-toplevel`). Resolve it with the helper rather
-than by hand, so this read and `/doctor` agree:
+Exit `3` or `4` → relay its stderr and stop.
+
+- `handler: jira` → follow the `read:` file.
+- Any other handler → **stop** with: "`/garden-backlog` is not yet implemented
+  for the `<handler>` handler."
+
+Then read `garden.importance_overlay` from the same merged view:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" get --key garden.importance_overlay
+```
+
+Exit `1` (unset) → the generic rubric alone. Exit `0` → it printed the value,
+which the overlay `importance.md` → **Repo overlay** describes: an absolute
+path, a `$HOME` or `~` path, or a path relative to the repo root
+(`git rev-parse --show-toplevel`). Resolve it with the helper rather than by
+hand, so this read and `/doctor` agree:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/garden-overlay.py" --value '<value>' --root "<root>"
@@ -80,8 +86,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/garden-overlay.py" --val
 It prints the absolute path; that path is what §4's fan-out and §5's report
 carry. Otherwise **stop**, with the message that fits:
 
-- the value is not a string → "`garden.importance_overlay` must be a path
-  string; `<value>` is not. Fix it or unset the key."
+- the `get` call exits `4` (the value is not a plain string) →
+  "`garden.importance_overlay` must be a path string. Fix it or unset the key."
 - the helper exits `2` (it prints no path) → "`garden.importance_overlay`:
   `<the helper's stderr line>`. Fix it or unset the key."
 - the helper exits `3` → "`garden.importance_overlay` must name a file;

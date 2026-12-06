@@ -168,15 +168,15 @@ git check-ignore -q dev_docs/tasks/.task-config.local.yml || echo 'dev_docs/task
 
 ### Resolving the handler (merged view)
 
-Every command or skill that dispatches on `handler:` resolves it from the **merged view**, not the committed file alone — otherwise a local override of `handler:` would be silently ignored. The canonical resolution step (pasted identically into each dispatching command's and skill's "Resolve the handler" section, and matching what `doctor.md` does) is:
+Every command or skill that dispatches on `handler:` resolves it with one helper, which reads the **merged view** (so a local override of `handler:` is honored) and looks for each file in the current checkout and then in the main checkout (a linked worktree usually holds neither, since both are untracked):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb <verb>
 ```
 
-Overlay the local override on the committed config (mappings merge recursively, local leaf values win, per "Local override" above), then read `handler:` from the result. A missing or empty value → the default `repo-pr`. Commands and skills must not resolve `handler:` from `.task-config.yml` alone.
+If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/task-config-resolve.py`. It prints `handler: <name>` (a missing or empty value is the default `repo-pr`), `source: <path or default>`, and one `read: <absolute path>` line per handler file the verb reads for that handler, in order. Read and follow those files. No `read:` line means the command handles that handler itself, as its own dispatch list says. Exit `3` is an unknown `handler:` value: relay the stderr message and stop. Exit `4` is a config file it could not read, or a value in YAML it does not parse: report the stderr and stop. A command with no per-handler files omits `--verb`.
+
+To read one other key from the merged view, use `task-config-resolve.py get --key <key>` or `--key <section>.<key>`: it prints the value and exits `0`, exits `1` when the key is unset, and `4` as above.
 
 ### Run-scoped overrides
 

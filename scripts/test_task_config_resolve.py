@@ -9,6 +9,10 @@ stale `branch_prefix` is the #748 split this whole change exists to close.
 """
 
 import contextlib
+import os
+import subprocess
+import sys
+import tempfile
 import importlib.util
 import io
 import unittest
@@ -195,6 +199,231 @@ def _temp_repo(config_text):
         if config_text is not None:
             (tasks / ".task-config.yml").write_text(config_text)
         yield tmp
+
+
+task_config = sys.modules["_task_config"]
+
+
+class RootsTestCase(unittest.TestCase):
+    """Config files under fake checkout roots; `checkout_roots` is stubbed so
+    nothing shells out to git. roots[0] is this checkout, roots[1] the main."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.here = Path(tmp.name) / "worktree"
+        self.main = Path(tmp.name) / "main"
+        self.roots = [self.here, self.main]
+        real = task_config.checkout_roots
+        self.addCleanup(setattr, task_config, "checkout_roots", real)
+        task_config.checkout_roots = lambda cwd=None: list(self.roots)
+
+    def write(self, root, name, text):
+        path = root / "dev_docs" / "tasks" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def run_main(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = task_config_resolve.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+
+class HandlerTests(RootsTestCase):
+    def test_no_config_anywhere_is_repo_pr_by_default(self):
+        code, out, _ = self.run_main(["handler"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "handler: repo-pr\nsource: default\n")
+
+    def test_the_local_override_wins(self):
+        self.write(self.here, ".task-config.yml", "handler: gh-issue\n")
+        local = self.write(self.here, ".task-config.local.yml", "handler: linear\n")
+        code, out, _ = self.run_main(["handler"])
+        self.assertEqual(code, 0)
+        self.assertIn("handler: linear\n", out)
+        self.assertIn(f"source: {local}\n", out)
+
+    def test_a_local_file_without_handler_falls_to_the_committed_one(self):
+        self.write(self.here, ".task-config.yml", "handler: jira  # comment\n")
+        self.write(self.here, ".task-config.local.yml", "jira:\n  site: x\n")
+        self.assertIn("handler: jira\n", self.run_main(["handler"])[1])
+
+    def test_a_linked_worktree_finds_the_main_checkouts_untracked_config(self):
+        """The trap the hand-walked `cat "$ROOT/..."` pair fell into: the
+        worktree holds no config, so it read as the repo-pr default."""
+        self.write(self.main, ".task-config.yml", "handler: gh-issue\n")
+        self.assertIn("handler: gh-issue\n", self.run_main(["handler"])[1])
+
+    def test_this_checkouts_own_copy_beats_the_main_checkouts(self):
+        self.write(self.main, ".task-config.yml", "handler: gh-issue\n")
+        self.write(self.here, ".task-config.yml", "handler: jira\n")
+        self.assertIn("handler: jira\n", self.run_main(["handler"])[1])
+
+    def test_an_unknown_value_exits_3_with_the_message_to_relay(self):
+        self.write(self.here, ".task-config.yml", "handler: trello\n")
+        code, out, err = self.run_main(["handler", "--verb", "list"])
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("Unknown task handler `trello`", err)
+        self.assertIn("/task-config", err)
+
+    def test_a_value_this_reader_cannot_parse_exits_4_not_default(self):
+        self.write(self.here, ".task-config.yml", "handler: {name: linear}\n")
+        code, out, err = self.run_main(["handler"])
+        self.assertEqual((code, out), (4, ""))
+        self.assertIn("cannot read", err)
+
+    def test_verb_lists_the_files_in_order_as_absolute_paths(self):
+        self.write(self.here, ".task-config.yml", "handler: linear\n")
+        code, out, _ = self.run_main(["handler", "--verb", "execute"])
+        self.assertEqual(code, 0)
+        reads = [
+            line[len("read: ") :]
+            for line in out.splitlines()
+            if line.startswith("read: ")
+        ]
+        self.assertEqual(
+            [Path(p).name for p in reads], ["linear-common.md", "linear-claim.md"]
+        )
+        self.assertTrue(all(Path(p).is_absolute() for p in reads))
+
+    def test_a_verb_with_no_file_for_the_handler_prints_no_read_line(self):
+        code, out, _ = self.run_main(["handler", "--verb", "list"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("read:", out)
+
+    def test_handler_flag_skips_the_config(self):
+        self.write(self.here, ".task-config.yml", "handler: {broken\n")
+        code, out, _ = self.run_main(
+            ["handler", "--handler", "jira", "--verb", "execute"]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("source: --handler\n", out)
+        self.assertTrue(out.rstrip().endswith("jira-claim.md"))
+
+    def test_every_file_the_table_names_exists(self):
+        for verb, table in task_config_resolve.VERBS.items():
+            for handler, names in table.items():
+                self.assertIn(handler, task_config_resolve.HANDLERS)
+                for path in task_config_resolve.handler_files(verb, handler):
+                    with self.subTest(verb=verb, handler=handler):
+                        self.assertTrue(Path(path).is_file(), path)
+
+
+class GetTests(RootsTestCase):
+    def test_a_top_level_key(self):
+        self.write(self.here, ".task-config.yml", "archive_after: 30\n")
+        self.assertEqual(
+            self.run_main(["get", "--key", "archive_after"])[:2], (0, "30\n")
+        )
+
+    def test_a_section_key_with_local_winning_leaf_by_leaf(self):
+        self.write(
+            self.here,
+            ".task-config.yml",
+            "garden:\n  importance_overlay: a.md\n  other: 1\n",
+        )
+        self.write(
+            self.main,
+            ".task-config.local.yml",
+            "garden:\n  importance_overlay: 'b.md'\n",
+        )
+        self.assertEqual(
+            self.run_main(["get", "--key", "garden.importance_overlay"])[:2],
+            (0, "b.md\n"),
+        )
+        self.assertEqual(
+            self.run_main(["get", "--key", "garden.other"])[:2], (0, "1\n")
+        )
+
+    def test_unset_exits_1(self):
+        self.write(self.here, ".task-config.yml", "garden:\n  other: 1\n")
+        self.assertEqual(self.run_main(["get", "--key", "garden.x"])[:2], (1, ""))
+        self.assertEqual(self.run_main(["get", "--key", "archive_after"])[:2], (1, ""))
+
+    def test_a_nested_key_is_not_read_from_another_section(self):
+        self.write(self.here, ".task-config.yml", "a:\n  x: 1\nb:\n  y: 2\n")
+        self.assertEqual(self.run_main(["get", "--key", "a.y"])[0], 1)
+
+    def test_a_nested_block_under_the_key_exits_4_not_unset(self):
+        for text in (
+            "garden:\n  importance_overlay:\n    path: x\n",
+            "garden:\n  importance_overlay:\n  - x\n",
+        ):
+            with self.subTest(text=text):
+                self.write(self.here, ".task-config.yml", text)
+                self.assertEqual(
+                    self.run_main(["get", "--key", "garden.importance_overlay"])[0], 4
+                )
+        self.write(self.here, ".task-config.yml", "handler:\n  name: linear\n")
+        self.assertEqual(self.run_main(["handler"])[0], 4)
+
+    def test_an_empty_value_before_a_sibling_is_unset(self):
+        self.write(
+            self.here,
+            ".task-config.yml",
+            "garden:\n  importance_overlay:\n  other: 1\n",
+        )
+        self.assertEqual(
+            self.run_main(["get", "--key", "garden.importance_overlay"])[0], 1
+        )
+
+    def test_a_key_deeper_than_two_levels_is_refused(self):
+        self.assertEqual(self.run_main(["get", "--key", "a.b.c"])[0], 2)
+
+    def test_a_flow_section_exits_4(self):
+        self.write(self.here, ".task-config.yml", "garden: {importance_overlay: x}\n")
+        self.assertEqual(
+            self.run_main(["get", "--key", "garden.importance_overlay"])[0], 4
+        )
+
+
+def git(*args, cwd):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+class CheckoutRootsTests(unittest.TestCase):
+    """The real `checkout_roots`, against a main checkout and a linked worktree."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = dict(os.environ)
+        self.addCleanup(os.environ.clear)
+        self.addCleanup(os.environ.update, env)
+        os.environ["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+        self.main = Path(tmp.name).resolve() / "main"
+        self.main.mkdir()
+        git("init", "-q", "-b", "main", cwd=self.main)
+        git(
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+            cwd=self.main,
+        )
+        self.linked = Path(tmp.name).resolve() / "linked"
+        git("worktree", "add", "-q", "-b", "side", str(self.linked), cwd=self.main)
+
+    def test_a_linked_worktree_lists_itself_then_the_main_checkout(self):
+        self.assertEqual(
+            task_config.checkout_roots(self.linked), [self.linked, self.main]
+        )
+
+    def test_the_main_checkout_lists_itself_once(self):
+        self.assertEqual(task_config.checkout_roots(self.main), [self.main])
+
+    def test_outside_a_checkout_there_are_no_roots(self):
+        outside = self.main.parent / "plain"
+        outside.mkdir()
+        self.assertEqual(task_config.checkout_roots(outside), [])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 ---
 description: Render tasks as a kanban board grouped into vertical sections by status — dispatches to the configured handler (repo-pr files, or external trackers like Linear)
-allowed-tools: Bash(git *), Bash(gh *), Bash(find *), Bash(grep *), Bash(cat *), Glob, Grep, Read, AskUserQuestion, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_projects, mcp__claude_ai_Linear__list_issues, mcp__claude_ai_Linear__list_workflow_states, mcp__linear__list_teams, mcp__linear__list_projects, mcp__linear__list_issues, mcp__linear__list_workflow_states, mcp__claude_ai_Atlassian__getAccessibleAtlassianResources, mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql, mcp__atlassian__getAccessibleAtlassianResources, mcp__atlassian__searchJiraIssuesUsingJql, Bash(twg *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh")
+allowed-tools: Bash(git *), Bash(gh *), Bash(python3 *), Bash(find *), Bash(grep *), Bash(cat *), Glob, Grep, Read, AskUserQuestion, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_projects, mcp__claude_ai_Linear__list_issues, mcp__claude_ai_Linear__list_workflow_states, mcp__linear__list_teams, mcp__linear__list_projects, mcp__linear__list_issues, mcp__linear__list_workflow_states, mcp__claude_ai_Atlassian__getAccessibleAtlassianResources, mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql, mcp__atlassian__getAccessibleAtlassianResources, mcp__atlassian__searchJiraIssuesUsingJql, Bash(twg *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh")
 argument-hint: "[new|needs_refinement|ready|in_progress|blocked|needs_review|expired|all]"
 ---
 
@@ -14,25 +14,16 @@ Render tasks in `dev_docs/tasks/` as a vertical kanban view — one section per 
 
 ### 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes:
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb list
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
+Exit `3` or `4` → relay its stderr and stop.
 
-- File absent, or no `handler:` key → `repo-pr` (default). Continue to step 2 below (file-based path).
 - `handler: repo-pr` → continue to step 2 below (file-based path).
-- `handler: gh-issue | jira` → **dispatch to the handler.** Read `${CLAUDE_PLUGIN_ROOT}/commands/handlers/<handler>.md` and follow its `## List` section, passing `$ARGUMENTS` (the optional status filter) through. Both handlers ship a `## List` section (gh-issue via the `gh-issue-trust.py --board` read, jira via a JQL query). The handler owns all tracker-specific querying and renders the same vertical-section kanban layout described in step 4. Skip steps 2–4 of this file.
-
-- `handler: linear` → **dispatch to the Linear handler.** Read `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-common.md` (shared config/preflight/kanban mapping) and `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-list.md` (the list flow), passing `$ARGUMENTS` through. Skip steps 2–4 of this file.
-
-  If that path does not exist (the plugin root was not substituted), find the file with **Glob** (`**/commands/handlers/<handler>.md` or `**/commands/handlers/linear-*.md`) and Read the result. Do not read handler files for handlers other than the resolved one.
-
-- Any other (unknown) value → stop with: "Unknown task handler `<value>` in dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
+- Any other handler → read the `read:` files, passing `$ARGUMENTS` (the optional status filter) through, and skip steps 2–4 of this file. For `gh-issue` and `jira` follow that file's `## List` section. The handler owns all tracker-specific querying and renders the vertical-section kanban layout described in step 4.
 
 ### 2. Find task files
 

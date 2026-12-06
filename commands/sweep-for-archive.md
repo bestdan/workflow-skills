@@ -50,23 +50,20 @@ completed.
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with
-the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes:
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler
 ```
 
+Exit `3` or `4` → relay its stderr and stop.
+
 - `handler: linear` → continue with step 2.
-- File absent, or `handler: repo-pr` / `gh-issue` / `jira` → **UNSUPPORTED.**
-  Print: "unsupported for handler `<handler>` — `/find-false-closures` and
-  `/sweep-for-complete` are both linear-only (each explains why for your
-  handler), so there is no verified set to carry. Run `/archive-tasks` directly
-  if you only want the retire step." Change nothing.
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
+- Any other handler → **UNSUPPORTED.** Print: "unsupported for handler
+  `<handler>` — `/find-false-closures` and `/sweep-for-complete` are both
+  linear-only (each explains why for your handler), so there is no verified
+  set to carry. Run `/archive-tasks` directly if you only want the retire
+  step." Change nothing.
 
 The legs below are **not re-specified here** — read and follow each referenced
 file, exactly as its own command would. This file owns only the order, the id

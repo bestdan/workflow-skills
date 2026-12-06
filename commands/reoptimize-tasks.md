@@ -26,38 +26,26 @@ stops with a "planned" message rather than running a half-wired flow.
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes:
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb reoptimize
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
+Exit `3` or `4` → relay its stderr and stop.
 
-Dispatch on the `handler:` key (same resolution as `/push-plan` §1):
-
-- `handler: linear` → follow `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-reoptimize.md` (§Linear
-  below names the steps; that file has the detail). If that path does not exist (the plugin root was not substituted), find it with **Glob** (`**/commands/handlers/linear-reoptimize.md`).
-- `handler: gh-issue` → follow `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-reoptimize.md`.
-  Dimensions 1–2 read and write the **native `blocked_by` edge** — the same one
-  `/push-plan` draws and `/do-tasks` reads — creating, removing and cycle-checking
-  it directly; the `Blocked by:` body footer is a human-readable echo of an edge
-  that exists, never a substitute for one. Priority fixes apply through
-  `gh-issue-state.py`. Two things have no native counterpart and stay prose:
-  `Related:` (a cross-reference, not a blocking relation) and `duplicateOf`. If that path does not exist (the plugin root was not substituted), find it with **Glob**
-  (`**/commands/handlers/gh-issue-reoptimize.md`).
+- `handler: linear` → follow the `read:` file (§Linear below names the steps;
+  that file has the detail).
+- `handler: gh-issue` → follow the `read:` file. Dimensions 1–2 read and write
+  the **native `blocked_by` edge** — the same one `/push-plan` draws and
+  `/do-tasks` reads; the `Blocked by:` body footer is a human-readable echo of
+  an edge that exists, never a substitute for one.
 - `handler: jira` → **planned, not yet implemented.** **stop** with:
   "`/reoptimize-tasks` supports the `linear` and `gh-issue` handlers today;
   `jira` re-optimize is a planned follow-up. For now, re-order in your tracker
-  directly." (When it lands it'll get a `jira-reoptimize.md` handler
-  reference and the Atlassian MCP tool surface in this command's
-  `allowed-tools`, mirroring `push-plan.md`.)
-- `handler: repo-pr`, no `handler:` key, or file absent → **stop** with:
+  directly."
+- `handler: repo-pr` → **stop** with:
   `repo-pr handler: tasks live as local plan files, not a tracker graph — re-optimize the plan directly, or /push-plan first to get a tracker to re-optimize.`
-- Any other value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
 
 ## 2. Resolve the scope
 

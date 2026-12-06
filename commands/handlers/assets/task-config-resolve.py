@@ -1,5 +1,33 @@
 #!/usr/bin/env python3
-"""Pick the right source for the task config's committed layer.
+"""Resolve the task handler, and read the task config, the same way everywhere.
+
+`handler` -- which handler the merged config names, and which handler files a
+command reads for it. Every command that dispatches on `handler:` calls this
+instead of reading the two config files and overlaying them by hand:
+
+  python3 task-config-resolve.py handler [--verb <verb>] [--handler <h>]
+
+stdout is `handler: <name>`, then `source: <path or "default">`, then one
+`read: <absolute path>` per handler file the verb reads for that handler, in
+order. No `read:` line means the verb has no handler file for that handler:
+the command handles it inline, or does not support it, and says which. The
+handler comes from `.task-config.local.yml`, else `.task-config.yml`, else
+`repo-pr`. `--handler <h>` skips the config and maps `<h>` directly (for
+`/deliver-task --handler`). Exit 0 resolved, 3 an unknown handler value (stderr
+carries the message to relay), 4 a config file that could not be read.
+
+`get` -- one key from the merged view, local winning:
+
+  python3 task-config-resolve.py get --key archive_after
+  python3 task-config-resolve.py get --key garden.importance_overlay
+
+stdout is the value. Exit 0 set, 1 unset, 4 unreadable. Only a top-level key
+or a `section.key` scalar is read (see `_task_config.py`).
+
+Both look for each config file in this checkout, then in the main checkout:
+the files are usually untracked, so a linked worktree does not hold them.
+
+`committed` -- the committed layer as of a fetched base, below.
 
 `/deliver-task` step 1 fetches the base before the claim acquires the work
 branch, and `dev_docs/tasks/.task-config.yml` can move in that fetch — so a
@@ -28,14 +56,12 @@ distinguishes case 1 from case 3.
 
 This lives in a script because it kept breaking as shell in runtime markdown,
 where nothing in the gate can lint it: the probe it sits beside shipped four
-defects that way, and this read shipped one more. It deliberately does **not**
-parse YAML — assets here are stdlib-only so they run as plain `python3` with no
-dependency — so it prints the chosen layer verbatim and leaves the overlay to
-the caller, which is not where anything went wrong.
+defects that way, and this read shipped one more. Assets here are stdlib-only,
+so it prints the chosen layer verbatim and leaves reading it to the caller.
 
-The optional `.task-config.local.yml` override is not this script's business: it
-is untracked by construction, so a fetch can never move it and the caller reads
-it from the working tree unconditionally.
+The optional `.task-config.local.yml` override is not this subcommand's
+business: it is untracked by construction, so a fetch can never move it and the
+caller reads it from the working tree unconditionally.
 
 Usage:
   python3 task-config-resolve.py committed --base main
@@ -47,10 +73,138 @@ decision, 4 when git could not answer — never a guess.
 """
 
 import argparse
+import os
 import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _task_config import ConfigError, merged, read_key  # noqa: E402
 
 CONFIG_PATH = "dev_docs/tasks/.task-config.yml"
+
+HANDLERS = ("repo-pr", "gh-issue", "jira", "linear")
+DEFAULT_HANDLER = "repo-pr"
+HANDLERS_DIR = Path(__file__).resolve().parent.parent
+
+# verb -> handler -> the handler files a command reads, in order, relative to
+# commands/handlers/. A handler a verb omits has no file for it: the command
+# handles it inline or reports it unsupported. scripts/test_task_config_resolve.py
+# checks that every file named here exists.
+VERBS = {
+    "add": {
+        "repo-pr": ["repo-pr.md"],
+        "gh-issue": ["gh-issue.md"],
+        "jira": ["jira.md"],
+        "linear": ["linear-common.md", "linear-add.md"],
+    },
+    "archive": {
+        "repo-pr": ["repo-pr-archive.md"],
+        "gh-issue": ["gh-issue-archive.md"],
+        "jira": ["jira-archive.md"],
+        "linear": ["linear-archive.md"],
+    },
+    "complete": {
+        "repo-pr": ["repo-pr-complete.md"],
+        "gh-issue": ["gh-issue-complete.md"],
+        "jira": ["jira-complete.md"],
+        "linear": ["linear-complete.md"],
+    },
+    "execute": {
+        "repo-pr": ["repo-pr-execute.md"],
+        "gh-issue": ["gh-issue-claim.md"],
+        "jira": ["jira-claim.md"],
+        "linear": ["linear-common.md", "linear-claim.md"],
+    },
+    "false-closures": {"linear": ["linear-false-closures.md"]},
+    "garden": {"jira": ["jira-garden.md"]},
+    "list": {
+        "gh-issue": ["gh-issue.md"],
+        "jira": ["jira.md"],
+        "linear": ["linear-common.md", "linear-list.md"],
+    },
+    "promote": {
+        "gh-issue": ["gh-issue-promote.md"],
+        "jira": ["jira-promote.md"],
+        "linear": ["linear-common.md", "linear-promote.md"],
+    },
+    "reconcile": {
+        "gh-issue": ["gh-issue-reconcile.md"],
+        "linear": ["linear-reconcile.md"],
+    },
+    "reoptimize": {
+        "gh-issue": ["gh-issue-reoptimize.md"],
+        "linear": ["linear-reoptimize.md"],
+    },
+    "sweep-complete": {
+        "jira": ["jira-sweep-complete.md"],
+        "linear": ["linear-sweep-complete.md"],
+    },
+}
+
+
+class UnknownHandler(Exception):
+    """`handler:` names no handler this plugin has."""
+
+
+def resolve_handler(override=None, cwd=None):
+    """(handler, source) where source is a config path or "default"/"--handler".
+
+    Raises UnknownHandler for a value outside HANDLERS and ConfigError for a
+    config file that cannot be read.
+    """
+    if override is not None:
+        value, source = override, "--handler"
+    else:
+        value, path = merged("handler", cwd=cwd)
+        source = str(path) if path is not None else "default"
+        if value is None:
+            value = DEFAULT_HANDLER
+    if value not in HANDLERS:
+        where = source if source != "default" else CONFIG_PATH
+        raise UnknownHandler(
+            f"Unknown task handler `{value}` in {where}. "
+            f"Valid values: {', '.join(HANDLERS)}. Run /task-config to fix it."
+        )
+    return value, source
+
+
+def handler_files(verb, handler):
+    """Absolute paths of the files `verb` reads for `handler`; [] for none."""
+    return [str(HANDLERS_DIR / name) for name in VERBS[verb].get(handler, [])]
+
+
+def cmd_handler(args):
+    try:
+        handler, source = resolve_handler(args.handler, cwd=args.root)
+    except UnknownHandler as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
+    except ConfigError as exc:
+        print(f"cannot read the task config: {exc}", file=sys.stderr)
+        return 4
+    print(f"handler: {handler}")
+    print(f"source: {source}")
+    if args.verb:
+        for path in handler_files(args.verb, handler):
+            print(f"read: {path}")
+    return 0
+
+
+def cmd_get(args):
+    try:
+        read_key("", args.key)  # validates the key's shape before any read
+        value, _path = merged(args.key, cwd=args.root)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except ConfigError as exc:
+        print(f"cannot read the task config: {exc}", file=sys.stderr)
+        return 4
+    if value is None:
+        return 1
+    print(value)
+    return 0
 
 
 def run_git(args, root=None):
@@ -148,6 +302,24 @@ def main(argv=None):
     p.add_argument("--base", required=True, help="the fetched base ref")
     p.add_argument("--root", default=None, help="repository root (default: cwd)")
     p.set_defaults(func=cmd_committed)
+
+    p = subparsers.add_parser(
+        "handler",
+        help="the resolved handler and its files (0 ok / 3 unknown handler / 4 unreadable)",
+    )
+    p.add_argument(
+        "--verb", choices=sorted(VERBS), help="list this verb's handler files"
+    )
+    p.add_argument("--handler", help="map this handler directly; skip the config")
+    p.add_argument("--root", default=None, help="repository root (default: cwd)")
+    p.set_defaults(func=cmd_handler)
+
+    p = subparsers.add_parser(
+        "get", help="one merged-view value (0 set / 1 unset / 4 unreadable)"
+    )
+    p.add_argument("--key", required=True, help="`key` or `section.key`")
+    p.add_argument("--root", default=None, help="repository root (default: cwd)")
+    p.set_defaults(func=cmd_get)
 
     args = parser.parse_args(argv)
     return args.func(args)

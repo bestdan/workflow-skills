@@ -25,26 +25,21 @@ record the created ids back into the files (idempotency).
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes:
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
+Exit `3` or `4` → relay its stderr and stop. Then dispatch on the printed `handler:`:
 
-- File absent, no `handler:` key, or `handler: repo-pr` → **no-op** (same default
-  resolution as `/add-task`). Print exactly this one line and **stop**:
+- `handler: repo-pr` → **no-op**. Print exactly this one line and **stop**:
   `repo-pr handler: plans already live as task files — no external tracker to push to`.
   For this handler the task files _are_ the destination (they land via the user's
   normal commit/PR), so there is nothing to sync.
 - `handler: linear` → run the Linear push flow (§4).
 - `handler: gh-issue` → run the gh-issue push flow (§5).
 - `handler: jira` → run the jira push flow (§5b).
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
 
 ## 2. Resolve and read the plan
 
