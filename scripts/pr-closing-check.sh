@@ -20,6 +20,13 @@
 #
 # Issues are compared as `<owner>/<name>#<n>`, parsed from each reference's
 # URL, so a same-numbered issue in another repository never passes as this one.
+#
+# GitHub updates closingIssuesReferences some seconds after a body write
+# (measured on PR #1728: still the old set straight after `gh pr edit`, the
+# new one 20s later). So a mismatch is re-read every $PR_CLOSING_POLL seconds
+# (default 5) for up to $PR_CLOSING_WAIT seconds (default 60) before it is
+# reported. The lag cuts the other way too, and no retry fixes that side:
+# straight after an edit, a stale but correct set can pass a crossed body.
 set -uo pipefail
 
 usage() {
@@ -85,27 +92,43 @@ for ref in ${expected[@]+"${expected[@]}"}; do
 done
 want="$(printf '%s' "$want" | sed '/^$/d' | sort -u)"
 
+wait_s="${PR_CLOSING_WAIT:-60}"
+poll_s="${PR_CLOSING_POLL:-5}"
+case "$wait_s$poll_s" in *[!0-9]*) usage "PR_CLOSING_WAIT and PR_CLOSING_POLL must be whole seconds" ;; esac
+
 # stdout only: gh writes notices to stderr even on success, and they are not JSON.
 errf="$(mktemp "${TMPDIR:-/tmp}/pr-closing-check.XXXXXX")" || exit 4
 trap 'rm -f "$errf"' EXIT
-if ! raw="$(gh pr view "$pr" --repo "$repo" --json closingIssuesReferences 2>"$errf")"; then
-  echo "pr-closing-check: could not read PR #$pr in $repo: $(cat "$errf")" >&2
-  exit 4
-fi
-# A reference URL is https://github.com/<owner>/<name>/issues/<n>.
-if ! have="$(jq -r '.closingIssuesReferences[].url
-    | capture("^https://[^/]+/(?<o>[^/]+)/(?<r>[^/]+)/issues/(?<n>[0-9]+)$")
-    | "\(.o)/\(.r)#\(.n)" | ascii_downcase' <<<"$raw" 2>&1)"; then
-  echo "pr-closing-check: unreadable closingIssuesReferences on PR #$pr: $have" >&2
-  exit 4
-fi
-have="$(printf '%s\n' "$have" | sed '/^$/d' | sort -u)"
 
-if [ "$have" = "$want" ]; then
-  echo "PR #$pr closes exactly: ${want:-nothing}" | tr '\n' ' ' | sed 's/ $//'
-  echo
-  exit 0
-fi
+read_set() {
+  # Sets $have to the PR's closing set, one ref per line; exits 4 if unreadable.
+  local raw
+  if ! raw="$(gh pr view "$pr" --repo "$repo" --json closingIssuesReferences 2>"$errf")"; then
+    echo "pr-closing-check: could not read PR #$pr in $repo: $(cat "$errf")" >&2
+    exit 4
+  fi
+  # A reference URL is https://github.com/<owner>/<name>/issues/<n>.
+  if ! have="$(jq -r '.closingIssuesReferences[].url
+      | capture("^https://[^/]+/(?<o>[^/]+)/(?<r>[^/]+)/issues/(?<n>[0-9]+)$")
+      | "\(.o)/\(.r)#\(.n)" | ascii_downcase' <<<"$raw" 2>&1)"; then
+    echo "pr-closing-check: unreadable closingIssuesReferences on PR #$pr: $have" >&2
+    exit 4
+  fi
+  have="$(printf '%s\n' "$have" | sed '/^$/d' | sort -u)"
+}
+
+waited=0
+while :; do
+  read_set
+  if [ "$have" = "$want" ]; then
+    echo "PR #$pr closes exactly: ${want:-nothing}" | tr '\n' ' ' | sed 's/ $//'
+    echo
+    exit 0
+  fi
+  [ "$waited" -lt "$wait_s" ] && [ "$poll_s" -gt 0 ] || break
+  sleep "$poll_s"
+  waited=$((waited + poll_s))
+done
 
 extra="$(comm -13 <(printf '%s\n' "$want" | sed '/^$/d') <(printf '%s\n' "$have" | sed '/^$/d'))"
 missing="$(comm -23 <(printf '%s\n' "$want" | sed '/^$/d') <(printf '%s\n' "$have" | sed '/^$/d'))"
