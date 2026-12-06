@@ -279,9 +279,8 @@ class Scale(unittest.TestCase):
             for i, k in enumerate(level)
         ]
 
-        # Best of three under a 0.5s budget: one timing against 50ms
-        # failed on a shared CI runner (65ms). The budget is for catching
-        # a layout gone super-linear, not for measuring the runner.
+        # Best of three under a 0.5s budget: catches a layout gone
+        # super-linear without flaking on shared-runner variance.
         def best_of_3(fn: Any) -> tuple[Any, float]:
             times = []
             for _ in range(3):
