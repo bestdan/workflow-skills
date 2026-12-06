@@ -9,12 +9,12 @@ stale `branch_prefix` is the #748 split this whole change exists to close.
 """
 
 import contextlib
+import importlib.util
+import io
 import os
 import subprocess
 import sys
 import tempfile
-import importlib.util
-import io
 import unittest
 from pathlib import Path
 
@@ -355,11 +355,16 @@ class GetTests(RootsTestCase):
         self.assertEqual(self.run_main(["get", "--key", "archive_after"])[:2], (1, ""))
         self.assertEqual(self.run_main(["get", "--key", "garden.x"])[:2], (1, ""))
 
-    def test_an_indentless_sequence_under_a_section_exits_4(self):
-        self.write(self.here, ".task-config.yml", "garden:\n- importance_overlay: x\n")
-        self.assertEqual(
-            self.run_main(["get", "--key", "garden.importance_overlay"])[0], 4
-        )
+    def test_a_sequence_under_a_section_exits_4(self):
+        for text in (
+            "garden:\n- importance_overlay: x\n",
+            "garden:\n  - importance_overlay: x\n",
+        ):
+            with self.subTest(text=text):
+                self.write(self.here, ".task-config.yml", text)
+                self.assertEqual(
+                    self.run_main(["get", "--key", "garden.importance_overlay"])[0], 4
+                )
 
     def test_a_null_section_is_unset(self):
         for text in ("garden: null\n", "garden: ~  # off\n"):

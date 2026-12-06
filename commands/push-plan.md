@@ -25,7 +25,7 @@ record the created ids back into the files (idempotency).
 
 ## 1. Resolve the handler
 
-Resolve it as `commands/task-config.md` → "Resolving the handler" describes:
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler

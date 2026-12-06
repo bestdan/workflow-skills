@@ -21,7 +21,7 @@ It is the resolution of the `/promote-tasks` size gate, and the sibling of `plan
 
 ## Resolve the handler first
 
-The task store is handler-defined. Resolve it as `commands/task-config.md` → "Resolving the handler" describes:
+The task store is handler-defined. Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler

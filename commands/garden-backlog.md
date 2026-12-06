@@ -55,7 +55,7 @@ If a path does not resolve (the plugin root was not substituted), find it with
 
 ## 1. Resolve the handler
 
-Resolve it as `commands/task-config.md` → "Resolving the handler" describes:
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb garden
@@ -86,8 +86,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/garden-overlay.py" --val
 It prints the absolute path; that path is what §4's fan-out and §5's report
 carry. Otherwise **stop**, with the message that fits:
 
-- the `get` call exits `4` (an unreadable config, or a value that is not a
-  plain string) → "`garden.importance_overlay`: `<the get call's stderr>`.
+- the `get` call exits `4` (an unreadable config, or YAML the reader does not
+  parse) → "`garden.importance_overlay`: `<the get call's stderr>`.
   Fix the config or unset the key."
 - the helper exits `2` (it prints no path) → "`garden.importance_overlay`:
   `<the helper's stderr line>`. Fix it or unset the key."

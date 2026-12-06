@@ -173,6 +173,10 @@ def read_leaf(text, section, key):
                 )
             return None
         indent = width if indent is None else indent
+        if width == indent and re.match(r"-(\s|$)", line.lstrip()):
+            raise ConfigError(
+                f"{section}: a block sequence is YAML this reader does not parse"
+            )
         m = re.match(rf"\s+{re.escape(key)}:(\s.*)?$", line)
         if width == indent and m:
             return _value(lines, i, m.group(1) or "", f"{section}.{key}")

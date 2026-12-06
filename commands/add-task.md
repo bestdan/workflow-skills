@@ -110,7 +110,7 @@ Every handler **must report back an artifact identifier** so step 8 can show it.
 
 ### 6. Resolve the handler
 
-The destination is configurable. Resolve it as `commands/task-config.md` → "Resolving the handler" describes:
+The destination is configurable. Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb add
