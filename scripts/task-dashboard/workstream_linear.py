@@ -52,6 +52,7 @@ from datetime import datetime
 from typing import Any
 
 import epic_graph
+import github_fleet
 import linear_api
 import linear_issues
 import overlay
@@ -245,7 +246,8 @@ def _work(
     doing = sum(1 for t in tasks if t["status_category"] == "indeterminate")
     still_open = sum(1 for t in tasks if t["status_category"] != "done")
     tasks += [
-        workstream_prs.pr_task(p, ("github", p["url"]) in ignored) for p in loose or []
+        workstream_prs.pr_task(p, (github_fleet.SOURCE, p["url"]) in ignored)
+        for p in loose or []
     ]
     edges: list[tuple[str, str]] = []
     outside: dict[str, dict[str, Any]] = {}
@@ -282,7 +284,7 @@ def _work(
         "note": NOTE,
         "total": total,
         "done": done,
-        "doing": min(doing, still_open) if total else 0,
+        "doing": doing if total else 0,
         "to_do": max(0, still_open - doing) if total else 0,
         "open": counts["open"],
         "unplaced": 0,
