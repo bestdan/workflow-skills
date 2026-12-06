@@ -4,6 +4,7 @@
 
 | Date       | Design                                                                                                      | Tracks                                                   |
 | ---------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| 2026-12-06 | [Reconciler panel: measuring grader bias in co-review](2026-12-06-reconciler-panel.md)                      |                                                          |
 | 2026-12-03 | [One Workstreams tab: the epic graph for every tracker](2026-12-03-unified-workstreams-view.md)             |                                                          |
 | 2026-11-30 | [Epic blocking graph: initiatives as summaries, epics as a top-down DAG](2026-11-30-epic-blocking-graph.md) | <https://github.com/bestdan/workflow-skills/issues/1587> |
 | 2026-11-06 | [Re-promote a completed item's dependents as part of completing it](2026-11-06-promote-after-complete.md)   |                                                          |
