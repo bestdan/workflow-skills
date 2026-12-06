@@ -35,6 +35,8 @@ import sync  # type: ignore[import-not-found]  # noqa: E402
 import views  # type: ignore[import-not-found]  # noqa: E402
 import whynot  # type: ignore[import-not-found]  # noqa: E402
 import workstream_github  # type: ignore[import-not-found]  # noqa: E402
+import workstream_linear  # type: ignore[import-not-found]  # noqa: E402
+import workstream_model  # type: ignore[import-not-found]  # noqa: E402
 import workstreams  # type: ignore[import-not-found]  # noqa: E402
 import overlay  # type: ignore[import-not-found]  # noqa: E402
 import test_task_dashboard_server as server_harness  # noqa: E402
@@ -219,9 +221,21 @@ def keys(text):
     return re.findall(r'data-key="([^"]+)"', text)
 
 
+def card(page, key):
+    """The work card for `key` on a theme page, up to the next card."""
+    assert f'data-epic="{key}"' in page, f"no card {key}"
+    return page.split(f'data-epic="{key}"')[1].split('<div class="eg-card ')[0]
+
+
+def work_keys(page):
+    """The work cards on a theme page, in order."""
+    return re.findall(r'<div class="eg-card [^"]*" data-epic="([^"]+)"', page)
+
+
 MS3, MS4, MS5 = (workstreams.ms_id(REPO, n) for n in (3, 4, 5))
 P1, P2, P4 = (workstreams.linear_id(p) for p in ("p-1", "p-2", "p-4"))
 DOC = workstreams.design_id(REPO, DESIGN["path"])
+THEME = workstream_github.theme_key(REPO)
 
 
 class Case(unittest.TestCase):
@@ -255,22 +269,25 @@ class Case(unittest.TestCase):
     def by_id(self, cfg):
         return {c.id: c for c in workstreams.cards(self.conn, cfg, NOW)}
 
+    def theme_page(self, cfg, theme=THEME):
+        return self.page(cfg, query={"theme": [theme]})
+
 
 class SourcesTests(Case):
     def test_each_source_lands_in_its_lane_with_progress_and_members(self):
         cfg = fleet_cfg(enabled=True)
         run = self.step(cfg)
         self.assertEqual((run["kind"], run["outcome"]), ("workstreams", "ok"))
-        tab = workstreams.lanes(self.conn, cfg, NOW)
-        lanes = {lane.id: sorted(c.id for c in lane.items) for lane in tab.lanes}
+        lanes: dict = {}
+        for c in workstreams.cards(self.conn, cfg, NOW):
+            lanes.setdefault(c.lane, []).append(c.id)
         self.assertEqual(
-            lanes,
+            {lane: sorted(ids) for lane, ids in lanes.items()},
             {
                 "in-progress": sorted([MS3, P1]),
                 "planned": sorted([MS4, P2]),
                 "design": sorted([P4, DOC]),
                 "stalled": [MS5],
-                "complete": [],
             },
         )
         cards = self.by_id(cfg)
@@ -320,9 +337,8 @@ class SourcesTests(Case):
         self.assertEqual(run["outcome"], "ok")
         self.assertEqual(self.linear.calls, [])
         self.assertEqual(json.loads(run["counts"])["linear"], "off")
-        page = self.page(cfg)
-        self.assertIn(MS3, keys(page))
-        self.assertFalse([k for k in keys(page) if k.startswith("linear:")])
+        self.assertIn(MS3, work_keys(self.theme_page(cfg)))
+        self.assertFalse([k for k in keys(self.page(cfg)) if k.startswith("linear:")])
 
     def test_no_key_makes_no_call_and_says_so(self):
         cfg = fleet_cfg(enabled=True)
@@ -330,9 +346,8 @@ class SourcesTests(Case):
         self.assertEqual(self.linear.calls, [])
         self.assertEqual(run["outcome"], "ok")
         self.assertEqual(json.loads(run["counts"])["linear"], "no key")
-        page = self.page(cfg)
-        self.assertIn('data-linear="no key"', page)
-        self.assertIn(MS3, keys(page))
+        self.assertIn('data-linear="no key"', self.page(cfg))
+        self.assertIn(MS3, work_keys(self.theme_page(cfg)))
 
     def test_a_failed_linear_read_keeps_the_last_good_projects(self):
         cfg = fleet_cfg(enabled=True)
@@ -408,7 +423,8 @@ class SourcesTests(Case):
         )  # fmt: skip
         self.assertNotIn("workstreams", [r["kind"] for r in rows])
         self.assertIn(
-            'github.scope is not "owner"', workstreams.render(self.conn, cfg, NOW)
+            'github.scope is not "owner"',
+            workstreams.notes(cfg, workstreams.status(self.conn, cfg)),
         )
 
 
@@ -418,8 +434,14 @@ class StalledTests(Case):
         self.step(cfg)
         c = self.by_id(cfg)[MS5]
         self.assertEqual((c.lane, c.next), ("stalled", "no activity for 20d"))
-        stalled = section(self.page(cfg), "stalled")
+        stalled = card(self.theme_page(cfg), MS5)
         self.assertIn("no activity for 20d", stalled)
+        # The lane is a pill beside the status, Stalled in the warning style.
+        self.assertIn(
+            '<span class="eg-pill eg-lane eg-warn" data-lane="stalled">Stalled</span>',
+            stalled,
+        )
+        self.assertNotIn("eg-warn", card(self.theme_page(cfg), MS4).split("eg-bar")[0])
 
     def test_the_window_is_configurable(self):
         cfg = fleet_cfg()
@@ -452,17 +474,19 @@ class LaneRuleTests(Case):
             (c.lane, c.next, c.todo), ("complete", "close the milestone", True)
         )
         self.assertEqual(workstreams.progress_text(c), "all 5 issues closed")
-        lane = section(self.page(cfg), "complete")
-        self.assertEqual(keys(lane), [done])
-        self.assertIn("all 5 issues closed", lane)
-        self.assertIn("close the milestone", lane)
+        page = self.theme_page(cfg)
+        # Complete sorts last within its theme, and its next action shows.
+        self.assertEqual(work_keys(page)[-1], done)
+        self.assertIn('data-lane="complete">Complete</span>', card(page, done))
+        self.assertIn("close the milestone", card(page, done))
         doc = agent_view.build(self.conn, cfg, "workstreams", NOW)
-        self.assertEqual([lane["id"] for lane in doc["lanes"]][-1], "complete")
         item = next(
             i for lane in doc["lanes"] for i in lane["items"] if i["key"] == done
         )
-        self.assertEqual((item["lane"], item["action"]),
-                         ("complete", {"review": "close the milestone"}))  # fmt: skip
+        self.assertEqual(
+            (item["lane"], item["workstream_lane"], item["action"]),
+            (THEME, "complete", {"review": "close the milestone"}),
+        )
 
     def test_a_closed_milestone_with_an_open_pr_is_still_in_progress(self):
         cfg = fleet_cfg()
@@ -490,7 +514,7 @@ class LaneRuleTests(Case):
                          ("stalled", approve + ", or close it", True))  # fmt: skip
         self.assertEqual((cards[fresh].lane, cards[fresh].next), ("planned", approve))
         self.assertIn("not approved", workstreams.meta_parts(cards[fresh], NOW))
-        self.assertIn("not approved", section(self.page(cfg), "planned"))
+        self.assertIn("not approved", card(self.theme_page(cfg), fresh))
         self.assertEqual(cards[empty].lane, "design")
 
 
@@ -513,8 +537,8 @@ class FoldTests(Case):
         self.assertNotIn(folded, cards)
         self.assertEqual([d["name"] for d in cards[MS3].ws["designs"]],
                          ["2026-09-01-export.md"])  # fmt: skip
-        card = section(self.page(cfg), "in-progress")
-        self.assertIn(">design: 2026-09-01-export.md</a>", card)
+        ms3 = card(self.theme_page(cfg), MS3)
+        self.assertIn(">design: 2026-09-01-export.md</a>", ms3)
         doc = agent_view.build(self.conn, cfg, "workstreams", NOW)
         ms3 = next(i for lane in doc["lanes"] for i in lane["items"] if i["key"] == MS3)
         self.assertEqual(ms3["designs"][0]["name"], "2026-09-01-export.md")
@@ -547,10 +571,22 @@ class FoldTests(Case):
         cfg = self.fold(
             design("acme/tools", path, "Later"), design(REPO, path, "Later")
         )
-        design_lane = section(self.page(cfg), "design")
-        self.assertEqual([k for k in keys(design_lane) if k.endswith(path)],
-                         [workstreams.design_id("acme/tools", path)])  # fmt: skip
-        self.assertIn("no members yet", design_lane)
+        model = workstream_model.build(self.conn, cfg, NOW)
+        works = [w["key"] for t in model["themes"] for w in t["works"]]
+        tools = workstreams.design_id("acme/tools", path)
+        self.assertEqual([k for k in works if k.endswith(path)], [tools])
+        # A design doc with no milestone and no member has no graph: an
+        # empty bar, "no tasks yet", and its title links to the doc.
+        doc = card(
+            self.theme_page(cfg, workstream_github.theme_key("acme/tools")), tools
+        )
+        self.assertIn('<div class="eg-bar eg-empty"></div>', doc)
+        self.assertIn("no tasks yet", doc)
+        self.assertIn(
+            f'<a href="https://github.com/acme/tools/blob/main/{path}" target="_blank"'
+            ' rel="noopener" class="eg-title">Later</a>',
+            doc,
+        )
 
     def test_the_milestone_with_the_most_refs_wins(self):
         path = "dev_docs/designs/split.md"
@@ -628,9 +664,15 @@ class FilterTests(Case):
     def test_cards_link_to_the_filtered_pages(self):
         cfg = fleet_cfg()
         self.step(cfg)
-        card = section(self.page(cfg), "in-progress")
-        self.assertIn('href="/prs?ws=ms%3Aacme%2Fwidgets%233">Pull requests (1)', card)
-        self.assertIn('href="/issues?ws=ms%3Aacme%2Fwidgets%233">Issues (1)', card)
+        ms3 = card(self.theme_page(cfg), MS3)
+        self.assertIn('href="/prs?ws=ms%3Aacme%2Fwidgets%233">Pull requests (1)', ms3)
+        self.assertIn('href="/issues?ws=ms%3Aacme%2Fwidgets%233">Issues (1)', ms3)
+        # The shared card's pin and snooze, and the page's own ignore, all
+        # acting on the workstream's own overlay item.
+        self.assertIn('data-source="workstream" data-key="ms:acme/widgets#3"', ms3)
+        for act in ('data-ov="pin"', 'data-ov="snooze"', 'data-ov="ignore"'):
+            self.assertIn(act, ms3)
+        self.assertIn("last activity 24h", ms3)
 
 
 class AgentViewTests(Case):
@@ -640,11 +682,16 @@ class AgentViewTests(Case):
         self.assertIn("workstreams", agent_view.available(cfg))
         doc = agent_view.build(self.conn, cfg, "workstreams", NOW)
         page = self.page(cfg)
-        tabs = {lane.id: lane.count for lane in lane_tabs.lanes(page)}
-        self.assertEqual({lane["id"]: lane["count"] for lane in doc["lanes"]}, tabs)
+        # A lane per theme, in the overview's order, each listing the works
+        # its theme page shows.
+        self.assertEqual(
+            [lane["id"] for lane in doc["lanes"]],
+            re.findall(r'eg-ini-card[^"]*" data-initiative="([^"]+)"', page),
+        )
         for lane in doc["lanes"]:
             self.assertEqual(
-                [i["key"] for i in lane["items"]], keys(section(page, lane["id"]))
+                [i["key"] for i in lane["items"]],
+                work_keys(self.theme_page(cfg, lane["id"])),
             )
         ms3 = next(i for lane in doc["lanes"] for i in lane["items"] if i["key"] == MS3)
         self.assertEqual(ms3["progress"], {"done": 3, "total": 5, "percent": None})
@@ -658,7 +705,7 @@ class AgentViewTests(Case):
         ms5 = next(i for lane in doc["lanes"] for i in lane["items"] if i["key"] == MS5)
         self.assertIsNone(ms5["action"])
         self.assertEqual(ms5["evidence"], "no activity for 20d")
-        self.assertNotIn("→ no activity", section(page, "stalled"))
+        self.assertNotIn("→", card(self.theme_page(cfg), MS5).split("eg-next")[1])
         self.assertEqual(doc["notes"]["linear"], "ok")
 
     def test_the_nav_names_workstreams_after_issues(self):
@@ -824,18 +871,107 @@ class GithubAdapterTests(Case):
             with self.assertRaises(agent_view.ViewError):
                 agent_view.build(self.conn, self.cfg, "workstreams", NOW, **bad)
 
-    def test_view_workstreams_default_keeps_the_lanes_and_adds_the_themes(self):
+    def test_view_workstreams_default_lists_each_theme_with_its_works(self):
         doc = agent_view.build(self.conn, self.cfg, "workstreams", NOW)
-        self.assertIn("stalled", [lane["id"] for lane in doc["lanes"]])
-        # Linear projects keep their lane items until their adapter lands.
-        keys = {i["key"] for lane in doc["lanes"] for i in lane["items"]}
-        self.assertIn(P1, keys)
-        [theme] = doc["notes"]["themes"]
+        self.assertEqual(
+            [lane["id"] for lane in doc["lanes"]],
+            ["repo:acme/widgets", workstream_linear.THEME_KEY],
+        )
+        by_key = {i["key"]: i for lane in doc["lanes"] for i in lane["items"]}
+        self.assertEqual(by_key[MS5]["workstream_lane"], "stalled")
+        # Linear projects are works of the Linear theme, with no graph yet.
+        self.assertEqual(by_key[P1]["lane"], workstream_linear.THEME_KEY)
+        # An ignored work leaves the list, as it leaves the page.
+        overlay.apply(self.conn, "ignore", {"source": [workstreams.KIND], "key": [MS4]})
+        doc = agent_view.build(self.conn, self.cfg, "workstreams", NOW)
+        self.assertNotIn(
+            MS4, [i["key"] for lane in doc["lanes"] for i in lane["items"]]
+        )
+        theme = doc["notes"]["themes"][0]
         self.assertEqual(theme["key"], "repo:acme/widgets")
         ms7 = next(w for w in theme["works"] if w["key"] == MS7)
         self.assertNotIn("graph", ms7)
         # Issue 31 is started, so the milestone is in progress.
         self.assertEqual((ms7["lane"], ms7["unplaced"]), ("in-progress", 1))
+
+
+class GraphPageTests(Case):
+    """/workstreams drawn by the epic graph renderer (epic_graph_view.py)."""
+
+    def test_a_milestone_with_one_issue_blocking_another_is_a_two_row_graph(self):
+        rows = ROWS + [
+            issue(40, milestone=9, title="first"),
+            issue(41, milestone=9, title="second", blocked_by=[issue_url(40)]),
+        ]
+        github_fleet.write(self.conn, rows, NOW)
+        cfg = fleet_cfg()
+        self.step(cfg, gh=FakeGh(MILESTONES + [(9, "Pair", "approved: yes", 2, 0, 1)]))
+        ms9 = workstreams.ms_id(REPO, 9)
+        page = self.page(cfg, query={"theme": [THEME], "work": [ms9]})
+        self.assertEqual(page.count('<section class="eg-graph"'), 1)
+        self.assertEqual(
+            re.findall(r'<text class="eg-row" x="8" y="\d+">([^<]+)</text>', page),
+            ["Ready", "Depth 1"],
+        )
+        self.assertEqual(
+            re.findall(r'<g class="eg-node[^"]*" data-key="([^"]+)"', page),
+            [issue_url(40), issue_url(41)],
+        )
+        # The theme page's card links down to that graph.
+        self.assertIn(
+            'href="?theme=repo%3Aacme%2Fwidgets&amp;work=ms%3Aacme%2Fwidgets%239"',
+            card(self.theme_page(cfg), ms9),
+        )
+
+    def test_linear_projects_are_works_with_no_graph_under_a_linear_section(self):
+        cfg = fleet_cfg(enabled=True)
+        self.step(cfg)
+        overview = self.page(cfg)
+        self.assertEqual(
+            re.findall(r'<h2 class="eg-group">([^<]+)</h2>', overview),
+            ["GitHub (1)", "Linear (1)"],
+        )
+        page = self.theme_page(cfg, workstream_linear.THEME_KEY)
+        self.assertEqual(sorted(work_keys(page)), sorted([P1, P2, P4]))
+        p1 = card(page, P1)
+        self.assertIn("no tasks yet", p1)
+        self.assertIn("40% done", p1)
+        self.assertIn('data-lane="in-progress">In progress</span>', p1)
+        self.assertIn(
+            '<a href="https://linear.app/acme/project/p-1" target="_blank"'
+            ' rel="noopener" class="eg-title">Widget export API</a>',
+            p1,
+        )
+        self.assertIn('href="/prs?ws=linear%3Ap-1">Pull requests (1)', p1)
+
+    def test_page_parameters_are_theme_and_work_and_name_the_work_word(self):
+        cfg = fleet_cfg()
+        self.step(cfg)
+        page = self.page(cfg, query={"work": ["ms:nope#1"]})
+        self.assertIn("No workstream ms:nope#1 in the mirror.", page)
+        self.assertNotIn("No epic", page)
+        self.assertIn('href="/workstreams"', self.theme_page(cfg))
+
+    def test_two_design_docs_sharing_a_blocker_are_each_waited_on(self):
+        a = design(REPO, "dev_docs/designs/a.md", "Plan A", [(REPO, 50)])
+        b = design(REPO, "dev_docs/designs/b.md", "Plan B", [(REPO, 50)])
+        rows = ROWS + [
+            issue(50, title="shared"),
+            issue(51, milestone=3, blocked_by=[issue_url(50)]),
+            a,
+            b,
+        ]
+        github_fleet.write(self.conn, rows, NOW)
+        cfg = fleet_cfg()
+        self.step(cfg)
+        model = workstream_github.build(self.conn, cfg, NOW)
+        ms3 = workstream_github.find_work(model, MS3)
+        assert ms3 is not None
+        self.assertEqual(
+            [w["epic"] for w in ms3[1]["waits_on"]],
+            [workstreams.design_id(REPO, "dev_docs/designs/a.md"),
+             workstreams.design_id(REPO, "dev_docs/designs/b.md")],
+        )  # fmt: skip
 
 
 class ServerTests(server_harness.ServerCase):
@@ -857,8 +993,11 @@ class ServerTests(server_harness.ServerCase):
         status, page = self.request("GET", "/workstreams")
         self.assertEqual(status, 200)
         self.assertIn('href="/workstreams" aria-current=page>Workstreams', page)
-        self.assertIn('class="lane-tabs"', page)
-        self.assertIn(MS3, keys(page))
+        self.assertIn('id="epic-graph"', page)
+        self.assertIn(f'data-initiative="{THEME}"', page)
+        status, works = self.request("GET", "/workstreams?theme=repo%3Aacme%2Fwidgets")
+        self.assertEqual(status, 200)
+        self.assertIn(MS3, work_keys(works))
         status, prs = self.request("GET", "/prs?ws=" + MS3.replace("#", "%23"))
         self.assertEqual(status, 200)
         self.assertIn(pr_url(20), keys(prs))

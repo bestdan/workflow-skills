@@ -236,15 +236,17 @@ shows: `now` and `stale` always; `needs`, `prs` and `issues` only on a fleet
 instance; `board`, `epics` and `initiatives` only with Jira on; `waiting-on-me`
 and `waiting-on` only with Jira on and no fleet. Any other name exits 2.
 `initiatives` is one initiative's blocking graph: `--initiative <KEY>` picks it,
-as the page's `?initiative=` does, else the one with the most open epic tasks.
+as the page's `?theme=` does, else the one with the most open epic tasks.
 Each epic is a lane with its `epic` summary and `levels` (rows of keys, Ready
 first); each item adds `state`, `depth`, `level`, `unlocks`, `blockers` and
 `ignored`. `notes` list every initiative's open count and the `unattached`
 epics no initiative holds.
-`workstreams` lists the page's lanes, and its `notes.themes` hold each GitHub
-repo's milestones and design docs as works, with counts, `lane`, `next` and
-`unplaced`. `--theme repo:<owner>/<name>` lists that repo's works, and
-`--work ms:<owner>/<name>#<n>` (or `design:<owner>/<name>/<path>`) one work,
+`workstreams` lists each theme the page shows (a GitHub repo, then Linear's
+No initiative) as a lane, its works as items with their own `workstream_lane`,
+and its `notes.themes` hold each theme's works with counts, `lane`, `next` and
+`unplaced`. `--theme repo:<owner>/<name>` lists that repo's works, as the
+page's `?theme=`, and `--work ms:<owner>/<name>#<n>` (or
+`design:<owner>/<name>/<path>`, or `linear:<id>`) one work, as its `?work=`,
 as `initiatives` lists epics: a lane per work with its `work` summary, `levels` and its open issues as items.
 Each item carries its `source`, `key`, `kind`, `lane`, `title`, `url`, `host`
 and `path`, its `evidence` and `risks`, and its `action` as

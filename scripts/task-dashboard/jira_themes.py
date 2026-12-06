@@ -250,6 +250,7 @@ def _epic_summary(
         "kind_label": WORK_LABEL,
         "lane": None,
         "next": None,
+        "last_activity": _last_activity(m.issues.get(key), kids),
         "total": len(tasks),
         "done": by_category["done"],
         "doing": by_category["indeterminate"],
@@ -262,6 +263,16 @@ def _epic_summary(
         "cyclic": graph["cyclic"],
         "graph": graph,
     }
+
+
+def _last_activity(
+    row: "dict[str, Any] | None", kids: list[dict[str, Any]]
+) -> "str | None":
+    """The newest `updated` of the epic and its children, as stored."""
+    stamps = [r.get("updated") for r in [row or {}, *kids]]
+    dated = [(t, score.parse_ts(t)) for t in stamps]
+    known = [(at, t) for t, at in dated if at is not None]
+    return max(known)[1] if known else None
 
 
 def _card_facts(row: dict[str, Any]) -> dict[str, Any]:

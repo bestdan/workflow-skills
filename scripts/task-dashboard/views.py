@@ -739,7 +739,19 @@ def render_issues(m: Mirror, inc: include.Include) -> str:
 
 
 def render_workstreams(m: Mirror, inc: include.Include) -> str:
-    return workstreams.render(m.conn, m.cfg, m.now, inc)
+    # Imported here: epic_graph_view imports this module and reads
+    # views.Mirror while it loads.
+    import epic_graph_view
+    import workstream_model
+
+    notes = workstreams.notes(m.cfg, workstreams.status(m.conn, m.cfg))
+    return epic_graph_view.render(
+        m,
+        inc,
+        lambda mm: workstream_model.build(mm.conn, mm.cfg, mm.now),
+        "/workstreams",
+        notes,
+    )
 
 
 EPIC_LANES = (

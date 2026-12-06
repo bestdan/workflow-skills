@@ -56,9 +56,12 @@ whose members (or, with none, the workstream itself) show no activity for
 An unapproved milestone's next action is to approve it, and once it has
 stalled, to approve or close it.
 
-A card links to Pull requests and Issues filtered to its members
-(`?ws=<id>`, fleet_tabs.py), and `dashboard.py view workstreams --json`
-(agent_view.py) lists the same lanes with the members.
+The tab draws each workstream as a work card of the epic graph
+(epic_graph_view.py), its lane a pill beside its status; workstream_github.py
+and workstream_linear.py turn the cards into that model. A card links to Pull
+requests and Issues filtered to its members (`?ws=<id>`, fleet_tabs.py), and
+`dashboard.py view workstreams --json` (agent_view.py) lists the same works
+with their members.
 """
 
 import html
@@ -72,16 +75,13 @@ from pathlib import PurePosixPath
 from typing import Any, Callable
 from urllib.parse import quote
 
-import cards as shared_card
 import fleet_views
 import github_fleet
 import github_gh
-import include
 import linear_api
 import score
 import sync
 import view_model
-import views  # _lane, read at call time: views imports this
 
 _e = html.escape
 
@@ -90,13 +90,14 @@ PARAM = "ws"
 KIND = "workstream"
 ITEM_SOURCE = github_fleet.SOURCE
 
-LANES = (
-    ("in-progress", "In progress", "No workstream is in progress."),
-    ("planned", "Planned", "No workstream is planned."),
-    ("design", "Design", "No workstream is at the design stage."),
-    ("stalled", "Stalled", "No workstream has stalled."),
-    ("complete", "Complete", "No milestone is complete."),
-)
+# Each lane's name, as its pill reads.
+LANE_TITLES = {
+    "in-progress": "In progress",
+    "planned": "Planned",
+    "design": "Design",
+    "stalled": "Stalled",
+    "complete": "Complete",
+}
 
 SOURCE_LABELS = {
     "milestone": "milestone",
@@ -803,38 +804,40 @@ def filter_href(path: str, ws: str) -> str:
     return f"{path}?{PARAM}={quote(ws, safe='')}"
 
 
-def _card_html(c: Card, now: datetime) -> str:
-    """The workstream on the shared card: its age is its last activity."""
-    links = (
-        view_model.link(filter_href("/prs", c.id), f"Pull requests ({c.prs})")
-        + " · "
-        + view_model.link(filter_href("/issues", c.id), f"Issues ({c.issues})")
-    )
-    for d in c.ws.get("designs") or []:
-        name = f"design: {d['name']}"
-        links += " · " + (view_model.link(d["url"], name) if d.get("url") else _e(name))
-    card = shared_card.Card(
-        (KIND, c.id),
-        c.ws.get("title") or "",
-        str(c.ws.get("url") or ""),
-        ref(c.ws),
-        act=view_model.code(c.next) if c.todo else "",
-        age=shared_card.Age(c.last_activity, "last activity"),
-        meta=[_e(b) for b in _status_parts(c)],
-        data={"ws-source": c.ws["source"]},
-    )
-    if c.next and not c.todo:
-        card.below.append(f'<div class="why">{_e(c.next)}</div>')
-    card.below.append(f'<div class="meta members">{links}</div>')
-    return shared_card.render(card, None, now)
+def _iso(dt: "datetime | None") -> "str | None":
+    return dt.astimezone(timezone.utc).strftime(_TS) if dt else None
 
 
-# --- lanes -------------------------------------------------------------------
+def work_fields(c: Card) -> dict[str, Any]:
+    """What the Workstreams page's work card shows beyond its counts and
+    graph (themes.py): the lane and next action, the last activity, the
+    folded design docs, the Pull requests and Issues pages filtered to its
+    members, and the overlay item its pin, snooze and ignore act on, which
+    is the workstream's own so they hold across the page's rewrites."""
+    return {
+        "lane": c.lane,
+        "lane_title": LANE_TITLES[c.lane],
+        "next": c.next or None,
+        "todo": c.todo,
+        "last_activity": _iso(c.last_activity),
+        "designs": [
+            {"name": d["name"], "url": d.get("url")} for d in c.ws.get("designs") or []
+        ],
+        "filters": {
+            "prs": {"href": filter_href("/prs", c.id), "count": c.prs},
+            "issues": {"href": filter_href("/issues", c.id), "count": c.issues},
+        },
+        "item": [KIND, c.id],
+    }
+
+
+# --- status ------------------------------------------------------------------
 
 
 @dataclass
-class Tab:
-    lanes: list[view_model.Lane]
+class Status:
+    """Whether the tab has rows to show, and how the last Linear read went."""
+
     synced: bool
     linear: "str | None"  # the last run's counts.linear
     linear_error: "str | None"
@@ -860,36 +863,30 @@ def cards(conn: sqlite3.Connection, cfg: dict[str, Any], now: datetime) -> list[
     ]
 
 
-def _order(c: Card) -> tuple:
-    """Most recently active first; in Stalled, the longest idle first."""
-    t = c.last_activity.timestamp() if c.last_activity else 0.0
-    return (t if c.lane == "stalled" else -t, c.id)
+def shown_cards(
+    conn: sqlite3.Connection, cfg: dict[str, Any], now: datetime
+) -> list[Card]:
+    """Every workstream's card, or none when the step is off or has never
+    succeeded."""
+    return cards(conn, cfg, now) if enabled(cfg) and synced(conn) else []
 
 
-def lanes(conn: sqlite3.Connection, cfg: dict[str, Any], now: datetime) -> Tab:
-    """The Workstreams lanes, each item a Card."""
+def status(conn: sqlite3.Connection, cfg: dict[str, Any]) -> Status:
     ok = enabled(cfg) and synced(conn)
-    found = cards(conn, cfg, now) if ok else []
-    group = include.group_of(KIND)
-    by_lane: dict[str, list[Card]] = {name: [] for name, _, _ in LANES}
-    for c in found:
-        by_lane[c.lane].append(c)
-    out = [
-        view_model.Lane(name, title, sorted(by_lane[name], key=_order), empty, group)
-        for name, title, empty in LANES
-    ]
     run = last_run(conn) if ok else None
     counts = (run or {}).get("counts") or {}
     linear = counts.get("linear")
-    return Tab(out, ok, linear, (run or {}).get("error") if linear else None)
+    return Status(ok, linear, (run or {}).get("error") if linear else None)
 
 
-def _notes(cfg: dict[str, Any], tab: Tab) -> str:
+def notes(cfg: dict[str, Any], st: Status) -> str:
+    """The lines above the tab: why it shows nothing, or why Linear's
+    projects are missing or as last read."""
     if not enabled(cfg):
         return '<p class="note">The owner-wide GitHub read is off (github.enabled is false, or github.scope is not "owner"), so nothing is shown here.</p>'
-    if not tab.synced:
+    if not st.synced:
         return '<p class="note">No workstreams sync has succeeded yet.</p>'
-    linear = tab.linear or ""
+    linear = st.linear or ""
     if linear in ("", "ok", "off"):
         return ""
     why = {
@@ -898,25 +895,6 @@ def _notes(cfg: dict[str, Any], tab: Tab) -> str:
         "auth failed": "Linear refused the key; its projects are as last read",
     }.get(linear, f"Linear: {linear}; Linear projects are not shown")
     return f'<p class="note" data-linear="{_e(linear)}">{_e(why)}.</p>'
-
-
-def render(
-    conn: sqlite3.Connection,
-    cfg: dict[str, Any],
-    now: datetime,
-    inc: "include.Include | None" = None,
-) -> str:
-    inc = inc or include.everything("workstreams")
-    tab = lanes(conn, cfg, now)
-    parts = [_notes(cfg, tab)]
-    for lane in tab.lanes:
-        parts.append(
-            views._lane(
-                lane.id, lane.title, [_card_html(c, now) for c in lane.items],
-                lane.empty, lane.group, inc,
-            )
-        )  # fmt: skip
-    return f'<div class="fleet workstreams">{"".join(parts)}</div>'
 
 
 # --- the ?ws= filter ---------------------------------------------------------

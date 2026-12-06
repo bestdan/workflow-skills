@@ -38,16 +38,18 @@ count from today); and in Plan `plan`, the live plan less its entries, with
 `counts` of its entries per state, or null when none is live, and then
 `no_plan`, the page's line saying so and how to make one.
 
-`workstreams` lists the Workstreams lanes, each workstream an item, as the
-page does. Its `notes` add the GitHub model (workstream_github.py, in
-themes.py's shape): `themes`, each repo with its works' summaries (counts,
-`lane`, `next`, `unplaced`, `chain_depth`, `waits_on`) but no graph, and
-`sections` and `done_window_days`. `theme` (a theme's key, `repo:<owner>/
-<name>`) instead lists that theme's works, each a lane carrying its `work`
-summary and `levels`, its items the graph's nodes as `initiatives` lists them;
-`work` (a workstream id, `ms:<repo>#<n>` or `design:<repo>/<path>`) lists only
-that work. `notes` then carry the `theme` and, for `work`, the `work`.
-Linear projects are only in the lanes.
+`workstreams` lists the page's first level: each theme (a GitHub repo, or
+Linear's "No initiative") a lane, in the page's order, its works the items,
+each a workstream with its own lane as `workstream_lane`; an ignored theme or
+work is left out, as on the page. Its `notes` add the model
+(workstream_model.py, in themes.py's shape): `themes`, each with its works'
+summaries (counts, `lane`, `next`, `unplaced`, `chain_depth`, `waits_on`) but
+no graph, and `sections` and `done_window_days`. `theme` (a theme's key,
+`repo:<owner>/<name>`) instead lists that theme's works, each a lane carrying
+its `work` summary and `levels`, its items the graph's nodes as `initiatives`
+lists them; `work` (a workstream id, `ms:<repo>#<n>`, `design:<repo>/<path>`
+or `linear:<id>`) lists only that work. `notes` then carry the `theme` and,
+for `work`, the `work`.
 
 `initiatives` is one initiative's epics (jira_themes.py): the one
 `initiative` names, else the one with the most open epic tasks. Each epic is a
@@ -81,6 +83,7 @@ import themes
 import view_model
 import views
 import workstream_github
+import workstream_model
 import workstreams
 
 SCHEMA_VERSION = 1
@@ -225,12 +228,15 @@ def issue_item(row: dict, lane: str, now: datetime) -> Item:
 
 
 def workstream_item(c: workstreams.Card, lane: str, now: datetime) -> Item:
+    """A workstream as an item of the lane (a theme's key) listing it; its
+    own Workstreams lane is `workstream_lane`."""
     return _item(
         (workstreams.KIND, c.id), workstreams.KIND, lane, c.ws.get("title") or "",
         ref=workstreams.ref(c.ws), url=c.ws.get("url"), at=c.last_activity,
         evidence=c.next, why=" · ".join(workstreams.meta_parts(c, now)),
         action=view_model.Action(review=c.next) if c.todo else None,
-        workstream_source=c.ws["source"], status=c.ws.get("status"),
+        workstream_source=c.ws["source"], workstream_lane=c.lane,
+        status=c.ws.get("status"),
         progress={"done": c.done, "total": c.total, "percent": c.percent},
         open_prs=c.open_prs, waiting_on_you=c.waiting,
         filters={
@@ -443,11 +449,11 @@ def _issues(ctx: "Ctx") -> list[dict[str, Any]]:
 
 
 def _workstreams(ctx: "Ctx") -> list[dict[str, Any]]:
-    tab = workstreams.lanes(ctx.conn, ctx.cfg, ctx.now)
-    model = workstream_github.build(ctx.conn, ctx.cfg, ctx.now)
+    st = workstreams.status(ctx.conn, ctx.cfg)
+    model = workstream_model.build(ctx.conn, ctx.cfg, ctx.now)
     ctx.notes.update(
-        workstreams_synced=tab.synced,
-        linear=tab.linear,
+        workstreams_synced=st.synced,
+        linear=st.linear,
         sections=model["sections"],
         themes=[
             {**_head(t), "open": themes.open_tasks(t),
@@ -457,10 +463,7 @@ def _workstreams(ctx: "Ctx") -> list[dict[str, Any]]:
         done_window_days=model["done_window_days"],
     )  # fmt: skip
     if ctx.theme is None and ctx.work is None:
-        return [
-            _lane(lane, ctx.inc, lambda c, lid: workstream_item(c, lid, ctx.now))
-            for lane in tab.lanes
-        ]
+        return _theme_lanes(ctx, model)
     theme, works = _chosen_works(model, ctx.theme, ctx.work)
     ctx.notes["theme"] = _head(theme)
     if ctx.work is not None:
@@ -468,6 +471,34 @@ def _workstreams(ctx: "Ctx") -> list[dict[str, Any]]:
     out = [_work_lane(w) for w in works]
     if not ctx.inc.shows(workstreams.KIND):
         return _one_off_lane("workstreams", "Workstreams", out)
+    return out
+
+
+def _theme_lanes(ctx: "Ctx", model: dict[str, Any]) -> list[dict[str, Any]]:
+    """The page's first level: each theme a lane, in the page's order, its
+    works the items. An ignored theme or work is left out, as the page
+    leaves it out, and with `--all` comes back marked hidden."""
+    by_id = {c.id: c for c in workstreams.shown_cards(ctx.conn, ctx.cfg, ctx.now)}
+    group = include.group_of(workstreams.KIND)
+    out, every = [], []
+    for theme in model["themes"]:
+        cards = [by_id[w["key"]] for w in theme["works"] if w["key"] in by_id]
+        shown = {
+            w["key"] for w in theme["works"] if not (w["ignored"] or theme["ignored"])
+        }
+        lane = view_model.Lane(
+            theme["key"],
+            theme["summary"] or theme["key"],
+            [c for c in cards if c.id in shown],
+            "",
+            group,
+        )
+        out.append(
+            _lane(lane, ctx.inc, lambda c, lid: workstream_item(c, lid, ctx.now))
+        )
+        every += [workstream_item(c, theme["key"], ctx.now) for c in cards]
+    if ctx.show_all:
+        _hidden(out, every, lambda item: "ignored")
     return out
 
 
