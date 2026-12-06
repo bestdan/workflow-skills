@@ -14,8 +14,10 @@ the number and difficulty of the defects available to find.
 
 We expect access to callers and surrounding code to reduce mistaken findings
 and preserve or increase useful findings. Measure the change in grades, time
-and tokens within pairs. Only one instance per reviewer supplies findings to
-the live review. Its sibling supplies an independent comparison.
+and tokens within pairs. The user's review is unchanged: its reconciler sees
+only the diff-only instance. Grading for the trial happens separately, off
+the user's path, in reconciler runs that differ only in which instance they
+see.
 
 The proposed reconciler panel follows this trial so it can reuse the snapshot
 and `context` field with stable reviewer inputs.
@@ -111,16 +113,17 @@ can start as soon as its own checks pass. [Agy dispatch contract](../../skills/c
 
 Reserve a durable pair keyed by `(trial_version, host, run_id, reviewer)`
 before dispatch, with two child records keyed by `diff` and `repo`. Store the
-input digest, intended condition, live role, timing and terminal disposition
-for each child. Record the access actually offered in `context`, using null
+input digest, intended condition, timing and terminal disposition for each
+child. The `diff` child always serves the live review. Record the access actually offered in `context`, using null
 for unknown or never dispatched. A reviewer offered the snapshot may make zero
 reads. Historical rows have no measured context.
 
 The ordinary recorder writes one live review per `(host, run_id)`, deduplicates
-sources by reviewer name and can reject findings with unmapped labels. Keep
-trial copies and their grades in the trial records. Join the live grade back
-to its child by the stored source mapping. Writing both siblings as ordinary
-reviewers would distort the historical scores and erase their distinction.
+sources by reviewer name and can reject findings with unmapped labels. The
+live review contains only diff-only instances, so it records exactly as it
+does today. Keep both children's trial grades in the trial records. Writing
+the repo-access sibling as an ordinary reviewer would distort the historical
+scores and erase the distinction between the two.
 See [the recording contract](../../skills/co-review/references/recording.md)
 and [the recorder](../../scripts/co-review-record.py).
 
@@ -145,10 +148,10 @@ Reserve **285 codex pairs** and **100 agy pairs** in enrollment order across
 hosts. Reserve both children atomically with the frozen input identity. Mint
 the run ID once. Retries reuse the same child record and deadline. An aborted
 pair consumes its slot. For each pair, randomly assign the repo condition to
-one of two launch slots and independently select which slot serves the live
-review. Persist both choices before either result is visible. Use two
-domain-separated HMAC draws keyed by a trial secret over the pair key. Commit
-to the key before enrollment and release it after both cohorts close.
+one of two launch slots, so neither condition always starts first. Persist
+the choice before either result is visible. Draw it with an HMAC keyed by a
+trial secret over the pair key. Commit to the key before enrollment and
+release it after both cohorts close.
 
 Launch siblings concurrently from the same start barrier, with equal model
 settings, priority, deadlines and retry policy. Give each an isolated
@@ -157,27 +160,43 @@ findings or logs. Attribute queueing, throttling and startup time to each
 child. Record failures even when only one child starts. Test concurrent same-model dispatch,
 input isolation and snapshot cleanup on each supported CLI before enrollment.
 
-### Blinded grading and the live review
+### The live review and blinded grading
 
-The live reconciler receives exactly one set of findings per reviewer. It
-can proceed as soon as its normal inputs are ready, including a terminal
-failure of a selected live reviewer. Never substitute the first finisher.
-For each enrolled reviewer, run a fresh comparison reconciler with a copy of
-the live packet, replacing just that reviewer’s output with its sibling’s.
-Use the same neutral source labels, source positions, model, rubric, other
-reviewers’ findings and frozen reviewed tree. Both judges work against this
-tree even if the live review has since applied fixes. Only the live report
-drives fixes and ordinary ledger entries. Schedule comparison grading off
-the live path so a late sibling cannot hold up the user’s report.
+The live review runs as it does today. Its reconciler receives the main
+review, every other reviewer's findings and the **diff-only** instance of each
+enrolled reviewer. It proceeds as soon as those inputs are ready, including a
+terminal failure of a diff-only instance, and never waits for a repo-access
+instance. Only the live report drives fixes and ordinary ledger entries. The
+user never sees repo-access findings during the trial.
 
-With both reviewers enrolled, this takes one live reconciliation and two
-comparison reconciliations. Each packet contains at most one instance of a
-given reviewer. A repo citation therefore cannot rescue a diff-only sibling’s
-claim through deduplication or appear as independent corroboration. Retain
-grades for the target reviewer from its two packets. For a descriptive
-comparison after grading, match equivalent issues by location and defect
-claim, reporting which high findings both found and which only one found.
-This matching never changes either grade.
+The live reconciler grades nothing for the trial. It runs on the user's
+path, before fixes, and can fall back to a different agent type, so its
+grades are not comparable with a run made off that path. Instead, once every
+child of the review is terminal, run separate **grading reconcilers** off the
+user's path, all with identical setup:
+
+- **Base packet** — the live packet unchanged: the other reviewers' findings
+  plus each enrolled reviewer's diff-only instance. It supplies the diff-only
+  grades for every enrolled reviewer.
+- **One swap packet per enrolled reviewer** — the base packet with just that
+  reviewer's diff-only findings replaced by its repo-access sibling's. It
+  supplies that reviewer's repo-access grades.
+
+A review with codex and agy both enrolled therefore takes one live
+reconciliation and three grading reconciliations. Every grading run uses the
+same model, rubric, neutral source labels and source positions, and judges
+against the frozen reviewed tree even if the live review has since applied
+fixes. Dispatch them concurrently in random order. Within each comparison the
+two packets differ only in the target reviewer's findings. Each packet
+contains one instance of a given reviewer, so a repo citation cannot rescue a
+diff-only sibling's claim through deduplication or appear as independent
+corroboration.
+
+The base packet repeats the live reconciler's input. Report how often the two
+assign the same grade to the same finding as a measure of reconciler noise.
+For a descriptive comparison after grading, match equivalent issues by
+location and defect claim, reporting which high findings both instances found
+and which only one found. This matching never changes any grade.
 
 Keep the arm, command, snapshot path and read logs out of the reconciler's
 input. Preserve relative source citations and use the same neutral labels,
@@ -191,8 +210,9 @@ separate reference judgment.
 
 Analyze codex and agy separately by intended condition. Include every
 enrolled pair, even when a child fails setup, crosses over, times out or
-returns no findings. Count a deduplicated finding once for a child if its
-source label appears in that child’s grading packet. A known failure with
+returns no findings. Take every grade from the grading reconcilers, never the
+live one. Count a deduplicated finding once for a child if its source label
+appears in that child’s grading packet. A known failure with
 no output contributes zero findings and one operational failure. Preserve
 the other child’s observed result.
 
@@ -213,7 +233,7 @@ the other child’s observed result.
   Compare within-pair elapsed seconds. Record preparation and CLI dispatch
   time separately. Also time the live co-review
   from invocation to the first reconciled report, before user decisions or
-  fixes. Reviewers run in parallel, so extra time on one reviewer may add little to
+  fixes; the replay below estimates how repo access would change it. Reviewers run in parallel, so extra time on one reviewer may add little to
   the user's wait. Report timeouts, missing timings and runs that produced
   no report separately.
 - **Token consumption** — compare mean input and output tokens per reviewer
@@ -236,19 +256,20 @@ Also record when non-review prerequisites were ready. The time spent waiting
 solely for the last reviewer is the interval from the later of that timestamp
 and the runner-up’s finish to the last finish, floored at zero.
 
-Compute actual last-finisher and exclusive wait from the live inputs only.
-For a paired estimate, replace the target’s live finish time with its
-sibling’s observed finish time, holding the other inputs and readiness times
-fixed. Report the resulting change in time until reconciliation could start.
-Label this a replay under the trial’s concurrent load. Report observed
-invocation-to-live-report latency separately by randomized live condition.
+Compute the actual last finisher and exclusive wait from the live inputs,
+where every enrolled reviewer is its diff-only instance. To estimate the wait
+under repo access, replace the target’s diff-only finish time with its
+repo-access sibling’s observed finish time, holding the other inputs and
+readiness times fixed. Report the resulting change in time until
+reconciliation could start. Label this a replay under the trial’s concurrent
+load: no user waits on a repo-access instance during the trial.
 
 Record ties at clock resolution as joint last with zero exclusive seconds.
 Exclude skipped reviewers. Label single-input runs and incomplete timestamps
-separately. By reviewer and live condition, report how often it was last,
+separately. By reviewer, observed and replayed, report how often it was last,
 median and 90th-percentile gap when uniquely last, and mean exclusive wait
 counting zero when another reviewer was last. Report timeout waits separately.
-Keep timing, identity and live-role metadata out of the graders’ packets.
+Keep timing, identity and condition metadata out of the graders’ packets.
 
 Verify that every enrolled child has a terminal disposition and every returned
 finding has a grade or a documented duplicate. Recover missing grades from
@@ -360,7 +381,7 @@ rule sets no separate adoption threshold for either cost.
 Before the first slot, version the eligibility, allocation and stopping rules,
 each CLI version and both of its invocations, reviewer and grader models, rubrics and
 conventions, diff and snapshot policy, tool permissions, shared deadline,
-live-slot selection, grading packets, grade mapping, analysis and thresholds.
+launch-slot assignment, grading packets, grade mapping, analysis and thresholds.
 If a material change is required,
 close and report the interrupted cohort. Start any revised trial under a new
 version and sample target. Only a complete reviewer cohort under one frozen protocol
