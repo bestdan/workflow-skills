@@ -57,8 +57,8 @@ date +%s > "<INPUT>.<run_id>.time"; <the reviewer's line, byte-for-byte>; date +
   optional: a call is approved only when every segment is, so a denied stamp
   takes the reviewer's dispatch down with it.
 - The trailing stamp makes the call's exit status the stamp's, not the
-  reviewer's. Judge the reviewer from its output and its `REVIEW_COMPLETE` line,
-  as SKILL.md step 5 and each reviewer file already require.
+  reviewer's. Judge the reviewer with `coreview-reviewer-gate.py classify`, as
+  SKILL.md step 5 requires.
 - Read `<INPUT>.<run_id>.time` (`cat "<INPUT>.<run_id>.time"`) once the
   dispatch has finished. `duration_s` is the last line minus the first. A
   killed reviewer can leave a third line (below), and the last one is still the
@@ -216,15 +216,12 @@ script: a rejected finding stays unrecorded, and the warning says why.
 - `reviewers` lists every reviewer this run resolved, plus each GitHub bot
   whose review reached the reconciler or was waited on, under the same names as
   the mapping. `disposition` is one of:
-  - `ran`: it produced a review, including findings that lacked the
-    `REVIEW_COMPLETE` line;
-  - `skipped`: never dispatched (a failed probe or gate, an unconfirmed custom
+  - `ran`: `coreview-reviewer-gate.py classify` printed `DISPOSITION: ran`;
+  - `skipped`: never dispatched (a `GATE: skip`, an unconfirmed custom
     command, a retired entry, a reviewer `--reviewer-set` left out), with a
     `reason`;
   - `timed-out`: it hit its bound;
-  - `failed`: dispatched, but nothing usable came back (an auth or entitlement
-    error in its output, `NO INPUT`, no findings and no `REVIEW_COMPLETE`
-    line), with a `reason`.
+  - `failed`: `classify` printed `DISPOSITION: failed`, with its `reason`.
 
   `model` is the model the invocation pins, or `null` where it pins none.
   `command` is the reviewer's own dispatch tail as it ran, never the assembly
