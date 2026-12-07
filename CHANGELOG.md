@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.257.0] - 2026-12-07
+
+### Features
+
+- one call for the pre-flight decision table [#1724] (#1738) (5c17b0e9)
+
 ## [2.256.0] - 2026-12-07
 
 ### Features
