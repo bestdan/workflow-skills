@@ -314,6 +314,22 @@ class Barrier(LaunchCase):
         )
         self.assertFalse([u for u in self.updates if u[1] == "launched"])
 
+    def test_setup_that_outlasts_the_deadline_never_starts_a_child(self):
+        def slow(ctx):
+            time.sleep(1.5)
+            return self.builder("fast")(ctx)
+
+        result = self.run_pair(
+            make_pair(deadline_s=1), {"diff": self.builder("fast"), "repo": slow}
+        )
+        self.assertEqual(
+            {c: r["disposition"] for c, r in result.items()},
+            {"diff": "timed-out", "repo": "timed-out"},
+        )
+        self.assertEqual(result["diff"]["reason"], "deadline passed before launch")
+        self.assertNotIn("slot", result["diff"])
+        self.assertFalse([u for u in self.updates if u[1] == "launched"])
+
 
 class Detach(LaunchCase):
     def test_diff_done_appears_before_the_slow_repo_child_finishes(self):
@@ -564,6 +580,32 @@ class LaunchCli(LaunchCase):
                 ]
             )
             with self.assertRaisesRegex(trial.TrialError, message):
+                trial.cmd_launch(args)
+
+    def test_an_unusable_workspace_root_fails_before_detaching(self):
+        trial.ARM_BUILDERS["codex"] = {
+            "diff": lambda ctx: None,
+            "repo": lambda ctx: None,
+        }
+        self.addCleanup(trial.ARM_BUILDERS.pop, "codex", None)
+        blocker = self.tmp / "not-a-dir"
+        blocker.write_text("x")
+        args = trial.build_parser().parse_args(
+            [
+                "launch",
+                "--pair",
+                str(self.write_pair(make_pair())),
+                "--capture",
+                "f" * 16 + "-20261207T000000Z-abcdef",
+                "--run-dir",
+                str(self.tmp / "fresh"),
+            ]
+        )
+        with (
+            mock.patch.object(trial, "state_root", return_value=blocker),
+            mock.patch.object(trial, "detach", side_effect=AssertionError("detached")),
+        ):
+            with self.assertRaisesRegex(trial.TrialError, "unusable workspace root"):
                 trial.cmd_launch(args)
 
     def test_launch_detaches_and_finishes_both_children(self):

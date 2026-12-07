@@ -1003,6 +1003,13 @@ def cmd_launch(args: argparse.Namespace) -> int:
     if type(lease_seconds) is not int or lease_seconds <= 0:
         raise TrialError("the protocol has no snapshot_policy.export_lease_seconds")
     run_dir = make_run_dir(args.run_dir)
+    # Create the workspace root before detaching: past the fork a failure
+    # here would leave no launch.json and no .done for the caller to read.
+    workspaces = state_root() / "children"
+    try:
+        launcher.private_workspace_root(workspaces)
+    except OSError as exc:
+        raise TrialError(f"{workspaces}: unusable workspace root: {exc}")
     exporter = launcher.SnapshotExporter(args.capture, lease_seconds)
     role = detach()
     if role == "parent":
@@ -1015,7 +1022,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             builders,
             queue_child_update,
             spawn_detached_flush,
-            state_root() / "children",
+            workspaces,
             exporter=exporter,
         )
     finally:

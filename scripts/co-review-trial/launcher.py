@@ -577,10 +577,15 @@ class _Run:
                 ch = self.children[name]
                 if self.cancelled:
                     break
-                if not ch.terminal and ch.spec is not None:
-                    # Only a child that was actually launched gets a slot.
-                    ch.slot = slot
-                    self.spawn(ch)
+                if ch.terminal or ch.spec is None:
+                    continue
+                if self.clock() >= ch.deadline:
+                    # Setup (the repo export, a builder) used up its time.
+                    self.finish(ch, "timed-out", "deadline passed before launch")
+                    continue
+                # Only a child that was actually launched gets a slot.
+                ch.slot = slot
+                self.spawn(ch)
             while not all(ch.terminal for ch in self.children.values()):
                 if self.cancelled:
                     self.cancel_all(f"cancelled ({self.cancelled})")
