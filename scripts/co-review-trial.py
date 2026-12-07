@@ -26,7 +26,9 @@ $HOME/.claude/co-review/, the ordinary ledger: the trial keeps its records
 apart so they cannot distort the historical reviewer scores.
 
 - T/consent.json — operator consent per provider and repo:
-  {"<owner>/<repo>": ["codex", "agy"]}. Malformed is an error.
+  {"<owner>/<repo>": ["codex", "agy"]}. Malformed is an error. `gate` needs
+  the reviewer consented in at least one repo; `eligible` checks the repo
+  under review.
 - T/cohorts.json — {"<reviewer>": {"status": "open"|"paused"|"closed",
   "enrolled": <int>}}. An absent file or reviewer means the cohort is not
   open; `enrolled` at or past the protocol's
@@ -185,10 +187,17 @@ def installed_version(argv: Any) -> Optional[str]:
     return match.group(0) if match else None
 
 
-def sha256_file(path: Path) -> Optional[str]:
+def sha256_file(path: Path, strict: bool = False) -> Optional[str]:
+    """Hex digest, or None when the file is unreadable. `strict` is for state
+    records: only an absent file is None, and any other failure is an error,
+    as read_json treats the JSON records."""
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if strict:
+            raise TrialError(f"{path}: unreadable: {exc}")
         return None
 
 
@@ -276,7 +285,9 @@ def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
     )
 
     commitment = get(proto, "launch_slots", "key_commitment")
-    key_digest = sha256_file(t / "hmac.key") if commitment is not None else None
+    key_digest = (
+        sha256_file(t / "hmac.key", strict=True) if commitment is not None else None
+    )
     present["key_commitment"] = key_digest is not None and key_digest == commitment
 
     pin = get(proto, "cli", reviewer, "version")

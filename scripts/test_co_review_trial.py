@@ -517,6 +517,15 @@ class ErrorTests(TrialCase):
                 self.assertEqual(self.eligible()[0], 2)
                 self.assertEqual(self.gate()[0], 2)
 
+    @unittest.skipIf(
+        hasattr(os, "geteuid") and os.geteuid() == 0, "root reads mode-000 files"
+    )
+    def test_unreadable_key_is_an_error(self):
+        key = self.state / "hmac.key"
+        key.chmod(0)
+        self.addCleanup(key.chmod, 0o600)
+        self.assertEqual(self.gate()[0], 2)
+
     def test_malformed_protocol_is_an_error(self):
         write(self.protocol_path, "{")
         self.assertEqual(self.gate()[0], 2)
