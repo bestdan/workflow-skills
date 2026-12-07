@@ -5,10 +5,14 @@
 # temp dir and the CLI version probe is replaced by a seam, and one case runs
 # the script as a subprocess) so eligibility, the enrollment gate and the
 # shipped protocol run under the same `scripts/test-*.sh` gate as the other
-# hermetic tests.
+# hermetic tests. Also runs scripts/test_co_review_trial_store.py, the
+# reservation store's tests against a local bare repo.
 #
 # Run directly: bash scripts/test-co-review-trial.sh
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-exec python3 "$ROOT/scripts/test_co_review_trial.py"
+rc=0
+python3 "$ROOT/scripts/test_co_review_trial.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_store.py" || rc=1
+exit "$rc"

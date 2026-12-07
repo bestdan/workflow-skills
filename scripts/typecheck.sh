@@ -121,6 +121,7 @@ CONSUMER_FILES=(
   scripts/co-review-status.py
   scripts/co-review-carry.py
   scripts/co-review-trial.py
+  scripts/co-review-trial/store.py
   scripts/pr-complexity.py
   scripts/coreview-reviewer-diff.py
   scripts/merge-tier.py
