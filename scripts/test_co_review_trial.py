@@ -725,6 +725,15 @@ class ReserveCliTests(TrialCase):
             "--capture-digest", digest,
         )  # fmt: skip
 
+    def test_a_filesystem_failure_is_an_error_not_refused(self):
+        # Exit 1 means `refused`, so an OSError must not escape as a traceback.
+        with mock.patch.object(
+            trial.store.GitStore, "locked", side_effect=PermissionError(13, "denied")
+        ):
+            code, out = self.reserve()
+        self.assertEqual(code, 2)
+        self.assertIn("reservation store", out["error"])
+
     def test_reserved_then_existing_then_refused(self):
         code, out = self.reserve()
         self.assertEqual((code, out["outcome"], out["position"]), (0, "reserved", 1))

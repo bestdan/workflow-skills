@@ -216,8 +216,10 @@ def _merged(child: Dict[str, Any], data: Optional[Dict[str, Any]]) -> bool:
 
 def fold(events: List[Event]) -> Dict[Tuple[str, str, str, str], Dict[str, Any]]:
     """Pair state by pair key, in reservation order. A repeated reserve for a
-    key, or a child event that is not a valid forward step, is ignored; neither
-    is ever written by this module."""
+    key still takes a position (positions count reserve events, as
+    reserve_count does) but does not replace the pair; a child event that is
+    not a valid forward step is ignored. Neither is ever written by this
+    module."""
     pairs: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
     position = 0
     for event in events:
@@ -641,8 +643,13 @@ class GitStore:
         deadline_seconds: int,
         key: bytes,
     ) -> Dict[str, Any]:
-        """{"outcome": reserved|existing|refused|unreachable|contended|error,
-        "pair": ..., "position": ..., "target": ...}."""
+        """The outcome and its result, by outcome:
+
+        - reserved, existing: {"outcome", "pair"}; the position and target are
+          inside the pair.
+        - refused: {"outcome", "pair": None, "reserved": <reserve events>}.
+        - unreachable, contended, error: {"outcome", "reason"}.
+        """
         try:
             make_pair_key(**pk)
             path = store_path(pk["trial_version"], pk["reviewer"])

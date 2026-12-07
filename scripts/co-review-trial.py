@@ -14,12 +14,13 @@ Usage:
 Every subcommand prints exactly one JSON line on stdout and exits 0 for
 yes/open, 1 for no/closed, and 2 on error (bad arguments, or an unreadable or
 malformed protocol or state file), when the line is `{"error": "<reason>"}`.
+`reserve` also exits 3 and 4, described below.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
 `eligible` does not evaluate the gate: the skill calls both.
 
-`reserve`, `keygen` and `check-key` always read the default protocol, and no
-subcommand takes a command, a working directory, an environment or a remote
-URL from its caller.
+`reserve` and `check-key` always read the default protocol, `keygen` reads
+none, and no subcommand takes a command, a working directory, an environment
+or a remote URL from its caller.
 
 - `reserve` reserves the pair (trial_version, host, run_id, reviewer) in the
   reservation store (co-review-trial/store.py holds its layout), host being
@@ -493,9 +494,14 @@ def cmd_reserve(args: argparse.Namespace) -> int:
         raise TrialError(str(exc))
     except OSError as exc:
         raise TrialError(f"{key_path()}: unreadable: {exc}")
-    result = store.GitStore(state_root(), remote).reserve(
-        pk, target, args.capture_digest, deadline, key
-    )
+    # An uncaught OSError would exit 1, which this command reserves for
+    # `refused`, so a filesystem failure under the state root is an error.
+    try:
+        result = store.GitStore(state_root(), remote).reserve(
+            pk, target, args.capture_digest, deadline, key
+        )
+    except OSError as exc:
+        raise TrialError(f"reservation store: {exc}")
     outcome = result["outcome"]
     if outcome not in RESERVE_EXIT:
         raise TrialError(result.get("reason") or f"store outcome {outcome}")
