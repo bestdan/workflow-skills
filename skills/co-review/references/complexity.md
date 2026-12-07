@@ -65,7 +65,8 @@ each category are in the script's header, which is their one home.
   markdown.
 
 A failed `gh pr diff`, or a PR with no changes, reaches the script as empty
-input, and the script exits 3 rather than scoring it. If the script exits non-zero, open the summary with
+input, and the script exits 3 rather than scoring it. If the script exits
+non-zero, open the summary with
 `### Complexity: unavailable — <the stderr line>` and judge scope on the
 qualitative signals alone. Never estimate a score yourself; a guessed number
 is exactly what the script exists to remove. Not fatal.
