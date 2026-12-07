@@ -531,6 +531,54 @@ class Grading(GradeCase):
         )
         self.assertEqual(len(self.seen()), 2)
 
+    def test_a_repo_child_finishing_mid_read_is_not_terminal_not_empty(self):
+        # repo.done lands after its `.out` was looked for: the reason must
+        # come from the `.done` read first, not from one read afterwards.
+        self.write_input(agy=("- a.py looks fine\n", "- a.py line 1 ok\n", False))
+        agy_dir = self.tmp / "launch-agy"
+        proto = json.loads(json.dumps(self.proto))
+        proto["deadlines"]["shared_deadline_seconds"] = 0.3
+        real = grade.read_arm
+
+        def read_arm(launch_dir, child):
+            out = real(launch_dir, child)
+            if launch_dir == agy_dir and child == "repo":
+                (agy_dir / "repo.done").write_text(json.dumps({"child": "repo"}))
+            return out
+
+        with (
+            mock.patch.object(grade, "WAIT_MARGIN_S", 0.0),
+            mock.patch.object(grade, "read_arm", read_arm),
+        ):
+            result, code = self.run_grading(proto=proto)
+        self.assertEqual(code, 0, result)
+        runs = {(r["packet"], r["target"]): r for r in result["runs"]}
+        self.assertEqual(
+            runs[("swap", "agy")]["reason"], "the repo child is not terminal"
+        )
+
+    def test_a_diff_child_with_no_output_keeps_the_live_findings(self):
+        self.write_input(
+            codex=(None, "1. src/a.py:1 b\n"), codex_live="1. src/a.py:1 prints b\n"
+        )
+        result, code = self.run_grading()
+        self.assertEqual(code, 0, result)
+        data = json.loads((self.grade_dir / "grade.json").read_text())
+        live = grade.render_packet(data["live"]["diff"], data["live"]["sources"])
+        self.assertIn(live, [s["packet"] for s in self.seen()])
+        self.assertTrue(result["base_matches_live"])
+        self.assertEqual(result["diff_no_output"], ["Reviewer B"])
+        rows = self.rows()
+        self.assertTrue(rows)
+        self.assertEqual({tuple(r["diff_no_output"]) for r in rows}, {("Reviewer B",)})
+
+    def test_an_empty_diff_out_is_a_real_review_not_no_output(self):
+        self.write_input(codex=("", "1. src/a.py:1 b\n"), codex_live="")
+        result, code = self.run_grading()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["diff_no_output"], [])
+        self.assertEqual({tuple(r["diff_no_output"]) for r in self.rows()}, {()})
+
     def test_invalid_output_marks_the_run_invalid(self):
         self.write_input(codex=("1. src/a.py:1 prints b\n", "GARBAGE\n"))
         result, code = self.run_grading(mode="garbage")

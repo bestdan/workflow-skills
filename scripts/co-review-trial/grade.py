@@ -18,7 +18,10 @@ review and blinded grading"; the issue is #1761.
    reviewer replaces just that label's findings with its `repo.out`. Both go
    through arm_section(), so an arm's raw text reaches the grader in one form.
    A reviewer whose repo child never produced a `.out` (or never reached a
-   `.done`) gets no swap run, only a `no-input` row.
+   `.done`) gets no swap run, only a `no-input` row. A diff child with no
+   `.out` (or no `.done`) keeps that label's live findings in every packet,
+   so the base packet stays the live packet, and every row of the grading
+   names the label in `diff_no_output`.
 4. The grader export: co-review-snapshot.py `export --purpose grader` of the
    capture, under the base policy, leased to this process and released in a
    `finally`.
@@ -501,6 +504,7 @@ class Grading:
         self.cancelled: Optional[str] = None
         self.grading_id = uuid.uuid4().hex
         self.notes: List[str] = []
+        self.diff_no_output: List[str] = []
 
     def _deadline_s(self, key: str) -> float:
         value = (self.proto.get("deadlines") or {}).get(key)
@@ -529,18 +533,32 @@ class Grading:
         self.wait_for_children(self.clock())
         deadline = self.clock() + grading_s
 
+        live_by_label = {s["label"]: s["findings"] for s in self.inp.sources}
         sections: List[Dict[str, Any]] = []
+        diff_no_output: List[str] = []
         for e in self.inp.enrolled:
+            # `.done` before `.out`: a child that finishes between the two
+            # reads is then "left no output", never "not terminal" with a
+            # `.out` in hand.
+            repo_done = (e.launch_dir / "repo.done").is_file()
+            diff = read_arm(e.launch_dir, "diff")
+            if diff is None:
+                # The live findings stand in, so the base packet stays the
+                # live packet; every row names the label in diff_no_output.
+                diff_no_output.append(e.label)
+                diff = live_by_label[e.label]
             sections.append(
                 {
                     "reviewer": e.reviewer,
                     "label": e.label,
-                    "diff": read_arm(e.launch_dir, "diff") or "",
+                    "diff": diff,
                     "repo": read_arm(e.launch_dir, "repo"),
-                    "repo_done": (e.launch_dir / "repo.done").is_file(),
+                    "repo_done": repo_done,
                 }
             )
-        live_by_label = {s["label"]: s["findings"] for s in self.inp.sources}
+        self.diff_no_output = [
+            s["label"] for s in self.inp.sources if s["label"] in diff_no_output
+        ]
         mismatched = [
             s["label"] for s in sections if s["diff"] != live_by_label[s["label"]]
         ]
@@ -619,6 +637,7 @@ class Grading:
             "runs": [self._run_line(r) for r in runs],
             "deadline_hit": deadline_hit,
             "base_matches_live": base_matches_live,
+            "diff_no_output": self.diff_no_output,
             "omitted": self._omitted(runs),
             "appendix": None
             if deadline_hit or self.cancelled
@@ -740,6 +759,7 @@ class Grading:
             "seed": self.seed,
             "pair_keys": {e.reviewer: e.pair_key for e in self.inp.enrolled},
             "base_matches_live": base_matches_live,
+            "diff_no_output": list(self.diff_no_output),
         }
         rows: List[Dict[str, Any]] = []
         for r in runs:

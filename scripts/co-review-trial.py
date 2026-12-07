@@ -74,18 +74,26 @@ working directory, an environment or a remote URL from its caller.
        "pair_keys": {reviewer: pair_key}, "source_contexts": {label:
        "diff"|"repo"|null}, "sources", "file", "line", "verdict", "issue",
        "recommended_fix", "rationale", "omitted_path", "base_matches_live",
-       "graded_at"}
+       "diff_no_output": [label], "graded_at": <iso>|null}
 
   `source_contexts` is the arm each enrolled label carried in that packet
   (null for other sources, and for every label of a no-input run);
   `omitted_path` is co-review-snapshot.py's cites_omitted_path(file), so a
   finding the grader could not check can be left out of live-versus-base
   agreement; `base_matches_live` is false when an enrolled label's
-  `diff.out` differs from its live text (graded all the same). Nothing
+  `diff.out` differs from its live text (graded all the same);
+  `diff_no_output` lists, in position order, the enrolled labels whose diff
+  child left no `.out` or never reached a `.done`. Each such label carries
+  its live findings in every packet, so the base packet stays the live
+  packet; a label not listed carried its real `diff.out`, even when that
+  holds no findings. The list is the same on every row of a grading and
+  empty when every diff child left output. `graded_at` is when the grader
+  exited, and null on a missing or no-input row. Nothing
   reads R: it is the trial's half of the ledger firewall. Stdout is one line
   {"grading_id", "seed", "order": [{"packet", "target"}], "runs":
   [{"packet", "target", "status", "reason"?}], "deadline_hit",
-  "base_matches_live", "omitted": {"base": n, "swap:<reviewer>": n},
+  "base_matches_live", "diff_no_output", "omitted": {"base": n,
+  "swap:<reviewer>": n},
   "appendix": null | {"swap_high": {reviewer: [verdict objects graded
   high that name its label]}}, "notes"?}; `appendix` is null when the
   grading deadline hit or the grade was cancelled. Exit 0 when every
