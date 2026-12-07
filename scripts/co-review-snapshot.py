@@ -131,12 +131,14 @@ LEASES AND CLEANUP. The builder owns cleanup. A lease records owner_pid (the
 process that asked for the export, default this command's parent), reader_pid
 (the process reading it, set by `export --reader-pid` or later by `lease`),
 builder_pid (the `export` process itself, so a tree still being built is
-never reclaimed, even with a dead owner or `--lease-seconds 0`) and expires_at (unix seconds; `--lease-seconds`, default 7200). The lease is
+never reclaimed, even with a dead owner or `--lease-seconds 0`) and
+expires_at (unix seconds; `--lease-seconds`, default 7200). The lease is
 written before the tree is renamed into place, so an export never exists
 without one; a failed or interrupted build (SIGTERM included) removes both.
 `release` deletes the tree, then the lease, and succeeds when neither exists.
 `reclaim` releases each export whose lease this builder wrote, has expired,
-and names no live pid (builder, owner or reader); it never touches a directory without such a lease.
+and names no live pid (builder, owner or reader); it never touches a
+directory without such a lease.
 A pid is live if it can be signalled, so a recycled pid keeps an export
 until it too exits: reclaim errs towards keeping.
 

@@ -530,34 +530,40 @@ class LaunchCli(LaunchCase):
         self.assertFalse((self.tmp / "new").exists())
 
     def test_refuses_a_bad_pair_or_a_used_run_dir(self):
-        trial.ARM_BUILDERS["codex"] = {}
+        # A non-empty builder map, so each case reaches the check it names
+        # instead of stopping at "no arm builders".
+        trial.ARM_BUILDERS["codex"] = {
+            "diff": lambda ctx: None,
+            "repo": lambda ctx: None,
+        }
         self.addCleanup(trial.ARM_BUILDERS.pop, "codex", None)
         bad = make_pair()
         bad["slot_order"] = ["diff", "diff"]
-        for pair, run_dir in (
-            (bad, self.tmp / "a"),
+        (self.run_dir / "stale").write_text("x")
+        for pair, run_dir, message in (
+            (bad, self.tmp / "a", "slot_order"),
             (
                 dict(
                     make_pair(),
                     pair_key=dict(make_pair()["pair_key"], trial_version="x"),
                 ),
                 self.tmp / "b",
+                "is not from",
             ),
-            (make_pair(), self.run_dir),
+            (make_pair(), self.run_dir, "run dir must not exist or be empty"),
         ):
-            (self.run_dir / "stale").write_text("x")
             args = trial.build_parser().parse_args(
                 [
                     "launch",
                     "--pair",
                     str(self.write_pair(pair)),
                     "--capture",
-                    "c",
+                    "f" * 16 + "-20261207T000000Z-abcdef",
                     "--run-dir",
                     str(run_dir),
                 ]
             )
-            with self.assertRaises(trial.TrialError):
+            with self.assertRaisesRegex(trial.TrialError, message):
                 trial.cmd_launch(args)
 
     def test_launch_detaches_and_finishes_both_children(self):

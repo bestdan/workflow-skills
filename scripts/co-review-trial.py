@@ -963,11 +963,18 @@ def make_run_dir(path: Path) -> Path:
     try:
         path.mkdir(mode=0o700, parents=True)
     except FileExistsError:
-        if not path.is_dir() or path.is_symlink() or any(path.iterdir()):
+        try:
+            used = not path.is_dir() or path.is_symlink() or any(path.iterdir())
+        except OSError as exc:
+            raise TrialError(f"{path}: unusable run dir: {exc}")
+        if used:
             raise TrialError(f"{path}: run dir must not exist or be empty")
     except OSError as exc:
         raise TrialError(f"{path}: cannot create: {exc}")
-    os.chmod(path, 0o700)
+    try:
+        os.chmod(path, 0o700)
+    except OSError as exc:
+        raise TrialError(f"{path}: unusable run dir: {exc}")
     return path
 
 

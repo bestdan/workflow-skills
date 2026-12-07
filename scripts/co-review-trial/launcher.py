@@ -575,10 +575,11 @@ class _Run:
             order = self.pair["slot_order"]
             for slot, name in enumerate(order):
                 ch = self.children[name]
-                ch.slot = slot
                 if self.cancelled:
                     break
                 if not ch.terminal and ch.spec is not None:
+                    # Only a child that was actually launched gets a slot.
+                    ch.slot = slot
                     self.spawn(ch)
             while not all(ch.terminal for ch in self.children.values()):
                 if self.cancelled:
