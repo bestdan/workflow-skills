@@ -14,11 +14,19 @@ snapshot (#1755) are both derived from it, so they cannot disagree.
   capture --mode local --base <ref> [--repo <dir>]
   diff --capture <id-or-path> --out <path> [--repo <dir>] [--config <yml>]
        [--root <dir>] [--exclude <re>]... [--no-default-excludes] [--json]
+  export --capture <id> --purpose reviewer|grader [--exclude-file <list>]
+         [--lease-seconds N] [--owner-pid N] [--reader-pid N] [--repo <dir>]
+  lease --export <id> [--reader-pid N] [--lease-seconds N]
+  release --export <id>
+  reclaim
+  purge-captures --older-than <duration>      (e.g. 14d, 12h, 30m, 90s)
+  purge-capture --capture <id>
 
 Never calls `gh` or the network. Exit 0 ok; 1 capture failed (raw diff does
 not match `--head`, input changed during capture, unmerged paths, unreadable
-or corrupt capture); 2 usage. `diff` passes coreview-reviewer-diff.py's own
-exit code through (3: the diff is empty).
+or corrupt capture), or an export, release or purge could not be done; 2
+usage. `diff` passes coreview-reviewer-diff.py's own exit code through (3:
+the diff is empty).
 
 STORE. `--store <dir>`, else `$CO_REVIEW_TRIAL_HOME/captures`, else
 `$HOME/.claude/co-review-trial/captures`. Each capture is one directory, 0700,
@@ -85,24 +93,78 @@ re-hashes every captured working file. Any difference discards the capture,
 exit 1. Test hook: CO_REVIEW_SNAPSHOT_TEST_MID_CAPTURE holds a command
 (shlex-split, no shell) run in the repository between the first read and the
 re-read. It exists only so tests can change a file mid-capture.
+
+EXPORTS. An export is a private, disposable directory of ordinary files
+written from one capture, for one reader. `--exports <dir>`, else
+`$CO_REVIEW_TRIAL_HOME/exports`, else `$HOME/.claude/co-review-trial/exports`;
+never under `$HOME/.claude/co-review-input/`, which agy's ordinary dispatch
+trusts whole through `--add-dir` (refused, exit 2). Layout:
+
+  <exports>/<export_id>/          the tree: 0700 dirs, 0600 files, nothing else
+  <exports>/.leases/<id>.json     the lease (kept outside the tree, so the
+                                  reader never sees it)
+  <exports>/.tmp-<id>/            the tree while it is being built
+
+The tree holds every regular file of the capture's final tree: PR mode from
+`files/`, local mode from `files/` for changed and untracked paths and from
+the repository's object store (`git cat-file`) for unchanged HEAD blobs.
+Every byte is checked against the manifest's sha256. Symlinks, gitlinks and
+deletions are never exported. The executable bit is not kept.
+
+EXPOSURE POLICY. A path is omitted when any of its components, compared
+case-insensitively (a case-insensitive filesystem would otherwise serve
+`.Claude` as `.claude`), is in OMITTED_NAMES: Git metadata and agent
+configuration. Convention files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) stay
+as data, and generated files keep their full bytes even where the reviewer
+diff stubs them. `--exclude-file` names further repo-relative paths, one per
+line (`#` comments and blank lines ignored); each removes that path and
+everything under it. It applies to a `reviewer` export only: a `grader`
+export always uses the base policy, and passing it there is refused (exit 2).
+`cites_omitted_path(path)` answers the base-policy question for a path a
+finding cites.
+
+The receipt is one JSON object: export_id, path, capture_id, purpose, files,
+omitted (capture paths the policy removed), excluded (paths the exclude list
+removed), skipped (links and submodules, never exported) and the lease.
+
+LEASES AND CLEANUP. The builder owns cleanup. A lease records owner_pid (the
+process that asked for the export, default this command's parent), reader_pid
+(the process reading it, set by `export --reader-pid` or later by `lease`)
+and expires_at (unix seconds; `--lease-seconds`, default 7200). The lease is
+written before the tree is renamed into place, so an export never exists
+without one; a failed or interrupted build (SIGTERM included) removes both.
+`release` deletes the tree, then the lease, and succeeds when neither exists.
+`reclaim` releases each export whose lease this builder wrote, has expired,
+and names no live pid; it never touches a directory without such a lease.
+A pid is live if it can be signalled, so a recycled pid keeps an export
+until it too exits: reclaim errs towards keeping.
+
+PURGE. `purge-captures` deletes captures whose `created_at` is older than the
+duration; `purge-capture` deletes one, and succeeds when it is already gone.
+Both skip `.tmp-*` entries and anything without a readable `capture.json`.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import importlib.util
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -118,6 +180,33 @@ _SPEC.loader.exec_module(rd)
 RETENTION_DAYS = 14
 TEST_HOOK_ENV = "CO_REVIEW_SNAPSHOT_TEST_MID_CAPTURE"
 REGULAR = ("100644", "100755")
+
+# The exposure policy: names omitted from every export at every depth. The one
+# copy; `cites_omitted_path` and the export both read it.
+OMITTED_NAMES = frozenset(
+    {
+        ".git",
+        ".claude",
+        ".codex",
+        ".agents",
+        ".grok",
+        ".crush",
+        ".mcp.json",
+        "crush.json",
+        ".crush.json",
+        "crushrc",
+        ".crushrc",
+        ".antigravity",
+        ".antigravity-plugin",
+        "mcp_config.json",
+        ".gemini",
+    }
+)
+_OMITTED_FOLDED = frozenset(n.casefold() for n in OMITTED_NAMES)
+DEFAULT_LEASE_SECONDS = 7200
+LEASE_BUILDER = "co-review-snapshot"
+LEASE_DIR = ".leases"
+_ID_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
 
 
 class CaptureError(Exception):
@@ -252,13 +341,19 @@ class Repo:
 # --- store ------------------------------------------------------------------
 
 
-def store_dir(arg: str | None) -> Path:
-    if arg:
-        return Path(arg)
-    home = os.environ.get("CO_REVIEW_TRIAL_HOME") or os.path.join(
-        os.environ.get("HOME", str(Path.home())), ".claude", "co-review-trial"
+def home_dir() -> Path:
+    return Path(os.environ.get("HOME") or str(Path.home()))
+
+
+def trial_home() -> Path:
+    return Path(
+        os.environ.get("CO_REVIEW_TRIAL_HOME")
+        or home_dir() / ".claude" / "co-review-trial"
     )
-    return Path(home) / "captures"
+
+
+def store_dir(arg: str | None) -> Path:
+    return Path(arg) if arg else trial_home() / "captures"
 
 
 def mkdir_private(path: Path) -> None:
@@ -902,6 +997,430 @@ def cmd_diff(args: argparse.Namespace, store: Path) -> int:
     return rd.main(argv, text=text)
 
 
+# --- exports ----------------------------------------------------------------
+
+
+class UsageError(Exception):
+    """Bad arguments found after parsing; exit 2."""
+
+
+def _policy_omits(parts: Iterable[str]) -> bool:
+    return any(p.casefold() in _OMITTED_FOLDED for p in parts)
+
+
+def cites_omitted_path(path: str) -> bool:
+    """True when `path` falls under the base exposure policy, so a grader
+    reading the export cannot check a finding that cites it.
+
+    Lenient about how a finding spells the path: a leading `./`, `\\`
+    separators and repeated slashes are all accepted. The grader export never
+    applies a reviewer's extra exclusions, so neither does this."""
+    parts = path.strip().replace("\\", "/").split("/")
+    return _policy_omits(p for p in parts if p not in ("", "."))
+
+
+def is_within(path: Path, parent: Path) -> bool:
+    """`path` is `parent` or below it, after resolving links. Compared
+    case-insensitively, so a case-insensitive filesystem cannot slip past."""
+    a = os.path.realpath(path).casefold()
+    b = os.path.realpath(parent).casefold().rstrip(os.sep)
+    return a == b or a.startswith(b + os.sep)
+
+
+def exports_dir(arg: str | None) -> Path:
+    root = Path(arg) if arg else trial_home() / "exports"
+    trusted = home_dir() / ".claude" / "co-review-input"
+    if is_within(root, trusted):
+        raise UsageError(
+            f"exports directory {root} is under {trusted}, which agy's "
+            "dispatch trusts whole through --add-dir"
+        )
+    return root
+
+
+def check_id(value: str, what: str) -> str:
+    if not _ID_RE.match(value):
+        raise UsageError(f"{what} {value!r} is not a plain id")
+    return value
+
+
+def remove_tree(p: Path) -> None:
+    """Remove a file, link or directory, never following a link."""
+    if p.is_symlink() or p.is_file():
+        p.unlink()
+    elif p.exists():
+        shutil.rmtree(p)
+
+
+@contextlib.contextmanager
+def signals_raise():
+    """Turn SIGTERM and SIGHUP into SystemExit so `finally` cleanup runs."""
+
+    def handler(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    old = {}
+    try:
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            old[sig] = signal.signal(sig, handler)
+    except ValueError:  # not the main thread: nothing to install
+        pass
+    try:
+        yield
+    finally:
+        for sig, h in old.items():
+            signal.signal(sig, h)
+
+
+def lease_path(exports: Path, export_id: str) -> Path:
+    return exports / LEASE_DIR / f"{export_id}.json"
+
+
+@contextlib.contextmanager
+def lease_lock(exports: Path):
+    """One writer at a time over the leases, so `reclaim` never decides on a
+    lease that `lease` or `export` is rewriting."""
+    d = exports / LEASE_DIR
+    mkdir_private(d)
+    fd = os.open(d / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def write_lease(exports: Path, lease: dict) -> None:
+    d = exports / LEASE_DIR
+    mkdir_private(d)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(lease, fh, indent=1)
+        os.replace(tmp, lease_path(exports, lease["export_id"]))
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+
+def read_lease(path: Path) -> dict | None:
+    """The lease at `path` if this builder wrote it, else None."""
+    try:
+        lease = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if (
+        not isinstance(lease, dict)
+        or lease.get("builder") != LEASE_BUILDER
+        or lease.get("export_id") != path.name[: -len(".json")]
+        or not _ID_RE.match(str(lease.get("export_id")))
+        or not isinstance(lease.get("expires_at"), (int, float))
+    ):
+        return None
+    return lease
+
+
+def pid_alive(pid: object) -> bool:
+    """Whether `pid` names a process this user could signal. An unreaped
+    zombie still counts as alive, so a reader's parent must wait() on it."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False  # never kill(0) or kill(-1): those mean process groups
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # EPERM: alive, someone else's
+    return True
+
+
+def read_exclude_file(path: str) -> list[str]:
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise UsageError(f"cannot read exclude file: {exc}")
+    out = []
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        while s.startswith("./"):
+            s = s[2:]
+        s = s.rstrip("/")
+        try:
+            out.append(safe_rel(s))
+        except CaptureError:
+            raise UsageError(f"exclude file names an unsafe path {line!r}")
+    return out
+
+
+def build_tree(
+    tmp: Path, cap: Path, m: dict, extra: list[str], repo_arg: str | None
+) -> dict:
+    """Write the capture's final regular files under `tmp`, minus the policy
+    and `extra`. Returns the receipt's path lists."""
+    excl = [tuple(e.split("/")) for e in extra]
+    omitted: list[str] = []
+    excluded: list[str] = []
+    skipped: list[dict] = []
+    head: dict[str, list[dict]] = {}
+    files = 0
+    for r in m["entries"]:
+        if r.get("status") == "deleted":
+            continue
+        path = safe_rel(r["path"])
+        parts = tuple(path.split("/"))
+        if _policy_omits(parts):
+            omitted.append(path)
+            continue
+        if any(parts[: len(e)] == e for e in excl):
+            excluded.append(path)
+            continue
+        if "sha256" not in r:
+            raise CaptureError(f"capture entry {path} has no sha256")
+        files += 1
+        if m["mode"] == "local" and r.get("status") == "head":
+            head.setdefault(r["blob"], []).append(r)
+        else:
+            write_private(tmp, path, stored(cap, "files/" + path, r["sha256"]))
+    if head:
+        where = repo_arg or (
+            m["repo"]["toplevel"]
+            if m["repo"].get("toplevel") and os.path.isdir(m["repo"]["toplevel"])
+            else m["repo"]["git_dir"]
+        )
+
+        def put(oid: str, data: bytes) -> None:
+            for r in head[oid]:
+                if sha256(data) != r["sha256"]:
+                    raise CaptureError(f"HEAD blob for {r['path']} does not match")
+                write_private(tmp, r["path"], data)
+
+        Repo(where).cat_blobs(head, put)
+    for s in m["skipped"]:
+        if _policy_omits(s["path"].split("/")):
+            omitted.append(s["path"])
+        else:
+            skipped.append(dict(path=s["path"], kind=s.get("kind")))
+    by = lambda p: fsenc(p)  # noqa: E731
+    return dict(
+        files=files,
+        omitted=sorted(omitted, key=by),
+        excluded=sorted(excluded, key=by),
+        skipped=sorted(skipped, key=lambda s: fsenc(s["path"])),
+    )
+
+
+def cmd_export(args: argparse.Namespace, store: Path) -> int:
+    exports = exports_dir(args.exports)
+    if args.purpose == "grader" and args.exclude_file:
+        raise UsageError(
+            "--exclude-file applies to reviewer exports only; a grader "
+            "export always uses the base exposure policy"
+        )
+    extra = read_exclude_file(args.exclude_file) if args.exclude_file else []
+    cap, m = load_capture(args.capture, store)
+    if m.get("mode") not in ("pr", "local"):
+        raise CaptureError(f"capture {args.capture} has unknown mode {m.get('mode')!r}")
+    now = time.time()
+    stamp = dt.datetime.fromtimestamp(now, dt.timezone.utc)
+    export_id = (
+        f"{args.purpose}-{str(m.get('digest', ''))[:12]}-"
+        f"{stamp:%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}"
+    )
+    tree = exports / export_id
+    tmp = exports / f".tmp-{export_id}"
+    lease = dict(
+        builder=LEASE_BUILDER,
+        version=1,
+        export_id=export_id,
+        path=str(tree),
+        capture_id=m.get("capture_id"),
+        purpose=args.purpose,
+        owner_pid=args.owner_pid if args.owner_pid is not None else os.getppid(),
+        reader_pid=args.reader_pid,
+        created_at=now,
+        expires_at=now + args.lease_seconds,
+    )
+    mkdir_private(exports)
+    with signals_raise():
+        try:
+            # The lease first: from here on a crash leaves something reclaim
+            # owns, and a signal at any point lands in the cleanup below.
+            with lease_lock(exports):
+                write_lease(exports, lease)
+            tmp.mkdir(mode=0o700)
+            parts = build_tree(tmp, cap, m, extra, args.repo)
+            os.rename(tmp, tree)
+        except BaseException:
+            remove_tree(tmp)
+            remove_tree(tree)
+            with contextlib.suppress(FileNotFoundError):
+                lease_path(exports, export_id).unlink()
+            raise
+    print(
+        json.dumps(
+            dict(
+                export_id=export_id,
+                path=str(tree),
+                capture_id=m.get("capture_id"),
+                purpose=args.purpose,
+                **parts,
+                lease=dict(
+                    owner_pid=lease["owner_pid"],
+                    reader_pid=lease["reader_pid"],
+                    expires_at=lease["expires_at"],
+                ),
+            )
+        )
+    )
+    return 0
+
+
+def cmd_lease(args: argparse.Namespace) -> int:
+    exports = exports_dir(args.exports)
+    export_id = check_id(args.export, "export")
+    if not (exports / LEASE_DIR).is_dir():
+        raise CaptureError(f"no lease from this builder for export {export_id}")
+    with lease_lock(exports):
+        lease = read_lease(lease_path(exports, export_id))
+        if lease is None:
+            raise CaptureError(f"no lease from this builder for export {export_id}")
+        if not (exports / export_id).is_dir():
+            raise CaptureError(f"export {export_id} is gone")
+        if args.reader_pid is not None:
+            lease["reader_pid"] = args.reader_pid
+        if args.lease_seconds is not None:
+            lease["expires_at"] = time.time() + args.lease_seconds
+        write_lease(exports, lease)
+    print(json.dumps(lease))
+    return 0
+
+
+def _release(exports: Path, export_id: str) -> str:
+    """Caller holds the lease lock. Tree first, lease last, so a release cut
+    short still leaves a lease for reclaim to finish."""
+    lp = lease_path(exports, export_id)
+    if read_lease(lp) is None:
+        if lp.exists() or lp.is_symlink():
+            raise CaptureError(f"lease {lp} was not written by this builder")
+        for p in (exports / export_id, exports / f".tmp-{export_id}"):
+            if p.exists() or p.is_symlink():
+                raise CaptureError(f"{p} has no lease from this builder; left alone")
+        return "absent"
+    remove_tree(exports / export_id)
+    remove_tree(exports / f".tmp-{export_id}")
+    lp.unlink()
+    return "released"
+
+
+def cmd_release(args: argparse.Namespace) -> int:
+    exports = exports_dir(args.exports)
+    export_id = check_id(args.export, "export")
+    if not exports.is_dir():
+        print(json.dumps(dict(export_id=export_id, result="absent")))
+        return 0
+    with signals_raise(), lease_lock(exports):
+        result = _release(exports, export_id)
+    print(json.dumps(dict(export_id=export_id, result=result)))
+    return 0
+
+
+def cmd_reclaim(args: argparse.Namespace) -> int:
+    exports = exports_dir(args.exports)
+    out: dict[str, list] = dict(reclaimed=[], kept=[], ignored=[])
+    if (exports / LEASE_DIR).is_dir():
+        now = time.time()
+        with signals_raise(), lease_lock(exports):
+            for lp in sorted((exports / LEASE_DIR).glob("*.json")):
+                eid = lp.name[: -len(".json")]
+                lease = read_lease(lp)
+                if lease is None:
+                    out["ignored"].append(
+                        dict(lease=lp.name, reason="not written by this builder")
+                    )
+                    continue
+                if lease["expires_at"] > now:
+                    out["kept"].append(dict(export_id=eid, reason="not expired"))
+                    continue
+                live = [
+                    p
+                    for p in (lease.get("owner_pid"), lease.get("reader_pid"))
+                    if pid_alive(p)
+                ]
+                if live:
+                    out["kept"].append(dict(export_id=eid, reason=f"live pid {live}"))
+                    continue
+                _release(exports, eid)
+                out["reclaimed"].append(eid)
+    print(json.dumps(out))
+    return 0
+
+
+def parse_duration(text: str) -> float:
+    hit = re.fullmatch(r"(\d+)([smhd])", text.strip())
+    if not hit:
+        raise UsageError(f"duration {text!r} is not <n>s|m|h|d")
+    return int(hit.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[hit.group(2)]
+
+
+def _capture_dir(store: Path, name: str) -> tuple[Path, dict] | None:
+    """A capture this builder wrote, or None: not `.tmp-*`, a real directory,
+    and a readable manifest naming this directory."""
+    entry = store / name
+    if name.startswith(".tmp-") or entry.is_symlink() or not entry.is_dir():
+        return None
+    try:
+        m = json.loads((entry / "capture.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(m, dict) or m.get("capture_id") != name:
+        return None
+    return entry, m
+
+
+def cmd_purge_captures(args: argparse.Namespace, store: Path) -> int:
+    cutoff = time.time() - parse_duration(args.older_than)
+    out: dict[str, list] = dict(purged=[], kept=[], ignored=[])
+    for entry in sorted(store.iterdir()) if store.is_dir() else []:
+        if entry.name.startswith(".tmp-"):
+            continue
+        found = _capture_dir(store, entry.name)
+        if found is None:
+            out["ignored"].append(entry.name)
+            continue
+        try:
+            created = (
+                dt.datetime.strptime(found[1]["created_at"], "%Y-%m-%dT%H:%M:%SZ")
+                .replace(tzinfo=dt.timezone.utc)
+                .timestamp()
+            )
+        except (KeyError, TypeError, ValueError):
+            out["ignored"].append(entry.name)
+            continue
+        if created < cutoff:
+            shutil.rmtree(entry)
+            out["purged"].append(entry.name)
+        else:
+            out["kept"].append(entry.name)
+    print(json.dumps(out))
+    return 0
+
+
+def cmd_purge_capture(args: argparse.Namespace, store: Path) -> int:
+    name = check_id(args.capture, "capture")
+    entry = store / name
+    if not (entry.exists() or entry.is_symlink()):
+        print(json.dumps(dict(capture_id=name, result="absent")))
+        return 0
+    if _capture_dir(store, name) is None:
+        raise CaptureError(f"{entry} is not a capture this builder wrote; left alone")
+    shutil.rmtree(entry)
+    print(json.dumps(dict(capture_id=name, result="purged")))
+    return 0
+
+
 # --- cli --------------------------------------------------------------------
 
 
@@ -910,10 +1429,20 @@ def usage(msg: str) -> int:
     return 2
 
 
+def non_negative(text: str) -> int:
+    n = int(text)
+    if n < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return n
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     ap.add_argument(
         "--store", help="captures directory (default: see module docstring)"
+    )
+    ap.add_argument(
+        "--exports", help="exports directory (default: see module docstring)"
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("capture")
@@ -931,12 +1460,45 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--exclude", action="append", default=[])
     d.add_argument("--no-default-excludes", action="store_true")
     d.add_argument("--json", action="store_true")
+    e = sub.add_parser("export")
+    e.add_argument("--capture", required=True)
+    e.add_argument("--purpose", choices=("reviewer", "grader"), required=True)
+    e.add_argument("--exclude-file")
+    e.add_argument("--lease-seconds", type=non_negative, default=DEFAULT_LEASE_SECONDS)
+    e.add_argument("--owner-pid", type=int)
+    e.add_argument("--reader-pid", type=int)
+    e.add_argument("--repo")
+    le = sub.add_parser("lease")
+    le.add_argument("--export", required=True)
+    le.add_argument("--reader-pid", type=int)
+    le.add_argument("--lease-seconds", type=non_negative)
+    r = sub.add_parser("release")
+    r.add_argument("--export", required=True)
+    sub.add_parser("reclaim")
+    pc = sub.add_parser("purge-captures")
+    pc.add_argument("--older-than", required=True)
+    p1 = sub.add_parser("purge-capture")
+    p1.add_argument("--capture", required=True)
     args = ap.parse_args(argv)
     store = store_dir(args.store)
     try:
         if args.cmd == "diff":
             return cmd_diff(args, store)
+        if args.cmd == "export":
+            return cmd_export(args, store)
+        if args.cmd == "lease":
+            return cmd_lease(args)
+        if args.cmd == "release":
+            return cmd_release(args)
+        if args.cmd == "reclaim":
+            return cmd_reclaim(args)
+        if args.cmd == "purge-captures":
+            return cmd_purge_captures(args, store)
+        if args.cmd == "purge-capture":
+            return cmd_purge_capture(args, store)
         return (capture_pr if args.mode == "pr" else capture_local)(args, store)
+    except UsageError as exc:
+        return usage(str(exc))
     except (CaptureError, OSError) as exc:
         print(f"co-review-snapshot: {exc}", file=sys.stderr)
         return 1
