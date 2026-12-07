@@ -11,7 +11,7 @@
 #   exit 4  the PR could not be read, so there is no verdict
 #
 # Why: run it after every write of a PR body (`gh pr create`, `gh pr edit
-# --body-file`). Two failures read the same from here (#1011): a parallel
+# --body-file`). Two failures read the same from here: a parallel
 # worker's body pushed onto the wrong PR, which links that worker's issue, and
 # a closing keyword written by accident ("says to close #989"), which GitHub
 # links as a closing issue and closes on merge. Both show up as a closing set
@@ -22,7 +22,7 @@
 # URL, so a same-numbered issue in another repository never passes as this one.
 #
 # GitHub updates closingIssuesReferences some seconds after a body write
-# (measured on PR #1728: still the old set straight after `gh pr edit`, the
+# (measured: still the old set straight after `gh pr edit`, the
 # new one 20s later). So a mismatch is re-read every $PR_CLOSING_POLL seconds
 # (default 5) for up to $PR_CLOSING_WAIT seconds (default 60) before it is
 # reported. The lag cuts the other way too, and no retry fixes that side:
@@ -56,7 +56,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     -h | --help)
-      sed -n '2,13p' "$0"
+      sed -n '2,11p' "$0"
       exit 0
       ;;
     *) usage "unknown argument: $1" ;;
@@ -126,8 +126,10 @@ while :; do
     exit 0
   fi
   [ "$waited" -lt "$wait_s" ] && [ "$poll_s" -gt 0 ] || break
-  sleep "$poll_s"
-  waited=$((waited + poll_s))
+  step="$poll_s"
+  [ $((wait_s - waited)) -lt "$step" ] && step=$((wait_s - waited))
+  sleep "$step"
+  waited=$((waited + step))
 done
 
 extra="$(comm -13 <(printf '%s\n' "$want" | sed '/^$/d') <(printf '%s\n' "$have" | sed '/^$/d'))"

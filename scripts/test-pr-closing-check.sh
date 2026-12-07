@@ -119,6 +119,14 @@ printf 'not json\n' >"$PCC_FIXTURE"
 check "an unparseable payload is no verdict" 4 "unreadable" -- --pr 5 --repo o/r --expect 12
 
 : >"$PCC_CALLS"
+check "--help prints the usage through the exit codes" 0 "exit 4" -- --help
+help_out="$(bash "$SCRIPT" --help 2>&1)"
+if grep -qF "Why:" <<<"$help_out"; then
+  fail=1
+  echo "  ✘ --help runs past the exit codes into the Why: paragraph" >&2
+else
+  echo "  ✔ --help stops at the exit codes"
+fi
 check "a missing --pr is a usage error" 2 "" -- --repo o/r
 check "a non-numeric --pr is a usage error" 2 "" -- --pr abc --repo o/r
 check "a bare --repo name is a usage error" 2 "" -- --pr 5 --repo r
