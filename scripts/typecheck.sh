@@ -82,9 +82,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # coreview-rule-drift.py is invoked through ${CLAUDE_PLUGIN_ROOT} by
 # skills/co-review/SKILL.md and commands/doctor.md, diff-anchor-check.py is
 # invoked the same way by skills/co-review/SKILL.md step 12,
-# grok-telemetry-gate.py the same way by skills/co-review/reviewers/grok.md,
-# coreview-reviewer-gate.py, which runs it, the same way by
-# skills/co-review/SKILL.md step 5,
+# coreview-reviewer-gate.py the same way by skills/co-review/SKILL.md step 5,
+# and grok-telemetry-gate.py, which that script runs for the grok gate,
 # co-review-record.py is the reviewer-ledger write /co-review will invoke the
 # same way once #709 wires it in, coreview-input-lock.py the same way by
 # skills/co-review/SKILL.md and its agy/devin/grok reviewer files,

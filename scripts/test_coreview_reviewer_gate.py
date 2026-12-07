@@ -7,6 +7,7 @@ is ever run.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import stat
 import subprocess
@@ -107,6 +108,20 @@ class Gate(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("reason=grok 1.0.35 is not validated", out)
 
+    def test_a_telemetry_check_timeout_says_so(self) -> None:
+        spec = importlib.util.spec_from_file_location("gate", SCRIPT)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod._run = lambda argv: (None, "")
+        self.assertEqual(
+            mod.gate("grok"),
+            (
+                "telemetry",
+                f"telemetry pin check did not finish in {mod.PROBE_TIMEOUT_S}s",
+            ),
+        )
+
     def test_ungated_reviewers_pass(self) -> None:
         for agent in ("codex", "copilot", "my-custom-agent"):
             rc, out = self.run_gate("pre", agent)
@@ -135,6 +150,45 @@ class Classify(unittest.TestCase):
         )
         rc, out = self.classify("hook noise\n**REVIEW_COMPLETE: PASS**\n")
         self.assertEqual((rc, out), (0, "DISPOSITION: ran agent=codex verdict=PASS"))
+        for first, last in (("FINDINGS", "PASS"), ("PASS", "FINDINGS")):
+            text = f"REVIEW_COMPLETE: {first}\na.py:3 bug\nREVIEW_COMPLETE: {last}\n"
+            self.assertEqual(self.classify(text)[1].split()[-1], f"verdict={last}")
+
+    def test_the_rubrics_echo_is_not_a_review(self) -> None:
+        # codex echoes its prompt, rubric included, ending at `</stdin>`. The
+        # rubric's bullets describing the verdicts, and any path:line in the
+        # echoed diff, must not read as a review that ran.
+        echo = (
+            "OpenAI Codex v0.174.0\nuser\n"
+            "- `REVIEW_COMPLETE: PASS` — you reviewed the change and have no findings.\n"
+            "- `REVIEW_COMPLETE: FINDINGS` — you reviewed the change and are reporting.\n"
+            "src/parser.py:87 is an example anchor\n</stdin>\n"
+        )
+        rc, out = self.classify(echo)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(
+            self.classify(echo + "codex\nREVIEW_COMPLETE: PASS\n")[1],
+            "DISPOSITION: ran agent=codex verdict=PASS",
+        )
+        # Without the end marker, a bullet quoting the rubric is still no
+        # verdict; only the path:line keeps it a (verdict-less) review.
+        self.assertEqual(
+            self.classify(echo.replace("</stdin>\n", ""))[1],
+            "DISPOSITION: ran agent=codex verdict=missing",
+        )
+        self.assertEqual(
+            self.classify("- `REVIEW_COMPLETE: PASS` — you reviewed it.\n")[0], 1
+        )
+
+    def test_a_crash_trace_is_not_a_review(self) -> None:
+        for text in (
+            "panic: runtime error\n\ngoroutine 1 [running]:\n\t/src/main.go:45 +0x1d\n",
+            "thread 'main' panicked at src/repl.rs:45:10:\nunwrap on None\n",
+            "dial tcp api.host.com:443: connect: connection refused\n",
+        ):
+            rc, out = self.classify(text)
+            self.assertEqual(rc, 1, text)
+            self.assertIn("class=error reason=crashed:", out)
 
     def test_findings_without_the_sentinel_still_ran(self) -> None:
         rc, out = self.classify("scripts/x.py:12 — off by one; use <=\n")
@@ -144,6 +198,23 @@ class Classify(unittest.TestCase):
         rc, out = self.classify("Access denied by policy settings\n", "copilot")
         self.assertEqual(rc, 1)
         self.assertIn("class=auth reason=Access denied by policy settings", out)
+
+    def test_devin_unauthorized_and_policy_errors_are_auth_failures(self) -> None:
+        for text in (
+            "Error: unauthorized\n",
+            "session/set_mode failed: Mode 'autonomous' is restricted by your "
+            "organization's policy\n",
+        ):
+            rc, out = self.classify(text, "devin")
+            self.assertEqual(rc, 1, text)
+            self.assertIn("class=auth", out)
+
+    def test_a_url_with_a_port_is_not_a_finding(self) -> None:
+        rc, out = self.classify(
+            "Please sign in at http://127.0.0.1:8085/callback\n", "agy"
+        )
+        self.assertEqual(rc, 1, out)
+        self.assertIn("class=auth", out)
 
     def test_a_finding_about_auth_is_not_an_auth_failure(self) -> None:
         rc, out = self.classify("src/auth.py:12 returns 200 when not authenticated\n")

@@ -35,19 +35,24 @@ and prints one line:
     DISPOSITION: ran agent=<agent> verdict=missing
     DISPOSITION: failed agent=<agent> class=auth|error reason=<text>
 
-Exit 0 is ran, 1 is failed. The rules, in order:
+Exit 0 is ran, 1 is failed. When the output holds a line that is exactly
+`</stdin>`, codex's echo of its prompt ends there and only what follows is
+read. The rules, in order:
 
-  1. A line `REVIEW_COMPLETE: PASS` or `REVIEW_COMPLETE: FINDINGS` means it ran.
-     The last such line is the verdict.
+  1. A line that is only `REVIEW_COMPLETE: PASS` or `REVIEW_COMPLETE: FINDINGS`
+     (markdown emphasis allowed) means it ran. The last such line is the
+     verdict.
   2. An auth, policy or entitlement error means failed with class=auth: the
      first non-empty line matches AUTH_FIRST_LINE (copilot's policy and login
-     errors, agy's OAuth timeout, crush's out-of-credits) and is not itself a
-     `path:line` finding, or the output holds
-     devin's `/upgrade to access this model` anywhere.
+     errors, devin's unauthorized and organization-policy errors, agy's OAuth
+     timeout, crush's out-of-credits) and is not itself a `path:line` finding,
+     or the output holds devin's `/upgrade to access this model` anywhere.
   3. Output that is exactly `NO INPUT` means failed (class=error).
-  4. A `path:line`-shaped line with no verdict means ran, verdict=missing: a
+  4. A crash or transport error (a Go or Rust panic, a Python traceback,
+     `dial tcp`) means failed (class=error), whatever paths its trace names.
+  5. A `path:line`-shaped line with no verdict means ran, verdict=missing: a
      formatting miss, so its findings still go to the reconciler.
-  5. Anything else, empty output included, means failed (class=error).
+  6. Anything else, empty output included, means failed (class=error).
 
 Call `classify` only after the dispatch itself has finished (its Bash call
 returned, or its background task completed). Output read while the reviewer is
@@ -82,9 +87,22 @@ REASON_MAX = 200
 
 TELEMETRY_GATE = Path(__file__).resolve().parent / "grok-telemetry-gate.py"
 
-VERDICT_RE = re.compile(r"^[\s*`_>#-]*REVIEW_COMPLETE:\s*(PASS|FINDINGS)\b")
+# The whole line must be the verdict, so the rubric's own bullets describing
+# the two verdicts (echoed back by codex) never read as one.
+VERDICT_RE = re.compile(r"^[\s*`_>#-]*REVIEW_COMPLETE:\s*(PASS|FINDINGS)[\s*`_.]*$")
+# codex echoes its whole prompt, ending at this line, before its answer.
+ECHO_END = "</stdin>"
+# A crash or transport error with no verdict is not a review, however many
+# `path:line` tokens its trace carries.
+CRASH_RE = re.compile(
+    r"^(panic:|goroutine |Traceback \(most recent call last\))"
+    r"|panicked at"
+    r"|dial tcp"
+)
 AUTH_FIRST_LINE = re.compile(
     r"access denied by policy"
+    r"|restricted by your organization'?s policy"
+    r"|unauthorized"
     r"|not authenticated"
     r"|not logged in"
     r"|please (sign|log) ?in"
@@ -95,6 +113,12 @@ AUTH_FIRST_LINE = re.compile(
 )
 DEVIN_ENTITLEMENT = "/upgrade to access this model"
 FINDING_RE = re.compile(r"[\w./-]+\.[A-Za-z0-9]+:\d+")
+# A URL's host:port is not a path:line, so URLs are dropped before matching.
+URL_RE = re.compile(r"https?://\S+")
+
+
+def _is_finding(line: str) -> bool:
+    return bool(FINDING_RE.search(URL_RE.sub("", line)))
 
 
 def _first_line(text: str) -> str:
@@ -170,6 +194,11 @@ def gate(agent: str) -> Tuple[str, Optional[str]]:
         return "version", reason
     if agent == "grok":
         rc, out = _run([sys.executable, str(TELEMETRY_GATE)])
+        if rc is None:
+            return (
+                "telemetry",
+                f"telemetry pin check did not finish in {PROBE_TIMEOUT_S}s",
+            )
         if rc != 0:
             why = _first_line(out) or f"exited {rc}"
             return "telemetry", f"telemetry pin check failed: {why}"
@@ -188,18 +217,24 @@ def gate(agent: str) -> Tuple[str, Optional[str]]:
 
 def classify(text: str) -> Tuple[bool, str]:
     """(ran, the fields after the agent) for one finished dispatch's output."""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    raw = text.splitlines()
+    if ECHO_END in raw:
+        raw = raw[len(raw) - raw[::-1].index(ECHO_END) :]
+    lines = [line.strip() for line in raw if line.strip()]
     verdicts = [m.group(1) for m in map(VERDICT_RE.match, lines) if m]
     if verdicts:
         return True, f"verdict={verdicts[-1]}"
     first = lines[0] if lines else ""
-    if AUTH_FIRST_LINE.search(first) and not FINDING_RE.search(first):
+    if AUTH_FIRST_LINE.search(first) and not _is_finding(first):
         return False, f"class=auth reason={_short(first)}"
     if DEVIN_ENTITLEMENT in text:
         return False, f"class=auth reason=model not entitled: {DEVIN_ENTITLEMENT}"
     if lines == ["NO INPUT"]:
         return False, "class=error reason=NO INPUT"
-    if any(FINDING_RE.search(line) for line in lines):
+    crash = next((line for line in lines if CRASH_RE.search(line)), None)
+    if crash is not None:
+        return False, f"class=error reason=crashed: {_short(crash)}"
+    if any(_is_finding(line) for line in lines):
         return True, "verdict=missing"
     if not lines:
         return False, "class=error reason=empty output"
