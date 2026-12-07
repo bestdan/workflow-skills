@@ -465,12 +465,23 @@ class Cli(unittest.TestCase):
             data = json.loads(out)
             self.assertEqual((rc, data["adds"], data["f"], data["h"]), (0, 3, 1, 1))
 
-    def test_empty_diff(self) -> None:
-        rc, out = run(["--json"], "")
+    def test_empty_diff_is_refused_not_scored(self) -> None:
+        # A failed `gh pr diff` piped in arrives as empty or blank stdin; it
+        # must not score 0/100 (small).
+        for stdin in ("", "\n  \n"):
+            rc, out = run(["--json"], stdin)
+            self.assertEqual((rc, out), (3, ""), repr(stdin))
+        with tempfile.TemporaryDirectory() as d:
+            empty = Path(d) / "empty.diff"
+            empty.write_text("")
+            self.assertEqual(run(["--diff-file", str(empty)], "")[0], 3)
+
+    def test_only_excluded_files_still_scores(self) -> None:
+        # A lockfile-only diff is not empty input: it scores f=0, excluded=1.
+        diff = file_diff("package-lock.json", ["+a"], 0, 1)
+        rc, out = run(["--json"], diff)
         data = json.loads(out)
-        self.assertEqual(
-            (rc, data["score"], data["size"], data["p"]), (0, 0, "small", 0)
-        )
+        self.assertEqual((rc, data["f"], data["excluded"]), (0, 0, 1))
 
 
 if __name__ == "__main__":

@@ -83,7 +83,8 @@ The size is an input to the split judgment, not the judgment: what each band
 asks of a reviewer is in skills/co-review/references/complexity.md. With
 `--json`, one JSON object carrying the same fields instead. Exit 2 is a usage
 error (bad flag, bad regex, cuts that do not rise, unreadable config or diff
-file).
+file). Exit 3 means the input held no diff to score (empty or blank stdin or
+--diff-file, and no --untracked).
 """
 
 from __future__ import annotations
@@ -421,6 +422,9 @@ def load_config(path: str) -> tuple[dict[str, int], list[str]]:
     return cuts, excludes
 
 
+NO_DIFF = 3
+
+
 def _usage(msg: str) -> int:
     print(f"pr-complexity: {msg}", file=sys.stderr)
     return 2
@@ -491,6 +495,9 @@ def main(argv: list[str] | None = None) -> int:
             if buf is not None
             else sys.stdin.read()
         )
+    if not text.strip() and not args.untracked:
+        print("pr-complexity: no diff to score (empty input)", file=sys.stderr)
+        return NO_DIFF
 
     files = parse_diff(text) + [untracked_file(p) for p in args.untracked]
     marked = generated_attr([f.path for f in files], args.root) if args.root else set()

@@ -64,12 +64,9 @@ each category are in the script's header, which is their one home.
   section 1's reviewer line so the caller can read the score without parsing
   markdown.
 
-A pipe reports only the script's exit code, so a failed `gh pr diff` reaches
-the script as an empty diff and scores `0 / 100 (small)` with `f=0`. Treat
-`f=0` with `excluded=0` on a diff you know is non-empty as a failed run; a
-diff of only excluded files, such as a lockfile bump, legitimately prints
-`f=0` with `excluded` above zero. If the script exits
-non-zero, prints nothing, or fails that way, open the summary with
+A failed `gh pr diff`, or a PR with no changes, reaches the script as empty
+input, and the script exits 3 rather than scoring it. If the script exits
+non-zero, open the summary with
 `### Complexity: unavailable — <the stderr line>` and judge scope on the
 qualitative signals alone. Never estimate a score yourself; a guessed number
 is exactly what the script exists to remove. Not fatal.
