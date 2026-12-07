@@ -628,6 +628,173 @@ class NoLedgerReadTests(TrialCase):
             )
 
 
+class KeyTests(TrialCase):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_keygen_writes_a_private_key_and_refuses_to_overwrite(self):
+        key = self.state / "hmac.key"
+        key.unlink()
+        code, out = self.run_main("keygen")
+        self.assertEqual(code, 0)
+        body = key.read_bytes()
+        self.assertEqual(len(body), 32)
+        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(
+            out, {"commitment": hashlib.sha256(body).hexdigest(), "path": str(key)}
+        )
+        code, out = self.run_main("keygen")
+        self.assertEqual(code, 2)
+        self.assertIn("error", out)
+        self.assertEqual(key.read_bytes(), body)
+
+    def test_check_key(self):
+        code, out = self.run_main("check-key")
+        self.assertEqual((code, out["key"]), (0, "match"))
+        write(self.state / "hmac.key", b"another key")
+        self.assertEqual(self.run_main("check-key")[1]["key"], "mismatch")
+        (self.state / "hmac.key").unlink()
+        code, out = self.run_main("check-key")
+        self.assertEqual((code, out["key"]), (1, "absent"))
+        self.proto["launch_slots"]["key_commitment"] = None
+        self.save_protocol()
+        code, out = self.run_main("check-key")
+        self.assertEqual((code, out["key"]), (1, "no-commitment"))
+
+    def test_gate_uses_the_shared_key_check(self):
+        with mock.patch.object(trial, "key_status", wraps=trial.key_status) as spy:
+            self.assertEqual(self.gate()[0], 0)
+        self.assertEqual(spy.call_count, 1)
+        with mock.patch.object(trial, "key_status", return_value="mismatch"):
+            code, out = self.gate()
+        self.assertEqual((code, out["missing"]), (1, ["key_commitment"]))
+
+
+class ReserveCliTests(TrialCase):
+    def setUp(self):
+        super().setUp()
+        self.remote = str(self.tmp / "store.git")
+        env = {
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "CO_REVIEW_HOST": "host-a",
+        }
+        for patch in (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("CO_REVIEW_LEDGER_REMOTE", None)
+        subprocess.run(
+            ["git", "init", "-q", "--bare", self.remote],
+            check=True,
+            capture_output=True,
+        )
+        self.set_proto(remote=self.remote)
+
+    def set_proto(self, remote=None, target=None):
+        if remote is not None:
+            self.proto["reservation_store"]["remote"] = remote
+        if target is not None:
+            self.proto["allocation"]["target_pairs"]["codex"] = target
+        self.save_protocol()
+
+    def reserve(self, run_id="run-1", digest="ab" * 32, reviewer="codex"):
+        return self.run_main(
+            "reserve", "--reviewer", reviewer, "--run-id", run_id,
+            "--capture-digest", digest,
+        )  # fmt: skip
+
+    def test_reserved_then_existing_then_refused(self):
+        code, out = self.reserve()
+        self.assertEqual((code, out["outcome"], out["position"]), (0, "reserved", 1))
+        self.assertEqual(out["target"], 285)
+        self.assertEqual(
+            out["pair"]["pair_key"],
+            {
+                "trial_version": VERSION,
+                "host": "host-a",
+                "run_id": "run-1",
+                "reviewer": "codex",
+            },
+        )
+        self.assertIn(out["slot_order"], (["repo", "diff"], ["diff", "repo"]))
+        self.assertEqual(set(out["deadlines"]), {"diff", "repo"})
+        code, again = self.reserve()
+        self.assertEqual((code, again["outcome"]), (0, "existing"))
+        self.assertEqual(again["pair"], out["pair"])
+        self.set_proto(target=1)
+        code, out = self.reserve("run-2")
+        self.assertEqual((code, out["outcome"], out["pair"]), (1, "refused", None))
+
+    def test_unreachable_and_contended_exit_codes(self):
+        self.set_proto(remote=str(self.tmp / "missing.git"))
+        code, out = self.reserve()
+        self.assertEqual((code, out["outcome"]), (3, "unreachable"))
+        with mock.patch.object(
+            trial.store.GitStore, "reserve", return_value={"outcome": "contended"}
+        ):
+            code, out = self.reserve()
+        self.assertEqual((code, out["outcome"]), (4, "contended"))
+
+    def test_push_url_mismatch_is_an_error(self):
+        self.assertEqual(self.reserve()[0], 0)
+        other = str(self.tmp / "other.git")
+        subprocess.run(["git", "init", "-q", "--bare", other], check=True)
+        clone = self.state / "store-clone"
+        subprocess.run(
+            ["git", f"--git-dir={clone}", "config", "remote.origin.pushurl", other],
+            check=True,
+        )
+        code, out = self.reserve("run-2")
+        self.assertEqual(code, 2)
+        self.assertIn("pushurl", out["error"])
+
+    def test_preconditions_are_errors(self):
+        def proto(mutate):
+            def apply():
+                mutate(self.proto)
+                self.save_protocol()
+
+            return apply
+
+        cases = [
+            ("no key", lambda: (self.state / "hmac.key").unlink(), {}),
+            ("wrong key", lambda: write(self.state / "hmac.key", b"x"), {}),
+            (
+                "no commitment",
+                proto(lambda p: p["launch_slots"].update(key_commitment=None)),
+                {},
+            ),
+            (
+                "no remote",
+                proto(lambda p: p["reservation_store"].update(remote=None)),
+                {},
+            ),
+            (
+                "ledger remote",
+                lambda: os.environ.update(CO_REVIEW_LEDGER_REMOTE=self.remote),
+                {},
+            ),
+            ("unenrolled", None, {"reviewer": "copilot"}),
+            ("bad digest", None, {"digest": "abc"}),
+            ("bad run id", None, {"run_id": "../x"}),
+        ]
+        for name, mutate, over in cases:
+            with self.subTest(name):
+                self.setUp()
+                if mutate:
+                    mutate()
+                code, out = self.reserve(**over)
+                self.assertEqual(code, 2)
+                self.assertIn("error", out)
+                os.environ.pop("CO_REVIEW_LEDGER_REMOTE", None)
+
+
 class SubprocessTests(unittest.TestCase):
     def test_real_cli_with_home(self):
         with tempfile.TemporaryDirectory() as home:

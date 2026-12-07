@@ -7,12 +7,36 @@ Usage:
       --mode {interactive,unattended,post} --reconciler-model M --model M
       [--own-repo] [--selected] [--skipped] [--protocol PATH]
   co-review-trial.py gate <reviewer> [--protocol PATH]
+  co-review-trial.py reserve --reviewer R --run-id ID --capture-digest SHA256
+  co-review-trial.py keygen
+  co-review-trial.py check-key
 
 Every subcommand prints exactly one JSON line on stdout and exits 0 for
 yes/open, 1 for no/closed, and 2 on error (bad arguments, or an unreadable or
 malformed protocol or state file), when the line is `{"error": "<reason>"}`.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
 `eligible` does not evaluate the gate: the skill calls both.
+
+`reserve`, `keygen` and `check-key` always read the default protocol, and no
+subcommand takes a command, a working directory, an environment or a remote
+URL from its caller.
+
+- `reserve` reserves the pair (trial_version, host, run_id, reviewer) in the
+  reservation store (co-review-trial/store.py holds its layout), host being
+  $CO_REVIEW_HOST or the hostname. It needs the reviewer enrolled,
+  reservation_store.remote set, distinct from $CO_REVIEW_LEDGER_REMOTE, and
+  T/hmac.key matching the key commitment. It prints {"outcome", "pair",
+  "slot_order", "deadlines": {"diff", "repo"}, "position", "target"} and exits
+  0 for `reserved` or `existing` (a retry of a pair already in the store,
+  returned unchanged), 1 for `refused` (target reached), 3 for `unreachable`,
+  4 for `contended` (every push lost its race, or another run on this host
+  held the store lock), and 2 for any error, a push URL that differs from the
+  store remote included.
+- `keygen` writes a new 32-byte T/hmac.key (mode 0600) and prints
+  {"commitment": "<sha256 hex>", "path"}; it refuses (2) when a key exists.
+- `check-key` prints {"key": "match"|"mismatch"|"absent"|"no-commitment",
+  "commitment", "path"} and exits 0 only on a match. `gate` runs the same
+  check for its key_commitment record.
 
 The protocol defaults to co-review-trial/repo-access-v1.json beside this
 script. Its `pinned_files` are repo-relative paths under the plugin root, each
@@ -36,8 +60,13 @@ apart so they cannot distort the historical reviewer scores.
 - T/store.json — the reservation store: {"trial_version": ...,
   "remote": "<url>", "reachable": true, "checked_at": "<iso>"}. Counts only
   when `remote` equals the protocol's reservation_store.remote.
-- T/hmac.key — the launch-slot key. Its commitment holds when
-  sha256(key bytes) hex equals the protocol's launch_slots.key_commitment.
+- T/hmac.key — the launch-slot key, written by `keygen`. Its commitment
+  holds when sha256(key bytes) hex equals the protocol's
+  launch_slots.key_commitment.
+- T/store-clone/ — a bare, shallow, disposable clone of
+  reservation_store.remote, used only by `reserve`; safe to delete.
+- T/store.lock — flock that keeps two runs on one host out of the clone at
+  once.
 - T/verification/<reviewer>.json — per-host CLI verification:
   {"trial_version": ..., "reviewer": ..., "cli_version": "<x.y.z>",
   "passed": true}.
@@ -52,8 +81,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
+import os
 import re
+import secrets
+import socket
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
@@ -75,6 +108,22 @@ GATE_RECORDS = (
 VERSION_RE = re.compile(r"\d+(?:\.\d+)+\S*")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 VERSION_TIMEOUT_SECONDS = 15
+KEY_BYTES = 32
+RESERVE_EXIT = {
+    "reserved": 0,
+    "existing": 0,
+    "refused": 1,
+    "unreachable": 3,
+    "contended": 4,
+}
+
+_STORE_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_store",
+    Path(__file__).resolve().parent / "co-review-trial" / "store.py",
+)
+assert _STORE_SPEC is not None and _STORE_SPEC.loader is not None
+store = importlib.util.module_from_spec(_STORE_SPEC)
+_STORE_SPEC.loader.exec_module(store)
 
 
 class TrialError(Exception):
@@ -219,6 +268,23 @@ def pins_hold(pins: Any, root: Path) -> bool:
 # --- checks ------------------------------------------------------------------
 
 
+def key_path() -> Path:
+    return state_root() / "hmac.key"
+
+
+def key_status(proto: Dict[str, Any]) -> str:
+    """match | mismatch | absent | no-commitment. The one home of the key
+    check: `gate` and `reserve` both call it. The key is not read when there
+    is no commitment to hold it to."""
+    commitment = get(proto, "launch_slots", "key_commitment")
+    if commitment is None:
+        return "no-commitment"
+    digest = sha256_file(key_path(), strict=True)
+    if digest is None:
+        return "absent"
+    return "match" if digest == commitment else "mismatch"
+
+
 def eligibility_reasons(args: argparse.Namespace, proto: Dict[str, Any]) -> List[str]:
     reviewer = args.reviewer
     if reviewer not in proto["reviewers"]:
@@ -284,11 +350,7 @@ def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
         and store.get("reachable") is True
     )
 
-    commitment = get(proto, "launch_slots", "key_commitment")
-    key_digest = (
-        sha256_file(t / "hmac.key", strict=True) if commitment is not None else None
-    )
-    present["key_commitment"] = key_digest is not None and key_digest == commitment
+    present["key_commitment"] = key_status(proto) == "match"
 
     pin = get(proto, "cli", reviewer, "version")
     verification = current_record(t / "verification" / f"{reviewer}.json", proto)
@@ -352,6 +414,97 @@ def cmd_gate(args: argparse.Namespace) -> int:
     return 1 if missing else 0
 
 
+def cmd_keygen(args: argparse.Namespace) -> int:
+    path = key_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key = secrets.token_bytes(KEY_BYTES)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise TrialError(f"{path}: a key already exists; refusing to replace it")
+    except OSError as exc:
+        raise TrialError(f"{path}: cannot create: {exc}")
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, key)
+    finally:
+        os.close(fd)
+    emit({"commitment": hashlib.sha256(key).hexdigest(), "path": str(path)})
+    return 0
+
+
+def cmd_check_key(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    status = key_status(proto)
+    emit(
+        {
+            "key": status,
+            "commitment": get(proto, "launch_slots", "key_commitment"),
+            "path": str(key_path()),
+        }
+    )
+    return 0 if status == "match" else 1
+
+
+def resolve_host() -> str:
+    return os.environ.get("CO_REVIEW_HOST") or socket.gethostname()
+
+
+def cmd_reserve(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    reviewer = args.reviewer
+    if reviewer not in proto["reviewers"]:
+        raise TrialError(
+            f"reviewer {reviewer!r} is not enrolled in {proto['trial_version']}"
+        )
+    if not store.is_segment(args.run_id):
+        raise TrialError("--run-id must match [A-Za-z0-9._-]+")
+    if not SHA256_RE.match(args.capture_digest):
+        raise TrialError("--capture-digest must be sha256 hex")
+    remote = get(proto, "reservation_store", "remote")
+    if not isinstance(remote, str) or not remote:
+        raise TrialError("the protocol has no reservation_store.remote")
+    # Runs read the trial store, and no run may read the findings ledger.
+    if remote == os.environ.get("CO_REVIEW_LEDGER_REMOTE"):
+        raise TrialError("reservation_store.remote is the co-review ledger remote")
+    status = key_status(proto)
+    if status != "match":
+        raise TrialError(f"launch-slot key: {status}; run keygen or check-key")
+    target = get(proto, "allocation", "target_pairs", reviewer)
+    deadline = get(proto, "deadlines", "shared_deadline_seconds")
+    try:
+        pk = store.make_pair_key(
+            proto["trial_version"], resolve_host(), args.run_id, reviewer
+        )
+        key = key_path().read_bytes()
+    except store.StoreError as exc:
+        raise TrialError(str(exc))
+    except OSError as exc:
+        raise TrialError(f"{key_path()}: unreadable: {exc}")
+    result = store.GitStore(state_root(), remote).reserve(
+        pk, target, args.capture_digest, deadline, key
+    )
+    outcome = result["outcome"]
+    if outcome not in RESERVE_EXIT:
+        raise TrialError(result.get("reason") or f"store outcome {outcome}")
+    pair = result.get("pair")
+    emit(
+        {
+            "outcome": outcome,
+            "pair": pair,
+            "slot_order": pair["slot_order"] if pair else None,
+            "deadlines": (
+                {c: pair["children"][c]["deadline"] for c in store.CHILDREN}
+                if pair
+                else None
+            ),
+            "position": pair["position"] if pair else None,
+            "target": target,
+        }
+    )
+    return RESERVE_EXIT[outcome]
+
+
 def emit(obj: Dict[str, Any]) -> None:
     print(json.dumps(obj, separators=(",", ":")))
 
@@ -381,6 +534,18 @@ def build_parser() -> Parser:
 
     p = with_common("gate", "are all of this reviewer's pre-enrollment gates present")
     p.set_defaults(func=cmd_gate)
+
+    p = sub.add_parser("reserve", help="reserve a pair in the reservation store")
+    p.add_argument("--reviewer", required=True)
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--capture-digest", required=True)
+    p.set_defaults(func=cmd_reserve)
+
+    p = sub.add_parser("keygen", help="write a new launch-slot key")
+    p.set_defaults(func=cmd_keygen)
+
+    p = sub.add_parser("check-key", help="does the launch-slot key match")
+    p.set_defaults(func=cmd_check_key)
     return parser
 
 
