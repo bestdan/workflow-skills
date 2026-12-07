@@ -487,18 +487,23 @@ class GitStore:
 
     def fetch(self) -> Optional[str]:
         """The remote's main after a fetch, None when the remote is empty."""
+        refspec = "+refs/heads/*:refs/remotes/origin/*"
         proc = self.git(
-            "fetch", "-q", "--prune", "--no-tags", "--depth=1", "origin",
-            "+refs/heads/*:refs/remotes/origin/*", network=True,
+            "fetch", "-q", "--prune", "--no-tags", "--depth=1", "origin", refspec,
+            network=True,
         )  # fmt: skip
         if proc.returncode != 0:
-            # A shallow fetch of an empty remote fails (git 2.53) where a full
-            # one succeeds, so an empty remote is told apart by listing it.
-            heads = self.git("ls-remote", "--heads", "origin", network=True)
-            if heads.returncode != 0 or heads.stdout.strip():
+            # A shallow fetch of an empty remote fails silently (git 2.53)
+            # where a full one succeeds. Fall back to a full fetch rather than
+            # listing the remote to prove it empty: another host's first push
+            # can land between that listing and this fetch, and a lost race
+            # would then read as `unreachable`.
+            proc = self.git(
+                "fetch", "-q", "--prune", "--no-tags", "origin", refspec,
+                network=True,
+            )  # fmt: skip
+            if proc.returncode != 0:
                 raise _Unreachable()
-            self.git("update-ref", "-d", TIP)
-            return None
         tip = self.git("rev-parse", "--verify", "-q", TIP)
         if tip.returncode == 0:
             return tip.stdout.strip()
