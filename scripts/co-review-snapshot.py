@@ -270,7 +270,7 @@ def mkdir_private(path: Path) -> None:
         missing.append(p)
         p = p.parent
     for d in reversed(missing):
-        d.mkdir(mode=0o700)
+        d.mkdir(mode=0o700, exist_ok=True)  # a concurrent capture may win
 
 
 def safe_rel(path: str) -> str:
