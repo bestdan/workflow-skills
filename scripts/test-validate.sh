@@ -618,13 +618,14 @@ cat >"$DIR_CR/skills/co-review/reviewers/assets/crush-readonly.json" <<'JSON'
 }
 JSON
 
+# The version gate's pin lives in the gate script, always v0.92.0 here.
+echo 'CRUSH_VERSION = "crush version v0.92.0"' >"$DIR_CR/scripts/coreview-reviewer-gate.py"
+
 # write_crush_md <roster link tag> <tool count> <second tool name> — the
 # version gate is always v0.92.0 and the asset always disables agent, bash and
 # two lsp_* tools, so the consistent prose is: v0.92.0 4 bash.
 write_crush_md() {
   cat >"$DIR_CR/skills/co-review/reviewers/crush.md" <<MD
-Pre-flight probe: compare its output to the pinned **\`crush version v0.92.0\`** byte-for-byte.
-
 Re-check the roster in [config.go](https://github.com/charmbracelet/crush/blob/$1/internal/config/config.go).
 
 The list the asset was built against ($2 tools, unchanged from v0.91.0 — notes) is \`agent\`, \`$3\`, \`lsp_*\` (2). The asset disables all of them.
@@ -646,7 +647,7 @@ fi
 write_crush_md v0.91.0 4 bash
 out_j="$(uv run "$DIR_CR/scripts/validate.py" 2>&1)"
 assert_contains "crush roster: version gate/link mismatch is flagged" "$out_j" \
-  "version gate 'v0.92.0' != roster link tag 'v0.91.0'"
+  "CRUSH_VERSION 'v0.92.0' in scripts/coreview-reviewer-gate.py != roster link tag 'v0.91.0'"
 
 # --- Fixture (k): roster tool-count mismatch is flagged --------------------
 write_crush_md v0.92.0 5 bash

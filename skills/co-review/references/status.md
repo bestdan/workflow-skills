@@ -40,19 +40,17 @@ list, or every PR there waits on a check that is never posted.
 
 **Skipped by configuration** means the run never meant to use that reviewer
 here: `--remote` (no local agents), `--reviewer-set cheap-single` (the others),
-a reviewer not configured or not installed, a failed auth probe or version
-gate, an auth, policy or entitlement error caught from a reviewer's output
-(copilot's login or `Access denied by policy` line, devin's `/upgrade to
-access this model`), an untrusted custom command, or a bot that was not
+a reviewer not configured or not installed, a `GATE: skip`, a
+`DISPOSITION: failed class=auth` from `coreview-reviewer-gate.py classify`
+(an auth, policy or entitlement error in the output), an untrusted custom command, or a bot that was not
 requested (`AWAIT_REVIEW: not-requested`). A skip costs nothing by itself, but
 it does not count towards the two. **A failure** is a reviewer that was
-dispatched and did not finish: it crashed, timed out (a CLI reviewer at its
-15-minute bound, a bot at its 20-minute one), or exited with no findings and
-no `REVIEW_COMPLETE` line. A reviewer that emitted findings but no sentinel
-ran. Any failure makes the status `failure`, even when two others ran.
+dispatched and did not finish: it timed out (a CLI reviewer at its 15-minute
+bound, a bot at its 20-minute one), or `classify` printed
+`DISPOSITION: failed class=error`. Any failure makes the status `failure`, even when two others ran.
 
-This is a status rule only. The ledger still records an output-caught auth
-error as `failed` ([`recording.md`](recording.md)), because there the question
+This is a status rule only. The ledger still records a `class=auth`
+failure as `failed` ([`recording.md`](recording.md)), because there the question
 is how the reviewer behaved, not whether this head was reviewed enough.
 
 ## Which head

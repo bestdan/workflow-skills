@@ -984,9 +984,10 @@ if REVIEWERS.is_dir():
 
 # --- crush reviewer asset drift ---
 # skills/co-review/reviewers/crush.md carries three prose facts that must stay
-# in sync with skills/co-review/reviewers/assets/crush-readonly.json: the
-# pinned version (the pre-flight probe's gate sentence vs. the config.go link
-# it points at), the disabled-tool count, and the disabled-tool names
+# in sync with skills/co-review/reviewers/assets/crush-readonly.json and the
+# version gate: the pinned version (CRUSH_VERSION in
+# scripts/coreview-reviewer-gate.py vs. the config.go link crush.md points at),
+# the disabled-tool count, and the disabled-tool names
 # themselves. Nothing else in the gate reads either file, so drift between
 # them is silent until a live upgrade — see scripts/test-crush-roster-live.sh
 # for the check that actually re-derives the roster from upstream; this one
@@ -995,7 +996,10 @@ CRUSH_MD = ROOT / "skills" / "co-review" / "reviewers" / "crush.md"
 CRUSH_ASSET = (
     ROOT / "skills" / "co-review" / "reviewers" / "assets" / "crush-readonly.json"
 )
-CRUSH_GATE_VERSION_RE = re.compile(r"pinned \*\*`crush version v(\d+\.\d+\.\d+)`\*\*")
+CRUSH_GATE = ROOT / "scripts" / "coreview-reviewer-gate.py"
+CRUSH_GATE_VERSION_RE = re.compile(
+    r'^CRUSH_VERSION = "crush version v(\d+\.\d+\.\d+)"$', re.MULTILINE
+)
 CRUSH_LINK_VERSION_RE = re.compile(
     r"\]\(https://github\.com/charmbracelet/crush/blob/v(\d+\.\d+\.\d+)/internal/config/config\.go\)"
 )
@@ -1022,13 +1026,17 @@ if CRUSH_MD.exists() != CRUSH_ASSET.exists():
     )
 if CRUSH_MD.exists() and CRUSH_ASSET.exists():
     crush_text = CRUSH_MD.read_text()
-    gate_m = CRUSH_GATE_VERSION_RE.search(crush_text)
+    gate_m = (
+        CRUSH_GATE_VERSION_RE.search(CRUSH_GATE.read_text())
+        if CRUSH_GATE.exists()
+        else None
+    )
     link_m = CRUSH_LINK_VERSION_RE.search(crush_text)
     roster_m = CRUSH_ROSTER_SENTENCE_RE.search(crush_text)
     if not gate_m:
         err(
-            rel(CRUSH_MD),
-            "could not find the pinned 'crush version vX.Y.Z' gate sentence",
+            rel(CRUSH_GATE),
+            'could not find CRUSH_VERSION = "crush version vX.Y.Z"',
         )
     if not link_m:
         err(
@@ -1044,7 +1052,8 @@ if CRUSH_MD.exists() and CRUSH_ASSET.exists():
     if gate_m and link_m and gate_m.group(1) != link_m.group(1):
         err(
             rel(CRUSH_MD),
-            f"version gate 'v{gate_m.group(1)}' != roster link tag 'v{link_m.group(1)}'",
+            f"CRUSH_VERSION 'v{gate_m.group(1)}' in {rel(CRUSH_GATE)} != "
+            f"roster link tag 'v{link_m.group(1)}'",
         )
     if roster_m:
         prose_count = int(roster_m.group(1))
