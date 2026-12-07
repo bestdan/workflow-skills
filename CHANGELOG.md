@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.264.0] - 2026-12-07
+
+### Features
+
+- build snapshot exports under the exposure policy [#1755] (#1787) (f6d1b330)
+
 ## [2.263.0] - 2026-12-07
 
 ### Features
