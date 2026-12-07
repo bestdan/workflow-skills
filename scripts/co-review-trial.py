@@ -836,7 +836,7 @@ def cmd_reserve(args: argparse.Namespace) -> int:
         # this reserve's outcome, so nothing from it is read or raised.
         try:
             flush_outbox()
-        except BaseException:
+        except Exception:
             pass
     try:
         pk = store.make_pair_key(
