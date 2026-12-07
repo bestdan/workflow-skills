@@ -10,17 +10,21 @@ Usage:
   co-review-trial.py reserve --reviewer R --run-id ID --capture-digest SHA256
   co-review-trial.py keygen
   co-review-trial.py check-key
+  co-review-trial.py flush [--detach]
+  co-review-trial.py store-check
 
-Every subcommand prints exactly one JSON line on stdout and exits 0 for
-yes/open, 1 for no/closed, and 2 on error (bad arguments, or an unreadable or
-malformed protocol or state file), when the line is `{"error": "<reason>"}`.
-`reserve` also exits 3 and 4, described below.
+Every subcommand but `store-check` prints exactly one JSON line on stdout and
+exits 0 for yes/open, 1 for no/closed, and 2 on error (bad arguments, or an
+unreadable or malformed protocol or state file), when the line is
+`{"error": "<reason>"}`. `reserve` and `flush` also exit 3 and 4, described
+below. `store-check` prints one plain /doctor line instead and exits 0 (PASS)
+or 1 (WARN); it never exits 2.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
 `eligible` does not evaluate the gate: the skill calls both.
 
-`reserve` and `check-key` always read the default protocol, `keygen` reads
-none, and no subcommand takes a command, a working directory, an environment
-or a remote URL from its caller.
+`reserve`, `check-key`, `flush` and `store-check` always read the default
+protocol, `keygen` reads none, and no subcommand takes a command, a working
+directory, an environment or a remote URL from its caller.
 
 - `reserve` reserves the pair (trial_version, host, run_id, reviewer) in the
   reservation store (co-review-trial/store.py holds its layout), host being
@@ -34,7 +38,24 @@ or a remote URL from its caller.
   `unreachable`,
   4 for `contended` (every push lost its race, or another run on this host
   held the store lock), and 2 for any error, a push URL that differs from the
-  store remote included.
+  store remote included and a push the remote refuses for good (a pre-receive
+  hook, a protected branch). `reserve` never queues anything: an unreachable
+  store is exit 3 and nothing is written. Before reserving it flushes a
+  non-empty outbox inline and ignores that flush's result entirely.
+- `flush` sends the queued child updates (the outbox, below) to the store,
+  oldest first, and prints {"outcome": "flushed"|"unreachable"|"contended"|
+  "error", "flushed", "rejected", "remaining", "reason"?}. Exit 0 flushed (the
+  queue is empty), 3 unreachable, 4 contended (another flush holds the outbox
+  lock), 2 error. `--detach` forks into its own session and returns at once
+  with {"detached": true, "log"}; the detached flush writes its own result
+  line to T/last-flush.log.
+- `store-check` is what makes the `store` gate record hold. It reads the
+  default protocol, builds T/store-clone for reservation_store.remote, runs a
+  live `ls-remote` and writes T/store.json. Its one line is
+  `PASS  co-review trial store — ...` (exit 0: the store is off because the
+  remote is unset, or the remote is reachable, the key matches and the outbox
+  is empty) or `WARN  ...` (exit 1, naming each problem). It never prints the
+  remote URL.
 - `keygen` writes a new 32-byte T/hmac.key (mode 0600) and prints
   {"commitment": "<sha256 hex>", "path"}; it refuses (2) when a key exists.
 - `check-key` prints {"key": "match"|"mismatch"|"absent"|"no-commitment",
@@ -60,16 +81,33 @@ apart so they cannot distort the historical reviewer scores.
   "enrolled": <int>}}. An absent file or reviewer means the cohort is not
   open; `enrolled` at or past the protocol's
   allocation.target_pairs[reviewer] means it is full.
-- T/store.json — the reservation store: {"trial_version": ...,
-  "remote": "<url>", "reachable": true, "checked_at": "<iso>"}. Counts only
-  when `remote` equals the protocol's reservation_store.remote.
+- T/store.json — written by `store-check`: {"trial_version": ...,
+  "remote": "<url>", "reachable": true, "checked_at": "<iso>"}. The `store`
+  gate record holds only when `remote` equals the protocol's
+  reservation_store.remote, `reachable` is true, T/store-clone exists with that
+  remote as its origin (and no differing pushurl), and the launch-slot key
+  matches its commitment. `gate` makes no network call itself.
 - T/hmac.key — the launch-slot key, written by `keygen`. Its commitment
   holds when sha256(key bytes) hex equals the protocol's
   launch_slots.key_commitment.
 - T/store-clone/ — a bare, shallow, disposable clone of
-  reservation_store.remote, used only by `reserve`; safe to delete.
+  reservation_store.remote, used by `reserve`, `flush` and `store-check`; safe
+  to delete (`store-check` rebuilds it).
 - T/store.lock — flock that keeps two runs on one host out of the clone at
   once.
+- T/outbox/ — child updates waiting for the store, one file each, named
+  <time_ns, 20 digits>-<pid>-<4 hex>.json so name order is queue order:
+  {"pair_key", "child", "disposition", "data", "queued_at"}, mode 0600. Written
+  by queue_child_update(), which never touches the network. Dot-prefixed files
+  are half-written temps and are ignored. `flush` sends them in order and
+  deletes each once stored (a repeat is a no-op in the store, so a flush that
+  died between send and delete is safe). An unreachable, contended or failing
+  store stops the flush with the rest still queued; an update the store
+  rejects, or a file that is not a valid update, moves to T/outbox/rejected/
+  and does not block the queue.
+- T/outbox.lock — flock held while a flush runs, so two flushes never send the
+  same file.
+- T/last-flush.log — the last `flush --detach` receipt, overwritten each time.
 - T/verification/<reviewer>.json — per-host CLI verification:
   {"trial_version": ..., "reviewer": ..., "cli_version": "<x.y.z>",
   "passed": true}.
@@ -83,6 +121,7 @@ missing, so a stale record from an earlier trial can never open a new one.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -92,6 +131,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
 
@@ -111,6 +151,7 @@ GATE_RECORDS = (
 VERSION_RE = re.compile(r"\d+(?:\.\d+)+\S*")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 VERSION_TIMEOUT_SECONDS = 15
+OUTBOX_LOCK_WAIT_SECONDS = 2.0
 KEY_BYTES = 32
 RESERVE_EXIT = {
     "reserved": 0,
@@ -119,6 +160,8 @@ RESERVE_EXIT = {
     "unreachable": 3,
     "contended": 4,
 }
+FLUSH_EXIT = {"flushed": 0, "unreachable": 3, "contended": 4, "error": 2}
+STORE_CHECK_NAME = "co-review trial store"
 
 _STORE_SPEC = importlib.util.spec_from_file_location(
     "co_review_trial_store",
@@ -338,22 +381,34 @@ def cohort_reasons(reviewer: str, proto: Dict[str, Any]) -> List[str]:
     return reasons
 
 
+def clone_ok(remote: str) -> bool:
+    """Local git only: T/store-clone exists and its origin is `remote`."""
+    try:
+        return bool(store.GitStore(state_root(), remote).origin_ok())
+    except (store.StoreError, OSError):
+        return False
+
+
 def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
     t = state_root()
     present = {}
 
     present["consent"] = any(reviewer in r for r in load_consent().values())
 
-    store = current_record(t / "store.json", proto)
+    record = current_record(t / "store.json", proto)
     remote = get(proto, "reservation_store", "remote")
+    key = key_status(proto)
     present["store"] = (
-        store is not None
-        and remote is not None
-        and store.get("remote") == remote
-        and store.get("reachable") is True
+        record is not None
+        and isinstance(remote, str)
+        and bool(remote)
+        and record.get("remote") == remote
+        and record.get("reachable") is True
+        and clone_ok(remote)
+        and key == "match"
     )
 
-    present["key_commitment"] = key_status(proto) == "match"
+    present["key_commitment"] = key == "match"
 
     pin = get(proto, "cli", reviewer, "version")
     verification = current_record(t / "verification" / f"{reviewer}.json", proto)
@@ -459,6 +514,310 @@ def cmd_check_key(args: argparse.Namespace) -> int:
     return 0 if status == "match" else 1
 
 
+# --- the outbox ----------------------------------------------------------------
+
+
+def outbox_dir() -> Path:
+    return state_root() / "outbox"
+
+
+def outbox_files() -> List[Path]:
+    """Queued update files, oldest first; dotfiles and rejected/ are not queued."""
+    box = outbox_dir()
+    try:
+        names = sorted(
+            n for n in os.listdir(box) if n.endswith(".json") and not n.startswith(".")
+        )
+    except OSError:
+        return []
+    return [box / n for n in names if (box / n).is_file()]
+
+
+def outbox_depth() -> int:
+    return len(outbox_files())
+
+
+def rejected_depth() -> int:
+    try:
+        names = os.listdir(outbox_dir() / "rejected")
+    except OSError:
+        return 0
+    return sum(1 for n in names if n.endswith(".json"))
+
+
+def validate_update(
+    pair_key: Any, child: Any, disposition: Any, data: Any
+) -> Dict[str, str]:
+    """The pair key as the store sees it; TrialError on any bad field."""
+    try:
+        fields = ("trial_version", "host", "run_id", "reviewer")
+        if not isinstance(pair_key, dict) or set(pair_key) != set(fields):
+            raise store.StoreError(f"pair_key needs exactly {', '.join(fields)}")
+        pk = store.make_pair_key(**pair_key)
+        if child not in store.CHILDREN:
+            raise store.StoreError(f"child must be one of {', '.join(store.CHILDREN)}")
+        if disposition not in store.RANK:
+            raise store.StoreError(f"unknown disposition {disposition!r}")
+        store.check_data(data)
+    except store.StoreError as exc:
+        raise TrialError(str(exc))
+    return pk
+
+
+def queue_child_update(
+    pair_key: Dict[str, str],
+    child: str,
+    disposition: str,
+    data: Optional[Dict[str, Any]] = None,
+) -> Path:
+    """Queue one child update for the store without touching the network. The
+    launcher calls this, so a store outage can never fail a review."""
+    pk = validate_update(pair_key, child, disposition, data)
+    record = {
+        "pair_key": pk,
+        "child": child,
+        "disposition": disposition,
+        "data": data or {},
+        "queued_at": store.iso(store.utcnow()),
+    }
+    box = outbox_dir()
+    name = f"{time.time_ns():020d}-{os.getpid()}-{secrets.token_hex(2)}.json"
+    tmp = box / f".{name}.tmp"
+    try:
+        box.mkdir(parents=True, exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        # Atomic, so a flush never reads half a file.
+        os.replace(tmp, box / name)
+    except OSError as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise TrialError(f"{box}: cannot queue: {exc}")
+    return box / name
+
+
+def load_queued(path: Path) -> Optional[Dict[str, Any]]:
+    """The queued update, or None when the file is not a valid one."""
+    try:
+        rec = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(rec, dict):
+            return None
+        validate_update(
+            rec.get("pair_key"),
+            rec.get("child"),
+            rec.get("disposition"),
+            rec.get("data"),
+        )
+    except (OSError, ValueError, TrialError):
+        return None
+    return rec
+
+
+def dead_letter(path: Path) -> None:
+    dest = outbox_dir() / "rejected"
+    dest.mkdir(parents=True, exist_ok=True)
+    os.replace(path, dest / path.name)
+
+
+def lock_outbox() -> Optional[Any]:
+    """The held outbox lock, or None when another flush keeps it past a short
+    wait."""
+    root = state_root()
+    root.mkdir(parents=True, exist_ok=True)
+    fh = (root / "outbox.lock").open("a")
+    deadline = time.monotonic() + OUTBOX_LOCK_WAIT_SECONDS
+    while True:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
+        except OSError:
+            if time.monotonic() >= deadline:
+                fh.close()
+                return None
+            time.sleep(0.05)
+
+
+def flush_outbox() -> Dict[str, Any]:
+    """Send the queue to the store in order. It stops at the first update the
+    store cannot take now, so a later one never overtakes it."""
+    result: Dict[str, Any] = {"flushed": 0, "rejected": 0, "remaining": outbox_depth()}
+    try:
+        lock = lock_outbox()
+        if lock is None:
+            return dict(result, outcome="contended")
+        with lock:
+            return _flush_locked(result)
+    except (TrialError, store.StoreError, OSError) as exc:
+        result["remaining"] = outbox_depth()
+        return dict(result, outcome="error", reason=str(exc))
+
+
+def _flush_locked(result: Dict[str, Any]) -> Dict[str, Any]:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    remote = get(proto, "reservation_store", "remote")
+    if not isinstance(remote, str) or not remote:
+        raise TrialError("the protocol has no reservation_store.remote")
+    gs = store.GitStore(state_root(), remote)
+    for path in outbox_files():
+        rec = load_queued(path)
+        if rec is None:
+            dead_letter(path)
+            result["rejected"] += 1
+            continue
+        out = gs.update_child(
+            rec["pair_key"], rec["child"], rec["disposition"], rec.get("data") or None
+        )
+        outcome = out.get("outcome")
+        if outcome in ("updated", "noop"):
+            path.unlink(missing_ok=True)
+            result["flushed"] += 1
+        elif outcome == "rejected":
+            dead_letter(path)
+            result["rejected"] += 1
+        else:
+            result["remaining"] = outbox_depth()
+            if outcome not in ("unreachable", "contended"):
+                outcome = "error"
+            extra = {"reason": out["reason"]} if out.get("reason") else {}
+            return dict(result, outcome=outcome, **extra)
+    result["remaining"] = outbox_depth()
+    return dict(result, outcome="flushed")
+
+
+def detach() -> str:
+    """Fork the flush into its own session: "flush" in the detached process,
+    "parent" in the caller, "inline" when fork fails. A new session keeps a
+    kill of the caller's process group from reaching the flush, and the flush
+    holds none of the caller's descriptors."""
+    sys.stdout.flush()
+    try:
+        pid = os.fork()
+        if pid:
+            # The first child only calls setsid and forks again; waiting for
+            # it leaves no window where the flush is still in our group.
+            os.waitpid(pid, 0)
+            return "parent"
+    except OSError:
+        return "inline"
+    try:
+        os.setsid()
+        if os.fork():
+            os._exit(0)
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        return "flush"
+    except BaseException:
+        os._exit(0)
+
+
+def write_receipt(log: Path, result: Dict[str, Any]) -> None:
+    tmp = log.with_name(f".{log.name}.{os.getpid()}")
+    tmp.write_text(json.dumps(result, separators=(",", ":")) + "\n", encoding="utf-8")
+    os.replace(tmp, log)
+
+
+def cmd_flush(args: argparse.Namespace) -> int:
+    log = state_root() / "last-flush.log"
+    if args.detach:
+        role = detach()
+        if role == "flush":
+            try:
+                log.parent.mkdir(parents=True, exist_ok=True)
+                write_receipt(log, flush_outbox())
+            finally:
+                os._exit(0)
+        if role == "parent":
+            emit({"detached": True, "log": str(log)})
+            return 0
+    result = flush_outbox()
+    emit(result)
+    return FLUSH_EXIT.get(result["outcome"], 2)
+
+
+# --- store-check -----------------------------------------------------------------
+
+
+def write_store_record(proto: Dict[str, Any], remote: str, reachable: bool) -> None:
+    root = state_root()
+    root.mkdir(parents=True, exist_ok=True)
+    record = {
+        "trial_version": proto["trial_version"],
+        "remote": remote,
+        "reachable": reachable,
+        "checked_at": store.iso(store.utcnow()),
+    }
+    tmp = root / f".store.json.{os.getpid()}"
+    tmp.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, root / "store.json")
+
+
+def store_check_line() -> str:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    remote = get(proto, "reservation_store", "remote")
+    if not isinstance(remote, str) or not remote:
+        return f"PASS  {STORE_CHECK_NAME} — off (reservation_store.remote unset)"
+    problems = []
+    reachable = False
+    if remote == os.environ.get("CO_REVIEW_LEDGER_REMOTE"):
+        problems.append(
+            "reservation_store.remote is the co-review ledger remote; it must be distinct"
+        )
+    else:
+        gs = store.GitStore(state_root(), remote)
+        gs.ensure_clone()
+        reachable = gs.ls_remote()
+        if not reachable:
+            problems.append(
+                "remote unreachable (check network and access to reservation_store.remote)"
+            )
+        elif not gs.origin_ok():
+            # gate checks this too, so a PASS here must mean the record holds.
+            problems.append(
+                "T/store-clone pushes elsewhere (remote.origin.pushurl differs);"
+                " remove T/store-clone and re-run store-check"
+            )
+    write_store_record(proto, remote, reachable)
+    key = key_status(proto)
+    if key != "match":
+        # keygen refuses while a key exists, so only absent/no-commitment get it.
+        hint = {
+            "absent": "copy the key matching launch_slots.key_commitment to"
+            " T/hmac.key (0600), or run keygen and update the commitment",
+            "mismatch": "replace T/hmac.key with the key matching"
+            " launch_slots.key_commitment",
+            "no-commitment": "run keygen and set launch_slots.key_commitment",
+        }.get(key, "run co-review-trial.py check-key")
+        problems.append(f"launch-slot key: {key} ({hint})")
+    queued, rejected = outbox_depth(), rejected_depth()
+    outbox = f"outbox {queued} queued"
+    if rejected:
+        outbox += f", {rejected} rejected"
+    if queued and reachable:
+        problems.append(f"{outbox} (run co-review-trial.py flush)")
+    elif problems or rejected:
+        problems.append(outbox)
+    if problems:
+        return f"WARN  {STORE_CHECK_NAME} — " + "; ".join(problems)
+    return f"PASS  {STORE_CHECK_NAME} — remote reachable, key matches, {outbox}"
+
+
+def cmd_store_check(args: argparse.Namespace) -> int:
+    # The one subcommand that prints a /doctor line, not JSON, and never exits
+    # 2: every failure is a WARN naming its reason.
+    try:
+        line = store_check_line()
+    except (TrialError, store.StoreError, OSError) as exc:
+        line = f"WARN  {STORE_CHECK_NAME} — {exc}"
+    print(line)
+    return 0 if line.startswith("PASS") else 1
+
+
 def resolve_host() -> str:
     return os.environ.get("CO_REVIEW_HOST") or socket.gethostname()
 
@@ -485,6 +844,13 @@ def cmd_reserve(args: argparse.Namespace) -> int:
         raise TrialError(f"launch-slot key: {status}; run keygen or check-key")
     target = get(proto, "allocation", "target_pairs", reviewer)
     deadline = get(proto, "deadlines", "shared_deadline_seconds")
+    if outbox_depth():
+        # Catch up on queued updates first. A flush problem must never change
+        # this reserve's outcome, so nothing from it is read or raised.
+        try:
+            flush_outbox()
+        except Exception:
+            pass
     try:
         pk = store.make_pair_key(
             proto["trial_version"], resolve_host(), args.run_id, reviewer
@@ -558,6 +924,13 @@ def build_parser() -> Parser:
     p.add_argument("--run-id", required=True)
     p.add_argument("--capture-digest", required=True)
     p.set_defaults(func=cmd_reserve)
+
+    p = sub.add_parser("flush", help="send queued child updates to the store")
+    p.add_argument("--detach", action="store_true")
+    p.set_defaults(func=cmd_flush)
+
+    p = sub.add_parser("store-check", help="check the store; one /doctor line")
+    p.set_defaults(func=cmd_store_check)
 
     p = sub.add_parser("keygen", help="write a new launch-slot key")
     p.set_defaults(func=cmd_keygen)

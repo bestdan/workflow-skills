@@ -208,6 +208,64 @@ class GitBackendTests(GitCase):
             g.reserve(pk("run-2"), 5, DIGEST, 900, KEY)["outcome"], "reserved"
         )
 
+    def test_a_permanent_refusal_is_an_error_after_one_push(self):
+        hook = Path(self.remote) / "hooks" / "pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        sleeps: list[float] = []
+        g = self.host(sleep=sleeps.append)
+        result = g.reserve(pk(), 5, DIGEST, 900, KEY)
+        self.assertEqual(result["outcome"], "error")
+        self.assertIn("refused", result["reason"])
+        self.assertNotIn(self.remote, result["reason"])
+        self.assertEqual(sleeps, [])
+
+    def test_push_classifies_stderr(self):
+        g = self.host()
+        g.ensure_clone()
+
+        def push(stderr):
+            proc = subprocess.CompletedProcess([], 1, "", stderr)
+            real = g.git
+
+            def fake(*args, **kw):
+                return proc if args[0] == "push" else real(*args, **kw)
+
+            with mock.patch.object(g, "git", fake):
+                return g.push("abc")
+
+        self.assertIs(push(" ! [rejected] abc -> main (fetch first)\n"), False)
+        self.assertIs(push(" ! [rejected] abc -> main (non-fast-forward)\n"), False)
+        # Local transport reports a lost race as a remote rejection.
+        self.assertIs(
+            push(" ! [remote rejected] abc -> main (reference already exists)\n"), False
+        )
+        self.assertIs(
+            push(" ! [remote rejected] abc -> main (failed to update ref)\n"), False
+        )
+        with self.assertRaises(store.StoreError) as ctx:
+            push(" ! [remote rejected] abc -> main (pre-receive hook declined)\n")
+        self.assertIn("pre-receive hook declined", str(ctx.exception))
+        with self.assertRaises(store._Unreachable):
+            push(
+                "fatal: unable to access 'https://x.example/': Could not resolve host\n"
+            )
+
+    def test_origin_ok_and_ls_remote(self):
+        g = self.host()
+        self.assertFalse(g.origin_ok())
+        g.ensure_clone()
+        self.assertTrue(g.origin_ok())
+        self.assertTrue(g.ls_remote())
+        git(f"--git-dir={g.clone}", "config", "remote.origin.pushurl", "ssh://x/y")
+        self.assertFalse(g.origin_ok())
+        git(f"--git-dir={g.clone}", "config", "remote.origin.pushurl", self.remote)
+        self.assertTrue(g.origin_ok())
+        missing = self.host("host-b", remote=str(self.tmp / "missing.git"))
+        missing.ensure_clone()
+        self.assertFalse(missing.ls_remote())
+
     def test_unreachable_and_contended_are_distinct(self):
         missing = self.host(remote=str(self.tmp / "missing.git"))
         self.assertEqual(
