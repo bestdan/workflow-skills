@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.258.0] - 2026-12-07
+
+### Features
+
+- record reviewer context and readiness times [#1753] (#1775) (904b874d)
+
 ## [2.257.0] - 2026-12-07
 
 ### Features
