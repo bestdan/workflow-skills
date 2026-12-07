@@ -46,7 +46,8 @@ read. The rules, in order:
      first non-empty line matches AUTH_FIRST_LINE (copilot's policy and login
      errors, devin's unauthorized and organization-policy errors, agy's OAuth
      timeout, crush's out-of-credits) and is not itself a `path:line` finding,
-     or the output holds devin's `/upgrade to access this model` anywhere.
+     or a line that is not itself a `path:line` finding holds devin's
+     `/upgrade to access this model`.
   3. Output that is exactly `NO INPUT` means failed (class=error).
   4. A crash or transport error (a Go or Rust panic, a Python traceback,
      `dial tcp`) means failed (class=error), whatever paths its trace names.
@@ -227,7 +228,7 @@ def classify(text: str) -> Tuple[bool, str]:
     first = lines[0] if lines else ""
     if AUTH_FIRST_LINE.search(first) and not _is_finding(first):
         return False, f"class=auth reason={_short(first)}"
-    if any(DEVIN_ENTITLEMENT in line for line in lines):
+    if any(DEVIN_ENTITLEMENT in line and not _is_finding(line) for line in lines):
         return False, f"class=auth reason=model not entitled: {DEVIN_ENTITLEMENT}"
     if lines == ["NO INPUT"]:
         return False, "class=error reason=NO INPUT"

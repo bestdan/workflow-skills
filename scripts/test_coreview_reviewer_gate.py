@@ -199,7 +199,23 @@ class Classify(unittest.TestCase):
     def test_the_verdict_must_be_the_whole_line(self) -> None:
         # Deliberate: the rubric asks for nothing after the verdict, and a
         # looser tail would let the rubric's own bullets read as one.
-        self.assertEqual(self.classify("REVIEW_COMPLETE: PASS (no findings)\n")[0], 1)
+        self.assertEqual(
+            self.classify("REVIEW_COMPLETE: PASS (no findings)\n")[1],
+            "DISPOSITION: failed agent=codex class=error "
+            "reason=no REVIEW_COMPLETE line and no findings",
+        )
+
+    def test_a_finding_quoting_the_entitlement_string_is_a_finding(self) -> None:
+        quote = 'scripts/x.py:114 quotes "/upgrade to access this model"\n'
+        self.assertEqual(
+            self.classify(quote)[1], "DISPOSITION: ran agent=codex verdict=missing"
+        )
+        # The reply itself still fails, whatever paths follow it.
+        rc, out = self.classify(
+            "/upgrade to access this model\nsrc/a.py:3 x\n", "devin"
+        )
+        self.assertEqual(rc, 1, out)
+        self.assertIn("class=auth", out)
 
     def test_an_echoed_entitlement_string_is_not_an_auth_failure(self) -> None:
         text = (
@@ -223,6 +239,7 @@ class Classify(unittest.TestCase):
         for text in (
             "Error: unauthorized\n",
             "Error: 401 Unauthorized\n",
+            "401 Unauthorized\n",
             "Unauthorized\n",
             "session/set_mode failed: Mode 'autonomous' is restricted by your "
             "organization's policy\n",
