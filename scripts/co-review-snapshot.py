@@ -217,8 +217,13 @@ class Repo:
             # A writer thread, so a large batch cannot deadlock on full pipes.
             try:
                 stdin.write("".join(o + "\n" for o in wanted).encode())
+            except BrokenPipeError:
+                pass  # cat-file was killed after an error below
             finally:
-                stdin.close()
+                try:
+                    stdin.close()
+                except BrokenPipeError:
+                    pass
 
         writer = threading.Thread(target=feed)
         writer.start()
@@ -230,6 +235,11 @@ class Repo:
                 data = proc.stdout.read(int(header[2]))
                 proc.stdout.read(1)
                 each(oid, data)
+        except BaseException:
+            # Stop cat-file first: with its stdout undrained it stops reading
+            # stdin, and joining the writer would then block forever.
+            proc.kill()
+            raise
         finally:
             writer.join()
             proc.stdout.close()
@@ -385,13 +395,19 @@ def parse_section(section: str) -> dict:
             info["deleted"] = True
         elif line.startswith(("rename to ", "copy to ")):
             info["new_path"] = unquote(line.split(" ", 2)[2])
-        elif line.startswith("--- ") and line[4:] != "/dev/null":
-            info["old_path"] = strip_prefix(line[4:], "a/")
-        elif line.startswith("+++ "):
-            if line[4:] == "/dev/null":
+        elif line.startswith(("--- ", "+++ ")):
+            # git ends a ---/+++ name that holds a space with one TAB; a TAB
+            # inside a name is always C-quoted, so dropping it is safe.
+            name = line[4:]
+            if name.endswith("\t"):
+                name = name[:-1]
+            if line.startswith("--- "):
+                if name != "/dev/null":
+                    info["old_path"] = strip_prefix(name, "a/")
+            elif name == "/dev/null":
                 info["deleted"] = True
             else:
-                info["new_path"] = strip_prefix(line[4:], "b/")
+                info["new_path"] = strip_prefix(name, "b/")
     if info.get("post") and set(info["post"]) == {"0"}:
         info["deleted"] = True
     return info
@@ -401,11 +417,14 @@ def validate_raw(text: str, tree: dict[str, tuple[str, str, str]]) -> None:
     _, sections = rd.split_sections(text)
     if not sections:
         raise CaptureError("raw diff holds no `diff --git` section")
-    for section in sections:
-        info = parse_section(section)
+    infos = [parse_section(s) for s in sections]
+    # A typechange (file <-> symlink) is a deletion section plus a creation
+    # section at one path: the path is present at head, and rightly so.
+    recreated = {i["new_path"] for i in infos if not i.get("deleted")}
+    for info in infos:
         if info.get("deleted"):
             path = info["old_path"] or info["new_path"]
-            if path in tree:
+            if path in tree and path not in recreated:
                 raise CaptureError(
                     f"{path}: deleted in the raw diff but present at head"
                 )
@@ -592,6 +611,13 @@ def observe_local(repo: Repo) -> tuple[str, list[dict]]:
             )
             continue
         items.append(read_working(top, path, "untracked", True, index, head_tree))
+    # A path dropped from the index but left on disk (`git rm --cached`) is
+    # both a change against HEAD and untracked. Keep the untracked item only:
+    # `diff` then shows the deletion plus the new file, as the live review does.
+    untracked = {i["path"] for i in items if i["status"] == "untracked"}
+    items = [
+        i for i in items if i["status"] == "untracked" or i["path"] not in untracked
+    ]
     return head, items
 
 
@@ -779,9 +805,15 @@ def local_diff_text(cap: Path, m: dict, repo_arg: str | None) -> str:
         info = []
         for r in m["entries"] + m["skipped"]:
             st, path = r["status"], fsenc(r["path"])
-            if st == "untracked" or st == "head":
+            if st == "head":
                 continue
-            if st == "deleted" or r.get("kind") == "other" or "sha256" not in r:
+            # An untracked path is rendered as a new file after the diff, so it
+            # must not be in the tree; at HEAD it shows as deleted, as live.
+            if (
+                st in ("deleted", "untracked")
+                or r.get("kind") == "other"
+                or "sha256" not in r
+            ):
                 info.append(b"0 " + ZERO.encode() + b"\t" + path)
                 continue
             if r.get("kind") == "submodule":
@@ -815,7 +847,14 @@ def local_diff_text(cap: Path, m: dict, repo_arg: str | None) -> str:
             )
         tree = repo.run("write-tree", env=env).strip().decode()
         out = repo.run(
-            "diff", "--src-prefix=a/", "--dst-prefix=b/", m["merge_base"], tree, env=env
+            "diff",
+            "--no-ext-diff",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            m["merge_base"],
+            tree,
+            env=env,
         )
     text = fsdec(out)
     by_path = {r["path"]: r for r in m["entries"]}
@@ -883,7 +922,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "diff":
             return cmd_diff(args, store)
         return (capture_pr if args.mode == "pr" else capture_local)(args, store)
-    except CaptureError as exc:
+    except (CaptureError, OSError) as exc:
         print(f"co-review-snapshot: {exc}", file=sys.stderr)
         return 1
 

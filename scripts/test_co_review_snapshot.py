@@ -256,6 +256,28 @@ class PRMode(Fixture):
         self.assertIn(b"custom-context-from-github", got)
         self.assertIn(b"[co-review] generated file omitted: uv.lock", got)
 
+    def test_spaced_path_and_typechange_are_accepted(self) -> None:
+        # git ends a spaced ---/+++ name with a TAB, and writes a file turned
+        # symlink as a deletion section plus a creation section at one path.
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("a b.txt", "spaced\n")
+        (self.repo / "gone.txt").unlink()
+        os.symlink("keep.txt", self.repo / "gone.txt")
+        self.commit("feature")
+        head = self.rev("HEAD")
+        raw = self.git(
+            "diff", "--src-prefix=a/", "--dst-prefix=b/", self.base_sha, head
+        )
+        self.assertIn(b"+++ b/a b.txt\t\n", raw)
+        self.assertEqual(raw.count(b"diff --git a/gone.txt b/gone.txt"), 2)
+        raw_path = self.scratch / "raw.diff"
+        raw_path.write_bytes(raw)
+        r = self.capture("--mode", "pr", "--head", head, "--raw-diff", str(raw_path))
+        self.assertEqual(
+            (Path(r["path"]) / "files" / "a b.txt").read_text(), "spaced\n"
+        )
+        self.assertIn({"path": "gone.txt", "kind": "symlink"}, r["skipped"])
+
 
 class LocalMode(Fixture):
     def setUp(self) -> None:
@@ -409,6 +431,38 @@ class LocalMode(Fixture):
         self.assertIn(b"generated file omitted: package-lock.json", got)
         # The rebuild wrote no object into the repository itself.
         self.assertEqual(self.git("count-objects"), objects)
+
+    def live_reviewer_diff(self) -> bytes:
+        """Today's `--local` pipeline: git diff <merge-base> + --untracked."""
+        mb = self.git("merge-base", "main", "HEAD").decode().strip()
+        raw = self.git("diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", mb)
+        opts: list[str] = []
+        for u in self.git("ls-files", "--others", "--exclude-standard", "-z").split(
+            b"\0"
+        ):
+            if u:
+                opts += ["--untracked", u.decode()]
+        return self.reviewer_diff(raw, *opts)[1]
+
+    def test_path_dropped_from_index_but_on_disk(self) -> None:
+        # `git rm --cached`: a change against HEAD and untracked at once.
+        self.write("keep.txt", "keep, edited\n")
+        self.git("rm", "-q", "--cached", "keep.txt")
+        want = self.live_reviewer_diff()
+        r = self.capture("--mode", "local", "--base", "main")
+        self.assertIn("keep.txt", self.manifest(r)["untracked"])
+        got = self.snapshot_diff(r)[1]
+        self.assertEqual(got, want)
+        self.assertIn(b"deleted file mode 100644", got)
+
+    def test_diff_ignores_user_color_config(self) -> None:
+        self.write("keep.txt", "keep, edited\n")
+        self.git("config", "color.diff", "always")
+        want = self.live_reviewer_diff()
+        r = self.capture("--mode", "local", "--base", "main")
+        got = self.snapshot_diff(r)[1]
+        self.assertEqual(got, want)
+        self.assertNotIn(b"\x1b[", got)
 
     def test_digest_is_stable_and_sensitive(self) -> None:
         self.local_state()
