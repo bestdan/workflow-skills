@@ -489,6 +489,46 @@ class Grading(GradeCase):
         self.assertEqual(set(no_input[0]["source_contexts"].values()), {None})
         self.assertNotIn("agy", result["appendix"]["swap_high"])
 
+    def test_the_wait_ends_when_a_running_repo_child_finishes(self):
+        self.write_input(agy=("- a.py looks fine\n", "- a.py line 1 ok\n", False))
+        agy_dir = self.tmp / "launch-agy"
+        sleeps: list = []
+
+        def sleep(seconds):
+            # The repo child finishes while the grading waits on it.
+            if not sleeps:
+                (agy_dir / "repo.done").write_text(
+                    json.dumps({"child": "repo", "disposition": "ran", "slot": 1})
+                )
+                (agy_dir / "launch.json").write_text(json.dumps({"status": "done"}))
+            sleeps.append(seconds)
+            time.sleep(seconds)
+
+        result, code = self.run_grading(sleep=sleep)
+        self.assertEqual(code, 0, result)
+        self.assertTrue(sleeps)
+        runs = {(r["packet"], r["target"]): r for r in result["runs"]}
+        self.assertEqual(runs[("swap", "agy")]["status"], "graded")
+        self.assertEqual(len(self.seen()), 3)
+
+    def test_a_repo_child_still_running_past_the_wait_gets_a_no_input_row(self):
+        self.write_input(agy=("- a.py looks fine\n", "- a.py line 1 ok\n", False))
+        proto = json.loads(json.dumps(self.proto))
+        proto["deadlines"]["shared_deadline_seconds"] = 0.3
+        start = time.time()
+        with mock.patch.object(grade, "WAIT_MARGIN_S", 0.0):
+            result, code = self.run_grading(proto=proto)
+        self.assertLess(time.time() - start, 20)
+        self.assertEqual(code, 0, result)
+        runs = {(r["packet"], r["target"]): r for r in result["runs"]}
+        self.assertEqual(runs[("base", None)]["status"], "graded")
+        self.assertEqual(runs[("swap", "codex")]["status"], "graded")
+        self.assertEqual(runs[("swap", "agy")]["status"], "no-input")
+        self.assertEqual(
+            runs[("swap", "agy")]["reason"], "the repo child is not terminal"
+        )
+        self.assertEqual(len(self.seen()), 2)
+
     def test_invalid_output_marks_the_run_invalid(self):
         self.write_input(codex=("1. src/a.py:1 prints b\n", "GARBAGE\n"))
         result, code = self.run_grading(mode="garbage")
