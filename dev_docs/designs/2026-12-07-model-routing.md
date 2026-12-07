@@ -63,19 +63,19 @@ mod's `agent.spawn` choice, the Agent call's `model` parameter, the agent
 definition's `model` field, `CLAUDE_CODE_SUBAGENT_MODEL`, and the parent's
 model.
 
-| Mechanism                                 | Controls                                      | Limit                                                                     |
-| ----------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------- |
-| `model` setting                           | Starting model of every session               | A default; a person can still `/model`                                    |
-| `opusplan`                                | Opus in plan mode, Sonnet otherwise           | Covers planning only; each toggle is a model switch                       |
-| `claude -p --model`                       | Model of a headless run                       | Has to be set at every launch site                                        |
-| Agent `model` frontmatter                 | Model of a named agent                        | The Agent call's `model` parameter overrides it                           |
-| Mod `agent.spawn` hook                    | Model of every subagent and teammate at spawn | Resumed subagents need v2.1.299; forks follow their parent                |
-| `CLAUDE_CODE_SUBAGENT_MODEL` + `_FORCE=1` | One model for every subagent (v2.1.257)       | Blunt: also overrides agents that need Opus                               |
-| `PreToolUse` on `Agent`                   | Allow or deny a spawn                         | `updatedInput` rewrites of `model` were reported ignored (issue 44412)    |
-| `PreModelSwitch` hook                     | `/model`, picker, `/config`, SDK `set_model`  | v2.1.251; not skill `model` switches or switches Claude Code makes itself |
-| Skill `model` frontmatter                 | Model for a `/skill` turn                     | Only when a person types `/name`, or with `context: fork`                 |
-| Workflow `agent(…, {model})`              | Model per workflow stage                      | The script author sets it                                                 |
-| Managed `availableModels`, `deniedModels` | Which models any surface may use              | Admin-only                                                                |
+| Mechanism                                 | Controls                                      | Limit                                                                                                                                                         |
+| ----------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model` setting                           | Starting model of every session               | A default; a person can still `/model`                                                                                                                        |
+| `opusplan`                                | Opus in plan mode, Sonnet otherwise           | Covers planning only; each toggle is a model switch                                                                                                           |
+| `claude -p --model`                       | Model of a headless run                       | Has to be set at every launch site                                                                                                                            |
+| Agent `model` frontmatter                 | Model of a named agent                        | The Agent call's `model` parameter overrides it                                                                                                               |
+| Mod `agent.spawn` hook                    | Model of every subagent and teammate at spawn | Resumed subagents need v2.1.299; forks follow their parent                                                                                                    |
+| `CLAUDE_CODE_SUBAGENT_MODEL` + `_FORCE=1` | One model for every subagent (v2.1.257)       | Blunt: also overrides agents that need Opus                                                                                                                   |
+| `PreToolUse` on `Agent`                   | Allow or deny a spawn                         | `updatedInput` rewrites of `model` were reported ignored ([anthropics/claude-code#44412](https://github.com/anthropics/claude-code/issues/44412), now closed) |
+| `PreModelSwitch` hook                     | `/model`, picker, `/config`, SDK `set_model`  | v2.1.251; not skill `model` switches or switches Claude Code makes itself                                                                                     |
+| Skill `model` frontmatter                 | Model for a `/skill` turn                     | Only when a person types `/name`, or with `context: fork`                                                                                                     |
+| Workflow `agent(…, {model})`              | Model per workflow stage                      | The script author sets it                                                                                                                                     |
+| Managed `availableModels`, `deniedModels` | Which models any surface may use              | Admin-only                                                                                                                                                    |
 
 Sources: [model configuration](https://code.claude.com/docs/en/model-config),
 [subagents](https://code.claude.com/docs/en/sub-agents),
@@ -112,8 +112,9 @@ without a spawn hook loses layer 3's enforcement unless it has an equivalent.
 
 Most of the design ships in this plugin, so every install gets it:
 
-- **This plugin:** the escalation agents, the router and its tier table, the
-  headless pin in `scripts/spawn-orchestrator.sh`, the `PreModelSwitch` hook,
+- **This plugin:** the escalation agents, the router (as an `agent.spawn` mod
+  if this plugin can carry one, otherwise the `PreToolUse` fallback) and its
+  tier table, the headless pin in `scripts/spawn-orchestrator.sh`, the `PreModelSwitch` hook,
   and the router log.
 - **agent-guidance:** the "escalate when X" guidance that replaces the
   cheaper-tier prose in `portable.md` and `portable-claude.md`.
@@ -137,7 +138,7 @@ Most of the design ships in this plugin, so every install gets it:
 | `workflow-skills:deep-reasoner` (new)                                           | A hard-to-undo design choice; a bug that survived two fix attempts; a plan of more than about 3 tasks, but only while `opusplan` is off |
 | `workflow-skills:verifier` (new)                                                | Final review of a change touching auth, money, data deletion or concurrency                                                             |
 | `agent-guidance:consultant` (exists)                                            | A second opinion before asking the user; `consult` passes the next tier up                                                              |
-| `workflow-skills:co-review-reconciler`, `workflow-skills:fact-reviewer` (exist) | Unchanged; added to the strong-tier allowlist                                                                                           |
+| `workflow-skills:co-review-reconciler`, `workflow-skills:fact-reviewer` (exist) | Frontmatter changes from `model: inherit` to `model: opus`; added to the strong-tier allowlist                                          |
 
 The guidance changes from "please use a cheaper model", which asks an agent to
 give up quality, to "escalate when X", which asks it to gain quality. An
@@ -158,8 +159,8 @@ logs the decision:
 
 1. A listed type never runs above its tier: the router uses the cheaper of the
    requested tier and the table tier.
-2. An Opus request on a type outside the allowlist runs on Sonnet, and the log
-   records the request.
+2. An Opus request on a type outside the allowlist runs at its table tier
+   (Sonnet for unlisted types), and the log records the request.
 3. Resumed subagents keep their model. Forks follow their parent, which is
    Sonnet outside plan mode; a fork started in plan mode runs on Opus.
 
@@ -177,7 +178,9 @@ replaces the built-in's prompt too.
 - The unattended orchestrator passes `--model sonnet` and writes `model` into
   the ephemeral `--settings` JSON it already builds.
 - Each role in the delivery loop names a model: orchestrator and coders on
-  Sonnet, verification on `verifier`, retrieval on Haiku through the router.
+  Sonnet, verification of changes touching auth, money, data deletion or
+  concurrency on Opus through `verifier`, retrieval on Haiku through the
+  router.
 - In headless runs a `PreModelSwitch` hook denies explicit switch requests. It
   does not gate a skill's `model` frontmatter or a switch Claude Code makes on
   its own, so skills used in headless runs must not set a model, or must run
@@ -195,7 +198,7 @@ replaces the built-in's prompt too.
 ### Rollout
 
 Each phase runs for a week before the next starts. Rolling back any phase is
-one setting or one mod uninstall.
+one setting, one revert, or one mod uninstall.
 
 1. **Baseline.** Re-run the weekly report with the by-model view and the
    main-loop versus subagent split.
@@ -206,7 +209,9 @@ one setting or one mod uninstall.
 3. **Escalation agents.** Add `deep-reasoner` and `verifier`; rewrite the
    cheaper-tier guidance as escalation triggers. Check: in a seeded task with a
    planted hard bug, the main loop escalates after two failed fixes.
-4. **Router.** Ship the `agent.spawn` mod log-only for a week, then enforce.
+4. **Router.** Ship the router log-only for a week, then enforce. Whether it
+   ships as a mod or as the fallback depends on the packaging check under Not
+   decided here, which has to be settled before this phase.
    Check: `/tasks` shows the table's tier per type, and the log shows
    downgraded Opus requests.
 5. **Review.** Compare the model share and outcome measures (PRs merged,
@@ -234,8 +239,9 @@ depends on it.
 Caches are model-scoped. A switch re-sends the whole conversation, uncached, to
 the new model; a subagent writes only its own system prompt, tools and brief,
 and leaves the parent's cache alone
-([prompt caching](https://code.claude.com/docs/en/prompt-caching)). With list
-prices as of December 2026 (per MTok: Opus 5.5 $4 in / $20 out / $0.20 cache
+([prompt caching](https://code.claude.com/docs/en/prompt-caching)). With
+[list prices](https://platform.claude.com/docs/en/about-claude/pricing)
+retrieved 2026-12-07 (per MTok: Opus 5.5 $4 in / $20 out / $0.20 cache
 read; Sonnet 5.5 exactly half; Haiku 5.5 $0.10 / $0.50 up to 100K prompt
 tokens, cache read about $0.01, unconfirmed; cache writes 1.25× input at the
 5-minute TTL, 2× at 1 hour), and assuming a 100K parent context, a 20K subagent
@@ -274,8 +280,8 @@ planner works from a brief.
 
 A listed type never runs above its tier, but a call may ask for a cheaper one.
 "The table tier always wins" was rejected because it would raise calls that
-deliberately ask for less, such as `deliver-task`'s Sonnet judgment subagent
-under a Haiku-tier type.
+deliberately ask for less, such as a `general-purpose` (Sonnet-tier) call
+asking for `haiku` for a bounded lookup.
 
 ### A router over a forced single model
 
@@ -292,7 +298,8 @@ caching like a gateway.
 
 - **The target strong-tier share.** Set after the baseline week.
 - **Whether `PreToolUse` `updatedInput` can rewrite the Agent tool's `model`**
-  on the current version. If it can, the fallback rewrites instead of denying.
+  on the current version. The bug report is closed; re-test before relying on
+  it. If it can, the fallback rewrites instead of denying.
 - **Routing past agent type.** Whether an `agent.spawn` hook can call
   `$.model.complete` on Haiku to classify a `general-purpose` prompt into a
   tier within the hook's time limits.
