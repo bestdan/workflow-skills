@@ -26,7 +26,9 @@
 # new one 20s later). So a mismatch is re-read every $PR_CLOSING_POLL seconds
 # (default 5) for up to $PR_CLOSING_WAIT seconds (default 60) before it is
 # reported. The lag cuts the other way too, and no retry fixes that side:
-# straight after an edit, a stale but correct set can pass a crossed body.
+# straight after an edit, a stale but correct set can pass a crossed body, and
+# straight after `gh pr create` with no --expect, a still-empty set passes a
+# body that closes an issue.
 set -uo pipefail
 
 usage() {
@@ -66,10 +68,15 @@ done
 case "$pr" in
   '' | *[!0-9]*) usage "--pr must be a PR number" ;;
 esac
-case "$repo" in
-  */*) ;;
-  *) usage "--repo must be <owner>/<name>" ;;
-esac
+is_repo() {
+  # Exactly two non-empty components: <owner>/<name>.
+  case "$1" in
+    */*/* | /* | */) return 1 ;;
+    */*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+is_repo "$repo" || usage "--repo must be <owner>/<name>"
 
 # Normalise every expected ref to <owner>/<name>#<n>.
 want=""
@@ -79,7 +86,7 @@ for ref in ${expected[@]+"${expected[@]}"}; do
       num="${ref##*#}"
       own="${ref%#*}"
       case "$ref" in *#*) ;; *) usage "--expect '$ref' is neither <n> nor <owner/name>#<n>" ;; esac
-      case "$own" in */*) ;; *) usage "--expect '$ref' is neither <n> nor <owner/name>#<n>" ;; esac
+      is_repo "$own" || usage "--expect '$ref' is neither <n> nor <owner/name>#<n>"
       case "$num" in '' | *[!0-9]*) usage "--expect '$ref' is neither <n> nor <owner/name>#<n>" ;; esac
       ;;
     '') usage "--expect needs a value" ;;
@@ -107,9 +114,15 @@ read_set() {
     echo "pr-closing-check: could not read PR #$pr in $repo: $(cat "$errf")" >&2
     exit 4
   fi
-  # A reference URL is https://github.com/<owner>/<name>/issues/<n>.
+  if [ -z "$raw" ]; then
+    echo "pr-closing-check: gh printed nothing for PR #$pr in $repo" >&2
+    exit 4
+  fi
+  # A reference URL is https://github.com/<owner>/<name>/issues/<n>; any other
+  # shape is an error, never a silently dropped reference.
   if ! have="$(jq -r '.closingIssuesReferences[].url
-      | capture("^https://[^/]+/(?<o>[^/]+)/(?<r>[^/]+)/issues/(?<n>[0-9]+)$")
+      | (capture("^https://[^/]+/(?<o>[^/]+)/(?<r>[^/]+)/issues/(?<n>[0-9]+)$")
+        // error("unexpected issue URL: \(.)"))
       | "\(.o)/\(.r)#\(.n)" | ascii_downcase' <<<"$raw" 2>&1)"; then
     echo "pr-closing-check: unreadable closingIssuesReferences on PR #$pr: $have" >&2
     exit 4

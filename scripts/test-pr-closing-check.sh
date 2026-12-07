@@ -117,6 +117,10 @@ assert_calls 3 "it re-reads for the whole wait, and no longer"
 PCC_FAIL=1 check "an unreadable PR is no verdict" 4 "could not read PR #5" -- --pr 5 --repo o/r --expect 12
 printf 'not json\n' >"$PCC_FIXTURE"
 check "an unparseable payload is no verdict" 4 "unreadable" -- --pr 5 --repo o/r --expect 12
+refs "https://github.com/o/r/pull/7"
+check "a reference that is not an issue URL is no verdict" 4 "unexpected issue URL" -- --pr 5 --repo o/r
+: >"$PCC_FIXTURE"
+check "empty gh output is no verdict" 4 "printed nothing" -- --pr 5 --repo o/r
 
 : >"$PCC_CALLS"
 check "--help prints the usage through the exit codes" 0 "exit 4" -- --help
@@ -130,6 +134,9 @@ fi
 check "a missing --pr is a usage error" 2 "" -- --repo o/r
 check "a non-numeric --pr is a usage error" 2 "" -- --pr abc --repo o/r
 check "a bare --repo name is a usage error" 2 "" -- --pr 5 --repo r
+check "a three-part --repo is a usage error" 2 "" -- --pr 5 --repo o/r/x
+check "an empty --repo owner is a usage error" 2 "" -- --pr 5 --repo /r
+check "a three-part --expect owner is a usage error" 2 "" -- --pr 5 --repo o/r --expect a/b/c#5
 check "a malformed --expect is a usage error" 2 "" -- --pr 5 --repo o/r --expect r#12
 check "a non-numeric --expect is a usage error" 2 "" -- --pr 5 --repo o/r --expect o/r#x
 if [ -s "$PCC_CALLS" ]; then
