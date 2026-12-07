@@ -42,10 +42,13 @@ argv, a command, a cwd or an environment, and tests pass fake CLIs here.
     <run_dir>/<child>.err      the child's stderr
     <run_dir>/<child>.reads    the child's read log, when its reader wrote one
     <run_dir>/<child>.done     {"child", "disposition", "reason"?, "exit_code"?,
-                               "timings": {...}}, written after the .out
+                               "slot"?, "timings": {...}}, written after the .out
 
-`.done` is written atomically and last, so its presence means the other files
-for that child are complete.
+`<child>.done` is written once that child is terminal (ran, failed, timed-out
+or abandoned), atomically and last, so its presence means the other files for
+that child are complete. `.out`, `.err` and `.reads` exist only for a child
+that was spawned, and `slot` only for one that was. `launch.json` reaches
+`"status": "done"` once both children are terminal.
 
 ## Isolation
 
@@ -63,9 +66,10 @@ The launcher's own clock, epoch seconds with sub-second resolution:
 
 - prep_s     the child's setup, its snapshot export included
 - queue_s    setup end to spawn: waiting on the sibling's setup and the slot
-- dispatch_s spawn to exit (or to the kill)
+- dispatch_s spawn to exit, or to the moment the deadline or a cancellation
+             was noticed; the kill grace (up to KILL_GRACE_S) is not counted
 - elapsed_s  the reservation's reserved_at to terminal, the deadline's span
-- started_at, ended_at, slot (0 or 1), exit_code, reason
+- started_at, ended_at (taken before the kill), slot (0 or 1), exit_code, reason
 
 A field with no value (a child that never started) is omitted.
 """
@@ -151,9 +155,11 @@ class _Child:
 
 
 class SnapshotExporter:
-    """The repo child's export, through co-review-snapshot.py. Run with this
-    interpreter, never through `uv run`, so the snapshot's parent is the
-    launcher; --owner-pid is passed explicitly all the same."""
+    """An export through co-review-snapshot.py: the repo child's (`purpose`
+    "reviewer") or a grading run's ("grader", always the base policy, so it
+    takes no exclude file). Run with this interpreter, never through `uv run`,
+    so the snapshot's parent is the caller; --owner-pid is passed explicitly
+    all the same."""
 
     def __init__(
         self,
@@ -162,12 +168,18 @@ class SnapshotExporter:
         exclude_file: Optional[Path] = None,
         exports: Optional[Path] = None,
         store: Optional[Path] = None,
+        purpose: str = "reviewer",
     ):
+        if purpose not in ("reviewer", "grader"):
+            raise ValueError(f"unknown export purpose {purpose!r}")
+        if purpose == "grader" and exclude_file is not None:
+            raise ValueError("a grader export always uses the base policy")
         self.capture = capture
         self.lease_seconds = lease_seconds
         self.exclude_file = exclude_file
         self.exports = exports
         self.store = store
+        self.purpose = purpose
 
     def _cmd(self, *args: str) -> List[str]:
         cmd = [sys.executable, str(SNAPSHOT)]
@@ -202,7 +214,7 @@ class SnapshotExporter:
             "--capture",
             self.capture,
             "--purpose",
-            "reviewer",
+            self.purpose,
             "--owner-pid",
             str(owner_pid),
             "--lease-seconds",
@@ -412,6 +424,9 @@ class _Run:
         export, queue its terminal update. Idempotent."""
         if ch.terminal:
             return
+        # Stamp the end before the kill, so a killed child's timings do not
+        # carry the kill grace.
+        ch.ended_at = self.clock()
         if ch.proc is not None:
             kill_group(ch.proc, self.kill_grace)
             if ch.exit_code is None and disposition in ("ran", "failed"):
@@ -419,7 +434,6 @@ class _Run:
         for fh in ch.files:
             fh.close()
         ch.files = []
-        ch.ended_at = self.clock()
         ch.disposition = disposition
         ch.reason = clip(reason) if reason else None
         if ch.ctx is not None:
@@ -529,6 +543,16 @@ class _Run:
             )
         except OSError as exc:
             ch.started_at = None
+            # Never spawned: no slot, and no empty .out/.err to publish.
+            ch.slot = None
+            for fh in ch.files:
+                fh.close()
+            ch.files = []
+            for name in ("stdout", "stderr"):
+                try:
+                    (ch.ctx.workspace / name).unlink()
+                except OSError:
+                    pass
             self.finish(ch, "failed", f"spawn: {exc}")
             return
         ch.started_at = self.clock()

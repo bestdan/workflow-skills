@@ -13,6 +13,7 @@ Usage:
   co-review-trial.py flush [--detach]
   co-review-trial.py store-check
   co-review-trial.py launch --pair FILE --capture ID --run-dir DIR
+  co-review-trial.py grade --run-dir DIR
 
 Every subcommand but `store-check` prints exactly one JSON line on stdout and
 exits 0 for yes/open, 1 for no/closed, and 2 on error (bad arguments, or an
@@ -23,8 +24,8 @@ or 1 (WARN); it never exits 2.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
 `eligible` does not evaluate the gate: the skill calls both.
 
-`reserve`, `check-key`, `flush`, `store-check` and `launch` always read the
-default protocol, `keygen` reads none, and no subcommand takes a command, a
+`reserve`, `check-key`, `flush`, `store-check`, `launch` and `grade` always
+read the default protocol, `keygen` reads none, and no subcommand takes a command, a
 working directory, an environment or a remote URL from its caller.
 
 - `launch` runs both children of one reserved pair, detached (double fork,
@@ -39,6 +40,58 @@ working directory, an environment or a remote URL from its caller.
   pair is malformed or not this trial's, the reviewer has no arm builders
   yet, or DIR is unusable; nothing is launched or recorded then.
 
+- `grade` grades one enrolled review off the user's path, in the foreground
+  (co-review-trial/grade.py holds the sequence). DIR holds `grade.json`,
+  written by the skill (#1768):
+
+      {"trial_version", "run_id", "host", "capture": "<capture id>",
+       "live": {"diff": "<text>",
+                "sources": [{"label": "Reviewer A", "findings": "<text>"}, ...]},
+       "enrolled": [{"reviewer": "codex", "label": "Reviewer C",
+                     "pair_key": {...}, "launch_dir": "<absolute path>"}]}
+
+  `live` is what the live reconciler got, `sources` in position order; the
+  skill pastes each enrolled reviewer's `diff.out` into its label verbatim.
+  Each `launch_dir` is that pair's `launch` run dir. Exit 2 (nothing graded)
+  when the file is malformed, from another trial, names an enrolled label
+  that is not a live label, repeats a label or reviewer, has a pair_key that
+  is not this review's, a launch_dir that is not an existing absolute path,
+  or a capture that is not a capture id. It waits for every enrolled child
+  to be terminal (bounded by the shared deadline plus a margin), starts the
+  grading deadline when the wait ends, then grades the base packet and one
+  swap packet per reviewer whose repo child left a `.out` against a
+  `--purpose grader` export of the capture. One function renders packets,
+  and one (arm_section) turns both `diff.out` and `repo.out` into findings
+  text. Rows are appended, write-only and under one flock, to
+  R = $HOME/.claude/co-review/trial-repo-access.jsonl: one per verdict
+  object of a graded run, and one status row per missing, invalid or
+  no-input run:
+
+      {"schema": 1, "trial_version", "host", "run_id", "grading_id",
+       "seed", "packet": "base"|"swap", "target": <reviewer>|null,
+       "dispatch_index": <int>|null, "status":
+       "graded"|"missing"|"invalid"|"no-input", "reason"?,
+       "pair_keys": {reviewer: pair_key}, "source_contexts": {label:
+       "diff"|"repo"|null}, "sources", "file", "line", "verdict", "issue",
+       "recommended_fix", "rationale", "omitted_path", "base_matches_live",
+       "graded_at"}
+
+  `source_contexts` is the arm each enrolled label carried in that packet
+  (null for other sources, and for every label of a no-input run);
+  `omitted_path` is co-review-snapshot.py's cites_omitted_path(file), so a
+  finding the grader could not check can be left out of live-versus-base
+  agreement; `base_matches_live` is false when an enrolled label's
+  `diff.out` differs from its live text (graded all the same). Nothing
+  reads R: it is the trial's half of the ledger firewall. Stdout is one line
+  {"grading_id", "seed", "order": [{"packet", "target"}], "runs":
+  [{"packet", "target", "status", "reason"?}], "deadline_hit",
+  "base_matches_live", "omitted": {"base": n, "swap:<reviewer>": n},
+  "appendix": null | {"swap_high": {reviewer: [verdict objects graded
+  high that name its label]}}, "notes"?}; `appendix` is null when the
+  grading deadline hit or the grade was cancelled. Exit 0 when every
+  dispatched run graded (a no-input run does not count), 1 when any is
+  missing or invalid, 2 on error; a failed append is exit 2 with the full
+  line plus "error".
 - `reserve` reserves the pair (trial_version, host, run_id, reviewer) in the
   reservation store (co-review-trial/store.py holds its layout), host being
   $CO_REVIEW_HOST or the hostname. It needs the reviewer enrolled,
@@ -196,6 +249,15 @@ launcher = importlib.util.module_from_spec(_LAUNCHER_SPEC)
 # dataclasses resolve a class's module through sys.modules.
 sys.modules[_LAUNCHER_SPEC.name] = launcher
 _LAUNCHER_SPEC.loader.exec_module(launcher)
+
+_GRADE_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_grade",
+    Path(__file__).resolve().parent / "co-review-trial" / "grade.py",
+)
+assert _GRADE_SPEC is not None and _GRADE_SPEC.loader is not None
+grade = importlib.util.module_from_spec(_GRADE_SPEC)
+sys.modules[_GRADE_SPEC.name] = grade
+_GRADE_SPEC.loader.exec_module(grade)
 
 # Each enrolled reviewer's arm builders, {"diff": Builder, "repo": Builder}
 # (launcher.Builder). Task #1766 registers them; until then `launch` refuses.
@@ -1036,6 +1098,34 @@ def cmd_launch(args: argparse.Namespace) -> int:
     return 0
 
 
+# --- grade -------------------------------------------------------------------
+
+
+def load_grade_input(run_dir: Path, proto: Dict[str, Any]) -> Any:
+    data = read_json(run_dir / "grade.json")
+    if data is None:
+        raise TrialError(f"{run_dir / 'grade.json'}: not found")
+    try:
+        return grade.parse_input(data, proto, CAPTURE_ID_RE, store.make_pair_key)
+    except grade.GradeError as exc:
+        raise TrialError(str(exc))
+
+
+def cmd_grade(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    inp = load_grade_input(args.run_dir.absolute(), proto)
+    lease_seconds = get(proto, "snapshot_policy", "export_lease_seconds")
+    if type(lease_seconds) is not int or lease_seconds <= 0:
+        raise TrialError("the protocol has no snapshot_policy.export_lease_seconds")
+    exporter = launcher.SnapshotExporter(inp.capture, lease_seconds, purpose="grader")
+    try:
+        result, code = grade.run_grading(inp, proto, exporter, PLUGIN_ROOT)
+    except grade.GradeError as exc:
+        raise TrialError(str(exc))
+    emit(result)
+    return code
+
+
 def emit(obj: Dict[str, Any]) -> None:
     print(json.dumps(obj, separators=(",", ":")))
 
@@ -1084,6 +1174,10 @@ def build_parser() -> Parser:
     p.add_argument("--capture", required=True, help="the frozen capture id")
     p.add_argument("--run-dir", required=True, type=Path)
     p.set_defaults(func=cmd_launch)
+
+    p = sub.add_parser("grade", help="grade an enrolled review's packets")
+    p.add_argument("--run-dir", required=True, type=Path, help="holds grade.json")
+    p.set_defaults(func=cmd_grade)
 
     p = sub.add_parser("keygen", help="write a new launch-slot key")
     p.set_defaults(func=cmd_keygen)
