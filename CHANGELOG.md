@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.259.0] - 2026-12-07
+
+### Features
+
+- add repo-access trial protocol and gate [#1757] (#1777) (d9e2444e)
+
 ## [2.258.0] - 2026-12-07
 
 ### Features
