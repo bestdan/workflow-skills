@@ -84,6 +84,12 @@ def untracked_section(path: str) -> str:
         data = Path(path).read_bytes()
     except OSError as exc:
         raise SystemExit(_usage(f"cannot read untracked file {path}: {exc}"))
+    return untracked_text(path, data)
+
+
+def untracked_text(path: str, data: bytes) -> str:
+    """`untracked_section` for bytes already read: co-review-snapshot.py
+    renders a frozen capture's untracked files through this same function."""
     head = f"diff --git a/{path} b/{path}\nnew file mode 100644\n"
     if b"\0" in data:
         return head + f"Binary files /dev/null and b/{path} differ\n"
@@ -154,7 +160,8 @@ def _usage(msg: str) -> int:
     return 2
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, text: str | None = None) -> int:
+    """`text`, when given, stands in for stdin (co-review-snapshot.py's replay)."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument("--out", required=True, help="where to write the reviewer diff")
     ap.add_argument("--untracked", action="append", default=[], metavar="PATH")
@@ -176,12 +183,13 @@ def main(argv: list[str] | None = None) -> int:
     except re.error as exc:
         return _usage(f"bad exclude regex: {exc}")
 
-    buf = getattr(sys.stdin, "buffer", None)
-    text = (
-        buf.read().decode("utf-8", "surrogateescape")
-        if buf is not None
-        else sys.stdin.read()
-    )
+    if text is None:
+        buf = getattr(sys.stdin, "buffer", None)
+        text = (
+            buf.read().decode("utf-8", "surrogateescape")
+            if buf is not None
+            else sys.stdin.read()
+        )
     text += "".join(untracked_section(p) for p in args.untracked)
     if not text.strip():
         Path(args.out).unlink(missing_ok=True)
