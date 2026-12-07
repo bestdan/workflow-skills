@@ -59,8 +59,8 @@ working directory, an environment or a remote URL from its caller.
   or a capture that is not a capture id. It waits for every enrolled child
   to be terminal (bounded by the shared deadline plus a margin), starts the
   grading deadline when the wait ends, then grades the base packet and one
-  swap packet per reviewer whose repo child left a `.out` against a
-  `--purpose grader` export of the capture. One function renders packets,
+  swap packet per reviewer whose repo child reached a `.done` and left a
+  `.out` against a `--purpose grader` export of the capture. One function renders packets,
   and one (arm_section) turns both `diff.out` and `repo.out` into findings
   text. Rows are appended, write-only and under one flock, to
   R = $HOME/.claude/co-review/trial-repo-access.jsonl: one per verdict
