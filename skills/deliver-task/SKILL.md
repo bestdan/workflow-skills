@@ -441,9 +441,15 @@ or ride out in the hand-off summary (unattended), as above.
 **Hard bound: 2 rounds** (two review→fix passes total). Stop early when a round
 surfaces no new high-confidence fixes; after the second round, record any
 remaining findings and proceed — don't loop.
+The one exception, a third round for unreviewed guard or hook code, is in
+[`references/final-head.md`](references/final-head.md).
 
 ## 7. Hand off (and freeze)
 
+- **Check the final head first** with `scripts/final-head-check.py`: a fix
+  pushed after the last round sits on a head no reviewer saw, and the hand-off
+  leads with `final head not reviewed: <sha>` as a merge blocker
+  ([`references/final-head.md`](references/final-head.md)).
 - **Publish, then write the review signal.** The handler owns this whole
   transition. Run its hand-off section, which marks the reviewed PR ready
   exactly once, then writes its review signal. On gh-issue, the signal is
@@ -465,7 +471,8 @@ remaining findings and proceed — don't loop.
 - **Hand-off summary** (structured — for a human, or the `/auto-pilot`
   report). It ends on what the human must act on, because the end is what a
   terminal leaves on screen. In order:
-  1. **Verdict line** — task id, PR URL, the tracker state set (if any), and how many
+  1. **Verdict line** — task id, PR URL, the tracker state set (if any),
+     `final head not reviewed: <sha>` when the check said so, and how many
      items wait in the closing section (or "nothing needs you").
   2. **What changed** — a few lines, by behavior, not by file.
   3. **Review and evidence** — reviewer classes that ran, what the rounds
