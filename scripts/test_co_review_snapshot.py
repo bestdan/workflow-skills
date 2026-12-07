@@ -278,6 +278,25 @@ class PRMode(Fixture):
         )
         self.assertIn({"path": "gone.txt", "kind": "symlink"}, r["skipped"])
 
+    def test_raw_diff_changing_during_capture_discards_it(self) -> None:
+        feature = self.make_feature()
+        raw_path = self.scratch / "raw.diff"
+        raw_path.write_bytes(self.raw_diff(feature))
+        hook = f"{sys.executable} -c \"open({str(raw_path)!r},'a').write('x')\""
+        p = self.snap(
+            "capture",
+            "--mode",
+            "pr",
+            "--head",
+            feature,
+            "--raw-diff",
+            str(raw_path),
+            env={"CO_REVIEW_SNAPSHOT_TEST_MID_CAPTURE": hook},
+        )
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("changed during capture", p.stderr)
+        self.store_is_empty()
+
 
 class LocalMode(Fixture):
     def setUp(self) -> None:
@@ -463,6 +482,31 @@ class LocalMode(Fixture):
         got = self.snapshot_diff(r)[1]
         self.assertEqual(got, want)
         self.assertNotIn(b"\x1b[", got)
+
+    def test_symlink_turned_file_without_filemode(self) -> None:
+        # core.fileMode=false: a regular file must not inherit 120000.
+        self.git("config", "core.fileMode", "false")
+        (self.repo / "link").unlink()
+        self.write("link", "now a file\n")
+        want = self.live_reviewer_diff()
+        r = self.capture("--mode", "local", "--base", "main")
+        link = next(e for e in self.manifest(r)["entries"] if e["path"] == "link")
+        self.assertEqual(link["mode"], "100644")
+        self.assertEqual(self.snapshot_diff(r)[1], want)
+
+    def test_sha256_repository(self) -> None:
+        self.repo = self.repo.parent / "repo256"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main", "--object-format=sha256")
+        self.write("a.txt", "a\n")
+        self.write("b.txt", "b\n")
+        self.commit("base")
+        (self.repo / "b.txt").unlink()
+        self.write("new.txt", "untracked\n")
+        want = self.live_reviewer_diff()
+        r = self.capture("--mode", "local", "--base", "main")
+        self.assertEqual(len(r["head"]), 64)
+        self.assertEqual(self.snapshot_diff(r)[1], want)
 
     def test_digest_is_stable_and_sensitive(self) -> None:
         self.local_state()

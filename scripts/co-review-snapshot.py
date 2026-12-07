@@ -117,7 +117,6 @@ _SPEC.loader.exec_module(rd)
 
 RETENTION_DAYS = 14
 TEST_HOOK_ENV = "CO_REVIEW_SNAPSHOT_TEST_MID_CAPTURE"
-ZERO = "0" * 40
 REGULAR = ("100644", "100755")
 
 
@@ -647,7 +646,9 @@ def read_working(
         data = fh.read()
     mode = "100755" if st.st_mode & 0o100 else "100644"
     if not honour_x:
-        mode = (index.get(path) or head_tree.get(path) or ("100644",))[0]
+        # As git does: keep a regular previous mode, else a plain file.
+        prev = (index.get(path) or head_tree.get(path) or ("100644",))[0]
+        mode = prev if prev in REGULAR else "100644"
     return dict(path=path, status=status, kind="file", mode=mode, data=data)
 
 
@@ -802,6 +803,8 @@ def local_diff_text(cap: Path, m: dict, repo_arg: str | None) -> str:
             GIT_ALTERNATE_OBJECT_DIRECTORIES=repo.objects,
         )
         repo.run("read-tree", m["head"], env=env)
+        # The null id is as long as the repository's ids (SHA-1 or SHA-256).
+        zero = b"0" * len(m["head"])
         info = []
         for r in m["entries"] + m["skipped"]:
             st, path = r["status"], fsenc(r["path"])
@@ -814,7 +817,7 @@ def local_diff_text(cap: Path, m: dict, repo_arg: str | None) -> str:
                 or r.get("kind") == "other"
                 or "sha256" not in r
             ):
-                info.append(b"0 " + ZERO.encode() + b"\t" + path)
+                info.append(b"0 " + zero + b"\t" + path)
                 continue
             if r.get("kind") == "submodule":
                 oid = r["commit"]
