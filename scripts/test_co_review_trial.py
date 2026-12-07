@@ -240,6 +240,9 @@ class EligibleTests(TrialCase):
             ),
             ("full", {}, cohort(enrolled=285), "cohort-full"),
             ("past full", {}, cohort(enrolled=300), "cohort-full"),
+            # bool is an int subclass; false must not read as an empty cohort.
+            ("bool count", {}, cohort(enrolled=False), "cohort-full"),
+            ("negative count", {}, cohort(enrolled=-1), "cohort-full"),
         ]
         for name, over, mutate, reason in cases:
             with self.subTest(name):
@@ -546,6 +549,18 @@ class ErrorTests(TrialCase):
                 "codex",
                 "--repo",
                 "noslash",
+                "--mode",
+                "interactive",
+                "--reconciler-model",
+                "m",
+                "--model",
+                "m",
+            ],
+            [
+                "eligible",
+                "codex",
+                "--repo",
+                REPO + "\n",
                 "--mode",
                 "interactive",
                 "--reconciler-model",

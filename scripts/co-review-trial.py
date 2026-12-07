@@ -250,7 +250,9 @@ def cohort_reasons(reviewer: str, proto: Dict[str, Any]) -> List[str]:
         reasons.append("cohort-not-open")
     enrolled = cohort.get("enrolled")
     target = get(proto, "allocation", "target_pairs", reviewer)
-    if not isinstance(enrolled, int) or not isinstance(target, int):
+    # `type(...) is int`, not isinstance: bool is an int subclass, so
+    # `"enrolled": false` would otherwise count as an empty cohort.
+    if type(enrolled) is not int or enrolled < 0 or type(target) is not int:
         # An uncountable cohort cannot be shown to have room left.
         reasons.append("cohort-full")
     elif enrolled >= target:
@@ -307,7 +309,7 @@ def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
 
 
 def cmd_eligible(args: argparse.Namespace) -> int:
-    if not re.match(r"^[^/\s]+/[^/\s]+$", args.repo):
+    if not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
         raise TrialError("--repo must be OWNER/NAME")
     proto = load_protocol(args.protocol)
     reasons = eligibility_reasons(args, proto)
