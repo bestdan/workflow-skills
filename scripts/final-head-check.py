@@ -2,8 +2,8 @@
 """Say whether a co-review round has seen a pull request's current head.
 
 /deliver-task bounds co-review at two rounds, and a fix pushed after the last
-round lands on a head no reviewer has read (#1012: PR #1008's most
-security-relevant commit was never reviewed). This script is the hand-off's
+round lands on a head no reviewer has read, which is how a write guard's
+most security-relevant change can ship unreviewed. This script is the hand-off's
 check for that case. It reads the co-review stamp comments and compares the
 head each names with the PR's head: a stamp names the head its round reviewed,
 or, after co-review-carry.py, the fix commit a passing round's verdict was
@@ -26,8 +26,8 @@ Output, one fact per line:
   HEAD: not reviewed sha=<sha> last_reviewed=<sha|none>
   MARKER: final head not reviewed: <sha>
   GUARDED: <path>      (a guard or hook file among the unreviewed changes)
-  GUARDED: unknown     (no reviewed head to diff from, or the local clone
-                        lacks a commit needed to diff)
+  GUARDED: unknown     (no reviewed head is an ancestor of this one, or the
+                        local clone lacks a commit needed to diff)
 
 Exit 0: reviewed. Exit 3: not reviewed. Exit 1: a gh failure, so no verdict;
 the body file is left untouched. Exit 2: usage error.
@@ -65,8 +65,8 @@ BLOCK_CLOSE = "<!-- /final-head-check -->"
 BLOCK_RE = re.compile(
     re.escape(BLOCK_OPEN) + r".*?" + re.escape(BLOCK_CLOSE) + r"\n*", re.DOTALL
 )
-# Guard and hook code: a fix there that no reviewer saw is the case #1012 came
-# from. deliver-task allows one extra round scoped to these.
+# Guard and hook code: a fix there that no reviewer saw costs the most, so
+# deliver-task allows one extra round scoped to these.
 GUARDED_GLOBS = ("scripts/guard-*.py", "hooks/*")
 
 
@@ -188,9 +188,14 @@ def main(argv=None):
 
     match = [s for s in stamps if s[1] == head]
     reviewed = bool(match)
-    last = None
+    # `ancestor` is what the unreviewed diff is read from. A stamped head that
+    # is not an ancestor (the branch was rebased or force-pushed) is still
+    # named, but a diff against it would also list whatever the rebase pulled
+    # in from the base, so it is never diffed.
+    ancestor = last = None
     if not reviewed and stamps:
-        last = nearest_reviewed([s[1] for s in stamps], head) or stamps[-1][1]
+        ancestor = nearest_reviewed([s[1] for s in stamps], head)
+        last = ancestor or stamps[-1][1]
 
     if reviewed:
         carried = match[-1][2]
@@ -199,18 +204,18 @@ def main(argv=None):
     else:
         print(f"HEAD: not reviewed sha={head} last_reviewed={last or 'none'}")
         print(f"MARKER: {marker_line(head)}")
-        paths = guarded_paths(last, head)
+        paths = guarded_paths(ancestor, head)
         if paths is None:
             print("GUARDED: unknown")
         for path in paths or []:
             print(f"GUARDED: {path}")
 
     if body_path is not None:
-        text = body_path.read_text()
+        text = body_path.read_text(encoding="utf-8")
         new = rewrite_body(text, head, last, reviewed)
         if new != text:
             tmp = body_path.with_name(body_path.name + ".tmp")
-            tmp.write_text(new)
+            tmp.write_text(new, encoding="utf-8")
             tmp.replace(body_path)
 
     return 0 if reviewed else NOT_REVIEWED

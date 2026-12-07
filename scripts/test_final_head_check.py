@@ -239,6 +239,20 @@ class GuardedTests(Base):
         self.assertEqual(code, 3)
         self.assertFalse([line for line in lines if line.startswith("GUARDED")])
 
+    def test_a_rebased_away_head_is_named_but_never_diffed(self):
+        # A stamped head that exists locally but is not an ancestor: the branch
+        # was rebased after the round. Diffing it would list the base's changes.
+        self.git("switch", "-q", "-c", "side", self.first)
+        side = self.commit("hooks/other.json", "{}\n")
+        self.git("switch", "-q", "main")
+        self.use(FakeGh(comments=[comment(1, side)]))
+        code, lines = self.run_check(head=self.head, body=False)
+        self.assertEqual(code, 3)
+        self.assertIn(f"HEAD: not reviewed sha={self.head} last_reviewed={side}", lines)
+        self.assertEqual(
+            [x for x in lines if x.startswith("GUARDED")], ["GUARDED: unknown"]
+        )
+
     def test_missing_commit_reports_unknown(self):
         self.use(FakeGh(comments=[comment(1, HEAD_A)]))
         code, lines = self.run_check(head=self.head, body=False)
