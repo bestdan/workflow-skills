@@ -1137,7 +1137,7 @@ def pid_alive(pid: object) -> bool:
 
 def read_exclude_file(path: str) -> list[str]:
     try:
-        lines = Path(path).read_text().splitlines()
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         raise UsageError(f"cannot read exclude file: {exc}")
     out = []
@@ -1245,10 +1245,11 @@ def cmd_export(args: argparse.Namespace, store: Path) -> int:
     )
     mkdir_private(exports)
     with signals_raise():
-        # The lease first: from here on a crash leaves something reclaim owns.
-        with lease_lock(exports):
-            write_lease(exports, lease)
         try:
+            # The lease first: from here on a crash leaves something reclaim
+            # owns, and a signal at any point lands in the cleanup below.
+            with lease_lock(exports):
+                write_lease(exports, lease)
             tmp.mkdir(mode=0o700)
             parts = build_tree(tmp, cap, m, extra, args.repo)
             os.rename(tmp, tree)

@@ -792,15 +792,28 @@ class Exports(Fixture):
 
     def test_exclude_file_applies_to_reviewer_only(self) -> None:
         cid = self.fake_capture(
-            {"GEMINI.md": b"g", "docs/AGENTS.md": b"a", "docs/x.md": b"x"}
+            {
+                "GEMINI.md": b"g",
+                "docs/AGENTS.md": b"a",
+                "docs/x.md": b"x",
+                "vendor/a/b.md": b"v",
+                "vendor_keep/x.md": b"k",
+            }
         )
         lst = self.scratch / "exclude.txt"
-        lst.write_text("# failed the marker test\nGEMINI.md\n./docs/AGENTS.md\n\n")
+        lst.write_text(
+            "# failed the marker test\nGEMINI.md\n./docs/AGENTS.md\nvendor/\n\n"
+        )
         rev = self.export(
             "--capture", cid, "--purpose", "reviewer", "--exclude-file", str(lst)
         )
-        self.assertEqual(sorted(self.tree_files(rev["path"])), ["docs/x.md"])
-        self.assertEqual(rev["excluded"], ["GEMINI.md", "docs/AGENTS.md"])
+        # A directory entry removes its subtree; a sibling sharing its prefix stays.
+        self.assertEqual(
+            sorted(self.tree_files(rev["path"])), ["docs/x.md", "vendor_keep/x.md"]
+        )
+        self.assertEqual(
+            rev["excluded"], ["GEMINI.md", "docs/AGENTS.md", "vendor/a/b.md"]
+        )
         p = self.ex(
             "export",
             "--capture",
@@ -815,7 +828,13 @@ class Exports(Fixture):
         grader = self.export("--capture", cid, "--purpose", "grader")
         self.assertEqual(
             sorted(self.tree_files(grader["path"])),
-            ["GEMINI.md", "docs/AGENTS.md", "docs/x.md"],
+            [
+                "GEMINI.md",
+                "docs/AGENTS.md",
+                "docs/x.md",
+                "vendor/a/b.md",
+                "vendor_keep/x.md",
+            ],
         )
 
     def test_bad_inputs_fail_cleanly(self) -> None:
