@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.267.0] - 2026-12-07
+
+### Features
+
+- grade trial packets with off-path Opus reconcilers [#1761] (#1794) (c86bb28a)
+
 ## [2.266.0] - 2026-12-07
 
 ### Features
