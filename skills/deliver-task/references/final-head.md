@@ -3,7 +3,7 @@
 Co-review is bounded at two rounds, and a round's own fix commit is unreviewed
 by construction ([`stamping.md`](../../co-review/references/stamping.md#which-head)).
 So a fix pushed after the last round sits on a head no reviewer has read. The
-hand-off has to say so as a merge blocker, not as a recommendation (#1012).
+hand-off has to say so as a merge blocker, not as a recommendation.
 
 ## The call
 
