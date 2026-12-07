@@ -6,6 +6,11 @@ convention: ../auth_key_access.md
 
 # An unavailable credential is a typed, redacted category, and the caller decides what it means
 
+> [!NOTE] 2026-12-01:
+> [`2026-12-01-auth-key-key-file-is-a-file-pointer.md`](2026-12-01-auth-key-key-file-is-a-file-pointer.md) adds
+> categories for a `file://` target that is a symlink, has the wrong mode or has the wrong owner;
+> [issue #1547](https://github.com/bestdan/workflow-skills/issues/1547) names them.
+
 ## Context
 
 Before [PR #310](https://github.com/bestdan/workflow-skills/pull/310) the assets

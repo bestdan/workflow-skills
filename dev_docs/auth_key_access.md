@@ -36,8 +36,9 @@ the live test harnesses.
 4. **On a warning on stderr, carry on.** The consumer still ran. Relay the warning to the operator once, as printed: it
    names the file and the key, never the value. Don't edit the file or move the key yourself unless asked.
 5. **On a non-zero exit, read the category** from the message (see [Diagnostics](#diagnostics)):
-   - `unconfigured`: say nothing. The consumer floors or stops as its documentation says (see
-     [Failure semantics](#failure-semantics)). Until #1547 lands, add the one line in [Current code](#current-code).
+   - `unconfigured`: until #1547 lands, say the one line in [Current code](#current-code) and nothing more; after
+     that, say nothing. The consumer floors or stops as its documentation says (see
+     [Failure semantics](#failure-semantics)).
    - A committed-config refusal: stop, and tell the operator which value belongs in `.task-config.local.yml` or the
      environment. For a raw key, also tell them it is published and must be rotated.
    - Any other category: report it once with its usual fix. Don't retry down a lower rung, don't read the config to
@@ -92,7 +93,7 @@ empty file.
 
 ## A raw key in the local config
 
-Supported, not recommended. The helper resolves from the one local file [step 2](#before-calling-a-consumer) picks, but
+Supported, not recommended. Not read until #1547 lands; see [Current code](#current-code). The helper resolves from the one local file [step 2](#before-calling-a-consumer) picks, but
 scans both the worktree's copy and the main checkout's, even when the worktree's shadows it. If either holds a raw
 `<service>.<credential>`, it prints a warning on stderr, whichever rung wins. The warning names the file and the key,
 never the value, and says how to move off it:
@@ -104,7 +105,7 @@ When the same file also holds `<credential>_ref`, the pointer wins and the warni
 be deleted.
 
 When you adopt a new shape, delete the raw key from **both** local files the helper scans, then run `--probe` (see
-[Using it](#using-it)): a clean removal prints no warning.
+[Using it](#using-it)). Once #1547 lands, a clean removal prints no warning.
 
 ## Key files: `file://` pointers
 
@@ -119,7 +120,8 @@ itself, in-process; every other scheme goes through a resolver.
 
 - The path must be absolute.
 - The file must be a regular file, not a symlink, owned by you, mode 600, and not empty. The helper refuses anything
-  else, each with its own category. A missing file is `not-found`; one it cannot read is `denied`, and the message names
+  else: an empty file is `empty`, and a symlink, wrong mode or wrong owner each fails with a category of its own, named
+  by #1547 (see [Diagnostics](#diagnostics)). A missing file is `not-found`; one it cannot read is `denied`, and the message names
   the file without guessing why.
 - Masking the file from same-user agent sessions is your job; the plugin cannot install a mask. Run the consumer
   unsandboxed, so the helper can still read it.
@@ -142,7 +144,7 @@ The **recommended** shapes:
 | A `file://` pointer to a mode-600 key file outside any checkout | whatever can read the file; hidden from agent sessions only if you mask it   |
 | A raw `$<NAME>` exported from a shell profile                   | every process of every login session, for as long as the line is there       |
 | An exported `$OP_SERVICE_ACCOUNT_TOKEN`                         | every secret the account can read, to every process in that environment      |
-| A raw key in `.task-config.local.yml` (warned)                  | the repo tree: every agent session, editor index, checkout-wide grep, backup |
+| A raw key in `.task-config.local.yml` (warned; after #1547)     | the repo tree: every agent session, editor index, checkout-wide grep, backup |
 
 A repo whose own conventions define its keys as environment variables follows them; the helper supports that shape
 without comment.
@@ -239,8 +241,9 @@ a human approving a dialog. A timeout is category `timeout`.
 - **Never** print a full reference. Reduce it: `op://<vault>/…` for `op://` refs, the phrase "configured secret
   reference" for anything else.
 - **Never** print a secret value, and never pass a resolver's stderr through verbatim.
-- Report the **reason category**. `unconfigured` is the one category a caller stays **quiet** about: the host named no
-  credential, which is a legitimate configuration. Until #1547 lands, add the one line in [Current code](#current-code).
+- Report the **reason category**. Until #1547 lands, report `unconfigured` with the one line in
+  [Current code](#current-code). After that, it is the one category a caller stays **quiet** about: the host named no
+  credential, which is a legitimate configuration.
   Every other category deserves a line.
 
 | Category           | Means                                                        | Usual fix                                                                                |

@@ -6,6 +6,10 @@ convention: ../auth_key_access.md
 
 # A secret reference must start with a scheme, and may contain spaces
 
+> [!NOTE] 2026-12-01: Once [issue #1547](https://github.com/bestdan/workflow-skills/issues/1547) lands, a `file://`
+> reference is read by the helper, not a resolver, and must be an absolute path. See
+> [`2026-12-01-auth-key-key-file-is-a-file-pointer.md`](2026-12-01-auth-key-key-file-is-a-file-pointer.md).
+
 ## Context
 
 The founding bug was an `api_key_ref` of the form `opx op://…`, which resolved as

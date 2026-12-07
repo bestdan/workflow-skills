@@ -13,8 +13,9 @@ convention: ../auth_key_access.md
 > [`2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md`](2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md)
 > and
 > [`2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md`](2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md).
-> [Issue #1547](https://github.com/bestdan/workflow-skills/issues/1547) tracks the code; until it lands the helper still
-> does not read the raw rung.
+> The same record also makes a config the leaf reader cannot parse (inline mappings, quoted keys) an error rather than
+> absent. [Issue #1547](https://github.com/bestdan/workflow-skills/issues/1547) tracks the code; until it lands the
+> helper still does not read the raw rung.
 
 ## Context
 
