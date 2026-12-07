@@ -92,10 +92,10 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/references/stamping.md, co-review-status.py the same way by
 # skills/co-review/references/status.md, co-review-carry.py the same way by
 # the same file, co-review-trial.py, the repo-access trial's entry point, the
-# same way by skills/co-review/SKILL.md once #1768 wires it in, with the
-# launcher and grade.py it loads, co-review-snapshot.py, the trial's frozen reviewed input, the same way
-# once #1768 wires it in, co-review-snapshot-reader.py, the only file tool a
-# trial reviewer gets, by the trial launcher (#1760) and, through the MCP
+# same way by skills/co-review/SKILL.md once #1768 wires it in (with the
+# launcher and grade.py it loads), co-review-snapshot.py, the trial's
+# frozen reviewed input, the same way once #1768 wires it in,
+# co-review-snapshot-reader.py, the only file tool a trial reviewer gets, by the trial launcher (#1760) and, through the MCP
 # config it writes, by codex,
 # pr-complexity.py the same way by
 # skills/co-review/references/complexity.md, coreview-reviewer-diff.py, which

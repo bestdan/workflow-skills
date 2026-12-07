@@ -658,8 +658,8 @@ class Grading:
                 break
             stem = workdir / f"run-{r.index}"
             packet_file = stem.with_suffix(".in")
-            packet_file.write_text(r.packet.text, encoding="utf-8")
             try:
+                packet_file.write_text(r.packet.text, encoding="utf-8")
                 spec = self.builder(model, instructions, export_path)
                 r.out_path = stem.with_suffix(".out")
                 out = r.out_path.open("wb")

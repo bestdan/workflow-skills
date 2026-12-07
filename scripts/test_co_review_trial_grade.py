@@ -57,6 +57,8 @@ FAKE = textwrap.dedent(
     if mode == "garbage" and "GARBAGE" in packet:
         print("this is not json")
         sys.exit(0)
+    if mode == "crash" and "CRASHME" in packet:
+        sys.exit(3)
     labels = re.findall(r"^### (.+)$", packet, re.M)
     verdicts = [
         {"file": "src/a.py", "line": 1, "issue": "issue from " + lab,
@@ -540,6 +542,15 @@ class Grading(GradeCase):
         self.assertEqual(len(invalid), 1)
         self.assertIsNone(invalid[0]["verdict"])
 
+    def test_a_grader_that_exits_non_zero_is_invalid(self):
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "CRASHME\n"))
+        result, code = self.run_grading(mode="crash")
+        self.assertEqual(code, 1)
+        runs = {(r["packet"], r["target"]): r for r in result["runs"]}
+        self.assertEqual(runs[("swap", "codex")]["status"], "invalid")
+        self.assertEqual(runs[("swap", "codex")]["reason"], "exit 3")
+        self.assertEqual(runs[("base", None)]["status"], "graded")
+
     def test_the_grading_deadline_writes_what_finished(self):
         self.write_input(codex=("1. src/a.py:1 prints b\n", "SLOWME\n"))
         proto = json.loads(json.dumps(self.proto))
@@ -674,6 +685,7 @@ class Grader(unittest.TestCase):
             out(json.dumps([{"verdict": "high", "sources": ["Reviewer Z"]}])),
             out(json.dumps([{"verdict": "high", "sources": []}])),
             out(json.dumps(["x"])),
+            json.dumps({"type": "result", "is_error": True, "result": good}),
         ):
             arr, why = grade.parse_grader_output(bad, labels, verdicts)
             self.assertIsNone(arr, bad)
