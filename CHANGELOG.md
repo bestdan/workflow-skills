@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.265.0] - 2026-12-07
+
+### Features
+
+- confine codex file reads to one export via an MCP reader [#1756] (#1791) (5a525aa5)
+
 ## [2.264.0] - 2026-12-07
 
 ### Features
