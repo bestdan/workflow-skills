@@ -4,14 +4,17 @@ repos only, no network, no gh)."""
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -607,6 +610,340 @@ class CatBlobs(Fixture):
     def test_failed_cat_file_is_refused(self) -> None:
         with self.assertRaisesRegex(AssertionError, "refused: .*exited 1"):
             self.run_with("exit")
+
+
+OMITTED = [
+    ".git",
+    ".claude",
+    ".codex",
+    ".agents",
+    ".grok",
+    ".crush",
+    ".mcp.json",
+    "crush.json",
+    ".crush.json",
+    "crushrc",
+    ".crushrc",
+    ".antigravity",
+    ".antigravity-plugin",
+    "mcp_config.json",
+    ".gemini",
+]
+
+
+def load_snapshot_module():
+    spec = importlib.util.spec_from_file_location("snapshot_mod", SNAPSHOT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def dead_pid() -> int:
+    """The pid of a process that has exited and been reaped."""
+    p = subprocess.Popen(["true"])
+    p.wait()
+    return p.pid
+
+
+class Exports(Fixture):
+    def setUp(self) -> None:
+        super().setUp()
+        self.exports = Path(self._tmp.name) / "exports"
+
+    def ex(self, *args: str) -> subprocess.CompletedProcess:
+        return self.snap("--exports", str(self.exports), *args)
+
+    def export(self, *args: str) -> dict:
+        p = self.ex("export", *args)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def fake_capture(self, files: dict[str, bytes], **extra: object) -> str:
+        """A PR-mode capture written straight into the store, so it can hold
+        paths git itself refuses to commit, such as `.git/config`."""
+        capture_id = "f" * 16 + "-20261207T000000Z-abcdef"
+        cap = self.store / capture_id
+        (cap / "files").mkdir(parents=True)
+        entries = []
+        for path, data in sorted(files.items()):
+            dest = cap / "files" / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            entries.append(
+                dict(
+                    path=path,
+                    mode="100644",
+                    sha256=hashlib.sha256(data).hexdigest(),
+                    status="head",
+                    blob="0" * 40,
+                )
+            )
+        manifest = dict(
+            version=1,
+            mode="pr",
+            capture_id=capture_id,
+            digest="f" * 64,
+            created_at="2026-12-07T00:00:00Z",
+            entries=entries,
+            skipped=[],
+            untracked=[],
+            repo=dict(git_dir=str(self.repo / ".git"), toplevel=str(self.repo)),
+        )
+        manifest.update(extra)
+        (cap / "capture.json").write_text(json.dumps(manifest))
+        return capture_id
+
+    def tree_files(self, path: str) -> dict[str, bytes]:
+        root = Path(path)
+        return {
+            str(p.relative_to(root)): p.read_bytes()
+            for p in root.rglob("*")
+            if p.is_file()
+        }
+
+    def exports_empty(self) -> None:
+        left = sorted(
+            str(p.relative_to(self.exports))
+            for p in self.exports.rglob("*")
+            if p.name != ".lock" and p.name != ".leases"
+        )
+        self.assertEqual(left, [], "something was left behind in the exports")
+
+    # --- exposure policy ---
+
+    def test_policy_omits_every_name_at_depth_0_and_3(self) -> None:
+        files = {"AGENTS.md": b"agents\n", "uv.lock": LOCK_V2.encode()}
+        for name in OMITTED:
+            files[f"{name}/inner"] = b"x\n"  # depth 0, as a directory
+            files[f"a/b/c/{name}"] = b"y\n"  # depth 3, as a file
+            files[f"p/q/r/{name}/inner"] = b"z\n"  # depth 3, as a directory
+        receipt = self.export(
+            "--capture", self.fake_capture(files), "--purpose", "grader"
+        )
+        got = self.tree_files(receipt["path"])
+        self.assertEqual(sorted(got), ["AGENTS.md", "uv.lock"])
+        self.assertEqual(got["uv.lock"], LOCK_V2.encode())
+        self.assertEqual(sorted(receipt["omitted"]), sorted(set(files) - set(got)))
+        self.assertEqual(stat.S_IMODE(os.stat(receipt["path"]).st_mode), 0o700)
+
+    def test_policy_is_case_insensitive(self) -> None:
+        receipt = self.export(
+            "--capture",
+            self.fake_capture({".Claude/settings.json": b"{}", "src/.GIT": b"x"}),
+            "--purpose",
+            "reviewer",
+        )
+        self.assertEqual(self.tree_files(receipt["path"]), {})
+
+    def test_local_capture_exports_head_blobs_and_working_bytes(self) -> None:
+        self.write(".claude/settings.json", "{}\n")
+        self.write("deep/x/y/.codex/config.toml", "k = 1\n")
+        self.write("AGENTS.md", "rules\n")
+        self.commit("config")
+        self.write("uv.lock", LOCK_V2)  # changed generated file: stubbed in diff
+        self.write("new.txt", "untracked\n")
+        (self.repo / "gone.txt").unlink()
+        cap = self.capture("--mode", "local", "--base", self.base_sha)
+        receipt = self.export("--capture", cap["capture_id"], "--purpose", "reviewer")
+        got = self.tree_files(receipt["path"])
+        self.assertEqual(
+            sorted(got),
+            ["AGENTS.md", "app.py", "keep.txt", "new.txt", "old_name.txt", "uv.lock"],
+        )
+        self.assertEqual(got["uv.lock"], LOCK_V2.encode())
+        self.assertEqual(got["keep.txt"], b"keep\n")
+        self.assertEqual(
+            receipt["omitted"], [".claude/settings.json", "deep/x/y/.codex/config.toml"]
+        )
+        self.assertEqual(receipt["skipped"], [dict(path="link", kind="symlink")])
+
+    def test_corrupt_capture_leaves_nothing(self) -> None:
+        cid = self.fake_capture({"a.txt": b"a\n"})
+        (self.store / cid / "files" / "a.txt").write_bytes(b"tampered\n")
+        p = self.ex("export", "--capture", cid, "--purpose", "reviewer")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.exports_empty()
+
+    def test_refuses_exports_under_co_review_input(self) -> None:
+        home = Path(self._tmp.name) / "h"
+        p = self.snap(
+            "--exports",
+            str(home / ".claude" / "co-review-input" / "x"),
+            "export",
+            "--capture",
+            self.fake_capture({"a": b"a"}),
+            "--purpose",
+            "reviewer",
+            env={"HOME": str(home)},
+        )
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("co-review-input", p.stderr)
+
+    def test_cites_omitted_path(self) -> None:
+        mod = load_snapshot_module()
+        for path in [".git/config", "./a/.claude/x", "a\\.Codex\\y", "mcp_config.json"]:
+            self.assertTrue(mod.cites_omitted_path(path), path)
+        for path in ["AGENTS.md", "src/claude.py", ".github/x", "a/.gitignore"]:
+            self.assertFalse(mod.cites_omitted_path(path), path)
+        self.assertEqual(mod._OMITTED_FOLDED, {n.casefold() for n in OMITTED})
+
+    # --- extra exclusions ---
+
+    def test_exclude_file_applies_to_reviewer_only(self) -> None:
+        cid = self.fake_capture(
+            {"GEMINI.md": b"g", "docs/AGENTS.md": b"a", "docs/x.md": b"x"}
+        )
+        lst = self.scratch / "exclude.txt"
+        lst.write_text("# failed the marker test\nGEMINI.md\n./docs/AGENTS.md\n\n")
+        rev = self.export(
+            "--capture", cid, "--purpose", "reviewer", "--exclude-file", str(lst)
+        )
+        self.assertEqual(sorted(self.tree_files(rev["path"])), ["docs/x.md"])
+        self.assertEqual(rev["excluded"], ["GEMINI.md", "docs/AGENTS.md"])
+        p = self.ex(
+            "export",
+            "--capture",
+            cid,
+            "--purpose",
+            "grader",
+            "--exclude-file",
+            str(lst),
+        )
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("reviewer exports only", p.stderr)
+        grader = self.export("--capture", cid, "--purpose", "grader")
+        self.assertEqual(
+            sorted(self.tree_files(grader["path"])),
+            ["GEMINI.md", "docs/AGENTS.md", "docs/x.md"],
+        )
+
+    # --- leases, release, reclaim ---
+
+    def test_release_is_idempotent(self) -> None:
+        r = self.export(
+            "--capture", self.fake_capture({"a": b"a"}), "--purpose", "reviewer"
+        )
+        for want in ("released", "absent"):
+            p = self.ex("release", "--export", r["export_id"])
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(json.loads(p.stdout)["result"], want)
+        self.exports_empty()
+
+    def test_reclaim(self) -> None:
+        cid = self.fake_capture({"a": b"a"})
+        dead = str(dead_pid())
+        alive = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(alive.wait)
+        self.addCleanup(alive.kill)
+        common = ("--capture", cid, "--purpose", "reviewer", "--owner-pid", dead)
+        gone = self.export(*common, "--reader-pid", dead, "--lease-seconds", "0")
+        held = self.export(
+            *common, "--reader-pid", str(alive.pid), "--lease-seconds", "0"
+        )
+        fresh = self.export(*common, "--reader-pid", dead)
+        foreign = self.exports / "not-ours"
+        foreign.mkdir()
+        (foreign / "f").write_text("x")
+        p = self.ex("reclaim")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertEqual(out["reclaimed"], [gone["export_id"]])
+        self.assertEqual(
+            sorted(k["export_id"] for k in out["kept"]),
+            sorted([held["export_id"], fresh["export_id"]]),
+        )
+        self.assertFalse(Path(gone["path"]).exists())
+        self.assertTrue(Path(held["path"]).is_dir())
+        self.assertTrue(Path(fresh["path"]).is_dir())
+        self.assertEqual((foreign / "f").read_text(), "x")
+        # A directory with no lease is never ours to release either.
+        self.assertEqual(self.ex("release", "--export", "not-ours").returncode, 1)
+        self.assertTrue(foreign.is_dir())
+
+    def test_sigterm_reader_then_release_or_reclaim_leaves_nothing(self) -> None:
+        cid = self.fake_capture({"a": b"a", "d/b": b"b"})
+        for how in ("release", "reclaim"):
+            reader = subprocess.Popen(["sleep", "60"])
+            r = self.export(
+                "--capture",
+                cid,
+                "--purpose",
+                "reviewer",
+                "--owner-pid",
+                str(dead_pid()),
+                "--lease-seconds",
+                "0",
+            )
+            p = self.ex(
+                "lease", "--export", r["export_id"], "--reader-pid", str(reader.pid)
+            )
+            self.assertEqual(p.returncode, 0, p.stderr)
+            # While the reader lives, reclaim keeps the expired export.
+            self.assertEqual(json.loads(self.ex("reclaim").stdout)["reclaimed"], [])
+            reader.send_signal(signal.SIGTERM)
+            reader.wait()
+            if how == "release":
+                p = self.ex("release", "--export", r["export_id"])
+            else:
+                p = self.ex("reclaim")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.exports_empty()
+
+    def test_sigterm_during_export_leaves_nothing(self) -> None:
+        big = {f"d{i}/f{j}": os.urandom(64) for i in range(40) for j in range(50)}
+        cid = self.fake_capture(big)
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                str(SNAPSHOT),
+                "--store",
+                str(self.store),
+                "--exports",
+                str(self.exports),
+                "export",
+                "--capture",
+                cid,
+                "--purpose",
+                "reviewer",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        lease_dir = self.exports / ".leases"
+        for _ in range(2000):  # wait for the lease, i.e. the build has started
+            if lease_dir.is_dir() and any(lease_dir.glob("*.json")):
+                break
+            time.sleep(0.005)
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate()
+        if proc.returncode == 0:
+            self.skipTest("export finished before SIGTERM arrived")
+        self.exports_empty()
+
+    # --- purge ---
+
+    def test_purge_captures_and_purge_capture(self) -> None:
+        old = self.fake_capture({"a": b"a"}, created_at="2026-11-01T00:00:00Z")
+        fresh = self.capture("--mode", "local", "--base", self.base_sha)
+        (self.store / ".tmp-building").mkdir()
+        (self.store / "stray").mkdir()
+        p = self.snap("purge-captures", "--older-than", "1d")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertEqual(out["purged"], [old])
+        self.assertEqual(out["kept"], [fresh["capture_id"]])
+        self.assertEqual(out["ignored"], ["stray"])
+        self.assertTrue((self.store / ".tmp-building").is_dir())
+        self.assertEqual(
+            self.snap("purge-captures", "--older-than", "7x").returncode, 2
+        )
+        for want in ("purged", "absent"):
+            p = self.snap("purge-capture", "--capture", fresh["capture_id"])
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(json.loads(p.stdout)["result"], want)
+        self.assertEqual(self.snap("purge-capture", "--capture", "stray").returncode, 1)
+        self.assertEqual(self.snap("purge-capture", "--capture", "../x").returncode, 2)
 
 
 if __name__ == "__main__":
