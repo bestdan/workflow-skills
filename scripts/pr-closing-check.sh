@@ -25,10 +25,11 @@
 # (measured: still the old set straight after `gh pr edit`, the
 # new one 20s later). So a mismatch is re-read every $PR_CLOSING_POLL seconds
 # (default 5) for up to $PR_CLOSING_WAIT seconds (default 60) before it is
-# reported. The lag cuts the other way too, and no retry fixes that side:
-# straight after an edit, a stale but correct set can pass a crossed body, and
-# straight after `gh pr create` with no --expect, a still-empty set passes a
-# body that closes an issue.
+# reported. The lag cuts the other way too: straight after an edit, a stale but
+# correct set would pass a crossed body, and straight after `gh pr create` with
+# no --expect, a still-empty set would pass a body that closes an issue. So a
+# match counts only once $PR_CLOSING_SETTLE seconds (default 25) have passed
+# since the first read; a lag longer than that can still pass a stale set.
 set -uo pipefail
 
 usage() {
@@ -69,9 +70,9 @@ case "$pr" in
   '' | *[!0-9]*) usage "--pr must be a PR number" ;;
 esac
 is_repo() {
-  # Exactly two non-empty components: <owner>/<name>.
+  # Exactly two non-empty components of GitHub name characters: <owner>/<name>.
   case "$1" in
-    */*/* | /* | */) return 1 ;;
+    */*/* | /* | */ | *[!A-Za-z0-9._/-]*) return 1 ;;
     */*) return 0 ;;
     *) return 1 ;;
   esac
@@ -101,7 +102,9 @@ want="$(printf '%s' "$want" | sed '/^$/d' | sort -u)"
 
 wait_s="${PR_CLOSING_WAIT:-60}"
 poll_s="${PR_CLOSING_POLL:-5}"
-case "$wait_s$poll_s" in *[!0-9]*) usage "PR_CLOSING_WAIT and PR_CLOSING_POLL must be whole seconds" ;; esac
+settle_s="${PR_CLOSING_SETTLE:-25}"
+case "$wait_s$poll_s$settle_s" in *[!0-9]*) usage "PR_CLOSING_WAIT, PR_CLOSING_POLL and PR_CLOSING_SETTLE must be whole seconds" ;; esac
+[ "$wait_s" -ge "$settle_s" ] || wait_s="$settle_s"
 
 # stdout only: gh writes notices to stderr even on success, and they are not JSON.
 errf="$(mktemp "${TMPDIR:-/tmp}/pr-closing-check.XXXXXX")" || exit 4
@@ -134,13 +137,19 @@ waited=0
 while :; do
   read_set
   if [ "$have" = "$want" ]; then
-    echo "PR #$pr closes exactly: ${want:-nothing}" | tr '\n' ' ' | sed 's/ $//'
-    echo
-    exit 0
+    # An early match may be the pre-write set; keep reading until it settles.
+    if [ "$waited" -ge "$settle_s" ] || [ "$poll_s" -eq 0 ]; then
+      echo "PR #$pr closes exactly: ${want:-nothing}" | tr '\n' ' ' | sed 's/ $//'
+      echo
+      exit 0
+    fi
+    until_s="$settle_s"
+  else
+    [ "$waited" -lt "$wait_s" ] && [ "$poll_s" -gt 0 ] || break
+    until_s="$wait_s"
   fi
-  [ "$waited" -lt "$wait_s" ] && [ "$poll_s" -gt 0 ] || break
   step="$poll_s"
-  [ $((wait_s - waited)) -lt "$step" ] && step=$((wait_s - waited))
+  [ $((until_s - waited)) -lt "$step" ] && step=$((until_s - waited))
   sleep "$step"
   waited=$((waited + step))
 done

@@ -51,8 +51,8 @@ if [ -f "$PCC_FIXTURE.$n" ]; then cat "$PCC_FIXTURE.$n"; else cat "$PCC_FIXTURE"
 EOF
 chmod +x "$BASE/bin/gh"
 export PCC_CALLS="$BASE/calls" PCC_FIXTURE="$BASE/fixture.json"
-# No re-reads unless a test asks for them, so a mismatch reports at once.
-export PR_CLOSING_WAIT=0 PR_CLOSING_POLL=1
+# No re-reads unless a test asks for them, so a verdict comes at once.
+export PR_CLOSING_WAIT=0 PR_CLOSING_POLL=1 PR_CLOSING_SETTLE=0
 
 assert_calls() {
   # assert_calls <expected gh call count> <description>
@@ -114,6 +114,18 @@ refs "$I/998"
 PR_CLOSING_WAIT=2 check "a mismatch that outlasts the wait fails" 1 "unexpected: o/r#998" -- --pr 5 --repo o/r --expect 12
 assert_calls 3 "it re-reads for the whole wait, and no longer"
 
+# The other side of the lag: the first read still shows the correct pre-edit
+# set, and the crossed body's issue appears a second later.
+refs "$I/12" "$I/998"
+printf '{"closingIssuesReferences":[{"number":12,"url":"%s/12"}]}\n' "$I" >"$PCC_FIXTURE.1"
+: >"$PCC_CALLS"
+PR_CLOSING_SETTLE=2 check "a stale match inside the settle window does not pass" 1 "unexpected: o/r#998" -- --pr 5 --repo o/r --expect 12
+rm -f "$PCC_FIXTURE.1"
+refs "$I/12"
+: >"$PCC_CALLS"
+PR_CLOSING_SETTLE=2 check "a match that holds through the settle window passes" 0 "closes exactly: o/r#12" -- --pr 5 --repo o/r --expect 12
+assert_calls 3 "it reads until the settle window ends, and no longer"
+
 PCC_FAIL=1 check "an unreadable PR is no verdict" 4 "could not read PR #5" -- --pr 5 --repo o/r --expect 12
 printf 'not json\n' >"$PCC_FIXTURE"
 check "an unparseable payload is no verdict" 4 "unreadable" -- --pr 5 --repo o/r --expect 12
@@ -135,6 +147,7 @@ check "a missing --pr is a usage error" 2 "" -- --repo o/r
 check "a non-numeric --pr is a usage error" 2 "" -- --pr abc --repo o/r
 check "a bare --repo name is a usage error" 2 "" -- --pr 5 --repo r
 check "a three-part --repo is a usage error" 2 "" -- --pr 5 --repo o/r/x
+check "a doubled # in --expect is a usage error" 2 "" -- --pr 5 --repo o/r --expect o/r#1#2
 check "an empty --repo owner is a usage error" 2 "" -- --pr 5 --repo /r
 check "a three-part --expect owner is a usage error" 2 "" -- --pr 5 --repo o/r --expect a/b/c#5
 check "a malformed --expect is a usage error" 2 "" -- --pr 5 --repo o/r --expect r#12
