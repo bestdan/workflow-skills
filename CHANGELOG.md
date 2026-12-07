@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.266.0] - 2026-12-07
+
+### Features
+
+- launch both children of a trial pair from one barrier [#1760] (#1789) (40dd20ef)
+
 ## [2.265.0] - 2026-12-07
 
 ### Features
