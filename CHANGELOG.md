@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.260.0] - 2026-12-07
+
+### Features
+
+- reserve trial pairs in a git-backed store [#1758] (#1780) (ada9fdab)
+
 ## [2.259.0] - 2026-12-07
 
 ### Features
