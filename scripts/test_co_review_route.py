@@ -232,6 +232,27 @@ class HostResolutionTests(unittest.TestCase):
             (0, "replaced", pin, model),
         )
 
+    def test_host_managed_grok_is_skipped_before_review_input_is_sent(self) -> None:
+        args = [
+            "resolve",
+            "--route",
+            "editor",
+            "--reviewer",
+            "grok",
+            "--pin",
+            "model-v2",
+        ]
+        for snapshot in (
+            None,
+            {"instance": "workspace", "runnable": True, "models": ["model-v2"]},
+        ):
+            code, result = run(args, snapshot)
+            self.assertEqual(
+                (code, result["status"], result["model"]),
+                (3, "provider_unavailable", None),
+            )
+            self.assertIn("telemetry", result["detail"])
+
     def test_another_hosts_catalog_drives_the_review(self) -> None:
         args = ["resolve", "--route", "editor", "--reviewer", "codex", "--pin", PIN]
         snapshot = {
@@ -269,6 +290,37 @@ class HostResolutionTests(unittest.TestCase):
 class PartialListTests(unittest.TestCase):
     def partial(self, models: list, omitted: Any = 3) -> dict:
         return {"providers": [codex(models, omittedModels=omitted)]}
+
+    def test_search_for_a_hidden_pin_across_accounts_before_binding(self) -> None:
+        initial = {
+            "providers": [
+                codex([REPLACEMENT], providerInstanceId="first"),
+                codex([], providerInstanceId="second", omittedModels=1),
+            ]
+        }
+        code, result = resolve(initial, "--approve", REPLACEMENT)
+        self.assertEqual((code, result["status"]), (3, "model_unconfirmed"))
+        self.assertEqual(
+            (result["search"], result.get("provider_instance")), (PIN, None)
+        )
+        for approval in (REPLACEMENT, PIN):
+            _, still_partial = resolve(
+                initial, "--searched", PIN, "--approve", approval
+            )
+            self.assertEqual(
+                (still_partial["status"], still_partial["search"]),
+                ("model_unconfirmed", None),
+            )
+        filtered = {
+            "providers": [
+                codex([], providerInstanceId="first"),
+                codex([PIN], providerInstanceId="second"),
+            ]
+        }
+        _, found = resolve(filtered, "--searched", PIN, "--approve", REPLACEMENT)
+        self.assertEqual((found["model"], found["provider_instance"]), (PIN, "second"))
+        _, bound = resolve(initial, "--provider-instance", "second")
+        self.assertEqual((bound["search"], bound["provider_instance"]), (PIN, "second"))
 
     def test_partial_list_never_proves_absence(self) -> None:
         for omitted in (3, True, ["x"]):

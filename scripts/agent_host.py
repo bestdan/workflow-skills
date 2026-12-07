@@ -107,7 +107,9 @@ def resolve_model(
         return dict(out, status="ok", model=requested)
     # A targeted replacement lookup follows confirmed absence of the pin.
     if not (
-        pin_rejected or complete_for(requested) or (approved and searched == approved)
+        pin_rejected
+        or complete_for(requested)
+        or (approved != requested and approved is not None and searched == approved)
     ):
         return unconfirmed(requested)
     if not approved or approved == requested:

@@ -19,6 +19,7 @@ def select_provider(
 
     if driver is None and instance is None:
         return None
+    first_partial = None
     first_runnable = None
     first_unavailable = None
     for row in providers:
@@ -51,8 +52,11 @@ def select_provider(
                 or requested in provider.models
             ):
                 return provider
+            if provider.partial and first_partial is None:
+                first_partial = provider
             if first_runnable is None:
                 first_runnable = provider
         elif first_unavailable is None:
             first_unavailable = provider
-    return first_runnable or first_unavailable
+    # A complete miss on one account cannot establish absence on a partial one.
+    return first_partial or first_runnable or first_unavailable

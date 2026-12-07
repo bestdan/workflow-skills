@@ -54,6 +54,13 @@ def resolve(args: argparse.Namespace) -> int:
             "status": "ok",
             "verified": False,
         }
+    elif args.reviewer == "grok":
+        result = {
+            "requested_model": requested,
+            "model": None,
+            "status": "provider_unavailable",
+            "detail": "host-managed Grok cannot verify the CLI telemetry and upload protections",
+        }
     else:
         if not args.capabilities:
             raise InputError(f"--capabilities is required for the {args.route} route")
@@ -78,6 +85,16 @@ def resolve(args: argparse.Namespace) -> int:
             pin_rejected=args.pin_rejected,
             excluded=("gpt-5.6-sol",) if args.reviewer == "codex" else (),
         )
+        # During initial discovery the pin may be hidden on any matching account.
+        # Returning an instance here would confine the follow-up to one of them.
+        if (
+            args.route == "t3"
+            and args.provider_instance is None
+            and not args.pin_rejected
+            and result["status"] == "model_unconfirmed"
+            and result.get("search") == requested
+        ):
+            result.pop("provider_instance", None)
     result.update(route=args.route, reviewer=args.reviewer)
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] in ("ok", "replaced") else 3

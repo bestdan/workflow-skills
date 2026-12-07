@@ -5,6 +5,9 @@ the reviewer's playbook, including a configured override where the playbook
 supports one. On the CLI route use the [reviewer's probes, invocation and
 permissions](../reviewers/). Keep the approval gate for custom commands.
 
+Skip host-managed Grok before sending any review input, including on hosts without
+a catalog. Its telemetry and upload checks apply to the local CLI.
+
 On a host-managed route, use that host's catalog and launcher. For T3, use the
 [child-task registry and dispatch instructions](../../../scripts/agent-host-t3.md).
 Other hosts can supply a snapshot of their selected provider directly:
@@ -31,12 +34,12 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-route.py" resolve --route <rout
 - `ok` or `replaced`: dispatch the returned `model` on its `provider_instance`.
 - `provider_unavailable`: skip with the provider's reason. A disabled instance
   cannot launch any of its listed models.
-- `model_unconfirmed`: look up `search` on the same instance. Rerun with the
-  filtered listing as `<caps>`, the initial `<catalog>`,
-  `--searched <model>` and `--provider-instance <instance>`. Skip if the host
-  cannot establish availability or the helper returns a null `search`.
-- `model_unavailable`: show `requested_model` and `eligible`. Rerun with
-  `--approve <model>` only if the operator selects that replacement for this
+- `model_unconfirmed`: skip if `search` is null. Otherwise look up that model and
+  rerun with the filtered listing as `<caps>`, the initial `<catalog>` and
+  `--searched <model>`. If the result named a `provider_instance`, keep it via
+  `--provider-instance <instance>`. An unbound lookup searches all matching accounts.
+- `model_unavailable`: show `requested_model` and `eligible`. Keep the returned provider instance and rerun with
+  `--provider-instance <instance> --approve <model>` only if the operator selects that replacement for this
   run. Under `--non-interactive`, only the caller's repeatable
   `--reviewer-model <reviewer>=<model>` supplies approval. A served pin wins.
 - `model_refused` or `replacement_refused`: the model is excluded by the
