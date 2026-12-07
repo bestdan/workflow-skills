@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.261.0] - 2026-12-07
+
+### Features
+
+- check a PR's closing issues after every body write [#1011] (#1728) (ca7ba4e6)
+
 ## [2.260.1] - 2026-12-07
 
 ### Fixes
