@@ -231,8 +231,10 @@ class Repo:
                 header = proc.stdout.readline().split()
                 if len(header) != 3 or header[1] != b"blob":
                     raise CaptureError(f"cat-file could not read blob {oid}")
-                data = proc.stdout.read(int(header[2]))
-                proc.stdout.read(1)
+                size = int(header[2])
+                data = proc.stdout.read(size)
+                if len(data) != size or proc.stdout.read(1) != b"\n":
+                    raise CaptureError(f"cat-file ended partway through blob {oid}")
                 each(oid, data)
         except BaseException:
             # Stop cat-file first: with its stdout undrained it stops reading
@@ -242,7 +244,9 @@ class Repo:
         finally:
             writer.join()
             proc.stdout.close()
-            proc.wait()
+            code = proc.wait()
+        if code != 0:
+            raise CaptureError(f"git cat-file --batch exited {code}")
 
 
 # --- store ------------------------------------------------------------------
@@ -589,6 +593,14 @@ def observe_local(repo: Repo) -> tuple[str, list[dict]]:
                     mode="160000",
                     data=oid.encode(),
                 )
+            )
+            continue
+        if st == "D":
+            # Gone from the index or the disk. A path `git rm --cached` left on
+            # disk but ignored is not untracked, so reading it would keep a file
+            # the live review shows deleted.
+            items.append(
+                dict(path=path, status="deleted", kind="file", mode=None, data=None)
             )
             continue
         items.append(read_working(top, path, "changed", honour_x, index, head_tree))

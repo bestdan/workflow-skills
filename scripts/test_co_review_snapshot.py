@@ -4,8 +4,10 @@ repos only, no network, no gh)."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -474,6 +476,28 @@ class LocalMode(Fixture):
         self.assertEqual(got, want)
         self.assertIn(b"deleted file mode 100644", got)
 
+    def test_ignored_path_dropped_from_index_is_deleted(self) -> None:
+        # `git rm --cached` on an ignored file: not untracked, so the review
+        # shows only the deletion and the capture must not keep the file.
+        self.write(".gitignore", "keep.txt\n")
+        self.git("rm", "-q", "--cached", "keep.txt")
+        want = self.live_reviewer_diff()
+        r = self.capture("--mode", "local", "--base", "main")
+        self.assertNotIn("keep.txt", self.manifest(r)["untracked"])
+        got = self.snapshot_diff(r)[1]
+        self.assertEqual(got, want)
+        self.assertIn(b"deleted file mode 100644", got)
+
+    def test_diff_refuses_a_tampered_stored_file(self) -> None:
+        self.write("keep.txt", "keep, edited\n")
+        r = self.capture("--mode", "local", "--base", "main")
+        (Path(r["path"]) / "files" / "keep.txt").write_text("tampered\n")
+        p = self.snap(
+            "diff", "--capture", r["capture_id"], "--out", str(self.scratch / "x")
+        )
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("does not match its manifest", p.stderr)
+
     def test_diff_ignores_user_color_config(self) -> None:
         self.write("keep.txt", "keep, edited\n")
         self.git("config", "color.diff", "always")
@@ -517,6 +541,72 @@ class LocalMode(Fixture):
         self.write("untracked.txt", "untracked!\n")
         c = self.capture("--mode", "local", "--base", "main")
         self.assertNotEqual(a["digest"], c["digest"])
+
+
+FAKE_GIT = """#!{python}
+import os, subprocess, sys
+REAL = {real!r}
+if sys.argv[1:3] == ["cat-file", "--batch"]:
+    out = subprocess.run(
+        [REAL, "cat-file", "--batch"], input=sys.stdin.buffer.read(),
+        stdout=subprocess.PIPE, check=True,
+    ).stdout
+    mode = os.environ["FAKE_CAT_FILE"]
+    if mode == "short":
+        out = out[:-3]  # the last blob loses two bytes and its newline
+    elif mode == "no-newline":
+        out = out[:-1]
+    sys.stdout.buffer.write(out)
+    sys.stdout.flush()
+    sys.exit(1 if mode == "exit" else 0)
+os.execv(REAL, [REAL] + sys.argv[1:])
+"""
+
+
+class CatBlobs(Fixture):
+    """`cat_blobs` must refuse a batch that cat-file did not finish."""
+
+    def run_with(self, mode: str) -> list[bytes]:
+        spec = importlib.util.spec_from_file_location("snapshot", SNAPSHOT)
+        assert spec and spec.loader
+        snapshot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(snapshot)
+        bin_dir = self.scratch / "bin"
+        bin_dir.mkdir()
+        real = shutil.which("git")
+        assert real
+        fake = bin_dir / "git"
+        fake.write_text(FAKE_GIT.format(python=sys.executable, real=real))
+        fake.chmod(0o755)
+        repo = snapshot.Repo(
+            str(self.repo),
+            extra_env={
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                "FAKE_CAT_FILE": mode,
+            },
+        )
+        oids = [self.rev("HEAD:keep.txt"), self.rev("HEAD:app.py")]
+        got: list[bytes] = []
+        try:
+            repo.cat_blobs(oids, lambda oid, data: got.append(data))
+        except snapshot.CaptureError as exc:
+            raise AssertionError(f"refused: {exc}") from exc
+        return got
+
+    def test_complete_batch_is_read(self) -> None:
+        self.assertEqual(self.run_with("ok"), [b"keep\n", APP_V1.encode()])
+
+    def test_short_last_blob_is_refused(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "refused: .*partway"):
+            self.run_with("short")
+
+    def test_missing_trailing_newline_is_refused(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "refused: .*partway"):
+            self.run_with("no-newline")
+
+    def test_failed_cat_file_is_refused(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "refused: .*exited 1"):
+            self.run_with("exit")
 
 
 if __name__ == "__main__":
