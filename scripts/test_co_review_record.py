@@ -141,6 +141,18 @@ class Rejections(RecorderCase):
         mapping["Reviewer B"]["context"] = "both"
         self.assert_rejected(fixture("run.json"), mapping, "context must be")
 
+    def test_unhashable_context_is_invalid_not_a_crash(self):
+        for bad in (["diff"], {"diff": 1}):
+            with self.subTest(bad=bad):
+                mapping = fixture("mapping.json")
+                mapping["Reviewer B"]["context"] = bad
+                self.assert_rejected(fixture("run.json"), mapping, "context must be")
+
+    def test_non_string_name_with_context(self):
+        mapping = fixture("mapping.json")
+        mapping["Reviewer B"].update(name=["codex"], context="diff")
+        self.assert_rejected(fixture("run.json"), mapping, "name must be a string")
+
     def test_conflicting_contexts_for_one_reviewer(self):
         mapping = fixture("mapping.json")
         mapping["Reviewer B"]["context"] = "diff"
@@ -157,6 +169,11 @@ class Rejections(RecorderCase):
     def test_bad_ready_disposition(self):
         run = fixture("run.json")
         run["reviewers"][1]["ready_disposition"] = "skipped"
+        self.assert_rejected(run, fixture("mapping.json"), "ready_disposition")
+
+    def test_unhashable_ready_disposition(self):
+        run = fixture("run.json")
+        run["reviewers"][1]["ready_disposition"] = ["ran"]
         self.assert_rejected(run, fixture("mapping.json"), "ready_disposition")
 
     def test_bad_prereqs_ready_at(self):

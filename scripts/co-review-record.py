@@ -50,10 +50,12 @@ VERDICTS = {"high", "medium", "wrong", "not-applicable", "out-of-scope"}
 KINDS = {"agent", "human"}
 # The access a reviewer was actually offered; None means unknown or never
 # dispatched. Absent from historical rows, which read as unmeasured.
-CONTEXTS = {"diff", "repo", None}
+# Tuples, not sets: membership then compares with ==, so an unhashable JSON
+# value is rejected as invalid instead of raising TypeError.
+CONTEXTS = ("diff", "repo", None)
 # How a reviewer's wait ended on the coordinator's clock: its input became
 # available, or the wait ended in failure or timeout.
-READY_DISPOSITIONS = {"ran", "failed", "timed-out", None}
+READY_DISPOSITIONS = ("ran", "failed", "timed-out", None)
 DEFAULT_LEDGER = Path.home() / ".claude" / "co-review" / "findings.jsonl"
 
 
@@ -87,6 +89,8 @@ def validate_mapping(mapping) -> dict:
         # agree on what it was offered or the row could not say which applied.
         name = ident.get("name")
         if ident["kind"] == "agent":
+            if not isinstance(name, str):
+                raise InputError(f"mapping: agent {label!r} name must be a string")
             if name in contexts and contexts[name] != ident["context"]:
                 raise InputError(f"mapping: agent {name!r} has conflicting contexts")
             contexts[name] = ident["context"]
