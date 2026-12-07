@@ -1,0 +1,169 @@
+{
+  "trial_version": "repo-access-v1",
+  "frozen": false,
+  "design": "dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md",
+  "reviewers": ["codex", "agy"],
+  "eligibility": {
+    "modes": ["interactive", "unattended"],
+    "excluded_modes": ["post"],
+    "own_repo_required": true,
+    "reconciler_model": "claude-opus-5-5",
+    "consent": "per provider and repo, in $HOME/.claude/co-review-trial/consent.json, resolved outside the candidate checkout",
+    "unselected_reviewers_excluded": true,
+    "skips_known_before_enrollment_excluded": true,
+    "cohort_must_be_open": true
+  },
+  "allocation": {
+    "unit": "pair",
+    "children": ["diff", "repo"],
+    "target_pairs": {
+      "codex": 285,
+      "agy": 100
+    },
+    "order": "global enrollment order, assigned by the reservation store",
+    "pair_key": ["trial_version", "host", "run_id", "reviewer"],
+    "aborted_pair_consumes_slot": true,
+    "retries_reuse_child_record_and_deadline": true
+  },
+  "stopping": {
+    "safety_look": {
+      "first_enrolled_pairs": 50,
+      "metric": "operational_failure",
+      "wait_for_terminal_dispositions": true,
+      "pause_if_treatment_exceeds_control_by_pp": 10
+    },
+    "interim_efficacy_decision": false,
+    "protocol_change_closes_cohort": true,
+    "after_last_pair": "return reviewer to diff-only dispatch until both cohorts close"
+  },
+  "models": {
+    "reviewers": {
+      "codex": "gpt-5.6-terra",
+      "agy": "Gemini 4 Hydrogen (High)"
+    },
+    "grader": "claude-opus-5-5",
+    "matcher": null,
+    "matcher_prompt_sha256": null
+  },
+  "cli": {
+    "codex": {
+      "version": null,
+      "version_command": ["codex", "--version"],
+      "invocations": {
+        "diff": null,
+        "repo": null
+      }
+    },
+    "agy": {
+      "version": null,
+      "version_command": ["agy", "--version"],
+      "invocations": {
+        "diff": null,
+        "repo": null
+      }
+    }
+  },
+  "rubrics_and_conventions": {
+    "rubric": "skills/co-review/review_prompt.md",
+    "conventions": "scripts/coreview-conventions.sh",
+    "playbooks": {
+      "codex": "skills/co-review/reviewers/codex.md",
+      "agy": "skills/co-review/reviewers/agy.md"
+    }
+  },
+  "diff_policy": {
+    "builder": "scripts/coreview-reviewer-diff.py",
+    "generated_files": "skills/co-review/references/generated-files.md",
+    "same_bytes_both_arms": true
+  },
+  "snapshot_policy": {
+    "builder": "scripts/co-review-snapshot.py",
+    "source": "committed blobs of the reviewed head, or the frozen --local capture",
+    "omitted_paths": [
+      ".git",
+      ".claude",
+      ".codex",
+      ".agents",
+      ".grok",
+      ".crush",
+      ".mcp.json",
+      "crush.json",
+      ".crush.json",
+      "crushrc",
+      ".crushrc",
+      ".antigravity",
+      ".antigravity-plugin",
+      "mcp_config.json",
+      ".gemini"
+    ],
+    "agy_marker_files": ["GEMINI.md", "AGENTS.md", "CLAUDE.md"],
+    "export_lease_seconds": 1800,
+    "capture_recovery_window_days": 14
+  },
+  "tool_permissions": {
+    "rules": "skills/co-review/references/permissions.md",
+    "treatment_rules": {
+      "codex": null,
+      "agy": null
+    }
+  },
+  "deadlines": {
+    "shared_deadline_seconds": 900,
+    "shared_deadline_scope": "assignment through setup to reviewer result, both arms",
+    "grading_deadline_seconds": 1200,
+    "grading_deadline_scope": "from every child of the review being terminal to the last grading reconciler"
+  },
+  "reservation_store": {
+    "remote": null,
+    "atomic_pair_reservation": true,
+    "refuses_past_target": true
+  },
+  "launch_slots": {
+    "method": "hmac-sha256",
+    "message": ["trial_version", "host", "run_id", "reviewer"],
+    "key_commitment": null,
+    "key_commitment_method": "sha256 hex of the key bytes",
+    "key_release": "after both cohorts close",
+    "persist_before_results_visible": true
+  },
+  "grading_packets": {
+    "base": "the live packet unchanged: other reviewers' findings plus each enrolled reviewer's diff-only instance",
+    "swap": "one per enrolled reviewer: the base packet with that reviewer's diff-only findings replaced by its repo-access sibling's",
+    "dispatch": "concurrent, random order, identical setup, neutral labels and positions",
+    "judge_against": "the frozen reviewed tree"
+  },
+  "grade_mapping": {
+    "source": "scripts/co-review-record.py VERDICTS",
+    "labels": ["high", "medium", "wrong", "not-applicable", "out-of-scope"],
+    "primary_numerator": "wrong",
+    "useful_yield_numerator": "high"
+  },
+  "analysis": {
+    "unit_of_resampling": "pair",
+    "bootstrap_resamples": 10000,
+    "bootstrap_seed": 20261206,
+    "interval": "percentile",
+    "confidence_level": 0.95,
+    "operational_failure_interval": "newcombe-paired-score-method-10",
+    "comparisons_per_reviewer": "separate, nominal 5% each"
+  },
+  "thresholds": {
+    "primary_wrong_share_diff_upper_bound_below": 0,
+    "high_per_assignment_diff_lower_bound_above": -0.1,
+    "observed_operational_failure_increase_max_pp": 5
+  },
+  "pinned_files": {
+    "scripts/co-review-trial.py": null,
+    "scripts/co-review-record.py": null,
+    "scripts/co-review-snapshot.py": null,
+    "scripts/coreview-conventions.sh": null,
+    "scripts/coreview-reviewer-diff.py": null,
+    "skills/co-review/SKILL.md": null,
+    "skills/co-review/review_prompt.md": null,
+    "skills/co-review/reviewers/codex.md": null,
+    "skills/co-review/reviewers/agy.md": null,
+    "skills/co-review/references/generated-files.md": null,
+    "skills/co-review/references/permissions.md": null,
+    "skills/co-review/references/recording.md": null
+  }
+}
