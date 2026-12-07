@@ -963,6 +963,18 @@ class StoreCheckTests(TrialCase):
             json.loads((self.state / "store.json").read_text())["reachable"], False
         )
 
+    def test_a_differing_pushurl_warns_as_the_gate_closes(self):
+        self.assertEqual(self.check()[0], 0)
+        clone = self.state / "store-clone"
+        subprocess.run(
+            ["git", f"--git-dir={clone}", "config", "remote.origin.pushurl", "x"],
+            check=True,
+        )
+        code, line = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("pushurl differs", line)
+        self.assertIn("store", self.gate()[1]["missing"])
+
     def test_a_queued_update_on_a_reachable_remote_warns(self):
         trial.queue_child_update(PK, "diff", "launched")
         code, line = self.check()

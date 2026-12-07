@@ -674,9 +674,11 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py" store-check
 It prints exactly one line, already in this report's shape, and never prints
 the remote URL; quote it as is. Exit `0` is a `PASS`, including the trial being
 off because `reservation_store.remote` is unset. Exit `1` is a `WARN`: the
-remote is unreachable, the launch-slot key is absent or does not match its
-commitment, or updates sit in the outbox (the line says to run
-`co-review-trial.py flush`). **Never touched by `--fix`.**
+remote is unreachable, `reservation_store.remote` is the co-review ledger
+remote, the store clone pushes elsewhere, the launch-slot key is absent or does
+not match its commitment, or updates are queued or rejected in the outbox. The
+line suggests `co-review-trial.py flush` when updates are queued and the remote
+is reachable. **Never touched by `--fix`.**
 
 ### 3. Report (and fix under `--fix`)
 

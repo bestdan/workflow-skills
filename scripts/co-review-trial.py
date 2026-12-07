@@ -22,9 +22,9 @@ or 1 (WARN); it never exits 2.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
 `eligible` does not evaluate the gate: the skill calls both.
 
-`reserve` and `check-key` always read the default protocol, `keygen` reads
-none, and no subcommand takes a command, a working directory, an environment
-or a remote URL from its caller.
+`reserve`, `check-key`, `flush` and `store-check` always read the default
+protocol, `keygen` reads none, and no subcommand takes a command, a working
+directory, an environment or a remote URL from its caller.
 
 - `reserve` reserves the pair (trial_version, host, run_id, reviewer) in the
   reservation store (co-review-trial/store.py holds its layout), host being
@@ -47,7 +47,8 @@ or a remote URL from its caller.
   "error", "flushed", "rejected", "remaining", "reason"?}. Exit 0 flushed (the
   queue is empty), 3 unreachable, 4 contended (another flush holds the outbox
   lock), 2 error. `--detach` forks into its own session and returns at once
-  with {"detached": true, "log"}; the same line lands in T/last-flush.log.
+  with {"detached": true, "log"}; the detached flush writes its own result
+  line to T/last-flush.log.
 - `store-check` is what makes the `store` gate record hold. It reads the
   default protocol, builds T/store-clone for reservation_store.remote, runs a
   live `ls-remote` and writes T/store.json. Its one line is
@@ -774,6 +775,12 @@ def store_check_line() -> str:
         if not reachable:
             problems.append(
                 "remote unreachable (check network and access to reservation_store.remote)"
+            )
+        elif not gs.origin_ok():
+            # gate checks this too, so a PASS here must mean the record holds.
+            problems.append(
+                "T/store-clone pushes elsewhere (remote.origin.pushurl differs);"
+                " remove T/store-clone and re-run store-check"
             )
     write_store_record(proto, remote, reachable)
     key = key_status(proto)
