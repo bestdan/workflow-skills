@@ -38,6 +38,14 @@ and other file routes off and registers this server as its only MCP server,
 plus a 0600 copy of the operator's auth.json when one exists. It prints a
 JSON receipt: codex_home, config, mcp_server, auth_copied, auth_digest.
 
+One route stays open. codex-cli 0.174.0 adds `apply_patch` whenever the
+model's catalog entry names an apply_patch tool type (codex-rs/core/src/
+tools/spec_plan.rs), and no config key removes it. The read-only sandbox
+blocks every write it attempts, but its verification step reads the target
+file to find the patch's context lines, outside the export too, and reports
+only whether they were found. That is an existence check on guessed lines,
+not a read of file content.
+
 Why a copy of auth.json rather than a link: codex-cli 0.174.0 saves auth.json
 by writing a temp file and renaming it over $CODEX_HOME/auth.json
 (openai/codex codex-rs/login/src/auth/storage.rs at rust-v0.174.0,
@@ -80,6 +88,8 @@ LOCK_WAIT_SECONDS = 10.0
 # Every name below appears in `codex features list` on codex-cli 0.174.0 and
 # in the config reference, https://learn.chatgpt.com/docs/config-file/config-reference
 # Each is set to false. Add a name only after seeing it in that list.
+# multi_agent is left out on purpose: 0.174.0 reports it deprecated on every
+# run, and `[agents] enabled = false` below turns subagent tools off.
 CODEX_DISABLED_FEATURES = (
     "shell_tool",  # "Enable command execution tools": the shell-off setting
     "unified_exec",  # docs say a user opt-out is ignored; set anyway
@@ -87,7 +97,6 @@ CODEX_DISABLED_FEATURES = (
     "apps",
     "plugins",
     "remote_plugin",
-    "multi_agent",
     "view_image",  # reads local image files: a second file-read route
     "image_generation",
     "browser_use",
@@ -515,6 +524,10 @@ def config_toml(command: str, args: list[str]) -> str:
         f"command = {toml_str(command)}",
         f"args = {toml_list(args)}",
         f"enabled_tools = {toml_list(list(TOOL_NAMES))}",
+        # With approval_policy "never", codex 0.174.0 rejects every MCP call
+        # that is not pre-approved ("MCP tool call requires approval, but
+        # approval policy is never"), so the reader is approved here.
+        'default_tools_approval_mode = "approve"',
         "required = true",
     ]
     return "\n".join(lines) + "\n"

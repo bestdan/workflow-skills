@@ -463,6 +463,7 @@ class CodexHomeTests(Fixture):
         server = cfg["mcp_servers"]["snapshot"]
         self.assertEqual(server["enabled_tools"], ["list_files", "read_file"])
         self.assertTrue(server["required"])
+        self.assertEqual(server["default_tools_approval_mode"], "approve")
         self.assertTrue(os.path.isabs(server["command"]))
         self.assertEqual(
             server["args"],
@@ -495,7 +496,7 @@ class CodexHomeTests(Fixture):
         self.assertIn("shell_tool", R.CODEX_DISABLED_FEATURES)
         self.assertIn("hooks", R.CODEX_DISABLED_FEATURES)
         self.assertIn("view_image", R.CODEX_DISABLED_FEATURES)
-        self.assertEqual(len(set(R.CODEX_DISABLED_FEATURES)), 17)
+        self.assertEqual(len(set(R.CODEX_DISABLED_FEATURES)), 16)
 
     def test_no_operator_auth(self) -> None:
         (self.operator / "auth.json").unlink()
