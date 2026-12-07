@@ -316,11 +316,11 @@ class Barrier(LaunchCase):
 
     def test_setup_that_outlasts_the_deadline_never_starts_a_child(self):
         def slow(ctx):
-            time.sleep(1.5)
+            time.sleep(2.2)
             return self.builder("fast")(ctx)
 
         result = self.run_pair(
-            make_pair(deadline_s=1), {"diff": self.builder("fast"), "repo": slow}
+            make_pair(deadline_s=2), {"diff": self.builder("fast"), "repo": slow}
         )
         self.assertEqual(
             {c: r["disposition"] for c, r in result.items()},
@@ -558,6 +558,7 @@ class LaunchCli(LaunchCase):
         (self.run_dir / "stale").write_text("x")
         for pair, run_dir, message in (
             (bad, self.tmp / "a", "slot_order"),
+            (dict(make_pair(), slot_order=["diff", 1]), self.tmp / "c", "slot_order"),
             (
                 dict(
                     make_pair(),
@@ -677,6 +678,13 @@ class LaunchCli(LaunchCase):
             ),
         )
         self.assertEqual(oct(run_dir.stat().st_mode & 0o777), "0o700")
+        # launch.json reads done before the detached flush runs; wait for
+        # its receipt so it does not write into HOME during cleanup.
+        receipt = self.home / ".claude" / "co-review-trial" / "last-flush.log"
+        end = time.time() + 30
+        while not receipt.exists() and time.time() < end:
+            time.sleep(0.05)
+        self.assertTrue(receipt.exists())
 
 
 if __name__ == "__main__":

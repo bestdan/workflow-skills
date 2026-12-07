@@ -946,7 +946,11 @@ def load_pair(path: Path, proto: Dict[str, Any]) -> Dict[str, Any]:
     if pk["reviewer"] not in proto["reviewers"]:
         raise TrialError(f"{path}: reviewer {pk['reviewer']!r} is not enrolled")
     order = pair.get("slot_order")
-    if not isinstance(order, list) or sorted(order) != sorted(store.CHILDREN):
+    if (
+        not isinstance(order, list)
+        or not all(isinstance(x, str) for x in order)
+        or sorted(order) != sorted(store.CHILDREN)
+    ):
         raise TrialError(f"{path}: slot_order must order {', '.join(store.CHILDREN)}")
     children = pair.get("children")
     for c in store.CHILDREN:
