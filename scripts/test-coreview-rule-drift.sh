@@ -30,7 +30,8 @@
 #     DEAD, one naming the installed path is live, and no rule is not drift
 #     (issue #954)
 #   - the shipped codex rules (neutral cwd) are clean, and the pre-neutral-cwd
-#     codex rule alone reports the new rule MISSING and itself DEAD (issue #1618)
+#     codex rule reports the new rule MISSING and itself DEAD, with or without
+#     the shared mkdir/cd rules beside it (issue #1618)
 #
 # Run directly: bash scripts/test-coreview-rule-drift.sh
 set -uo pipefail
@@ -698,8 +699,9 @@ fi
 # codex moved from the reviewed repo's cwd to <NEUTRAL>, which changed its
 # exact-match rule and added the shared mkdir/cd segments. The fixture copies
 # the shipped reviewer file, so these cases check the real templates: the new
-# rule set is clean, and an operator still holding only the pre-#1618 rule is
-# told the new one is MISSING and the old one is DEAD.
+# rule set is clean, and an operator still holding the pre-#1618 codex rule is
+# told the new one is MISSING and the old one is DEAD — both beside devin's
+# shared mkdir/cd rules and, for a codex-only setup, without them.
 
 CPLUGIN="$BASE/cplugin"
 mkdir -p "$CPLUGIN/skills/co-review/reviewers"
@@ -728,9 +730,20 @@ run_codex "$BASE/codex-old.json"
 if [ "$RC" -eq 1 ] && [ "$(count codex missing)" = "1" ] && [ "$(count codex dead)" = "1" ] \
   && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .missing[0]')" = "$CODEX_NEW" ] \
   && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .dead[0]')" = "$CODEX_OLD" ]; then
-  pass "codex: only the pre-neutral-cwd rule reports the new rule MISSING and the old one DEAD"
+  pass "codex: the pre-neutral-cwd rule beside the mkdir/cd rules reports the new rule MISSING and the old one DEAD"
 else
   fail "codex: the old-rule-only setup was misclassified (rc=$RC): $OUT"
+fi
+
+# A codex-only operator never needed devin's mkdir/cd rules, so all three
+# shipped codex rules are missing and the old one is dead.
+make_settings "$BASE/codex-old-only.json" "$CODEX_OLD"
+run_codex "$BASE/codex-old-only.json"
+if [ "$RC" -eq 1 ] && [ "$(count codex missing)" = "3" ] && [ "$(count codex dead)" = "1" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .dead[0]')" = "$CODEX_OLD" ]; then
+  pass "codex: the pre-neutral-cwd rule alone reports all three shipped rules MISSING and itself DEAD"
+else
+  fail "codex: the codex-only old-rule setup was misclassified (rc=$RC): $OUT"
 fi
 
 echo

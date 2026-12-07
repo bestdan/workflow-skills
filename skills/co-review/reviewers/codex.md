@@ -56,7 +56,7 @@ The reviewer gains nothing from the repo cwd: it reads only the rubric and diff 
 Two flags come with the neutral cwd:
 
 - **`--skip-git-repo-check`** — codex refuses to run outside a git repository unless the directory is trusted, and `<NEUTRAL>` is neither ([non-interactive mode](https://developers.openai.com/codex/non-interactive-mode)).
-- **`-c project_doc_max_bytes=0`** — turns off project `AGENTS.md` discovery: on the repo cwd above, it stopped a planted `AGENTS.md` from steering the reply. From an empty `<NEUTRAL>` there is nothing to discover, so this is the backstop for a `<NEUTRAL>` that is not empty, and it keeps this command equal to the control arm of the reviewer repo-access trial, which requires instruction discovery off wherever the CLI can turn it off.
+- **`-c project_doc_max_bytes=0`** — turns off project `AGENTS.md` discovery: on the repo cwd above, it stopped a planted `AGENTS.md` from steering the reply. From an empty `<NEUTRAL>` there is nothing to discover, so this is the backstop for a `<NEUTRAL>` that is not empty, and it keeps this command equal to the control arm of the [reviewer repo-access trial](../../../dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md), which requires instruction discovery off wherever the CLI can turn it off.
 
 There is **no flag that turns off project hooks alone**. `--disable hooks` turns off every hook, the operator's own `~/.codex/hooks.json` included, and `-c 'projects."<path>".trust_level=…'` is ignored as an unrecognized setting (measured), so project trust cannot be revoked per run. The cwd is the only lever.
 
