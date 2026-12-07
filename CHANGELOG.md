@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.263.0] - 2026-12-07
+
+### Features
+
+- freeze the reviewed input as a capture [#1754] (#1779) (a4efefa6)
+
 ## [2.262.0] - 2026-12-07
 
 ### Features
