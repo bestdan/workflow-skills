@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Confine a reviewer's file reads to one snapshot export, over MCP stdio.
 
-The repo-access trial (#1756) gives codex exactly one way to read files: this
+The repo-access trial gives codex exactly one way to read files: this
 server, rooted at an export that co-review-snapshot.py built. Its two tools,
 `list_files` and `read_file`, reach ordinary files and directories beneath
 that root and nothing else. The boundary is enforced here, in code, not by
@@ -69,6 +69,7 @@ import fcntl
 import hashlib
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -559,6 +560,24 @@ def read_if_file(path: str) -> bytes | None:
         return None
 
 
+def resolve_python(python: str | None) -> str:
+    """Return an absolute interpreter path for the MCP server's `command`.
+
+    Codex launches the server from its own cwd, so a bare name such as
+    `python3` is looked up on PATH here rather than joined to this process's
+    cwd.
+    """
+    name = python or sys.executable
+    if not name:
+        raise ReaderError("no Python interpreter to name in the MCP config")
+    if os.sep in name:
+        return os.path.abspath(name)
+    found = shutil.which(name)
+    if found is None:
+        raise ReaderError(f"Python interpreter {name!r} not found on PATH")
+    return os.path.abspath(found)
+
+
 def build_codex_home(
     dest: str,
     export_root: str,
@@ -576,6 +595,7 @@ def build_codex_home(
         raise ReaderError(f"{dest} and the export {export_root} overlap")
     if inside(read_log, export_root):
         raise ReaderError(f"read log {read_log} is inside the export")
+    exe = resolve_python(python)
     if os.path.islink(dest):
         raise ReaderError(f"{dest} is a symlink")
     if os.path.exists(dest):
@@ -586,9 +606,6 @@ def build_codex_home(
         os.makedirs(parent, exist_ok=True)
         os.mkdir(dest, 0o700)
     os.chmod(dest, 0o700)
-    if not (python or sys.executable):
-        raise ReaderError("no Python interpreter to name in the MCP config")
-    exe = os.path.abspath(python or sys.executable)
     args = [
         "-I",
         os.path.abspath(__file__),

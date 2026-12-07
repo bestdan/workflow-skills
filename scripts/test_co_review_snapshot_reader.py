@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 from typing import Any
 
@@ -516,6 +517,21 @@ class CodexHomeTests(Fixture):
         self.dest.mkdir(parents=True, mode=0o755)
         self.build()
         self.assertEqual(stat.S_IMODE(os.stat(self.dest).st_mode), 0o700)
+
+    def test_bare_python_name_resolves_on_path(self) -> None:
+        name = os.path.basename(sys.executable)
+        bin_dir = os.path.dirname(os.path.abspath(sys.executable))
+        with mock.patch.dict(os.environ, {"PATH": bin_dir}):
+            receipt = self.build(python=name)
+        command = receipt["mcp_server"]["command"]
+        self.assertTrue(os.path.isabs(command))
+        self.assertEqual(os.path.dirname(command), bin_dir)
+
+    def test_unknown_python_name_is_refused_before_dest(self) -> None:
+        with mock.patch.dict(os.environ, {"PATH": str(self.base)}):
+            with self.assertRaises(R.ReaderError):
+                self.build(python="no-such-python-xyz")
+        self.assertFalse(self.dest.exists())
 
     def test_refuses_overlap_with_export(self) -> None:
         with self.assertRaises(R.ReaderError):
