@@ -94,7 +94,9 @@ STRICT_FILES=(scripts/research-spike.py)
 # the same file, co-review-trial.py, the repo-access trial's entry point, the
 # same way by skills/co-review/SKILL.md once #1768 wires it in,
 # co-review-snapshot.py, the trial's frozen reviewed input, the same way
-# once #1768 wires it in,
+# once #1768 wires it in, co-review-snapshot-reader.py, the only file tool a
+# trial reviewer gets, by the trial launcher (#1760) and, through the MCP
+# config it writes, by codex,
 # pr-complexity.py the same way by
 # skills/co-review/references/complexity.md, coreview-reviewer-diff.py, which
 # loads pr-complexity.py, the same way by skills/co-review/SKILL.md step 5,
@@ -125,6 +127,7 @@ CONSUMER_FILES=(
   scripts/co-review-trial.py
   scripts/co-review-trial/store.py
   scripts/co-review-snapshot.py
+  scripts/co-review-snapshot-reader.py
   scripts/pr-complexity.py
   scripts/coreview-reviewer-diff.py
   scripts/merge-tier.py
