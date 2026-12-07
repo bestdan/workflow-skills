@@ -785,9 +785,15 @@ def store_check_line() -> str:
     write_store_record(proto, remote, reachable)
     key = key_status(proto)
     if key != "match":
-        problems.append(
-            f"launch-slot key: {key} (run co-review-trial.py keygen or copy the key, 0600)"
-        )
+        # keygen refuses while a key exists, so only absent/no-commitment get it.
+        hint = {
+            "absent": "copy the key matching launch_slots.key_commitment to"
+            " T/hmac.key (0600), or run keygen and update the commitment",
+            "mismatch": "replace T/hmac.key with the key matching"
+            " launch_slots.key_commitment",
+            "no-commitment": "run keygen and set launch_slots.key_commitment",
+        }.get(key, "run co-review-trial.py check-key")
+        problems.append(f"launch-slot key: {key} ({hint})")
     queued, rejected = outbox_depth(), rejected_depth()
     outbox = f"outbox {queued} queued"
     if rejected:

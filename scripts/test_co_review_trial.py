@@ -952,6 +952,7 @@ class StoreCheckTests(TrialCase):
         code, line = self.check()
         self.assertEqual(code, 1)
         self.assertIn("launch-slot key: mismatch", line)
+        self.assertNotIn("keygen", line)
         self.assertIn("outbox 0 queued", line)
 
     def test_ledger_remote_must_be_distinct(self):
