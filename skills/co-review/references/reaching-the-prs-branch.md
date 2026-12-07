@@ -43,24 +43,19 @@ checkout included. That is why co-review takes the route without asking the user
 branch out in place would switch someone's main checkout out from under them.
 Adding or entering a worktree leaves every existing tree as it was.
 
-The helper prints one `ROUTE:` line. What to do with it depends on whether
-anyone is there to answer the `enter-path` prompt:
+The helper prints one `ROUTE:` line, and `scripts/coreview-preflight.sh` turns it
+into an action: `here` continues, `enter-name` is a route either way, and
+`enter-path` is a route only when attended, because entering a path needs an
+approval nobody is there to give unattended. Unattended, the helper runs with
+`--no-add`, so an `absent` branch without the prefix reports
+`none reason=needs-path` instead of creating a worktree the run could not
+enter and nobody would remove. Every other `none` stops the run; the reasons
+are listed in `scripts/reach-pr-branch.sh`'s header.
 
-| `ROUTE:`                   | attended                                                                                   | unattended (`--non-interactive`)          |
-| -------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------- |
-| `here`                     | proceed                                                                                    | proceed                                   |
-| `enter-name name=<n>`      | `EnterWorktree` with `name` `<n>`; no prompt                                               | same                                      |
-| `enter-path path=<p>`      | `EnterWorktree` with `path` `<p>`; the user approves the path                              | hard error — the approval cannot be given |
-| `none reason=<r>` (exit 1) | stop and name `<r>`: `fetch-failed`, `path-exists`, `worktree-add-failed`, `config-failed` | hard error; `needs-path` is `--no-add`'s  |
-
-Unattended, the helper runs with `--no-add`. An `absent` branch without the
-prefix then reports `none reason=needs-path` instead of creating a worktree the
-run could not enter. Otherwise that worktree would be left behind with nobody
-to remove it.
-
-Every route ends by re-running the pre-flight, and only `ok` proceeds. The
-re-run catches a harness without the hook, where `EnterWorktree` with `name`
-cuts a new branch rather than attaching this one. It also catches an
+Every route ends by re-running the pre-flights with `--after-route`, which
+stops on any working-directory verdict but `ok`. The re-run catches a harness
+without the hook, where `EnterWorktree` with `name` cuts a new branch rather
+than attaching this one. It also catches an
 `EnterWorktree` call that refused, for example a `name` call from a session
 already in a worktree session.
 
