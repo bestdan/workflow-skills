@@ -818,6 +818,23 @@ class Exports(Fixture):
             ["GEMINI.md", "docs/AGENTS.md", "docs/x.md"],
         )
 
+    def test_bad_inputs_fail_cleanly(self) -> None:
+        bad = self.scratch / "exclude.bin"
+        bad.write_bytes(b"\xff\xfe\n")
+        p = self.ex(
+            "export",
+            "--capture",
+            self.fake_capture({"a": b"a"}),
+            "--purpose",
+            "reviewer",
+            "--exclude-file",
+            str(bad),
+        )
+        self.assertEqual(p.returncode, 2, p.stderr)
+        p = self.ex("lease", "--export", "missing", "--reader-pid", "1")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertFalse(self.exports.exists(), "lease created the exports dir")
+
     # --- leases, release, reclaim ---
 
     def test_release_is_idempotent(self) -> None:

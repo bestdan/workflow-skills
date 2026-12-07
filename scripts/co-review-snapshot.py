@@ -1138,7 +1138,7 @@ def pid_alive(pid: object) -> bool:
 def read_exclude_file(path: str) -> list[str]:
     try:
         lines = Path(path).read_text().splitlines()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise UsageError(f"cannot read exclude file: {exc}")
     out = []
     for line in lines:
@@ -1280,6 +1280,8 @@ def cmd_export(args: argparse.Namespace, store: Path) -> int:
 def cmd_lease(args: argparse.Namespace) -> int:
     exports = exports_dir(args.exports)
     export_id = check_id(args.export, "export")
+    if not (exports / LEASE_DIR).is_dir():
+        raise CaptureError(f"no lease from this builder for export {export_id}")
     with lease_lock(exports):
         lease = read_lease(lease_path(exports, export_id))
         if lease is None:
