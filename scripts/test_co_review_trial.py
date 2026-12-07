@@ -651,6 +651,22 @@ class KeyTests(TrialCase):
         self.assertIn("error", out)
         self.assertEqual(key.read_bytes(), body)
 
+    def test_keygen_failed_write_leaves_no_key_behind(self):
+        key = self.state / "hmac.key"
+        key.unlink()
+        for fake in (
+            mock.Mock(side_effect=OSError(28, "No space left on device")),
+            mock.Mock(return_value=5),  # a short write
+        ):
+            with mock.patch.object(trial.os, "write", fake):
+                code, out = self.run_main("keygen")
+            self.assertEqual(code, 2)
+            self.assertIn("cannot write", out["error"])
+            self.assertFalse(key.exists())
+        # Nothing stranded, so a retry succeeds.
+        self.assertEqual(self.run_main("keygen")[0], 0)
+        self.assertEqual(len(key.read_bytes()), 32)
+
     def test_check_key(self):
         code, out = self.run_main("check-key")
         self.assertEqual((code, out["key"]), (0, "match"))

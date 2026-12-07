@@ -28,7 +28,9 @@ URL from its caller.
   T/hmac.key matching the key commitment. It prints {"outcome", "pair",
   "slot_order", "deadlines": {"diff", "repo"}, "position", "target"} and exits
   0 for `reserved` or `existing` (a retry of a pair already in the store,
-  returned unchanged), 1 for `refused` (target reached), 3 for `unreachable`,
+  returned as it stands there: position, slot order and deadlines unchanged,
+  child dispositions current), 1 for `refused` (target reached), 3 for
+  `unreachable`,
   4 for `contended` (every push lost its race, or another run on this host
   held the store lock), and 2 for any error, a push URL that differs from the
   store remote included.
@@ -424,11 +426,21 @@ def cmd_keygen(args: argparse.Namespace) -> int:
         raise TrialError(f"{path}: a key already exists; refusing to replace it")
     except OSError as exc:
         raise TrialError(f"{path}: cannot create: {exc}")
+    # A partial key would block every later keygen (O_EXCL), so a failed or
+    # short write removes the file it created.
     try:
         os.fchmod(fd, 0o600)
-        os.write(fd, key)
-    finally:
+        written = os.write(fd, key)
+        if written != KEY_BYTES:
+            raise OSError(f"short write ({written} of {KEY_BYTES} bytes)")
+    except OSError as exc:
         os.close(fd)
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise TrialError(f"{path}: cannot write: {exc}")
+    os.close(fd)
     emit({"commitment": hashlib.sha256(key).hexdigest(), "path": str(path)})
     return 0
 

@@ -278,7 +278,9 @@ def decide_reserve(
     """("existing", pair, None) | ("refused", None, None) | ("new", None, event).
 
     The existing check comes first, so a retry of a reservation whose push
-    landed gets it back unchanged even once the target is reached.
+    landed gets it back even once the target is reached: the folded pair, with
+    its position, slot order and deadlines unchanged and its child
+    dispositions current.
     """
     make_pair_key(**pk)
     if type(target) is not int or target < 0:
