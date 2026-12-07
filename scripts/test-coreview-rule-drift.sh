@@ -29,6 +29,8 @@
 #   - under --teardown, a teardown rule pinned to a stale plugin version is
 #     DEAD, one naming the installed path is live, and no rule is not drift
 #     (issue #954)
+#   - the shipped codex rules (neutral cwd) are clean, and the pre-neutral-cwd
+#     codex rule alone reports the new rule MISSING and itself DEAD (issue #1618)
 #
 # Run directly: bash scripts/test-coreview-rule-drift.sh
 set -uo pipefail
@@ -690,6 +692,45 @@ if [ "$RC" -eq 0 ] && [ "$(printf '%s' "$OUT" | jq -r .teardown.configured)" = "
   pass "teardown: a rule naming a checkout's script is not attributed"
 else
   fail "teardown: a checkout-path rule was attributed (rc=$RC): $OUT"
+fi
+
+# --- 13. the shipped codex rule: neutral cwd, and the old rule is stale (#1618)
+# codex moved from the reviewed repo's cwd to <NEUTRAL>, which changed its
+# exact-match rule and added the shared mkdir/cd segments. The fixture copies
+# the shipped reviewer file, so these cases check the real templates: the new
+# rule set is clean, and an operator still holding only the pre-#1618 rule is
+# told the new one is MISSING and the old one is DEAD.
+
+CPLUGIN="$BASE/cplugin"
+mkdir -p "$CPLUGIN/skills/co-review/reviewers"
+cp "$ROOT/skills/co-review/reviewers/codex.md" "$CPLUGIN/skills/co-review/reviewers/codex.md"
+CODEX_PTR='Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.'
+CODEX_NEW="Bash(codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-5.6-terra\" \"$CODEX_PTR\")"
+CODEX_OLD="Bash(codex exec --sandbox read-only --model \"gpt-5.6-terra\" \"$CODEX_PTR\")"
+CODEX_CWD=("Bash(mkdir -p \"$REAL_DIR/neutral\")" "Bash(cd \"$REAL_DIR/neutral\")")
+
+run_codex() {
+  OUT="$("$SCRIPT" --plugin-root "$CPLUGIN" --settings "$1" --json 2>&1)"
+  RC=$?
+}
+
+make_settings "$BASE/codex-new.json" "${CODEX_CWD[@]}" "$CODEX_NEW"
+run_codex "$BASE/codex-new.json"
+if [ "$RC" -eq 0 ] && [ "$(count codex missing)" = "0" ] && [ "$(count codex dead)" = "0" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .matched')" = "3" ]; then
+  pass "codex: the shipped neutral-cwd rules are all matched (ok)"
+else
+  fail "codex: the shipped neutral-cwd rules did not match (rc=$RC): $OUT"
+fi
+
+make_settings "$BASE/codex-old.json" "${CODEX_CWD[@]}" "$CODEX_OLD"
+run_codex "$BASE/codex-old.json"
+if [ "$RC" -eq 1 ] && [ "$(count codex missing)" = "1" ] && [ "$(count codex dead)" = "1" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .missing[0]')" = "$CODEX_NEW" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .dead[0]')" = "$CODEX_OLD" ]; then
+  pass "codex: only the pre-neutral-cwd rule reports the new rule MISSING and the old one DEAD"
+else
+  fail "codex: the old-rule-only setup was misclassified (rc=$RC): $OUT"
 fi
 
 echo

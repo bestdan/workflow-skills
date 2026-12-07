@@ -75,6 +75,7 @@ stub_reviewers() {
     'echo "REVIEW_COMPLETE: PASS"'
   make_stub codex \
     "cat >\"$SAW/codex\"" \
+    "pwd >\"$SAW/codex.cwd\"" \
     'echo "REVIEW_COMPLETE: PASS"'
 }
 
@@ -105,7 +106,7 @@ devin_line() {
 }
 codex_line() {
   local in="$INPUT_DIR/co-review-input.codex"
-  printf '%s' "cat \"$SKILL/review_prompt.md\"$CONV > \"$in\"; git diff HEAD >> \"$in\"; cat \"$in\" | codex exec --sandbox read-only --model \"gpt-5.6-terra\" \"Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\""
+  printf '%s' "cat \"$SKILL/review_prompt.md\"$CONV > \"$in\"; git diff HEAD >> \"$in\"; mkdir -p \"$NEUTRAL\" && cd \"$NEUTRAL\" && cat \"$in\" | codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-5.6-terra\" \"Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\""
 }
 
 dispatch() { run bash -c "cd \"$FIX\" && $1"; }
@@ -190,6 +191,8 @@ dispatch() { run bash -c "cd \"$FIX\" && $1"; }
   dispatch "$(codex_line)"
   assert_success
   assert_assembled "$SAW/codex"
+  # codex runs from <NEUTRAL>, after the diff was read in the repo (#1618).
+  [ "$(cat "$SAW/codex.cwd")" = "$(cd "$NEUTRAL" && pwd)" ]
 }
 
 @test "an unresolvable plugin still yields a valid <INPUT> and a dispatch" {
