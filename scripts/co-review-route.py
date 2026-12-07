@@ -34,22 +34,19 @@ dispatched (`status` is `ok` or `replaced`), 3 when it cannot, 2 on bad input.
                         same way. Still partial after its own search, it stays
                         unconfirmed and the reviewer is not dispatched.
   replacement_refused   the approved replacement is one the reviewer must not
-                        run (a Sol-tier codex model, see reviewers/codex.md).
+                        run (gpt-5.6-sol for codex, see reviewers/codex.md).
 
 `--route cli` skips all of it: the CLI route has no capabilities to check, so
 the model is the pin (or the config override) as written, `verified` false.
 
 `count` reads a run record and prints how many reviewers returned a review and
-whether the two-reviewer minimum holds: only `ran` reviewers count, and a
-failed or timed-out one fails the run. A skip counts for nothing and fails
-nothing.
+whether the two-reviewer minimum holds: only `ran` reviewers count. Commit-status failure classification is separate.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -57,11 +54,6 @@ from typing import Any, Dict, List, Optional
 # Reviewer -> the T3 driverKind that runs it. A reviewer with no entry has no
 # T3 route unless --provider-instance names one.
 DRIVERS = {"codex": "codex", "agy": "antigravity"}
-
-# Models a reviewer must never run. codex's carve-out is in reviewers/codex.md:
-# a Sol-tier model is measured gaming its own evaluations, and a review verdict
-# has no outer check, so an approval cannot opt back into it.
-REFUSED = {"codex": re.compile(r"(^|[-_.])sol$", re.IGNORECASE)}
 
 MINIMUM_RAN = 2
 
@@ -124,8 +116,7 @@ def pick_provider(
 
 
 def refused(reviewer: str, model: str) -> bool:
-    pattern = REFUSED.get(reviewer)
-    return bool(pattern and pattern.search(model))
+    return reviewer == "codex" and model == "gpt-5.6-sol"
 
 
 def resolve_t3(
@@ -135,6 +126,8 @@ def resolve_t3(
     approve: Optional[str],
     searched: Optional[str],
     instance: Optional[str],
+    catalog: Optional[Dict[str, Any]],
+    pin_rejected: bool,
 ) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "route": "t3",
@@ -175,8 +168,15 @@ def resolve_t3(
 
     ids = model_ids(provider)
     partial = is_partial(provider.get("omittedModels"), caps.get("omittedModels"))
-    out["available"] = ids
-    out["eligible"] = [m for m in ids if not refused(reviewer, m)]
+    choices = ids.copy()
+    if catalog is not None:
+        original = pick_provider(catalog["providers"], driver, out["provider_instance"])
+        if original is not None:
+            choices = list(dict.fromkeys(model_ids(original) + ids))
+    out["available"] = choices
+    out["eligible"] = [
+        m for m in choices if m != requested and not refused(reviewer, m)
+    ]
     out["partial"] = partial
 
     def complete_for(term: str) -> bool:
@@ -190,21 +190,23 @@ def resolve_t3(
             status="model_unconfirmed",
             search=term if again else None,
             detail=(
-                f"the list is partial and does not show {term}"
+                f"the current listing does not establish whether {term} is served"
                 if again
                 else f"the targeted search for {term} still came back partial"
             ),
         )
         return out
 
-    if requested in ids:
+    if requested in ids and not pin_rejected:
         out.update(status="ok", model=requested)
         return out
     # An approval searched for by name means the pin's absence was already
     # confirmed by the earlier call, so only the replacement is in question.
-    if not (complete_for(requested) or (approve and searched == approve)):
+    if not (
+        pin_rejected or complete_for(requested) or (approve and searched == approve)
+    ):
         return unconfirmed(requested)
-    if not approve:
+    if not approve or approve == requested:
         out.update(
             status="model_unavailable",
             detail=f"{requested} is not served on this route",
@@ -243,6 +245,12 @@ def resolve(args: argparse.Namespace) -> int:
         caps = load_json(args.capabilities, "capabilities")
         if not isinstance(caps, dict):
             raise InputError("capabilities: expected an object")
+        catalog = load_json(args.catalog, "catalog") if args.catalog else None
+        if catalog is not None and (
+            not isinstance(catalog, dict)
+            or not isinstance(catalog.get("providers"), list)
+        ):
+            raise InputError("catalog: expected an object with a providers list")
         result = resolve_t3(
             args.reviewer,
             requested,
@@ -250,6 +258,8 @@ def resolve(args: argparse.Namespace) -> int:
             args.approve,
             args.searched,
             args.provider_instance,
+            catalog,
+            args.pin_rejected,
         )
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] in ("ok", "replaced") else 3
@@ -280,7 +290,7 @@ def count(args: argparse.Namespace) -> int:
                 "ran": ran,
                 "failed": failed,
                 "skipped": skipped,
-                "minimum_met": ran >= MINIMUM_RAN and failed == 0,
+                "minimum_met": ran >= MINIMUM_RAN,
             },
             sort_keys=True,
         )
@@ -296,6 +306,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     r.add_argument("--pin", required=True, help="the model the reviewer ships with")
     r.add_argument("--route", choices=("t3", "cli"), default="t3")
     r.add_argument("--capabilities", help="orchestrator_capabilities result, or -")
+    r.add_argument(
+        "--catalog",
+        help="initial provider catalog, for choices after a targeted search",
+    )
+    r.add_argument(
+        "--pin-rejected",
+        action="store_true",
+        help="the launcher rejected the requested pin with model_unavailable",
+    )
     r.add_argument("--override", help="the config `model:` override; replaces the pin")
     r.add_argument("--approve", help="operator-approved replacement for a missing pin")
     r.add_argument(

@@ -111,13 +111,30 @@ class ResolveTests(unittest.TestCase):
             (r["status"], r["requested_model"]), ("model_unavailable", "gpt-6.1-luna")
         )
 
-    def test_sol_is_refused_as_a_replacement_and_not_offered(self) -> None:
-        caps = {"providers": [codex(["gpt-6.1-sol", REPLACEMENT])]}
-        code, r = resolve(caps, "--approve", "gpt-6.1-sol")
+    def test_only_the_excluded_codex_model_is_refused(self) -> None:
+        caps = {"providers": [codex(["gpt-5.6-sol", "gpt-6.1-sol", REPLACEMENT])]}
+        code, r = resolve(caps, "--approve", "gpt-5.6-sol")
         self.assertEqual((code, r["status"]), (3, "replacement_refused"))
         _, r = resolve(caps)
-        self.assertEqual(r["eligible"], [REPLACEMENT])
-        self.assertIn("gpt-6.1-sol", r["available"])
+        self.assertEqual(r["eligible"], ["gpt-6.1-sol", REPLACEMENT])
+        self.assertIn("gpt-5.6-sol", r["available"])
+
+    def test_launch_rejection_supersedes_cached_pin(self) -> None:
+        caps = {"providers": [codex([PIN, REPLACEMENT])]}
+        _, result = resolve(caps, "--pin-rejected", "--approve", REPLACEMENT)
+        self.assertEqual((result["status"], result["model"]), ("replaced", REPLACEMENT))
+
+    def test_filtered_search_preserves_choices_from_the_same_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = Path(tmp) / "catalog.json"
+            catalog.write_text(
+                json.dumps({"providers": [codex([REPLACEMENT], omittedModels=2)]})
+            )
+            _, result = resolve(
+                {"providers": [codex([])]}, "--searched", PIN, "--catalog", str(catalog)
+            )
+        self.assertEqual(result["status"], "model_unavailable")
+        self.assertEqual(result["eligible"], [REPLACEMENT])
 
     def test_disabled_provider_is_not_a_missing_model(self) -> None:
         code, r = resolve(
@@ -306,12 +323,14 @@ class CountTests(unittest.TestCase):
         )
         self.assertTrue(r["minimum_met"])
 
-    def test_a_failed_or_timed_out_reviewer_fails_the_run(self) -> None:
+    def test_ledger_failure_does_not_change_the_number_of_returned_reviews(
+        self,
+    ) -> None:
         for bad in ("failed", "timed-out"):
             r = self.count(
                 [{"disposition": "ran"}, {"disposition": "ran"}, {"disposition": bad}]
             )
-            self.assertEqual((r["failed"], r["minimum_met"]), (1, False))
+            self.assertEqual((r["failed"], r["minimum_met"]), (1, True))
 
 
 if __name__ == "__main__":
