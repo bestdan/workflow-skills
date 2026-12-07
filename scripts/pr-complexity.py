@@ -83,7 +83,8 @@ The size is an input to the split judgment, not the judgment: what each band
 asks of a reviewer is in skills/co-review/references/complexity.md. With
 `--json`, one JSON object carrying the same fields instead. Exit 2 is a usage
 error (bad flag, bad regex, cuts that do not rise, unreadable config or diff
-file).
+file). Exit 3 means the input held no diff to score (empty or blank stdin or
+--diff-file, and no --untracked).
 """
 
 from __future__ import annotations
