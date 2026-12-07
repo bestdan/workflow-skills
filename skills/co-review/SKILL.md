@@ -193,7 +193,7 @@ Step 3 runs three pre-flights before any reviewer is dispatched: the working dir
 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-preflight.sh" --mode <default|local|post> [--non-interactive] <mode arguments>
 ```
 
-The mode arguments are `--head '<headRefName>' --base '<baseRefName>'` in the default disposition (add `--remote <upstream>` when `origin` is a fork rather than the repository the PR targets), `--base <base>` under `--local`, and `--pr <n> --repo <owner>/<name>` under `--post`. Which check runs with which arguments in each mode, and what each verdict becomes, is the script's header. Its last line is the decision:
+The mode arguments are `--head '<headRefName>' --base '<baseRefName>'` in the default disposition (add `--remote <upstream>` when `origin` is a fork rather than the repository the PR targets; it reaches only the conflict check), `--base <base>` under `--local`, and `--pr <n> --repo <owner>/<name>` under `--post`. Which check runs with which arguments in each mode, and what each verdict becomes, is the script's header. Its last line is the decision:
 
 - **`action=proceed`** → continue. Record every `warn=` token in the run summary, and under `--local` and `--post` record the `CWD:` line's `cwd=`, so the reviewed tree is named rather than assumed.
 - **`action=stop`** → stop and tell the user the `log=` text. On `reason=stale`, offer to update (`git pull --ff-only`, or fetch + rebase); on `reason=conflicting`, name the paths from the `CONFLICT:` line's `paths=` and offer to rebase. Do neither yourself: moving the branch under in-flight work is the user's call.
@@ -212,7 +212,7 @@ There is a second reason to stand in the right tree, and it is the one that scal
 
 ## Staleness pre-flight
 
-Stale local git state silently poisons a review: in `--local` mode the diff is computed against a `<base>` branch that's behind its remote (upstream commits show up as reversed changes, or are missed entirely), and in the default disposition auto-fixes get committed and pushed onto a branch whose remote tip has already moved..
+Stale local git state silently poisons a review: in `--local` mode the diff is computed against a `<base>` branch that's behind its remote (upstream commits show up as reversed changes, or are missed entirely), and in the default disposition auto-fixes get committed and pushed onto a branch whose remote tip has already moved.
 
 ## Conflict pre-flight
 

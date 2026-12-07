@@ -18,7 +18,9 @@
 #                   (someone else's PR).
 #   --head          the PR's head branch. Required for --mode default.
 #   --base          the base branch. Required for default and local.
-#   --remote        remote the base and head live on. Default: origin.
+#   --remote        remote the base lives on, for the conflict check only:
+#                   the head and freshness checks stay on origin, where a
+#                   fork PR's head lives. Default: origin. --mode default only.
 #   --pr, --repo    the PR to ask GitHub about. Required for --mode post.
 #   --after-route   this is the re-run from the tree a `route` action entered.
 #                   Any working-directory verdict but ok now stops the run.
@@ -132,6 +134,9 @@ case "$mode" in
     ;;
   *) usage "--mode must be default, local or post" ;;
 esac
+if [ -n "$remote" ] && [ "$mode" != default ]; then
+  usage "--remote is for --mode default only"
+fi
 
 warns=""
 add_warn() { warns="${warns:+$warns,}$1"; }
@@ -141,7 +146,9 @@ finish() {
   local line="PREFLIGHT: action=$1 mode=$mode"
   [ -n "${2:-}" ] && line="$line reason=$2"
   [ -n "$warns" ] && line="$line warn=$warns"
-  [ -n "${3:-}" ] && line="$line log=\"$3\""
+  # Escape \ and " so a quoted path or an odd branch name cannot end log=
+  # early.
+  [ -n "${3:-}" ] && line="$line log=\"$(printf '%s' "$3" | sed 's/\\/\\\\/g; s/"/\\"/g')\""
   echo "$line"
   case "$1" in
     proceed) exit 0 ;;
@@ -187,8 +194,9 @@ case "$rc" in
     fi
     no_add=""
     [ "$ni" = 1 ] && no_add=1
-    step "$DIR/reach-pr-branch.sh" --ref "$head" ${remote:+--remote "$remote"} ${no_add:+--no-add}
-    path="$(printf '%s\n' "$last" | sed -n 's/.* path=\(.*\) ref=.*/\1/p')"
+    step "$DIR/reach-pr-branch.sh" --ref "$head" ${no_add:+--no-add}
+    # reach-pr-branch.sh quotes the path; drop the quotes for the log text.
+    path="$(printf '%s\n' "$last" | sed -n 's/.* path="\{0,1\}\(.*[^"]\)"\{0,1\} ref=.*/\1/p')"
     case "$last" in
       "ROUTE: here "*) ;;
       "ROUTE: enter-name "*) finish route enter-name ;;
@@ -221,14 +229,14 @@ esac
 if [ "$mode" != post ]; then
   ref="$head"
   [ "$mode" = local ] && ref="$base"
-  step "$DIR/preflight-freshness.sh" ${remote:+--remote "$remote"} --ref "$ref"
+  step "$DIR/preflight-freshness.sh" --ref "$ref"
   case "$rc" in
     0) ;;
     1)
       if [ "$ni" = 1 ]; then
         add_warn stale
       else
-        finish stop stale "stale: $ref is behind its remote; offer git pull --ff-only"
+        finish stop stale "stale: $ref is behind its remote; update it (git pull --ff-only), then re-run /co-review"
       fi
       ;;
     3) add_warn freshness-unknown ;;

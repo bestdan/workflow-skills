@@ -49,11 +49,11 @@ into an action: `here` continues, `enter-name` is a route either way, and
 approval nobody is there to give unattended. Unattended, the helper runs with
 `--no-add`, so an `absent` branch without the prefix reports
 `none reason=needs-path` instead of creating a worktree the run could not
-enter and nobody would remove.
+enter and nobody would remove. Every other `none` stops the run; the reasons
+are listed in `scripts/reach-pr-branch.sh`'s header.
 
 Every route ends by re-running the pre-flights with `--after-route`, which
-proceeds only on `ok`. The
-re-run catches a harness without the hook, where `EnterWorktree` with `name`
+stops on any working-directory verdict but `ok`. The re-run catches a harness without the hook, where `EnterWorktree` with `name`
 cuts a new branch rather than attaching this one. It also catches an
 `EnterWorktree` call that refused, for example a `name` call from a session
 already in a worktree session.

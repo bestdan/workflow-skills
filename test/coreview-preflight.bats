@@ -75,6 +75,20 @@ default() { preflight --mode default --head feat --base main "$@"; }
   assert_line 'PREFLIGHT: action=proceed mode=post warn=post-conflicting'
 }
 
+@test "post: UNKNOWN is queried once more, and a clean answer proceeds" {
+  GH_CALLS="$TEST_TMPDIR/gh-calls"
+  cat >"$BIN_DIR/gh" <<STUB
+#!/usr/bin/env bash
+echo x >>"$GH_CALLS"
+if [ "\$(wc -l <"$GH_CALLS")" -eq 1 ]; then echo "UNKNOWN UNKNOWN"; else echo "MERGEABLE CLEAN"; fi
+STUB
+  chmod +x "$BIN_DIR/gh"
+  preflight --mode post --pr 7 --repo o/r
+  assert_success
+  assert_line 'PREFLIGHT: action=proceed mode=post'
+  [ "$(wc -l <"$GH_CALLS" | tr -d ' ')" = 2 ]
+}
+
 @test "post: UNKNOWN twice warns mergeable-unknown" {
   printf '#!/usr/bin/env bash\necho "UNKNOWN UNKNOWN"\n' >"$BIN_DIR/gh"
   chmod +x "$BIN_DIR/gh"
@@ -96,7 +110,7 @@ default() { preflight --mode default --head feat --base main "$@"; }
 
 @test "default foreign: unattended passes --no-add and hard-errors on enter-path" {
   sib preflight-cwd 1 "CWD: foreign ref=feat worktree=/wt cwd=/w"
-  sib reach-pr-branch 0 "ROUTE: enter-path path=/elsewhere/feat ref=feat"
+  sib reach-pr-branch 0 'ROUTE: enter-path path="/elsewhere/feat" ref=feat'
   default --non-interactive
   assert_failure 4
   assert_line 'PREFLIGHT: action=hard-error mode=default reason=route-enter-path log="foreign: feat is checked out at /elsewhere/feat; re-run /co-review from there"'
@@ -106,7 +120,7 @@ default() { preflight --mode default --head feat --base main "$@"; }
 
 @test "default foreign: attended enter-path is a route" {
   sib preflight-cwd 1 "CWD: foreign ref=feat worktree=/wt cwd=/w"
-  sib reach-pr-branch 0 "ROUTE: enter-path path=/elsewhere/feat ref=feat"
+  sib reach-pr-branch 0 'ROUTE: enter-path path="/elsewhere/feat" ref=feat'
   default
   assert_failure 3
   assert_line 'PREFLIGHT: action=route mode=default reason=enter-path'
@@ -114,7 +128,7 @@ default() { preflight --mode default --head feat --base main "$@"; }
 
 @test "default absent unattended: needs-path is a hard error naming the path" {
   sib preflight-cwd 1 "CWD: absent ref=feat cwd=/w head=main"
-  sib reach-pr-branch 1 "ROUTE: none reason=needs-path path=/wt/feat ref=feat"
+  sib reach-pr-branch 1 'ROUTE: none reason=needs-path path="/wt/feat" ref=feat'
   default --non-interactive
   assert_failure 4
   assert_output --partial 'log="absent: feat needs a worktree at /wt/feat; re-run /co-review attended"'
@@ -166,13 +180,35 @@ default() { preflight --mode default --head feat --base main "$@"; }
   assert_line 'PREFLIGHT: action=proceed mode=default warn=freshness-unknown,conflict-unknown'
 }
 
-@test "--remote reaches freshness, conflict and the route" {
+@test "--remote reaches only the conflict check; the head stays on origin" {
   sib preflight-cwd 1 "CWD: absent ref=feat cwd=/w head=main"
   default --remote upstream
   run cat "$CALLS"
-  assert_line 'reach-pr-branch --ref feat --remote upstream'
-  assert_line 'preflight-freshness --remote upstream --ref feat'
+  assert_line 'reach-pr-branch --ref feat'
+  assert_line 'preflight-freshness --ref feat'
   assert_line 'preflight-conflict --base main --remote upstream'
+}
+
+@test "attended ROUTE: none stops and names the reason" {
+  sib preflight-cwd 1 "CWD: absent ref=feat cwd=/w head=main"
+  sib reach-pr-branch 1 "ROUTE: none reason=fetch-failed ref=feat"
+  default
+  assert_failure 1
+  assert_line 'PREFLIGHT: action=stop mode=default reason=route-none log="absent: no route to feat (fetch-failed)"'
+}
+
+@test "an unrecognised ROUTE line is a sibling failure" {
+  sib preflight-cwd 1 "CWD: absent ref=feat cwd=/w head=main"
+  sib reach-pr-branch 2 "reach-pr-branch: usage"
+  default
+  assert_failure 2
+}
+
+@test "a double quote in the log text is escaped" {
+  sib preflight-cwd 1 'CWD: foreign ref=fe"at worktree=/wt cwd=/w'
+  preflight --mode default --head 'fe"at' --base main --after-route
+  assert_failure 1
+  assert_line 'PREFLIGHT: action=stop mode=default reason=cwd-not-reached log="foreign: the tree entered is still not on fe\"at"'
 }
 
 @test "usage errors exit 2" {
@@ -181,5 +217,7 @@ default() { preflight --mode default --head feat --base main "$@"; }
   preflight --mode nope
   assert_failure 2
   preflight --mode post --pr 1
+  assert_failure 2
+  preflight --mode local --base main --remote upstream
   assert_failure 2
 }
