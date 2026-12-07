@@ -130,7 +130,9 @@
     "base": "the live packet unchanged: other reviewers' findings plus each enrolled reviewer's diff-only instance",
     "swap": "one per enrolled reviewer: the base packet with that reviewer's diff-only findings replaced by its repo-access sibling's",
     "dispatch": "concurrent, random order, identical setup, neutral labels and positions",
-    "judge_against": "the frozen reviewed tree"
+    "judge_against": "the frozen reviewed tree",
+    "harness": "claude -p --restricted, tools Read/Glob/Grep, no Bash: the reconciler body's gh api check on Action pins cannot run, so live-versus-base agreement is harness difference plus noise",
+    "section_builder": "one function for diff.out and repo.out"
   },
   "grade_mapping": {
     "source": "scripts/co-review-record.py VERDICTS",
@@ -156,6 +158,8 @@
     "scripts/co-review-trial.py": null,
     "scripts/co-review-trial/store.py": null,
     "scripts/co-review-trial/launcher.py": null,
+    "scripts/co-review-trial/grade.py": null,
+    "agents/co-review-reconciler.md": null,
     "scripts/co-review-record.py": null,
     "scripts/co-review-snapshot.py": null,
     "scripts/coreview-conventions.sh": null,

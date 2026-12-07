@@ -61,6 +61,13 @@ FAKE = textwrap.dedent(
             fh.write(f"{os.getpid()} {kid.pid}\\n")
         say(ok=True)
         time.sleep(300)
+    elif mode == "stubborn":
+        import signal
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        with open(sys.argv[2], "a") as fh:
+            fh.write(f"{os.getpid()}\\n")
+        say(ok=True)
+        time.sleep(300)
     elif mode == "sibling":
         parent = os.path.dirname(os.getcwd())
         tried = {}
@@ -241,6 +248,13 @@ class LaunchCase(unittest.TestCase):
             if p.name not in (".lock", ".leases")
         )
 
+    def terminal_data(self, child):
+        return [
+            d
+            for c, disp, d in self.updates
+            if c == child and disp not in ("reserved", "launched")
+        ][-1]
+
     def terminal_updates(self):
         return {c: d for c, d, _ in self.updates if d not in ("reserved", "launched")}
 
@@ -329,6 +343,40 @@ class Barrier(LaunchCase):
         self.assertEqual(result["diff"]["reason"], "deadline passed before launch")
         self.assertNotIn("slot", result["diff"])
         self.assertFalse([u for u in self.updates if u[1] == "launched"])
+
+    def test_a_failed_spawn_has_no_slot_and_no_output(self):
+        def missing(ctx):
+            return launcher.ChildSpec(argv=[str(self.tmp / "no-such-cli")])
+
+        result = self.run_pair(
+            make_pair(), {"diff": self.builder("fast"), "repo": missing}
+        )
+        self.assertEqual(result["repo"]["disposition"], "failed")
+        self.assertIn("spawn", result["repo"]["reason"])
+        self.assertNotIn("slot", result["repo"])
+        self.assertNotIn("slot", self.done("repo"))
+        self.assertNotIn("slot", self.terminal_data("repo"))
+        for suffix in ("out", "err", "reads"):
+            self.assertFalse((self.run_dir / f"repo.{suffix}").exists(), suffix)
+        self.assertEqual(self.done("diff")["disposition"], "ran")
+        self.assertIn("slot", self.done("diff"))
+
+    def test_a_killed_childs_timings_leave_out_the_kill_grace(self):
+        result = launcher.run_pair(
+            make_pair(deadline_s=2),
+            self.run_dir,
+            {"diff": self.builder("fast"), "repo": self.builder("stubborn", "PIDS")},
+            self.queue,
+            self.flush,
+            self.workspaces,
+            kill_grace=4.0,
+        )
+        self.assertEqual(result["repo"]["disposition"], "timed-out")
+        t = self.done("repo")["timings"]
+        # The child ignores SIGTERM, so the kill takes the whole grace; the
+        # deadline is at most 2s out, so dispatch_s stays well under it.
+        self.assertLess(t["dispatch_s"], 3.0)
+        self.assertLess(t["ended_at"] - t["started_at"], 3.0)
 
 
 class Detach(LaunchCase):
