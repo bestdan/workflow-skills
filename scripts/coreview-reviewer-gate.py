@@ -95,14 +95,14 @@ ECHO_END = "</stdin>"
 # A crash or transport error with no verdict is not a review, however many
 # `path:line` tokens its trace carries.
 CRASH_RE = re.compile(
-    r"^(panic:|goroutine |Traceback \(most recent call last\))"
-    r"|panicked at"
+    r"^(panic:|goroutine |Traceback \(most recent call last\)|thread .* panicked at )"
     r"|dial tcp"
 )
 AUTH_FIRST_LINE = re.compile(
     r"access denied by policy"
     r"|restricted by your organization'?s policy"
-    r"|unauthorized"
+    r"|^error:.*\bunauthorized\b"
+    r"|^(?:\d{3}\s+)?unauthorized\W*$"
     r"|not authenticated"
     r"|not logged in"
     r"|please (sign|log) ?in"
@@ -227,7 +227,7 @@ def classify(text: str) -> Tuple[bool, str]:
     first = lines[0] if lines else ""
     if AUTH_FIRST_LINE.search(first) and not _is_finding(first):
         return False, f"class=auth reason={_short(first)}"
-    if DEVIN_ENTITLEMENT in text:
+    if any(DEVIN_ENTITLEMENT in line for line in lines):
         return False, f"class=auth reason=model not entitled: {DEVIN_ENTITLEMENT}"
     if lines == ["NO INPUT"]:
         return False, "class=error reason=NO INPUT"

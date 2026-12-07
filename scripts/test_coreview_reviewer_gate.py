@@ -185,10 +185,30 @@ class Classify(unittest.TestCase):
             "panic: runtime error\n\ngoroutine 1 [running]:\n\t/src/main.go:45 +0x1d\n",
             "thread 'main' panicked at src/repl.rs:45:10:\nunwrap on None\n",
             "dial tcp api.host.com:443: connect: connection refused\n",
+            "thread 'main' (41270) panicked at src/main.rs:2:5:\nboom\n",
         ):
             rc, out = self.classify(text)
             self.assertEqual(rc, 1, text)
             self.assertIn("class=error reason=crashed:", out)
+        # A finding that only mentions a panic is still a finding.
+        self.assertEqual(
+            self.classify("src/main.rs:45 unwrap here panicked at runtime\n")[1],
+            "DISPOSITION: ran agent=codex verdict=missing",
+        )
+
+    def test_the_verdict_must_be_the_whole_line(self) -> None:
+        # Deliberate: the rubric asks for nothing after the verdict, and a
+        # looser tail would let the rubric's own bullets read as one.
+        self.assertEqual(self.classify("REVIEW_COMPLETE: PASS (no findings)\n")[0], 1)
+
+    def test_an_echoed_entitlement_string_is_not_an_auth_failure(self) -> None:
+        text = (
+            '+DEVIN_ENTITLEMENT = "/upgrade to access this model"\n'
+            "</stdin>\nsrc/a.py:3 bug\n"
+        )
+        self.assertEqual(
+            self.classify(text)[1], "DISPOSITION: ran agent=codex verdict=missing"
+        )
 
     def test_findings_without_the_sentinel_still_ran(self) -> None:
         rc, out = self.classify("scripts/x.py:12 — off by one; use <=\n")
@@ -202,12 +222,22 @@ class Classify(unittest.TestCase):
     def test_devin_unauthorized_and_policy_errors_are_auth_failures(self) -> None:
         for text in (
             "Error: unauthorized\n",
+            "Error: 401 Unauthorized\n",
+            "Unauthorized\n",
             "session/set_mode failed: Mode 'autonomous' is restricted by your "
             "organization's policy\n",
         ):
             rc, out = self.classify(text, "devin")
             self.assertEqual(rc, 1, text)
             self.assertIn("class=auth", out)
+
+    def test_prose_about_unauthorized_access_is_not_an_auth_failure(self) -> None:
+        for first in (
+            "Allows unauthorized access to admin routes",
+            "Unauthorized access is possible in the admin routes:",
+        ):
+            out = self.classify(f"{first}\nsrc/a.py:3 missing check\n", "devin")[1]
+            self.assertEqual(out, "DISPOSITION: ran agent=devin verdict=missing")
 
     def test_a_url_with_a_port_is_not_a_finding(self) -> None:
         rc, out = self.classify(
