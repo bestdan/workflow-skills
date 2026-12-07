@@ -24,8 +24,15 @@ more findings were rejected. A finding is rejected, and only that finding
 dropped, when a source label is not a string or not in the mapping; the first
 such label of each rejected finding is reported on stderr as
 "findings[<i>]: source <label> is not in the mapping, finding not recorded".
-Every other validation failure stays all-or-nothing. The caller treats failure
+Every other validation failure stays all-or-nothing, including a mapping
+`context` outside "diff", "repo" or null and a malformed readiness field
+(`ready_at`, `ready_disposition`, `prereqs_ready_at`). The caller treats failure
 as non-fatal, so a torn write is worse than no write.
+
+Both additions are optional. A finding row gains `source_contexts` (agent name
+-> context) only when a mapping entry for one of its sources carries `context`,
+and the readiness fields pass through on the run row as given, so a run without
+them writes exactly the rows it always did.
 """
 
 from __future__ import annotations
@@ -41,6 +48,12 @@ from pathlib import Path
 
 VERDICTS = {"high", "medium", "wrong", "not-applicable", "out-of-scope"}
 KINDS = {"agent", "human"}
+# The access a reviewer was actually offered; None means unknown or never
+# dispatched. Absent from historical rows, which read as unmeasured.
+CONTEXTS = {"diff", "repo", None}
+# How a reviewer's wait ended on the coordinator's clock: its input became
+# available, or the wait ended in failure or timeout.
+READY_DISPOSITIONS = {"ran", "failed", "timed-out", None}
 DEFAULT_LEDGER = Path.home() / ".claude" / "co-review" / "findings.jsonl"
 
 
@@ -58,12 +71,37 @@ def load_json(path: str, what: str):
 def validate_mapping(mapping) -> dict:
     if not isinstance(mapping, dict):
         raise InputError("mapping: expected an object of label -> identity")
+    contexts: dict = {}
     for label, ident in mapping.items():
         if not isinstance(ident, dict) or ident.get("kind") not in KINDS:
             raise InputError(f"mapping: {label!r} needs kind 'agent' or 'human'")
         if ident["kind"] == "agent" and not ident.get("name"):
             raise InputError(f"mapping: agent {label!r} has no name")
+        if "context" not in ident:
+            continue
+        if ident["context"] not in CONTEXTS:
+            raise InputError(
+                f"mapping: {label!r} context must be 'diff', 'repo' or null"
+            )
+        # Rows name sources by reviewer, so two labels for one reviewer must
+        # agree on what it was offered or the row could not say which applied.
+        name = ident.get("name")
+        if ident["kind"] == "agent":
+            if name in contexts and contexts[name] != ident["context"]:
+                raise InputError(f"mapping: agent {name!r} has conflicting contexts")
+            contexts[name] = ident["context"]
     return mapping
+
+
+def check_timestamp(value, where: str) -> None:
+    """Epoch seconds on the coordinator's clock, or null."""
+    if value is not None and (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise InputError(f"run: {where} must be non-negative epoch seconds or null")
 
 
 def validate_run(run) -> dict:
@@ -76,6 +114,7 @@ def validate_run(run) -> dict:
     run.setdefault("host", os.environ.get("CO_REVIEW_HOST") or socket.gethostname())
     if not isinstance(run["host"], str) or not run["host"]:
         raise InputError("run: host must be a non-empty string")
+    check_timestamp(run.get("prereqs_ready_at"), "prereqs_ready_at")
     reviewers = run.get("reviewers", [])
     if not isinstance(reviewers, list):
         raise InputError("run: reviewers must be a list")
@@ -92,6 +131,12 @@ def validate_run(run) -> dict:
         ):
             raise InputError(
                 f"run: reviewers[{i}].duration_s must be a non-negative number or null"
+            )
+        check_timestamp(reviewer.get("ready_at"), f"reviewers[{i}].ready_at")
+        if reviewer.get("ready_disposition") not in READY_DISPOSITIONS:
+            raise InputError(
+                f"run: reviewers[{i}].ready_disposition must be "
+                "'ran', 'failed', 'timed-out' or null"
             )
     return run
 
@@ -126,24 +171,35 @@ def join_findings(
             )
             continue
         agents, human = [], False
+        contexts: dict = {}
         for label in sources:
             ident = mapping[label]
             if ident["kind"] == "human":
                 human = True
-            elif ident["name"] not in agents:
+                continue
+            if ident["name"] not in agents:
                 agents.append(ident["name"])
+            if "context" in ident:
+                contexts[ident["name"]] = ident["context"]
         if not agents:
             continue
-        records.append(
-            {
-                **{k: v for k, v in finding.items() if k not in ("sources", "schema")},
-                "type": "finding",
-                "run_id": run_id,
-                "host": host,
-                "sources": agents,
-                "human_corroborated": human,
-            }
-        )
+        record = {
+            **{
+                k: v
+                for k, v in finding.items()
+                if k not in ("sources", "schema", "source_contexts")
+            },
+            "type": "finding",
+            "run_id": run_id,
+            "host": host,
+            "sources": agents,
+            "human_corroborated": human,
+        }
+        # Only when the mapping said something: a run without contexts must
+        # write the rows it always did.
+        if contexts:
+            record["source_contexts"] = contexts
+        records.append(record)
     return records, rejections
 
 

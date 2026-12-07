@@ -1,0 +1,5 @@
+[
+  { "verdict": "high", "sources": ["Reviewer A", "Reviewer B"], "file": "a.py", "line": 3, "summary": "off by one" },
+  { "verdict": "wrong", "sources": ["Reviewer B", "Reviewer C"], "file": "b.py", "line": 9, "summary": "misread" },
+  { "verdict": "medium", "sources": ["Reviewer C"], "file": "c.py", "line": 1, "summary": "human only" }
+]

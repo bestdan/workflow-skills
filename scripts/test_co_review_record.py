@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Hermetic tests for scripts/co-review-record.py.
+
+Runs the recorder's main() against the fixture inputs under
+test/fixtures/co-review-record/ and a ledger in a temp directory. The expected
+ledger there was written by the recorder as it stood before `context` and the
+readiness fields existed, so the byte comparison is what proves a run that
+sends neither still writes the rows it always did.
+"""
+
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "test" / "fixtures" / "co-review-record"
+
+
+def load(name: str, script: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / script)
+    assert spec is not None and spec.loader is not None, f"cannot load {script}"
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+record = load("co_review_record", "co-review-record.py")
+stats = load("co_review_stats", "co-review-stats.py")
+
+
+def fixture(name: str):
+    return json.loads((FIXTURES / name).read_text())
+
+
+class RecorderCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.ledger = self.tmp / "findings.jsonl"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def run_recorder(self, run, mapping, findings=None):
+        paths = {}
+        inputs = (
+            ("run", run),
+            ("mapping", mapping),
+            (
+                "findings",
+                findings if findings is not None else fixture("findings.json"),
+            ),
+        )
+        for key, value in inputs:
+            path = self.tmp / f"{key}.json"
+            path.write_text(json.dumps(value))
+            paths[key] = str(path)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = record.main(
+                [
+                    "--run",
+                    paths["run"],
+                    "--findings",
+                    paths["findings"],
+                    "--mapping",
+                    paths["mapping"],
+                    "--ledger",
+                    str(self.ledger),
+                ]
+            )
+        return code, out.getvalue(), err.getvalue()
+
+    def rows(self):
+        return [json.loads(line) for line in self.ledger.read_text().splitlines()]
+
+
+class OldShape(RecorderCase):
+    def test_run_without_new_fields_matches_fixture_bytes(self):
+        code, out, _ = self.run_recorder(fixture("run.json"), fixture("mapping.json"))
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "RECORDED: 2 findings, 3 reviewers\n")
+        expected = (FIXTURES / "expected-old-shape.jsonl").read_bytes()
+        self.assertEqual(self.ledger.read_bytes(), expected)
+
+
+class NewFields(RecorderCase):
+    def new_run(self):
+        run = fixture("run.json")
+        run["prereqs_ready_at"] = 1796558400
+        run["reviewers"][0].update(ready_at=1796558460.5, ready_disposition="ran")
+        run["reviewers"][1].update(ready_at=1796558520, ready_disposition="timed-out")
+        return run
+
+    def new_mapping(self):
+        mapping = fixture("mapping.json")
+        mapping["Reviewer A"]["context"] = None
+        mapping["Reviewer B"]["context"] = "diff"
+        return mapping
+
+    def test_context_and_readiness_are_written(self):
+        code, _, _ = self.run_recorder(self.new_run(), self.new_mapping())
+        self.assertEqual(code, 0)
+        run, first, second = self.rows()
+        self.assertEqual(run["prereqs_ready_at"], 1796558400)
+        self.assertEqual(run["reviewers"][0]["ready_at"], 1796558460.5)
+        self.assertEqual(run["reviewers"][1]["ready_disposition"], "timed-out")
+        self.assertEqual(first["source_contexts"], {"claude": None, "codex": "diff"})
+        self.assertEqual(second["source_contexts"], {"codex": "diff"})
+
+    def test_context_only_on_rows_whose_sources_carry_it(self):
+        mapping = fixture("mapping.json")
+        mapping["Reviewer A"]["context"] = "diff"
+        self.run_recorder(fixture("run.json"), mapping)
+        _, first, second = self.rows()
+        self.assertEqual(first["source_contexts"], {"claude": "diff"})
+        self.assertNotIn("source_contexts", second)
+
+    def test_reconciler_cannot_supply_source_contexts(self):
+        findings = fixture("findings.json")
+        findings[0]["source_contexts"] = {"Reviewer A": "repo"}
+        self.run_recorder(fixture("run.json"), fixture("mapping.json"), findings)
+        self.assertNotIn("source_contexts", self.rows()[1])
+
+
+class Rejections(RecorderCase):
+    def assert_rejected(self, run, mapping, needle):
+        code, out, err = self.run_recorder(run, mapping)
+        self.assertEqual(code, 1, err)
+        self.assertEqual(out, "")
+        self.assertIn(needle, err)
+        self.assertFalse(self.ledger.exists(), "an invalid run must write nothing")
+
+    def test_context_both_is_invalid(self):
+        mapping = fixture("mapping.json")
+        mapping["Reviewer B"]["context"] = "both"
+        self.assert_rejected(fixture("run.json"), mapping, "context must be")
+
+    def test_conflicting_contexts_for_one_reviewer(self):
+        mapping = fixture("mapping.json")
+        mapping["Reviewer B"]["context"] = "diff"
+        mapping["Reviewer D"] = {"name": "codex", "kind": "agent", "context": "repo"}
+        self.assert_rejected(fixture("run.json"), mapping, "conflicting contexts")
+
+    def test_bad_ready_at(self):
+        for bad in (-1, "1796558400", True, float("inf")):
+            with self.subTest(bad=bad):
+                run = fixture("run.json")
+                run["reviewers"][1]["ready_at"] = bad
+                self.assert_rejected(run, fixture("mapping.json"), "ready_at")
+
+    def test_bad_ready_disposition(self):
+        run = fixture("run.json")
+        run["reviewers"][1]["ready_disposition"] = "skipped"
+        self.assert_rejected(run, fixture("mapping.json"), "ready_disposition")
+
+    def test_bad_prereqs_ready_at(self):
+        run = fixture("run.json")
+        run["prereqs_ready_at"] = "soon"
+        self.assert_rejected(run, fixture("mapping.json"), "prereqs_ready_at")
+
+
+class StatsOnMixedLedger(RecorderCase):
+    SECOND_RUN = "2026-12-06T13-00-00Z-c3d4"
+
+    def render(self, ledger: Path) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = stats.main(["--ledger", str(ledger)])
+        self.assertEqual(code, 0)
+        return out.getvalue()
+
+    def two_runs(self, second_run, second_mapping) -> Path:
+        self.ledger = self.tmp / f"{len(list(self.tmp.glob('*.jsonl')))}.jsonl"
+        self.run_recorder(fixture("run.json"), fixture("mapping.json"))
+        self.run_recorder(second_run, second_mapping)
+        return self.ledger
+
+    def test_new_fields_leave_the_table_unchanged(self):
+        old = fixture("run.json")
+        old["run_id"] = self.SECOND_RUN
+        baseline = self.render(self.two_runs(old, fixture("mapping.json")))
+
+        new = copy.deepcopy(old)
+        new["prereqs_ready_at"] = 1796562000
+        new["reviewers"][0].update(ready_at=1796562060, ready_disposition="ran")
+        new["reviewers"][1].update(ready_at=1796562100, ready_disposition="ran")
+        mapping = fixture("mapping.json")
+        mapping["Reviewer A"]["context"] = "diff"
+        mapping["Reviewer B"]["context"] = "diff"
+        mixed = self.render(self.two_runs(new, mapping))
+
+        self.assertIn("codex", baseline)
+        self.assertEqual(mixed, baseline)
+
+
+if __name__ == "__main__":
+    unittest.main()

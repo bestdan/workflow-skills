@@ -1,0 +1,5 @@
+{
+  "Reviewer A": { "name": "claude", "kind": "agent" },
+  "Reviewer B": { "name": "codex", "kind": "agent" },
+  "Reviewer C": { "kind": "human" }
+}
