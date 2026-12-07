@@ -32,11 +32,15 @@ def load_json(path: str, what: str) -> Any:
 
 
 def read_provider(
-    path: str, route: str, reviewer: str, instance: Optional[str]
+    path: str,
+    route: str,
+    reviewer: str,
+    instance: Optional[str],
+    requested: Optional[str] = None,
 ) -> Optional[Provider]:
     data = load_json(path, "capabilities")
     if route == "t3":
-        return select_provider(data, T3_DRIVERS.get(reviewer), instance)
+        return select_provider(data, T3_DRIVERS.get(reviewer), instance, requested)
     provider = Provider.from_snapshot(data)
     return provider if instance is None or provider.instance == instance else None
 
@@ -54,7 +58,11 @@ def resolve(args: argparse.Namespace) -> int:
         if not args.capabilities:
             raise InputError(f"--capabilities is required for the {args.route} route")
         provider = read_provider(
-            args.capabilities, args.route, args.reviewer, args.provider_instance
+            args.capabilities,
+            args.route,
+            args.reviewer,
+            args.provider_instance,
+            requested,
         )
         catalog = None
         if args.catalog and provider:

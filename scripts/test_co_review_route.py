@@ -170,6 +170,42 @@ class ResolveTests(unittest.TestCase):
         )
         self.assertEqual(r["status"], "ok")
 
+    def test_served_pin_on_second_runnable_instance_beats_approved_replacement(
+        self,
+    ) -> None:
+        caps = {
+            "providers": [
+                codex([REPLACEMENT], providerInstanceId="first"),
+                codex([PIN], providerInstanceId="second"),
+            ]
+        }
+        _, result = resolve(caps, "--approve", REPLACEMENT)
+        self.assertEqual(
+            (result["status"], result["model"], result["provider_instance"]),
+            ("ok", PIN, "second"),
+        )
+        _, bound = resolve(
+            caps, "--provider-instance", "first", "--approve", REPLACEMENT
+        )
+        self.assertEqual(
+            (bound["status"], bound["provider_instance"]), ("replaced", "first")
+        )
+
+    def test_explicit_instance_cannot_change_a_mapped_reviewers_driver(self) -> None:
+        caps = {
+            "providers": [
+                codex(
+                    [REPLACEMENT], driverKind="claudeAgent", providerInstanceId="other"
+                )
+            ]
+        }
+        code, result = resolve(
+            caps, "--provider-instance", "other", "--approve", REPLACEMENT
+        )
+        self.assertEqual(
+            (code, result["status"], result["model"]), (3, "provider_unavailable", None)
+        )
+
     def test_a_second_instance_that_works_is_chosen(self) -> None:
         dead = codex(
             [PIN], canRunChildTask=False, constraints=["Provider instance is disabled."]
