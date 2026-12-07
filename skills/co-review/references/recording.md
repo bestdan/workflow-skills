@@ -230,7 +230,7 @@ script: a rejected finding stays unrecorded, and the warning says why.
   `model` is the model the invocation pins, or `null` where it pins none. On a
   reviewer dispatched over a named route ([`routes.md`](routes.md)) it is the
   model that returned the review, `null` for any reviewer that did not, and the
-  entry adds `route` (`cli` or `t3`) and `requested_model`, which differs from
+  entry adds `route` (the launcher name, e.g. `cli` or `t3`) and `requested_model`, which differs from
   `model` after an approved replacement. The record script rejects a `route`
   entry that is not `ran` but carries a `model`.
   `command` is the reviewer's own dispatch tail as it ran, never the assembly

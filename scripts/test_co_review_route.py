@@ -66,7 +66,9 @@ def run(argv: list, caps: Optional[dict] = None) -> tuple:
 
 
 def resolve(caps: dict, *extra: str, reviewer: str = "codex", pin: str = PIN) -> tuple:
-    return run(["resolve", "--reviewer", reviewer, "--pin", pin, *extra], caps)
+    return run(
+        ["resolve", "--route", "t3", "--reviewer", reviewer, "--pin", pin, *extra], caps
+    )
 
 
 class ResolveTests(unittest.TestCase):
@@ -177,6 +179,57 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual((r["status"], r["provider_instance"]), ("ok", "codex"))
 
 
+class HostResolutionTests(unittest.TestCase):
+    def test_enabled_agy_needs_approval_for_the_host_model_id(self) -> None:
+        provider = dict(ANTIGRAVITY_DISABLED, canRunChildTask=True, constraints=[])
+        caps = {"providers": [provider]}
+        pin = "Gemini 4 Hydrogen (High)"
+        model = "gemini-4-hydrogen"
+        code, missing = resolve(caps, reviewer="agy", pin=pin)
+        self.assertEqual(
+            (code, missing["status"], missing["eligible"]),
+            (3, "model_unavailable", [model]),
+        )
+        code, approved = resolve(caps, "--approve", model, reviewer="agy", pin=pin)
+        self.assertEqual(
+            (code, approved["status"], approved["requested_model"], approved["model"]),
+            (0, "replaced", pin, model),
+        )
+
+    def test_another_hosts_catalog_drives_the_review(self) -> None:
+        args = ["resolve", "--route", "editor", "--reviewer", "codex", "--pin", PIN]
+        snapshot = {
+            "instance": "workspace-account",
+            "runnable": True,
+            "models": [REPLACEMENT],
+        }
+        _, missing = run(args, snapshot)
+        self.assertEqual(
+            (missing["route"], missing["provider_instance"], missing["eligible"]),
+            ("editor", "workspace-account", [REPLACEMENT]),
+        )
+        code, approved = run(args + ["--approve", REPLACEMENT], snapshot)
+        self.assertEqual(
+            (code, approved["status"], approved["model"]), (0, "replaced", REPLACEMENT)
+        )
+        _, unavailable = run(
+            args + ["--provider-instance", "another-account"], snapshot
+        )
+        self.assertEqual(unavailable["status"], "provider_unavailable")
+        code, invalid = run(args, dict(snapshot, runnable="false"))
+        self.assertEqual(code, 2)
+        self.assertIn("boolean runnable", invalid["stderr"])
+
+    def test_policy_is_supplied_by_the_caller(self) -> None:
+        from agent_host import Provider, resolve_model
+
+        model = "gpt-5.6-sol"
+        provider = Provider("account", (model,), True)
+        self.assertEqual(resolve_model(model, provider)["model"], model)
+        _, review = resolve({"providers": [codex([model])]}, pin=model)
+        self.assertEqual((review["status"], review["model"]), ("model_refused", None))
+
+
 class PartialListTests(unittest.TestCase):
     def partial(self, models: list, omitted: Any = 3) -> dict:
         return {"providers": [codex(models, omittedModels=omitted)]}
@@ -267,7 +320,7 @@ class CliAndInputTests(unittest.TestCase):
         self.assertEqual((r["requested_model"], r["model"]), ("swe-2-max", "swe-2-max"))
 
     def test_t3_route_needs_capabilities(self) -> None:
-        code, r = run(["resolve", "--reviewer", "codex", "--pin", PIN])
+        code, r = run(["resolve", "--route", "t3", "--reviewer", "codex", "--pin", PIN])
         self.assertEqual(code, 2)
         self.assertIn("--capabilities", r["stderr"])
 
@@ -281,6 +334,8 @@ class CliAndInputTests(unittest.TestCase):
                 PIN,
                 "--capabilities",
                 "/nonexistent",
+                "--route",
+                "t3",
             ]
         )
         self.assertEqual(code, 2)

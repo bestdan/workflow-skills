@@ -120,6 +120,8 @@ CONSUMER_FILES=(
   scripts/co-review-status.py
   scripts/co-review-carry.py
   scripts/co-review-route.py
+  scripts/agent_host.py
+  scripts/agent_host_t3.py
   scripts/pr-complexity.py
   scripts/coreview-reviewer-diff.py
   scripts/merge-tier.py

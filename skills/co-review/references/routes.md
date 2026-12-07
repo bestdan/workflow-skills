@@ -1,72 +1,62 @@
-# Dispatch routes
+# Reviewer dispatch routes
 
-Use the route the host authorizes for reviewer launches. On the CLI route, use
-[the reviewer playbook](../reviewers/) with its existing probes, pin and permissions.
-On T3, `codex` maps to the Codex provider and `agy` to Antigravity. Use the
-child-task registry for discovery, including when the CLI is absent. An unmapped
-built-in has no T3 route. Keep the existing approval gate for custom commands.
+Use the route the host authorizes for this review. Take the requested model from
+the reviewer's playbook, including a configured override where the playbook
+supports one. On the CLI route use the [reviewer's probes, invocation and
+permissions](../reviewers/). Keep the approval gate for custom commands.
 
-## Resolving the model (T3 route)
+On a host-managed route, use that host's catalog and launcher. For T3, use the
+[child-task registry and dispatch instructions](../../../scripts/agent-host-t3.md).
+Other hosts can supply a snapshot of their selected provider directly:
 
-1. **Take the model to request** from the reviewer's file: its pinned `--model`,
-   or the config `model:` where that file says the reviewer reads one. A local
-   override replaces the pin and is checked the same way.
-2. **Keep the initial `orchestrator_capabilities` result for the round.** Save its JSON payload (the object containing `providers`) as `<catalog>` in the run’s input directory. Initially `<caps>` is that file.
-3. **Run the helper**, and act on its `status` (it prints one JSON object):
+```json
+{ "instance": "workspace-account", "runnable": true, "models": ["model-v2"] }
+```
 
-   ```bash
-   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-route.py" resolve --reviewer <name> --pin "<model>" --capabilities "<caps>" --catalog "<catalog>" [--approve "<model>"] [--searched "<model>" --provider-instance "<instance>"]
-   ```
+Optional fields are `disabled`, `detail` (the provider's reason) and `partial`
+(true when more model IDs may exist). A host with no catalog can attempt the
+requested pin through its authorized launcher. Use the provider and choices
+reported by that launch if it rejects the pin.
 
-   | `status`               | Meaning and action                                                                                                                                                                                                                                                                                                                 |
-   | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `ok`                   | The route serves the model. Dispatch `model`.                                                                                                                                                                                                                                                                                      |
-   | `replaced`             | The pin is missing and the approved replacement is served. Dispatch `model`; the pin stays as `requested_model`.                                                                                                                                                                                                                   |
-   | `provider_unavailable` | The provider instance is missing, disabled or cannot run tasks. Skip the reviewer. **Do not offer a different model**: this is decided before any model is looked at, and no pin fixes it.                                                                                                                                         |
-   | `model_unavailable`    | The provider works, the list is complete, and it lacks the model. Offer `eligible` (below), or skip.                                                                                                                                                                                                                               |
-   | `model_unconfirmed`    | The list is partial (`omittedModels`), so a missing model proves nothing. Call `orchestrator_capabilities` with `search` set to the helper's `search` value, save the filtered result as a separate `<caps>` and rerun for the same `provider_instance` with `--searched <that value>`. Keep `<catalog>` for the choices to offer. |
-   | `replacement_refused`  | The approved model is one the reviewer must not run (the Codex playbook excludes `gpt-5.6-sol`; [`codex.md`](../reviewers/codex.md)). Skip, or ask for another.                                                                                                                                                                    |
+## Resolving and dispatching a reviewer
 
-   A list still partial after its own targeted search stays `model_unconfirmed`:
-   skip the reviewer, never dispatch on a guess.
+Save the initial listing as `<catalog>` and use it as the first `<caps>`.
+Supply the actual route name. T3 accepts its native payload, and other
+catalog-backed routes accept the provider snapshot above.
 
-4. **A replacement is the operator's call, never yours.** On `model_unavailable`,
-   interactively, name the requested ID and show `eligible`; if the operator picks
-   one, rerun with `--approve <it>`. Under `--non-interactive` there is no one to
-   ask, so only a `--reviewer-model <reviewer>=<model>` passed by the caller counts
-   as approval (the caller's, never read from a repo's config), and without one the
-   reviewer is skipped. An approval covers this run only: it edits no installed file,
-   and a served pin always wins over it.
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-route.py" resolve --route <route> --reviewer <name> --pin "<model>" --capabilities "<caps>" --catalog "<catalog>"
+```
 
-## Dispatching and recording
+- `ok` or `replaced`: dispatch the returned `model` on its `provider_instance`.
+- `provider_unavailable`: skip with the provider's reason. A disabled instance
+  cannot launch any of its listed models.
+- `model_unconfirmed`: look up `search` on the same instance. Rerun with the
+  filtered listing as `<caps>`, the initial `<catalog>`,
+  `--searched <model>` and `--provider-instance <instance>`. Skip if the host
+  cannot establish availability or the helper returns a null `search`.
+- `model_unavailable`: show `requested_model` and `eligible`. Rerun with
+  `--approve <model>` only if the operator selects that replacement for this
+  run. Under `--non-interactive`, only the caller's repeatable
+  `--reviewer-model <reviewer>=<model>` supplies approval. A served pin wins.
+- `model_refused` or `replacement_refused`: the model is excluded by the
+  [reviewer policy](../reviewers/codex.md). Skip and record the reason.
 
-Send the assembled review bundle (including the working-tree diff in `--local`
-mode) as the `task`, or explicitly instruct the child to read only its accessible
-input file. Use a fresh `delegate_task`, `role: "review"`, `isolation: "worktree"`
-and `target: {providerInstanceId, model}` from the resolver. Request a read-only
-review. The terminal verdict rule in SKILL.md step 5 also applies to child replies.
+Send the assembled review input, including the diff for `--local`, and request
+a read-only review. Apply the completion rule in SKILL.md step 5. A provider
+rejection before a child starts is a skip. If the launcher rejects the pin
+with `model_unavailable`, refresh the provider's choices and pass
+`--pin-rejected --provider-instance <instance>` to the resolver. Retry once
+with an explicitly approved eligible model. Record a refused retry as a skip.
 
-A launch error before child creation is a skip unless an approved retry succeeds:
+## Recording the outcome
 
-- `provider_unavailable`: record the provider reason and stop this reviewer.
-- `model_unavailable` for the pin: show the rejected ID and the provider’s available
-  choices. Refresh the catalog for that instance and rerun `resolve` with
-  `--pin-rejected` so a stale listing cannot select the rejected pin again. Retry
-  once with an eligible replacement approved under step 4. If that launch is
-  refused, record its error and stop. A rejected launch never counts as a review.
+Record the route name, requested model, and the model that returned the review.
+Use the completed child's execution metadata when available. On a skip record
+the status and detail and leave the actual model null. Show substitutions on
+the reviewer line, for example `codex: t3, gpt-5.6-terra requested, gpt-6.1-terra ran`.
+See [the run record](recording.md).
 
-Record, per reviewer, on the run record ([`recording.md`](recording.md)):
-
-- `route`: `cli` or `t3`.
-- `requested_model`: what was asked for (the pin, or the override).
-- `model`: the model that **returned** the review, null for any reviewer that did
-  not. Use the completed child’s execution metadata when available; a queued model alone is insufficient. After a replacement say so on the
-  reviewer line (`codex: t3, gpt-5.6-terra requested, gpt-6.1-terra ran`).
-- `reason` on a skip: the helper's `status`, then its `detail`, e.g.
-  `provider_unavailable: Provider instance is disabled.` or
-  `model_unavailable: gpt-5.6-terra is not served on this route`.
-
-Only a reviewer that returned a review counts toward the two-reviewer minimum, and
-a skip for either reason is a skip by configuration ([`status.md`](status.md)).
-`co-review-route.py count --run <run.json>` reports the returned-review count.
-The commit status also uses the failure classifications in `status.md`.
+Only returned reviews count toward the two-reviewer minimum.
+`co-review-route.py count --run <run.json>` reports that count.
+[Commit status](status.md) also accounts for failed or timed-out reviewers.

@@ -42,7 +42,7 @@ list, or every PR there waits on a check that is never posted.
 here: `--remote` (no local agents), `--reviewer-set cheap-single` (the others),
 a reviewer not configured or not installed, a `GATE: skip`, a
 `DISPOSITION: failed class=auth` from `coreview-reviewer-gate.py classify`
-(an auth, policy or entitlement error in the output), a route availability skip ([routes.md](routes.md)), an untrusted custom command, or a bot that was not
+(an auth, policy or entitlement error in the output), a host-managed reviewer skipped before launch ([routes.md](routes.md)), an untrusted custom command, or a bot that was not
 requested (`AWAIT_REVIEW: not-requested`). A skip costs nothing by itself, but
 it does not count towards the two. **A failure** is a reviewer that was
 dispatched and did not finish: it timed out (a CLI reviewer at its 15-minute
