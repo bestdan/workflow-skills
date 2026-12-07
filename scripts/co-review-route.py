@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from agent_host import Provider, resolve_model
-from agent_host_t3 import select_provider
+from agent_host_t3 import matching_providers
 
 # Reviewer -> the T3 driverKind that runs it. A reviewer with no entry has no
 # T3 route unless --provider-instance names one.
@@ -31,18 +31,17 @@ def load_json(path: str, what: str) -> Any:
         raise InputError(f"{what}: cannot read {path}: {exc}") from exc
 
 
-def read_provider(
+def read_providers(
     path: str,
     route: str,
     reviewer: str,
     instance: Optional[str],
-    requested: Optional[str] = None,
-) -> Optional[Provider]:
+) -> list[Provider]:
     data = load_json(path, "capabilities")
     if route == "t3":
-        return select_provider(data, T3_DRIVERS.get(reviewer), instance, requested)
+        return matching_providers(data, T3_DRIVERS.get(reviewer), instance)
     provider = Provider.from_snapshot(data)
-    return provider if instance is None or provider.instance == instance else None
+    return [provider] if instance is None or provider.instance == instance else []
 
 
 def resolve(args: argparse.Namespace) -> int:
@@ -62,39 +61,27 @@ def resolve(args: argparse.Namespace) -> int:
             "detail": "host-managed Grok cannot verify the CLI telemetry and upload protections",
         }
     else:
-        if not args.capabilities:
-            raise InputError(f"--capabilities is required for the {args.route} route")
-        provider = read_provider(
-            args.capabilities,
-            args.route,
-            args.reviewer,
-            args.provider_instance,
-            requested,
-        )
-        catalog = None
-        if args.catalog and provider:
-            catalog = read_provider(
-                args.catalog, args.route, args.reviewer, provider.instance
+        providers = None
+        catalog = []
+        if args.capabilities:
+            providers = read_providers(
+                args.capabilities, args.route, args.reviewer, args.provider_instance
             )
+            if args.catalog:
+                catalog = read_providers(
+                    args.catalog, args.route, args.reviewer, args.provider_instance
+                )
+        elif not args.no_catalog or args.route == "t3":
+            raise InputError(f"--capabilities is required for the {args.route} route")
         result = resolve_model(
             requested,
-            provider,
+            providers,
             approved=args.approve,
             searched=args.searched,
             catalog=catalog,
             pin_rejected=args.pin_rejected,
             excluded=("gpt-5.6-sol",) if args.reviewer == "codex" else (),
         )
-        # During initial discovery the pin may be hidden on any matching account.
-        # Returning an instance here would confine the follow-up to one of them.
-        if (
-            args.route == "t3"
-            and args.provider_instance is None
-            and not args.pin_rejected
-            and result["status"] == "model_unconfirmed"
-            and result.get("search") == requested
-        ):
-            result.pop("provider_instance", None)
     result.update(route=args.route, reviewer=args.reviewer)
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] in ("ok", "replaced") else 3
@@ -144,7 +131,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         required=True,
         help="cli, t3, or a host supplying a normalized provider snapshot",
     )
-    r.add_argument(
+    listing = r.add_mutually_exclusive_group()
+    listing.add_argument(
+        "--no-catalog",
+        action="store_true",
+        help="check a managed host pin before an unverified launch",
+    )
+    listing.add_argument(
         "--capabilities", help="provider snapshot (native catalog on t3), or -"
     )
     r.add_argument(

@@ -97,6 +97,34 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual((code, r["status"], r["model"]), (0, "replaced", REPLACEMENT))
         self.assertEqual(r["requested_model"], PIN)
 
+    def test_unbound_replacement_can_use_a_second_account(self) -> None:
+        caps = {
+            "providers": [
+                codex(["other"], providerInstanceId="first"),
+                codex([REPLACEMENT], providerInstanceId="second"),
+            ]
+        }
+        _, missing = resolve(caps)
+        self.assertEqual(missing["eligible"], ["other", REPLACEMENT])
+        self.assertIsNone(missing.get("provider_instance"))
+        _, approved = resolve(caps, "--approve", REPLACEMENT)
+        self.assertEqual(
+            (approved["status"], approved["provider_instance"], approved["model"]),
+            ("replaced", "second", REPLACEMENT),
+        )
+        _, bound = resolve(
+            caps,
+            "--provider-instance",
+            "first",
+            "--pin-rejected",
+            "--approve",
+            REPLACEMENT,
+        )
+        self.assertEqual(
+            (bound["status"], bound["provider_instance"]),
+            ("model_unavailable", "first"),
+        )
+
     def test_approved_replacement_must_itself_be_served(self) -> None:
         code, r = resolve({"providers": [codex(["other"])]}, "--approve", REPLACEMENT)
         self.assertEqual((code, r["status"]), (3, "model_unavailable"))
@@ -282,7 +310,7 @@ class HostResolutionTests(unittest.TestCase):
 
         model = "gpt-5.6-sol"
         provider = Provider("account", (model,), True)
-        self.assertEqual(resolve_model(model, provider)["model"], model)
+        self.assertEqual(resolve_model(model, [provider])["model"], model)
         _, review = resolve({"providers": [codex([model])]}, pin=model)
         self.assertEqual((review["status"], review["model"]), ("model_refused", None))
 
@@ -406,6 +434,26 @@ class CliAndInputTests(unittest.TestCase):
             ]
         )
         self.assertEqual((r["requested_model"], r["model"]), ("swe-2-max", "swe-2-max"))
+
+    def test_host_without_catalog_checks_policy_before_attempting_the_pin(self) -> None:
+        args = [
+            "resolve",
+            "--route",
+            "editor",
+            "--reviewer",
+            "codex",
+            "--no-catalog",
+            "--approve",
+            REPLACEMENT,
+        ]
+        _, refused = run(args + ["--pin", "gpt-5.6-sol"])
+        self.assertEqual((refused["status"], refused["model"]), ("model_refused", None))
+        _, attempt = run(args + ["--pin", PIN])
+        self.assertEqual((attempt["model"], attempt["verified"]), (PIN, False))
+        _, rejected = run(args + ["--pin", PIN, "--pin-rejected"])
+        self.assertEqual(
+            (rejected["status"], rejected["model"]), ("model_unavailable", None)
+        )
 
     def test_t3_route_needs_capabilities(self) -> None:
         code, r = run(["resolve", "--route", "t3", "--reviewer", "codex", "--pin", PIN])

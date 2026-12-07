@@ -1,9 +1,9 @@
-"""Resolve a model against the capabilities of one dispatch provider."""
+"""Resolve a model against the capabilities of the eligible dispatch providers."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Collection, Optional
+from typing import Any, Collection, Optional, Sequence
 
 
 @dataclass(frozen=True)
@@ -46,47 +46,73 @@ class Provider:
 
 def resolve_model(
     requested: str,
-    provider: Optional[Provider],
+    providers: Optional[Sequence[Provider]],
     *,
     approved: Optional[str] = None,
     excluded: Collection[str] = (),
     searched: Optional[str] = None,
-    catalog: Optional[Provider] = None,
+    catalog: Sequence[Provider] = (),
     pin_rejected: bool = False,
 ) -> dict[str, Any]:
     """Resolve using the current listing. Earlier choices are for display only."""
     out: dict[str, Any] = {"requested_model": requested, "model": None}
-    if provider is None:
+    runnable = {
+        p.instance: p for p in (providers or ()) if p.runnable and not p.disabled
+    }
+    if providers is not None and not runnable:
+        if not providers:
+            return dict(
+                out,
+                status="provider_unavailable",
+                disabled=False,
+                detail="no matching provider instance on this route",
+            )
+        provider = providers[0]
         return dict(
             out,
             status="provider_unavailable",
-            disabled=False,
-            detail="no matching provider instance on this route",
-        )
-    out["provider_instance"] = provider.instance
-    if provider.disabled or not provider.runnable:
-        return dict(
-            out,
-            status="provider_unavailable",
+            provider_instance=provider.instance,
             disabled=provider.disabled,
             detail=provider.detail or "provider unavailable for dispatch",
         )
+    if requested in excluded:
+        return dict(
+            out, status="model_refused", detail=f"{requested} is excluded by the caller"
+        )
+    if providers is None:
+        if pin_rejected:
+            return dict(
+                out,
+                status="model_unavailable",
+                available=[],
+                eligible=[],
+                detail="launcher rejected the pin; supply its available choices before retrying",
+            )
+        return dict(out, status="ok", model=requested, verified=False)
 
-    choices = list(provider.models)
-    if (
-        catalog
-        and catalog.instance == provider.instance
-        and catalog.runnable
-        and not catalog.disabled
-    ):
-        choices = list(dict.fromkeys((*catalog.models, *provider.models)))
+    if len(runnable) == 1:
+        out["provider_instance"] = next(iter(runnable))
+    elif pin_rejected:
+        raise ValueError("a rejected launch needs --provider-instance for the retry")
+
+    # Current listings alone authorize dispatch. The first serving account wins.
+    owners: dict[str, str] = {}
+    for provider in runnable.values():
+        for model in provider.models:
+            owners.setdefault(model, provider.instance)
+    previous_choices = (
+        model
+        for p in catalog
+        if p.instance in runnable and p.runnable and not p.disabled
+        for model in p.models
+    )
+    choices = list(dict.fromkeys((*previous_choices, *owners)))
+    partial = any(p.partial for p in runnable.values())
     out.update(
         available=choices,
         eligible=[m for m in choices if m != requested and m not in excluded],
-        partial=provider.partial,
+        partial=partial,
     )
-
-    partial = provider.partial
 
     def complete_for(term: str) -> bool:
         return not partial and searched in (None, term)
@@ -99,12 +125,10 @@ def resolve_model(
             detail=f"the current listing does not establish whether {term} is served",
         )
 
-    if requested in excluded:
+    if requested in owners and not pin_rejected:
         return dict(
-            out, status="model_refused", detail=f"{requested} is excluded by the caller"
+            out, status="ok", model=requested, provider_instance=owners[requested]
         )
-    if requested in provider.models and not pin_rejected:
-        return dict(out, status="ok", model=requested)
     # A targeted replacement lookup follows confirmed absence of the pin.
     if not (
         pin_rejected
@@ -124,8 +148,10 @@ def resolve_model(
             status="replacement_refused",
             detail=f"{approved} is excluded by the caller",
         )
-    if approved in provider.models:
-        return dict(out, status="replaced", model=approved)
+    if approved in owners:
+        return dict(
+            out, status="replaced", model=approved, provider_instance=owners[approved]
+        )
     if complete_for(approved):
         return dict(
             out,

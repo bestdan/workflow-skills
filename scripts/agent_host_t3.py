@@ -7,21 +7,18 @@ from typing import Any, Optional
 from agent_host import Provider
 
 
-def select_provider(
+def matching_providers(
     data: Any,
     driver: Optional[str],
     instance: Optional[str],
-    requested: Optional[str] = None,
-) -> Optional[Provider]:
+) -> list[Provider]:
     providers = data.get("providers") if isinstance(data, dict) else None
     if not isinstance(providers, list):
         raise ValueError("T3 capabilities require a providers list")
 
     if driver is None and instance is None:
-        return None
-    first_partial = None
-    first_runnable = None
-    first_unavailable = None
+        return []
+    matches = []
     for row in providers:
         if not isinstance(row, dict):
             raise ValueError("expected a T3 provider object")
@@ -45,18 +42,5 @@ def select_provider(
                 "partial": bool(row.get("omittedModels") or data.get("omittedModels")),
             }
         )
-        if provider.runnable and not provider.disabled:
-            if (
-                instance is not None
-                or requested is None
-                or requested in provider.models
-            ):
-                return provider
-            if provider.partial and first_partial is None:
-                first_partial = provider
-            if first_runnable is None:
-                first_runnable = provider
-        elif first_unavailable is None:
-            first_unavailable = provider
-    # A complete miss on one account cannot establish absence on a partial one.
-    return first_partial or first_runnable or first_unavailable
+        matches.append(provider)
+    return matches

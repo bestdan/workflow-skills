@@ -64,7 +64,16 @@ date +%s > "<INPUT>.<run_id>.time"; <the reviewer's line, byte-for-byte>; date +
   killed reviewer can leave a third line (below), and the last one is still the
   moment the wait ended.
 
-**A timed-out reviewer** (the `--non-interactive` 15-minute bound) never
+**For a host-managed child,** record the coordinator time immediately before
+dispatch and when the completed result arrives, the child fails, or the wait
+expires. For `duration_s` use that interval, or the host's request-to-terminal
+timestamps from one clock. If the interval is unavailable, record null. Save
+the completed review text to the reviewer's own output file and run step 5's
+`classify` on it. A launch rejected before child creation is a skip. A child
+that fails records `failed`. At the unattended deadline, stop waiting, request
+cancellation if supported and record `timed-out`. Both carry a null actual model.
+
+**A timed-out CLI reviewer** (the `--non-interactive` 15-minute bound) never
 reaches its end stamp. When you stop waiting and kill it, append the stamp
 yourself, `date +%s >> "<INPUT>.<run_id>.time"`, so its duration is how long it was
 waited on — a lower bound on how long it would have taken. Killing only the

@@ -17,9 +17,12 @@ Other hosts can supply a snapshot of their selected provider directly:
 ```
 
 Optional fields are `disabled`, `detail` (the provider's reason) and `partial`
-(true when more model IDs may exist). A host with no catalog can attempt the
-requested pin through its authorized launcher. Use the provider and choices
-reported by that launch if it rejects the pin.
+(true when more model IDs may exist). For a host without a catalog, run the same resolver
+with `--no-catalog` in place of `--capabilities` and `--catalog` before sending
+review input. An unverified `ok` permits an attempt with the returned pin on
+the chosen host. If the launcher rejects it, use its provider and reported
+choices as the snapshot for the approved retry below. Skip if it supplies no
+eligible choice.
 
 ## Resolving and dispatching a reviewer
 
@@ -31,16 +34,16 @@ catalog-backed routes accept the provider snapshot above.
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-route.py" resolve --route <route> --reviewer <name> --pin "<model>" --capabilities "<caps>" --catalog "<catalog>"
 ```
 
-- `ok` or `replaced`: dispatch the returned `model` on its `provider_instance`.
+- `ok` or `replaced`: dispatch the returned `model` on its `provider_instance` when supplied.
 - `provider_unavailable`: skip with the provider's reason. A disabled instance
   cannot launch any of its listed models.
 - `model_unconfirmed`: skip if `search` is null. Otherwise look up that model and
   rerun with the filtered listing as `<caps>`, the initial `<catalog>` and
   `--searched <model>`. If the result named a `provider_instance`, keep it via
   `--provider-instance <instance>`. An unbound lookup searches all matching accounts.
-- `model_unavailable`: show `requested_model` and `eligible`. Keep the returned provider instance and rerun with
-  `--provider-instance <instance> --approve <model>` only if the operator selects that replacement for this
-  run. Under `--non-interactive`, only the caller's repeatable
+- `model_unavailable`: show `requested_model` and `eligible`. Rerun with `--approve <model>`
+  only if the operator selects that replacement for this run. Include
+  `--provider-instance <instance>` when the result names a bound account. Under `--non-interactive`, only the caller's repeatable
   `--reviewer-model <reviewer>=<model>` supplies approval. A served pin wins.
 - `model_refused` or `replacement_refused`: the model is excluded by the
   [reviewer policy](../reviewers/codex.md). Skip and record the reason.

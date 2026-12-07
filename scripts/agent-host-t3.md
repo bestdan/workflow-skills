@@ -5,14 +5,12 @@ When T3 is the authorized launcher, read the child-task registry with
 catalog. The model picker can show enabled models even when the provider cannot
 start a child task.
 
-[`agent_host_t3.select_provider`](agent_host_t3.py) prefers a runnable instance
-of the requested driver that advertises the pin. If any runnable account has a
-partial listing and none advertises the pin, search for the pin across the driver
-before choosing an account. A complete miss uses the first runnable account.
-An explicit instance keeps lookups and retries bound to that account and its
-mapped driver. The adapter translates the
-instance's constraints, `canRunChildTask`, model IDs and `omittedModels` into
-a [`Provider` snapshot](agent_host.py). Co-review accepts the native payload
+The [T3 adapter](agent_host_t3.py) converts matching driver instances into
+[provider snapshots](agent_host.py). The resolver searches runnable accounts
+for the pin first. After a confirmed miss it offers choices across those
+accounts. Dispatch uses the first account currently advertising the selected
+model. An explicit instance limits the search and any retry to that account.
+Co-review accepts the native payload
 with `--route t3`. It maps reviewer `codex` to driver `codex` and reviewer
 `agy` to `antigravity`. Other drivers require an explicit provider instance.
 
