@@ -93,6 +93,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/references/status.md, co-review-carry.py the same way by
 # the same file, co-review-trial.py, the repo-access trial's entry point, the
 # same way by skills/co-review/SKILL.md once #1768 wires it in,
+# co-review-snapshot.py, the trial's frozen reviewed input, the same way
+# once #1768 wires it in,
 # pr-complexity.py the same way by
 # skills/co-review/references/complexity.md, coreview-reviewer-diff.py, which
 # loads pr-complexity.py, the same way by skills/co-review/SKILL.md step 5,
@@ -122,6 +124,7 @@ CONSUMER_FILES=(
   scripts/co-review-carry.py
   scripts/co-review-trial.py
   scripts/co-review-trial/store.py
+  scripts/co-review-snapshot.py
   scripts/pr-complexity.py
   scripts/coreview-reviewer-diff.py
   scripts/merge-tier.py
