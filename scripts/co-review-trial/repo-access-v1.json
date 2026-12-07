@@ -155,6 +155,7 @@
   "pinned_files": {
     "scripts/co-review-trial.py": null,
     "scripts/co-review-trial/store.py": null,
+    "scripts/co-review-trial/launcher.py": null,
     "scripts/co-review-record.py": null,
     "scripts/co-review-snapshot.py": null,
     "scripts/coreview-conventions.sh": null,

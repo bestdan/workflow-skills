@@ -126,6 +126,7 @@ CONSUMER_FILES=(
   scripts/co-review-carry.py
   scripts/co-review-trial.py
   scripts/co-review-trial/store.py
+  scripts/co-review-trial/launcher.py
   scripts/co-review-snapshot.py
   scripts/co-review-snapshot-reader.py
   scripts/pr-complexity.py

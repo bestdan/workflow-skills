@@ -12,6 +12,7 @@ Usage:
   co-review-trial.py check-key
   co-review-trial.py flush [--detach]
   co-review-trial.py store-check
+  co-review-trial.py launch --pair FILE --capture ID --run-dir DIR
 
 Every subcommand but `store-check` prints exactly one JSON line on stdout and
 exits 0 for yes/open, 1 for no/closed, and 2 on error (bad arguments, or an
@@ -22,9 +23,21 @@ or 1 (WARN); it never exits 2.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
 `eligible` does not evaluate the gate: the skill calls both.
 
-`reserve`, `check-key`, `flush` and `store-check` always read the default
-protocol, `keygen` reads none, and no subcommand takes a command, a working
-directory, an environment or a remote URL from its caller.
+`reserve`, `check-key`, `flush`, `store-check` and `launch` always read the
+default protocol, `keygen` reads none, and no subcommand takes a command, a
+working directory, an environment or a remote URL from its caller.
+
+- `launch` runs both children of one reserved pair, detached (double fork,
+  setsid), and returns at once with {"detached": true, "run_dir"}. FILE holds
+  `reserve`'s output line (or its `pair` object); the pair's reviewer selects
+  the arm builders in ARM_BUILDERS, and --capture names the frozen capture
+  (#1754) the repo child's export is built from. DIR must not exist or be
+  empty; it is created 0700. The run itself, the run-dir files (`diff.done`
+  is the one a caller waits on) and the timing fields are documented in
+  co-review-trial/launcher.py. Child updates go to the outbox, and the
+  detached launcher starts `flush --detach` as it exits. Exit 2 when the
+  pair is malformed or not this trial's, the reviewer has no arm builders
+  yet, or DIR is unusable; nothing is launched or recorded then.
 
 - `reserve` reserves the pair (trial_version, host, run_id, reviewer) in the
   reservation store (co-review-trial/store.py holds its layout), host being
@@ -108,6 +121,9 @@ apart so they cannot distort the historical reviewer scores.
 - T/outbox.lock — flock held while a flush runs, so two flushes never send the
   same file.
 - T/last-flush.log — the last `flush --detach` receipt, overwritten each time.
+- T/children/ — the launcher's per-child workspaces, one random 0700
+  directory each, removed when the run ends; the directory itself is 0300,
+  so a child cannot list it to find its sibling's.
 - T/verification/<reviewer>.json — per-host CLI verification:
   {"trial_version": ..., "reviewer": ..., "cli_version": "<x.y.z>",
   "passed": true}.
@@ -170,6 +186,21 @@ _STORE_SPEC = importlib.util.spec_from_file_location(
 assert _STORE_SPEC is not None and _STORE_SPEC.loader is not None
 store = importlib.util.module_from_spec(_STORE_SPEC)
 _STORE_SPEC.loader.exec_module(store)
+
+_LAUNCHER_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_launcher",
+    Path(__file__).resolve().parent / "co-review-trial" / "launcher.py",
+)
+assert _LAUNCHER_SPEC is not None and _LAUNCHER_SPEC.loader is not None
+launcher = importlib.util.module_from_spec(_LAUNCHER_SPEC)
+# dataclasses resolve a class's module through sys.modules.
+sys.modules[_LAUNCHER_SPEC.name] = launcher
+_LAUNCHER_SPEC.loader.exec_module(launcher)
+
+# Each enrolled reviewer's arm builders, {"diff": Builder, "repo": Builder}
+# (launcher.Builder). Task #1766 registers them; until then `launch` refuses.
+ARM_BUILDERS: Dict[str, Dict[str, Any]] = {}
+CAPTURE_ID_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
 
 
 class TrialError(Exception):
@@ -690,10 +721,10 @@ def _flush_locked(result: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def detach() -> str:
-    """Fork the flush into its own session: "flush" in the detached process,
-    "parent" in the caller, "inline" when fork fails. A new session keeps a
-    kill of the caller's process group from reaching the flush, and the flush
-    holds none of the caller's descriptors."""
+    """Fork into a new session: "detached" in the detached process, "parent"
+    in the caller, "inline" when fork fails. A new session keeps a kill of the
+    caller's process group from reaching the detached work, and it holds none
+    of the caller's descriptors."""
     sys.stdout.flush()
     try:
         pid = os.fork()
@@ -711,7 +742,7 @@ def detach() -> str:
         null = os.open(os.devnull, os.O_RDWR)
         for fd in (0, 1, 2):
             os.dup2(null, fd)
-        return "flush"
+        return "detached"
     except BaseException:
         os._exit(0)
 
@@ -726,7 +757,7 @@ def cmd_flush(args: argparse.Namespace) -> int:
     log = state_root() / "last-flush.log"
     if args.detach:
         role = detach()
-        if role == "flush":
+        if role == "detached":
             try:
                 log.parent.mkdir(parents=True, exist_ok=True)
                 write_receipt(log, flush_outbox())
@@ -889,6 +920,122 @@ def cmd_reserve(args: argparse.Namespace) -> int:
     return RESERVE_EXIT[outcome]
 
 
+# --- launch ------------------------------------------------------------------
+
+
+def load_pair(path: Path, proto: Dict[str, Any]) -> Dict[str, Any]:
+    """The reservation in FILE, checked enough to launch: a pair of this
+    trial, an enrolled reviewer, a slot order over both children and a
+    deadline for each."""
+    data = read_object(path)
+    if data is None:
+        raise TrialError(f"{path}: not found")
+    pair = data.get("pair", data)
+    if not isinstance(pair, dict):
+        raise TrialError(f"{path}: no pair object")
+    pk = pair.get("pair_key")
+    fields = ("trial_version", "host", "run_id", "reviewer")
+    if not isinstance(pk, dict) or set(pk) != set(fields):
+        raise TrialError(f"{path}: pair_key needs exactly {', '.join(fields)}")
+    try:
+        store.make_pair_key(**pk)
+    except store.StoreError as exc:
+        raise TrialError(f"{path}: {exc}")
+    if pk["trial_version"] != proto["trial_version"]:
+        raise TrialError(f"{path}: pair is not from {proto['trial_version']}")
+    if pk["reviewer"] not in proto["reviewers"]:
+        raise TrialError(f"{path}: reviewer {pk['reviewer']!r} is not enrolled")
+    order = pair.get("slot_order")
+    if (
+        not isinstance(order, list)
+        or not all(isinstance(x, str) for x in order)
+        or sorted(order) != sorted(store.CHILDREN)
+    ):
+        raise TrialError(f"{path}: slot_order must order {', '.join(store.CHILDREN)}")
+    children = pair.get("children")
+    for c in store.CHILDREN:
+        deadline = get(children, c, "deadline")
+        try:
+            launcher.parse_deadline(deadline)
+        except launcher.SetupError:
+            raise TrialError(f"{path}: child {c} has no readable deadline")
+    return pair
+
+
+def make_run_dir(path: Path) -> Path:
+    path = path.absolute()
+    try:
+        path.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        try:
+            used = not path.is_dir() or path.is_symlink() or any(path.iterdir())
+        except OSError as exc:
+            raise TrialError(f"{path}: unusable run dir: {exc}")
+        if used:
+            raise TrialError(f"{path}: run dir must not exist or be empty")
+    except OSError as exc:
+        raise TrialError(f"{path}: cannot create: {exc}")
+    try:
+        os.chmod(path, 0o700)
+    except OSError as exc:
+        raise TrialError(f"{path}: unusable run dir: {exc}")
+    return path
+
+
+def spawn_detached_flush() -> None:
+    """Start `flush --detach`; it returns at once and the flush runs on."""
+    subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "flush", "--detach"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+        check=False,
+    )
+
+
+def cmd_launch(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    pair = load_pair(args.pair, proto)
+    reviewer = pair["pair_key"]["reviewer"]
+    builders = ARM_BUILDERS.get(reviewer)
+    if not builders:
+        raise TrialError(f"no arm builders for {reviewer} yet (#1766)")
+    if not CAPTURE_ID_RE.match(args.capture):
+        raise TrialError("--capture must be a capture id")
+    lease_seconds = get(proto, "snapshot_policy", "export_lease_seconds")
+    if type(lease_seconds) is not int or lease_seconds <= 0:
+        raise TrialError("the protocol has no snapshot_policy.export_lease_seconds")
+    run_dir = make_run_dir(args.run_dir)
+    # Create the workspace root before detaching: past the fork a failure
+    # here would leave no launch.json and no .done for the caller to read.
+    workspaces = state_root() / "children"
+    try:
+        launcher.private_workspace_root(workspaces)
+    except OSError as exc:
+        raise TrialError(f"{workspaces}: unusable workspace root: {exc}")
+    exporter = launcher.SnapshotExporter(args.capture, lease_seconds)
+    role = detach()
+    if role == "parent":
+        emit({"detached": True, "run_dir": str(run_dir)})
+        return 0
+    try:
+        launcher.run_pair(
+            pair,
+            run_dir,
+            builders,
+            queue_child_update,
+            spawn_detached_flush,
+            workspaces,
+            exporter=exporter,
+        )
+    finally:
+        if role == "detached":
+            os._exit(0)
+    emit({"detached": False, "run_dir": str(run_dir)})
+    return 0
+
+
 def emit(obj: Dict[str, Any]) -> None:
     print(json.dumps(obj, separators=(",", ":")))
 
@@ -931,6 +1078,12 @@ def build_parser() -> Parser:
 
     p = sub.add_parser("store-check", help="check the store; one /doctor line")
     p.set_defaults(func=cmd_store_check)
+
+    p = sub.add_parser("launch", help="run both children of a reserved pair")
+    p.add_argument("--pair", required=True, type=Path, help="reserve's output")
+    p.add_argument("--capture", required=True, help="the frozen capture id")
+    p.add_argument("--run-dir", required=True, type=Path)
+    p.set_defaults(func=cmd_launch)
 
     p = sub.add_parser("keygen", help="write a new launch-slot key")
     p.set_defaults(func=cmd_keygen)

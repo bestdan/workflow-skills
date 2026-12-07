@@ -6,7 +6,9 @@
 # the script as a subprocess) so eligibility, the enrollment gate and the
 # shipped protocol run under the same `scripts/test-*.sh` gate as the other
 # hermetic tests. Also runs scripts/test_co_review_trial_store.py, the
-# reservation store's tests against a local bare repo.
+# reservation store's tests against a local bare repo, and
+# scripts/test_co_review_trial_launch.py, the pair launcher's tests with fake
+# CLIs.
 #
 # Run directly: bash scripts/test-co-review-trial.sh
 set -uo pipefail
@@ -15,4 +17,5 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 rc=0
 python3 "$ROOT/scripts/test_co_review_trial.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_store.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_launch.py" || rc=1
 exit "$rc"
