@@ -341,10 +341,9 @@ PR ready. If the read fails, treat it as no write access.
 - **PR body:** step 3's evidence (check output, screenshots, artifact paths),
   **how-to-evaluate steps** for any human-judgment item, and, where a merge
   policy exists, the **decision brief** ([`references/decision-brief.md`](references/decision-brief.md)).
-- **Temp files** (the PR body, review inputs, payloads) go in the directory
-  `"${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh"` prints, never a bare name in
-  `/tmp/claude/` or `$TMPDIR`. On a task branch it is already task-scoped, so a
-  parallel worker cannot overwrite your PR body ([#1011](https://github.com/bestdan/workflow-skills/issues/1011)).
+- **Temp files** (the PR body, review inputs, payloads) go in the task-scoped directory `"${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh"` prints, never a bare name in `/tmp/claude/` or `$TMPDIR` ([#1011](https://github.com/bestdan/workflow-skills/issues/1011)).
+- **After every PR body write** (`gh pr create`, `gh pr edit --body-file`, in any step), run `"${CLAUDE_PLUGIN_ROOT}/scripts/pr-closing-check.sh" --pr <n> --repo <owner/name>`, with `--expect <n>` (the issue number) on gh-issue; other handlers pass no `--expect`, so the PR must close nothing. A pass takes about 25s, while GitHub's closing set settles.
+  Exit 1 means the body is crossed or closes a stray issue: fix the body and re-run before going on. Exit 4 (PR unreadable) is no verdict, never a pass: re-run, and report it if it persists. Exit 2 is a bad call: fix the arguments.
 - If the repo's review bots won't run on a **draft** PR, record
   `bot review skipped (draft)` rather than waiting — step 5 falls back to the
   reviewers that can run. Do not request that bot after marking the PR ready
