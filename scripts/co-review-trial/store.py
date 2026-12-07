@@ -99,16 +99,20 @@ AUTHOR = {
     "GIT_COMMITTER_NAME": "co-review-trial",
     "GIT_COMMITTER_EMAIL": "co-review-trial@localhost",
 }
-# A push another host won. Everything else a push or fetch can say is
+# A push another host won. A `[remote rejected]` line is not here: a
+# pre-receive hook or protected branch refuses every retry, so it is an
+# error, not a lost race. Everything else a push or fetch can say is
 # `unreachable`; git_env pins LC_ALL=C so these stay in English.
 REJECTED = (
     "[rejected]",
     "non-fast-forward",
     "fetch first",
-    "remote rejected",
     "cannot lock ref",
     "failed to update ref",
     "failed to lock",
+    # Two first pushes to an empty remote: the loser's ref already exists.
+    "reference already exists",
+    "incorrect old value",
 )
 
 Event = Dict[str, Any]
@@ -316,7 +320,7 @@ def decide_reserve(
     return "new", None, event
 
 
-def _check_data(data: Any) -> Dict[str, Any]:
+def check_data(data: Any) -> Dict[str, Any]:
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -344,7 +348,7 @@ def decide_child_update(
         raise StoreError(f"child must be one of {', '.join(CHILDREN)}")
     if disposition not in RANK:
         raise StoreError(f"unknown disposition {disposition!r}")
-    clean = _check_data(data)
+    clean = check_data(data)
     pair = get_pair(events, pk)
     if pair is None:
         return "rejected", "pair not reserved", None
@@ -467,6 +471,22 @@ class GitStore:
             return False
         return self.config("remote.origin.url") == [self.remote]
 
+    def origin_ok(self) -> bool:
+        """Local git only: the clone exists, its origin is the store remote and
+        no pushurl sends a push elsewhere. The gate's check; no network."""
+        if not self.usable():
+            return False
+        pushurls = self.config("remote.origin.pushurl")
+        return not pushurls or pushurls == [self.remote]
+
+    def ls_remote(self) -> bool:
+        """True when the remote answers `git ls-remote`, False on any failure."""
+        try:
+            proc = self.git("ls-remote", "-q", "--heads", "origin", network=True)
+        except _Unreachable:
+            return False
+        return proc.returncode == 0
+
     def ensure_clone(self) -> None:
         if self.usable():
             return
@@ -564,6 +584,12 @@ class GitStore:
             return True
         if any(m in proc.stderr for m in REJECTED):
             return False
+        if "[remote rejected]" in proc.stderr:
+            # The reason is git's own words about the refusal; the URL is
+            # never in it, and never added here.
+            found = re.search(r"\[remote rejected\][^\n]*?\(([^)\n]*)\)", proc.stderr)
+            reason = found.group(1) if found else "remote rejected"
+            raise StoreError(f"the store remote refused the push: {reason}")
         raise _Unreachable()
 
     # the CAS loop ------------------------------------------------------------------

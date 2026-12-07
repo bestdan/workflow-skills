@@ -10,6 +10,7 @@ set, so the argparse and exit-code wiring is exercised for real.
 import builtins
 import contextlib
 import copy
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -19,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -61,7 +63,17 @@ class TrialCase(unittest.TestCase):
         self.state = self.home / ".claude" / "co-review-trial"
         self.plugin = self.tmp / "plugin"
         for name, patch in (
-            ("HOME", mock.patch.dict(os.environ, {"HOME": str(self.home)})),
+            (
+                "HOME",
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "HOME": str(self.home),
+                        "GIT_CONFIG_GLOBAL": "/dev/null",
+                        "GIT_CONFIG_NOSYSTEM": "1",
+                    },
+                ),
+            ),
             ("PLUGIN_ROOT", mock.patch.object(trial, "PLUGIN_ROOT", self.plugin)),
         ):
             patch.start()
@@ -105,6 +117,9 @@ class TrialCase(unittest.TestCase):
             },
         )
         write(self.state / "hmac.key", KEY)
+        # The gate wants a clone of the store remote; a bare repo whose origin
+        # is REMOTE is enough, since `gate` never touches the network.
+        self.make_clone(REMOTE)
         write(
             self.state / "verification" / "codex.json",
             {
@@ -117,6 +132,17 @@ class TrialCase(unittest.TestCase):
         write(
             self.state / "permissions" / "codex.json",
             {"trial_version": VERSION, "reviewer": "codex", "passed": True},
+        )
+
+    def make_clone(self, remote):
+        clone = self.state / "store-clone"
+        clone.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "init", "-q", "--bare", str(clone)], check=True, capture_output=True
+        )
+        subprocess.run(
+            ["git", f"--git-dir={clone}", "config", "remote.origin.url", remote],
+            check=True,
         )
 
     def save_protocol(self):
@@ -411,7 +437,12 @@ class GateTests(TrialCase):
                 code, out = self.gate()
                 self.assertEqual(code, 1)
                 self.assertEqual(out["gate"], "closed")
-                self.assertEqual(out["missing"], [missing])
+                # The store record needs a matching key too, so a bad key
+                # closes both records.
+                expected = (
+                    ["store", missing] if missing == "key_commitment" else [missing]
+                )
+                self.assertEqual(out["missing"], expected)
 
     def test_null_pin_never_runs_the_cli(self):
         self.proto["cli"]["codex"]["version"] = None
@@ -686,7 +717,7 @@ class KeyTests(TrialCase):
         self.assertEqual(spy.call_count, 1)
         with mock.patch.object(trial, "key_status", return_value="mismatch"):
             code, out = self.gate()
-        self.assertEqual((code, out["missing"]), (1, ["key_commitment"]))
+        self.assertEqual((code, out["missing"]), (1, ["store", "key_commitment"]))
 
 
 class ReserveCliTests(TrialCase):
@@ -818,6 +849,373 @@ class ReserveCliTests(TrialCase):
                 self.assertEqual(code, 2)
                 self.assertIn("error", out)
                 os.environ.pop("CO_REVIEW_LEDGER_REMOTE", None)
+
+
+class StoreGateTests(TrialCase):
+    def missing(self):
+        return self.gate()[1]["missing"]
+
+    def clone_config(self, *args):
+        subprocess.run(
+            ["git", f"--git-dir={self.state / 'store-clone'}", "config", *args],
+            check=True,
+        )
+
+    def test_present_when_clone_and_key_hold(self):
+        self.assertEqual(self.missing(), [])
+
+    def test_closed_when_the_clone_origin_differs(self):
+        self.clone_config("remote.origin.url", "ssh://other.example/x")
+        self.assertEqual(self.missing(), ["store"])
+
+    def test_closed_when_a_pushurl_differs(self):
+        self.clone_config("remote.origin.pushurl", "ssh://other.example/x")
+        self.assertEqual(self.missing(), ["store"])
+        self.clone_config("remote.origin.pushurl", REMOTE)
+        self.assertEqual(self.missing(), [])
+
+    def test_closed_when_the_clone_is_absent(self):
+        shutil.rmtree(self.state / "store-clone")
+        self.assertEqual(self.missing(), ["store"])
+
+    def test_closed_when_the_key_does_not_match(self):
+        write(self.state / "hmac.key", b"another key")
+        self.assertEqual(self.missing(), ["store", "key_commitment"])
+
+
+class StoreCheckTests(TrialCase):
+    def setUp(self):
+        super().setUp()
+        self.remote = str(self.tmp / "store.git")
+        patch = mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("CO_REVIEW_LEDGER_REMOTE", None)
+        subprocess.run(
+            ["git", "init", "-q", "--bare", self.remote],
+            check=True,
+            capture_output=True,
+        )
+        # Start from a host that has never run store-check.
+        shutil.rmtree(self.state / "store-clone")
+        (self.state / "store.json").unlink()
+        self.proto["reservation_store"]["remote"] = self.remote
+        self.save_protocol()
+
+    def check(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = trial.main(["store-check"])
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertNotIn(self.remote, lines[0])
+        return code, lines[0]
+
+    def test_pass_writes_the_record_and_opens_the_store_gate(self):
+        code, line = self.check()
+        self.assertEqual(code, 0, line)
+        self.assertEqual(
+            line,
+            "PASS  co-review trial store — remote reachable, key matches, outbox 0 queued",
+        )
+        record = json.loads((self.state / "store.json").read_text())
+        self.assertEqual(
+            (record["trial_version"], record["remote"], record["reachable"]),
+            (VERSION, self.remote, True),
+        )
+        self.assertRegex(record["checked_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(self.gate()[1]["missing"], [])
+
+    def test_unreachable_remote_warns_and_records_it(self):
+        self.proto["reservation_store"]["remote"] = str(self.tmp / "missing.git")
+        self.save_protocol()
+        code, line = self.check()
+        self.assertEqual(code, 1)
+        self.assertTrue(line.startswith("WARN  co-review trial store — "), line)
+        self.assertIn("remote unreachable", line)
+        record = json.loads((self.state / "store.json").read_text())
+        self.assertIs(record["reachable"], False)
+        self.assertIn("store", self.gate()[1]["missing"])
+
+    def test_remote_unset_is_a_pass_that_writes_nothing(self):
+        self.proto["reservation_store"]["remote"] = None
+        self.save_protocol()
+        code, line = self.check()
+        self.assertEqual(
+            (code, line),
+            (0, "PASS  co-review trial store — off (reservation_store.remote unset)"),
+        )
+        self.assertFalse((self.state / "store.json").exists())
+
+    def test_key_mismatch_warns(self):
+        write(self.state / "hmac.key", b"another key")
+        code, line = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("launch-slot key: mismatch", line)
+        self.assertIn("outbox 0 queued", line)
+
+    def test_ledger_remote_must_be_distinct(self):
+        with mock.patch.dict(os.environ, {"CO_REVIEW_LEDGER_REMOTE": self.remote}):
+            code, line = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("distinct", line)
+        self.assertIs(
+            json.loads((self.state / "store.json").read_text())["reachable"], False
+        )
+
+    def test_a_queued_update_on_a_reachable_remote_warns(self):
+        trial.queue_child_update(PK, "diff", "launched")
+        code, line = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("outbox 1 queued", line)
+        self.assertIn("co-review-trial.py flush", line)
+
+
+PK = {
+    "trial_version": VERSION,
+    "host": "host-a",
+    "run_id": "run-1",
+    "reviewer": "codex",
+}
+
+
+class LocalRemoteCase(TrialCase):
+    """A bare local store remote, CO_REVIEW_HOST pinned, protocol patched."""
+
+    def setUp(self):
+        super().setUp()
+        self.remote = str(self.tmp / "store.git")
+        for patch in (
+            mock.patch.dict(os.environ, {"CO_REVIEW_HOST": "host-a"}),
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("CO_REVIEW_LEDGER_REMOTE", None)
+        subprocess.run(
+            ["git", "init", "-q", "--bare", self.remote],
+            check=True,
+            capture_output=True,
+        )
+        self.proto["reservation_store"]["remote"] = self.remote
+        self.save_protocol()
+
+    def reserve(self, run_id="run-1"):
+        return self.run_main(
+            "reserve", "--reviewer", "codex", "--run-id", run_id,
+            "--capture-digest", "ab" * 32,
+        )  # fmt: skip
+
+
+class OutboxTests(LocalRemoteCase):
+    def setUp(self):
+        super().setUp()
+        self.moved = str(self.tmp / "moved.git")
+        self.box = self.state / "outbox"
+
+    def flush(self):
+        return self.run_main("flush")
+
+    def remote_git(self, *args):
+        return subprocess.run(
+            ["git", f"--git-dir={self.remote}", *args], capture_output=True, text=True
+        ).stdout
+
+    def remote_events(self):
+        text = self.remote_git("show", f"main:pairs/{VERSION}/codex.jsonl")
+        return [json.loads(line) for line in text.splitlines()]
+
+    def remote_commits(self):
+        return int(self.remote_git("rev-list", "--count", "main"))
+
+    def queued(self):
+        return sorted(p.name for p in self.box.glob("*.json"))
+
+    def test_updates_queued_while_unreachable_flush_in_order_exactly_once(self):
+        self.assertEqual(self.reserve()[0], 0)
+        os.rename(self.remote, self.moved)
+        trial.queue_child_update(PK, "diff", "launched")
+        trial.queue_child_update(PK, "diff", "ran", {"findings": 3})
+        trial.queue_child_update(PK, "repo", "launched")
+        names = self.queued()
+        self.assertEqual(len(names), 3)
+        self.assertEqual(trial.outbox_depth(), 3)
+
+        code, out = self.flush()
+        self.assertEqual(
+            (code, out["outcome"], out["remaining"]), (3, "unreachable", 3)
+        )
+        self.assertEqual(self.queued(), names)
+
+        os.rename(self.moved, self.remote)
+        code, out = self.flush()
+        self.assertEqual((code, out["outcome"], out["flushed"]), (0, "flushed", 3))
+        self.assertEqual(self.queued(), [])
+        children = [e for e in self.remote_events() if e["type"] == "child"]
+        self.assertEqual(
+            [(e["child"], e["disposition"]) for e in children],
+            [("diff", "launched"), ("diff", "ran"), ("repo", "launched")],
+        )
+        self.assertEqual(children[1]["data"], {"findings": 3})
+
+        commits = self.remote_commits()
+        code, out = self.flush()
+        self.assertEqual((code, out["outcome"], out["flushed"]), (0, "flushed", 0))
+        self.assertEqual(self.remote_commits(), commits)
+
+    def test_a_rejected_update_is_set_aside_and_does_not_block(self):
+        self.assertEqual(self.reserve()[0], 0)
+        trial.queue_child_update(PK, "diff", "ran")
+        trial.queue_child_update(PK, "diff", "launched")  # backward: rejected
+        trial.queue_child_update(dict(PK, run_id="never-reserved"), "diff", "ran")
+        trial.queue_child_update(PK, "repo", "launched")
+        (self.box / "00000000000000000000-1-0000.json").write_text("{not json")
+        code, out = self.flush()
+        self.assertEqual(
+            (code, out["outcome"], out["flushed"], out["rejected"]),
+            (0, "flushed", 2, 3),
+        )
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(len(list((self.box / "rejected").glob("*.json"))), 3)
+        self.assertEqual(trial.rejected_depth(), 3)
+        children = [e for e in self.remote_events() if e["type"] == "child"]
+        self.assertEqual(len(children), 2)
+
+    def test_dead_letters_and_temp_files_do_not_count_as_queued(self):
+        (self.box / "rejected").mkdir(parents=True)
+        (self.box / "rejected" / "x.json").write_text("{}")
+        (self.box / ".half.json.tmp").write_text("{}")
+        self.assertEqual(trial.outbox_depth(), 0)
+
+    def test_reserve_flushes_a_nonempty_outbox_first(self):
+        self.assertEqual(self.reserve()[0], 0)
+        trial.queue_child_update(PK, "diff", "launched")
+        self.assertEqual(self.reserve("run-2")[0], 0)
+        self.assertEqual(self.queued(), [])
+        kinds = [(e["type"], e["pair_key"]["run_id"]) for e in self.remote_events()]
+        self.assertEqual(
+            kinds, [("reserve", "run-1"), ("child", "run-1"), ("reserve", "run-2")]
+        )
+
+    def test_a_flush_problem_never_changes_the_reserve_outcome(self):
+        trial.queue_child_update(PK, "diff", "launched")
+        with mock.patch.object(trial, "flush_outbox", side_effect=RuntimeError("boom")):
+            code, out = self.reserve()
+        self.assertEqual((code, out["outcome"]), (0, "reserved"))
+
+    def test_reserve_against_an_unreachable_remote_queues_nothing(self):
+        self.proto["reservation_store"]["remote"] = str(self.tmp / "missing.git")
+        self.save_protocol()
+        code, out = self.reserve()
+        self.assertEqual((code, out["outcome"]), (3, "unreachable"))
+        self.assertFalse(self.box.exists() and any(self.box.iterdir()))
+
+    def test_queue_child_update_rejects_bad_input(self):
+        bad = [
+            (dict(PK, run_id="../x"), "diff", "launched", None),
+            ({"host": "h"}, "diff", "launched", None),
+            (PK, "other", "launched", None),
+            (PK, "diff", "sideways", None),
+            (PK, "diff", "ran", {"Bad Key": 1}),
+            (PK, "diff", "ran", {"k": [1]}),
+        ]
+        for pk, child, disposition, data in bad:
+            with self.subTest(child=child, disposition=disposition, data=data):
+                with self.assertRaises(trial.TrialError):
+                    trial.queue_child_update(pk, child, disposition, data)
+        self.assertEqual(trial.outbox_depth(), 0)
+
+    def test_queued_file_is_private_and_complete(self):
+        path = trial.queue_child_update(PK, "diff", "ran", {"n": 1})
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        rec = json.loads(path.read_text())
+        self.assertEqual(
+            (rec["pair_key"], rec["child"], rec["disposition"], rec["data"]),
+            (PK, "diff", "ran", {"n": 1}),
+        )
+        self.assertIn("queued_at", rec)
+        self.assertRegex(path.name, r"^\d{20}-\d+-[0-9a-f]{4}\.json$")
+
+    def test_a_held_outbox_lock_is_contended_and_touches_nothing(self):
+        trial.queue_child_update(PK, "diff", "launched")
+        with (self.state / "outbox.lock").open("a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with mock.patch.object(trial, "OUTBOX_LOCK_WAIT_SECONDS", 0.1):
+                code, out = self.flush()
+        self.assertEqual((code, out["outcome"]), (4, "contended"))
+        self.assertEqual(len(self.queued()), 1)
+
+    def test_flush_with_no_remote_is_an_error(self):
+        trial.queue_child_update(PK, "diff", "launched")
+        self.proto["reservation_store"]["remote"] = None
+        self.save_protocol()
+        code, out = self.flush()
+        self.assertEqual((code, out["outcome"]), (2, "error"))
+        self.assertEqual(len(self.queued()), 1)
+
+    def test_detached_flush_returns_at_once_and_leaves_a_receipt(self):
+        self.assertEqual(self.reserve()[0], 0)
+        trial.queue_child_update(PK, "diff", "launched")
+        # The subprocess reads the shipped protocol, so point it at ours.
+        script = self.tmp / "scripts" / "co-review-trial.py"
+        shutil.copytree(
+            SCRIPT.parent / "co-review-trial", script.parent / "co-review-trial"
+        )
+        shutil.copy(SCRIPT, script)
+        shutil.copy(
+            self.protocol_path,
+            script.parent / "co-review-trial" / "repo-access-v1.json",
+        )
+        env = dict(os.environ, HOME=str(self.home))
+        started = time.monotonic()
+        proc = subprocess.run(
+            [sys.executable, str(script), "flush", "--detach"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertLess(time.monotonic() - started, 10)
+        out = json.loads(proc.stdout)
+        self.assertIs(out["detached"], True)
+        log = Path(out["log"])
+        self.assertEqual(log, self.state / "last-flush.log")
+        deadline = time.monotonic() + 10
+        while not log.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        receipt = json.loads(log.read_text())
+        self.assertEqual((receipt["outcome"], receipt["flushed"]), ("flushed", 1))
+
+
+class PermanentRefusalTests(LocalRemoteCase):
+    def test_a_pre_receive_refusal_exits_2_not_4(self):
+        hook = Path(self.remote) / "hooks" / "pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        sleeps: list[float] = []
+        real = trial.store.GitStore.__init__
+
+        def init(gs, *a, **kw):
+            real(gs, *a, **kw)
+            gs.sleep = sleeps.append
+
+        with mock.patch.object(trial.store.GitStore, "__init__", init):
+            code, out = self.reserve()
+        self.assertEqual(code, 2)
+        self.assertIn("refused", out["error"])
+        self.assertNotIn(self.remote, out["error"])
+        self.assertEqual(sleeps, [])
+
+    def test_a_remote_rejected_push_exits_2(self):
+        def push(gs, sha):
+            raise trial.store.StoreError("the store remote refused the push: x")
+
+        with mock.patch.object(trial.store.GitStore, "push", push):
+            code, out = self.reserve()
+        self.assertEqual(code, 2)
+        self.assertIn("refused", out["error"])
 
 
 class SubprocessTests(unittest.TestCase):
