@@ -155,6 +155,10 @@ files between the write and the call.
 - Every other GitHub author is a human: `{"kind": "human"}`, with no name. The
   script records only that a human corroborated a finding, and drops a finding
   only humans raised.
+- `context` is optional: the access the reviewer was actually offered, `"diff"`,
+  `"repo"`, or `null` for unknown or never dispatched. Any other value fails
+  the call. Leave it out when you have nothing to say. Finding rows gain a
+  `source_contexts` object only when some source carries it.
 
 **`<run_id>.findings.json`** is the reconciler's JSON array exactly as it
 returned it. Don't edit a verdict or a `sources` list to get it past the
@@ -227,6 +231,13 @@ script: a rejected finding stays unrecorded, and the warning says why.
   `command` is the reviewer's own dispatch tail as it ran, never the assembly
   segments. The script fills in `host` itself: the hostname, or
   `CO_REVIEW_HOST` when set, for machines that share a hostname.
+- Readiness, all optional and `null` when unstamped. A reviewer's `ready_at` is
+  epoch seconds (a float is allowed) on this session's clock when its result
+  became available or its wait ended in failure or timeout, your own review
+  included: one `date +%s` at that moment. `ready_disposition` says which:
+  `ran`, `failed` or `timed-out`. A skipped reviewer has neither. The run-level
+  `prereqs_ready_at` is one `date +%s` when the non-review inputs to
+  reconciliation were ready.
 
 Leave out anything about scores or past runs. The metadata describes this run
 only.
