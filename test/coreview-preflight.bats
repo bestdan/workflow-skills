@@ -110,10 +110,10 @@ STUB
 
 @test "default foreign: unattended passes --no-add and hard-errors on enter-path" {
   sib preflight-cwd 1 "CWD: foreign ref=feat worktree=/wt cwd=/w"
-  sib reach-pr-branch 0 'ROUTE: enter-path path="/elsewhere/feat" ref=feat'
+  sib reach-pr-branch 0 'ROUTE: enter-path path="/elsewhere/my feat" ref=feat'
   default --non-interactive
   assert_failure 4
-  assert_line 'PREFLIGHT: action=hard-error mode=default reason=route-enter-path log="foreign: feat is checked out at /elsewhere/feat; re-run /co-review from there"'
+  assert_line 'PREFLIGHT: action=hard-error mode=default reason=route-enter-path log="foreign: feat is checked out at /elsewhere/my feat; re-run /co-review from there"'
   run cat "$CALLS"
   assert_line 'reach-pr-branch --ref feat --no-add'
 }
@@ -209,6 +209,13 @@ STUB
   preflight --mode default --head 'fe"at' --base main --after-route
   assert_failure 1
   assert_line 'PREFLIGHT: action=stop mode=default reason=cwd-not-reached log="foreign: the tree entered is still not on fe\"at"'
+}
+
+@test "a backslash in the log text is escaped" {
+  sib preflight-cwd 1 'CWD: foreign ref=fe\at worktree=/wt cwd=/w'
+  preflight --mode default --head 'fe\at' --base main --after-route
+  assert_failure 1
+  assert_line 'PREFLIGHT: action=stop mode=default reason=cwd-not-reached log="foreign: the tree entered is still not on fe\\at"'
 }
 
 @test "usage errors exit 2" {

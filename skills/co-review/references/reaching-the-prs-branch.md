@@ -53,8 +53,9 @@ enter and nobody would remove. Every other `none` stops the run; the reasons
 are listed in `scripts/reach-pr-branch.sh`'s header.
 
 Every route ends by re-running the pre-flights with `--after-route`, which
-stops on any working-directory verdict but `ok`. The re-run catches a harness without the hook, where `EnterWorktree` with `name`
-cuts a new branch rather than attaching this one. It also catches an
+stops on any working-directory verdict but `ok`. The re-run catches a harness
+without the hook, where `EnterWorktree` with `name` cuts a new branch rather
+than attaching this one. It also catches an
 `EnterWorktree` call that refused, for example a `name` call from a session
 already in a worktree session.
 
