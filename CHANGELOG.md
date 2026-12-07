@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.260.1] - 2026-12-07
+
+### Fixes
+
+- run the codex reviewer from a neutral cwd [#1618] (#1783) (2a9a4d87)
+
 ## [2.260.0] - 2026-12-07
 
 ### Features
