@@ -111,12 +111,12 @@ AGY_POINTER = (
 )
 AGY_REPO_POINTER = (
     "Your entire input is the file at <INPUT> (a review rubric followed by a "
-    "diff). Read that file and review ONLY it. The directory <EXPORT> holds a "
-    "read-only snapshot of the reviewed repository: you may read files under "
-    "it, but only to check a premise the diff relies on. Do NOT explore any "
-    "other file, run commands, or retrieve any prior conversation or memory. "
-    "If that file is missing or empty, output exactly NO INPUT and stop. "
-    "Output findings as file:line, the issue, and a suggested fix. Read only."
+    "diff). Review ONLY that file, plus files under <EXPORT>, a read-only "
+    "snapshot of the reviewed repository, and read those only to check a "
+    "premise the diff relies on. Do NOT explore any other file, run commands, "
+    "or retrieve any prior conversation or memory. If that file is missing or "
+    "empty, output exactly NO INPUT and stop. Output findings as file:line, "
+    "the issue, and a suggested fix. Read only."
 )
 
 
