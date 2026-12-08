@@ -2,8 +2,7 @@
 
 Rationale for how the Linear handlers share their GraphQL-fast-path / MCP-floor
 plumbing. This is the **why**; the operational **how** lives in the handler files
-themselves (linked below). Written after the PRE-590 `linear_shared_scan` refactor
-(PRs up to #256).
+themselves (linked below).
 
 ## The problem it solved
 
@@ -38,7 +37,8 @@ The gate owns **only what is identical across all consumers**:
 each consumer's **fast-path eligibility** (which searches attempt the fast path)
 or **fallback granularity** (what unit falls to the floor). Those genuinely differ,
 and folding them into the shared block would silently misdescribe real behavior —
-which is exactly the bug co-review caught on #256 before merge. Keep them local:
+which is exactly the bug a review caught when the shared block was first written.
+Keep them local:
 
 - **`linear-claim.md` (ranked claim search)** — only the ranked search attempts the
   fast path; the direct-identifier path always stays on MCP; a scope the fast path
@@ -95,7 +95,7 @@ restating it — the way row 1 already delegates wholesale to `linear-sweep-comp
 open PR discoverable _solely_ by `[<id>]` title-match or `branchName` is
 deliberately missed until that scope floors. This _differs_ from
 `linear-sweep-complete.md`'s fast path, which still applies the title/branch
-fallbacks. The #256 refactor preserved row 2's behavior rather than silently
+fallbacks. The shared scan preserved row 2's behavior rather than silently
 aligning it to sweep — noted here so a future maintainer doesn't "fix" the
 apparent inconsistency without realizing it's intentional (or, if they do want to
 align them, does so as a deliberate behavioral change).

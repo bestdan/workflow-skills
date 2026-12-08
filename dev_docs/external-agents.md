@@ -1,9 +1,9 @@
 # Calling external CLI agents (codex, agy, …) from a workflow
 
 _A reliable pattern for invoking a second AI agent — `codex exec`, `agy`, or any
-CLI reviewer — from inside a Claude Code workflow. Written after a PRE-83 design
-review where a foreground `codex exec` call hung to the Bash tool's 7-minute
-ceiling and lost its output because everything was routed through `$TMPDIR`._
+CLI reviewer — from inside a Claude Code workflow. The failure it guards against:
+a foreground `codex exec` call that hangs to the Bash tool's 7-minute ceiling
+and loses its output because everything was routed through `$TMPDIR`._
 
 ---
 
@@ -35,7 +35,7 @@ Use the directory `scripts/work-tmp.sh` prints (`WT = $(scripts/work-tmp.sh)`:
 prompt, the output, and the log. It is scoped to the branch, so parallel
 workers on different branches cannot overwrite each other's files; the session
 scratchpad is shared by every worker in one session, which is exactly that
-failure ([#1011](https://github.com/bestdan/workflow-skills/issues/1011)). Two
+failure. Two
 runs on one branch still need distinct names (a run id in the file name).
 
 ```bash
@@ -130,9 +130,8 @@ command string, so its exact-match permission rule must be updated in lockstep).
 
 ## Open question: a `run-codex` wrapper?
 
-The PRE-83 task asked whether this should become a reusable skill/wrapper that
-standardizes the work-tmp paths, backgrounding, and timeout rather than living
-as documentation. For now it's documentation — the pattern is short and the only
+Should this become a reusable skill/wrapper that standardizes the work-tmp paths, backgrounding, and timeout rather than living
+as documentation? For now it's documentation — the pattern is short and the only
 in-repo consumer (co-review) has bespoke, permission-sensitive invocation needs
 that a generic wrapper would fight. Revisit if a second workflow starts calling
 external agents and would benefit from a shared helper.

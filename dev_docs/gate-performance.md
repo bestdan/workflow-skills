@@ -74,7 +74,7 @@ A lexical `$NAME` scan misses two classes of coupling:
 Four guarantees are structural rather than ordinary tests, and any further
 resharding has to keep them:
 
-- **The caller-repo snapshot/assert bracket (PRE-618).** The suite drives real
+- **The caller-repo snapshot/assert bracket.** The suite drives real
   git-mutating fixtures, some deliberately in a dir that is not its own repo, so
   git walks upward and can reach the caller's. Search for
   `# --- Caller-repo safety snapshot` in the prelude and
@@ -108,8 +108,8 @@ resharding has to keep them:
   a split balanced only on Linux is not balanced. They are all in the `profile`
   part.
 
-CI runs the suite on macOS as a second job (`Host-sensitive suites (macOS)`,
-added in #360) with `SO_TEST_REQUIRE_SEATBELT=1`, so zero skips there is
+CI runs the suite on macOS as a second job (`Host-sensitive suites (macOS)`)
+with `SO_TEST_REQUIRE_SEATBELT=1`, so zero skips there is
 enforced rather than hoped for.
 
 ## ShellCheck's cost is superlinear in file length
@@ -227,7 +227,7 @@ changes:
   than a second `python3`.
 
 Applied to `guard-pinned-branch`, `guard-foreign-worktree` and
-`worktree-create-hook` (#1505), that took the full gate from a median of 182s to
+`worktree-create-hook`, that took the full gate from a median of 182s to
 173s ([record](research/2026-11-12-bats-process-starts.md)).
 
 What would buy something next: **splitting the slowest files**, on machines
@@ -236,8 +236,8 @@ the gate there first.
 
 Four things that look promising do not pay on the laptop:
 
-- **More bats files converted.** After #1505, the next two heaviest files took
-  the fixture move (#1509; neither builds hook payloads) and cut about 240 of their processes and 4.4
+- **More bats files converted.** After those three, the next two heaviest files
+  took the fixture move (neither builds hook payloads) and cut about 240 of their processes and 4.4
   CPU-seconds, under 1% of the gate's CPU, which an interleaved full-gate A/B
   could not tell apart from noise. What is left in them is the scripts under
   test doing their work
@@ -248,12 +248,13 @@ Four things that look promising do not pay on the laptop:
   ([record](research/2026-11-12-gate-process-start-ceiling.md)), but the cost is
   `spawn-orchestrator.sh` doing real work. A trace found no hotspot, and the one
   test-side change found saves about 3 CPU-seconds.
-- **Capping concurrency (#1498).** Nine jobs at a time made the gate slower and
-  cut its CPU by only about 4%. No cap ships; the gate runs at lower priority
-  instead ([above](#does-adding-concurrency-help)).
-- **Batching `research-spike.py` calls (#1497).** That harness is about 3% of
-  the gate's CPU, most of it interpreter startup that batching would only
-  partly remove.
+- **Capping concurrency.** Nine jobs at a time made the gate slower and cut its
+  CPU by only about 4%. No cap ships; the gate runs at lower priority instead
+  ([above](#does-adding-concurrency-help),
+  [record](research/2026-11-12-gate-process-start-ceiling.md)).
+- **Batching `research-spike.py` calls.** That harness is about 3% of the
+  gate's CPU, most of it interpreter startup that batching would only partly
+  remove ([record](research/2026-11-12-gate-process-start-ceiling.md)).
 
 ## Skipping an unchanged tree
 

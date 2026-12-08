@@ -95,9 +95,7 @@ consumer of the same rules `/promote-tasks` and `/add-task` use:
   and writes in groups of at most 5 (the bound from the batch-writes incident
   in `jira-promote.md` step 5).
 - **An epic is the default scope, and `--wide` widens it.** The calibration
-  run on a 30-ticket epic on a real Jira site
-  ([#1522](https://github.com/bestdan/workflow-skills/issues/1522), record in
-  PR [#1560](https://github.com/bestdan/workflow-skills/pull/1560)) cost about
+  run on a 30-ticket epic on a real Jira site (2026-11-16) cost about
   440k judge tokens, so the whole backlog of about 400 tickets would cost about
   6M. A wider scope has to be asked for, and the handler refuses it before its
   first tracker read.
