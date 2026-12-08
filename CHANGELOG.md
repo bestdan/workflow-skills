@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.268.0] - 2026-12-08
+
+### Features
+
+- build codex and agy trial arms and grant the launcher [#1766] (#1798) (913bc0f4)
+
 ## [2.267.0] - 2026-12-07
 
 ### Features
