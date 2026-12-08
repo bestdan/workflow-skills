@@ -80,12 +80,17 @@ def in_scope(path: str) -> bool:
 
 # Each pattern yields (canonical ref, matched text). The canonical form keys
 # the index, so `#12`, `PR 12` and `issue #12` are one entry per file, and a
-# GitHub URL keys as `owner/repo#N`.
+# GitHub URL keys as `owner/repo#N`. A milestone shares no number space with
+# issues and PRs, so it keys as `owner/repo/milestone#N` (`milestone#N` when
+# relative).
 _URL_RE = re.compile(
-    r"github\.com/(?P<repo>[\w.-]+/[\w.-]+)/(?:pull|pulls|issues|milestone)/(?P<num>\d+)"
+    r"github\.com/(?P<repo>[\w.-]+/[\w.-]+)/(?P<kind>pull|pulls|issues|milestone)/(?P<num>\d+)"
 )
-# Relative `../pull/12`-style links, with no host in front.
-_REL_URL_RE = re.compile(r"(?<!\w)/(?:pull|issues|milestone)/(?P<num>\d+)(?![\w-])")
+# A host-less `/pull/N`, `/issues/N` or `/milestone/N` path segment not glued to
+# a word: `../pull/12`, `(https://…/pull/188)`, but not `docs/issues/12`.
+_REL_URL_RE = re.compile(
+    r"(?<!\w)/(?P<kind>pull|issues|milestone)/(?P<num>\d+)(?![\w-])"
+)
 _REPO_HASH_RE = re.compile(
     r"(?<![\w./-])(?P<repo>[A-Za-z0-9][\w.-]*/[\w.-]+)#(?P<num>\d+)(?![\w-])"
 )
@@ -113,6 +118,10 @@ class Hit:
     text: str
 
 
+def _milestone(m: re.Match[str]) -> str:
+    return "/milestone" if m["kind"] == "milestone" else ""
+
+
 def find_refs(text: str) -> list[tuple[int, str, str]]:
     """(line number, canonical ref, matched text) for every reference.
 
@@ -130,9 +139,9 @@ def find_refs(text: str) -> list[tuple[int, str, str]]:
             out.append((lineno, ref, line[s:e]))
 
         for m in _URL_RE.finditer(line):
-            take(m, f"{m['repo']}#{m['num']}")
+            take(m, f"{m['repo']}{_milestone(m)}#{m['num']}")
         for m in _REL_URL_RE.finditer(line):
-            take(m, f"#{m['num']}")
+            take(m, f"{_milestone(m).lstrip('/')}#{m['num']}")
         for m in _REPO_HASH_RE.finditer(line):
             take(m, f"{m['repo']}#{m['num']}")
         for m in _FINDING_RE.finditer(line):
@@ -332,6 +341,8 @@ def main(argv: list[str] | None = None) -> int:
     entries, problems = read_index(index)
 
     if args.write_index:
+        for problem in problems:
+            print(f"check-prose-refs: dropped {problem}", file=sys.stderr)
         write_atomic(index, render_index(hits, entries))
         todo = sum(1 for e in read_index(index)[0] if e.reason == "TODO")
         print(f"check-prose-refs: wrote {INDEX_REL}; {todo} entr(y/ies) need a reason")

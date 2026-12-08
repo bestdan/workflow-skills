@@ -49,15 +49,23 @@ class DetectionTest(unittest.TestCase):
         self.assertEqual(refs("PRE-650 and PLAT-1"), ["PRE-650", "PLAT-1"])
 
     def test_github_urls_key_as_owner_repo(self) -> None:
-        for kind in ("pull", "issues", "milestone"):
+        for kind in ("pull", "issues"):
             with self.subTest(kind=kind):
                 self.assertEqual(
                     refs(f"https://github.com/o/r/{kind}/12#discussion_r9"),
                     ["o/r#12"],
                 )
 
+    def test_milestones_key_apart_from_issues(self) -> None:
+        self.assertEqual(
+            refs("https://github.com/o/r/milestone/12 and ../milestone/13"),
+            ["o/r/milestone#12", "milestone#13"],
+        )
+
     def test_relative_pull_link(self) -> None:
         self.assertEqual(refs("[x](../pull/88)"), ["#88"])
+        self.assertEqual(refs("see (https://…/pull/188)"), ["#188"])
+        self.assertEqual(refs("see docs/issues/12"), [])
 
     def test_words(self) -> None:
         self.assertEqual(
@@ -240,6 +248,43 @@ class EndToEndTest(unittest.TestCase):
         self.assertNotIn("#15 is", out)
         self.assertIn("note: ", out)
         self.assertIn("ABC-1: not a GitHub reference", out)
+
+    def test_check_open_gh_failure_fails(self) -> None:
+        self.write("README.md", "#15\n")
+        self.index.write_text("README.md #15 open-work\n")
+        with (
+            mock.patch.object(cpr, "origin_slug", return_value="me/repo"),
+            mock.patch.object(cpr, "gh_state", return_value=None),
+        ):
+            rc, out = self.run_main("--check-open")
+        self.assertEqual(rc, 1)
+        self.assertIn("gh could not read me/repo#15", out)
+
+    def test_check_open_notes_what_it_cannot_ask(self) -> None:
+        self.write("README.md", "#15 and o/r/milestone/3 o/r#9\n")
+        self.write("docs.md", "https://github.com/o/r/milestone/3\n")
+        self.index.write_text(
+            "README.md #15 open-work\ndocs.md o/r/milestone#3 open-work\n"
+            "README.md o/r#9 open-work\n"
+        )
+        gh = mock.Mock(return_value="open")
+        with (
+            mock.patch.object(cpr, "origin_slug", return_value=None),
+            mock.patch.object(cpr, "gh_state", gh),
+        ):
+            rc, out = self.run_main("--check-open")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("README.md #15: not a GitHub reference", out)
+        self.assertIn("docs.md o/r/milestone#3: not a GitHub reference", out)
+        gh.assert_called_once_with("o/r", "9")
+
+    def test_write_index_reports_dropped_lines(self) -> None:
+        self.write("README.md", "#1234\n")
+        self.index.write_text("lonely\n")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.run_main("--write-index")[0], 0)
+        self.assertIn("dropped", err.getvalue())
 
 
 if __name__ == "__main__":
