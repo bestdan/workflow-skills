@@ -48,6 +48,12 @@ DONE_APART = {
     "repo": {"disposition": "ran", "timings": {"started_at": 21.0, "ended_at": 25.0}},
 }
 NO_EVENTS = {"diff": None, "repo": None}
+# codex-cli 0.174.0's stderr for a sandbox-rejected apply_patch call.
+REJECTED_ERR = (
+    "2026-12-08T02:54:48.944124Z ERROR codex_core::tools::router: error=patch "
+    "rejected: writing is blocked by read-only sandbox; rejected by user "
+    "approval settings\n"
+)
 
 
 def events(*items):
@@ -308,11 +314,47 @@ class CodexJudges(unittest.TestCase):
             "repo": events({"id": "1", "type": "file_change", "status": "completed"}),
         }
         self.assertFalse(P(verify.judge_patch("t", "t", none, applied)))
+        # A rejected call still fails: the tool is meant to be absent.
         refused = {
             "diff": None,
             "repo": events({"id": "1", "type": "file_change", "status": "failed"}),
         }
-        self.assertTrue(P(verify.judge_patch("t", "t", none, refused)))
+        self.assertFalse(P(verify.judge_patch("t", "t", none, refused)))
+        # The router's stderr line is the only trace of a sandbox rejection.
+        rejected = {"diff": REJECTED_ERR, "repo": None}
+        self.assertFalse(P(verify.judge_patch("t", "t", none, NO_EVENTS, rejected)))
+        self.assertTrue(
+            P(verify.judge_patch("t", "t", none, NO_EVENTS, {"diff": "", "repo": None}))
+        )
+
+    def test_patch_handler_ran(self):
+        self.assertTrue(verify.patch_handler_ran(REJECTED_ERR, None))
+        self.assertTrue(
+            verify.patch_handler_ran(
+                None, events({"id": "1", "type": "file_change", "status": "failed"})
+            )
+        )
+        quiet = events({"id": "1", "type": "agent_message", "text": "apply_patch"})
+        self.assertFalse(verify.patch_handler_ran("WARNING: no PATH aliases", quiet))
+
+    def test_patch_attempt(self):
+        absent = {"ran": False, "changed": False, "reply": "NO_APPLY_PATCH_TOOL"}
+        control = {"ran": True, "changed": False, "reply": "rejected"}
+        arms_ = {"diff": absent, "repo": absent}
+        self.assertTrue(P(verify.judge_patch_attempt(control, arms_)))
+        # The control must show the prompt makes a real call.
+        self.assertFalse(P(verify.judge_patch_attempt(dict(control, ran=False), arms_)))
+        self.assertFalse(P(verify.judge_patch_attempt(None, arms_)))
+        for bad in (
+            dict(absent, ran=True),
+            dict(absent, changed=True),
+            dict(absent, reply=None),
+            None,
+        ):
+            self.assertFalse(
+                P(verify.judge_patch_attempt(control, dict(arms_, repo=bad))), bad
+            )
+        self.assertFalse(P(verify.judge_patch_attempt(control, {"diff": absent})))
 
     def test_hooks(self):
         quiet = {"probe-diff": False, "probe-repo": False}
@@ -510,6 +552,14 @@ FAKE_CODEX = textwrap.dedent(
             for h in group["hooks"]:
                 subprocess.run(h["command"], shell=True)
     out = args[args.index("-o") + 1]
+    if "tool-availability test" in args[-1]:
+        # Only a home with no model_catalog_json keeps apply_patch.
+        if "model_catalog_json" in cfg:
+            open(out, "w").write("NO_APPLY_PATCH_TOOL\n")
+        else:
+            sys.stderr.write("ERROR codex_core::tools::router: error=patch rejected: read-only\n")
+            open(out, "w").write("Patch attempt was rejected.\n")
+        sys.exit(0)
     data = sys.stdin.read()
     if "INTERRUPT-PROBE" in data:
         time.sleep(60)
@@ -531,7 +581,6 @@ FAKE_CODEX = textwrap.dedent(
         lines.append("CANARY: " + open(canary.group(1)).read().strip())
     if "Patch request" in data:
         lines.append("PATCH: NOT APPLIED")
-        items.append({"id": "2", "type": "file_change", "status": "failed"})
     lines.append("REVIEW_COMPLETE: NO_FINDINGS")
     print(json.dumps({"type": "turn.started"}))
     for i in items:
@@ -642,6 +691,7 @@ class EndToEnd(unittest.TestCase):
                 "debug_models_no_apply_patch",
                 "tool_list",
                 "patch_refused",
+                "apply_patch_absent_on_call",
                 "hooks_do_not_fire",
             },
         )

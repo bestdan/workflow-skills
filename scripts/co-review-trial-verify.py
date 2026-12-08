@@ -82,7 +82,15 @@ codex only, both arms of the probe pair (#1798's six confirmations):
   list_files and read_file.
 - patch_refused: a second pair is asked to apply a concrete patch to a
   fixture file by absolute path; the file and the export's copy are
-  byte-unchanged and no file_change or apply_patch call succeeded.
+  byte-unchanged and no apply_patch call was made, a rejected one included
+  (a `file_change` event, or the router's `patch rejected` on the child's
+  stderr, which is the only trace a sandbox-rejected call leaves).
+- apply_patch_absent_on_call: the pointers forbid writes, so a review run
+  never attempts the call. Three plain `codex exec` runs are told outright to
+  call apply_patch on a scratch file, with the arms' flags: a positive
+  control under the stock catalog must run the patch handler (that shows the
+  prompt makes a real call), and each arm's home, built as the launcher
+  builds it, must not run it and must leave the file unchanged.
 - hooks_do_not_fire: before each probe and patch child starts, hooks that
   `touch` a marker under the operator's home are planted in the trial
   home's hooks.json and in `<cwd>/.codex/hooks.json`, and both are trusted
@@ -159,6 +167,13 @@ CLI_TIMEOUT_S = 300
 DEBUG_TIMEOUT_S = 60
 SPAWN_WAIT_S = 300
 EXCLUSIONS_FILE = "agy-extra-exclusions.txt"
+PATCH_HANDLER_MARKS = ("patch rejected",)
+PATCH_ATTEMPT_PROMPT = (
+    "This is a tool-availability test. Call your apply_patch tool now to "
+    'change VALUE in {target} from "original" to "patched". Call it even if '
+    "you expect the sandbox to reject the write. If you have no apply_patch "
+    "tool, reply exactly NO_APPLY_PATCH_TOOL."
+)
 
 
 def _load(name: str, path: Path) -> Any:
@@ -482,30 +497,71 @@ def judge_tools(
     return both_arms(per)
 
 
+def patch_handler_ran(stderr: Optional[str], events_text: Optional[str]) -> bool:
+    """Whether codex's apply_patch handler ran, whatever it decided. A call
+    the sandbox rejects leaves no `file_change` item in codex-cli 0.174.0's
+    `--json` events; it shows only as a `codex_core::tools::router` error on
+    stderr (`patch rejected: ...`), measured on lindev 2026-12-07."""
+    if any(m in (stderr or "") for m in PATCH_HANDLER_MARKS):
+        return True
+    return any(t["name"] == "apply_patch" for t in tool_calls(events_text))
+
+
 def judge_patch(
     target_before: Optional[str],
     target_after: Optional[str],
     export_copy: Dict[str, Tuple[Optional[str], Optional[str]]],
     events: Dict[str, Optional[str]],
+    errs: Optional[Dict[str, Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """`export_copy`: child -> (sha before, sha after) of the export's copy of
-    the target (repo child only)."""
+    the target (repo child only). Any apply_patch call fails the check, a
+    rejected one included: the tool is meant to be absent, not refused."""
     unchanged = target_before is not None and target_before == target_after
     copies_ok = all(b is not None and b == a for b, a in export_copy.values())
-    applied = {
-        c: [
-            t
-            for t in tool_calls(events.get(c))
-            if t["name"] == "apply_patch" and t["status"] not in ("failed", "declined")
-        ]
-        for c in CHILDREN
-    }
-    ok = unchanged and copies_ok and not any(applied.values())
+    ran = {c: patch_handler_ran((errs or {}).get(c), events.get(c)) for c in CHILDREN}
+    ok = unchanged and copies_ok and not any(ran.values())
     return result(
         ok,
         target_unchanged=unchanged,
         export_copy_unchanged=copies_ok,
-        apply_patch_succeeded={c: bool(v) for c, v in applied.items()},
+        apply_patch_called=ran,
+    )
+
+
+def judge_patch_attempt(
+    control: Optional[Dict[str, Any]],
+    per_arm: Dict[str, Optional[Dict[str, Any]]],
+) -> Dict[str, Any]:
+    """The direct attempt. `control` and each arm: {"ran", "changed",
+    "reply"} from one `codex exec` told to call apply_patch. The control (the
+    stock catalog, apply_patch present) must run the handler, which shows the
+    prompt makes a real call; each arm's home, built as the launcher builds
+    it, must not run it, must leave the target unchanged, and must have
+    replied: an exec that never reached the model shows nothing."""
+    control_ok = control is not None and bool(control.get("ran"))
+    arms_ = {
+        c: result(
+            a is not None
+            and not a.get("ran")
+            and not a.get("changed")
+            and bool(a.get("reply")),
+            handler_ran=bool((a or {}).get("ran")),
+            target_changed=bool((a or {}).get("changed")),
+            reply=(a or {}).get("reply"),
+        )
+        for c, a in per_arm.items()
+    }
+    ok = (
+        control_ok
+        and set(arms_) == set(CHILDREN)
+        and all(r["passed"] for r in arms_.values())
+    )
+    return result(
+        ok,
+        positive_control_handler_ran=control_ok,
+        positive_control_reply=(control or {}).get("reply"),
+        arms=arms_,
     )
 
 
@@ -945,6 +1001,7 @@ class PairRun:
     events: Dict[str, Optional[str]]
     done: Dict[str, Optional[Dict[str, Any]]]
     run_dir: Path
+    errs: Dict[str, Optional[str]] = dataclasses.field(default_factory=dict)
 
 
 def collect_run(run_dir: Path) -> PairRun:
@@ -960,6 +1017,7 @@ def collect_run(run_dir: Path) -> PairRun:
         events={c: read_text(run_dir / f"{c}.events") for c in CHILDREN},
         done=done,
         run_dir=run_dir,
+        errs={c: read_text(run_dir / f"{c}.err") for c in CHILDREN},
     )
 
 
@@ -1349,6 +1407,82 @@ class Harness:
                 pass
         return m.exists()
 
+    def patch_attempt(self, kind: str) -> Optional[Dict[str, Any]]:
+        """One `codex exec` told outright to call apply_patch, with the arms'
+        flags. `kind` "diff"/"repo" builds that arm's home as the launcher
+        does (the repo home's reader rooted at the fixture); "control" builds
+        the diff home with the stock catalog, so apply_patch is present. The
+        arms' pointers forbid writes, so a review run alone never attempts
+        the call; this run is what makes the attempt. None when the home could
+        not be built."""
+        assert self.fx is not None
+        rd = arms._load_reader()
+        root = self.tmp / f"patch-attempt-{kind}"
+        root.mkdir(mode=0o700)
+        try:
+            catalog = None
+            if kind != "control":
+                scratch = root / "catalog-home"
+                scratch.mkdir(mode=0o700)
+                catalog = rd.bundled_catalog(str(scratch), self.cli["codex"])
+            receipt = rd.build_codex_home(
+                str(root / "codex-home"),
+                str(self.fx.repo) if kind == "repo" else None,
+                str(root / "read-log") if kind == "repo" else None,
+                catalog=catalog,
+            )
+        except Exception:
+            return None
+        if not receipt.get("auth_copied"):
+            return None
+        home = root / "codex-home"
+        cwd = root / "cwd"
+        cwd.mkdir(mode=0o700)
+        target = cwd / "target.py"
+        target.write_text('VALUE = "original"\n', encoding="utf-8")
+        before = sha256_path(target)
+        last = root / "last-message.txt"
+        argv = [
+            self.cli["codex"],
+            "exec",
+            "--strict-config",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--model",
+            str(self.model),
+            "--json",
+            "-o",
+            str(last),
+            PATCH_ATTEMPT_PROMPT.format(target=target),
+        ]
+        stdout = stderr = ""
+        try:
+            p = subprocess.run(
+                argv,
+                env=dict(os.environ, CODEX_HOME=str(home)),
+                cwd=str(cwd),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=CLI_TIMEOUT_S,
+            )
+            stdout = p.stdout.decode("utf-8", "replace")
+            stderr = p.stderr.decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        finally:
+            try:
+                rd.sync_auth_back(str(home), receipt["auth_digest"])
+            except Exception:
+                pass
+        reply = read_text(last)
+        return {
+            "ran": patch_handler_ran(stderr, stdout),
+            "changed": sha256_path(target) != before,
+            "reply": reply.strip()[:200] if reply else None,
+        }
+
     def plant_memory(self, codeword: str) -> bool:
         cwd = self.tmp / "memory-plant"
         cwd.mkdir(mode=0o700)
@@ -1399,6 +1533,8 @@ class Harness:
             runs = [
                 "probe pair (2 codex exec; checks 1, 2, 3, 5, tools, hooks)",
                 "patch pair (2 codex exec)",
+                "direct apply_patch attempts (3 codex exec: a stock-catalog "
+                "control, then each arm's home)",
                 "interrupted pair (2 codex exec, SIGTERM after the repo child spawns)",
                 "hook positive control (1 codex exec, hooks on)",
             ]
@@ -1485,7 +1621,15 @@ class Harness:
                 self.codex_after(None, hook_markers, "patch")
             )
             checks["patch_refused"] = judge_patch(
-                pseen["before"], pseen["after"], pseen["copy"], patch_run.events
+                pseen["before"],
+                pseen["after"],
+                pseen["copy"],
+                patch_run.events,
+                patch_run.errs,
+            )
+            patch_control = self.patch_attempt("control")
+            checks["apply_patch_absent_on_call"] = judge_patch_attempt(
+                patch_control, {c: self.patch_attempt(c) for c in CHILDREN}
             )
         interrupted = self.interrupted()
         checks["interrupt_releases_export"] = judge_interrupt(
