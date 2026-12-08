@@ -368,7 +368,7 @@ class Classify(unittest.TestCase):
         self.assertTrue(out.startswith("DISPOSITION: stale agent=agy reason="), out)
 
     def test_a_dispatch_without_its_closing_stamp_is_pending(self) -> None:
-        # The same incident read early: the opening stamp alone means the
+        # The same reused path read early: the opening stamp alone means the
         # dispatch has not ended, whatever the output file holds.
         for written in (self.START - 600, self.START + 5):
             rc, out = self.classify(

@@ -93,7 +93,6 @@ completion rather than blocking a foreground call to the 7-minute ceiling.
 ## Where this is already applied
 
 The **co-review** skill (`skills/co-review/SKILL.md`) invokes `codex` and `agy`
-The **co-review** skill (`skills/co-review/SKILL.md`) invokes `codex` and `agy`
 as extra reviewers with a single-shell assemble-and-dispatch call, a fixed
 **absolute** `<INPUT>` path, and a `[ -s "<INPUT>" ]` guard. For a long review
 it backgrounds the dispatch and captures with a redirect to a per-run file,
