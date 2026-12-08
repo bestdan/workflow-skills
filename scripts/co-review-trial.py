@@ -119,8 +119,8 @@ working directory, an environment or a remote URL from its caller.
   high that name its label]}}, "notes"?}; `appendix` is null when the
   grading deadline hit or the grade was cancelled. Exit 0 when every
   dispatched run graded (a no-input run does not count), 1 when any is
-  missing or invalid, 2 on error; a failed append is exit 2 with the full
-  line plus "error".
+  missing or invalid, 2 on error; a failed append, or an appendix.json
+  that cannot be written, is exit 2 with the full line plus "error".
 
   The appendix file. The skill (#1768) writes DIR/live-findings.json, the
   live report: a JSON array of {"file": str, "line": int|null, "issue":
@@ -140,7 +140,9 @@ working directory, an environment or a remote URL from its caller.
   "cross", "model", "prompt_sha256", "input", "output": <text>|null,
   "error"?}, failed calls included. DIR/appendix.json is then written,
   atomically, before `grade` exits on every path where grading ran (exit
-  1, and a failed append, included; not an exit 2 on bad input):
+  1, and a failed append, included; not an exit 2 on bad input). When that
+  write fails, `grade` exits 2 with "error" naming the file, so no exit 0
+  or 1 is ever seen without it. The file is:
 
       {"grading_id", "findings": [{"file", "line", "issue",
        "recommended_fix", "raised_by": [reviewer]}]}  or

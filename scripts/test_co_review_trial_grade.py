@@ -1053,6 +1053,15 @@ class Appendix(GradeCase):
         self.assertIn("error", result)
         self.assertEqual(self.appendix()["findings"], [])
 
+    def test_an_unwritable_appendix_json_exits_2(self):
+        self.write_input()
+        self.write_live([])
+        (self.grade_dir / "appendix.json").mkdir()
+        result, code = self.grade_with_appendix()
+        self.assertEqual(code, 2, result)
+        self.assertIn("appendix.json: cannot write", result["error"])
+        self.assertTrue(self.rows(), "the grading rows still append")
+
     def test_no_run_dir_writes_no_appendix(self):
         self.write_input()
         self.write_live([])

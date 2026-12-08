@@ -926,13 +926,16 @@ class Grading:
             shutil.rmtree(workdir, ignore_errors=True)
 
         rows = self._rows(runs, packet_contexts, no_contexts, base_matches_live)
+        # A grade that could not leave appendix.json exits 2: a caller must
+        # never read success when the file it reads next is missing.
+        errors: List[str] = []
         if self.run_dir is not None:
             appendix = self.matched_appendix(runs, deadline_hit)
             rows += self._appendix_rows(appendix, base_matches_live)
             try:
                 _write_json_atomic(self.run_dir / APPENDIX, appendix)
             except OSError as exc:
-                self.notes.append(_clip(f"{APPENDIX}: cannot write: {exc}"))
+                errors.append(_clip(f"{APPENDIX}: cannot write: {exc}"))
         result: Dict[str, Any] = {
             "grading_id": self.grading_id,
             "seed": self.seed,
@@ -951,7 +954,9 @@ class Grading:
         try:
             append_rows(self.ledger, rows)
         except OSError as exc:
-            result["error"] = _clip(f"{self.ledger}: cannot append: {exc}")
+            errors.append(_clip(f"{self.ledger}: cannot append: {exc}"))
+        if errors:
+            result["error"] = "; ".join(errors)
             return result, 2
         if any(r.status in ("missing", "invalid") for r in runs):
             return result, 1
