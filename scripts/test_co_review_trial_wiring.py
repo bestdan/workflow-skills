@@ -56,7 +56,10 @@ HOOKS = {
         ("4. **Resolve local reviewers.**", "5. **"),
         ("eligible", "gate <reviewer>"),
     ),
-    "5": (("5. **Dispatch local-agent reviews**", "6. **"), ("reserve", "launch")),
+    "5": (
+        ("5. **Dispatch local-agent reviews**", "6. **"),
+        ("co-review-snapshot.py", "reserve", "launch"),
+    ),
     "8": (("8. **Spawn the reconciler", "9. **"), ("co-review-trial.py grade",)),
     "after 12": (
         ("12. **Commit and push the changes.**", "## Rules"),
@@ -83,6 +86,7 @@ class TrialWiringTests(unittest.TestCase):
     def test_gate_is_called_without_protocol(self):
         paragraph = hook(span(*HOOKS["4"][0]))
         self.assertIn("no `--protocol`", paragraph)
+        self.assertNotRegex(paragraph, r"--protocol\s+\S")
 
     def test_skill_grants_both_trial_scripts(self):
         text = SKILL.read_text()
