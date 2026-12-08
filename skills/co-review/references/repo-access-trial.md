@@ -92,13 +92,13 @@ passed its gate:
    → nothing was reserved; dispatch ordinarily and note the outcome. Exit 2 →
    the same, noting the error.
 
-3. **Assemble the input and launch.** Run `date +%s` immediately before the
-   command below and keep it as the start time. The input is the bytes the
-   reviewer's ordinary dispatch would read, and it must open with
+3. **Assemble the input and launch.** The command opens the reviewer's stamp
+   file, `<TRIAL-DIR>/<reviewer>.time`, with the start time. The input is the
+   bytes the reviewer's ordinary dispatch would read, and it must open with
    `review_prompt.md`:
 
    ```bash
-   cat "<this skill dir>/review_prompt.md" <CONVENTIONS> ["<REQUESTS>"] "<REVIEWER-DIFF>" > "<TRIAL-DIR>/<reviewer>.input" && <TRIAL> launch --pair "<TRIAL-DIR>/<reviewer>.pair.json" --capture <capture_id> --input "<TRIAL-DIR>/<reviewer>.input" --run-dir "<TRIAL-DIR>/<reviewer>"
+   date +%s > "<TRIAL-DIR>/<reviewer>.time" && cat "<this skill dir>/review_prompt.md" <CONVENTIONS> ["<REQUESTS>"] "<REVIEWER-DIFF>" > "<TRIAL-DIR>/<reviewer>.input" && <TRIAL> launch --pair "<TRIAL-DIR>/<reviewer>.pair.json" --capture <capture_id> --input "<TRIAL-DIR>/<reviewer>.input" --run-dir "<TRIAL-DIR>/<reviewer>"
    ```
 
    Exit 0 prints `{"detached": true, "run_dir"}` and returns at once: the
@@ -108,14 +108,16 @@ passed its gate:
 
 4. **Wait on `diff.done` only**, in the foreground, with a bounded until-loop
    or Monitor. The diff child is bounded by the protocol's shared deadline, so
-   `diff.done` always lands. Run `date +%s` the moment it does: that is the
-   reviewer's `ready_at`. Its `duration_s` for the run record is `ready_at`
-   minus the start time from item 3, since the ordinary dispatch's stamps
+   `diff.done` always lands. The moment it does, run
+   `date +%s >> "<TRIAL-DIR>/<reviewer>.time"`: that closing stamp is the
+   reviewer's `ready_at`, and its `duration_s` for the run record is the
+   closing stamp minus the opening one, since the ordinary dispatch's stamps
    never run. Its `disposition` (`ran`, `failed`, `timed-out`, `abandoned`)
    is the reviewer's result. Only on `ran` treat
    `<TRIAL-DIR>/<reviewer>/diff.out` exactly as the ordinary output:
    `coreview-reviewer-gate.py classify <reviewer> --output
-   "<TRIAL-DIR>/<reviewer>/diff.out"`, and a missing `REVIEW_COMPLETE` line
+   "<TRIAL-DIR>/<reviewer>/diff.out" --stamps "<TRIAL-DIR>/<reviewer>.time"`,
+   and a missing `REVIEW_COMPLETE` line
    is incomplete and never PASS. On `failed`, `timed-out` or `abandoned`
    (recorded as failed), note it on the reviewer line, do not classify, and
    keep `diff.out` away from the reconciler, even when it holds partial
