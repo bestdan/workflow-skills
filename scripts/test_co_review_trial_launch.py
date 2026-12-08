@@ -267,6 +267,18 @@ class Barrier(LaunchCase):
         # two starts: a loaded runner can put more than half a second between
         # two back-to-back spawns, and a sequential launcher would fail these
         # checks however fast it ran.
+        def logged(child):
+            # The builder is the last step of a child's setup, and it runs on
+            # the launcher's thread, as does the `launched` update: recording
+            # both in one list orders setup against spawn with no clock.
+            inner = self.builder("fast")
+
+            def build(ctx):
+                self.updates.append((child, "built", {}))
+                return inner(ctx)
+
+            return build
+
         for order in (("diff", "repo"), ("repo", "diff")):
             with self.subTest(order=order):
                 self.updates = []
@@ -275,21 +287,25 @@ class Barrier(LaunchCase):
                 pair = make_pair(slot_order=order, run_id="run-" + order[0])
                 result = self.run_pair(
                     pair,
-                    {"diff": self.builder("fast"), "repo": self.builder("fast")},
+                    {"diff": logged("diff"), "repo": logged("repo")},
                     exporter=self.exporter(),
                 )
                 self.assertEqual(
                     {c: r["disposition"] for c, r in result.items()},
                     {"diff": "ran", "repo": "ran"},
                 )
+                events = [(c, d) for c, d, _ in self.updates]
+                # Both setups end before either child is launched.
+                built = [i for i, (_, d) in enumerate(events) if d == "built"]
+                first_launch = events.index((order[0], "launched"))
+                self.assertEqual(len(built), 2, events)
+                self.assertLess(max(built), first_launch, events)
                 # Both are launched, in slot order, before either is reaped.
+                rest = [e for e in events if e[1] != "built"]
                 self.assertEqual(
-                    [(c, d) for c, d, _ in self.updates[:2]],
-                    [(order[0], "launched"), (order[1], "launched")],
+                    rest[:2], [(order[0], "launched"), (order[1], "launched")]
                 )
-                self.assertEqual(
-                    sorted(c for c, _, _ in self.updates[2:]), ["diff", "repo"]
-                )
+                self.assertEqual(sorted(rest[2:]), [("diff", "ran"), ("repo", "ran")])
                 # Neither child process runs before both setups are over. The
                 # timings are rounded to the millisecond, hence the 0.002 slack.
                 timings = {c: self.done(c)["timings"] for c in order}
