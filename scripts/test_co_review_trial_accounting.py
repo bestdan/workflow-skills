@@ -1,0 +1,513 @@
+#!/usr/bin/env python3
+"""Hermetic tests for trial accounting (scripts/co-review-trial/accounting.py)
+and the `audit`, `recover` and `purge` subcommands of co-review-trial.py,
+plus the grading record and completion purge in co-review-trial/grade.py.
+
+Built on test_co_review_trial_grade.py's GradeCase: a temp HOME, the fake
+grader, and real co-review-snapshot.py captures and exports. The reservation
+store is a local bare repo. Nothing here touches the network.
+"""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_co_review_trial_grade as gt  # noqa: E402
+
+trial = gt.trial
+grade = gt.grade
+accounting = trial.accounting
+store = trial.store
+SNAPSHOT = gt.ROOT / "scripts" / "co-review-snapshot.py"
+DAY = 86400.0
+# GradeCase.capture() writes this created_at.
+CREATED = 1796601600.0  # 2026-12-07T00:00:00Z
+GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+}
+
+
+class Case(gt.GradeCase):
+    def setUp(self):
+        super().setUp()
+        # The capture store and the exports follow CO_REVIEW_TRIAL_HOME, so
+        # the CLI's default store is the fixture's.
+        env = dict(GIT_ENV, CO_REVIEW_TRIAL_HOME=str(self.tmp))
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("CO_REVIEW_LEDGER_REMOTE", None)
+        self.gradings = self.home / ".claude" / "co-review-trial" / "gradings"
+
+    def cli(self, *argv, now=None):
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stdout(out))
+            if now is not None:
+                stack.enter_context(mock.patch.object(trial, "now_s", return_value=now))
+            code = trial.main(list(argv))
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        return code, json.loads(lines[0])
+
+    def grade_once(self, mode="ok", capture=None, **arms):
+        data = self.write_input(**arms)
+        if capture is not None:
+            data["capture"] = capture
+            (self.grade_dir / "grade.json").write_text(json.dumps(data))
+        inp = trial.load_grade_input(self.grade_dir, self.proto)
+        exporter = gt.launcher.SnapshotExporter(
+            inp.capture, 1800, exports=self.exports, store=self.store,
+            purpose="grader",
+        )  # fmt: skip
+        return grade.run_grading(
+            inp,
+            self.proto,
+            exporter,
+            gt.ROOT,
+            builder=self.builder(mode),
+            poll_s=0.02,
+            kill_grace=0.5,
+        )
+
+    def manifest(self, gid):
+        return json.loads((self.gradings / gid / "manifest.json").read_text())
+
+
+class GradingRecord(Case):
+    def test_the_record_is_written_and_a_complete_grading_purges_its_capture(self):
+        result, code = self.grade_once()
+        self.assertEqual(code, 0, result)
+        gid = result["grading_id"]
+        m = self.manifest(gid)
+        self.assertEqual((m["seed"], m["capture"]), (result["seed"], capture_id()))
+        self.assertEqual(
+            sorted((r["packet"], r["target"]) for r in m["runs"]),
+            [("base", None), ("swap", "agy"), ("swap", "codex")],
+        )
+        # Every label carried findings in every packet.
+        for r in m["runs"]:
+            self.assertEqual(r["labels_with_findings"], r["labels"])
+        self.assertEqual(
+            {e["reviewer"]: e["label"] for e in m["enrolled"]},
+            {"codex": "Reviewer B", "agy": "Reviewer C"},
+        )
+        self.assertNotIn("print('b')", json.dumps(m))  # metadata only
+        # Complete: the capture and packets are gone at once, the manifest stays.
+        self.assertEqual(result["purge"], {"capture": "purged", "packets": "purged"})
+        self.assertFalse((self.store / capture_id()).exists())
+        self.assertFalse((self.gradings / gid / "packets").exists())
+        self.assertTrue((self.gradings / gid / "manifest.json").exists())
+
+    def test_an_incomplete_grading_keeps_its_capture_and_packets(self):
+        result, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        self.assertEqual(code, 1, result)
+        self.assertNotIn("purge", result)
+        gid = result["grading_id"]
+        self.assertTrue((self.store / capture_id()).is_dir())
+        packets = sorted((self.gradings / gid / "packets").iterdir())
+        self.assertEqual(len(packets), 3)
+        for p in packets:
+            self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.gradings / gid).stat().st_mode & 0o777, 0o700)
+        # Each packet holds the exact bytes a grader read.
+        seen = {s["packet"].encode() for s in self.seen()}
+        self.assertEqual({p.read_bytes() for p in packets}, seen)
+
+    def test_a_graded_run_with_no_verdicts_still_leaves_a_row(self):
+        result, code = self.grade_once(mode="empty")
+        self.assertEqual(code, 0, result)
+        rows = self.rows()
+        self.assertEqual(len(rows), 3)
+        for r in rows:
+            self.assertEqual(r["status"], "graded")
+            self.assertIsNone(r["verdict"])
+            self.assertNotIn("recovered", r)
+
+
+def capture_id():
+    return "f" * 16 + "-20261207T000000Z-abcdef"
+
+
+class Audit(Case):
+    def setUp(self):
+        super().setUp()
+        self.remote = str(self.tmp / "store.git")
+        subprocess.run(
+            ["git", "init", "-q", "--bare", self.remote], check=True,
+            capture_output=True,
+        )  # fmt: skip
+        proto = json.loads(json.dumps(self.proto))
+        proto["reservation_store"]["remote"] = self.remote
+        self.protocol_path = self.tmp / "protocol.json"
+        self.protocol_path.write_text(json.dumps(proto))
+        patch = mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.gs = store.GitStore(self.home / ".claude" / "co-review-trial", self.remote)
+
+    def pair(self, reviewer, diff="ran", repo="ran"):
+        """Reserve this review's pair and move each child to its final
+        disposition through `launched`."""
+        pk = self.pair_key(reviewer)
+        out = self.gs.reserve(pk, 10, "ab" * 32, 900, b"key")
+        self.assertEqual(out["outcome"], "reserved", out)
+        for child, final in (("diff", diff), ("repo", repo)):
+            for step in dict.fromkeys(("launched", final)):
+                out = self.gs.update_child(pk, child, step)
+                self.assertEqual(out["outcome"], "updated", out)
+        return pk
+
+    def clean_store(self):
+        self.pair("codex")
+        self.pair("agy")
+
+    def test_a_clean_store_and_complete_grades_exit_0(self):
+        self.clean_store()
+        result, code = self.grade_once()
+        self.assertEqual(code, 0, result)
+        code, out = self.cli("audit")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out["clean"])
+        self.assertEqual(
+            (out["non_terminal"], out["runs"], out["ungraded"]), ([], [], [])
+        )
+        self.assertEqual(out["counts"]["codex"]["diff"]["ungraded"], 0)
+
+    def test_a_hung_child_and_an_ungraded_finding_exit_1(self):
+        self.pair("codex", repo="launched")
+        self.pair("agy")
+        result, code = self.grade_once()
+        self.assertEqual(code, 0, result)
+        gid = result["grading_id"]
+        # Drop every base verdict naming Reviewer B, and tear the last line.
+        kept = [
+            r for r in self.rows()
+            if not (r["packet"] == "base" and "Reviewer B" in r["sources"])
+        ]  # fmt: skip
+        text = "".join(json.dumps(r) + "\n" for r in kept)
+        self.ledger().write_text(text + '{"schema": 1, "grading_')
+        code, out = self.cli("audit")
+        self.assertEqual(code, 1, out)
+        self.assertFalse(out["clean"])
+        self.assertEqual(out["skipped_lines"], 1)
+        (hung,) = out["non_terminal"]
+        self.assertEqual(
+            (hung["pair_key"]["reviewer"], hung["child"], hung["disposition"]),
+            ("codex", "repo", "launched"),
+        )
+        self.assertFalse(hung["past_deadline"])
+        (missed,) = out["ungraded"]
+        self.assertEqual(
+            (missed["grading_id"], missed["packet"], missed["label"]),
+            (gid, "base", "Reviewer B"),
+        )
+        self.assertEqual((missed["reviewer"], missed["arm"]), ("codex", "diff"))
+        self.assertEqual(out["counts"]["codex"]["diff"]["ungraded"], 1)
+        self.assertEqual(out["counts"]["codex"]["repo"]["non_terminal"], 1)
+        self.assertEqual(out["counts"]["agy"]["diff"]["ungraded"], 0)
+
+    def test_a_label_named_beside_another_counts_as_graded(self):
+        self.clean_store()
+        result, code = self.grade_once()
+        rows = self.rows()
+        for r in rows:
+            if r["packet"] == "base" and r["sources"] == ["Reviewer A"]:
+                r["sources"] = ["Reviewer A", "Reviewer B"]
+        rows = [
+            r for r in rows
+            if not (r["packet"] == "base" and r["sources"] == ["Reviewer B"])
+        ]  # fmt: skip
+        self.ledger().write_text("".join(json.dumps(r) + "\n" for r in rows))
+        code, out = self.cli("audit")
+        self.assertEqual(out["ungraded"], [])
+        self.assertEqual(code, 0, out)
+
+    def test_missing_runs_are_recoverable_until_their_capture_is_gone(self):
+        self.clean_store()
+        result, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        self.assertEqual(code, 1)
+        code, out = self.cli("audit")
+        self.assertEqual(code, 1, out)
+        (run,) = out["runs"]
+        self.assertEqual((run["target"], run["status"]), ("codex", "invalid"))
+        self.assertTrue(run["recoverable"])
+        self.assertEqual(out["counts"]["codex"]["repo"]["missing"], 1)
+        (self.store / capture_id() / "capture.json").unlink()
+        code, out = self.cli("audit")
+        (run,) = out["runs"]
+        self.assertEqual((run["recoverable"], run["lost"]), (False, "capture gone"))
+        self.assertEqual(out["counts"]["codex"]["repo"]["lost"], 1)
+
+    def test_a_grading_that_died_before_its_append_is_missing(self):
+        self.clean_store()
+        result, code = self.grade_once()
+        gid = result["grading_id"]
+        self.ledger().unlink()
+        # Put the purged content back, as if the grader died before both.
+        self.capture()
+        packets = self.gradings / gid / "packets"
+        packets.mkdir(mode=0o700)
+        for r in self.manifest(gid)["runs"]:
+            seen = [
+                s["packet"] for s in self.seen()
+                if hashlib.sha256(s["packet"].encode()).hexdigest() == r["sha256"]
+            ]  # fmt: skip
+            (packets / f"{r['dispatch_index']}.in").write_text(seen[0])
+        code, out = self.cli("audit")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(
+            sorted((r["status"], r["reason"], r["recoverable"]) for r in out["runs"]),
+            [("missing", "no row", True)] * 3,
+        )
+        # A base run counts against every enrolled reviewer's diff arm.
+        self.assertEqual(out["counts"]["codex"]["diff"]["missing"], 1)
+        self.assertEqual(out["counts"]["agy"]["diff"]["missing"], 1)
+
+    def test_no_input_runs_are_listed_apart_from_grading_loss(self):
+        self.clean_store()
+        result, code = self.grade_once(agy=("- a.py looks fine\n", None))
+        self.assertEqual(code, 0, result)
+        code, out = self.cli("audit")
+        self.assertEqual(code, 0, out)
+        (ni,) = out["no_input"]
+        self.assertEqual(ni["target"], "agy")
+        self.assertEqual(out["counts"]["agy"]["repo"]["no_input"], 1)
+
+    def test_an_unset_or_unreachable_store_is_exit_2(self):
+        proto = json.loads(self.protocol_path.read_text())
+        proto["reservation_store"]["remote"] = None
+        self.protocol_path.write_text(json.dumps(proto))
+        code, out = self.cli("audit")
+        self.assertEqual(code, 2)
+        self.assertIn("reservation_store.remote", out["error"])
+        proto["reservation_store"]["remote"] = str(self.tmp / "no-such.git")
+        self.protocol_path.write_text(json.dumps(proto))
+        code, out = self.cli("audit")
+        self.assertEqual(code, 2)
+        self.assertIn("reservation store", out["error"])
+
+
+class Recover(Case):
+    def local_capture(self):
+        repo = self.tmp / "repo"
+        repo.mkdir()
+
+        def git(*args):
+            subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+        git("init", "-q", "-b", "main")
+        (repo / "src").mkdir()
+        (repo / "src" / "a.py").write_text("print('a')\n")
+        git("add", "-A")
+        git("commit", "-q", "--no-verify", "-m", "base")
+        (repo / "src" / "a.py").write_text("print('b')\n")
+        (repo / "untracked_note.txt").write_text("local only\n")
+        p = subprocess.run(
+            [sys.executable, str(SNAPSHOT), "capture", "--mode", "local",
+             "--base", "HEAD", "--repo", str(repo)],
+            capture_output=True, text=True,
+        )  # fmt: skip
+        self.assertEqual(p.returncode, 0, p.stderr)
+        cid = json.loads(p.stdout)["capture_id"]
+        self.assertTrue((self.store / cid / "capture.json").is_file())
+        return cid
+
+    def test_recover_rebuilds_the_export_and_sends_the_same_packet_bytes(self):
+        cid = self.local_capture()
+        result, code = self.grade_once(
+            mode="crash",
+            capture=cid,
+            codex=("1. src/a.py:1 prints b\n", "CRASHME\n"),
+        )
+        self.assertEqual(code, 1, result)
+        gid, seed = result["grading_id"], result["seed"]
+        (lost,) = [r for r in result["runs"] if r["status"] == "invalid"]
+        original = [s for s in self.seen() if "CRASHME" in s["packet"]]
+        self.assertEqual(len(original), 1)
+        before = len(self.rows())
+
+        with mock.patch.object(grade, "default_grader_command", self.builder("ok")):
+            code, out = self.cli("recover", "--all")
+        self.assertEqual(code, 0, out)
+        (run,) = out["runs"]
+        self.assertEqual(
+            (run["grading_id"], run["dispatch_index"], run["status"]),
+            (gid, lost["dispatch_index"], "graded"),
+        )
+        again = [s for s in self.seen() if "CRASHME" in s["packet"]]
+        self.assertEqual(len(again), 2)
+        self.assertEqual(again[1]["packet"].encode(), original[0]["packet"].encode())
+        # The export was rebuilt from the --local capture, untracked bytes too.
+        self.assertIn("untracked_note.txt", again[1]["listing"])
+        self.assertEqual(self.exports_left(), [])
+        new = self.rows()[before:]
+        self.assertTrue(new)
+        for r in new:
+            self.assertIs(r["recovered"], True)
+            self.assertEqual((r["grading_id"], r["seed"]), (gid, seed))
+            self.assertEqual(r["dispatch_index"], lost["dispatch_index"])
+            self.assertEqual(r["status"], "graded")
+        for r in self.rows()[:before]:
+            self.assertNotIn("recovered", r)
+        # Complete now: capture and packets purged, manifest kept.
+        self.assertEqual(out["purged_captures"], [{"capture": cid, "why": "complete"}])
+        self.assertFalse((self.store / cid).exists())
+        self.assertFalse((self.gradings / gid / "packets").exists())
+        self.assertTrue((self.gradings / gid / "manifest.json").exists())
+        # Nothing left to recover.
+        code, out = self.cli("recover", "--all")
+        self.assertEqual((code, out["runs"]), (0, []))
+
+    def test_a_tampered_packet_is_lost_not_regraded(self):
+        result, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        gid = result["grading_id"]
+        (bad,) = [r for r in result["runs"] if r["status"] == "invalid"]
+        path = self.gradings / gid / "packets" / f"{bad['dispatch_index']}.in"
+        path.write_text(path.read_text() + "tampered\n")
+        with mock.patch.object(grade, "default_grader_command", self.builder("ok")):
+            code, out = self.cli("recover", "--pair", "testhost/run-1/codex")
+        self.assertEqual(code, 1, out)
+        (run,) = out["runs"]
+        self.assertEqual(
+            (run["status"], run["reason"]), ("lost", "packet digest mismatch")
+        )
+        self.assertTrue((self.store / capture_id()).is_dir())
+
+    def test_pair_selects_only_its_gradings(self):
+        self.grade_once(mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n"))
+        code, out = self.cli("recover", "--pair", "testhost/run-2/codex")
+        self.assertEqual((code, out["gradings"], out["runs"]), (0, [], []))
+        for bad in ("testhost/run-1", "a/b/c/d", "host/run 1/codex"):
+            code, out = self.cli("recover", "--pair", bad)
+            self.assertEqual(code, 2, bad)
+        code, out = self.cli("recover", "--pair", "h/r/codex", "--all")
+        self.assertEqual(code, 2)
+
+
+class Purge(Case):
+    def test_missing_grades_survive_day_13_and_are_purged_after_day_14(self):
+        result, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        gid = result["grading_id"]
+        code, out = self.cli("purge", now=CREATED + 13 * DAY)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["purged_captures"], [])
+        self.assertEqual(
+            out["kept_captures"], [{"capture": capture_id(), "why": "grades missing"}]
+        )
+        self.assertTrue((self.store / capture_id()).is_dir())
+        self.assertTrue((self.gradings / gid / "packets").is_dir())
+        code, out = self.cli("purge", now=CREATED + 15 * DAY)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(
+            out["purged_captures"], [{"capture": capture_id(), "why": "expired"}]
+        )
+        self.assertEqual(out["purged_packets"], [gid])
+        self.assertFalse((self.store / capture_id()).exists())
+        self.assertTrue((self.gradings / gid / "manifest.json").exists())
+        # Its missing grades are now recorded loss.
+        m = self.manifest(gid)
+        (r,) = [r for r in m["runs"] if r["target"] == "codex"]
+        self.assertEqual(
+            accounting.lost_reason(
+                gid, m, r["dispatch_index"], self.gradings, self.store
+            ),
+            "packet gone",
+        )
+
+    def test_a_shared_capture_waits_for_every_grading(self):
+        first, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        self.assertEqual(code, 1)
+        for d in self.tmp.glob("launch-*"):
+            for f in d.iterdir():
+                f.unlink()
+            d.rmdir()
+        second, code = self.grade_once()
+        self.assertEqual(code, 0, second)
+        # The grader cannot know the first grading's state: it leaves the
+        # capture to the owner's purge.
+        self.assertEqual(second["purge"]["capture"], "shared")
+        self.assertTrue((self.store / capture_id()).is_dir())
+        code, out = self.cli("purge", now=CREATED + DAY)
+        self.assertEqual(out["purged_captures"], [])
+        self.assertTrue((self.store / capture_id()).is_dir())
+        self.assertFalse((self.gradings / second["grading_id"] / "packets").exists())
+        self.assertTrue((self.gradings / first["grading_id"] / "packets").exists())
+
+    def test_gate_purges_an_expired_capture_without_changing_its_output(self):
+        def gate():
+            return self.cli("gate", "codex", "--protocol", str(trial.DEFAULT_PROTOCOL))
+
+        with mock.patch.object(trial, "now_s", return_value=CREATED + DAY):
+            baseline = gate()
+            self.capture()
+            self.assertEqual(gate(), baseline)
+        self.assertTrue((self.store / capture_id()).is_dir())
+        with mock.patch.object(trial, "now_s", return_value=CREATED + 15 * DAY):
+            self.assertEqual(gate(), baseline)
+        self.assertFalse((self.store / capture_id()).exists())
+        # A failing purge changes nothing either.
+        with mock.patch.object(
+            accounting, "purge_expired", side_effect=OSError("disk gone")
+        ):
+            self.assertEqual(gate(), baseline)
+
+    def test_the_protocol_window_matches_the_capture_expiry(self):
+        self.assertEqual(accounting.window_days(self.proto), 14)
+        self.assertEqual(
+            accounting.window_days(self.proto), accounting._snapshot().RETENTION_DAYS
+        )
+
+
+class Rows(unittest.TestCase):
+    def test_torn_and_foreign_lines_are_skipped_and_counted(self):
+        good = {
+            "trial_version": "v", "grading_id": "g", "packet": "base",
+            "target": None, "dispatch_index": 0, "status": "missing",
+        }  # fmt: skip
+        later = dict(good, status="graded", verdict="high", sources=["A"])
+        lines = [
+            json.dumps(good),
+            "[1, 2]",
+            json.dumps(dict(good, packet="other")),
+            json.dumps(dict(good, trial_version="w", status="invalid")),
+            json.dumps(later),
+            '{"torn',
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "rows.jsonl"
+            path.write_text("\n".join(lines))
+            rows, skipped = accounting.read_rows(path)
+        folded = accounting.fold_rows(rows, "v", skipped)
+        self.assertEqual(folded.skipped, 3)
+        (state,) = folded.states.values()
+        self.assertEqual(state.status, "graded")
+        self.assertEqual(state.verdict_sources, [["A"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

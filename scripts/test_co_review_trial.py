@@ -69,6 +69,8 @@ class TrialCase(unittest.TestCase):
                     os.environ,
                     {
                         "HOME": str(self.home),
+                        # `gate` purges expired captures from this store.
+                        "CO_REVIEW_TRIAL_HOME": str(self.state),
                         "GIT_CONFIG_GLOBAL": "/dev/null",
                         "GIT_CONFIG_NOSYSTEM": "1",
                     },

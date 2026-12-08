@@ -1,0 +1,602 @@
+"""Trial accounting: audit what a grading left undone, recover missing grades,
+and purge captures once their grades are in or their recovery window closes.
+
+co-review-trial.py loads this file by path (its directory has a hyphen) for
+its owner-run `audit`, `recover` and `purge` subcommands, and for the
+opportunistic purge `gate` and `launch` run. That module's docstring holds
+the record layout (rows, T/gradings/, captures) and the commands' output
+lines; the design is dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md,
+"Outcomes"; the issue is #1763.
+
+Only owner-run commands read the rows file. Nothing here is imported by, or
+runs inside, a co-review run's reviewers or graders.
+
+## Run state
+
+A grading run is keyed (grading_id, packet, target, dispatch_index). Its
+state is the status of the LAST row with that key, in file order; a graded
+run's verdicts are the graded rows after the last non-graded one, so a
+recovered run is judged by its recovery alone. A line that is not a JSON
+object with those fields is skipped and counted, never fatal: the file is
+append-only and a crash can tear its last line. A dispatched run (one in a
+grading's manifest) with no row at all is `missing`: the grader died before
+its one append.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+STATUSES = ("graded", "missing", "invalid", "no-input")
+ARMS = ("diff", "repo")
+COUNT_FIELDS = ("non_terminal", "missing", "lost", "ungraded", "no_input")
+DAY_S = 86400.0
+
+RunKey = Tuple[str, str, Optional[str], Optional[int]]
+
+
+def _grade() -> Any:
+    mod = sys.modules.get("co_review_trial_grade")
+    if mod is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "co_review_trial_grade", Path(__file__).resolve().parent / "grade.py"
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+    return mod
+
+
+def _snapshot() -> Any:
+    return _grade()._snapshot()
+
+
+def window_days(proto: Dict[str, Any]) -> int:
+    """The capture recovery window: the protocol's
+    snapshot_policy.capture_recovery_window_days, else the snapshot's
+    RETENTION_DAYS (the `expires_at` every capture carries)."""
+    days = (proto.get("snapshot_policy") or {}).get("capture_recovery_window_days")
+    if type(days) is int and days > 0:
+        return days
+    return int(_snapshot().RETENTION_DAYS)
+
+
+# --- rows --------------------------------------------------------------------
+
+
+def read_rows(path: Path) -> Tuple[List[Dict[str, Any]], int]:
+    """(rows that are JSON objects, count of lines that are not). An absent
+    file is no rows; an unreadable one raises OSError."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return [], 0
+    rows: List[Dict[str, Any]] = []
+    skipped = 0
+    for line in data.split(b"\n"):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            skipped += 1
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+        else:
+            skipped += 1
+    return rows, skipped
+
+
+def _row_key(row: Dict[str, Any]) -> Optional[RunKey]:
+    gid, packet = row.get("grading_id"), row.get("packet")
+    target, index = row.get("target"), row.get("dispatch_index")
+    if (
+        not isinstance(gid, str)
+        or packet not in ("base", "swap")
+        or not (target is None or isinstance(target, str))
+        or not (index is None or type(index) is int)
+        or row.get("status") not in STATUSES
+    ):
+        return None
+    return (gid, packet, target, index)
+
+
+@dataclass
+class RunState:
+    status: str
+    reason: Optional[str]
+    reviewers: List[str]  # the grading's enrolled reviewers, from pair_keys
+    pair_keys: Dict[str, Any]
+    verdict_sources: List[List[str]] = field(default_factory=list)
+    recovered: bool = False
+
+
+@dataclass
+class Folded:
+    states: Dict[RunKey, RunState]
+    skipped: int
+
+
+def fold_rows(rows: List[Dict[str, Any]], trial_version: str, skipped: int) -> Folded:
+    """Latest state per run key, for this trial's rows. Rows from another
+    trial are ignored; a row missing a key field is skipped and counted."""
+    states: Dict[RunKey, RunState] = {}
+    for row in rows:
+        if row.get("trial_version") != trial_version:
+            continue
+        key = _row_key(row)
+        if key is None:
+            skipped += 1
+            continue
+        status = row["status"]
+        raw = row.get("pair_keys")
+        pks: Dict[str, Any] = raw if isinstance(raw, dict) else {}
+        prev = states.get(key)
+        sources: List[List[str]] = []
+        if status == "graded" and prev is not None and prev.status == "graded":
+            sources = prev.verdict_sources
+        st = RunState(
+            status=status,
+            reason=row.get("reason") if isinstance(row.get("reason"), str) else None,
+            reviewers=sorted(pks),
+            pair_keys=pks,
+            verdict_sources=sources,
+            recovered=row.get("recovered") is True,
+        )
+        if status == "graded" and row.get("verdict") is not None:
+            srcs = row.get("sources")
+            if isinstance(srcs, list):
+                st.verdict_sources.append([s for s in srcs if isinstance(s, str)])
+        states[key] = st
+    return Folded(states, skipped)
+
+
+def run_key(gid: str, run: Dict[str, Any]) -> RunKey:
+    return (gid, run["packet"], run["target"], run["dispatch_index"])
+
+
+def run_status(
+    gid: str, run: Dict[str, Any], folded: Folded
+) -> Tuple[str, Optional[str]]:
+    st = folded.states.get(run_key(gid, run))
+    if st is None:
+        return "missing", "no row"
+    return st.status, st.reason
+
+
+def complete(gid: str, manifest: Dict[str, Any], folded: Folded) -> bool:
+    """Every dispatched run's latest status is graded (no-input runs are not
+    dispatched, so they never block)."""
+    return all(run_status(gid, r, folded)[0] == "graded" for r in manifest["runs"])
+
+
+def arms_of(
+    packet: str, target: Optional[str], reviewers: List[str]
+) -> List[Tuple[str, str]]:
+    """(reviewer, arm) pairs a grading run's outcome counts against: the base
+    packet is every enrolled reviewer's diff arm; a swap is its target's repo
+    arm."""
+    if packet == "base":
+        return [(r, "diff") for r in reviewers]
+    return [(target, "repo")] if target else []
+
+
+def capture_exists(store: Path, capture: str) -> bool:
+    try:
+        return _snapshot().find_capture(store, capture) is not None
+    except Exception:
+        return False
+
+
+def lost_reason(
+    gid: str, manifest: Dict[str, Any], index: int, gradings: Path, store: Path
+) -> Optional[str]:
+    """None when the run can be recovered: its packet is on disk with the
+    manifest's digest and its capture is still in the store."""
+    g = _grade()
+    by_index = {r["dispatch_index"]: r for r in manifest["runs"]}
+    if index not in by_index:
+        return "not in the grading record"
+    try:
+        data = g.packet_path(gradings, gid, index).read_bytes()
+    except OSError:
+        return "packet gone"
+    if g.sha256_hex(data) != by_index[index]["sha256"]:
+        return "packet digest mismatch"
+    if not capture_exists(store, manifest["capture"]):
+        return "capture gone"
+    return None
+
+
+# --- audit -------------------------------------------------------------------
+
+
+def _parse_iso(text: Any) -> Optional[float]:
+    try:
+        moment = datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return moment.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _zero() -> Dict[str, int]:
+    return {k: 0 for k in COUNT_FIELDS}
+
+
+def audit(
+    proto: Dict[str, Any],
+    pairs_by_reviewer: Dict[str, List[Dict[str, Any]]],
+    folded: Folded,
+    manifests: Dict[str, Dict[str, Any]],
+    bad_manifests: List[str],
+    gradings: Path,
+    store: Path,
+    now: float,
+    terminal: Any,
+) -> Tuple[Dict[str, Any], int]:
+    """The audit line and its exit code (0 clean, 1 anything outstanding)."""
+    counts: Dict[str, Dict[str, Dict[str, int]]] = {
+        r: {a: _zero() for a in ARMS} for r in proto["reviewers"]
+    }
+
+    def count(reviewer: Optional[str], arm: Optional[str], what: str) -> None:
+        if reviewer is None or arm not in ARMS:
+            return
+        counts.setdefault(reviewer, {a: _zero() for a in ARMS})[arm][what] += 1
+
+    children: List[Dict[str, Any]] = []
+    for reviewer, pairs in pairs_by_reviewer.items():
+        for pair in pairs:
+            for child, state in sorted((pair.get("children") or {}).items()):
+                disposition = (state or {}).get("disposition")
+                if disposition in terminal:
+                    continue
+                deadline = (state or {}).get("deadline")
+                due = _parse_iso(deadline)
+                children.append(
+                    {
+                        "pair_key": pair.get("pair_key"),
+                        "child": child,
+                        "disposition": disposition,
+                        "deadline": deadline,
+                        "past_deadline": None if due is None else now >= due,
+                    }
+                )
+                count(reviewer, child, "non_terminal")
+
+    runs: List[Dict[str, Any]] = []
+    ungraded: List[Dict[str, Any]] = []
+    unattributed = 0
+    seen: Set[RunKey] = set()
+    for gid, m in sorted(manifests.items()):
+        if m.get("trial_version") != proto["trial_version"]:
+            continue
+        reviewers = [e["reviewer"] for e in m["enrolled"]]
+        label_owner = {e["label"]: e["reviewer"] for e in m["enrolled"]}
+        for r in m["runs"]:
+            key = run_key(gid, r)
+            seen.add(key)
+            status, reason = run_status(gid, r, folded)
+            line = {
+                "grading_id": gid,
+                "packet": r["packet"],
+                "target": r["target"],
+                "dispatch_index": r["dispatch_index"],
+                "status": status,
+            }
+            if status in ("missing", "invalid"):
+                why = lost_reason(gid, m, r["dispatch_index"], gradings, store)
+                if reason:
+                    line["reason"] = reason
+                line["recoverable"] = why is None
+                if why is not None:
+                    line["lost"] = why
+                runs.append(line)
+                for rev, arm in arms_of(r["packet"], r["target"], reviewers):
+                    count(rev, arm, "missing" if why is None else "lost")
+            elif status == "graded":
+                named = folded.states[key].verdict_sources
+                for label in r["labels_with_findings"]:
+                    if any(label in srcs for srcs in named):
+                        continue
+                    owner = label_owner.get(label)
+                    arm = r["contexts"].get(label)
+                    entry = {k: v for k, v in line.items() if k != "status"}
+                    ungraded.append(dict(entry, label=label, reviewer=owner, arm=arm))
+                    if owner is None or arm is None:
+                        unattributed += 1
+                    count(owner, arm, "ungraded")
+
+    # Rows a manifest does not account for: no-input runs (operational, not
+    # grading loss), and missing or invalid runs with no grading record.
+    no_input: List[Dict[str, Any]] = []
+    for key, st in sorted(folded.states.items(), key=lambda kv: str(kv[0])):
+        gid, packet, target, index = key
+        if st.status == "no-input":
+            no_input.append({"grading_id": gid, "target": target, "reason": st.reason})
+            for rev, arm in arms_of(packet, target, st.reviewers):
+                count(rev, arm, "no_input")
+            continue
+        if key in seen or st.status not in ("missing", "invalid"):
+            continue
+        why = "not in the grading record" if gid in manifests else "no grading record"
+        line = {
+            "grading_id": gid,
+            "packet": packet,
+            "target": target,
+            "dispatch_index": index,
+            "status": st.status,
+            "recoverable": False,
+            "lost": why,
+        }
+        if st.reason:
+            line["reason"] = st.reason
+        runs.append(line)
+        for rev, arm in arms_of(packet, target, st.reviewers):
+            count(rev, arm, "lost")
+
+    clean = not (children or runs or ungraded or bad_manifests)
+    out = {
+        "trial_version": proto["trial_version"],
+        "clean": clean,
+        "non_terminal": children,
+        "runs": runs,
+        "ungraded": ungraded,
+        "no_input": no_input,
+        "counts": counts,
+        "unattributed_ungraded": unattributed,
+        "bad_gradings": bad_manifests,
+        "skipped_lines": folded.skipped,
+    }
+    return out, 0 if clean else 1
+
+
+# --- purge -------------------------------------------------------------------
+
+
+def _orphan_packets(
+    manifests: Dict[str, Dict[str, Any]], gradings: Path, store: Path
+) -> List[str]:
+    """Delete the packets of every grading whose capture is gone: they hold
+    the same repo content and outlive it for nothing."""
+    g = _grade()
+    purged = []
+    for gid, m in sorted(manifests.items()):
+        packets = gradings / gid / "packets"
+        if packets.is_dir() and not capture_exists(store, m["capture"]):
+            g.purge_grading(gradings, gid, None, store)
+            purged.append(gid)
+    return purged
+
+
+def purge_expired(gradings: Path, store: Path, now: float, days: int) -> Dict[str, Any]:
+    """Delete every capture created more than `days` ago, then the packets of
+    gradings whose capture is gone. Reads no rows: `gate` and `launch` run
+    this."""
+    expired = _snapshot().purge_captures(store, now - days * DAY_S)
+    manifests, _ = _grade().read_manifests(gradings)
+    return {
+        "expired": expired["purged"],
+        "packets": _orphan_packets(manifests, gradings, store),
+    }
+
+
+def purge_complete(
+    gids: List[str],
+    manifests: Dict[str, Dict[str, Any]],
+    folded: Folded,
+    gradings: Path,
+    store: Path,
+) -> Tuple[List[Dict[str, str]], List[str], List[Dict[str, str]]]:
+    """For each of `gids` that is complete: its packets, and its capture once
+    every grading naming that capture is complete. Returns (purged captures,
+    purged packet dirs by grading id, errors)."""
+    g = _grade()
+    done = {gid for gid, m in manifests.items() if complete(gid, m, folded)}
+    by_capture: Dict[str, List[str]] = {}
+    for gid, m in manifests.items():
+        by_capture.setdefault(m["capture"], []).append(gid)
+    captures: List[Dict[str, str]] = []
+    packets: List[str] = []
+    errors: List[Dict[str, str]] = []
+    for gid in sorted(set(gids) & done):
+        cap = manifests[gid]["capture"]
+        whole = all(other in done for other in by_capture[cap])
+        try:
+            res = g.purge_grading(gradings, gid, cap if whole else None, store)
+        except Exception as exc:
+            errors.append({"grading_id": gid, "error": str(exc)[:200]})
+            continue
+        if res.get("packets") == "purged":
+            packets.append(gid)
+        if res.get("capture") == "purged":
+            captures.append({"capture": cap, "why": "complete"})
+    return captures, packets, errors
+
+
+def purge(
+    proto: Dict[str, Any],
+    folded: Folded,
+    manifests: Dict[str, Dict[str, Any]],
+    bad_manifests: List[str],
+    gradings: Path,
+    store: Path,
+    now: float,
+) -> Tuple[Dict[str, Any], int]:
+    """The owner's purge: complete gradings' content, then every expired
+    capture, then orphaned packets. Exit 0, or 1 when an item could not be
+    purged."""
+    ours = {
+        gid: m
+        for gid, m in manifests.items()
+        if m.get("trial_version") == proto["trial_version"]
+    }
+    captures, packets, errors = purge_complete(
+        sorted(ours), ours, folded, gradings, store
+    )
+    days = window_days(proto)
+    try:
+        expired = _snapshot().purge_captures(store, now - days * DAY_S)
+    except OSError as exc:
+        expired = {"purged": [], "kept": []}
+        errors.append({"error": f"expiry: {exc}"[:200]})
+    captures += [{"capture": c, "why": "expired"} for c in expired["purged"]]
+    try:
+        packets += _orphan_packets(ours, gradings, store)
+    except OSError as exc:
+        errors.append({"error": f"packets: {exc}"[:200]})
+    waiting = {m["capture"] for gid, m in ours.items() if not complete(gid, m, folded)}
+    out: Dict[str, Any] = {
+        "purged_captures": captures,
+        "purged_packets": sorted(set(packets)),
+        "kept_captures": [
+            {
+                "capture": c,
+                "why": "grades missing" if c in waiting else "no grading",
+            }
+            for c in expired.get("kept", [])
+        ],
+        "window_days": days,
+        "bad_gradings": bad_manifests,
+        "skipped_lines": folded.skipped,
+    }
+    if errors:
+        out["errors"] = errors
+    return out, 1 if errors else 0
+
+
+# --- recover -----------------------------------------------------------------
+
+RecoverFn = Callable[
+    [Dict[str, Any], Dict[int, bytes], List[int], str], Tuple[Dict[str, Any], int]
+]
+
+
+def parse_pair(text: str) -> Tuple[str, str, str]:
+    """`<host>/<run_id>/<reviewer>`; ValueError when it is not that."""
+    parts = text.split("/")
+    if len(parts) != 3 or not all(parts):
+        raise ValueError("--pair must be <host>/<run_id>/<reviewer>")
+    return parts[0], parts[1], parts[2]
+
+
+def _names_pair(pair_keys: Any, pair: Tuple[str, str, str], tv: str) -> bool:
+    host, run_id, reviewer = pair
+    pk = pair_keys.get(reviewer) if isinstance(pair_keys, dict) else None
+    return isinstance(pk, dict) and (
+        pk.get("trial_version"),
+        pk.get("host"),
+        pk.get("run_id"),
+    ) == (tv, host, run_id)
+
+
+def recover(
+    proto: Dict[str, Any],
+    folded: Folded,
+    manifests: Dict[str, Dict[str, Any]],
+    gradings: Path,
+    store: Path,
+    pair: Optional[Tuple[str, str, str]],
+    recover_fn: RecoverFn,
+    reread: Callable[[], Folded],
+) -> Tuple[Dict[str, Any], int]:
+    """Re-run the missing and invalid runs of every selected grading (all, or
+    those whose pair_keys name `pair`) through `recover_fn(manifest,
+    packet_bytes, indices, capture)`, then purge the content of each that is
+    now complete. `reread` folds the rows again after the appends."""
+    tv = proto["trial_version"]
+    g = _grade()
+    selected = sorted(
+        gid
+        for gid, m in manifests.items()
+        if m.get("trial_version") == tv
+        and (
+            pair is None
+            or _names_pair(
+                {e["reviewer"]: e.get("pair_key") for e in m["enrolled"]}, pair, tv
+            )
+        )
+    )
+    outcomes: List[Dict[str, Any]] = []
+    errors: List[str] = []
+    touched: List[str] = []
+    for gid in selected:
+        m = manifests[gid]
+        todo: List[int] = []
+        packets: Dict[int, bytes] = {}
+        for r in m["runs"]:
+            status, _ = run_status(gid, r, folded)
+            if status not in ("missing", "invalid"):
+                continue
+            i = r["dispatch_index"]
+            why = lost_reason(gid, m, i, gradings, store)
+            if why is None:
+                try:
+                    packets[i] = g.packet_path(gradings, gid, i).read_bytes()
+                except OSError:
+                    why = "packet gone"
+            if why is not None:
+                outcomes.append(
+                    {
+                        "grading_id": gid,
+                        "packet": r["packet"],
+                        "target": r["target"],
+                        "dispatch_index": i,
+                        "status": "lost",
+                        "reason": why,
+                    }
+                )
+                continue
+            todo.append(i)
+        if not todo:
+            continue
+        touched.append(gid)
+        result, code = recover_fn(m, packets, todo, m["capture"])
+        for line in result.get("runs", []):
+            outcomes.append(dict(line, grading_id=gid))
+        if code == 2:
+            errors.append(str(result.get("error") or f"grading {gid}: append failed"))
+    # Rows with no grading record that name the pair: loss, reported.
+    for key, st in sorted(folded.states.items(), key=lambda kv: str(kv[0])):
+        gid, packet, target, index = key
+        if gid in manifests or st.status not in ("missing", "invalid"):
+            continue
+        if pair is not None and not _names_pair(st.pair_keys, pair, tv):
+            continue
+        outcomes.append(
+            {
+                "grading_id": gid,
+                "packet": packet,
+                "target": target,
+                "dispatch_index": index,
+                "status": "lost",
+                "reason": "no grading record",
+            }
+        )
+    after = reread() if touched else folded
+    captures, purged_packets, purge_errors = purge_complete(
+        touched, manifests, after, gradings, store
+    )
+    out: Dict[str, Any] = {
+        "gradings": selected,
+        "runs": outcomes,
+        "purged_captures": captures,
+        "purged_packets": purged_packets,
+        "skipped_lines": after.skipped,
+    }
+    if purge_errors:
+        out["purge_errors"] = purge_errors
+    if errors:
+        out["error"] = "; ".join(errors)[:400]
+        return out, 2
+    ok = all(o.get("status") == "graded" for o in outcomes)
+    return out, 0 if ok else 1

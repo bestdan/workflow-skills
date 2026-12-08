@@ -22,16 +22,20 @@ review and blinded grading"; the issue is #1761.
    `.out` (or no `.done`) keeps that label's live findings in every packet,
    so the base packet stays the live packet, and every row of the grading
    names the label in `diff_no_output`.
-4. The grader export: co-review-snapshot.py `export --purpose grader` of the
+4. The grading record: T/gradings/<grading_id>/manifest.json, then each
+   dispatched packet's bytes under packets/, before any grader starts, so a
+   grading that dies mid-dispatch can still be recovered. A failure to write
+   it is a note, not a reason to skip the grading.
+5. The grader export: co-review-snapshot.py `export --purpose grader` of the
    capture, under the base policy, leased to this process and released in a
    `finally`.
-5. Dispatch: the packets are shuffled with random.Random(seed), seed from
+6. Dispatch: the packets are shuffled with random.Random(seed), seed from
    secrets.randbits(64), and every grader is started at once in its own
    session, its packet on stdin, its cwd the export. At the deadline every
    unfinished grader's group is killed and its run is `missing`. SIGTERM,
    SIGINT or SIGHUP do the same with reason `cancelled (<signal>)`.
-6. Each finished grader's output is validated (`graded`, else `invalid`).
-7. The appendix (when run_dir is given): each reviewer's swap `high`
+7. Each finished grader's output is validated (`graded`, else `invalid`).
+8. The appendix (when run_dir is given): each reviewer's swap `high`
    verdicts naming its label are matched against the live report
    (`live-findings.json`) plus the base run's verdicts naming that label;
    the survivors are matched across reviewers and merged, one entry per
@@ -39,9 +43,16 @@ review and blinded grading"; the issue is #1761.
    prefilter, then one recorded matcher call per comparison that has any
    candidate, all inside the grading deadline. Any skip or failure skips the
    whole appendix. `appendix.json` is written to run_dir on every path.
-8. Every row of the grading, appendix rows included, is appended under one
+9. Every row of the grading, appendix rows included, is appended under one
    lock. The rows file is only ever appended to: nothing here reads it, or
    anything else under $HOME/.claude/co-review/.
+10. When every dispatched run graded (exit 0), the packets are deleted, and
+   the capture too unless another grading's manifest names it.
+
+recover_grading() is the same path from step 4's record: the stored packet
+bytes, the original grading_id and seed, a fresh grader export, no child
+wait, no appendix, and rows marked `recovered`. accounting.py decides what to
+recover.
 
 The packet carries the diff and each source's findings under its neutral
 label, nothing else: no arm, command, export path, read log, timing or
@@ -52,6 +63,7 @@ packet.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -68,7 +80,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Pattern, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Pattern, Tuple
 
 WAIT_MARGIN_S = 60.0
 POLL_S = 0.05
@@ -234,6 +246,9 @@ class Packet:
     text: str
     labels: List[str]
     contexts: Dict[str, Optional[str]]  # label -> "diff" | "repo" | None
+    # Labels whose findings section is not "(none)": the ones a grade must
+    # name (audit's ungraded-finding check reads this from the manifest).
+    with_findings: List[str] = field(default_factory=list)
 
 
 def arm_section(raw: Any) -> str:
@@ -251,6 +266,11 @@ def _fence(text: str) -> str:
     return "`" * max(3, longest + 1)
 
 
+def has_findings(findings: str) -> bool:
+    """False when render_packet prints the section as "(none)"."""
+    return bool(findings.strip("\n"))
+
+
 def render_packet(diff: str, sources: List[Dict[str, str]]) -> str:
     """The packet a reconciler reads: the change, then each source's findings
     under its label, in position order."""
@@ -262,7 +282,9 @@ def render_packet(diff: str, sources: List[Dict[str, str]]) -> str:
         "## Findings\n",
     ]
     for src in sources:
-        findings = src["findings"].strip("\n") or "(none)"
+        findings = (
+            src["findings"].strip("\n") if has_findings(src["findings"]) else "(none)"
+        )
         parts.append(f"\n### {src['label']}\n\n{findings}\n")
     return "".join(parts)
 
@@ -290,7 +312,12 @@ def assemble_packets(
     }
     packets = [
         Packet(
-            "base", None, render_packet(live["diff"], base_sources), labels, base_ctx
+            "base",
+            None,
+            render_packet(live["diff"], base_sources),
+            labels,
+            base_ctx,
+            [s["label"] for s in base_sources if has_findings(s["findings"])],
         )
     ]
     for ent in enrolled_sections:
@@ -309,6 +336,7 @@ def assemble_packets(
                 render_packet(live["diff"], swapped),
                 list(labels),
                 ctx,
+                [s["label"] for s in swapped if has_findings(s["findings"])],
             )
         )
     return packets
@@ -698,6 +726,138 @@ def rows_path() -> Path:
     return Path.home() / ".claude" / "co-review" / "trial-repo-access.jsonl"
 
 
+# --- the grading record ------------------------------------------------------
+#
+# T/gradings/<grading_id>/manifest.json and packets/<dispatch_index>.in, laid
+# out in co-review-trial.py's docstring. Written before any grader starts, so
+# a grading that dies mid-dispatch still leaves what recovery needs. The
+# packets hold repo content and go with the capture; the manifest holds none
+# and stays.
+
+
+def gradings_root() -> Path:
+    return Path.home() / ".claude" / "co-review-trial" / "gradings"
+
+
+def manifest_path(gradings: Path, grading_id: str) -> Path:
+    return gradings / grading_id / "manifest.json"
+
+
+def packet_path(gradings: Path, grading_id: str, index: int) -> Path:
+    return gradings / grading_id / "packets" / f"{index}.in"
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _mkdir_private(path: Path) -> None:
+    """Create `path` and any missing parents at 0700."""
+    missing = []
+    p = path
+    while not p.exists():
+        missing.append(p)
+        p = p.parent
+    for d in reversed(missing):
+        d.mkdir(mode=0o700, exist_ok=True)
+
+
+def write_private(path: Path, data: bytes) -> None:
+    """`path` at 0600, through a temp file and a rename, so no reader ever
+    sees half of it."""
+    _mkdir_private(path.parent)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def read_manifest(path: Path) -> Optional[Dict[str, Any]]:
+    """The grading manifest at `path`, None when absent or not one."""
+    data = _read_json(path)
+    if not isinstance(data, dict) or data.get("schema") != 1:
+        return None
+    runs = data.get("runs")
+    enrolled = data.get("enrolled")
+    if (
+        not isinstance(data.get("grading_id"), str)
+        or not isinstance(data.get("capture"), str)
+        or not isinstance(runs, list)
+        or not isinstance(enrolled, list)
+    ):
+        return None
+    for r in runs:
+        if (
+            not isinstance(r, dict)
+            or type(r.get("dispatch_index")) is not int
+            or r.get("packet") not in ("base", "swap")
+            or not isinstance(r.get("sha256"), str)
+            or not isinstance(r.get("labels"), list)
+            or not isinstance(r.get("labels_with_findings"), list)
+            or not isinstance(r.get("contexts"), dict)
+        ):
+            return None
+    for e in enrolled:
+        if not isinstance(e, dict) or not all(
+            isinstance(e.get(k), str) for k in ("reviewer", "label")
+        ):
+            return None
+    return data
+
+
+def read_manifests(gradings: Path) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    """({grading_id: manifest}, [names of grading dirs with no readable
+    manifest])."""
+    found: Dict[str, Dict[str, Any]] = {}
+    bad: List[str] = []
+    try:
+        names = sorted(os.listdir(gradings))
+    except FileNotFoundError:
+        return found, bad
+    for name in names:
+        if name.startswith("."):
+            continue
+        m = read_manifest(manifest_path(gradings, name))
+        if m is None or m["grading_id"] != name:
+            bad.append(name)
+        else:
+            found[name] = m
+    return found, bad
+
+
+def captures_store(store: Optional[Path] = None) -> Path:
+    """The capture store: `store`, else co-review-snapshot.py's default."""
+    return _snapshot().store_dir(str(store) if store is not None else None)
+
+
+def purge_grading(
+    gradings: Path, grading_id: str, capture: Optional[str], store: Path
+) -> Dict[str, str]:
+    """Delete one grading's repo content: `capture` (skipped when None) and its
+    packets/ dir. The manifest stays. {"capture"?, "packets"}: "purged" or
+    "absent" each. Raises on a capture that is not one, or an OSError."""
+    out: Dict[str, str] = {}
+    if capture is not None:
+        out["capture"] = _snapshot().purge_one(store, capture)
+    packets = gradings / grading_id / "packets"
+    if packets.is_dir() and not packets.is_symlink():
+        shutil.rmtree(packets)
+        out["packets"] = "purged"
+    else:
+        out["packets"] = "absent"
+    return out
+
+
 # --- the run -----------------------------------------------------------------
 
 
@@ -781,6 +941,7 @@ class Grading:
         kill_grace: float,
         run_dir: Optional[Path] = None,
         matcher_backend: Optional[MatcherBackend] = None,
+        gradings: Optional[Path] = None,
     ):
         self.inp = inp
         self.proto = proto
@@ -793,6 +954,7 @@ class Grading:
         self.poll_s = poll_s
         self.seed = secrets.randbits(64) if seed is None else seed
         self.kill_grace = kill_grace
+        self.gradings = gradings if gradings is not None else gradings_root()
         self.cancelled: Optional[str] = None
         self.grading_id = uuid.uuid4().hex
         self.notes: List[str] = []
@@ -800,6 +962,9 @@ class Grading:
         self.run_dir = run_dir
         self.matcher_backend = matcher_backend
         self.deadline = float("inf")
+        self.base_matches_live = True
+        # A recovery re-runs an earlier grading's runs; its rows say so.
+        self.recovered = False
 
     def _deadline_s(self, key: str) -> float:
         value = (self.proto.get("deadlines") or {}).get(key)
@@ -814,7 +979,8 @@ class Grading:
                 return
             self.sleep(self.poll_s)
 
-    def run(self) -> Tuple[Dict[str, Any], int]:
+    def config(self) -> Tuple[str, List[str], float, str]:
+        """(grader model, verdict labels, grading seconds, instructions)."""
         model = (self.proto.get("models") or {}).get("grader")
         verdicts = (self.proto.get("grade_mapping") or {}).get("labels")
         if not isinstance(model, str) or not model:
@@ -822,13 +988,30 @@ class Grading:
         if not isinstance(verdicts, list) or not verdicts:
             raise GradeError("the protocol has no grade_mapping.labels")
         grading_s = self._deadline_s("grading_deadline_seconds")
+        return model, verdicts, grading_s, grader_instructions(self.plugin_root)
+
+    def run(self) -> Tuple[Dict[str, Any], int]:
+        model, verdicts, grading_s, instructions = self.config()
         self._deadline_s("shared_deadline_seconds")  # checked before any wait
-        instructions = grader_instructions(self.plugin_root)
 
         self.wait_for_children(self.clock())
         deadline = self.clock() + grading_s
-        self.deadline = deadline
+        runs, packets = self.prepare()
+        self.persist(runs)
+        result, code = self.execute(
+            runs, packets, model, verdicts, instructions, deadline
+        )
+        if code == 0:
+            # Every grade is in: the capture and packets have done their job.
+            # This uses only the in-memory result; it never reads the rows.
+            result["purge"] = self.purge_complete()
+        if self.notes:
+            result["notes"] = self.notes
+        return result, code
 
+    def prepare(self) -> Tuple[List[_GradeRun], List[Packet]]:
+        """The packets in dispatch order, and one run per packet plus one
+        no-input run per reviewer whose repo child left nothing."""
         live_by_label = {s["label"]: s["findings"] for s in self.inp.sources}
         sections: List[Dict[str, Any]] = []
         diff_no_output: List[str] = []
@@ -855,10 +1038,9 @@ class Grading:
         self.diff_no_output = [
             s["label"] for s in self.inp.sources if s["label"] in diff_no_output
         ]
-        mismatched = [
-            s["label"] for s in sections if s["diff"] != live_by_label[s["label"]]
-        ]
-        base_matches_live = not mismatched
+        self.base_matches_live = all(
+            s["diff"] == live_by_label[s["label"]] for s in sections
+        )
         live = {"diff": self.inp.diff, "sources": self.inp.sources}
         packets = assemble_packets(live, sections)
         rng = random.Random(self.seed)
@@ -878,6 +1060,98 @@ class Grading:
                         else "the repo child is not terminal",
                     )
                 )
+        return runs, packets
+
+    def manifest(self, runs: List[_GradeRun]) -> Dict[str, Any]:
+        """The grading record: metadata only, no repo content."""
+        return {
+            "schema": 1,
+            "trial_version": self.inp.trial_version,
+            "host": self.inp.host,
+            "run_id": self.inp.run_id,
+            "grading_id": self.grading_id,
+            "seed": self.seed,
+            "capture": self.inp.capture,
+            "created_at": _iso(self.clock()),
+            "base_matches_live": self.base_matches_live,
+            "diff_no_output": list(self.diff_no_output),
+            "enrolled": [
+                {"reviewer": e.reviewer, "label": e.label, "pair_key": e.pair_key}
+                for e in self.inp.enrolled
+            ],
+            "runs": [
+                {
+                    "dispatch_index": r.index,
+                    "packet": r.kind,
+                    "target": r.target,
+                    "sha256": sha256_hex(r.packet.text.encode("utf-8")),
+                    "labels": list(r.packet.labels),
+                    "labels_with_findings": list(r.packet.with_findings),
+                    "contexts": dict(r.packet.contexts),
+                }
+                for r in runs
+                if r.packet is not None
+            ],
+        }
+
+    def persist(self, runs: List[_GradeRun]) -> bool:
+        """Write the manifest, then each packet's exact bytes. A failure is a
+        note, never a reason not to grade: the grades matter more than the
+        means to recover them."""
+        try:
+            write_private(
+                manifest_path(self.gradings, self.grading_id),
+                (json.dumps(self.manifest(runs), indent=1) + "\n").encode(),
+            )
+            for r in runs:
+                if r.packet is not None and r.index is not None:
+                    write_private(
+                        packet_path(self.gradings, self.grading_id, r.index),
+                        r.packet.text.encode("utf-8"),
+                    )
+        except OSError as exc:
+            self.notes.append(_clip(f"record: {exc}"))
+            return False
+        return True
+
+    def purge_complete(self) -> Dict[str, str]:
+        """Purge this grading's packets, and its capture unless another
+        grading's manifest names the same capture: whether that one is
+        complete is in the rows, which the grader never reads, so the owner's
+        `purge` or the capture's expiry deletes it instead."""
+        try:
+            # An unreadable manifest names no capture anyone can recover from.
+            others, _ = read_manifests(self.gradings)
+            shared = any(
+                gid != self.grading_id and m["capture"] == self.inp.capture
+                for gid, m in others.items()
+            )
+            out = purge_grading(
+                self.gradings,
+                self.grading_id,
+                None if shared else self.inp.capture,
+                captures_store(getattr(self.exporter, "store", None)),
+            )
+        except Exception as exc:
+            self.notes.append(_clip(f"purge: {exc}"))
+            return {"error": _clip(str(exc))}
+        if shared:
+            out["capture"] = "shared"
+        return out
+
+    def execute(
+        self,
+        runs: List[_GradeRun],
+        packets: List[Packet],
+        model: str,
+        verdicts: List[str],
+        instructions: str,
+        deadline: float,
+    ) -> Tuple[Dict[str, Any], int]:
+        """Build the grader export, dispatch every run that has a packet,
+        collect, and append the rows: the one path a grading and a recovery
+        share."""
+        self.deadline = deadline
         dispatched = [r for r in runs if r.packet is not None]
         packet_contexts = {(p.kind, p.target): p.contexts for p in packets}
         # A run that never happened offered no arm to anyone.
@@ -925,13 +1199,13 @@ class Grading:
                     self.notes.append(_clip(f"release {export_id}: {exc}"))
             shutil.rmtree(workdir, ignore_errors=True)
 
-        rows = self._rows(runs, packet_contexts, no_contexts, base_matches_live)
+        rows = self._rows(runs, packet_contexts, no_contexts, self.base_matches_live)
         # A grade that could not leave appendix.json exits 2: a caller must
         # never read success when the file it reads next is missing.
         errors: List[str] = []
         if self.run_dir is not None:
             appendix = self.matched_appendix(runs, deadline_hit)
-            rows += self._appendix_rows(appendix, base_matches_live)
+            rows += self._appendix_rows(appendix, self.base_matches_live)
             try:
                 _write_json_atomic(self.run_dir / APPENDIX, appendix)
             except OSError as exc:
@@ -942,20 +1216,20 @@ class Grading:
             "order": [{"packet": r.kind, "target": r.target} for r in dispatched],
             "runs": [self._run_line(r) for r in runs],
             "deadline_hit": deadline_hit,
-            "base_matches_live": base_matches_live,
+            "base_matches_live": self.base_matches_live,
             "diff_no_output": self.diff_no_output,
             "omitted": self._omitted(runs),
             "appendix": None
             if deadline_hit or self.cancelled
             else self._appendix(runs),
         }
-        if self.notes:
-            result["notes"] = self.notes
         try:
             append_rows(self.ledger, rows)
         except OSError as exc:
             errors.append(_clip(f"{self.ledger}: cannot append: {exc}"))
         if errors:
+            if self.notes:
+                result["notes"] = self.notes
             result["error"] = "; ".join(errors)
             return result, 2
         if any(r.status in ("missing", "invalid") for r in runs):
@@ -1074,7 +1348,9 @@ class Grading:
                 status=r.status,
                 source_contexts=ctx,
             )
-            if r.status != "graded":
+            # A graded run with no verdict objects still gets one row, so
+            # every dispatched run leaves a status row.
+            if r.status != "graded" or not r.verdicts:
                 rows.append(
                     dict(
                         head,
@@ -1110,7 +1386,7 @@ class Grading:
         return rows
 
     def _common(self, base_matches_live: bool) -> Dict[str, Any]:
-        return {
+        common: Dict[str, Any] = {
             "schema": 1,
             "trial_version": self.inp.trial_version,
             "host": self.inp.host,
@@ -1121,6 +1397,9 @@ class Grading:
             "base_matches_live": base_matches_live,
             "diff_no_output": list(self.diff_no_output),
         }
+        if self.recovered:
+            common["recovered"] = True
+        return common
 
     def _appendix_rows(
         self, appendix: Dict[str, Any], base_matches_live: bool
@@ -1144,6 +1423,7 @@ class Grading:
         line: Dict[str, Any] = {
             "packet": r.kind,
             "target": r.target,
+            "dispatch_index": r.index,
             "status": r.status,
         }
         if r.reason:
@@ -1335,6 +1615,27 @@ def _snapshot() -> Any:
     return _SNAPSHOT_MOD
 
 
+@contextlib.contextmanager
+def _cancellable(g: Grading) -> Iterator[None]:
+    """SIGTERM, SIGINT and SIGHUP cancel `g` while the block runs, when it
+    runs on the main thread: graders are killed and the export released."""
+
+    def on_signal(signum: int, _frame: Any) -> None:
+        g.cancelled = signal.Signals(signum).name
+
+    old: Dict[signal.Signals, Any] = {}
+    try:
+        for sig in CANCEL_SIGNALS:
+            old[sig] = signal.signal(sig, on_signal)
+    except ValueError:  # not the main thread
+        pass
+    try:
+        yield
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+
+
 def run_grading(
     inp: GradeInput,
     proto: Dict[str, Any],
@@ -1349,6 +1650,7 @@ def run_grading(
     kill_grace: Optional[float] = None,
     run_dir: Optional[Path] = None,
     matcher_backend: Optional[MatcherBackend] = None,
+    gradings: Optional[Path] = None,
 ) -> Tuple[Dict[str, Any], int]:
     """Grade one review; returns (the stdout object, the exit code). SIGTERM,
     SIGINT and SIGHUP are handled for the run's duration when it runs on the
@@ -1369,19 +1671,121 @@ def run_grading(
         _launcher().KILL_GRACE_S if kill_grace is None else kill_grace,
         run_dir,
         matcher_backend,
+        gradings,
     )
-
-    def on_signal(signum: int, _frame: Any) -> None:
-        g.cancelled = signal.Signals(signum).name
-
-    old: Dict[signal.Signals, Any] = {}
-    try:
-        for sig in CANCEL_SIGNALS:
-            old[sig] = signal.signal(sig, on_signal)
-    except ValueError:  # not the main thread
-        pass
-    try:
+    with _cancellable(g):
         return g.run()
-    finally:
-        for sig, handler in old.items():
-            signal.signal(sig, handler)
+
+
+def recover_grading(
+    manifest: Dict[str, Any],
+    packet_bytes: Dict[int, bytes],
+    indices: List[int],
+    proto: Dict[str, Any],
+    exporter: Any,
+    plugin_root: Path,
+    builder: GraderBuilder = default_grader_command,
+    ledger: Optional[Path] = None,
+    clock: Callable[[], float] = time.time,
+    sleep: Callable[[float], None] = time.sleep,
+    poll_s: float = POLL_S,
+    kill_grace: Optional[float] = None,
+    gradings: Optional[Path] = None,
+) -> Tuple[Dict[str, Any], int]:
+    """Re-run the manifest's runs at `indices` through the grading path, under
+    the original grading_id and seed, with each run's stored packet bytes, a
+    fresh `--purpose grader` export of the manifest's capture (`exporter`),
+    and no wait for children. A run whose bytes are absent or do not match the
+    manifest's sha256 is not dispatched: its run line is status "lost". Rows
+    are appended with `recovered: true`. Returns (result, code) like
+    run_grading: 0 when every given run graded, 1 otherwise, 2 when the
+    append failed."""
+    labels = list(manifest["runs"][0]["labels"]) if manifest["runs"] else []
+    inp = GradeInput(
+        trial_version=manifest["trial_version"],
+        run_id=manifest["run_id"],
+        host=manifest["host"],
+        capture=manifest["capture"],
+        # Only the identity fields are read on this path: the packets are the
+        # stored ones, and no child is read or waited on.
+        diff="",
+        sources=[{"label": lab, "findings": ""} for lab in labels],
+        enrolled=[
+            Enrolled(e["reviewer"], e["label"], dict(e["pair_key"]), Path("/"))
+            for e in manifest["enrolled"]
+        ],
+    )
+    g = Grading(
+        inp,
+        proto,
+        exporter,
+        builder,
+        plugin_root,
+        ledger if ledger is not None else rows_path(),
+        clock,
+        sleep,
+        poll_s,
+        manifest["seed"],
+        _launcher().KILL_GRACE_S if kill_grace is None else kill_grace,
+        gradings=gradings,
+    )
+    g.grading_id = manifest["grading_id"]
+    g.recovered = True
+    g.base_matches_live = bool(manifest.get("base_matches_live", True))
+    g.diff_no_output = list(manifest.get("diff_no_output") or [])
+    by_index = {r["dispatch_index"]: r for r in manifest["runs"]}
+    runs: List[_GradeRun] = []
+    packets: List[Packet] = []
+    lost: List[Dict[str, Any]] = []
+    for i in sorted(set(indices)):
+        m = by_index.get(i)
+        data = packet_bytes.get(i)
+        why = None
+        if m is None:
+            why = "not in the grading record"
+        elif data is None:
+            why = "packet gone"
+        elif sha256_hex(data) != m["sha256"]:
+            why = "packet digest mismatch"
+        if why is not None:
+            lost.append(
+                {
+                    "packet": m["packet"] if m else None,
+                    "target": m["target"] if m else None,
+                    "dispatch_index": i,
+                    "status": "lost",
+                    "reason": why,
+                }
+            )
+            continue
+        assert m is not None and data is not None
+        pk = Packet(
+            m["packet"],
+            m["target"],
+            data.decode("utf-8"),
+            list(m["labels"]),
+            dict(m["contexts"]),
+            list(m["labels_with_findings"]),
+        )
+        packets.append(pk)
+        runs.append(_GradeRun(i, pk, pk.kind, pk.target))
+    if not runs:
+        result: Dict[str, Any] = {
+            "grading_id": g.grading_id,
+            "seed": g.seed,
+            "recovered": True,
+            "runs": lost,
+        }
+        return result, 1 if lost else 0
+    model, verdicts, grading_s, instructions = g.config()
+    with _cancellable(g):
+        result, code = g.execute(
+            runs, packets, model, verdicts, instructions, clock() + grading_s
+        )
+    result["recovered"] = True
+    result["runs"] = result["runs"] + lost
+    if g.notes:
+        result["notes"] = g.notes
+    if lost and code == 0:
+        code = 1
+    return result, code

@@ -135,7 +135,11 @@ class LaunchCase(unittest.TestCase):
         self.tmp = Path(tmp.name).resolve()
         self.home = self.tmp / "home"
         self.home.mkdir()
-        patch = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        # `launch` purges expired captures from CO_REVIEW_TRIAL_HOME's store.
+        patch = mock.patch.dict(
+            os.environ,
+            {"HOME": str(self.home), "CO_REVIEW_TRIAL_HOME": str(self.tmp)},
+        )
         patch.start()
         self.addCleanup(patch.stop)
         self.fake = self.tmp / "fake.py"
