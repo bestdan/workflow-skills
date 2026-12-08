@@ -121,6 +121,43 @@ working directory, an environment or a remote URL from its caller.
   dispatched run graded (a no-input run does not count), 1 when any is
   missing or invalid, 2 on error; a failed append is exit 2 with the full
   line plus "error".
+
+  The appendix file. The skill (#1768) writes DIR/live-findings.json, the
+  live report: a JSON array of {"file": str, "line": int|null, "issue":
+  str, "severity": str}. For each reviewer whose swap run graded, its
+  `swap_high` verdicts are matched against the live report plus its
+  diff-only sibling's findings, which are the base run's verdict objects
+  naming its label (for a label in `diff_no_output`, its live findings as
+  the base run graded them; none when the base run did not grade). The
+  survivors are then matched across reviewers and merged. Matching is a
+  same-file prefilter (file stripped, a leading "./" dropped), then one
+  `claude -p` call per comparison with any candidate, on models.matcher
+  with the prompt co-review-trial/matcher-prompt.md, whose sha256 must
+  equal models.matcher_prompt_sha256; a comparison with no candidate makes
+  no call. The model sees only each finding's id, file, line and issue,
+  and answers {"pairs": [[a_id, b_id]]}. Every call is appended to
+  DIR/matcher.jsonl as {"grading_id", "call", "purpose": "live:<reviewer>"|
+  "cross", "model", "prompt_sha256", "input", "output": <text>|null,
+  "error"?}, failed calls included. DIR/appendix.json is then written,
+  atomically, before `grade` exits on every path where grading ran (exit
+  1, and a failed append, included; not an exit 2 on bad input):
+
+      {"grading_id", "findings": [{"file", "line", "issue",
+       "recommended_fix", "raised_by": [reviewer]}]}  or
+      {"skipped": "cancelled (<SIGNAL>)" | "grading deadline" |
+       "live report missing" | "live report invalid" | "matcher not frozen"
+       | "matcher failed: <reason>"}
+
+  Each finding is a survivor's verdict fields, once per merged finding,
+  `raised_by` sorted. A skip or failure at any step skips the whole
+  appendix; the matcher must finish inside the grading deadline. The
+  appendix reaches R in the same append as the grading rows: one row per
+  finding, {"schema", "trial_version", "host", "run_id", "grading_id",
+  "seed", "pair_keys", "base_matches_live", "diff_no_output" as on the
+  grading rows, "appendix": true, "raised_by",
+  "file", "line", "issue", "recommended_fix", "skipped": null}, or on a
+  skip one row with "skipped": "<reason>" and those five fields null.
+  Stdout's `appendix.swap_high` is unchanged by any of this.
 - `reserve` reserves the pair (trial_version, host, run_id, reviewer) in the
   reservation store (co-review-trial/store.py holds its layout), host being
   $CO_REVIEW_HOST or the hostname. It needs the reviewer enrolled,
@@ -1264,7 +1301,9 @@ def cmd_grade(args: argparse.Namespace) -> int:
         raise TrialError("the protocol has no snapshot_policy.export_lease_seconds")
     exporter = launcher.SnapshotExporter(inp.capture, lease_seconds, purpose="grader")
     try:
-        result, code = grade.run_grading(inp, proto, exporter, PLUGIN_ROOT)
+        result, code = grade.run_grading(
+            inp, proto, exporter, PLUGIN_ROOT, run_dir=args.run_dir.absolute()
+        )
     except grade.GradeError as exc:
         raise TrialError(str(exc))
     emit(result)
