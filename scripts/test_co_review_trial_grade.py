@@ -60,10 +60,19 @@ FAKE = textwrap.dedent(
     if mode == "crash" and "CRASHME" in packet:
         sys.exit(3)
     labels = re.findall(r"^### (.+)$", packet, re.M)
+    # A section may steer its own verdict: @file:<path>, @issue:<word>, @medium.
+    parts = re.split(r"^### (.+)$", packet.partition("## Findings\\n")[2],
+                     flags=re.M)
+    texts = dict(zip(parts[1::2], parts[2::2]))
+    def pick(lab, key, default):
+        m = re.search("@" + key + r":(\\S+)", texts.get(lab, ""))
+        return m.group(1) if m else default
     verdicts = [
-        {"file": "src/a.py", "line": 1, "issue": "issue from " + lab,
-         "sources": [lab], "verdict": "high", "recommended_fix": "fix",
-         "rationale": "because"}
+        {"file": pick(lab, "file", "src/a.py"), "line": 1,
+         "issue": pick(lab, "issue", "issue from " + lab),
+         "sources": [lab],
+         "verdict": "medium" if "@medium" in texts.get(lab, "") else "high",
+         "recommended_fix": "fix", "rationale": "because"}
         for lab in labels
     ]
     verdicts.append(
@@ -738,6 +747,478 @@ class Grader(unittest.TestCase):
             arr, why = grade.parse_grader_output(bad, labels, verdicts)
             self.assertIsNone(arr, bad)
             self.assertTrue(why)
+
+
+def same_issue_backend(calls, fail=None):
+    """A counting fake matcher: pairs same-file items whose issue text is
+    equal. `fail(input_obj)` may raise or return text to answer instead."""
+
+    def backend(input_obj, timeout_s):
+        calls.append((input_obj, timeout_s))
+        if fail is not None:
+            return fail(input_obj)
+        pairs = [
+            [x["id"], y["id"]]
+            for x in input_obj["a"]
+            for y in input_obj["b"]
+            if (x["file"], x["issue"]) == (y["file"], y["issue"])
+        ]
+        return "```json\n" + json.dumps({"pairs": pairs}) + "\n```"
+
+    return backend
+
+
+def live_item(file="src/a.py", issue="something", line=1):
+    return {"file": file, "line": line, "issue": issue, "severity": "high"}
+
+
+class Appendix(GradeCase):
+    """The repo-only appendix, matched with a counting fake matcher."""
+
+    def setUp(self):
+        super().setUp()
+        self.mcalls: list = []
+        self.frozen = json.loads(json.dumps(self.proto))
+        self.frozen["models"]["matcher"] = "m-match"
+        self.frozen["models"]["matcher_prompt_sha256"] = "a" * 64
+
+    def write_live(self, items):
+        (self.grade_dir / "live-findings.json").write_text(json.dumps(items))
+
+    def grade_with_appendix(self, fail=None, **kw):
+        kw.setdefault("proto", self.frozen)
+        kw.setdefault("matcher_backend", same_issue_backend(self.mcalls, fail))
+        return self.run_grading(run_dir=self.grade_dir, **kw)
+
+    def appendix(self):
+        return json.loads((self.grade_dir / "appendix.json").read_text())
+
+    def matcher_log(self):
+        path = self.grade_dir / "matcher.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(x) for x in path.read_text().splitlines()]
+
+    def appendix_rows(self):
+        return [r for r in self.rows() if r.get("appendix") is True]
+
+    def assert_skipped(self, reason, calls=0):
+        self.assertEqual(self.appendix(), {"skipped": reason})
+        self.assertEqual(len(self.mcalls), calls)
+        rows = self.appendix_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["skipped"], reason)
+        for key in ("raised_by", "file", "line", "issue", "recommended_fix"):
+            self.assertIsNone(rows[0][key])
+
+    # -- matching
+
+    def test_drops_what_the_live_report_names_and_keeps_the_rest(self):
+        self.write_input(
+            codex=("1. src/a.py:1 prints b\n", "@issue:nullderef\n"),
+            agy=("- a.py looks fine\n", "@issue:leak @file:src/c.py\n"),
+        )
+        self.write_live([live_item(issue="nullderef")])
+        result, code = self.grade_with_appendix()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(
+            self.appendix(),
+            {
+                "grading_id": result["grading_id"],
+                "findings": [
+                    {
+                        "file": "src/c.py",
+                        "line": 1,
+                        "issue": "leak",
+                        "recommended_fix": "fix",
+                        "raised_by": ["agy"],
+                    }
+                ],
+            },
+        )
+        # Stdout's appendix is still every swap high.
+        self.assertEqual(sorted(result["appendix"]["swap_high"]), ["agy", "codex"])
+        # agy's finding had nothing in its file: only codex's comparison ran.
+        self.assertEqual(len(self.mcalls), 1)
+        log = self.matcher_log()
+        self.assertEqual(len(log), 1)
+        entry = log[0]
+        self.assertEqual(entry["purpose"], "live:codex")
+        self.assertEqual(entry["model"], "m-match")
+        self.assertEqual(entry["prompt_sha256"], "a" * 64)
+        self.assertEqual(entry["input"], self.mcalls[0][0])
+        self.assertIn('"pairs"', entry["output"])
+        self.assertNotIn("error", entry)
+        # Only finding text and locations reach the model.
+        self.assertEqual(len(entry["input"]["a"]), 1)
+        self.assertEqual(len(entry["input"]["b"]), 2)  # live + base sibling
+        for item in entry["input"]["a"] + entry["input"]["b"]:
+            self.assertEqual(set(item), {"id", "file", "line", "issue"})
+        text = json.dumps(entry["input"])
+        for word in ("codex", "agy", "sources", "verdict", "fix", "because", "high"):
+            self.assertNotIn(word, text)
+        # The appendix rows land in the same ledger.
+        rows = self.appendix_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["raised_by"], ["agy"])
+        self.assertEqual(rows[0]["file"], "src/c.py")
+        self.assertIsNone(rows[0]["skipped"])
+        self.assertEqual(rows[0]["grading_id"], result["grading_id"])
+        self.assertEqual(rows[0]["pair_keys"]["codex"], self.pair_key("codex"))
+        self.assertEqual(len(self.rows()), 3 * 4 + 1)
+
+    def test_a_survivor_both_reviewers_raised_appears_once(self):
+        self.write_input(
+            codex=("1. src/a.py:1 prints b\n", "@issue:race @file:./src/n.py\n"),
+            agy=("- a.py looks fine\n", "@issue:race @file:src/n.py\n"),
+        )
+        self.write_live([live_item(issue="race")])  # another file
+        result, code = self.grade_with_appendix()
+        self.assertEqual(code, 0, result)
+        findings = self.appendix()["findings"]
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["raised_by"], ["agy", "codex"])
+        self.assertEqual(findings[0]["file"], "./src/n.py")  # codex is first
+        self.assertEqual([e["purpose"] for e in self.matcher_log()], ["cross"])
+        self.assertEqual(len(self.appendix_rows()), 1)
+
+    def test_a_swap_medium_never_appears(self):
+        self.write_input(
+            codex=("1. src/a.py:1 prints b\n", "@medium @file:src/m.py\n"),
+            agy=("- a.py looks fine\n", "@medium @file:src/m.py\n"),
+        )
+        self.write_live([])
+        result, code = self.grade_with_appendix()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.appendix()["findings"], [])
+        self.assertEqual(self.mcalls, [])
+        self.assertEqual(self.appendix_rows(), [])
+
+    def test_a_high_with_nothing_in_its_file_makes_no_call(self):
+        self.write_input(
+            codex=("1. src/a.py:1 prints b\n", "@issue:x @file:src/x.py\n"),
+            agy=("- a.py looks fine\n", "@issue:y @file:src/y.py\n"),
+        )
+        self.write_live([live_item(issue="x")])
+        result, code = self.grade_with_appendix()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.mcalls, [])
+        self.assertEqual(self.matcher_log(), [])
+        self.assertEqual(
+            [(f["file"], f["raised_by"]) for f in self.appendix()["findings"]],
+            [("src/x.py", ["codex"]), ("src/y.py", ["agy"])],
+        )
+
+    def test_the_diff_siblings_base_findings_drop_a_matching_high(self):
+        # Each swap high repeats what the base run graded for the same label.
+        self.write_input()
+        self.write_live([])
+        result, code = self.grade_with_appendix()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.appendix()["findings"], [])
+        self.assertEqual(
+            sorted(e["purpose"] for e in self.matcher_log()),
+            ["live:agy", "live:codex"],
+        )
+        for entry in self.matcher_log():
+            self.assertEqual(len(entry["input"]["b"]), 1)
+
+    # -- skips
+
+    def test_a_passed_grading_deadline_skips_with_no_call(self):
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "SLOWME\n"))
+        self.write_live([])
+        self.frozen["deadlines"]["grading_deadline_seconds"] = 3
+        result, code = self.grade_with_appendix(mode="slow")
+        self.assertEqual(code, 1)
+        self.assertTrue(result["deadline_hit"])
+        self.assertIsNone(result["appendix"])
+        self.assert_skipped("grading deadline")
+
+    def test_the_deadline_passing_mid_match_skips(self):
+        def times_out(_input):
+            raise grade.MatcherTimeout()
+
+        self.write_input()
+        self.write_live([])
+        result, code = self.grade_with_appendix(fail=times_out)
+        self.assertEqual(code, 0, result)
+        self.assert_skipped("grading deadline", calls=1)
+        self.assertEqual(self.matcher_log()[0]["error"], "grading deadline")
+
+        # The clock passing the deadline while the call ran does the same.
+        offset = [0.0]
+
+        def late(input_obj):
+            offset[0] = 10.0**6
+            return json.dumps({"pairs": []})
+
+        for d in self.tmp.glob("launch-*"):
+            for f in d.iterdir():
+                f.unlink()
+            d.rmdir()
+        self.mcalls.clear()
+        self.ledger().unlink()
+        self.write_input()
+        result, code = self.grade_with_appendix(
+            fail=late, clock=lambda: time.time() + offset[0]
+        )
+        self.assert_skipped("grading deadline", calls=1)
+
+    def test_a_missing_live_report_skips(self):
+        self.write_input()
+        result, code = self.grade_with_appendix()
+        self.assertEqual(code, 0, result)
+        self.assert_skipped("live report missing")
+
+    def test_an_invalid_live_report_skips(self):
+        self.write_input()
+        (self.grade_dir / "live-findings.json").write_text("{not json")
+        result, code = self.grade_with_appendix()
+        self.assertEqual(code, 0, result)
+        self.assert_skipped("live report invalid")
+
+    def test_live_report_validation(self):
+        good = [live_item(), live_item(line=None)]
+        self.write_live(good)
+        self.assertEqual(grade.read_live_findings(self.grade_dir), good)
+        for bad in (
+            {"a": 1},
+            [1],
+            [dict(live_item(), line=True)],
+            [dict(live_item(), line="1")],
+            [dict(live_item(), file=None)],
+            [{"file": "x", "line": 1, "issue": "i"}],
+            [live_item(), dict(live_item(), issue=3)],
+        ):
+            with self.subTest(bad=bad):
+                self.write_live(bad)
+                with self.assertRaises(grade.AppendixSkip) as cm:
+                    grade.read_live_findings(self.grade_dir)
+                self.assertEqual(cm.exception.reason, "live report invalid")
+
+    def test_an_unfrozen_matcher_skips(self):
+        half = json.loads(json.dumps(self.frozen))
+        half["models"]["matcher_prompt_sha256"] = None
+        for proto in (self.proto, half):
+            with self.subTest(matcher=proto["models"]["matcher"]):
+                for d in self.tmp.glob("launch-*"):
+                    for f in d.iterdir():
+                        f.unlink()
+                    d.rmdir()
+                if self.ledger().exists():
+                    self.ledger().unlink()
+                self.write_input()
+                self.write_live([])
+                result, code = self.grade_with_appendix(proto=proto)
+                self.assertEqual(code, 0, result)
+                self.assert_skipped("matcher not frozen")
+
+    def test_a_failing_matcher_skips_and_is_recorded(self):
+        def boom(_input):
+            raise RuntimeError("boom")
+
+        self.write_input()
+        self.write_live([])
+        result, code = self.grade_with_appendix(fail=boom)
+        self.assertEqual(code, 0, result)
+        self.assert_skipped("matcher failed: boom", calls=1)
+        log = self.matcher_log()
+        self.assertEqual(len(log), 1)
+        self.assertEqual(log[0]["error"], "matcher failed: boom")
+        self.assertIsNone(log[0]["output"])
+
+    def test_sigterm_skips_the_appendix_as_cancelled(self):
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "SLOWME\n"))
+        self.write_live([])
+        sent: list = []
+
+        def sleep(s):
+            if not sent and self.log.exists() and len(self.seen()) == 3:
+                sent.append(1)
+                os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(s)
+
+        result, code = self.grade_with_appendix(mode="slow", sleep=sleep)
+        self.assertEqual(code, 1)
+        self.assert_skipped("cancelled (SIGTERM)")
+
+    def test_appendix_json_is_written_when_the_append_fails(self):
+        self.write_input()
+        self.write_live([])
+        ledger = self.tmp / "ledger-is-a-dir"
+        ledger.mkdir()
+        result, code = self.grade_with_appendix(ledger=ledger)
+        self.assertEqual(code, 2, result)
+        self.assertIn("error", result)
+        self.assertEqual(self.appendix()["findings"], [])
+
+    def test_an_unwritable_appendix_json_exits_2(self):
+        self.write_input()
+        self.write_live([])
+        (self.grade_dir / "appendix.json").mkdir()
+        result, code = self.grade_with_appendix()
+        self.assertEqual(code, 2, result)
+        self.assertIn("appendix.json: cannot write", result["error"])
+        self.assertTrue(self.rows(), "the grading rows still append")
+
+    def test_no_run_dir_writes_no_appendix(self):
+        self.write_input()
+        self.write_live([])
+        result, code = self.run_grading(proto=self.frozen)
+        self.assertEqual(code, 0, result)
+        self.assertFalse((self.grade_dir / "appendix.json").exists())
+        self.assertEqual(self.appendix_rows(), [])
+
+
+class Matcher(unittest.TestCase):
+    def setUp(self):
+        self.records: list = []
+        self.calls: list = []
+
+    def record(self, purpose, input_obj, output, error):
+        self.records.append((purpose, input_obj, output, error))
+
+    def match(self, a, b, answer):
+        def backend(input_obj, timeout_s):
+            self.calls.append(input_obj)
+            return answer
+
+        return grade.match(
+            a, b, backend, self.record, time.time() + 60, time.time, "cross"
+        )
+
+    def finding(self, file, issue="i"):
+        return {"file": file, "line": 3, "issue": issue, "verdict": "high"}
+
+    def test_only_same_file_candidates_reach_the_model(self):
+        a = [self.finding("src/a.py"), self.finding("src/z.py")]
+        b = [self.finding("src/q.py"), self.finding(" ./src/a.py ")]
+        pairs, unmatched = self.match(a, b, '{"pairs": [[0, 0]]}')
+        self.assertEqual(pairs, [(0, 1)])
+        self.assertEqual(unmatched, [1])
+        self.assertEqual(
+            self.calls[0],
+            {
+                "a": [{"id": 0, "file": "src/a.py", "line": 3, "issue": "i"}],
+                "b": [{"id": 0, "file": "src/a.py", "line": 3, "issue": "i"}],
+            },
+        )
+
+    def test_a_finding_without_a_file_has_no_candidate(self):
+        pairs, unmatched = self.match(
+            [{"file": None, "issue": "i"}, {"issue": "i"}],
+            [{"file": None, "issue": "i"}],
+            "unused",
+        )
+        self.assertEqual((pairs, unmatched), ([], [0, 1]))
+        self.assertEqual((self.calls, self.records), ([], []))
+
+    def test_bad_answers_fail_the_match(self):
+        a = [self.finding("x.py"), self.finding("y.py")]
+        b = [self.finding("x.py"), self.finding("y.py")]
+        for answer, why in (
+            ("not json", "output is not JSON"),
+            ('{"pairs": "no"}', "output has no pairs list"),
+            ('{"pairs": [[0]]}', "a pair is not two ids"),
+            ('{"pairs": [[true, 0]]}', "a pair is not two ids"),
+            ('{"pairs": [[0, 5]]}', "a pair id is out of range"),
+            ('{"pairs": [[0, 1]]}', "a pair is outside the same-file candidates"),
+        ):
+            with self.subTest(answer=answer):
+                self.records.clear()
+                with self.assertRaises(grade.AppendixSkip) as cm:
+                    self.match(a, b, answer)
+                self.assertEqual(cm.exception.reason, f"matcher failed: {why}")
+                self.assertEqual(self.records[-1][2], answer)
+                self.assertEqual(self.records[-1][3], f"matcher failed: {why}")
+
+
+class DefaultMatcher(unittest.TestCase):
+    def setUp(self):
+        self.prompt = grade.MATCHER_PROMPT
+        self.digest = hashlib.sha256(self.prompt.read_bytes()).hexdigest()
+        self.runs: list = []
+
+    def runner(self, stdout="", returncode=0, exc=None):
+        def run(argv, **kw):
+            self.runs.append((argv, kw))
+            if exc is not None:
+                raise exc
+            return subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+        return run
+
+    def test_a_prompt_digest_mismatch_fails_without_spawning(self):
+        backend = grade.default_matcher_backend("m-1", "0" * 64, runner=self.runner())
+        with self.assertRaisesRegex(grade.MatcherError, "^prompt digest mismatch$"):
+            backend({"a": [], "b": []}, 5.0)
+        self.assertEqual(self.runs, [])
+
+    def test_the_command_is_headless_and_toolless(self):
+        out = json.dumps({"type": "result", "is_error": False, "result": "ANSWER"})
+        backend = grade.default_matcher_backend(
+            "m-1", self.digest, runner=self.runner(out)
+        )
+        self.assertEqual(backend({"a": [], "b": []}, 5.0), "ANSWER")
+        argv, kw = self.runs[0]
+        self.assertEqual(
+            argv,
+            [
+                "claude",
+                "-p",
+                "--model",
+                "m-1",
+                "--strict-mcp-config",
+                "--tools",
+                "",
+                "--no-session-persistence",
+                "--output-format",
+                "json",
+                "--json-schema",
+                json.dumps(grade.MATCHER_SCHEMA, separators=(",", ":")),
+                "--system-prompt",
+                self.prompt.read_text(),
+            ],
+        )
+        self.assertEqual(json.loads(kw["input"]), {"a": [], "b": []})
+        self.assertEqual(kw["timeout"], 5.0)
+        self.assertFalse(Path(kw["cwd"]).exists())
+
+    def test_the_schema_checked_answer_wins_over_the_result_text(self):
+        # Measured with claude -p: `result` can be a fenced object followed by
+        # prose, which is not JSON; `structured_output` is the answer itself.
+        out = json.dumps(
+            {
+                "type": "result",
+                "is_error": False,
+                "result": '```json\n{"pairs": [[0, 0]]}\n```\n\nA[0] and B[0] match.',
+                "structured_output": {"pairs": [[0, 0]]},
+            }
+        )
+        backend = grade.default_matcher_backend(
+            "m-1", self.digest, runner=self.runner(out)
+        )
+        answer = backend({"a": [], "b": []}, 5.0)
+        self.assertEqual(grade.parse_matcher_output(answer, 1, 1), [(0, 0)])
+
+    def test_failures_and_timeouts(self):
+        timeout = subprocess.TimeoutExpired(["claude"], 1)
+        backend = grade.default_matcher_backend(
+            "m-1", self.digest, runner=self.runner(exc=timeout)
+        )
+        with self.assertRaises(grade.MatcherTimeout):
+            backend({"a": [], "b": []}, 1.0)
+        for stdout, code, why in (
+            ("", 1, "exit 1"),
+            ("nope", 0, "output is not JSON"),
+            (json.dumps({"is_error": True, "result": "x"}), 0, "reported an error"),
+        ):
+            backend = grade.default_matcher_backend(
+                "m-1", self.digest, runner=self.runner(stdout, code)
+            )
+            with self.assertRaisesRegex(grade.MatcherError, why):
+                backend({"a": [], "b": []}, 1.0)
 
 
 class Input(GradeCase):

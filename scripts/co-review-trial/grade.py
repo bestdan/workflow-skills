@@ -30,10 +30,18 @@ review and blinded grading"; the issue is #1761.
    session, its packet on stdin, its cwd the export. At the deadline every
    unfinished grader's group is killed and its run is `missing`. SIGTERM,
    SIGINT or SIGHUP do the same with reason `cancelled (<signal>)`.
-6. Each finished grader's output is validated (`graded`, else `invalid`), and
-   every row of the grading is appended under one lock. The rows file is only
-   ever appended to: nothing here reads it, or anything else under
-   $HOME/.claude/co-review/.
+6. Each finished grader's output is validated (`graded`, else `invalid`).
+7. The appendix (when run_dir is given): each reviewer's swap `high`
+   verdicts naming its label are matched against the live report
+   (`live-findings.json`) plus the base run's verdicts naming that label;
+   the survivors are matched across reviewers and merged, one entry per
+   finding with every reviewer that raised it. Matching is a same-file
+   prefilter, then one recorded matcher call per comparison that has any
+   candidate, all inside the grading deadline. Any skip or failure skips the
+   whole appendix. `appendix.json` is written to run_dir on every path.
+8. Every row of the grading, appendix rows included, is appended under one
+   lock. The rows file is only ever appended to: nothing here reads it, or
+   anything else under $HOME/.claude/co-review/.
 
 The packet carries the diff and each source's findings under its neutral
 label, nothing else: no arm, command, export path, read log, timing or
@@ -44,6 +52,7 @@ packet.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
@@ -72,6 +81,28 @@ WORKDIR_LINE = (
     "your file tools to check each finding's premises."
 )
 SNAPSHOT = Path(__file__).resolve().parents[1] / "co-review-snapshot.py"
+MATCHER_PROMPT = Path(__file__).resolve().parent / "matcher-prompt.md"
+LIVE_FINDINGS = "live-findings.json"
+MATCHER_LOG = "matcher.jsonl"
+APPENDIX = "appendix.json"
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+# The matcher's answer, enforced by `claude -p --json-schema`.
+MATCHER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "pairs": {
+            "type": "array",
+            "items": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "minItems": 2,
+                "maxItems": 2,
+            },
+        }
+    },
+    "required": ["pairs"],
+    "additionalProperties": False,
+}
 
 
 class GradeError(Exception):
@@ -377,6 +408,265 @@ def parse_grader_output(
     return arr, None
 
 
+# --- the appendix matcher ----------------------------------------------------
+
+
+class MatcherTimeout(Exception):
+    """The matcher call ran into the grading deadline."""
+
+
+class MatcherError(Exception):
+    """The matcher call failed; the message is the short reason."""
+
+
+class AppendixSkip(Exception):
+    """The appendix is skipped; `reason` is the literal appendix.json gives."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+MatcherBackend = Callable[[Dict[str, Any], float], str]
+# (purpose, input object, raw output or None, error or None) -> None
+MatcherRecord = Callable[[str, Dict[str, Any], Optional[str], Optional[str]], None]
+
+
+def read_live_findings(run_dir: Path) -> List[Dict[str, Any]]:
+    """The live report the skill wrote: a JSON array of {"file", "line",
+    "issue", "severity"}. Raises AppendixSkip when absent or malformed."""
+    path = run_dir / LIVE_FINDINGS
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise AppendixSkip("live report missing")
+    except (OSError, UnicodeDecodeError):
+        raise AppendixSkip("live report invalid")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise AppendixSkip("live report invalid")
+    if not isinstance(data, list):
+        raise AppendixSkip("live report invalid")
+    for item in data:
+        line = item.get("line") if isinstance(item, dict) else None
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("file"), str)
+            or isinstance(line, bool)
+            or not (line is None or isinstance(line, int))
+            or not isinstance(item.get("issue"), str)
+            or not isinstance(item.get("severity"), str)
+        ):
+            raise AppendixSkip("live report invalid")
+    return data
+
+
+def _norm_file(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    f = value.strip()
+    if f.startswith("./"):
+        f = f[2:]
+    return f or None
+
+
+def _finding_view(item: Dict[str, Any], local_id: int) -> Dict[str, Any]:
+    """Finding text and location only: what the matcher model sees."""
+    line = item.get("line")
+    issue = item.get("issue")
+    return {
+        "id": local_id,
+        "file": _norm_file(item.get("file")),
+        "line": line if isinstance(line, int) and not isinstance(line, bool) else None,
+        "issue": issue if isinstance(issue, str) else None,
+    }
+
+
+def parse_matcher_output(text: str, n_a: int, n_b: int) -> List[Tuple[int, int]]:
+    """{"pairs": [[a_id, b_id], ...]}, fenced or not; raises MatcherError."""
+    body = text.strip()
+    m = _FENCE_RE.match(body)
+    if m:
+        body = m.group(1).strip()
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        raise MatcherError("output is not JSON")
+    if not isinstance(obj, dict) or not isinstance(obj.get("pairs"), list):
+        raise MatcherError("output has no pairs list")
+    pairs: List[Tuple[int, int]] = []
+    for p in obj["pairs"]:
+        if (
+            not isinstance(p, list)
+            or len(p) != 2
+            or not all(isinstance(x, int) and not isinstance(x, bool) for x in p)
+        ):
+            raise MatcherError("a pair is not two ids")
+        if not (0 <= p[0] < n_a and 0 <= p[1] < n_b):
+            raise MatcherError("a pair id is out of range")
+        if (p[0], p[1]) not in pairs:
+            pairs.append((p[0], p[1]))
+    return pairs
+
+
+def match(
+    a: List[Dict[str, Any]],
+    b: List[Dict[str, Any]],
+    backend: MatcherBackend,
+    record: MatcherRecord,
+    deadline: float,
+    clock: Callable[[], float],
+    purpose: str,
+    cancelled: Callable[[], Optional[str]] = lambda: None,
+) -> Tuple[List[Tuple[int, int]], List[int]]:
+    """(pairs of indices into a and b, indices of a left unmatched). Only a
+    finding in the same file as one in `b` is a candidate; with no candidate
+    there is no call. Raises AppendixSkip on the deadline, a cancel or a
+    failed call, after recording the call."""
+    b_files = [_norm_file(x.get("file")) for x in b]
+    cands: Dict[int, List[int]] = {}
+    for i, x in enumerate(a):
+        f = _norm_file(x.get("file"))
+        js = [j for j, bf in enumerate(b_files) if f is not None and bf == f]
+        if js:
+            cands[i] = js
+    if not cands:
+        return [], list(range(len(a)))
+    a_ids = sorted(cands)
+    b_ids = sorted({j for js in cands.values() for j in js})
+    input_obj = {
+        "a": [_finding_view(a[i], k) for k, i in enumerate(a_ids)],
+        "b": [_finding_view(b[j], k) for k, j in enumerate(b_ids)],
+    }
+
+    def stop() -> Optional[str]:
+        why = cancelled()
+        if why:
+            return why
+        return "grading deadline" if clock() >= deadline else None
+
+    why = stop()
+    if why:
+        raise AppendixSkip(why)
+    try:
+        output = backend(input_obj, deadline - clock())
+    except MatcherTimeout:
+        record(purpose, input_obj, None, "grading deadline")
+        raise AppendixSkip("grading deadline")
+    except Exception as exc:
+        reason = "matcher failed: " + (_clip(str(exc)) or type(exc).__name__)
+        record(purpose, input_obj, None, reason)
+        raise AppendixSkip(reason)
+    if not isinstance(output, str):
+        reason = "matcher failed: output is not text"
+        record(purpose, input_obj, None, reason)
+        raise AppendixSkip(reason)
+    why = stop()
+    if why:
+        record(purpose, input_obj, output, why)
+        raise AppendixSkip(why)
+    try:
+        local = parse_matcher_output(output, len(a_ids), len(b_ids))
+        pairs = [(a_ids[x], b_ids[y]) for x, y in local]
+        if any(bj not in cands[ai] for ai, bj in pairs):
+            raise MatcherError("a pair is outside the same-file candidates")
+    except MatcherError as exc:
+        reason = f"matcher failed: {exc}"
+        record(purpose, input_obj, output, reason)
+        raise AppendixSkip(reason)
+    record(purpose, input_obj, output, None)
+    matched = {ai for ai, _ in pairs}
+    return pairs, [i for i in range(len(a)) if i not in matched]
+
+
+def matcher_argv(model: str, prompt: str) -> List[str]:
+    """Headless Claude with no tools: the matcher only reads its input, and
+    its answer is held to MATCHER_SCHEMA."""
+    return [
+        "claude",
+        "-p",
+        "--model",
+        model,
+        "--strict-mcp-config",
+        "--tools",
+        "",
+        "--no-session-persistence",
+        "--output-format",
+        "json",
+        "--json-schema",
+        json.dumps(MATCHER_SCHEMA, separators=(",", ":")),
+        "--system-prompt",
+        prompt,
+    ]
+
+
+def default_matcher_backend(
+    model: str,
+    prompt_sha256: str,
+    prompt_path: Path = MATCHER_PROMPT,
+    runner: Callable[..., Any] = subprocess.run,
+) -> MatcherBackend:
+    """The real matcher: `claude -p` with the frozen prompt, refused before
+    any spawn when the prompt's digest is not the protocol's."""
+
+    def backend(input_obj: Dict[str, Any], timeout_s: float) -> str:
+        try:
+            data = prompt_path.read_bytes()
+        except OSError as exc:
+            raise MatcherError(f"prompt unreadable: {exc}")
+        if hashlib.sha256(data).hexdigest() != prompt_sha256:
+            raise MatcherError("prompt digest mismatch")
+        cwd = tempfile.mkdtemp(prefix="co-review-match-")
+        try:
+            proc = runner(
+                matcher_argv(model, data.decode("utf-8")),
+                input=json.dumps(input_obj),
+                capture_output=True,
+                text=True,
+                timeout=max(timeout_s, 0.001),
+                cwd=cwd,
+            )
+        except subprocess.TimeoutExpired:
+            raise MatcherTimeout()
+        finally:
+            shutil.rmtree(cwd, ignore_errors=True)
+        if proc.returncode != 0:
+            raise MatcherError(f"exit {proc.returncode}")
+        try:
+            envelope = json.loads(proc.stdout)
+        except ValueError:
+            raise MatcherError("output is not JSON")
+        if not isinstance(envelope, dict) or not isinstance(
+            envelope.get("result"), str
+        ):
+            raise MatcherError("output has no result string")
+        if envelope.get("is_error") is True:
+            raise MatcherError("the matcher reported an error")
+        # With --json-schema the validated answer is `structured_output`;
+        # `result` may wrap the same JSON in a fence and prose.
+        structured = envelope.get("structured_output")
+        if isinstance(structured, dict):
+            return json.dumps(structured, sort_keys=True)
+        return envelope["result"]
+
+    return backend
+
+
+def _write_json_atomic(path: Path, obj: Any) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(obj, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 # --- rows --------------------------------------------------------------------
 
 
@@ -489,6 +779,8 @@ class Grading:
         poll_s: float,
         seed: Optional[int],
         kill_grace: float,
+        run_dir: Optional[Path] = None,
+        matcher_backend: Optional[MatcherBackend] = None,
     ):
         self.inp = inp
         self.proto = proto
@@ -505,6 +797,9 @@ class Grading:
         self.grading_id = uuid.uuid4().hex
         self.notes: List[str] = []
         self.diff_no_output: List[str] = []
+        self.run_dir = run_dir
+        self.matcher_backend = matcher_backend
+        self.deadline = float("inf")
 
     def _deadline_s(self, key: str) -> float:
         value = (self.proto.get("deadlines") or {}).get(key)
@@ -532,6 +827,7 @@ class Grading:
 
         self.wait_for_children(self.clock())
         deadline = self.clock() + grading_s
+        self.deadline = deadline
 
         live_by_label = {s["label"]: s["findings"] for s in self.inp.sources}
         sections: List[Dict[str, Any]] = []
@@ -630,6 +926,16 @@ class Grading:
             shutil.rmtree(workdir, ignore_errors=True)
 
         rows = self._rows(runs, packet_contexts, no_contexts, base_matches_live)
+        # A grade that could not leave appendix.json exits 2: a caller must
+        # never read success when the file it reads next is missing.
+        errors: List[str] = []
+        if self.run_dir is not None:
+            appendix = self.matched_appendix(runs, deadline_hit)
+            rows += self._appendix_rows(appendix, base_matches_live)
+            try:
+                _write_json_atomic(self.run_dir / APPENDIX, appendix)
+            except OSError as exc:
+                errors.append(_clip(f"{APPENDIX}: cannot write: {exc}"))
         result: Dict[str, Any] = {
             "grading_id": self.grading_id,
             "seed": self.seed,
@@ -648,7 +954,9 @@ class Grading:
         try:
             append_rows(self.ledger, rows)
         except OSError as exc:
-            result["error"] = _clip(f"{self.ledger}: cannot append: {exc}")
+            errors.append(_clip(f"{self.ledger}: cannot append: {exc}"))
+        if errors:
+            result["error"] = "; ".join(errors)
             return result, 2
         if any(r.status in ("missing", "invalid") for r in runs):
             return result, 1
@@ -750,17 +1058,7 @@ class Grading:
         base_matches_live: bool,
     ) -> List[Dict[str, Any]]:
         omitted = _snapshot().cites_omitted_path
-        common = {
-            "schema": 1,
-            "trial_version": self.inp.trial_version,
-            "host": self.inp.host,
-            "run_id": self.inp.run_id,
-            "grading_id": self.grading_id,
-            "seed": self.seed,
-            "pair_keys": {e.reviewer: e.pair_key for e in self.inp.enrolled},
-            "base_matches_live": base_matches_live,
-            "diff_no_output": list(self.diff_no_output),
-        }
+        common = self._common(base_matches_live)
         rows: List[Dict[str, Any]] = []
         for r in runs:
             ctx = (
@@ -811,6 +1109,37 @@ class Grading:
                 )
         return rows
 
+    def _common(self, base_matches_live: bool) -> Dict[str, Any]:
+        return {
+            "schema": 1,
+            "trial_version": self.inp.trial_version,
+            "host": self.inp.host,
+            "run_id": self.inp.run_id,
+            "grading_id": self.grading_id,
+            "seed": self.seed,
+            "pair_keys": {e.reviewer: e.pair_key for e in self.inp.enrolled},
+            "base_matches_live": base_matches_live,
+            "diff_no_output": list(self.diff_no_output),
+        }
+
+    def _appendix_rows(
+        self, appendix: Dict[str, Any], base_matches_live: bool
+    ) -> List[Dict[str, Any]]:
+        common = dict(self._common(base_matches_live), appendix=True)
+        if "skipped" in appendix:
+            return [
+                dict(
+                    common,
+                    skipped=appendix["skipped"],
+                    raised_by=None,
+                    file=None,
+                    line=None,
+                    issue=None,
+                    recommended_fix=None,
+                )
+            ]
+        return [dict(common, skipped=None, **f) for f in appendix["findings"]]
+
     def _run_line(self, r: _GradeRun) -> Dict[str, Any]:
         line: Dict[str, Any] = {
             "packet": r.kind,
@@ -849,6 +1178,142 @@ class Grading:
             ]
         return {"swap_high": swap_high}
 
+    def _cancel_reason(self) -> Optional[str]:
+        return f"cancelled ({self.cancelled})" if self.cancelled else None
+
+    def matched_appendix(
+        self, runs: List[_GradeRun], deadline_hit: bool
+    ) -> Dict[str, Any]:
+        """appendix.json's object: {"grading_id", "findings"} or {"skipped"}."""
+        try:
+            findings = self._survivors(runs, deadline_hit)
+        except AppendixSkip as skip:
+            return {"skipped": skip.reason}
+        except Exception as exc:  # recording, or anything unforeseen
+            why = _clip(str(exc)) or type(exc).__name__
+            return {"skipped": f"matcher failed: {why}"}
+        return {"grading_id": self.grading_id, "findings": findings}
+
+    def _survivors(
+        self, runs: List[_GradeRun], deadline_hit: bool
+    ) -> List[Dict[str, Any]]:
+        assert self.run_dir is not None
+        why = self._cancel_reason()
+        if why:
+            raise AppendixSkip(why)
+        if deadline_hit:
+            raise AppendixSkip("grading deadline")
+        live = read_live_findings(self.run_dir)
+        models = self.proto.get("models") or {}
+        model, digest = models.get("matcher"), models.get("matcher_prompt_sha256")
+        if not isinstance(model, str) or not model:
+            raise AppendixSkip("matcher not frozen")
+        if not isinstance(digest, str) or not _HEX64_RE.match(digest):
+            raise AppendixSkip("matcher not frozen")
+        backend = self.matcher_backend or default_matcher_backend(model, digest)
+        record = self._recorder(model, digest)
+
+        def compare(
+            a: List[Dict[str, Any]], b: List[Dict[str, Any]], purpose: str
+        ) -> Tuple[List[Tuple[int, int]], List[int]]:
+            return match(
+                a,
+                b,
+                backend,
+                record,
+                self.deadline,
+                self.clock,
+                purpose,
+                self._cancel_reason,
+            )
+
+        swap_high = self._appendix(runs)["swap_high"]
+        base = next(
+            (r for r in runs if r.kind == "base" and r.status == "graded"), None
+        )
+        survivors: List[Tuple[str, List[Dict[str, Any]]]] = []
+        for e in self.inp.enrolled:
+            if e.reviewer not in swap_high:
+                continue
+            a = swap_high[e.reviewer]
+            # The diff-only sibling's findings, as the base run graded them.
+            sibling = [
+                v
+                for v in (base.verdicts if base else [])
+                if e.label in (v.get("sources") or [])
+            ]
+            _, unmatched = compare(a, live + sibling, f"live:{e.reviewer}")
+            if unmatched:
+                survivors.append((e.reviewer, [a[i] for i in unmatched]))
+
+        # Merge across reviewers: one node per survivor, union-find on pairs.
+        nodes = [
+            (k, i) for k, (_, items) in enumerate(survivors) for i in range(len(items))
+        ]
+        parent = {n: n for n in nodes}
+
+        def find(n: Tuple[int, int]) -> Tuple[int, int]:
+            while parent[n] != n:
+                parent[n] = parent[parent[n]]
+                n = parent[n]
+            return n
+
+        for ki in range(len(survivors)):
+            for kj in range(ki + 1, len(survivors)):
+                pairs, _ = compare(survivors[ki][1], survivors[kj][1], "cross")
+                for ai, bj in pairs:
+                    ra, rb = find((ki, ai)), find((kj, bj))
+                    if ra != rb:
+                        # The earlier node stays the root: the representative.
+                        lo, hi = sorted((ra, rb))
+                        parent[hi] = lo
+        raised: Dict[Tuple[int, int], List[str]] = {}
+        for n in nodes:
+            raised.setdefault(find(n), []).append(survivors[n[0]][0])
+        findings: List[Dict[str, Any]] = []
+        for n in nodes:
+            if find(n) != n:
+                continue
+            rep = survivors[n[0]][1][n[1]]
+            findings.append(
+                {
+                    "file": rep.get("file"),
+                    "line": rep.get("line"),
+                    "issue": rep.get("issue"),
+                    "recommended_fix": rep.get("recommended_fix"),
+                    "raised_by": sorted(set(raised[n])),
+                }
+            )
+        return findings
+
+    def _recorder(self, model: str, digest: str) -> MatcherRecord:
+        assert self.run_dir is not None
+        path = self.run_dir / MATCHER_LOG
+        calls = [0]
+
+        def record(
+            purpose: str,
+            input_obj: Dict[str, Any],
+            output: Optional[str],
+            error: Optional[str],
+        ) -> None:
+            calls[0] += 1
+            entry: Dict[str, Any] = {
+                "grading_id": self.grading_id,
+                "call": calls[0],
+                "purpose": purpose,
+                "model": model,
+                "prompt_sha256": digest,
+                "input": input_obj,
+                "output": output,
+            }
+            if error is not None:
+                entry["error"] = error
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, sort_keys=True) + "\n")
+
+        return record
+
 
 _SNAPSHOT_MOD: Optional[Any] = None
 
@@ -882,10 +1347,14 @@ def run_grading(
     poll_s: float = POLL_S,
     seed: Optional[int] = None,
     kill_grace: Optional[float] = None,
+    run_dir: Optional[Path] = None,
+    matcher_backend: Optional[MatcherBackend] = None,
 ) -> Tuple[Dict[str, Any], int]:
     """Grade one review; returns (the stdout object, the exit code). SIGTERM,
     SIGINT and SIGHUP are handled for the run's duration when it runs on the
-    main thread: graders are killed and the export released."""
+    main thread: graders are killed and the export released. With run_dir,
+    the appendix is matched (the real matcher unless matcher_backend is
+    given) and written to run_dir/appendix.json on every path."""
     g = Grading(
         inp,
         proto,
@@ -898,6 +1367,8 @@ def run_grading(
         poll_s,
         seed,
         _launcher().KILL_GRACE_S if kill_grace is None else kill_grace,
+        run_dir,
+        matcher_backend,
     )
 
     def on_signal(signum: int, _frame: Any) -> None:
