@@ -1166,6 +1166,8 @@ class DefaultMatcher(unittest.TestCase):
                 "--no-session-persistence",
                 "--output-format",
                 "json",
+                "--json-schema",
+                json.dumps(grade.MATCHER_SCHEMA, separators=(",", ":")),
                 "--system-prompt",
                 self.prompt.read_text(),
             ],
@@ -1173,6 +1175,23 @@ class DefaultMatcher(unittest.TestCase):
         self.assertEqual(json.loads(kw["input"]), {"a": [], "b": []})
         self.assertEqual(kw["timeout"], 5.0)
         self.assertFalse(Path(kw["cwd"]).exists())
+
+    def test_the_schema_checked_answer_wins_over_the_result_text(self):
+        # Measured with claude -p: `result` can be a fenced object followed by
+        # prose, which is not JSON; `structured_output` is the answer itself.
+        out = json.dumps(
+            {
+                "type": "result",
+                "is_error": False,
+                "result": '```json\n{"pairs": [[0, 0]]}\n```\n\nA[0] and B[0] match.',
+                "structured_output": {"pairs": [[0, 0]]},
+            }
+        )
+        backend = grade.default_matcher_backend(
+            "m-1", self.digest, runner=self.runner(out)
+        )
+        answer = backend({"a": [], "b": []}, 5.0)
+        self.assertEqual(grade.parse_matcher_output(answer, 1, 1), [(0, 0)])
 
     def test_failures_and_timeouts(self):
         timeout = subprocess.TimeoutExpired(["claude"], 1)

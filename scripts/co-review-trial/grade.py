@@ -86,6 +86,23 @@ LIVE_FINDINGS = "live-findings.json"
 MATCHER_LOG = "matcher.jsonl"
 APPENDIX = "appendix.json"
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+# The matcher's answer, enforced by `claude -p --json-schema`.
+MATCHER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "pairs": {
+            "type": "array",
+            "items": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "minItems": 2,
+                "maxItems": 2,
+            },
+        }
+    },
+    "required": ["pairs"],
+    "additionalProperties": False,
+}
 
 
 class GradeError(Exception):
@@ -564,7 +581,8 @@ def match(
 
 
 def matcher_argv(model: str, prompt: str) -> List[str]:
-    """Headless Claude with no tools: the matcher only reads its input."""
+    """Headless Claude with no tools: the matcher only reads its input, and
+    its answer is held to MATCHER_SCHEMA."""
     return [
         "claude",
         "-p",
@@ -576,6 +594,8 @@ def matcher_argv(model: str, prompt: str) -> List[str]:
         "--no-session-persistence",
         "--output-format",
         "json",
+        "--json-schema",
+        json.dumps(MATCHER_SCHEMA, separators=(",", ":")),
         "--system-prompt",
         prompt,
     ]
@@ -623,6 +643,11 @@ def default_matcher_backend(
             raise MatcherError("output has no result string")
         if envelope.get("is_error") is True:
             raise MatcherError("the matcher reported an error")
+        # With --json-schema the validated answer is `structured_output`;
+        # `result` may wrap the same JSON in a fence and prose.
+        structured = envelope.get("structured_output")
+        if isinstance(structured, dict):
+            return json.dumps(structured, sort_keys=True)
         return envelope["result"]
 
     return backend
