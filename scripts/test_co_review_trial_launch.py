@@ -130,7 +130,9 @@ class LaunchCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
+        # Resolved: on macOS the temp dir sits under the /var -> /private/var
+        # symlink, and a child reports its cwd as the real path.
+        self.tmp = Path(tmp.name).resolve()
         self.home = self.tmp / "home"
         self.home.mkdir()
         patch = mock.patch.dict(os.environ, {"HOME": str(self.home)})
