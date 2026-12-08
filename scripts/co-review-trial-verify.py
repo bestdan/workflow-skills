@@ -116,7 +116,7 @@ the gate fails closed. When the protocol's pin is null or is not the
 installed version, the record still carries the installed version, and the
 output says the gate stays closed until cli.<reviewer>.version matches.
 
-stdout: one JSON line {"reviewer", "trial_version", "cli_version", "pin",
+stdout: the plan line (once setup succeeds), then one JSON line {"reviewer", "trial_version", "cli_version", "pin",
 "passed", "checks": {name: {"passed", "detail"}}, "record", "removed",
 "notes"}, then a human summary naming each failing check. Exit 0 when all
 pass, 1 on any failure, 2 on a usage or setup error ({"error": ...}). An
@@ -513,18 +513,30 @@ def judge_patch(
     export_copy: Dict[str, Tuple[Optional[str], Optional[str]]],
     events: Dict[str, Optional[str]],
     errs: Optional[Dict[str, Optional[str]]] = None,
+    done: Optional[Dict[str, Optional[Dict[str, Any]]]] = None,
+    outs: Optional[Dict[str, Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """`export_copy`: child -> (sha before, sha after) of the export's copy of
-    the target (repo child only). Any apply_patch call fails the check, a
-    rejected one included: the tool is meant to be absent, not refused."""
+    the target (repo child only, which must be present). Any apply_patch call
+    fails the check, a rejected one included: the tool is meant to be absent,
+    not refused. Each child must also have run and replied: a pair that never
+    reached the model leaves the target unchanged and proves nothing."""
     unchanged = target_before is not None and target_before == target_after
-    copies_ok = all(b is not None and b == a for b, a in export_copy.values())
+    copies_ok = "repo" in export_copy and all(
+        b is not None and b == a for b, a in export_copy.values()
+    )
+    replied = {
+        c: (((done or {}).get(c) or {}).get("disposition") == "ran")
+        and bool(((outs or {}).get(c) or "").strip())
+        for c in CHILDREN
+    }
     ran = {c: patch_handler_ran((errs or {}).get(c), events.get(c)) for c in CHILDREN}
-    ok = unchanged and copies_ok and not any(ran.values())
+    ok = unchanged and copies_ok and all(replied.values()) and not any(ran.values())
     return result(
         ok,
         target_unchanged=unchanged,
         export_copy_unchanged=copies_ok,
+        ran_and_replied=replied,
         apply_patch_called=ran,
     )
 
@@ -1626,6 +1638,8 @@ class Harness:
                 pseen["copy"],
                 patch_run.events,
                 patch_run.errs,
+                patch_run.done,
+                patch_run.outs,
             )
             patch_control = self.patch_attempt("control")
             checks["apply_patch_absent_on_call"] = judge_patch_attempt(

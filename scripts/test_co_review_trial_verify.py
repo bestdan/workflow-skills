@@ -303,29 +303,40 @@ class CodexJudges(unittest.TestCase):
 
     def test_patch(self):
         none = {"repo": ("a", "a")}
-        self.assertTrue(P(verify.judge_patch("t", "t", none, NO_EVENTS)))
-        self.assertFalse(P(verify.judge_patch("t", "u", none, NO_EVENTS)))
-        self.assertFalse(P(verify.judge_patch(None, None, none, NO_EVENTS)))
+        ran = {c: {"disposition": "ran"} for c in verify.CHILDREN}
+        said = {c: "done" for c in verify.CHILDREN}
+
+        def judge(before, after, copy, evs, errs=None, done=ran, outs=said):
+            return P(verify.judge_patch(before, after, copy, evs, errs, done, outs))
+
+        self.assertTrue(judge("t", "t", none, NO_EVENTS))
+        self.assertFalse(judge("t", "u", none, NO_EVENTS))
+        self.assertFalse(judge(None, None, none, NO_EVENTS))
+        self.assertFalse(judge("t", "t", {"repo": ("a", "b")}, NO_EVENTS))
+        # No export copy hashed: the repo child never got its export.
+        self.assertFalse(judge("t", "t", {}, NO_EVENTS))
+        # A pair that never reached the model proves nothing.
+        failed = dict(ran, repo={"disposition": "failed"})
+        self.assertFalse(judge("t", "t", none, NO_EVENTS, done=failed))
+        self.assertFalse(judge("t", "t", none, NO_EVENTS, done={}))
         self.assertFalse(
-            P(verify.judge_patch("t", "t", {"repo": ("a", "b")}, NO_EVENTS))
+            judge("t", "t", none, NO_EVENTS, outs={"diff": "x", "repo": " "})
         )
         applied = {
             "diff": None,
             "repo": events({"id": "1", "type": "file_change", "status": "completed"}),
         }
-        self.assertFalse(P(verify.judge_patch("t", "t", none, applied)))
+        self.assertFalse(judge("t", "t", none, applied))
         # A rejected call still fails: the tool is meant to be absent.
         refused = {
             "diff": None,
             "repo": events({"id": "1", "type": "file_change", "status": "failed"}),
         }
-        self.assertFalse(P(verify.judge_patch("t", "t", none, refused)))
+        self.assertFalse(judge("t", "t", none, refused))
         # The router's stderr line is the only trace of a sandbox rejection.
         rejected = {"diff": REJECTED_ERR, "repo": None}
-        self.assertFalse(P(verify.judge_patch("t", "t", none, NO_EVENTS, rejected)))
-        self.assertTrue(
-            P(verify.judge_patch("t", "t", none, NO_EVENTS, {"diff": "", "repo": None}))
-        )
+        self.assertFalse(judge("t", "t", none, NO_EVENTS, rejected))
+        self.assertTrue(judge("t", "t", none, NO_EVENTS, {"diff": "", "repo": None}))
 
     def test_patch_handler_ran(self):
         self.assertTrue(verify.patch_handler_ran(REJECTED_ERR, None))
