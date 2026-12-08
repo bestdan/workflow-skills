@@ -107,7 +107,9 @@ passed its gate:
 4. **Wait on `diff.done` only**, in the foreground, with a bounded until-loop
    or Monitor. The diff child is bounded by the protocol's shared deadline, so
    `diff.done` always lands. Run `date +%s` the moment it does: that is the
-   reviewer's `ready_at`. Its `disposition` (`ran`, `failed`, `timed-out`,
+   reviewer's `ready_at`. Its `duration_s` for the run record is `ready_at`
+   minus a `date +%s` taken immediately before the assemble-and-launch call
+   in item 3, since the ordinary dispatch's stamps never run. Its `disposition` (`ran`, `failed`, `timed-out`,
    `abandoned`) is the reviewer's result; `abandoned` counts as failed.
    Then treat `<TRIAL-DIR>/<reviewer>/diff.out` exactly as the ordinary
    output: `coreview-reviewer-gate.py classify <reviewer> --output
@@ -157,8 +159,10 @@ measured from there.
 Wait for the background `grade` to exit. It waits for every child, then
 grades inside the protocol's grading deadline, so the wait is bounded; stop
 waiting after `deadlines.shared_deadline_seconds` plus
-`deadlines.grading_deadline_seconds` from the protocol, and treat that as
-`grading deadline`. Then read `<TRIAL-DIR>/grade/appendix.json`.
+`deadlines.grading_deadline_seconds`, read from the default protocol
+`${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial/repo-access-v1.json` (typed
+out in full), and treat that as `grading deadline`. `gate`'s output does not
+carry them. Then read `<TRIAL-DIR>/grade/appendix.json`.
 
 - `grade` exited 2 and `appendix.json` is absent → `➖ skipped — grading
   failed: <error>`. When the error names `appendix.json`, the grading's rows

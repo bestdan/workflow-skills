@@ -96,7 +96,8 @@ class TrialWiringTests(unittest.TestCase):
         self.assertTrue(REFERENCE.is_file())
         self.assertIn("## Repo-access appendix", TEMPLATE.read_text())
         self.assertIn(
-            "➖ none", TEMPLATE.read_text().split("## Repo-access appendix", 1)[1]
+            "➖ none — no reviewer enrolled",
+            TEMPLATE.read_text().split("## Repo-access appendix", 1)[1],
         )
 
     def test_skill_md_is_under_its_line_ceiling(self):
