@@ -211,7 +211,7 @@ opened. See `gh-issue-claim.md` → "Branch name".
 `origin/<base>`, so the prefix and the `base_sha` can come from different
 revisions. The cross-prefix probe contains it — the later session stops and
 reports rather than double-claiming — and closing it properly means pinning one
-SHA through the `claim-lock.md` contract, which is open as #818.
+SHA through the `claim-lock.md` contract, which is open as [#818](https://github.com/bestdan/workflow-skills/issues/818).
 
 ## 2. Claim (the handler's protocol, verbatim)
 

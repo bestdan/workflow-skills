@@ -160,7 +160,7 @@ written to need none, which `manifest.tsv` cannot express, since every row there
 an expected skill. Run it when a `description` changes, and read the margin as the
 thing to edit against: a narrow one means two descriptions have converged. What it
 cannot yet tell you is that **no** description reaches a prompt — the ranking always
-names a winner, however poorly every option matches (open as #841). And whether a narrow margin
+names a winner, however poorly every option matches (open as [#841](https://github.com/bestdan/workflow-skills/issues/841)). And whether a narrow margin
 predicts a real routing failure is untested; the decision record says so.
 
 ```sh

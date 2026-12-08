@@ -602,7 +602,7 @@ A run relaunching into a dead credential, and a run whose state has vanished
 from its worktree, both **present as a clean `exit 0`** — the first on every
 wake, the second with `terminal_reason: completed`. Neither trips the circuit
 breaker, because the circuit breaker counts _delivery_ failures and neither of
-these is one. The run never asked "am I still a valid run?" — `doctor`
+these is one. Nothing in the run asks "am I still a valid run?" — `doctor`
 (`"${CLAUDE_PLUGIN_ROOT}/scripts/spawn-orchestrator.sh" doctor --dir <run worktree> --run-id <run_id>
 [--label <launchd label>] [--questions <path>] [--handler repo-pr|linear|gh-issue]
 [--gh <path>] [--no-progress-limit N] [--context loop|resume]`) is that
