@@ -40,8 +40,9 @@ Each part is independently runnable (`bash scripts/test-spawn-orchestrator-docto
 and self-contained: `scripts/lib/spawn-orchestrator-test-prelude.sh` builds it a
 private fixture tree and the isolation guards, and
 `scripts/lib/spawn-orchestrator-test-epilogue.sh` asserts they held. The driver
-runs the parts concurrently, which pays for each part rebuilding the prelude's
-fixture bundle ([record](research/2026-11-12-orchestrator-harness-split.md)).
+runs the parts concurrently. The split cut the suite's wall time and its
+ShellCheck bill even though every part rebuilds the prelude's fixture bundle
+([record](research/2026-11-12-orchestrator-harness-split.md)).
 
 ### What a split of this suite has to preserve
 
@@ -88,7 +89,8 @@ resharding has to keep them:
   tracking the fixture while still printing `ok`. The epilogue's enumerated
   list carries this warning; keep it exhaustive with the grep it names.
 - **Opt-in strict seatbelt mode.** `SO_TEST_REQUIRE_SEATBELT=1` demands the
-  seatbelt-behavioral assertions actually ran: the run fails if any part
+  seatbelt-behavioral assertions actually ran. It gates on the skip count, so
+  per-part gating is equivalent to a whole-suite one: the run fails if any part
   skipped.
 - **macOS runs ~14 assertions Linux skips** (every `sandbox-exec` Seatbelt
   compile, the Homebrew Cellar and CLT-shim grants, the exec-dir escape tests), so
@@ -200,17 +202,19 @@ files are already converted
 What would buy something next: **splitting the slowest files**, on machines
 without Falcon only; measure the gate there first.
 
-Four things that look promising do not pay on the laptop
-([record](research/2026-11-12-gate-process-start-ceiling.md)):
+Four things that look promising do not pay on the laptop:
 
 - **More bats files converted.** What is left in them is the scripts under test
-  doing their work.
+  doing their work ([record](research/2026-11-12-bats-fixtures-round-two.md)).
 - **The orchestrator suite.** It is the largest single unit, but the cost is
-  `spawn-orchestrator.sh` doing real work; a trace found no hotspot.
+  `spawn-orchestrator.sh` doing real work; a trace found no hotspot
+  ([record](research/2026-11-12-gate-process-start-ceiling.md)).
 - **Capping concurrency.** It made the gate slower for little CPU saved; the
-  gate runs at lower priority instead ([above](#does-adding-concurrency-help)).
+  gate runs at lower priority instead ([above](#does-adding-concurrency-help),
+  [record](research/2026-11-12-gate-process-start-ceiling.md)).
 - **Batching `research-spike.py` calls.** Most of that harness's cost is
-  interpreter startup that batching would only partly remove.
+  interpreter startup that batching would only partly remove
+  ([record](research/2026-11-12-gate-process-start-ceiling.md)).
 
 ## Skipping an unchanged tree
 

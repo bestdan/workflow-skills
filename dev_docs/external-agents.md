@@ -82,7 +82,8 @@ completion rather than blocking a foreground call to the 7-minute ceiling.
   inline `$(cat "$TMPDIR/…")`. <!-- temp-path-lint: allow -->
 - **Run unsandboxed — but only the _Bash_ sandbox.** `codex` and `agy` need
   **network**, so dispatch must run with the **Bash/tool** sandbox disabled.
-  That is _not_ the agent's own `--sandbox read-only` flag (`agy --sandbox`) —
+  That is _not_ the agent's own read-only flag (`codex exec --sandbox
+  read-only`, `agy --sandbox`) —
   **keep that on** so the external agent can't edit files. Request the sandbox
   escape on the **first** call; a network-blocked failure (`could not resolve
   host`, `connection refused`, socket `operation not permitted`) is the Bash

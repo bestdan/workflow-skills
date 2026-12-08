@@ -37,7 +37,7 @@ under `~/.local/share/claude/versions/…` that breaks on the next update). So
 `--toolchain` (expand to the standard bin dirs that exist on this host:
 `/bin`, `/usr/bin`, `/usr/sbin`, `/usr/libexec`, `/opt/homebrew/bin`,
 `~/.local/bin`, `~/.local/share/claude`, `~/.codex`, `~/.nvm`). Broad exec
-does not widen the two real walls — writes to `$HOME`, `/etc`, and
+was verified not to widen the two real walls — writes to `$HOME`, `/etc`, and
 sibling repos stay denied, and off-allowlist egress stays denied. The one place
 broad exec _could_ have widened a wall — `launchctl`/`open` brokering an
 out-of-jail launch via `launchd`/LaunchServices — is closed at layer 1 by

@@ -110,7 +110,8 @@ than a generic "no key" error.
 `_secret_resolve.py` enforces this itself: it reads `*_resolver` from
 `.task-config.local.yml` only, and a resolver key in the committed config is reported on
 stderr and ignored. An agent bridging a resolver must likewise read it from the raw
-`.task-config.local.yml` leaf, not the merged view.
+`.task-config.local.yml` leaf, not the merged view. This is a deliberate exception to the
+repo-wide merged-view rule (`commands/task-config.md` → Local override).
 
 What this buys, precisely: it stops an **untrusted checkout** from naming the program
 that runs on your machine. It does not defend against a hostile environment — anyone who
@@ -202,9 +203,10 @@ What it buys, and what it does not:
   different place. A consumer that only reads `$<NAME>` still works via the prefix.
 
 The cost is **one branch in each consumer that wants to read it directly** — about five
-lines, and none for a consumer reached through the prefix. Prefer the direct read: an
+lines, and none for a consumer reached through the prefix. That cost is worth paying: an
 operator who will not type the prefix reaches for a profile `export`, the broadest shape
-here.
+here, and a direct read removes that friction without widening anything, because the
+value's lifetime is still one process.
 
 A wrapper script that sets the variable and runs the command is also fine — its assignment
 dies with the command it ran. What it must not become is an `export` in a shell profile,
