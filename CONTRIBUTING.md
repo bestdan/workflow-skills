@@ -131,6 +131,10 @@ Five deterministic, blocking checks, plus the shell lint and Bats suites:
 `scripts/validate.py` is dev/CI-only tooling (never shipped to plugin
 consumers); its one dependency is hash-locked in `scripts/validate.py.lock`.
 
+`scripts/check-prose-refs.py` fails on PR, issue and ticket references in
+convention prose (anything that is not a dated record); its failure message
+says how to fix one.
+
 ## Adding a skill
 
 <!-- copilot:begin id=adding-a-skill -->
