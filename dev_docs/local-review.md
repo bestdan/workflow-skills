@@ -14,12 +14,11 @@ design and the contracts its code keeps.
 lives in `scripts/local-review/NOTICE`, and the vendored highlight.js carries
 its full BSD-3-Clause text in `scripts/local-review/vendor/LICENSE`).
 
-The port deliberately landed the file **verbatim** and hardened it in small,
-reviewable deltas, instead of rewriting it into this repo's idiom. That is why
-it sits on the **default** mypy tier (unannotated) and why
-`scripts/local-review/**` is dprint-excluded. Before "cleaning it up," know
-what that spends: the diffability against Casey's original, and the review
-history that anchored every hardening change to a small diff.
+The file was landed **verbatim** and hardened in small, reviewable deltas
+rather than rewritten into this repo's idiom, which is why it sits on the
+**default** mypy tier (unannotated) and `scripts/local-review/**` is
+dprint-excluded. "Cleaning it up" spends its diffability against Casey's
+original.
 
 ## Architecture — five stages, one file
 
@@ -70,17 +69,14 @@ everything else → `split`; wholly-added markdown → `preview`.
 `preview` renders a wholly-added markdown file as a document. It uses
 `marked`'s **lexer** only and builds DOM nodes from the token stream, so no
 attacker-derived string ever reaches an HTML parser and no sanitizer exists to
-be bypassed — `marked` deliberately does not sanitize, which is why the
-originally-planned "disable raw HTML and allowlist the output" was not
-buildable. `describe()` is a pure token-tree → description-tree function with
+be bypassed (`marked` itself does not sanitize). `describe()` is a pure token-tree → description-tree function with
 no DOM, which is what makes the security property testable under bare `node`;
 `materialize()` adds no logic. Comments anchor to leaf blocks — a list item, a
 table row — and carry `kind: "block"` with `endLine`. A **labelled** fence is
 highlighted through the same structural token-tree path the diff view uses;
 an unlabelled or unknown-labelled one renders plain rather than reach
-`highlightAuto`, which would run all 36 vendored grammars over a body a fork
-PR chooses — 2.7s of synchronous work for 512 KiB, against 248ms for the same
-body labelled. A per-fence size cap would not fix that, because the cost is
+`highlightAuto`, which would run every vendored grammar over a body a fork
+PR chooses. A per-fence size cap would not fix that, because the cost is
 additive across fences. A `mermaid` fence is drawn as a diagram by the
 vendored Pele. Pele's output is an SVG string, so it is parsed only inside an
 `<iframe sandbox="">`: no scripts, an opaque origin, and a CSP in the frame
@@ -94,8 +90,8 @@ draws. The fence stays one comment target, and its
 source is a toggle away. The source opens by default when it carries `%%`
 comments or `accTitle`/`accDescr` text, which the drawing would hide. If Pele
 is missing or fails, the fence renders as plain code. The server sends
-`Referrer-Policy: no-referrer` because the token can be in the URL, and
-the whole design including eight corrections to its first draft is in
+`Referrer-Policy: no-referrer` because the token can be in the URL. The full
+design is in
 [`designs/2026-08-20-local-review-markdown-preview.md`](designs/2026-08-20-local-review-markdown-preview.md).
 
 `single` emits a genuine two-column grid rather than hiding two of four, so
@@ -115,29 +111,27 @@ The reasoning, and the two constraints that look arbitrary from outside, are in
 
 ### Modes
 
-There is no mode flag; the server derives the mode from two arguments it
-already takes. `--out`'s argparse default moved from `pr_comments.json` to
-`None`, so "given" means "given explicitly":
+There is no mode flag; the server derives the mode from two arguments.
+`--out` defaults to `None`, so "given" means "given explicitly":
 
-| Launch shape             | Mode       | Behavior                                                                         |
-| ------------------------ | ---------- | -------------------------------------------------------------------------------- |
-| `--out`, no `--once`     | threads    | stays alive across rounds; thread endpoints and thread UI on                     |
-| `--out` with `--once`    | one-shot   | one round, write `--out`, exit — today's skill launch, pre-stage-1 payload shape |
-| no `--out`, no `--once`  | human-only | hand-run behavior; no thread endpoints, no Reply/Resolve controls                |
-| no `--out` with `--once` | human-only | one round, write `pr_comments.json`, exit                                        |
+| Launch shape             | Mode       | Behavior                                                          |
+| ------------------------ | ---------- | ----------------------------------------------------------------- |
+| `--out`, no `--once`     | threads    | stays alive across rounds; thread endpoints and thread UI on      |
+| `--out` with `--once`    | one-shot   | one round, write `--out`, exit — one-shot payload shape           |
+| no `--out`, no `--once`  | human-only | hand-run behavior; no thread endpoints, no Reply/Resolve controls |
+| no `--out` with `--once` | human-only | one round, write `pr_comments.json`, exit                         |
 
 `--once` always means "exit after one successful submit," in every mode.
 Only an explicit `--out` with no `--once` keeps the server alive.
 
 - **Startup:** the server prints `LOCAL_REVIEW_URL=http://127.0.0.1:<port>/<token>/`
-  on its own line — the machine contract, unchanged. Port defaults to the
+  on its own line — the machine contract. Port defaults to the
   stable `8765`; if that's busy, `bind_server()` falls back to autoselect
   (bind 0) and logs the fallback to stderr. An explicit `--port` binds exactly
   as asked (its `OSError` propagates rather than falling back). The token is
-  now four hyphenated words drawn from a 1024-word list (40 bits of entropy) —
-  a deliberate reduction from the prior 128-bit `secrets.token_urlsafe(16)`,
-  traded for a URL a human can read and retype; both forms are `secrets`-based
-  and the token remains the authorization. A second, human-facing line —
+  four hyphenated words drawn by `secrets` from a 1024-word list (40 bits of
+  entropy), traded down from 128 bits for a URL a human can read and retype.
+  A second, human-facing line —
   `Review UI: http://review.localhost:<port>/<token>/ …` — shows the same
   token under the vanity `review.localhost` host, which `*.localhost` browsers
   resolve straight to loopback (RFC 6761); `LOCAL_REVIEW_URL` stays the
@@ -167,18 +161,14 @@ Only an explicit `--out` with no `--once` keeps the server alive.
   check or a failed bind logs a `tailnet:` line to stderr and falls back to
   the `SSH:` tunnel hint. `startup_lines()` builds the stdout lines so both
   shapes are tested in-process.
-- **`--once`:** the server exits after a successful submit. When passed with
-  `--out`, it selects one-shot mode (see Modes above); the skill no longer launches with it by
-  default — an explicit `--out` with no `--once` is what the skill passes,
-  selecting threads mode instead. `--once` remains available as an explicit
-  one-round opt-out, keeping the pre-stage-1 payload shape. The recorded PID
-  is cleanup only for an abandoned session (one the user never finishes).
+- **`--once`:** the server exits after a successful submit. With `--out` it
+  selects one-shot mode (see Modes above). The skill passes `--out` without
+  `--once` (threads mode); `--once` is an explicit one-round opt-out. The
+  recorded PID is cleanup only for an abandoned session (one the user never
+  finishes).
 - **`--out`:** written via temp file + `os.replace` — a poller checking
-  `[ -s "$OUT" ]` never sees a torn payload. It is now the **last** thing
-  `/submit` does, and nothing outward happens after it: the server no longer posts to
-  GitHub, so the old ordering constraint (post first, because OUT's appearance
-  is the caller's kill signal) and its accepted disk-exhaustion residual are
-  both gone.
+  `[ -s "$OUT" ]` never sees a torn payload. It is the **last** thing
+  `/submit` does, and nothing outward happens after it.
 - **`meta.sha`:** in PR mode, the head SHA `resolve_gh()` pinned at launch —
   the commit this page's diff was rendered from. The agent posts against it;
   re-resolving the head at posting time would anchor comments to whatever the
@@ -188,8 +178,7 @@ Only an explicit `--out` with no `--once` keeps the server alive.
   `line`–`endLine` on `side`); `kind: "block"` adds `endLine` too (a preview
   comment about that whole span). `github: true` marks a comment the **user
   wants on the PR** — the agent posts it; the server never does.
-  `code` is the anchor if line numbers shifted. `github_posted` /
-  `github_failed` no longer exist. This is the one-shot and human-only
+  `code` is the anchor if line numbers shifted. This is the one-shot and human-only
   shape; threads mode adds `round`, per-comment `id`, the full-state
   `threads` array, and `finished` — see Round protocol below.
 - **Submission slot:** concurrent `/submit`s get 409; the slot releases before
@@ -202,8 +191,7 @@ Only an explicit `--out` with no `--once` keeps the server alive.
 Each submit is a **round**, numbered from 1 by the server. The server mints
 each new comment's id (`t1`, `t2`, … a per-launch counter) at submit time,
 not the browser — before submit a comment is a browser-only draft with no
-identity, and after submit the server owns the thread store, so it is the
-natural authority for the keys into it. `--out`'s `comments` array keeps its
+identity, and after submit the server owns the thread store. `--out`'s `comments` array keeps its
 one-shot meaning (the entries new in this round) plus the minted `id`;
 `threads` carries the complete state, resolved threads included, so the
 previous round's file can be overwritten with nothing lost. `finished: true`
@@ -211,7 +199,7 @@ marks the round the server writes just before Finish shuts it down; no
 reply channel exists once that round is read, since the server has already
 exited.
 
-New endpoints, active only in threads mode (`--out` without `--once`; they
+Endpoints active only in threads mode (`--out` without `--once`; they
 404 under one-shot and human-only): `GET /threads` (full thread state, for
 render and reload), `POST /reply` (agent and browser append a reply to a
 thread; `author` is `"agent"` or `"user"`, a label rather than an
@@ -224,8 +212,7 @@ only on change. A submit's response and stdout block also carry the count
 of replies posted since the previous round, so a reply-only round does not
 read as "Submitted 0 comment(s)"; `GET /state` also carries that count live,
 so the page's Submit dialog can show it before the round is sent. Full
-detail — schemas, anchor
-re-placement across `/refresh`, resolved-thread semantics — is in
+detail — schemas, anchor re-placement across `/refresh`, resolved-thread semantics — is in
 `skills/local-review/references/threads.md`.
 
 ## Threat model — loopback is not a trust boundary
@@ -233,10 +220,9 @@ re-placement across `/refresh`, resolved-thread semantics — is in
 Binding `127.0.0.1` does not protect against the user's own browser: any web
 page can POST to localhost, and `/submit` writes the file the agent acts on.
 
-**What `/submit` can no longer do is post to GitHub.** It used to, through the
-user's authenticated `gh`, which made every capability of this handler reachable
-by any page the user had open — and a `gh` post is not undoable, unlike the file
-write. The **Comment on GitHub** button now only records `github: true`; the
+**`/submit` never posts to GitHub.** Anything the handler can do, any page the
+user has open can cause, and a `gh` post is not undoable, unlike the file
+write. The **Comment on GitHub** button only records `github: true`; the
 agent reads that and posts, where the write appears in the transcript and can be
 interrupted. `scripts/test-local-review.sh` asserts the absence rather than
 trusting it: a `gh` stand-in logs every invocation during a real PR-mode submit
@@ -255,12 +241,11 @@ to the user is fine — it dies with the server.
 **The token leaves the URL after the first hit.** A `GET /<token>/`
 302s to `/`, setting a `HttpOnly`, `SameSite=Strict` session cookie named
 `local_review_<port>=<token>` and stripping the token from `Location`. The
-browser then rests on the bare `/`, so history and `Referer` no longer
+browser then rests on the bare `/`, so history and `Referer` do not
 disclose the token; `_route_path()` accepts either the token path prefix
 or the matching cookie, so the token URL itself stays valid as a bearer
-credential. Every route under it — `GET /<token>/state`,
-`POST /<token>/submit`, `/<token>/vendor/*` — and the machine
-`LOCAL_REVIEW_URL` contract are unchanged. The page root is the one
+credential for every route under it (`GET /<token>/state`,
+`POST /<token>/submit`, `/<token>/vendor/*`). The page root is the one
 exception: a client that fetches `/<token>/` gets the 302, so it must follow
 redirects _and_ retain the cookie. `curl` without `-L` stops at the 302;
 `curl -L` or `urllib.request.urlopen()` without a cookie jar lands on a 404.
@@ -271,30 +256,22 @@ cookie name embeds the port because cookies are not port-scoped (RFC 6265):
 `127.0.0.1:8765` and `:8766` share one jar for host `127.0.0.1`, so naming
 the cookie after the port is what keeps two concurrent reviews from
 clobbering each other's session. The name fixes the collision, not the
-exposure: the cookie is host-scoped, so the browser now sends the token to
-every other service it talks to on `127.0.0.1`, where before the token only
-ever appeared in requests to this server's own tokenized paths. Accepted —
-those services are the user's own, and the token dies with the server. There
-is no fix to reach for: cookies have no port scope, and a `__Host-` prefix
-would require `Secure`, hence HTTPS.
+exposure: the cookie is host-scoped, so the browser sends the token to
+every other service it talks to on `127.0.0.1`. Accepted — those services are
+the user's own, and the token dies with the server. Cookies have no port
+scope, and a `__Host-` prefix would require `Secure`, hence HTTPS.
 
-**The page parses no attacker-derived HTML anywhere.** It used to in one
-place: highlight.js was asked for an HTML string and the result was
-assigned to a diff cell's `innerHTML`. hljs escapes its input, so this was
-believed safe — but the belief rested on a vendored escaper being correct over
-content a fork PR chooses, not on a structural property. The same
-`hljs.highlight()` call also builds a **token tree** (`_emitter.rootNode`), and
-that is what the page reads now: `hlNodes()` turns it into the same
-`{tag, text, attrs, kids}` descriptors preview already used, `materialize()`
-creates `<span>`s and assigns source text with `textContent`, and the diff view
-and preview share that one path — which is why fenced code in preview is
-highlighted again rather than deliberately plain — for a **labelled** fence;
-auto-detection stays refused there on cost grounds, per **View modes** above.
-Whole-line comment detection
-(the ⊘ affordance) walks the same tree instead of re-parsing hljs's output.
-With the last interpolation gone the page carries **no HTML-escaping helper at
+**The page parses no attacker-derived HTML anywhere.** Highlighting does not
+take hljs's HTML string, whose safety would rest on a vendored escaper being
+correct over content a fork PR chooses. It reads the **token tree** the same
+`hljs.highlight()` call builds (`_emitter.rootNode`): `hlNodes()` turns it into
+the `{tag, text, attrs, kids}` descriptors preview uses, and `materialize()`
+creates `<span>`s and assigns source text with `textContent`. The diff view and
+preview's labelled fences share that one path (auto-detection stays refused on
+cost grounds, per **View modes** above). Whole-line comment detection (the ⊘
+affordance) walks the same tree. The page carries **no HTML-escaping helper at
 all**; every diff-derived value — file paths, `@@` headers, section labels —
-and the reviewer's own comment text now land through `textContent`.
+and the reviewer's own comment text land through `textContent`.
 `scripts/test-local-review.sh` asserts both halves: hostile diff lines
 (`<img onerror=…>`, `</script>`, encoded variants) must round-trip byte for
 byte through `hlNodes()` as spans of text, which a parse could not do, and a
@@ -304,7 +281,7 @@ developer-authored markup with no interpolation of untrusted content.
 
 ## Testing
 
-`scripts/test-local-review.sh` (wired into `scripts/check.sh`) runs ~270
+`scripts/test-local-review.sh` (wired into `scripts/check.sh`) runs its
 checks from **one** python3 harness invocation (interpreter startup dominates
 suite time at this repo's scale) — the harness itself spawns real server
 subprocesses for the live cases: parse_diff fixtures, server
@@ -322,8 +299,3 @@ stream (read the raw fd).
 
 - **`/co-review` / `/deliver-task` integration** — wiring the human round into
   the review pipeline was scoped out until the standalone skill had real use.
-- ~~**`langForFile`'s Dockerfile special case**~~ Fixed: the filename special
-  cases now route through the same `hljs.getLanguage` guard as the extension
-  map, so a Dockerfile falls back to `highlightAuto` instead of the caught
-  error rendering plain text. (`makefile` still highlights natively — that
-  grammar is in the bundle.)

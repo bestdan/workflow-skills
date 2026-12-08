@@ -8,12 +8,12 @@ fifth fast-path.
 
 ## The family
 
-| Script                                                                                        | Read                                                                         | Consumer(s)                                                                                    | `description`?            | Field philosophy                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`commands/handlers/assets/linear-ready.py`](../commands/handlers/assets/linear-ready.py)     | Ready-candidate selection (find-candidates)                                  | `/do-tasks` tracker path (`linear-claim.md` "Find candidates")                                 | No                        | Skinny — just enough to gate + rank + branch: `id identifier title priority estimate updatedAt branchName url assignee labels state project`                                                                                                                                                                                                                                                                                                                                                                  |
-| [`commands/handlers/assets/linear-scan.py`](../commands/handlers/assets/linear-scan.py)       | In-flight scan (state + PR attachment)                                       | `/sweep-for-complete`, `/reconcile-tasks` row 2 (both via `linear-common.md` "In-flight scan") | No                        | Skinniest — `id identifier title url state { id type } attachments { nodes { url } }`; PR resolution and merge-checking are a separate downstream step                                                                                                                                                                                                                                                                                                                                                        |
-| `commands/handlers/assets/linear-relations.py`                                                | Relations load (native `blockedBy`/`blocks`/`relatedTo`/`duplicateOf` edges) | `/reoptimize-tasks` "Load — build the graph"                                                   | **Yes** (plus `estimate`) | Richer — reoptimize runs rarely and legitimately needs body text for dedup/overlap judgment, so it trades the skinny-fields default for a payload that answers the graph-building question in one shot                                                                                                                                                                                                                                                                                                        |
-| [`commands/handlers/assets/linear-archive.py`](../commands/handlers/assets/linear-archive.py) | Terminal-state issue archive (+ `issueArchive` mutation)                     | `/archive-tasks`                                                                               | No                        | Origin of the shared `get_key()`/`gql()` helpers: `get_key()` is now a thin wrapper around `_secret_resolve.py` in every sibling (it was previously copied verbatim from here), while the read scripts (`linear-ready.py`/`linear-scan.py`) harden `gql()` with a request timeout and HTTP/URL error handling on top of this origin version; also the one family member that mutates (the Linear MCP exposes no archive mutation, so this is a GraphQL-only backstop, not a read fast-path with an MCP floor) |
+| Script                                                                                        | Read                                                                         | Consumer(s)                                                                                    | `description`?            | Field philosophy                                                                                                                                                                                                                                                                |
+| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`commands/handlers/assets/linear-ready.py`](../commands/handlers/assets/linear-ready.py)     | Ready-candidate selection (find-candidates)                                  | `/do-tasks` tracker path (`linear-claim.md` "Find candidates")                                 | No                        | Skinny — just enough to gate + rank + branch: `id identifier title priority estimate updatedAt branchName url assignee labels state project`                                                                                                                                    |
+| [`commands/handlers/assets/linear-scan.py`](../commands/handlers/assets/linear-scan.py)       | In-flight scan (state + PR attachment)                                       | `/sweep-for-complete`, `/reconcile-tasks` row 2 (both via `linear-common.md` "In-flight scan") | No                        | Skinniest — `id identifier title url state { id type } attachments { nodes { url } }`; PR resolution and merge-checking are a separate downstream step                                                                                                                          |
+| `commands/handlers/assets/linear-relations.py`                                                | Relations load (native `blockedBy`/`blocks`/`relatedTo`/`duplicateOf` edges) | `/reoptimize-tasks` "Load — build the graph"                                                   | **Yes** (plus `estimate`) | Richer — reoptimize runs rarely and legitimately needs body text for dedup/overlap judgment, so it trades the skinny-fields default for a payload that answers the graph-building question in one shot                                                                          |
+| [`commands/handlers/assets/linear-archive.py`](../commands/handlers/assets/linear-archive.py) | Terminal-state issue archive (+ `issueArchive` mutation)                     | `/archive-tasks`                                                                               | No                        | Carries the original, unhardened `gql()` (the read scripts add a request timeout and HTTP/URL error handling); also the one family member that mutates — the Linear MCP exposes no archive mutation, so this is a GraphQL-only backstop, not a read fast-path with an MCP floor |
 
 Each script is a **paginated GraphQL query per scope** (a project, or the
 whole team when no `--project` is given) instead of a multi-call MCP fan-out
@@ -50,13 +50,11 @@ Claude Code cloud) never set either variable, so they hit the same non-zero
 exit and fall to the floor **by construction**, not by any cloud-detection
 logic — see the security boundary below.
 
-The two paths are kept equivalent by design, not by coincidence — by one of
-two means depending on the read. For a read with a `linear-common.md` block
-(ready-candidate, in-flight scan), the script and its MCP-floor sibling both
-implement that same block (see next section), so a caller never needs to
-reconcile "what did the fast path pick" against "what would the floor have
-picked" — they're defined to be the same selection. Two caveats that equivalence
-does **not** cover. First, ready-candidate selection's assignee gate is
+The two paths are kept equivalent by design. For a read with a
+`linear-common.md` block (ready-candidate, in-flight scan), the script and its
+MCP-floor sibling both implement that same block (see next section), so they
+are defined to make the same selection. Two caveats that equivalence does
+**not** cover. First, ready-candidate selection's assignee gate is
 **viewer-relative**, and each path resolves the viewer from its own credential
 (the script from `$LINEAR_API_KEY`'s owner, the floor from the MCP connection's).
 Both paths enforce the gate — the floor reads `assigneeId` off its own
@@ -120,10 +118,9 @@ every script in the family resolves it the same narrow way and every
 consumer treats the resolution itself as the security gate, not an add-on
 check.
 
-**Resolution order.** `get_key()` was originally defined in `linear-archive.py`
-and copied verbatim into every sibling. It is now a thin wrapper in each script
-around the shared `commands/handlers/assets/_secret_resolve.py`, whose contract
-is `dev_docs/auth_key_access.md`. In outline:
+**Resolution order.** `get_key()` is a thin wrapper in each script around the
+shared `commands/handlers/assets/_secret_resolve.py`, whose contract is
+`dev_docs/auth_key_access.md`. In outline:
 
 1. `$LINEAR_API_KEY` — a raw key already in the environment.
 2. `$LINEAR_API_KEY_REF` — a `<scheme>://…` reference, resolved by an
@@ -134,8 +131,7 @@ is `dev_docs/auth_key_access.md`. In outline:
    `$OP_SERVICE_ACCOUNT_TOKEN` set.
 
 A failed resolve does **not** fall through to the next rung — that would make a
-misconfigured reference indistinguishable from a keyless host, which is exactly
-how a bad value went unnoticed here for weeks.
+misconfigured reference indistinguishable from a keyless host.
 
 Both env vars are bridged by the caller: `$LINEAR_API_KEY_REF` from the merged
 config's `linear.api_key_ref`, and `$LINEAR_API_KEY_RESOLVER` from
@@ -161,12 +157,11 @@ not that the script is never invoked, and not something `get_key()` verifies.
 So the policy is load-bearing: do **not** "fix" the fallback by wiring the key
 into cloud config; that silently defeats the entire boundary.
 
-**`op` needs an authorized session, not a particular shell.** An earlier version
-of this note claimed `op` unlocks only in an authorized terminal and never in an
-agent's tool-spawned subshell. That is wrong: `account is not signed in` means no
-session has been established. `op signin` in the user's own terminal creates one
-that `op` shares across their processes via its cache daemon, so the agent's
-subshell resolves `op read` fine — until the session lapses (~30 min idle).
+**`op` needs an authorized session, not a particular shell.** `account is not
+signed in` means no session has been established. `op signin` in the user's own
+terminal creates one that `op` shares across their processes via its cache
+daemon, so the agent's subshell resolves `op read` fine — until the session
+lapses (~30 min idle).
 Exporting an already-resolved key into the _launching_ terminal still works and
 takes precedence; a headless run sets `$OP_SERVICE_ACCOUNT_TOKEN` alongside
 `$LINEAR_API_KEY_REF` so the script can resolve it itself.
@@ -209,20 +204,17 @@ harness, so they are opt-in rather than always-on:
 ## How to add a fifth fast-path
 
 1. **Write a new script** under `commands/handlers/assets/`, mirroring the
-   shape of `linear-ready.py` or `linear-scan.py`: copy `get_key()` and
-   `gql()` from an existing sibling — `get_key()` is identical everywhere and
-   should stay a thin wrapper around `_secret_resolve.resolve_key()` (never
-   re-implement resolution, and state in the script's own docs whether an
-   unavailable key floors or is fatal, per `dev_docs/auth_key_access.md` →
-   "Failure semantics"), but copy the **hardened** `gql()` (request timeout + HTTP/URL error handling)
-   from `linear-ready.py` or `linear-scan.py`, not the older plain version in
-   `linear-archive.py` (do not reimplement key resolution or the GraphQL POST),
-   build one paginated query per scope
-   (`--team`, `--project` repeatable, resolve the team via the same
-   `PRELUDE_BY_ID`/`PRELUDE_BY_NAME` pattern), and print exactly one JSON
-   object to stdout on success — everything else (progress, errors) goes to
-   stderr, and any failure is a non-zero exit with the reason on stderr, never
-   a partial or malformed stdout payload.
+   shape of `linear-ready.py` or `linear-scan.py`. Copy `get_key()` — a thin
+   wrapper around `_secret_resolve.resolve_key()`; never re-implement
+   resolution, and state in the script's own docs whether an unavailable key
+   floors or is fatal, per `dev_docs/auth_key_access.md` → "Failure
+   semantics". Copy the **hardened** `gql()` from `linear-ready.py` or
+   `linear-scan.py`, not the plain one in `linear-archive.py`. Build one
+   paginated query per scope (`--team`, `--project` repeatable, resolve the
+   team via the same `PRELUDE_BY_ID`/`PRELUDE_BY_NAME` pattern), and print
+   exactly one JSON object to stdout on success — everything else (progress,
+   errors) goes to stderr, and any failure is a non-zero exit with the reason
+   on stderr, never a partial or malformed stdout payload.
 2. **Decide the field list deliberately.** Default to skinny fields — only
    what the consumer(s) actually read. Only include `description` (or other
    heavy fields) if the consumer has a real, stated need for body text, the

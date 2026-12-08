@@ -3,33 +3,26 @@
 A once-a-night pass over this repo's GitHub-Issues board: repair the label
 invariants, triage what arrived untriaged, then take **one** ready issue as far as
 an open PR sitting at `status:4_needs_review`. Nothing merges and nothing closes
-unattended. Which runner executes it is the next paragraph's business, and as of
-2026-09-21 it is not the cloud.
+unattended.
 
-> **Blocked as of 2026-09-21, and not on anything this file can fix.** A cloud
+> **Blocked in the cloud as of 2026-09-21; run this job locally.** A cloud
 > routine's proxy refuses **GitHub GraphQL entirely** (`HTTP 403`), and the
 > handler's shipped assets reach GitHub through `gh` porcelain — `gh issue list`,
 > `gh pr list`, `gh pr view`, `gh pr edit`, `gh pr create`, `gh pr ready` — every
-> one of which gh implements over GraphQL. `gh-issue-state.py` is no exception: its
-> **write** is a REST `PATCH` and would be served, but it reads the issue's current
-> labels with `gh issue view --json labels,state` first and exits on a non-zero code,
-> so it never reaches the write. So candidate-finding, the label transitions and PR
-> creation all fail, and no step here is independently runnable. Measured in
-> [`dev_docs/research/2026-09-21-nightly-gh-issue-routine-preflight.md`](research/2026-09-21-nightly-gh-issue-routine-preflight.md).
-> Until the handler grows a REST path, **run this job locally**, where GraphQL is
-> served. The steps below are correct wherever that holds.
+> one of which gh implements over GraphQL. `gh-issue-state.py`'s **write** is a
+> REST `PATCH` and would be served, but it first reads the labels with
+> `gh issue view --json labels,state` and exits when that fails. So no step here
+> runs in the cloud
+> ([measurements](research/2026-09-21-nightly-gh-issue-routine-preflight.md)).
+> Until the handler grows a REST path, run it where GraphQL is served.
 
-**This runbook invokes plugin verbs. It does not describe what they do.** That is
-the design, borrowed from `bestdan/dotfiles`' `agents/routines/nightly-linear-tidy.md`
-after three consecutive runs of a prose-shaped predecessor executed three
-materially different algorithms: the steps that named a script never drifted, and
-the step written as a clause of English drifted every night. If a step here looks
-underspecified, that is a bug in this file — fix the file, do not improvise the
-step.
+**This runbook invokes plugin verbs. It does not describe what they do.** Steps
+that name a script do not drift between runs; steps written as English do. If a
+step here looks underspecified, that is a bug in this file — fix the file, do
+not improvise the step.
 
-The Linear-side sibling is finplan's `dev_docs/automation/nightly_linear_job.md`.
-This is the same job against the `gh-issue` handler, and the differences below are
-all consequences of the handler and the runner, not of taste.
+The Linear-side sibling is finplan's `dev_docs/automation/nightly_linear_job.md`:
+the same job against a different handler.
 
 ## The pipeline (order is load-bearing)
 
@@ -46,27 +39,22 @@ picks from exactly that ranking. Step 2 then feeds step 3 — an issue that arri
 it to `status:2_ready` first. Running 3 before 1 or 2 means delivering against a
 board that has not been made honest yet.
 
-**A verb that fails, or reports a partial apply, stops the run there.** Do not
-advance to the next step — the paragraph above is the reason: every later step is
-only trustworthy because the earlier one finished, and no verb can enforce that from
-inside, because none of them can see whether the one before it half-applied. Report
-what did run and mark each unreached step `NOT_RUN` in the step-4 report. This is
-distinct from step 3's **bail**, which is a verb-owned outcome the run reports and
-finishes on normally; this bullet is about a verb failing upstream of a step that
-depends on it.
+**A verb that fails, or reports a partial apply, stops the run there.** Every
+later step depends on the earlier one finishing, and no verb can see whether the
+one before it half-applied. Report what did run and mark each unreached step
+`NOT_RUN` in the step-4 report. Step 3's **bail** is different: a verb-owned
+outcome the run reports and finishes on normally.
 
 **`--all` on step 1 is required here, not optional.** This repo's
 `dev_docs/tasks/.task-config.yml` sets `gh-issue.labels: []` on purpose, and the
 reconciler's default scope is the configured-label scope; the config's own comment
 block explains why `--all` is the correct scope for this repo.
 
-**`all` on step 2 is required too, and for a sharper reason than step 1's.**
-`/promote-tasks` scopes to a **single** milestone by default — and when more than one
-is open it resolves which by asking, via `AskUserQuestion`
-(`commands/handlers/gh-issue-promote.md` step 2a). This repo had seven open milestones
-on 2026-09-21, so a bare invocation does not merely under-scope a whole-board pass: it
-**blocks** on a prompt no unattended run can answer. Note it takes the bare literal
-`all`, not `--all` — the two steps spell their scope overrides differently.
+**`all` on step 2 is required too.** `/promote-tasks` scopes to a **single**
+milestone by default, and when more than one is open it asks which via
+`AskUserQuestion` (`commands/handlers/gh-issue-promote.md` step 2a), so a bare
+invocation **blocks** on a prompt no unattended run can answer. It takes the
+bare literal `all`, not `--all`.
 
 **`--apply` is required on step 1.** `/reconcile-tasks` defaults to a dry run, so a
 bare invocation reports candidates and changes nothing. `/promote-tasks` is the
@@ -76,8 +64,7 @@ but no posture flag.
 ## Where it runs — the measured environment
 
 Everything in this section was measured inside a cloud routine on the dates given.
-It is a dated snapshot and is **allowed to go stale**. The operative rule, which
-this repo's records have had to relearn twice, is in
+It is a dated snapshot and is **allowed to go stale**. The operative rule is in
 [`commands/handlers/claim-lock.md`](../commands/handlers/claim-lock.md):
 **do not re-derive routine behaviour from documentation — probe it.**
 
@@ -98,28 +85,24 @@ this repo's records have had to relearn twice, is in
 
 ### GitHub: the MCP works, and so does `gh` REST — conditionally
 
-This is the one place the gh-issue handler and the cloud runner are in tension, and
-step 0 exists to keep a run from papering over it.
+Step 0 exists to keep a run from papering over the tension between the gh-issue
+handler and the cloud runner.
 
 > **`gh` is present only because the environment's setup script installs it**, and
-> it writes a receipt at `/usr/local/share/gh-setup-receipt.txt` when it does.
-> Measured 2026-09-21 on `env_01KURKZo3LcfRKBaEZWcbsrk`:
-> [`dev_docs/research/2026-09-21-nightly-gh-issue-routine-preflight.md`](research/2026-09-21-nightly-gh-issue-routine-preflight.md).
-> Attaching `bestdan/dotfiles` as a source does **not** install it — that was
-> measured and is not the mechanism, whatever an older record implies.
+> it writes a receipt at `/usr/local/share/gh-setup-receipt.txt` when it does
+> ([measured](research/2026-09-21-nightly-gh-issue-routine-preflight.md)).
+> Attaching `bestdan/dotfiles` as a source does **not** install it.
 
 - **Repo-scoped `gh` REST serves a repo attached as a source.**
-  `gh api repos/bestdan/workflow-skills` and `.../labels` both returned correct
-  data, exit 0 (2026-09-21). The routine's `sources` list is therefore an **access
-  grant**, not just a checkout — do not trim it.
+  `gh api repos/bestdan/workflow-skills` and `.../labels` both return correct
+  data. The routine's `sources` list is therefore an **access grant**, not just a
+  checkout — do not trim it.
 - **GraphQL is not served.** `gh pr list` and `gh pr view` are GraphQL queries and
-  were refused `HTTP 403` (2026-09-07); no credential fixes that. Prefer
+  are refused `HTTP 403`; no credential fixes that. Prefer
   `gh api repos/{owner}/{repo}/…` anywhere the choice exists.
-- **Never gate on `gh auth status`.** Measured 2026-09-21: it reported
-  `The token in GH_TOKEN is invalid.` and **exited 0**, seconds before two REST
-  calls succeeded. The proxy replaces the credential. It fails in the direction of
-  a false negative, so a preflight built on it would call a working environment
-  broken. Probe the call you actually need — which is what assertion 4 does.
+- **Never gate on `gh auth status`.** The proxy replaces the credential, so it
+  reports `The token in GH_TOKEN is invalid.` and **exits 0** while REST calls
+  succeed. Probe the call you actually need — which is what assertion 4 does.
 - **Every label write in this handler goes through `gh`, but not through porcelain.**
   `commands/handlers/assets/gh-issue-state.py` writes with a single
   `gh api --method PATCH repos/{owner}/{repo}/issues/{n}` — raw REST, because only a
@@ -131,12 +114,12 @@ step 0 exists to keep a run from papering over it.
   because the PATCH replaces the entire set and every label outside the four
   namespaces has to be carried forward. So all three steps depend on `gh` being
   present **and** able to reach both channels.
-- **The proxy's write block is path-scoped, not blanket.** A routine `PATCH`ed an
-  issue's labels over plain `curl` and got `HTTP 200` (2026-09-17), while
-  `POST`/`DELETE` on `/git/refs` returned
-  `403 Write access to this GitHub API path is not permitted through this proxy`
-  — word for word, three weeks apart. Read every claim about this channel as scoped
-  to the endpoint it was measured on.
+- **The proxy's write block is path-scoped, not blanket.** A `PATCH` of an
+  issue's labels over plain `curl` returns `HTTP 200`, while `POST`/`DELETE` on
+  `/git/refs` return
+  `403 Write access to this GitHub API path is not permitted through this proxy`.
+  Read every claim about this channel as scoped to the endpoint it was measured
+  on.
 - **Consequently the claim lock is the comment-token election, not the ref lock.**
   A routine can _acquire_ a ref (`mcp__github__create_branch` is create-only and
   rejects a duplicate) but **cannot release one** — the connector exposes no
@@ -181,9 +164,7 @@ run is the exact defect this runbook exists to prevent.
      a delivery whose state transitions silently no-op leaves an issue claimed,
      in the wrong rung, with a PR nobody is watching. **The report is the record** —
      do not try to commit one. The human reading it files the measurement under
-     `dev_docs/research/` if it changed anything, which is how every dated record
-     this file cites was written. A run told to change nothing does not get to make
-     an exception for its own notes.
+     `dev_docs/research/` if it changed anything.
 
 Do not probe `gh` anywhere else in the run, and do not use it directly — the verbs
 call it themselves. This restricts only probes this runbook would add. A verb's own
@@ -281,6 +262,5 @@ merge are what usually fills it.
 
 The trigger's prompt carries the path to this file, and that prompt is stored
 outside the repo where no `rg` sweep and no test will reach it — so **moving or
-renaming this file breaks the routine silently.** `dotfiles`' `nightly-review.md`
-fired weekly against a deleted path for over a month. After any move, check the
+renaming this file breaks the routine silently.** After any move, check the
 routines page by hand: <https://claude.ai/code/routines>.

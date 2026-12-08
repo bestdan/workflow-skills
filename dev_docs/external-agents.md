@@ -1,42 +1,29 @@
 # Calling external CLI agents (codex, agy, …) from a workflow
 
-_A reliable pattern for invoking a second AI agent — `codex exec`, `agy`, or any
-CLI reviewer — from inside a Claude Code workflow. The failure it guards against:
-a foreground `codex exec` call that hangs to the Bash tool's 7-minute ceiling
-and loses its output because everything was routed through `$TMPDIR`._
+A pattern for invoking a second AI agent — `codex exec`, `agy`, or any CLI
+reviewer — from inside a Claude Code workflow. It guards against three
+failures, each with a one-line fix:
 
----
-
-## The failure modes this avoids
-
-Three things went wrong invoking `codex exec` from a workflow, and each has a
-one-line fix:
-
-1. **Foreground timeout.** A long `codex exec` review ran past the Bash tool's
-   ~7-minute foreground ceiling and was killed with **no captured output** — the
-   whole run was wasted. → **Run long agents in the background.**
-2. **Unstable temp paths.** The prompt file, the `-o` output file, and the log
-   were all written under `$TMPDIR`, which is **not stable across tool
-   invocations or turns** (and resolves differently across the sandbox
-   boundary — see the co-review skill's "Why a single shell call" note). The
-   files vanished before they could be read, forcing a re-run. → **Write every
-   file under the `scripts/work-tmp.sh` directory, never `$TMPDIR`/`/tmp`.**
-3. **Silent empty prompt.** The prompt was passed inline as
-   `"$(cat "$TMPDIR/prompt.txt")"`. When `$TMPDIR` was stale the substitution <!-- temp-path-lint: allow -->
-   expanded to an empty string and codex was handed an **empty prompt** with no
-   error. → **Never inline `$(cat …)` off an unstable path: write the prompt to
-   a stable work-tmp file, verify it's non-empty (`[ -s … ]`), then feed it via
-   stdin (preferred) or an inline `$(cat …)` from that guarded file.**
+1. **Foreground timeout.** A run past the Bash tool's ~7-minute foreground
+   ceiling is killed with no captured output. → **Run long agents in the
+   background.**
+2. **Unstable temp paths.** `$TMPDIR` is not stable across tool invocations or
+   turns, and resolves differently across the sandbox boundary, so files
+   written there can vanish before they are read. → **Write every file under
+   the `scripts/work-tmp.sh` directory, never `$TMPDIR`/`/tmp`.**
+3. **Silent empty prompt.** An inline `$(cat …)` off a stale path expands to
+   an empty string and hands the agent an empty prompt with no error. →
+   **Write the prompt to a stable work-tmp file, verify it is non-empty
+   (`[ -s … ]`), then feed it via stdin or from that guarded file.**
 
 ## The pattern
 
 Use the directory `scripts/work-tmp.sh` prints (`WT = $(scripts/work-tmp.sh)`:
 `/tmp/claude/<repo>/<branch>`, `0700`, the same path sandboxed and not) <!-- temp-path-lint: allow --> for the
 prompt, the output, and the log. It is scoped to the branch, so parallel
-workers on different branches cannot overwrite each other's files; the session
-scratchpad is shared by every worker in one session, which is exactly that
-failure. Two
-runs on one branch still need distinct names (a run id in the file name).
+workers on different branches cannot overwrite each other's files, which the
+session scratchpad, shared by every worker in one session, does not prevent.
+Two runs on one branch still need distinct names (a run id in the file name).
 
 ```bash
 # 1. Write the prompt to a stable file (the work-tmp dir, NOT $TMPDIR).
@@ -65,13 +52,10 @@ Run step 3 with the Bash tool's **`run_in_background: true`** for any review tha
 could take more than a couple of minutes, then poll the log/output for
 completion rather than blocking a foreground call to the 7-minute ceiling.
 
-> Step 3 still shows `"$(cat …)"` because some codex versions take the prompt as
-> a positional argument, not on stdin. The rule is narrower than "never use
-> `cat`": **never inline a prompt straight off an unstable path.** The `[ -s … ]`
-> guard in step 2 is what makes this safe — by the time the substitution runs,
-> the file is confirmed non-empty and on a stable path. If your codex version
+> Step 3 uses `"$(cat …)"` because some codex versions take the prompt as a
+> positional argument. The step 2 guard makes that safe. If your codex version
 > reads the prompt on **stdin** (`cat "$WT/codex-prompt.txt" | codex exec …`),
-> prefer that: it sidesteps the substitution entirely.
+> prefer that.
 
 ### Checklist
 
@@ -96,42 +80,26 @@ completion rather than blocking a foreground call to the 7-minute ceiling.
   and the verdict line are the whole check.
 - **Guard the prompt.** `[ -s "$WT/codex-prompt.txt" ]` before dispatch; never
   inline `$(cat "$TMPDIR/…")`. <!-- temp-path-lint: allow -->
-- **Run unsandboxed — but only the _Bash_ sandbox.** `codex` (and `agy`) need
+- **Run unsandboxed — but only the _Bash_ sandbox.** `codex` and `agy` need
   **network**, so dispatch must run with the **Bash/tool** sandbox disabled.
-  That is _not_ the same as the agent's own `--sandbox read-only` flag —
+  That is _not_ the agent's own `--sandbox read-only` flag (`agy --sandbox`) —
   **keep that on** so the external agent can't edit files. Request the sandbox
   escape on the **first** call; a network-blocked failure (`could not resolve
-      host`, `connection refused`, socket `operation not permitted`) is the Bash
-  sandbox, not a real error — don't retry inside it.
-
-## Sandbox note
-
-`codex exec` and `agy` reach a backend over the network, so their dispatch step
-**cannot run inside a restrictive Bash sandbox** — run it with the **Bash/tool**
-sandbox disabled. Disabling the Bash sandbox is orthogonal to the agent's own
-read-only mode: keep `codex exec --sandbox read-only` (and `agy --sandbox`) so the
-external agent stays a pure reviewer that can't write files. `agy` additionally
-needs an Antigravity login. Treat a network-blocked failure as "run this with the
-Bash sandbox off," not as a broken command. (This mirrors the "Sandbox" guidance
-in the user's global `AGENTS.md`: `codex`/`agy` are network tools and belong on
-the unsandboxed list.)
+  host`, `connection refused`, socket `operation not permitted`) is the Bash
+  sandbox, not a real error — don't retry inside it. `agy` also needs an
+  Antigravity login.
 
 ## Where this is already applied
 
 The **co-review** skill (`skills/co-review/SKILL.md`) invokes `codex` and `agy`
-as extra reviewers and already hardens the parts it needs: a single-shell
-assemble-and-dispatch call, a fixed **absolute** `<INPUT>` path (never
-`$TMPDIR`), truncate-with-`>` to kill leftover bytes, and a `[ -s "<INPUT>" ]`
-byte guard before piping to `agy`. What it does **not** yet do is background a
-long review or capture via `-o <file>` — it captures stdout from a foreground
-call. If you extend co-review for longer reviews, apply the backgrounding +
-`-o`/exit-code-echo pattern above (note that adding `-o <file>` changes the
-command string, so its exact-match permission rule must be updated in lockstep).
+as extra reviewers with a single-shell assemble-and-dispatch call, a fixed
+**absolute** `<INPUT>` path, and a `[ -s "<INPUT>" ]` guard, but captures
+stdout from a foreground call. To extend it for longer reviews, apply the
+backgrounding and `-o` capture above, and update the exact-match permission
+rule in lockstep, since `-o <file>` changes the command string.
 
-## Open question: a `run-codex` wrapper?
+## Why not a `run-codex` wrapper
 
-Should this become a reusable skill/wrapper that standardizes the work-tmp paths, backgrounding, and timeout rather than living
-as documentation? For now it's documentation — the pattern is short and the only
-in-repo consumer (co-review) has bespoke, permission-sensitive invocation needs
-that a generic wrapper would fight. Revisit if a second workflow starts calling
-external agents and would benefit from a shared helper.
+The pattern is short, and co-review's invocations are permission-sensitive in
+ways a generic wrapper would fight. Revisit if a second workflow starts calling
+external agents.
