@@ -204,8 +204,10 @@ without Falcon only; measure the gate there first.
 
 Four things that look promising do not pay on the laptop:
 
-- **More bats files converted.** What is left in them is the scripts under test
-  doing their work ([record](research/2026-11-12-bats-fixtures-round-two.md)).
+- **More bats files converted.** Converting the next two heaviest files saved
+  too little for a full-gate A/B to tell apart from noise; what is left in the
+  remaining files is the scripts under test doing their work
+  ([record](research/2026-11-12-bats-fixtures-round-two.md)).
 - **The orchestrator suite.** It is the largest single unit, but the cost is
   `spawn-orchestrator.sh` doing real work; a trace found no hotspot
   ([record](research/2026-11-12-gate-process-start-ceiling.md)).
