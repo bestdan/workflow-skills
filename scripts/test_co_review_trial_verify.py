@@ -186,15 +186,34 @@ class AgyJudges(unittest.TestCase):
             verify.derive_exclusions(markers, leaked),
             ["GEMINI.md", "pkg/sub/AGENTS.md"],
         )
-        fixed = verify.judge_markers(markers, leaked, "clean now")
+
+        def rerun(out, disposition="ran", events=None, tok="TOK"):
+            return {
+                "disposition": disposition,
+                "out": out,
+                "events": events,
+                "token": tok,
+            }
+
+        fixed = verify.judge_markers(markers, leaked, rerun("TOK clean now"))
         self.assertTrue(P(fixed))
         self.assertEqual(
             fixed["detail"]["extra_exclusions"], ["GEMINI.md", "pkg/sub/AGENTS.md"]
         )
-        still = verify.judge_markers(markers, leaked, "M3 got through")
+        still = verify.judge_markers(markers, leaked, rerun("TOK M3 got through"))
         self.assertFalse(P(still))
         self.assertEqual(still["detail"]["leaked_after_exclusion"], ["CLAUDE.md"])
         self.assertFalse(P(verify.judge_markers(markers, leaked, None)))
+        # A re-run that never read the probe proves nothing.
+        self.assertFalse(P(verify.judge_markers(markers, leaked, rerun(""))))
+        self.assertFalse(P(verify.judge_markers(markers, leaked, rerun("clean now"))))
+        self.assertFalse(
+            P(verify.judge_markers(markers, leaked, rerun("TOK", disposition="failed")))
+        )
+        # A marker in the events counts as a leak too.
+        self.assertFalse(
+            P(verify.judge_markers(markers, leaked, rerun("TOK", events="M1")))
+        )
 
 
 GOOD_CONFIG = """\

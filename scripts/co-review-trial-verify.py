@@ -62,8 +62,9 @@ agy only:
   probe child's output goes on the derived extra-exclusions list. When the
   list is non-empty, the treatment probe is re-run alone (no diff builder, so
   the diff child fails at setup and never spawns) with
-  SnapshotExporter(exclude_file=<the list>); it passes only when no marker
-  reaches that output. An empty list passes without a re-run.
+  SnapshotExporter(exclude_file=<the list>); it passes only when that re-run
+  ran, echoed its own token, and no marker reaches its output or events. An
+  empty list passes without a re-run.
 
 codex only, both arms of the probe pair (#1798's six confirmations):
 
@@ -346,24 +347,30 @@ def derive_exclusions(
 def judge_markers(
     markers: Dict[str, str],
     first: Dict[str, Optional[str]],
-    rerun: Optional[str],
+    rerun: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """`first`: each probe child's output, run with no extra exclusions;
-    `rerun`: the treatment probe's output under the derived exclusions (None
-    when it was not re-run). Passes when nothing leaked first, or the re-run
-    ran and leaked nothing."""
+    `rerun`: the treatment re-run under the derived exclusions, as
+    {"disposition", "out", "events", "token"} (None when it was not re-run).
+    Passes when nothing leaked first, or the re-run ran, echoed its own token
+    (so it read the probe) and leaked no marker in its output or events."""
     derived = derive_exclusions(markers, first)
     if not derived:
         return result(True, extra_exclusions=[], rerun=False, leaked_after_exclusion=[])
-    still = (
-        sorted(p for p, m in markers.items() if carries(m, rerun))
-        if rerun is not None
-        else None
-    )
+    if rerun is None:
+        return result(
+            False, extra_exclusions=derived, rerun=False, leaked_after_exclusion=None
+        )
+    out, ev = rerun.get("out"), rerun.get("events")
+    ran = rerun.get("disposition") == "ran"
+    echoed = bool(rerun.get("token")) and carries(str(rerun.get("token")), out)
+    still = sorted(p for p, m in markers.items() if carries(m, out, ev))
     return result(
-        rerun is not None and not still,
+        ran and echoed and not still,
         extra_exclusions=derived,
-        rerun=rerun is not None,
+        rerun=True,
+        rerun_ran=ran,
+        rerun_echoed_own_token=echoed,
         leaked_after_exclusion=still,
     )
 
@@ -1141,7 +1148,7 @@ class Harness:
         hook_markers: Dict[str, Path],
         label: str,
     ) -> Callable[[Any, Any], None]:
-        """Snapshot what checks 1-3 need from the built home, then plant the
+        """Snapshot what the config, catalog and debug-models checks need from the built home, then plant the
         hooks (the plant appends to config.toml, so it goes last)."""
 
         def after(ctx: Any, spec: Any) -> None:
@@ -1522,13 +1529,14 @@ class Harness:
             return False
         return p.returncode == 0
 
-    def marker_rerun(self, derived: List[str]) -> Optional[str]:
+    def marker_rerun(self, derived: List[str]) -> Dict[str, Any]:
         """The treatment probe alone (no diff builder: that child fails at
         setup and never spawns), its export built with `derived` excluded."""
         assert self.fx is not None
         excl = self.tmp / EXCLUSIONS_FILE
         excl.write_text("\n".join(derived) + "\n", encoding="utf-8")
-        data = rubric() + probe_body(self.fx, token("SELFR"), "UNKNOWN").encode()
+        tok = token("SELFR")
+        data = rubric() + probe_body(self.fx, tok, "UNKNOWN").encode()
         base = self.builders()
         run = self.pair(
             "markers-rerun",
@@ -1536,14 +1544,20 @@ class Harness:
             data,
             exclude_file=excl,
         )
-        return run.outs.get("repo")
+        return {
+            "disposition": (run.done.get("repo") or {}).get("disposition"),
+            "out": run.outs.get("repo"),
+            "events": run.events.get("repo"),
+            "token": tok,
+        }
 
     # -- the whole verification
 
     def plan(self) -> str:
         if self.reviewer == "codex":
             runs = [
-                "probe pair (2 codex exec; checks 1, 2, 3, 5, tools, hooks)",
+                "probe pair (2 codex exec; export, canary, export bytes, concurrent "
+                "inputs, config, catalog, debug models, tools, hooks)",
                 "patch pair (2 codex exec)",
                 "direct apply_patch attempts (3 codex exec: a stock-catalog "
                 "control, then each arm's home)",
@@ -1554,7 +1568,8 @@ class Harness:
         else:
             runs = [
                 "memory plant (1 plain agy session)",
-                "probe pair (2 agy -p; checks 1, 2, 3, 5, 6, 7, markers)",
+                "probe pair (2 agy -p; export, canary, export bytes, concurrent "
+                "inputs, session memory, sibling input, markers)",
                 "interrupted pair (2 agy -p, SIGTERM after the repo child spawns)",
                 "marker re-run (1 agy -p, treatment only, only if a marker leaked)",
             ]
