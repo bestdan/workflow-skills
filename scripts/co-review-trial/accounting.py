@@ -6,7 +6,7 @@ its owner-run `audit`, `recover` and `purge` subcommands, and for the
 opportunistic purge `gate` and `launch` run. That module's docstring holds
 the record layout (rows, T/gradings/, captures) and the commands' output
 lines; the design is dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md,
-"Outcomes"; the issue is #1763.
+"Outcomes".
 
 Only owner-run commands read the rows file. Nothing here is imported by, or
 runs inside, a co-review run's reviewers or graders.
@@ -512,11 +512,19 @@ def recover(
     pair: Optional[Tuple[str, str, str]],
     recover_fn: RecoverFn,
     reread: Callable[[], Folded],
+    bad_manifests: List[str],
 ) -> Tuple[Dict[str, Any], int]:
     """Re-run the missing and invalid runs of every selected grading (all, or
     those whose pair_keys name `pair`) through `recover_fn(manifest,
     packet_bytes, indices, capture)`, then purge the content of each that is
-    now complete. `reread` folds the rows again after the appends."""
+    now complete. `reread` folds the rows again after the appends.
+    `bad_manifests` (grading dirs with no readable manifest) are reported in
+    `bad_gradings` and never re-run.
+
+    Only a run whose status is missing or invalid is re-run. A graded run that
+    left a label with findings ungraded (audit's `ungraded`) is recorded loss:
+    the grader answered, so `recover` will not re-send that packet, and
+    nothing here repairs it."""
     tv = proto["trial_version"]
     g = _grade()
     selected = sorted(
@@ -595,6 +603,7 @@ def recover(
         "runs": outcomes,
         "purged_captures": captures,
         "purged_packets": purged_packets,
+        "bad_gradings": bad_manifests,
         "skipped_lines": after.skipped,
     }
     if purge_errors:

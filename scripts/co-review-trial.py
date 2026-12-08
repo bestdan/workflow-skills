@@ -218,8 +218,11 @@ working directory, an environment or a remote URL from its caller.
   recoverable (as in `audit`) is not run. Prints {"gradings": [ids],
   "runs": [{"grading_id", "packet", "target", "dispatch_index", "status":
   "graded"|"missing"|"invalid"|"lost", "reason"?}], "purged_captures",
-  "purged_packets", "skipped_lines", "purge_errors"?: [{"grading_id",
-  "error"}], "error"?}. A grading complete after its recovery is purged as
+  "purged_packets", "bad_gradings", "skipped_lines", "purge_errors"?:
+  [{"grading_id", "error"}], "error"?}. A grading dir whose manifest is
+  unreadable or malformed is listed in `bad_gradings` and never re-run. A
+  graded run that left a label ungraded is recorded loss `recover` cannot
+  repair. A grading complete after its recovery is purged as
   by `purge`; a purge failure is listed in `purge_errors` and does not
   change the exit code. Exit 0 when every selected run is
   now graded (nothing to do included), 1 when any is not or was lost, 2 on
@@ -1524,7 +1527,7 @@ def cmd_recover(args: argparse.Namespace) -> int:
     lease_seconds = get(proto, "snapshot_policy", "export_lease_seconds")
     if type(lease_seconds) is not int or lease_seconds <= 0:
         raise TrialError("the protocol has no snapshot_policy.export_lease_seconds")
-    folded, manifests, _ = load_accounts(proto)
+    folded, manifests, bad = load_accounts(proto)
 
     def recover_fn(manifest, packets, indices, capture):
         exporter = launcher.SnapshotExporter(capture, lease_seconds, purpose="grader")
@@ -1554,6 +1557,7 @@ def cmd_recover(args: argparse.Namespace) -> int:
         pair,
         recover_fn,
         reread,
+        bad,
     )
     emit(result)
     return code

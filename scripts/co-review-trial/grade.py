@@ -790,8 +790,11 @@ def read_manifest(path: Path) -> Optional[Dict[str, Any]]:
     runs = data.get("runs")
     enrolled = data.get("enrolled")
     if (
-        not isinstance(data.get("grading_id"), str)
-        or not isinstance(data.get("capture"), str)
+        not all(
+            isinstance(data.get(k), str)
+            for k in ("grading_id", "capture", "trial_version", "run_id", "host")
+        )
+        or type(data.get("seed")) is not int
         or not isinstance(runs, list)
         or not isinstance(enrolled, list)
     ):
@@ -801,15 +804,35 @@ def read_manifest(path: Path) -> Optional[Dict[str, Any]]:
             not isinstance(r, dict)
             or type(r.get("dispatch_index")) is not int
             or r.get("packet") not in ("base", "swap")
+            # A base run's target is null; a swap's names the swapped reviewer.
+            or "target" not in r
+            or not (
+                r["target"] is None
+                if r["packet"] == "base"
+                else isinstance(r["target"], str)
+            )
             or not isinstance(r.get("sha256"), str)
             or not isinstance(r.get("labels"), list)
             or not isinstance(r.get("labels_with_findings"), list)
             or not isinstance(r.get("contexts"), dict)
         ):
             return None
+    pk_fields = ("trial_version", "host", "run_id", "reviewer")
     for e in enrolled:
         if not isinstance(e, dict) or not all(
             isinstance(e.get(k), str) for k in ("reviewer", "label")
+        ):
+            return None
+        # The pair key must be the one grade.json was checked against: this
+        # grading's own trial_version, host and run_id, and this reviewer.
+        pk = e.get("pair_key")
+        if not isinstance(pk, dict) or set(pk) != set(pk_fields):
+            return None
+        if tuple(pk[k] for k in pk_fields) != (
+            data["trial_version"],
+            data["host"],
+            data["run_id"],
+            e["reviewer"],
         ):
             return None
     return data

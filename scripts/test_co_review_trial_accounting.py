@@ -292,6 +292,52 @@ class Audit(Case):
         self.assertEqual(ni["target"], "agy")
         self.assertEqual(out["counts"]["agy"]["repo"]["no_input"], 1)
 
+    def test_a_malformed_manifest_is_a_bad_grading_not_a_traceback(self):
+        self.clean_store()
+        result, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        gid = result["grading_id"]
+        path = self.gradings / gid / "manifest.json"
+        good = json.loads(path.read_text())
+
+        def run_key(m):
+            return m["runs"][0]
+
+        def enrolled(m):
+            return m["enrolled"][0]
+
+        corruptions = {
+            "trial_version": lambda m: m.update(trial_version=7),
+            "run_id": lambda m: m.update(run_id=None),
+            "host": lambda m: m.pop("host"),
+            "seed": lambda m: m.update(seed="42"),
+            "target missing": lambda m: run_key(m).pop("target"),
+            "target type": lambda m: run_key(m).update(target=3),
+            "pair_key missing": lambda m: enrolled(m).pop("pair_key"),
+            "pair_key not a dict": lambda m: enrolled(m).update(pair_key=None),
+            "pair_key foreign": lambda m: enrolled(m)["pair_key"].update(
+                run_id="run-9"
+            ),
+        }
+        for name, corrupt in corruptions.items():
+            with self.subTest(name):
+                m = json.loads(json.dumps(good))
+                corrupt(m)
+                path.write_text(json.dumps(m))
+                code, out = self.cli("audit")
+                self.assertEqual(out["bad_gradings"], [gid])
+                with mock.patch.object(
+                    grade, "default_grader_command", self.builder("ok")
+                ):
+                    code, out = self.cli("recover", "--all")
+                self.assertEqual(out["bad_gradings"], [gid])
+                # Nothing is re-run; the invalid run's rows are reported lost.
+                self.assertEqual(
+                    {(r["status"], r["reason"]) for r in out["runs"]},
+                    {("lost", "no grading record")},
+                )
+
     def test_an_unset_or_unreachable_store_is_exit_2(self):
         proto = json.loads(self.protocol_path.read_text())
         proto["reservation_store"]["remote"] = None
