@@ -77,7 +77,7 @@ remains: rewriting a file that was _already_ in the untracked list moves neither
 signal, since its entry is unchanged and `diff HEAD` skips untracked content.
 Covered by `test/eval-tree-guard.bats`.
 
-One more hole, found while instrumenting #840: porcelain does not list
+One more hole: porcelain does not list
 **ignored** paths, so a case that writes into `.claude/`, `temp/` or any other
 ignored directory moves neither signal. An eval case did create
 `skills/analysis-pipeline/example/.claude/`, and the guard cannot see it. That
@@ -115,14 +115,13 @@ the cap in the next.
 
 Not against one row passing a few times. At a per-row failure rate near 14%,
 three consecutive greens for a given row happen about 64% of the time with no
-fix at all — the mistake
-[#840](https://github.com/bestdan/workflow-skills/issues/840) exists to record.
-The end-of-run `causes:` tally is the number to move.
+fix at all. The end-of-run `causes:` tally is the number to move.
 
 The measured rate is not stable between sittings, which is itself the point.
 Three consecutive 14-row runs on 2026-09-22 gave **41/42 rows passing** — one
-`wrong-skill` — against the ~2-per-run, always-`none` failures #840 recorded
-days earlier on the same host. Whatever drives that is not in this repo, so a
+`wrong-skill` — against the ~2-per-run, always-`none` failures measured
+days earlier on the same host (open as
+[#840](https://github.com/bestdan/workflow-skills/issues/840)). Whatever drives that is not in this repo, so a
 baseline is only comparable to a fix measured in the same sitting.
 
 ## Add a case
@@ -161,7 +160,7 @@ written to need none, which `manifest.tsv` cannot express, since every row there
 an expected skill. Run it when a `description` changes, and read the margin as the
 thing to edit against: a narrow one means two descriptions have converged. What it
 cannot yet tell you is that **no** description reaches a prompt — the ranking always
-names a winner, however poorly every option matches (#841). And whether a narrow margin
+names a winner, however poorly every option matches (open as [#841](https://github.com/bestdan/workflow-skills/issues/841)). And whether a narrow margin
 predicts a real routing failure is untested; the decision record says so.
 
 ```sh

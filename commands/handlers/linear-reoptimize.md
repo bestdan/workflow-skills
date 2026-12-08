@@ -115,8 +115,8 @@ prose phrase or `<issue>` mention, or the conflicting relation/priority) and the
     propose `blocks` on `from` (only `unblocks` produces this, already
     reversed correctly — `_body_refs.py`'s tests pin that, so don't re-derive
     it); `direction: "related"`, i.e. `strength: "weak"` → propose
-    `relatedTo`. This catches drift like PRE-210's body saying it "unblocks
-    PRE-189" while the native relation is only `relatedTo` — propose
+    `relatedTo`. This catches drift like PRE-12's body saying it "unblocks
+    PRE-15" while the native relation is only `relatedTo` — propose
     converting it to a real `blocks` edge.
   - **MCP floor.** There is no script entry point on this path (§Load's floor
     has no `gh`/`linear-relations.py` fast-path call to piggyback on), so run

@@ -3,8 +3,7 @@
 Lockfiles, codegen and snapshots are often most of a diff and none of what a
 reviewer is there to read. Sent in full, they crowd out the change, and a
 reviewer with a fixed prompt budget fails outright: a 59-package `uv.lock`
-bump pushed `copilot` to 406,816 tokens against a 200,000 limit
-([#1714](https://github.com/bestdan/workflow-skills/issues/1714)). So the
+bump pushed `copilot` to 406,816 tokens against a 200,000 limit. So the
 reviewers get each generated file as a one-line stub, and you, the main agent,
 check those files yourself.
 

@@ -89,8 +89,7 @@ transcript; subtract.
 
 A path named only for the agent is the same file for **every** co-review run
 on the machine, in any repo and any session. That is why `<INPUT>` carries the
-run id or is held under a lock (SKILL.md's Built-in invocations,
-[#1071](https://github.com/bestdan/workflow-skills/issues/1071)). A stamp file
+run id or is held under a lock (SKILL.md's Built-in invocations). A stamp file
 named only for the agent would be shared the same way: a second run's start
 stamp truncates it and its end stamp appends to it, while the first run is
 still waiting. The
@@ -99,15 +98,12 @@ count, or reads the file as "the dispatch has returned", it reads its output
 file while its reviewer is still writing, and it records a live reviewer as
 `failed`.
 
-That happened to PR #1050's run on 2026-10-18 ([#1051](https://github.com/bestdan/workflow-skills/issues/1051)).
-A `bestdan/dotfiles` session reviewing PR #902 dispatched its own codex while
-#1050's codex was running. #1050's session read `1792332438` and `1792332447`
-as its stamps, neither of which its dispatch wrote, and recorded codex as
-failed after 9 s. Its real end stamp, `1792332471`, matched the second the
-output file stopped changing, and that file held a complete review ending
-`REVIEW_COMPLETE: FINDINGS`. A solo re-run of the same dispatch showed codex
-and the shell behaving correctly: the call returned when codex exited, and the
-output did not change afterwards.
+Two concurrent sessions dispatching the same agent are enough to cause this.
+The symptom is a reviewer recorded as failed after a few seconds whose output
+file goes on to hold a complete review ending `REVIEW_COMPLETE: FINDINGS`, with
+its real end stamp matching the moment that file stopped changing. A solo
+re-run of the same dispatch behaves correctly, so the fault is the shared stamp
+file, not the agent or the shell.
 
 Two rules follow, and the second holds whatever the file is named:
 

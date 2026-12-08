@@ -190,7 +190,7 @@ on the run-state branch — a minimal marker (reason, timestamp, `attempt`, and 
 `resume_at` it computes mechanically: the error's `retry-after` if present, else
 the top of the next window) — and reschedules. The relaunched fresh process reads
 that marker first, treats the last in-flight task as dirty and reconciles it
-(that reconciliation is `--resume`'s job — PRE-465), then clears the marker and
+(that reconciliation is `--resume`'s job), then clears the marker and
 continues. This is why "the branch is the only memory" still holds under a
 rate-limit: the agent is simply **not its only writer**.
 
@@ -202,7 +202,7 @@ exponentially keyed on the marker's `attempt` (e.g. 30 min → 1 h → 2 h, capp
 rate-limit reason, and surfaces the alarm in `REPORT.md` — the same stalled-run
 terminal the circuit breaker reaches, arrived at from the resource side.
 
-## A third terminal kind — the supervisor halt (finding #22)
+## A third terminal kind — the supervisor halt
 
 The two pause kinds above are not the whole story: both assume the failure is
 **retryable** — waiting (or a token bucket resetting) fixes it. An expired
@@ -234,7 +234,7 @@ generated launch script after every wake):
   without a string match, N consecutive supervisor wakes (default 3) that
   exit non-zero with **no run-state commit** between them (the run-state
   branch's HEAD hasn't moved) halt too. This is the general backstop that
-  would have caught #22 even if its 401 text had never matched — the run
+  catches a dead-credential loop even when its 401 text never matches — the run
   making no forward progress is the actual signal, the 401 string is just the
   fast path to the same conclusion. A wake that lands while RUN.md's own
   `status:` is `paused` **AND `paused_until` is parseable and still live**
@@ -329,7 +329,7 @@ the diagnosis is the instruction the operator acts on.
   still matches; the no-progress guard remains the catch-all for anything the
   string match misses.
 
-## The alarm — a halted or stalled run must tell a human (finding #22)
+## The alarm — a halted or stalled run must tell a human
 
 Every bound on this page ends the same way: a terminal state, written to
 `REPORT.md`. That is **half a promise**. An unattended run is _defined_ by

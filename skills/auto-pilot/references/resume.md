@@ -105,7 +105,7 @@ running any hook or filter, so both stay unjailed. `--resume`'s reconciliation p
 audit the run loop runs every iteration, not a second, divergent
 reconciliation. Its first two invariants are exactly the two belts a crashed
 resume used to hand-roll: invariant 1 restores the run worktree's `HEAD` when a
-crash left it parked on a task branch (finding #23), and invariant 2 reads
+crash left it parked on a task branch, and invariant 2 reads
 `RUN.md`/`QUESTIONS.md`/`REPORT.md` via `git show
 auto-pilot/<run_id>:.auto-pilot/<file>` rather than the worktree's copy —
 halting `systemic` if even the BRANCH read fails or the front matter doesn't

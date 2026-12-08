@@ -583,7 +583,7 @@ config's `branch_prefix`), or `default (<what it was derived from>)`.
 only its owner knows, so there is no mechanical value to write. And this check
 never writes a permission rule either: a settings rule can match a plugin script
 only by its full installed path, which carries the version and stops matching at
-the next release (#816). This command's own `allowed-tools` grant covers the
+the next release. This command's own `allowed-tools` grant covers the
 resolver call.
 
 **Check 9 — co-review ledger sync.** Whether this machine's co-review rows can
