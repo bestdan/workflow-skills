@@ -6,9 +6,19 @@ dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md, "Eligibility and
 assignment" and "Outcomes"; the issue is #1760.
 
 run_pair() is reviewer-agnostic. It takes one Builder per child, which turns
-the child's prepared ChildContext into a ChildSpec (argv, cwd, env, stdin).
-The builders are internal functions (#1766); no CLI entry point accepts an
+the child's prepared ChildContext into a ChildSpec (argv, cwd, env, stdin,
+and the optional collect and cleanup hooks below). The builders are internal
+functions (co-review-trial/arms.py, #1766); no CLI entry point accepts an
 argv, a command, a cwd or an environment, and tests pass fake CLIs here.
+The review input reaches every builder as ChildContext.review_input, the
+bytes `launch --input` read before it detached.
+
+A spec's `collect(stdout, exit_code)` turns the child's raw stdout into its
+findings and its token usage once the child is terminal: a CLI run with a
+machine-readable output (codex `--json`, agy `--output-format json`) keeps
+its findings elsewhere. A spec's `cleanup()` runs after the child is reaped,
+whatever its disposition (codex's auth write-back). A hook that raises is
+noted in launch.json's `errors` and never fails the child or its sibling.
 
 ## One run
 
@@ -38,16 +48,29 @@ argv, a command, a cwd or an environment, and tests pass fake CLIs here.
 
     <run_dir>/launch.json      {"pid", "pair_key", "slot_order", "status":
                                "running"|"done", "children": {child: done}}
-    <run_dir>/<child>.out      the child's stdout (its findings)
+    <run_dir>/<child>.out      the child's findings: its stdout, or what its
+                               spec's collect hook returned
+    <run_dir>/<child>.events   the raw stdout, when a collect hook ran
     <run_dir>/<child>.err      the child's stderr
     <run_dir>/<child>.reads    the child's read log, when its reader wrote one
     <run_dir>/<child>.done     {"child", "disposition", "reason"?, "exit_code"?,
-                               "slot"?, "timings": {...}}, written after the .out
+                               "slot"?, "timings": {...}, "usage": {...}},
+                               written after the .out
+
+`usage` is {"status": "reported"|"zero"|"unknown", "input_tokens",
+"cached_input_tokens", "output_tokens", "reasoning_output_tokens"}, each
+count an integer or null. `reported` is the CLI's own report summed over its
+model calls, retries included (input counts cached input, which is also
+given apart; output counts reasoning). `zero` is a verified pre-model
+failure: a child never spawned, or a CLI that failed before any model call.
+`unknown` is missing or unreadable usage, and any child whose spec has no
+collect hook. The store's terminal update carries the same fields flat:
+`usage` (the status) and the four counts.
 
 `<child>.done` is written once that child is terminal (ran, failed, timed-out
 or abandoned), atomically and last, so its presence means the other files for
-that child are complete. `.out`, `.err` and `.reads` exist only for a child
-that was spawned, and `slot` only for one that was. `launch.json` reaches
+that child are complete. `.out`, `.events`, `.err` and `.reads` exist only for
+a child that was spawned, and `slot` only for one that was. `launch.json` reaches
 `"status": "done"` once both children are terminal.
 
 ## Isolation
@@ -112,17 +135,50 @@ class ChildContext:
     read_log: Path
     lock: Path
     export_path: Optional[Path] = None
+    review_input: Optional[bytes] = None
+
+
+USAGE_COUNTS = (
+    "input_tokens",
+    "cached_input_tokens",
+    "output_tokens",
+    "reasoning_output_tokens",
+)
+
+
+def usage_record(status: str, **counts: Optional[int]) -> Dict[str, Any]:
+    """A usage record: `status` plus every count, null when not given."""
+    rec: Dict[str, Any] = {"status": status}
+    for key in USAGE_COUNTS:
+        rec[key] = counts.get(key)
+    return rec
+
+
+ZERO_USAGE = usage_record("zero", **{k: 0 for k in USAGE_COUNTS})
+UNKNOWN_USAGE = usage_record("unknown")
+
+
+@dataclass
+class Collected:
+    """What a collect hook returns: the bytes for `<child>.out` (None writes
+    no .out) and a usage record (usage_record)."""
+
+    out: Optional[bytes]
+    usage: Dict[str, Any]
 
 
 @dataclass
 class ChildSpec:
     """What a builder returns. cwd defaults to the child's workspace; env None
-    inherits the launcher's; stdin None is /dev/null."""
+    inherits the launcher's; stdin None is /dev/null. `collect` and
+    `cleanup` are the hooks the module docstring describes."""
 
     argv: List[str]
     cwd: Optional[Path] = None
     env: Optional[Dict[str, str]] = None
     stdin: Optional[Path] = None
+    collect: Optional[Callable[[Path, Optional[int]], Collected]] = None
+    cleanup: Optional[Callable[[], Any]] = None
 
 
 Builder = Callable[[ChildContext], ChildSpec]
@@ -144,6 +200,7 @@ class _Child:
     exit_code: Optional[int] = None
     reason: Optional[str] = None
     slot: Optional[int] = None
+    usage: Dict[str, Any] = field(default_factory=lambda: dict(UNKNOWN_USAGE))
     files: List[Any] = field(default_factory=list)
 
     @property
@@ -263,10 +320,14 @@ def parse_deadline(text: Any) -> float:
 
 
 def write_atomic(path: Path, text: str) -> None:
+    write_atomic_bytes(path, text.encode("utf-8"))
+
+
+def write_atomic_bytes(path: Path, data: bytes) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, path)
@@ -329,8 +390,10 @@ class _Run:
         workspaces: Path,
         clock: Callable[[], float],
         kill_grace: float,
+        review_input: Optional[bytes] = None,
     ):
         self.pair = pair
+        self.review_input = review_input
         self.pk = pair["pair_key"]
         self.run_dir = run_dir
         self.builders = builders
@@ -383,6 +446,10 @@ class _Run:
             data["exit_code"] = ch.exit_code
         if ch.reason:
             data["reason"] = ch.reason
+        if ch.terminal:
+            data["usage"] = ch.usage["status"]
+            for key in USAGE_COUNTS:
+                data[key] = ch.usage.get(key)
         return data
 
     def queue_update(self, ch: _Child, disposition: str) -> None:
@@ -415,6 +482,8 @@ class _Run:
         if ch.slot is not None:
             rec["slot"] = ch.slot
         rec["timings"] = self.timings(ch)
+        if ch.terminal:
+            rec["usage"] = ch.usage
         return rec
 
     # -- transitions
@@ -436,16 +505,16 @@ class _Run:
         ch.files = []
         ch.disposition = disposition
         ch.reason = clip(reason) if reason else None
+        if ch.proc is None:
+            # Never spawned, so no model call can have been made.
+            ch.usage = dict(ZERO_USAGE)
         if ch.ctx is not None:
-            for src, suffix in (
-                (ch.ctx.workspace / "stdout", "out"),
-                (ch.ctx.workspace / "stderr", "err"),
-                (ch.ctx.read_log, "reads"),
-            ):
-                try:
-                    copy_private(src, self.run_dir / f"{ch.name}.{suffix}")
-                except OSError as exc:
-                    self.note(f"{ch.name}.{suffix}: {exc}")
+            self.publish(ch)
+        if ch.spec is not None and ch.spec.cleanup is not None:
+            try:
+                ch.spec.cleanup()
+            except Exception as exc:
+                self.note(f"{ch.name} cleanup: {exc}")
         self.release(ch)
         try:
             write_atomic(
@@ -455,6 +524,38 @@ class _Run:
         except OSError as exc:
             self.note(f"{ch.name}.done: {exc}")
         self.queue_update(ch, disposition)
+
+    def publish(self, ch: _Child) -> None:
+        """Copy the child's files into the run dir, through its spec's
+        collect hook when it has one and was spawned."""
+        assert ch.ctx is not None
+        stdout = ch.ctx.workspace / "stdout"
+        collect = ch.spec.collect if ch.spec is not None else None
+        copies = [
+            (ch.ctx.workspace / "stderr", "err"),
+            (ch.ctx.read_log, "reads"),
+        ]
+        if collect is None or ch.proc is None:
+            copies.insert(0, (stdout, "out"))
+        else:
+            copies.insert(0, (stdout, "events"))
+            got = None
+            try:
+                got = collect(stdout, ch.exit_code)
+                ch.usage = dict(got.usage)
+            except Exception as exc:
+                ch.usage = dict(UNKNOWN_USAGE)
+                self.note(f"{ch.name} collect: {exc}")
+            if got is not None and got.out is not None:
+                try:
+                    write_atomic_bytes(self.run_dir / f"{ch.name}.out", got.out)
+                except OSError as exc:
+                    self.note(f"{ch.name}.out: {exc}")
+        for src, suffix in copies:
+            try:
+                copy_private(src, self.run_dir / f"{ch.name}.{suffix}")
+            except OSError as exc:
+                self.note(f"{ch.name}.{suffix}: {exc}")
 
     def release(self, ch: _Child) -> None:
         if ch.export_id is None or self.exporter is None:
@@ -492,6 +593,7 @@ class _Run:
                 input_dir=inp,
                 read_log=ws / "read.log",
                 lock=ws / "input.lock",
+                review_input=self.review_input,
             )
             if ch.name == "repo" and self.exporter is not None:
                 ch.export_id, ch.ctx.export_path = self.exporter.build(
@@ -541,7 +643,10 @@ class _Run:
                 start_new_session=True,
                 close_fds=True,
             )
-        except OSError as exc:
+        except (OSError, ValueError, TypeError) as exc:
+            # ValueError and TypeError are a malformed spec (a NUL byte in an
+            # argument, a non-string environment value): only this child fails.
+            ch.proc = None
             ch.started_at = None
             # Never spawned: no slot, and no empty .out/.err to publish.
             ch.slot = None
@@ -646,11 +751,13 @@ def run_pair(
     exporter: Optional[Any] = None,
     clock: Callable[[], float] = time.time,
     kill_grace: float = KILL_GRACE_S,
+    review_input: Optional[bytes] = None,
 ) -> Dict[str, Any]:
     """Run one reserved pair to two terminal children; returns each child's
     done record. `pair` is the reservation as the store folds it (pair_key,
     reserved_at, slot_order, children[c].deadline). `queue(pair_key, child,
     disposition, data)` records an update; `flush()` runs once at exit.
+    `review_input` is handed to every builder as ChildContext.review_input.
     SIGTERM, SIGINT and SIGHUP are handled for the run's duration when it runs
     on the main thread."""
     run = _Run(
@@ -663,6 +770,7 @@ def run_pair(
         private_workspace_root(workspaces),
         clock,
         kill_grace,
+        review_input,
     )
 
     def on_signal(signum: int, _frame: Any) -> None:

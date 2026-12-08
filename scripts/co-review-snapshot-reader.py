@@ -8,7 +8,8 @@ that root and nothing else. The boundary is enforced here, in code, not by
 the model and not by string checks on paths alone.
 
   serve --root <export dir> --read-log <path>
-  codex-home --dest <dir> --export <export dir> --read-log <path>
+  codex-home --dest <dir> [--export <export dir> --read-log <path>]
+             [--catalog <bundled catalog json>]
              [--operator-codex-home <dir>] [--python <exe>]
   sync-auth --dest <dir> --auth-digest <sha256> [--operator-codex-home <dir>]
 
@@ -34,17 +35,28 @@ record of what the child read; the launcher keeps it away from graders.
 
 CODEX-HOME builds the trial-owned CODEX_HOME: a 0700 directory holding a
 config.toml that turns codex's shell, hooks, plugins, memories, web search
-and other file routes off and registers this server as its only MCP server,
-plus a 0600 copy of the operator's auth.json when one exists. It prints a
-JSON receipt: codex_home, config, mcp_server, auth_copied, auth_digest.
+and other file routes off, plus a 0600 copy of the operator's auth.json when
+one exists. With --export (and --read-log) it registers this server as the
+only MCP server: the repo-access trial's treatment home. Without, the home
+has no MCP server at all: the control home, identical otherwise, so both of a
+pair's codex arms share one launch configuration. It prints a JSON receipt:
+codex_home, config, mcp_server (null without --export), auth_copied,
+auth_digest, model_catalog (null without --catalog).
 
-One route stays open. codex-cli 0.174.0 adds `apply_patch` whenever the
-model's catalog entry names an apply_patch tool type (codex-rs/core/src/
-tools/spec_plan.rs), and no config key removes it. The read-only sandbox
-blocks every write it attempts, but its verification step reads the target
-file to find the patch's context lines, outside the export too, and reports
-only whether they were found. That is an existence check on guessed lines,
-not a read of file content.
+`apply_patch` is removed through the model catalog. codex-cli 0.174.0 adds
+that tool whenever the model's catalog entry names an apply_patch tool type
+(codex-rs/core/src/tools/spec_plan.rs), and no feature or tools key removes
+it (`include_apply_patch_tool` and `tools.apply_patch` are rejected as
+unknown fields). Its verification step reads the target file to find the
+patch's context lines, outside the export too, which makes it an existence
+check on guessed lines. --catalog takes codex's own bundled catalog
+(`codex debug models --bundled`, which bundled_catalog() runs) and the home
+gets `model_catalog.json`, that catalog with `apply_patch_tool_type` removed
+from every model, and `model_catalog_json` pointing at it. Verified on
+0.174.0 under --strict-config on 2026-12-07: the pinned gpt-5.6-terra, asked
+to list its tools, named `tools.apply_patch` without the override and did
+not name it with the override (the model's own report; the co-review trial's
+verification harness, #1767, checks it on every pinned CLI).
 
 Why a copy of auth.json rather than a link: codex-cli 0.174.0 saves auth.json
 by writing a temp file and renaming it over $CODEX_HOME/auth.json
@@ -71,6 +83,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -491,7 +504,11 @@ def toml_list(values: list[str]) -> str:
     return "[" + ", ".join(toml_str(v) for v in values) + "]"
 
 
-def config_toml(command: str, args: list[str]) -> str:
+def config_toml(
+    command: str | None, args: list[str] | None, catalog_path: str | None = None
+) -> str:
+    """The trial config.toml. `command`/`args` None leaves the MCP server
+    out (the control home); `catalog_path` sets model_catalog_json."""
     lines = [
         "# Written by co-review-snapshot-reader.py codex-home. Keys verified",
         "# against codex-cli 0.174.0:",
@@ -501,6 +518,11 @@ def config_toml(command: str, args: list[str]) -> str:
         'web_search = "disabled"',
         "project_doc_max_bytes = 0",
         'cli_auth_credentials_store = "file"',
+    ]
+    if catalog_path is not None:
+        # A top-level key, so it must come before the first table.
+        lines.append(f"model_catalog_json = {toml_str(catalog_path)}")
+    lines += [
         "",
         "[history]",
         'persistence = "none"',
@@ -520,18 +542,63 @@ def config_toml(command: str, args: list[str]) -> str:
         "",
         "[agents]",
         "enabled = false",
-        "",
-        f"[mcp_servers.{MCP_SERVER_KEY}]",
-        f"command = {toml_str(command)}",
-        f"args = {toml_list(args)}",
-        f"enabled_tools = {toml_list(list(TOOL_NAMES))}",
-        # With approval_policy "never", codex 0.174.0 rejects every MCP call
-        # that is not pre-approved ("MCP tool call requires approval, but
-        # approval policy is never"), so the reader is approved here.
-        'default_tools_approval_mode = "approve"',
-        "required = true",
     ]
+    if command is not None and args is not None:
+        lines += [
+            "",
+            f"[mcp_servers.{MCP_SERVER_KEY}]",
+            f"command = {toml_str(command)}",
+            f"args = {toml_list(args)}",
+            f"enabled_tools = {toml_list(list(TOOL_NAMES))}",
+            # With approval_policy "never", codex 0.174.0 rejects every MCP
+            # call that is not pre-approved ("MCP tool call requires approval,
+            # but approval policy is never"), so the reader is approved here.
+            'default_tools_approval_mode = "approve"',
+            "required = true",
+        ]
     return "\n".join(lines) + "\n"
+
+
+CATALOG_FILE = "model_catalog.json"
+APPLY_PATCH_KEY = "apply_patch_tool_type"
+CATALOG_TIMEOUT_SECONDS = 30
+
+
+def strip_apply_patch(catalog: Any) -> dict:
+    """`catalog` (codex's `{"models": [...]}`) with apply_patch_tool_type
+    removed from every model entry. ReaderError when it is not a catalog."""
+    models = catalog.get("models") if isinstance(catalog, dict) else None
+    if not isinstance(models, list) or not models:
+        raise ReaderError("the model catalog has no models list")
+    out = []
+    for entry in models:
+        if not isinstance(entry, dict) or not isinstance(entry.get("slug"), str):
+            raise ReaderError("a model catalog entry has no slug")
+        out.append({k: v for k, v in entry.items() if k != APPLY_PATCH_KEY})
+    return dict(catalog, models=out)
+
+
+def bundled_catalog(codex_home: str, codex: str = "codex") -> dict:
+    """codex's bundled model catalog, from `codex debug models --bundled`
+    run with CODEX_HOME=`codex_home` so no operator config is read."""
+    env = dict(os.environ, CODEX_HOME=codex_home)
+    try:
+        p = subprocess.run(
+            [codex, "debug", "models", "--bundled"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            env=env,
+            cwd=codex_home,
+            timeout=CATALOG_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ReaderError(f"codex debug models: {e}") from None
+    if p.returncode != 0:
+        raise ReaderError(f"codex debug models exited {p.returncode}")
+    try:
+        return json.loads(p.stdout.decode("utf-8"))
+    except ValueError as e:
+        raise ReaderError(f"codex debug models: unreadable catalog: {e}") from None
 
 
 def operator_codex_home(arg: str | None) -> str:
@@ -580,22 +647,31 @@ def resolve_python(python: str | None) -> str:
 
 def build_codex_home(
     dest: str,
-    export_root: str,
-    read_log: str,
+    export_root: str | None,
+    read_log: str | None,
     operator_home: str | None = None,
     python: str | None = None,
+    catalog: dict | None = None,
 ) -> dict:
-    """Build the trial-owned CODEX_HOME at `dest`; return the receipt."""
+    """Build the trial-owned CODEX_HOME at `dest`; return the receipt.
+    `export_root` None builds the control home, with no MCP server; then
+    `read_log` must be None too. `catalog` is codex's bundled catalog
+    (bundled_catalog()); the home gets it without apply_patch."""
     dest = os.path.abspath(dest)
-    export_root = os.path.abspath(export_root)
-    read_log = os.path.abspath(read_log)
-    if os.path.islink(export_root) or not os.path.isdir(export_root):
-        raise ReaderError(f"export {export_root} is not a directory")
-    if inside(dest, export_root) or inside(export_root, dest):
-        raise ReaderError(f"{dest} and the export {export_root} overlap")
-    if inside(read_log, export_root):
-        raise ReaderError(f"read log {read_log} is inside the export")
-    exe = resolve_python(python)
+    if (export_root is None) != (read_log is None):
+        raise ReaderError("--export and --read-log go together")
+    exe: str | None = None
+    if export_root is not None and read_log is not None:
+        export_root = os.path.abspath(export_root)
+        read_log = os.path.abspath(read_log)
+        if os.path.islink(export_root) or not os.path.isdir(export_root):
+            raise ReaderError(f"export {export_root} is not a directory")
+        if inside(dest, export_root) or inside(export_root, dest):
+            raise ReaderError(f"{dest} and the export {export_root} overlap")
+        if inside(read_log, export_root):
+            raise ReaderError(f"read log {read_log} is inside the export")
+        exe = resolve_python(python)
+    stripped = strip_apply_patch(catalog) if catalog is not None else None
     if os.path.islink(dest):
         raise ReaderError(f"{dest} is a symlink")
     if os.path.exists(dest):
@@ -606,24 +682,35 @@ def build_codex_home(
         os.makedirs(parent, exist_ok=True)
         os.mkdir(dest, 0o700)
     os.chmod(dest, 0o700)
-    args = [
-        "-I",
-        os.path.abspath(__file__),
-        "serve",
-        "--root",
-        export_root,
-        "--read-log",
-        read_log,
-    ]
+    args: list[str] | None = None
+    if exe is not None and export_root is not None and read_log is not None:
+        args = [
+            "-I",
+            os.path.abspath(__file__),
+            "serve",
+            "--root",
+            export_root,
+            "--read-log",
+            read_log,
+        ]
+    catalog_path: str | None = None
+    if stripped is not None:
+        catalog_path = os.path.join(dest, CATALOG_FILE)
+        write_new_private(catalog_path, json.dumps(stripped).encode("utf-8"))
     config = os.path.join(dest, "config.toml")
-    write_new_private(config, config_toml(exe, args).encode("utf-8"))
+    write_new_private(config, config_toml(exe, args, catalog_path).encode("utf-8"))
     auth = read_if_file(os.path.join(operator_codex_home(operator_home), AUTH_FILE))
     if auth is not None:
         write_new_private(os.path.join(dest, AUTH_FILE), auth)
     return {
         "codex_home": dest,
         "config": config,
-        "mcp_server": {"name": MCP_SERVER_KEY, "command": exe, "args": args},
+        "mcp_server": (
+            {"name": MCP_SERVER_KEY, "command": exe, "args": args}
+            if args is not None
+            else None
+        ),
+        "model_catalog": catalog_path,
         "auth_copied": auth is not None,
         "auth_digest": sha256_of(auth) if auth is not None else None,
     }
@@ -696,8 +783,20 @@ def sync_auth_back(
 
 
 def cmd_codex_home(args: argparse.Namespace) -> int:
+    catalog = None
+    if args.catalog is not None:
+        try:
+            with open(args.catalog, "rb") as fh:
+                catalog = json.loads(fh.read().decode("utf-8"))
+        except ValueError as e:
+            raise ReaderError(f"{args.catalog}: unreadable catalog: {e}") from None
     receipt = build_codex_home(
-        args.dest, args.export, args.read_log, args.operator_codex_home, args.python
+        args.dest,
+        args.export,
+        args.read_log,
+        args.operator_codex_home,
+        args.python,
+        catalog,
     )
     print(json.dumps(receipt))
     return 0
@@ -720,8 +819,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--read-log", required=True)
     c = sub.add_parser("codex-home")
     c.add_argument("--dest", required=True)
-    c.add_argument("--export", required=True)
-    c.add_argument("--read-log", required=True)
+    c.add_argument("--export")
+    c.add_argument("--read-log")
+    c.add_argument("--catalog")
     c.add_argument("--operator-codex-home")
     c.add_argument("--python")
     a = sub.add_parser("sync-auth")

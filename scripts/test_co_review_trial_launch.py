@@ -569,31 +569,70 @@ class NoCommandInput(unittest.TestCase):
                 )
 
 
+RUBRIC = ROOT / "skills" / "co-review" / "review_prompt.md"
+
+
 class LaunchCli(LaunchCase):
+    def setUp(self):
+        super().setUp()
+        # Every test here may replace builders; the shipped ones come back.
+        patch = mock.patch.dict(trial.ARM_BUILDERS)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def write_pair(self, pair):
         path = self.tmp / "pair.json"
         path.write_text(json.dumps({"outcome": "reserved", "pair": pair}))
         return path
 
-    def test_refuses_a_reviewer_with_no_arm_builders(self):
-        p = subprocess.run(
+    def write_input(self, body=b"diff --git a/x b/x\n"):
+        path = self.tmp / "review-input"
+        path.write_bytes(RUBRIC.read_bytes() + body)
+        return path
+
+    def launch_args(self, pair, run_dir, review_input=None):
+        return trial.build_parser().parse_args(
             [
-                sys.executable,
-                str(SCRIPT),
                 "launch",
                 "--pair",
-                str(self.write_pair(make_pair())),
+                str(self.write_pair(pair)),
                 "--capture",
-                "abc",
+                "f" * 16 + "-20261207T000000Z-abcdef",
+                "--input",
+                str(review_input or self.write_input()),
                 "--run-dir",
-                str(self.tmp / "new"),
-            ],
-            capture_output=True,
-            text=True,
+                str(run_dir),
+            ]
         )
-        self.assertEqual(p.returncode, 2, p.stderr)
-        self.assertIn("no arm builders", json.loads(p.stdout)["error"])
+
+    def test_refuses_a_reviewer_with_no_arm_builders(self):
+        with mock.patch.dict(trial.ARM_BUILDERS, {}, clear=True):
+            with self.assertRaisesRegex(trial.TrialError, "no arm builders"):
+                trial.cmd_launch(self.launch_args(make_pair(), self.tmp / "new"))
         self.assertFalse((self.tmp / "new").exists())
+
+    def test_refuses_a_partial_arm_builders_entry(self):
+        build = self.builder("fast")
+        for entry in (
+            {"diff": build},
+            {"repo": build},
+            {"diff": build, "repo": None},
+            {"diff": build, "repo": build, "extra": build},
+        ):
+            with mock.patch.dict(trial.ARM_BUILDERS, {"codex": entry}):
+                with self.assertRaisesRegex(trial.TrialError, "each of diff, repo"):
+                    trial.cmd_launch(self.launch_args(make_pair(), self.tmp / "p"))
+        self.assertFalse((self.tmp / "p").exists())
+
+    def test_refuses_an_input_that_does_not_open_with_the_rubric(self):
+        bad = self.tmp / "bad-input"
+        for data in (b"", b"diff --git a/x b/x\n", RUBRIC.read_bytes()):
+            bad.write_bytes(data)
+            with self.assertRaisesRegex(trial.TrialError, "review"):
+                trial.cmd_launch(
+                    self.launch_args(make_pair(), self.tmp / "i", review_input=bad)
+                )
+        self.assertFalse((self.tmp / "i").exists())
 
     def test_refuses_a_bad_pair_or_a_used_run_dir(self):
         # A non-empty builder map, so each case reaches the check it names
@@ -602,7 +641,6 @@ class LaunchCli(LaunchCase):
             "diff": lambda ctx: None,
             "repo": lambda ctx: None,
         }
-        self.addCleanup(trial.ARM_BUILDERS.pop, "codex", None)
         bad = make_pair()
         bad["slot_order"] = ["diff", "diff"]
         (self.run_dir / "stale").write_text("x")
@@ -619,17 +657,7 @@ class LaunchCli(LaunchCase):
             ),
             (make_pair(), self.run_dir, "run dir must not exist or be empty"),
         ):
-            args = trial.build_parser().parse_args(
-                [
-                    "launch",
-                    "--pair",
-                    str(self.write_pair(pair)),
-                    "--capture",
-                    "f" * 16 + "-20261207T000000Z-abcdef",
-                    "--run-dir",
-                    str(run_dir),
-                ]
-            )
+            args = self.launch_args(pair, run_dir)
             with self.assertRaisesRegex(trial.TrialError, message):
                 trial.cmd_launch(args)
 
@@ -638,20 +666,9 @@ class LaunchCli(LaunchCase):
             "diff": lambda ctx: None,
             "repo": lambda ctx: None,
         }
-        self.addCleanup(trial.ARM_BUILDERS.pop, "codex", None)
         blocker = self.tmp / "not-a-dir"
         blocker.write_text("x")
-        args = trial.build_parser().parse_args(
-            [
-                "launch",
-                "--pair",
-                str(self.write_pair(make_pair())),
-                "--capture",
-                "f" * 16 + "-20261207T000000Z-abcdef",
-                "--run-dir",
-                str(self.tmp / "fresh"),
-            ]
-        )
+        args = self.launch_args(make_pair(), self.tmp / "fresh")
         with (
             mock.patch.object(trial, "state_root", return_value=blocker),
             mock.patch.object(trial, "detach", side_effect=AssertionError("detached")),
@@ -687,6 +704,8 @@ class LaunchCli(LaunchCase):
                 str(self.write_pair(make_pair())),
                 "--capture",
                 "f" * 16 + "-20261207T000000Z-abcdef",
+                "--input",
+                str(self.write_input()),
                 "--run-dir",
                 str(run_dir),
             ],

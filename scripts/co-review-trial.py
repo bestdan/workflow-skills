@@ -12,8 +12,9 @@ Usage:
   co-review-trial.py check-key
   co-review-trial.py flush [--detach]
   co-review-trial.py store-check
-  co-review-trial.py launch --pair FILE --capture ID --run-dir DIR
+  co-review-trial.py launch --pair FILE --capture ID --input FILE --run-dir DIR
   co-review-trial.py grade --run-dir DIR
+  co-review-trial.py permissions-check <reviewer>
 
 Every subcommand but `store-check` prints exactly one JSON line on stdout and
 exits 0 for yes/open, 1 for no/closed, and 2 on error (bad arguments, or an
@@ -24,21 +25,41 @@ or 1 (WARN); it never exits 2.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
 `eligible` does not evaluate the gate: the skill calls both.
 
-`reserve`, `check-key`, `flush`, `store-check`, `launch` and `grade` always
-read the default protocol, `keygen` reads none, and no subcommand takes a command, a
+`reserve`, `check-key`, `flush`, `store-check`, `launch`, `grade` and
+`permissions-check` always read the default protocol, `keygen` reads none, and no subcommand takes a command, a
 working directory, an environment or a remote URL from its caller.
 
 - `launch` runs both children of one reserved pair, detached (double fork,
   setsid), and returns at once with {"detached": true, "run_dir"}. FILE holds
   `reserve`'s output line (or its `pair` object); the pair's reviewer selects
-  the arm builders in ARM_BUILDERS, and --capture names the frozen capture
-  (#1754) the repo child's export is built from. DIR must not exist or be
+  the arm builders in ARM_BUILDERS (co-review-trial/arms.py), and --capture
+  names the frozen capture (#1754) the repo child's export is built from.
+  --input is the review input the reviewer's ordinary dispatch would have
+  assembled (review_prompt.md, the conventions, any requests, the reviewer
+  diff), read before detaching: the control child gets it byte for byte and
+  the treatment child with the rubric's access clause replaced (arms.py).
+  DIR must not exist or be
   empty; it is created 0700. The run itself, the run-dir files (`diff.done`
   is the one a caller waits on) and the timing fields are documented in
   co-review-trial/launcher.py. Child updates go to the outbox, and the
   detached launcher starts `flush --detach` as it exits. Exit 2 when the
-  pair is malformed or not this trial's, the reviewer has no arm builders
-  yet, or DIR is unusable; nothing is launched or recorded then.
+  pair is malformed or not this trial's, the reviewer has no arm builder
+  for either child, the input does not open with review_prompt.md, or DIR
+  is unusable; nothing is launched or recorded then.
+
+- `permissions-check` is what makes the `permissions` gate record hold. It
+  passes (exit 0) when the reviewer is enrolled, has both arm builders, and
+  co-review's SKILL.md `allowed-tools` carries this script's grant,
+  `Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py":*)`:
+  the launcher runs both arms as its own subprocesses, so that grant is the
+  treatment dispatch permission rule (coreview-rule-drift.py --trial reads
+  it). It then writes T/permissions/<reviewer>.json and prints {"reviewer",
+  "passed", "missing": [...], "settings_rule"}, where `settings_rule` is
+  live, dead or missing: whether a settings rule for the
+  installed script exists, which only a model-invoked co-review needs. Exit
+  1 when any part fails; for an enrolled reviewer that also removes its
+  existing record, so an earlier pass cannot keep the gate open. A name the
+  protocol does not enroll touches no file.
 
 - `grade` grades one enrolled review off the user's path, in the foreground
   (co-review-trial/grade.py holds the sequence). DIR holds `grade.json`,
@@ -188,8 +209,9 @@ apart so they cannot distort the historical reviewer scores.
 - T/verification/<reviewer>.json — per-host CLI verification:
   {"trial_version": ..., "reviewer": ..., "cli_version": "<x.y.z>",
   "passed": true}.
-- T/permissions/<reviewer>.json — treatment permission check:
-  {"trial_version": ..., "reviewer": ..., "passed": true}.
+- T/permissions/<reviewer>.json — treatment permission check, written by
+  `permissions-check`: {"trial_version": ..., "reviewer": ..., "passed":
+  true, "checked_at": "<iso>", "settings_rule": "live"|"dead"|"missing"}.
 
 A record carrying a trial_version other than the protocol's counts as
 missing, so a stale record from an earlier trial can never open a new one.
@@ -267,9 +289,21 @@ grade = importlib.util.module_from_spec(_GRADE_SPEC)
 sys.modules[_GRADE_SPEC.name] = grade
 _GRADE_SPEC.loader.exec_module(grade)
 
+_ARMS_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_arms",
+    Path(__file__).resolve().parent / "co-review-trial" / "arms.py",
+)
+assert _ARMS_SPEC is not None and _ARMS_SPEC.loader is not None
+arms = importlib.util.module_from_spec(_ARMS_SPEC)
+sys.modules[_ARMS_SPEC.name] = arms
+_ARMS_SPEC.loader.exec_module(arms)
+
 # Each enrolled reviewer's arm builders, {"diff": Builder, "repo": Builder}
-# (launcher.Builder). Task #1766 registers them; until then `launch` refuses.
-ARM_BUILDERS: Dict[str, Dict[str, Any]] = {}
+# (launcher.Builder), from co-review-trial/arms.py (#1766). `launch` refuses
+# a reviewer missing either one.
+ARM_BUILDERS: Dict[str, Dict[str, Any]] = arms.arm_builders(
+    launcher, PLUGIN_ROOT, DEFAULT_PROTOCOL
+)
 CAPTURE_ID_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
 
 
@@ -1064,15 +1098,44 @@ def spawn_detached_flush() -> None:
     )
 
 
+def complete_builders(reviewer: str) -> Dict[str, Any]:
+    """The reviewer's builders, refused unless both children have one: a
+    partial entry would launch one arm and leave its sibling `failed`."""
+    builders = ARM_BUILDERS.get(reviewer)
+    if not builders:
+        raise TrialError(f"no arm builders for {reviewer}")
+    if (
+        not isinstance(builders, dict)
+        or set(builders) != set(store.CHILDREN)
+        or not all(callable(builders[c]) for c in store.CHILDREN)
+    ):
+        raise TrialError(
+            f"{reviewer} needs an arm builder for each of "
+            f"{', '.join(store.CHILDREN)}, and only those"
+        )
+    return builders
+
+
+def read_review_input(path: Path) -> bytes:
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise TrialError(f"{path}: unreadable review input: {exc}")
+    try:
+        arms.check_review_input(data, PLUGIN_ROOT)
+    except (arms.InputError, OSError, UnicodeDecodeError) as exc:
+        raise TrialError(f"{path}: {exc}")
+    return data
+
+
 def cmd_launch(args: argparse.Namespace) -> int:
     proto = load_protocol(DEFAULT_PROTOCOL)
     pair = load_pair(args.pair, proto)
     reviewer = pair["pair_key"]["reviewer"]
-    builders = ARM_BUILDERS.get(reviewer)
-    if not builders:
-        raise TrialError(f"no arm builders for {reviewer} yet (#1766)")
+    builders = complete_builders(reviewer)
     if not CAPTURE_ID_RE.match(args.capture):
         raise TrialError("--capture must be a capture id")
+    review_input = read_review_input(args.input)
     lease_seconds = get(proto, "snapshot_policy", "export_lease_seconds")
     if type(lease_seconds) is not int or lease_seconds <= 0:
         raise TrialError("the protocol has no snapshot_policy.export_lease_seconds")
@@ -1098,12 +1161,86 @@ def cmd_launch(args: argparse.Namespace) -> int:
             spawn_detached_flush,
             workspaces,
             exporter=exporter,
+            review_input=review_input,
         )
     finally:
         if role == "detached":
             os._exit(0)
     emit({"detached": False, "run_dir": str(run_dir)})
     return 0
+
+
+# --- permissions-check ---------------------------------------------------------
+
+
+def load_drift() -> Any:
+    """coreview-rule-drift.py, loaded on use: its trial analysis is the one
+    home of the grant check."""
+    spec = importlib.util.spec_from_file_location(
+        "coreview_rule_drift",
+        Path(__file__).resolve().parent / "coreview-rule-drift.py",
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def permissions_dir() -> Path:
+    return state_root() / "permissions"
+
+
+def cmd_permissions_check(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    reviewer = args.reviewer
+    missing: List[str] = []
+    if reviewer not in proto["reviewers"]:
+        missing.append("enrolled")
+    try:
+        complete_builders(reviewer)
+    except TrialError:
+        missing.append("arm_builders")
+    drift = load_drift()
+    try:
+        allow_rules, _ = drift.load_allow_rules(drift.default_settings_paths())
+    except SystemExit:
+        raise TrialError("a settings file is unreadable; run coreview-rule-drift.py")
+    trial = drift.analyze_trial(PLUGIN_ROOT, allow_rules)
+    if not trial["skill_grant"]:
+        missing.append("skill_grant")
+    settings_rule = trial["settings_rule"]
+    passed = not missing
+    # Only an enrolled reviewer names a file: the protocol's list is trusted,
+    # and the argument is not, so `../x` never reaches the path.
+    enrolled = reviewer in proto["reviewers"]
+    path = permissions_dir() / f"{reviewer}.json" if enrolled else None
+    if not passed and path is not None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise TrialError(f"{path}: cannot remove the earlier record: {exc}")
+    if passed and path is not None:
+        record = {
+            "trial_version": proto["trial_version"],
+            "reviewer": reviewer,
+            "passed": True,
+            "checked_at": store.iso(store.utcnow()),
+            "settings_rule": settings_rule,
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            launcher.write_atomic(path, json.dumps(record) + "\n")
+        except OSError as exc:
+            raise TrialError(f"{path}: cannot write: {exc}")
+    emit(
+        {
+            "reviewer": reviewer,
+            "passed": passed,
+            "missing": missing,
+            "settings_rule": settings_rule,
+        }
+    )
+    return 0 if passed else 1
 
 
 # --- grade -------------------------------------------------------------------
@@ -1180,8 +1317,17 @@ def build_parser() -> Parser:
     p = sub.add_parser("launch", help="run both children of a reserved pair")
     p.add_argument("--pair", required=True, type=Path, help="reserve's output")
     p.add_argument("--capture", required=True, help="the frozen capture id")
+    p.add_argument(
+        "--input", required=True, type=Path, help="the assembled review input"
+    )
     p.add_argument("--run-dir", required=True, type=Path)
     p.set_defaults(func=cmd_launch)
+
+    p = sub.add_parser(
+        "permissions-check", help="check the trial grant; write the gate record"
+    )
+    p.add_argument("reviewer")
+    p.set_defaults(func=cmd_permissions_check)
 
     p = sub.add_parser("grade", help="grade an enrolled review's packets")
     p.add_argument("--run-dir", required=True, type=Path, help="holds grade.json")

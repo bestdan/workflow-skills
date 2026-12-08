@@ -17,7 +17,7 @@ import threading
 import unittest
 from unittest import mock
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict
 
 HERE = Path(__file__).resolve().parent
 READER = HERE / "co-review-snapshot-reader.py"
@@ -492,6 +492,61 @@ class CodexHomeTests(Fixture):
         self.assertEqual(
             cfg["memories"], {"use_memories": False, "generate_memories": False}
         )
+
+    def test_control_home_has_no_reader(self) -> None:
+        receipt = R.build_codex_home(
+            str(self.dest), None, None, operator_home=str(self.operator)
+        )
+        self.assertIsNone(receipt["mcp_server"])
+        text = (self.dest / "config.toml").read_text()
+        self.assertNotIn("[mcp_servers", text)
+        self.assertIn("hooks = false\n", text)
+        with self.assertRaises(R.ReaderError):
+            R.build_codex_home(
+                str(self.base / "other"),
+                str(self.export),
+                None,
+                operator_home=str(self.operator),
+            )
+
+    def test_catalog_drops_apply_patch(self) -> None:
+        catalog: Dict[str, Any] = {
+            "models": [
+                {"slug": "m1", "apply_patch_tool_type": "freeform", "keep": 1},
+                {"slug": "m2"},
+            ]
+        }
+        stripped = R.strip_apply_patch(catalog)
+        self.assertEqual(
+            stripped["models"], [{"slug": "m1", "keep": 1}, {"slug": "m2"}]
+        )
+        self.assertIn("apply_patch_tool_type", catalog["models"][0])
+        src = self.base / "catalog.json"
+        src.write_text(json.dumps(catalog))
+        out = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(READER),
+                "codex-home",
+                "--dest",
+                str(self.dest),
+                "--catalog",
+                str(src),
+                "--operator-codex-home",
+                str(self.operator),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        receipt = json.loads(out.stdout)
+        written = Path(receipt["model_catalog"])
+        self.assertEqual(json.loads(written.read_text()), stripped)
+        text = (self.dest / "config.toml").read_text()
+        self.assertIn(f'model_catalog_json = "{written}"\n', text)
+        self.assertLess(text.index("model_catalog_json"), text.index("\n["))
 
     def test_feature_list_is_pinned(self) -> None:
         self.assertIn("shell_tool", R.CODEX_DISABLED_FEATURES)

@@ -22,6 +22,7 @@ allowed-tools:
   - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/reach-pr-branch.sh":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-diff.py":*)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py":*)
 ---
 
 # co-review — collaborative PR review
