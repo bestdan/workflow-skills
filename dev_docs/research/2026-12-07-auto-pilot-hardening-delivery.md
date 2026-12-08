@@ -5,9 +5,10 @@ question: "Which detached-run finding did each rule in auto-pilot-hardening.md a
 
 # Auto-pilot hardening: findings, tasks and PRs (July 2026)
 
-**Every rule in [`auto-pilot-hardening.md`](../auto-pilot-hardening.md) came
-from the first fully detached auto-pilot run, and eight hardening tasks shipped
-them as PRs #169–#177, all merged into `main`.** That run succeeded only after
+**Every rule in [`auto-pilot-hardening.md`](../auto-pilot-hardening.md) but
+one came from the first fully detached auto-pilot run (the exception came from
+the earlier attended dry run), and eight hardening tasks shipped most of them as
+PRs #169–#170 and #172–#177, all merged into `main`.** That run succeeded only after
 three fatal spawn bugs were hand-patched at launch and five judgment calls were
 made live; its ranked findings are
 [`2026-07-10-autopilot-detached-run-1-findings.md`](2026-07-10-autopilot-detached-run-1-findings.md),
@@ -60,8 +61,9 @@ the detached run's findings.
 - task_9: graduating the design into `dev_docs/auto-pilot-hardening.md`
 
 Every hardening task shipped under the degradation protocol the convention doc
-describes, because the broker did not exist yet: in-jail content gates, then a
-human re-ran `scripts/check.sh` outside the jail before merge.
+describes, because the broker did not exist yet: in-jail content gates, with
+each PR body flagging that `scripts/check.sh` must be re-run outside the jail
+before merge.
 
 The tasks landed independently. The one chain among them, task_4 on task_1,
 dissolved when task_1 merged and GitHub retargeted #172 onto `main`, so the
