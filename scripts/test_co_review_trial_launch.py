@@ -262,7 +262,11 @@ class LaunchCase(unittest.TestCase):
 
 
 class Barrier(LaunchCase):
-    def test_both_start_within_half_a_second_in_slot_order(self):
+    def test_both_launch_from_one_barrier_in_slot_order(self):
+        # Asserted on the order of events, not on a wall-clock gap between the
+        # two starts: a loaded runner can put more than half a second between
+        # two back-to-back spawns, and a sequential launcher would fail these
+        # checks however fast it ran.
         for order in (("diff", "repo"), ("repo", "diff")):
             with self.subTest(order=order):
                 self.updates = []
@@ -278,12 +282,24 @@ class Barrier(LaunchCase):
                     {c: r["disposition"] for c, r in result.items()},
                     {"diff": "ran", "repo": "ran"},
                 )
-                starts = {c: self.done(c)["timings"]["started_at"] for c in order}
-                self.assertLess(abs(starts["diff"] - starts["repo"]), 0.5)
-                own = {c: self.out(c)["start"] for c in order}
-                self.assertLess(abs(own["diff"] - own["repo"]), 0.5)
-                launched = [c for c, d, _ in self.updates if d == "launched"]
-                self.assertEqual(launched, list(order))
+                # Both are launched, in slot order, before either is reaped.
+                self.assertEqual(
+                    [(c, d) for c, d, _ in self.updates[:2]],
+                    [(order[0], "launched"), (order[1], "launched")],
+                )
+                self.assertEqual(
+                    sorted(c for c, _, _ in self.updates[2:]), ["diff", "repo"]
+                )
+                # Neither child process runs before both setups are over. The
+                # timings are rounded to the millisecond, hence the 0.002 slack.
+                timings = {c: self.done(c)["timings"] for c in order}
+                setups_over = max(
+                    t["started_at"] - t["queue_s"] for t in timings.values()
+                )
+                for c in order:
+                    self.assertGreaterEqual(
+                        self.out(c)["start"], setups_over - 0.002, c
+                    )
                 self.assertEqual([self.done(c)["slot"] for c in order], [0, 1])
                 for c in order:
                     t = self.done(c)["timings"]
