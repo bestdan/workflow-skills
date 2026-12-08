@@ -69,6 +69,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-input-lock.py" agy && cat "<this
 
 **Type the input lock's path as SKILL.md's Built-in invocations renders it**, the absolute plugin path. `${CLAUDE_PLUGIN_ROOT}` is not expanded in this file or in the Bash tool, so a literal copy runs `/scripts/coreview-input-lock.py`, exits `2`, and the `&&` chain drops the reviewer.
 
+**Capture its output to `<INPUT>.<run_id>.out`**, appended to the `agy` segment as `> "<INPUT>.<run_id>.out" 2>&1`, and classify it with `--stamps "<INPUT>.<run_id>.time"` (SKILL.md step 5). The redirect is transparent to the exact-match rules below. A fixed capture path is the trap: the redirect runs only once the lock is held, and until then the file holds a previous run's review, verdict line included.
+
 `<AGY-POINTER>` is agy's own pointer — the shared `<POINTER>` from SKILL.md retargeted from stdin to the input **file**, since agy has no stdin (a pointer that claims otherwise is what produced the spurious `NO INPUT`):
 
 > Your entire input is the file at <INPUT> (a review rubric followed by a diff). Read that file and review ONLY it. Do NOT explore any other file, run commands, or retrieve any prior conversation or memory. If that file is missing or empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.

@@ -94,10 +94,12 @@ completion rather than blocking a foreground call to the 7-minute ceiling.
 
 The **co-review** skill (`skills/co-review/SKILL.md`) invokes `codex` and `agy`
 as extra reviewers with a single-shell assemble-and-dispatch call, a fixed
-**absolute** `<INPUT>` path, and a `[ -s "<INPUT>" ]` guard, but captures
-stdout from a foreground call. To extend it for longer reviews, apply the
-backgrounding and `-o` capture above, and update the exact-match permission
-rule in lockstep, since `-o <file>` changes the command string.
+**absolute** `<INPUT>` path, and a `[ -s "<INPUT>" ]` guard. For a long review
+it backgrounds the dispatch and captures with a redirect to a per-run file,
+`<INPUT>.<run_id>.out`, rather than `-o <file>`: a redirect leaves the
+exact-match permission rule untouched, and a per-run name cannot hold an
+earlier run's review. `coreview-reviewer-gate.py classify --stamps` then
+refuses output the dispatch did not write.
 
 ## Why not a `run-codex` wrapper
 
