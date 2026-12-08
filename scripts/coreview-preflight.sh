@@ -61,9 +61,10 @@
 #                       --no-add under --non-interactive). `here` continues,
 #                       `enter-name` routes. `switch-here` (needs --head-sha)
 #                       runs `git switch <head>` in this tree, re-checks, and
-#                       continues with warn=switched-here; allowed unattended. `enter-path` routes when
-#                       attended and is a hard error unattended, since entering
-#                       a path needs an approval. `none` stops.
+#                       continues with warn=switched-here, unattended too.
+#                       `enter-path` routes when attended and is a hard error
+#                       unattended, since entering a path needs an approval.
+#                       `none` stops.
 #   cwd unknown         default: stops, because step 12 pushes the current
 #                       branch and the tree was never established. local and
 #                       post warn (cwd-unknown); nothing is pushed there.
