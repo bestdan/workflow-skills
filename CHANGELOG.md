@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.269.0] - 2026-12-08
+
+### Features
+
+- build the repo-only high appendix [#1762] (#1804) (dfde793f)
+
 ## [2.268.0] - 2026-12-08
 
 ### Features
