@@ -328,8 +328,22 @@ class Classify(unittest.TestCase):
             (1, "DISPOSITION: failed agent=codex class=error reason=empty output"),
         )
 
+    def test_a_finished_dispatch_with_no_output_file_failed(self) -> None:
+        # Its input lock exited 3, so the capture redirect never ran.
+        self.stamps.write_text(f"{self.START}\n{self.END}\n")
+        rc, out, _ = self.run_classify("agy")
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(
+            out.startswith(
+                "DISPOSITION: failed agent=agy class=error reason=no output"
+            ),
+            out,
+        )
+
     def test_unreadable_output_is_a_usage_error(self) -> None:
         self.stamps.write_text(f"{self.START}\n{self.END}\n")
+        self.output.mkdir()  # exists and is fresh, but cannot be read
+        os.utime(self.output, (self.START + 45, self.START + 45))
         rc, _, err = self.run_classify()
         self.assertEqual(rc, 2)
         self.assertIn("cannot read output", err)
@@ -337,14 +351,14 @@ class Classify(unittest.TestCase):
     def test_unreadable_or_empty_stamps_are_a_usage_error(self) -> None:
         self.output.write_text("REVIEW_COMPLETE: PASS\n")
         self.assertEqual(self.run_classify()[0], 2)
-        for bad in ("", "not-a-time\n"):
+        for bad in ("", "not-a-time\n", f"{self.START}\nnot-a-time\n"):
             self.stamps.write_text(bad)
             self.assertEqual(self.run_classify()[0], 2, repr(bad))
 
     def test_an_earlier_runs_output_at_a_reused_path_is_stale(self) -> None:
-        # 2026-12-08: agy's capture file still held a previous session's
-        # complete review of another diff while this dispatch waited on the
-        # input lock. Its verdict line must not read as this run's review.
+        # A capture file at a reused path can hold a previous run's complete
+        # review while this dispatch waits on the input lock. Its verdict line
+        # must not read as this run's review.
         rc, out = self.classify(
             "scripts/old.py:3 bug\nREVIEW_COMPLETE: FINDINGS\n",
             "agy",

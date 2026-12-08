@@ -51,7 +51,13 @@ the output is read, it must prove the output belongs to this dispatch:
 
 Neither is a verdict on the reviewer, so neither may be recorded as one. A
 reviewer captured to `<INPUT>.<run_id>.out` cannot go stale, because no other
-run writes that name; the check exists for a path that was reused anyway.
+run writes that name; the check exists for a path that was reused anyway. The
+stamps are whole seconds, so it catches only output written before the
+dispatch began, not output another run wrote to a reused path after that.
+
+A finished dispatch with no output file at all is `failed class=error
+reason=no output`: its capture redirect never ran, most often because its
+input lock exited 3 and the `&&` chain skipped the reviewer.
 
 When the output holds a line that is exactly
 `</stdin>`, codex's echo of its prompt ends there and only what follows is
@@ -265,8 +271,8 @@ def provenance(stamps: str, output: Path) -> Optional[Tuple[str, str]]:
 
     `stamps` is the stamp file's text: the opening `date +%s` line, then the
     closing one once the dispatch has ended. Raises ValueError when the
-    opening line is not an integer, and OSError when a finished dispatch left
-    no output file.
+    opening or closing line is not an integer, and FileNotFoundError when a
+    finished dispatch left no output file.
     """
     lines = [line.strip() for line in stamps.splitlines() if line.strip()]
     if not lines:
@@ -280,6 +286,7 @@ def provenance(stamps: str, output: Path) -> Optional[Tuple[str, str]]:
             "the dispatch has not written its closing stamp; "
             "wait for its own task to finish",
         )
+    int(lines[1])
     written = int(output.stat().st_mtime)
     if written < start:
         return (
@@ -324,6 +331,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     except ValueError as exc:
         print(f"coreview-reviewer-gate: bad stamp file: {exc}", file=sys.stderr)
         return 2
+    except FileNotFoundError:
+        print(
+            f"DISPOSITION: failed agent={args.agent} class=error reason=no output: "
+            "the dispatch finished without creating its capture file"
+        )
+        return 1
     except OSError as exc:
         print(f"coreview-reviewer-gate: cannot read output: {exc}", file=sys.stderr)
         return 2

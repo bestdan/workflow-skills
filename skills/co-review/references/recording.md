@@ -123,13 +123,15 @@ fixed path holds an earlier run's complete review. The symptom is a reviewer
 whose findings name files the diff never touches, read while its dispatch was
 still waiting, with its real review landing in the same file minutes later.
 `classify` prints `pending` while the stamp file lacks its closing line, and
-`stale` when the output was last written before the opening stamp.
+`stale` when the output was last written before the opening stamp. The stamps
+are whole seconds, so `stale` catches only output written before the dispatch
+began; output another run wrote to a reused path after that is invisible to
+it. The per-run name is the guard, and the check is the backstop.
 
-The duplicate skip stays. The ledger is append-only and synced between
-machines as plain rows, so a "replace this run" write would need a delete that
-every copy honours, and the dedup on `(host, run_id)` is what makes a retried
-record safe. The fix is to never write the wrong record: classify before
-recording, and record nothing for a reviewer still `pending`.
+A ledger row, once written, is never replaced: the ledger is append-only and
+synced between machines as plain rows, and its dedup on `(host, run_id)` is
+what makes a retried record safe. So classify before recording, and record
+nothing for a reviewer still `pending`.
 
 ## The three input files
 
