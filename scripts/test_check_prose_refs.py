@@ -65,6 +65,9 @@ class DetectionTest(unittest.TestCase):
             ["#12", "#13", "#14", "#15"],
         )
 
+    def test_single_digit_words_are_ordinals(self) -> None:
+        self.assertEqual(refs("in PR 1, then PR 2; the same issue #1"), [])
+
     def test_finding(self) -> None:
         self.assertEqual(refs("finding #3 stands"), ["finding#3"])
 

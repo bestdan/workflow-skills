@@ -92,8 +92,9 @@ _REPO_HASH_RE = re.compile(
 # Two or more digits, never a leading 0 (an all-digit hex colour such as
 # #000000), and not glued to a word, a path or an entity (`file.md#12`, `&#12;`).
 _HASH_RE = re.compile(r"(?<![\w&#./-])#(?P<num>[1-9]\d+)(?![\w-])")
+# Two or more digits, as for a bare #N: `PR 1, then PR 2` is an ordinal.
 _WORDS_RE = re.compile(
-    r"\b(?:PRs?|[Pp]ull [Rr]equests?|[Ii]ssues?)\s+#?(?P<num>\d+)(?![\w-])"
+    r"\b(?:PRs?|[Pp]ull [Rr]equests?|[Ii]ssues?)\s+#?(?P<num>[1-9]\d+)(?![\w-])"
 )
 _FINDING_RE = re.compile(r"\b[Ff]indings?\s+#(?P<num>\d+)(?![\w-])")
 _KEY_RE = re.compile(r"(?<![\w.-])(?P<key>[A-Z][A-Z0-9]+-\d+)(?![\w-]|\.\d)")
