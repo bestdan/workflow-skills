@@ -457,7 +457,7 @@ The remaining steps depend on disposition.
 
 13. **Report the result.** Print the review URL (`gh pr view <n> --repo <owner>/<name> --json url` plus the review, or the API response's `html_url` — `<owner>/<name>` is the same resolved repo from step 2, not necessarily `cwd`'s). Don't commit or push anything — you changed no files. Print the template's **Next round** section with both fields filled — `Fix commit: not applicable — --post changes no files` and `Recommendation: not applicable` — there is no fix commit to judge, and saying so is what keeps an omitted section distinguishable from a forgotten one.
 
-**After step 12 (step 13 under `--post`): the repo-access appendix.** Print the template's last section. With no reviewer enrolled it is `➖ none`. Otherwise wait for `co-review-trial.py grade` up to its grading deadline and read `appendix.json`, per [`references/repo-access-trial.md`](references/repo-access-trial.md): its findings are judgment calls, never fixes (deferred under `--non-interactive`), its extra time is reported apart from the live report's latency, and `grade` is never re-run.
+**After step 12 (step 13 under `--post`): the repo-access appendix.** Print the template's last section. With no reviewer enrolled it is `➖ none — no reviewer enrolled`. Otherwise wait for `co-review-trial.py grade` up to its grading deadline and read `appendix.json`, per [`references/repo-access-trial.md`](references/repo-access-trial.md): its findings are judgment calls, never fixes (deferred under `--non-interactive`), its extra time is reported apart from the live report's latency, and `grade` is never re-run.
 
 ## Rules
 
