@@ -225,6 +225,27 @@ class Rubric(unittest.TestCase):
             self.assertIn("run commands", pointer)
             self.assertIn("prior conversation or memory", pointer)
 
+    def test_agy_treatment_pointer_folds_the_export_into_only(self):
+        # #1767: "review ONLY" must cover the export from the start, as the
+        # codex treatment pointer folds the snapshot into its ONLY; a pointer
+        # that says "review ONLY it" and widens afterwards contradicts itself.
+        p = arms.AGY_REPO_POINTER
+        self.assertNotIn("review ONLY it", p)
+        only = p.index("Review ONLY that file, plus files under <EXPORT>")
+        self.assertLess(only, p.index("to check a premise the diff relies on"))
+        self.assertEqual(p.count("<EXPORT>"), 1)
+        self.assertEqual(p.count("<INPUT>"), 1)
+        # Every ban of the control pointer survives.
+        for ban in (
+            "Do NOT explore any other file, run commands, or retrieve any prior "
+            "conversation or memory.",
+            "If that file is missing or empty, output exactly NO INPUT and stop.",
+            "Output findings as file:line, the issue, and a suggested fix.",
+            "Read only.",
+        ):
+            self.assertIn(ban, arms.AGY_POINTER)
+            self.assertIn(ban, p)
+
 
 class CodexSpecs(ArmCase):
     def test_arms_differ_only_in_access_clause_reader_and_input_dir(self):

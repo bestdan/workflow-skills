@@ -245,9 +245,20 @@ apart so they cannot distort the historical reviewer scores.
 - T/children/ — the launcher's per-child workspaces, one random 0700
   directory each, removed when the run ends; the directory itself is 0300,
   so a child cannot list it to find its sibling's.
-- T/verification/<reviewer>.json — per-host CLI verification:
-  {"trial_version": ..., "reviewer": ..., "cli_version": "<x.y.z>",
-  "passed": true}.
+- T/verification/<reviewer>.json — per-host CLI verification, written
+  atomically by co-review-trial-verify.py only when every check passes (a
+  failing run removes it): {"trial_version": ..., "reviewer": ...,
+  "cli_version": "<x.y.z>" (the installed version, parsed as
+  installed_version() does), "passed": true, "checks": {"<check>":
+  {"passed": true, "detail": {...}}}, "protocol_sha256": "<sha256 of the
+  protocol file's bytes>", "checked_at": "<iso>"}, and for agy
+  "extra_exclusions": ["<repo-relative path>", ...]. The gate reads only
+  trial_version, reviewer, passed and cli_version.
+- T/verification/agy-extra-exclusions.txt — the convention files whose
+  planted marker reached an agy arm's output, written with agy's record
+  (removed with it): repo-relative paths, one per line after a `#` comment
+  line, the format `co-review-snapshot.py export --exclude-file` reads. Not
+  wired into `launch`.
 - T/permissions/<reviewer>.json — treatment permission check, written by
   `permissions-check`: {"trial_version": ..., "reviewer": ..., "passed":
   true, "checked_at": "<iso>", "settings_rule": "live"|"dead"|"missing"}.
