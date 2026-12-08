@@ -4,18 +4,11 @@ Rationale for how the Linear handlers share their GraphQL-fast-path / MCP-floor
 plumbing. This is the **why**; the operational **how** lives in the handler files
 themselves (linked below).
 
-## The problem it solved
-
-Four Linear handlers each independently re-specified the same "try the GraphQL
-fast-path, else fall back to the MCP floor" gate, including a full copy of the
-**security-boundary** callout: `linear-claim.md`, `linear-sweep-complete.md`,
-`linear-reconcile.md` (row 2), and `linear-reoptimize.md`. Four copies of a
-load-bearing safety rule drift; the refactor collapsed them to one.
-
 ## The canonical gate — and its deliberately narrow contract
 
 The single source is **`linear-common.md` → "Fast-path / MCP-floor gate (and the
-security boundary)"**. Every consumer references it and passes only **which
+security boundary)"**, so the load-bearing safety rule has one copy instead of
+one per handler. Every consumer references it and passes only **which
 script** it drives (`linear-ready.py` / `linear-scan.py` / `linear-relations.py`).
 
 The gate owns **only what is identical across all consumers**:
@@ -36,8 +29,7 @@ The gate owns **only what is identical across all consumers**:
 **Why the gate stops there — the load-bearing boundary.** It must **not** absorb
 each consumer's **fast-path eligibility** (which searches attempt the fast path)
 or **fallback granularity** (what unit falls to the floor). Those genuinely differ,
-and folding them into the shared block would silently misdescribe real behavior —
-which is exactly the bug a review caught when the shared block was first written.
+and folding them into the shared block would silently misdescribe real behavior.
 Keep them local:
 
 - **`linear-claim.md` (ranked claim search)** — only the ranked search attempts the
@@ -55,7 +47,7 @@ Keep them local:
 The reconcile-vs-sweep split is the subtle one: same "In-flight scan" read, but
 **different fallback units** purely because one calls per-scope and the other
 batches. The shared doc names both explicitly rather than claiming a uniform
-"per-scope" fallback (the pre-merge overclaim).
+"per-scope" fallback.
 
 ## The shared read: "In-flight scan"
 
@@ -65,15 +57,14 @@ read used by the sweep/reconcile verbs. It is **parameterized by state-type**
 concrete `linear-scan.py` **Fast-path invocation** (repeatable `--project`,
 repeatable `--state-type`; batching left to the consumer, since the script unions
 either way). `linear-reconcile.md` row 2 delegates its scan here instead of
-restating it — the way row 1 already delegates wholesale to `linear-sweep-complete.md`.
+restating it.
 
 ## Two things deliberately NOT unified
 
 1. **`linear-claim.md`'s candidate selection stays separate.** "Find candidates"
    is a _different_ read — ranked, filtered (estimate/label/assignee), driven
    by `linear-ready.py`, and it uses the **claim variant** of the Unassigned
-   bucket. It shares only the gate; its selection was never folded into "In-flight
-   scan."
+   bucket. It shares only the gate.
 
 2. **The two Unassigned-bucket variants must stay distinct** (`linear-common.md` →
    "The Unassigned bucket"):
@@ -95,18 +86,15 @@ restating it — the way row 1 already delegates wholesale to `linear-sweep-comp
 open PR discoverable _solely_ by `[<id>]` title-match or `branchName` is
 deliberately missed until that scope floors. This _differs_ from
 `linear-sweep-complete.md`'s fast path, which still applies the title/branch
-fallbacks. The shared scan preserved row 2's behavior rather than silently
-aligning it to sweep — noted here so a future maintainer doesn't "fix" the
-apparent inconsistency without realizing it's intentional (or, if they do want to
-align them, does so as a deliberate behavioral change).
+fallbacks. The inconsistency is intentional: aligning them is a deliberate
+behavioral change, not a fix.
 
 ## Follow-ups noted, not done
 
 - **Sweep's whole-batch floor** means one scope's transient Linear GraphQL failure
   floors the _entire_ configured-project sweep to MCP (the scan hits only Linear
-  GraphQL; GitHub PR resolution is a separate downstream step). Pre-existing behavior, now
-  documented honestly. If per-scope degradation (like reconcile) is wanted, that's
-  a deliberate change to `linear-sweep-complete.md`'s invocation, not a doc fix.
+  GraphQL; GitHub PR resolution is a separate downstream step). If per-scope
+  degradation (like reconcile) is wanted, that's a deliberate change to `linear-sweep-complete.md`'s invocation, not a doc fix.
 
 ## Source of truth
 

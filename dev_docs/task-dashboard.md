@@ -153,8 +153,7 @@ Jira adapter (initiatives as themes, epics as works) in
   graph. The top row is ready now, and each row waits on the rows above it.
   Hovering a task, or tabbing to it, traces what it waits on and what it
   unlocks; a click opens it in Jira. A `work=` the mirror does not hold falls
-  back to the cards with a note, as an unknown `theme=` does. The design
-  record puts everything on one page; the code gives each level its own.
+  back to the cards with a note, as an unknown `theme=` does.
 - **Hover card.** Hovering or focusing a task also shows a card beside it,
   drawn from the page with no extra request: type, status, assignee,
   priority, points, labels, due date, open blockers, unlocks, created and
@@ -284,10 +283,9 @@ fails only its own keys.
 links, parent or custom fields, so `search` cannot supply the fields the views
 need. `view` takes one key per call, so the views fan out over a thread pool
 (`sync.view_concurrency`, default 8). Calls that fail get one serial retry,
-because about 1% fail transiently at that concurrency. The spike that measured
-all of this is
+because about 1% fail transiently at that concurrency. The evidence is in
 [`research/2026-10-23-task-dashboard-acli-spike.md`](research/2026-10-23-task-dashboard-acli-spike.md).
-It also found:
+Other acli constraints:
 
 - `view` output has to go to a pipe. With stdout sent to `/dev/null`, acli
   exits 1.
@@ -512,17 +510,15 @@ sqlite3 ~/.local/state/task-dashboard/dashboard.db \
 **Expired auth** is its own outcome, `auth_failed`. The header names the fix:
 `twg login --force` for Jira when twg is the backend, `acli jira auth login`
 when acli is (an `auto` fallback to acli names both), or `gh auth login` for
-GitHub, run in the owner's own terminal and followed by **Sync now**. There is no token fallback for twg. The
-spike did not establish whether acli's refresh token expires over days.
+GitHub, run in the owner's own terminal and followed by **Sync now**. There is
+no token fallback for twg.
 
-**Plan C.** twg already does what Plan C was for: every field in one
-paginated call, under the OAuth login it already holds. What follows applies
-only to acli. If the `view` fan-out degrades (too slow, or the failure rate rises
-past what one serial retry covers), the fallback is Jira's REST
-`/rest/api/3/search/jql`. It returns any field in one paginated call, but needs
-its own API token, because acli's OAuth token is stored for acli alone. Nothing
-is built for it. The swap would sit behind `sync.JiraSource`, whose
-`active_sprints`, `search` and `view` are the only Jira calls the sync makes.
+**Plan C (acli only, not built).** If the acli `view` fan-out degrades (too
+slow, or the failure rate rises past what one serial retry covers), the
+fallback is Jira's REST `/rest/api/3/search/jql`, which returns any field in
+one paginated call but needs its own API token. The swap would sit behind
+`sync.JiraSource`, whose `active_sprints`, `search` and `view` are the only
+Jira calls the sync makes.
 
 ## Fleet instance
 
@@ -552,10 +548,9 @@ every five minutes. A gui-domain LaunchAgent runs it on macOS, and a
 collector builds a snapshot of machine-local state, spools it, and POSTs the
 spool oldest first to the aggregator.
 
-The machines push rather than the aggregator pulling, for two reasons. A pull
-over ssh fails while a laptop sleeps, whereas a laptop that wakes posts its
-spool, and each snapshot carries its own `taken_at`. And messages between
-sessions on different machines do not arrive reliably. Delivery is in order
+The machines push because a pull over ssh fails while a laptop sleeps, whereas
+a laptop that wakes posts its spool, each snapshot carrying its own `taken_at`.
+Delivery is in order
 because the server refuses a snapshot older than one it already has (409). How
 the collector handles each answer, and how it prunes, is in `collector.py`'s
 docstring.
@@ -639,8 +634,7 @@ per recent session, for the cards' session context. `snapshot.py`'s
 ### The snapshot schema
 
 The schema is [`snapshot.py`](../scripts/task-dashboard/snapshot.py)'s
-docstring, and `snapshot.validate()` is its executable form. It is now at
-schema 5:
+docstring, and `snapshot.validate()` is its executable form:
 
 | Schema | Adds                                                             |
 | ------ | ---------------------------------------------------------------- |
@@ -676,14 +670,12 @@ The cloud session list ([`claude_remote.py`](../scripts/task-dashboard/claude_re
 is an optional inventory, off by default. It adds cloud-only sessions with a
 coarse status.
 
-**The spike's verdict**
-([`research/2026-10-23-claude-remote-session-read.md`](research/2026-10-23-claude-remote-session-read.md)):
-a background process can read the session list, but only by starting
-`claude -p` and sending the `@internal` `list_cloud_sessions` control request.
-That read returns one page of at most 200 sessions, with no cursor and no
-post-turn status, and its route can change in any CLI release. So the state on
-Needs you comes from the hook. A session on a machine without the plugin is
-invisible unless it is a cloud session and the list is on.
+The state on Needs you comes from the hook, because the cloud list is an
+`@internal` read through `claude -p` that returns one uncursored page, has no
+post-turn status, and can change in any CLI release
+([`research/2026-10-23-claude-remote-session-read.md`](research/2026-10-23-claude-remote-session-read.md)).
+A session on a machine without the plugin is invisible unless it is a cloud
+session and the list is on.
 
 ### Health
 
@@ -759,10 +751,3 @@ Each view's rules are its module's docstring:
   and ignore. A work with no task shows an empty bar and "no tasks yet", and
   links to its doc, milestone or project. A Complete milestone becomes a
   close-out on Now.
-
-## History
-
-This doc replaces the two design proposals the dashboard was built from, one
-for the Jira instance and one for the fleet instance. Both are in git history:
-`git log --diff-filter=D --name-only -- dev_docs/designs/` lists them. Where a
-design and the code differ, the code and this doc are current.
