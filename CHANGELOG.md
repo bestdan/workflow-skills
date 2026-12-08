@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.269.1] - 2026-12-08
+
+### Fixes
+
+- strip PR and issue citations from shipped skill and command prose [N/A] (#1802) (9f15fb3d)
+
 ## [2.269.0] - 2026-12-08
 
 ### Features
