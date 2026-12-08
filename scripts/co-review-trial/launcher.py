@@ -29,8 +29,9 @@ noted in launch.json's `errors` and never fails the child or its sibling.
    `timed-out`.
 3. The start barrier: once both setups are over, every child that set up is
    spawned in the reservation's slot order, back to back, each in its own
-   session and process group. Each is recorded `launched` in the outbox, and
-   the repo child's export is leased to its pid.
+   session and process group. Each is recorded `launched` in the outbox.
+   Only once both have spawned is the repo child's export leased to its pid:
+   the lease is a subprocess, and it must not delay the sibling's start.
 4. Each child is polled until it exits (`ran` on exit 0, else `failed`) or
    its deadline passes (`timed-out`: SIGTERM to the group, then SIGKILL after
    KILL_GRACE_S). SIGTERM, SIGINT or SIGHUP to the launcher ends every child
@@ -663,12 +664,18 @@ class _Run:
         ch.started_at = self.clock()
         ch.disposition = "launched"
         self.queue_update(ch, "launched")
-        if ch.export_id is not None and self.exporter is not None:
-            try:
-                self.exporter.lease(ch.export_id, ch.proc.pid)
-            except Exception as exc:
-                # The export stays leased to this launcher, which releases it.
-                self.note(f"lease {ch.export_id}: {exc}")
+
+    def lease(self, ch: _Child) -> None:
+        """Lease a launched child's export to its pid. Run only once every
+        child has spawned: a lease is a subprocess, and inside the barrier it
+        would hold back the sibling."""
+        if ch.proc is None or ch.export_id is None or self.exporter is None:
+            return
+        try:
+            self.exporter.lease(ch.export_id, ch.proc.pid)
+        except Exception as exc:
+            # The export stays leased to this launcher, which releases it.
+            self.note(f"lease {ch.export_id}: {exc}")
 
     def poll(self) -> None:
         for ch in self.children.values():
@@ -715,6 +722,10 @@ class _Run:
                 # Only a child that was actually launched gets a slot.
                 ch.slot = slot
                 self.spawn(ch)
+            for name in order:
+                ch = self.children[name]
+                if ch.disposition == "launched":
+                    self.lease(ch)
             while not all(ch.terminal for ch in self.children.values()):
                 if self.cancelled:
                     self.cancel_all(f"cancelled ({self.cancelled})")
