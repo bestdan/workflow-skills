@@ -57,8 +57,9 @@ working directory, an environment or a remote URL from its caller.
   "passed", "missing": [...], "settings_rule"}, where `settings_rule` is
   live, dead or missing: whether a settings rule for the
   installed script exists, which only a model-invoked co-review needs. Exit
-  1 when any part fails; that also removes the reviewer's existing record,
-  so an earlier pass cannot keep the gate open.
+  1 when any part fails; for an enrolled reviewer that also removes its
+  existing record, so an earlier pass cannot keep the gate open. A name the
+  protocol does not enroll touches no file.
 
 - `grade` grades one enrolled review off the user's path, in the foreground
   (co-review-trial/grade.py holds the sequence). DIR holds `grade.json`,
@@ -1209,13 +1210,16 @@ def cmd_permissions_check(args: argparse.Namespace) -> int:
         missing.append("skill_grant")
     settings_rule = trial["settings_rule"]
     passed = not missing
-    path = permissions_dir() / f"{reviewer}.json"
-    if not passed:
+    # Only an enrolled reviewer names a file: the protocol's list is trusted,
+    # and the argument is not, so `../x` never reaches the path.
+    enrolled = reviewer in proto["reviewers"]
+    path = permissions_dir() / f"{reviewer}.json" if enrolled else None
+    if not passed and path is not None:
         try:
             path.unlink(missing_ok=True)
         except OSError as exc:
             raise TrialError(f"{path}: cannot remove the earlier record: {exc}")
-    if passed:
+    if passed and path is not None:
         record = {
             "trial_version": proto["trial_version"],
             "reviewer": reviewer,

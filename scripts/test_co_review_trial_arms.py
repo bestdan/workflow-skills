@@ -589,6 +589,19 @@ class PermissionsCheck(ArmCase):
             (self.home / ".claude" / "co-review-trial" / "permissions").exists()
         )
 
+    def test_an_unenrolled_name_touches_no_file(self):
+        victim = self.home / ".claude" / "co-review-trial" / "x.json"
+        victim.parent.mkdir(parents=True, exist_ok=True)
+        victim.write_text("{}")
+        outside = self.home / "outside.json"
+        outside.write_text("{}")
+        for name in ("../x", str(outside.with_suffix(""))):
+            code, out = self.run_cmd("permissions-check", name)
+            self.assertEqual(code, 1)
+            self.assertIn("enrolled", out["missing"])
+        self.assertTrue(victim.exists())
+        self.assertTrue(outside.exists())
+
     def test_a_failed_check_removes_an_earlier_pass(self):
         proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
         self.assertEqual(self.run_cmd("permissions-check", "codex")[0], 0)
