@@ -1,0 +1,634 @@
+#!/usr/bin/env python3
+"""Hermetic tests for the repo-access trial's arm builders
+(scripts/co-review-trial/arms.py), the launcher hooks they use, the
+`permissions-check` subcommand and coreview-rule-drift.py's `--trial` mode.
+
+codex and agy are fake executables written per test (no real CLI runs, no
+network). HOME and CODEX_HOME are temp dirs; the operator's codex auth.json
+is a fixture file.
+"""
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "co-review-trial.py"
+DRIFT = ROOT / "scripts" / "coreview-rule-drift.py"
+FIXTURES = ROOT / "scripts" / "co-review-trial" / "fixtures" / "usage"
+RUBRIC = ROOT / "skills" / "co-review" / "review_prompt.md"
+SKILL = ROOT / "skills" / "co-review" / "SKILL.md"
+AGY_DOC = ROOT / "skills" / "co-review" / "reviewers" / "agy.md"
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+trial = load("co_review_trial_arms_under_test", SCRIPT)
+launcher = trial.launcher
+arms = trial.arms
+
+CATALOG = {
+    "models": [
+        {"slug": "gpt-5.6-terra", "apply_patch_tool_type": "freeform", "x": 1},
+        {"slug": "gpt-6.2-sol", "apply_patch_tool_type": "freeform"},
+    ]
+}
+
+FAKE_CODEX = textwrap.dedent(
+    """\
+    import json, os, sys
+    args = sys.argv[1:]
+    if args[:3] == ["debug", "models", "--bundled"]:
+        print(json.dumps(CATALOG))
+        sys.exit(0)
+    assert args[0] == "exec", args
+    data = sys.stdin.buffer.read()
+    out = args[args.index("-o") + 1]
+    home = os.environ["CODEX_HOME"]
+    with open(os.path.join(os.environ["FAKE_LOG"], "codex-" + os.path.basename(os.path.dirname(out))), "w") as fh:
+        json.dump({"argv": args, "home": home, "stdin": data.decode(), "cwd": os.getcwd()}, fh)
+    if os.environ.get("FAKE_ROTATE"):
+        with open(os.path.join(home, "auth.json"), "w") as fh:
+            fh.write('{"tokens": "v2"}')
+    print(json.dumps({"type": "turn.started"}))
+    print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 3, "reasoning_output_tokens": 1}}))
+    with open(out, "w") as fh:
+        fh.write("a.py:1 finding\\nREVIEW_COMPLETE: FINDINGS\\n")
+    """
+).replace("CATALOG", repr(CATALOG))
+
+FAKE_AGY = textwrap.dedent(
+    """\
+    import json, os, sys
+    args = sys.argv[1:]
+    if args == ["models"]:
+        sys.exit(int(os.environ.get("FAKE_AGY_AUTH", "0")))
+    print(json.dumps({"status": "SUCCESS", "response": "b.py:2 finding\\n", "num_turns": 1,
+        "usage": {"input_tokens": 20, "output_tokens": 5, "thinking_tokens": 2, "cache_read_tokens": 7}}))
+    """
+)
+
+
+def iso(moment):
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def make_pair(reviewer):
+    now = datetime.now(timezone.utc)
+    deadline = iso(now + timedelta(seconds=60))
+    return {
+        "pair_key": {
+            "trial_version": "repo-access-v1",
+            "host": "testhost",
+            "run_id": "run-1",
+            "reviewer": reviewer,
+        },
+        "reserved_at": iso(now),
+        "slot_order": ["diff", "repo"],
+        "children": {c: {"deadline": deadline} for c in ("diff", "repo")},
+    }
+
+
+class FakeExporter:
+    """Hands the repo child a ready export directory."""
+
+    def __init__(self, path):
+        self.path = path
+        self.released = []
+
+    def reclaim(self):
+        pass
+
+    def build(self, owner_pid, stop):
+        return "export-1", self.path
+
+    def lease(self, export_id, reader_pid):
+        pass
+
+    def release(self, export_id):
+        self.released.append(export_id)
+
+
+class ArmCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.operator = self.tmp / "operator-codex"
+        self.operator.mkdir()
+        (self.operator / "auth.json").write_text('{"tokens": "v1"}')
+        self.log = self.tmp / "log"
+        self.log.mkdir()
+        env = {
+            "HOME": str(self.home),
+            "CODEX_HOME": str(self.operator),
+            "FAKE_LOG": str(self.log),
+        }
+        patch = mock.patch.dict(os.environ, env)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.codex = self.fake("codex", FAKE_CODEX)
+        self.agy = self.fake("agy", FAKE_AGY)
+        self.export = self.tmp / "export"
+        (self.export / "src").mkdir(parents=True)
+        (self.export / "src" / "a.py").write_text("x = 1\n")
+        self.builders = arms.arm_builders(
+            launcher,
+            ROOT,
+            trial.DEFAULT_PROTOCOL,
+            codex=str(self.codex),
+            agy=str(self.agy),
+        )
+        self.review_input = RUBRIC.read_bytes() + b"diff --git a/a.py b/a.py\n+x\n"
+
+    def fake(self, name, body):
+        path = self.tmp / "bin" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!{sys.executable}\n{body}")
+        path.chmod(0o755)
+        return path
+
+    def ctx(self, child):
+        ws = self.tmp / "ws" / child
+        ws.mkdir(parents=True, mode=0o700)
+        inp = ws / "input"
+        inp.mkdir(mode=0o700)
+        return launcher.ChildContext(
+            child=child,
+            pair={},
+            workspace=ws,
+            input_dir=inp,
+            read_log=ws / "read.log",
+            lock=ws / "input.lock",
+            export_path=self.export if child == "repo" else None,
+            review_input=self.review_input,
+        )
+
+    def build_both(self, reviewer):
+        ctxs = {c: self.ctx(c) for c in ("diff", "repo")}
+        specs = {c: self.builders[reviewer][c](ctxs[c]) for c in ctxs}
+        return ctxs, specs
+
+    def normal(self, value, ctx):
+        text = str(value)
+        text = text.replace(str(ctx.workspace), "<WS>")
+        return text.replace(str(self.export), "<EXPORT>")
+
+
+class Rubric(unittest.TestCase):
+    def test_control_rubric_is_review_prompt_byte_for_byte(self):
+        data = RUBRIC.read_bytes() + b"conventions\ndiff\n"
+        self.assertEqual(arms.render_input(data, "diff", ROOT), data)
+        self.assertTrue(
+            arms.render_input(data, "diff", ROOT).startswith(RUBRIC.read_bytes())
+        )
+
+    def test_treatment_differs_only_in_the_access_clause(self):
+        data = RUBRIC.read_bytes() + b"conventions\ndiff\n"
+        treated = arms.render_input(data, "repo", ROOT)
+        self.assertNotEqual(treated, data)
+        back = treated.decode().replace(arms.TREATMENT_CLAUSE, arms.CONTROL_CLAUSE)
+        self.assertEqual(back.encode(), data)
+        for ban in ("prior conversation or memory",):
+            self.assertIn(ban, arms.TREATMENT_CLAUSE)
+
+    def test_the_clause_occurs_once_or_the_input_is_refused(self):
+        self.assertEqual(RUBRIC.read_text().count(arms.CONTROL_CLAUSE), 1)
+        with self.assertRaises(arms.InputError):
+            arms.treatment_rubric(b"no clause here")
+        twice = (arms.CONTROL_CLAUSE + arms.CONTROL_CLAUSE).encode()
+        with self.assertRaises(arms.InputError):
+            arms.treatment_rubric(twice)
+
+    def test_pointers_match_the_shipped_dispatch(self):
+        self.assertIn(arms.CODEX_POINTER, SKILL.read_text())
+        self.assertIn(arms.AGY_POINTER, AGY_DOC.read_text())
+        for pointer in (arms.CODEX_REPO_POINTER, arms.AGY_REPO_POINTER):
+            self.assertIn("run commands", pointer)
+            self.assertIn("prior conversation or memory", pointer)
+
+
+class CodexSpecs(ArmCase):
+    def test_arms_differ_only_in_access_clause_reader_and_input_dir(self):
+        ctxs, specs = self.build_both("codex")
+        d, r = specs["diff"], specs["repo"]
+        # argv: the same command, the pointer the only difference.
+        dn = [self.normal(a, ctxs["diff"]) for a in d.argv]
+        rn = [self.normal(a, ctxs["repo"]) for a in r.argv]
+        self.assertEqual(len(dn), len(rn))
+        diffs = [i for i, (a, b) in enumerate(zip(dn, rn)) if a != b]
+        self.assertEqual(diffs, [len(dn) - 1])
+        self.assertEqual(dn[-1], arms.CODEX_POINTER)
+        self.assertEqual(rn[-1], arms.CODEX_REPO_POINTER)
+        self.assertEqual(
+            dn[:-1],
+            [
+                str(self.codex),
+                "exec",
+                "--strict-config",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "--model",
+                "gpt-5.6-terra",
+                "--json",
+                "-o",
+                "<WS>/last-message.txt",
+            ],
+        )
+        # cwd, stdin and env are the same once the workspace is named.
+        self.assertEqual(self.normal(d.cwd, ctxs["diff"]), "<WS>/cwd")
+        self.assertEqual(self.normal(r.cwd, ctxs["repo"]), "<WS>/cwd")
+        self.assertEqual(self.normal(d.stdin, ctxs["diff"]), "<WS>/input/input")
+        self.assertEqual(self.normal(r.stdin, ctxs["repo"]), "<WS>/input/input")
+        denv = {k: self.normal(v, ctxs["diff"]) for k, v in d.env.items()}
+        renv = {k: self.normal(v, ctxs["repo"]) for k, v in r.env.items()}
+        self.assertEqual(denv, renv)
+        self.assertEqual(denv["CODEX_HOME"], "<WS>/codex-home")
+        # The input: control byte for byte, treatment the patched rubric.
+        self.assertEqual(d.stdin.read_bytes(), self.review_input)
+        self.assertEqual(
+            r.stdin.read_bytes(), arms.render_input(self.review_input, "repo", ROOT)
+        )
+        # The homes: identical but for the reader block.
+        dc = self.normal(
+            (ctxs["diff"].workspace / "codex-home" / "config.toml").read_text(),
+            ctxs["diff"],
+        )
+        rc = self.normal(
+            (ctxs["repo"].workspace / "codex-home" / "config.toml").read_text(),
+            ctxs["repo"],
+        )
+        self.assertNotIn("[mcp_servers", dc)
+        head, block = rc.split("\n[mcp_servers.snapshot]\n")
+        self.assertEqual(head, dc)
+        self.assertIn('"--root", "<EXPORT>"', block)
+        self.assertIn('"--read-log", "<WS>/read.log"', block)
+
+    def test_both_homes_turn_hooks_off_and_drop_apply_patch(self):
+        ctxs, _ = self.build_both("codex")
+        for c, ctx in ctxs.items():
+            home = ctx.workspace / "codex-home"
+            text = (home / "config.toml").read_text()
+            self.assertRegex(text, r"(?m)^hooks = false$", c)
+            self.assertRegex(text, r"(?m)^shell_tool = false$", c)
+            m = re.search(r'(?m)^model_catalog_json = "([^"]+)"$', text)
+            assert m is not None, c
+            # Top level: before the first table.
+            self.assertLess(text.index("model_catalog_json"), text.index("\n["))
+            catalog = json.loads(Path(m.group(1)).read_text())
+            slugs = {e["slug"]: e for e in catalog["models"]}
+            self.assertIn("gpt-5.6-terra", slugs)
+            for entry in catalog["models"]:
+                self.assertNotIn("apply_patch_tool_type", entry)
+            self.assertEqual(slugs["gpt-5.6-terra"]["x"], 1)
+            self.assertFalse((ctx.workspace / "catalog-home").exists())
+
+    def test_no_operator_auth_refuses_dispatch(self):
+        (self.operator / "auth.json").unlink()
+        for c in ("diff", "repo"):
+            with self.assertRaisesRegex(launcher.SetupError, "auth.json"):
+                self.builders["codex"][c](self.ctx(c))
+
+    def test_repo_child_without_export_is_refused(self):
+        ctx = self.ctx("repo")
+        ctx.export_path = None
+        with self.assertRaisesRegex(launcher.SetupError, "no export"):
+            self.builders["codex"]["repo"](ctx)
+
+
+class AgySpecs(ArmCase):
+    def test_arms_differ_only_in_access_clause_export_and_input_dir(self):
+        ctxs, specs = self.build_both("agy")
+        d, r = specs["diff"], specs["repo"]
+        dn = [self.normal(a, ctxs["diff"]) for a in d.argv]
+        rn = [self.normal(a, ctxs["repo"]) for a in r.argv]
+        self.assertEqual(
+            dn,
+            [
+                str(self.agy),
+                "--sandbox",
+                "--add-dir",
+                "<WS>/input",
+                "-p",
+                arms.AGY_POINTER.replace("<INPUT>", "<WS>/input/input"),
+                "--model",
+                "Gemini 4 Hydrogen (High)",
+                "--output-format",
+                "json",
+            ],
+        )
+        expected = list(dn)
+        expected[4:4] = ["--add-dir", "<EXPORT>"]
+        expected[7] = arms.AGY_REPO_POINTER.replace(
+            "<INPUT>", "<WS>/input/input"
+        ).replace("<EXPORT>", "<EXPORT>")
+        self.assertEqual(rn, expected)
+        self.assertIsNone(d.env)
+        self.assertIsNone(r.env)
+        self.assertIsNone(d.stdin)
+        self.assertEqual(self.normal(d.cwd, ctxs["diff"]), "<WS>/cwd")
+        self.assertEqual(self.normal(r.cwd, ctxs["repo"]), "<WS>/cwd")
+        for flag in ("--continue", "--conversation", "-c", "-r", "--resume"):
+            self.assertNotIn(flag, d.argv + r.argv)
+        self.assertEqual(
+            (ctxs["diff"].input_dir / "input").read_bytes(), self.review_input
+        )
+
+    def test_a_failed_auth_probe_fails_setup(self):
+        with mock.patch.dict(os.environ, {"FAKE_AGY_AUTH": "1"}):
+            with self.assertRaisesRegex(launcher.SetupError, "auth probe"):
+                self.builders["agy"]["diff"](self.ctx("diff"))
+
+    def test_an_empty_input_is_refused(self):
+        ctx = self.ctx("diff")
+        ctx.review_input = b""
+        with self.assertRaises(launcher.SetupError):
+            self.builders["agy"]["diff"](ctx)
+
+
+class Usage(unittest.TestCase):
+    def codex(self, name, rc=0):
+        return arms.codex_usage((FIXTURES / name).read_bytes(), rc, launcher)
+
+    def agy(self, name, rc=0):
+        return arms.agy_usage((FIXTURES / name).read_bytes(), rc, launcher)
+
+    def test_codex(self):
+        self.assertEqual(
+            self.codex("codex-ok.jsonl"),
+            launcher.usage_record(
+                "reported",
+                input_tokens=6535,
+                cached_input_tokens=0,
+                output_tokens=6,
+                reasoning_output_tokens=0,
+            ),
+        )
+        # A retried turn reports its own usage; both are counted.
+        self.assertEqual(
+            self.codex("codex-retry.jsonl"),
+            launcher.usage_record(
+                "reported",
+                input_tokens=13070,
+                cached_input_tokens=6400,
+                output_tokens=9,
+                reasoning_output_tokens=2,
+            ),
+        )
+        self.assertEqual(self.codex("codex-no-usage.jsonl"), launcher.UNKNOWN_USAGE)
+        self.assertEqual(
+            self.codex("codex-pre-model-failure.jsonl", 1), launcher.ZERO_USAGE
+        )
+        # A turn started, then the server refused the model: no usage was
+        # reported and none can be ruled out.
+        self.assertEqual(
+            self.codex("codex-model-refused.jsonl", 1), launcher.UNKNOWN_USAGE
+        )
+        self.assertEqual(
+            arms.codex_usage(b"not json\n", None, launcher), launcher.UNKNOWN_USAGE
+        )
+
+    def test_agy(self):
+        self.assertEqual(
+            self.agy("agy-ok.json"),
+            launcher.usage_record(
+                "reported",
+                input_tokens=12062,
+                cached_input_tokens=7863,
+                output_tokens=90,
+                reasoning_output_tokens=49,
+            ),
+        )
+        self.assertEqual(self.agy("agy-retry.json")["input_tokens"], 24124)
+        self.assertEqual(self.agy("agy-no-usage.json"), launcher.UNKNOWN_USAGE)
+        self.assertEqual(self.agy("agy-pre-model-failure.json", 1), launcher.ZERO_USAGE)
+        self.assertEqual(arms.agy_usage(b"", 1, launcher), launcher.UNKNOWN_USAGE)
+
+
+class RunPair(ArmCase):
+    def run_pair(self, reviewer, builders=None):
+        self.run_dir = self.tmp / "run"
+        self.run_dir.mkdir(mode=0o700)
+        self.updates: list = []
+        workspaces = self.tmp / "children"
+
+        def unlock() -> None:
+            if workspaces.exists():
+                os.chmod(workspaces, 0o700)
+
+        self.addCleanup(unlock)
+        return launcher.run_pair(
+            make_pair(reviewer),
+            self.run_dir,
+            builders or self.builders[reviewer],
+            lambda pk, c, d, data: self.updates.append((c, d, data)),
+            lambda: None,
+            workspaces,
+            exporter=FakeExporter(self.export),
+            kill_grace=0.5,
+            review_input=self.review_input,
+        )
+
+    def test_codex_pair_runs_collects_usage_and_writes_auth_back(self):
+        with mock.patch.dict(os.environ, {"FAKE_ROTATE": "1"}):
+            done = self.run_pair("codex")
+        for c in ("diff", "repo"):
+            self.assertEqual(done[c]["disposition"], "ran", done[c])
+            self.assertEqual(done[c]["usage"]["status"], "reported")
+            self.assertEqual(done[c]["usage"]["input_tokens"], 10)
+            self.assertEqual(
+                (self.run_dir / f"{c}.out").read_text(),
+                "a.py:1 finding\nREVIEW_COMPLETE: FINDINGS\n",
+            )
+            self.assertIn("turn.completed", (self.run_dir / f"{c}.events").read_text())
+            terminal = [d for ch, disp, d in self.updates if ch == c and disp == "ran"][
+                0
+            ]
+            self.assertEqual(terminal["usage"], "reported")
+            self.assertEqual(terminal["cached_input_tokens"], 4)
+            trial.store.check_data(terminal)
+        # The trial home's refreshed token reached the operator.
+        self.assertEqual((self.operator / "auth.json").read_text(), '{"tokens": "v2"}')
+
+    def test_agy_pair_publishes_the_response_as_findings(self):
+        done = self.run_pair("agy")
+        for c in ("diff", "repo"):
+            self.assertEqual(done[c]["disposition"], "ran", done[c])
+            self.assertEqual(
+                (self.run_dir / f"{c}.out").read_text(), "b.py:2 finding\n"
+            )
+            self.assertEqual(done[c]["usage"]["reasoning_output_tokens"], 2)
+
+    def test_a_builder_raising_value_or_type_error_fails_only_its_child(self):
+        fake = self.tmp / "ok.py"
+        fake.write_text("print('ok')\n")
+
+        def good(ctx):
+            return launcher.ChildSpec(argv=[sys.executable, str(fake)])
+
+        for exc in (ValueError, TypeError):
+
+            def bad(ctx, exc=exc):
+                raise exc("bad spec")
+
+            with self.subTest(exc=exc.__name__):
+                done = self.run_pair("codex", {"diff": good, "repo": bad})
+                self.assertEqual(done["diff"]["disposition"], "ran")
+                self.assertEqual(done["repo"]["disposition"], "failed")
+                self.assertEqual(done["repo"]["usage"], launcher.ZERO_USAGE)
+                self.tearDownRun()
+
+    def test_a_spec_popen_rejects_fails_only_its_child(self):
+        fake = self.tmp / "ok.py"
+        fake.write_text("print('ok')\n")
+
+        def good(ctx):
+            return launcher.ChildSpec(argv=[sys.executable, str(fake)])
+
+        def nul(ctx):  # Popen: ValueError, embedded null byte
+            return launcher.ChildSpec(argv=[sys.executable, "bad\0arg"])
+
+        def badenv(ctx):  # Popen: TypeError, a non-string env value
+            return launcher.ChildSpec(argv=[sys.executable, str(fake)], env={"X": 1})  # type: ignore[dict-item]
+
+        for bad in (nul, badenv):
+            with self.subTest(bad=bad.__name__):
+                done = self.run_pair("codex", {"diff": good, "repo": bad})
+                self.assertEqual(done["diff"]["disposition"], "ran")
+                self.assertEqual(done["repo"]["disposition"], "failed")
+                self.assertIn("spawn", done["repo"]["reason"])
+                self.assertNotIn("slot", done["repo"])
+                self.tearDownRun()
+
+    def tearDownRun(self):
+        for p in self.run_dir.iterdir():
+            p.unlink()
+        self.run_dir.rmdir()
+
+
+class PermissionsCheck(ArmCase):
+    def run_cmd(self, *argv):
+        from io import StringIO
+
+        buf = StringIO()
+        with mock.patch("sys.stdout", buf):
+            code = trial.main(list(argv))
+        return code, json.loads(buf.getvalue())
+
+    def test_writes_the_record_gate_reads(self):
+        proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
+        self.assertIn("permissions", trial.gate_missing("codex", proto, ROOT))
+        code, out = self.run_cmd("permissions-check", "codex")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out["passed"])
+        record = json.loads(
+            (
+                self.home / ".claude" / "co-review-trial" / "permissions" / "codex.json"
+            ).read_text()
+        )
+        self.assertEqual(record["reviewer"], "codex")
+        self.assertIn(record["settings_rule"], ("live", "dead", "missing"))
+        self.assertNotIn("permissions", trial.gate_missing("codex", proto, ROOT))
+
+    def test_a_missing_grant_or_builder_writes_nothing(self):
+        real = trial.load_drift()
+
+        class NoGrant:
+            load_allow_rules = staticmethod(real.load_allow_rules)
+            default_settings_paths = staticmethod(real.default_settings_paths)
+
+            @staticmethod
+            def analyze_trial(root, rules):
+                return dict(real.analyze_trial(root, rules), skill_grant=False)
+
+        with mock.patch.object(trial, "load_drift", return_value=NoGrant):
+            code, out = self.run_cmd("permissions-check", "codex")
+        self.assertEqual((code, out["missing"]), (1, ["skill_grant"]))
+        with mock.patch.dict(trial.ARM_BUILDERS, {"agy": {"diff": len}}):
+            code, out = self.run_cmd("permissions-check", "agy")
+        self.assertEqual((code, out["missing"]), (1, ["arm_builders"]))
+        self.assertFalse(
+            (self.home / ".claude" / "co-review-trial" / "permissions").exists()
+        )
+
+
+class DriftTrial(unittest.TestCase):
+    def drift(self, settings):
+        p = subprocess.run(
+            [
+                sys.executable,
+                str(DRIFT),
+                "--plugin-root",
+                str(ROOT),
+                "--settings",
+                str(settings),
+                "--trial",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return p.returncode, json.loads(p.stdout)
+
+    def test_reports_the_grant_present_then_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            settings = Path(d) / "settings.json"
+            rule = f'Bash(python3 "{ROOT}/scripts/co-review-trial.py":*)'
+            settings.write_text(json.dumps({"permissions": {"allow": [rule]}}))
+            code, out = self.drift(settings)
+            self.assertEqual(code, 0, out)
+            self.assertTrue(out["trial"]["skill_grant"])
+            self.assertEqual(out["trial"]["settings_rule"], "live")
+            self.assertEqual(out["trial"]["live"], [rule])
+
+            settings.write_text(json.dumps({"permissions": {"allow": []}}))
+            code, out = self.drift(settings)
+            self.assertEqual(out["trial"]["settings_rule"], "missing")
+            self.assertEqual(out["trial"]["missing"], rule)
+
+            dead = 'Bash(python3 "/x/workflow-skills/workflow-skills/0.0.1/scripts/co-review-trial.py":*)'
+            settings.write_text(json.dumps({"permissions": {"allow": [dead]}}))
+            code, out = self.drift(settings)
+            self.assertEqual((code, out["trial"]["settings_rule"]), (1, "dead"))
+
+    def test_reports_a_skill_without_the_grant(self):
+        drift = trial.load_drift()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "skills" / "co-review").mkdir(parents=True)
+            (root / "scripts").mkdir()
+            (root / "scripts" / "co-review-trial.py").write_text("")
+            text = SKILL.read_text()
+            (root / "skills" / "co-review" / "SKILL.md").write_text(text)
+            self.assertTrue(drift.analyze_trial(root, [])["skill_grant"])
+            (root / "skills" / "co-review" / "SKILL.md").write_text(
+                text.replace(drift.TRIAL_GRANT, "Bash(true)")
+            )
+            t = drift.analyze_trial(root, [])
+            self.assertFalse(t["skill_grant"])
+            self.assertTrue(drift.trial_drift(t))
+
+
+if __name__ == "__main__":
+    unittest.main()

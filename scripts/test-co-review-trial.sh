@@ -9,7 +9,8 @@
 # reservation store's tests against a local bare repo, and
 # scripts/test_co_review_trial_launch.py, the pair launcher's tests with fake
 # CLIs, and scripts/test_co_review_trial_grade.py, the grading runner's tests
-# with a fake grader.
+# with a fake grader, and scripts/test_co_review_trial_arms.py, the codex and
+# agy arm builders, permissions-check and the drift check's --trial mode.
 #
 # Run directly: bash scripts/test-co-review-trial.sh
 set -uo pipefail
@@ -20,4 +21,5 @@ python3 "$ROOT/scripts/test_co_review_trial.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_store.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_launch.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_grade.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_arms.py" || rc=1
 exit "$rc"
