@@ -16,8 +16,9 @@ criteria, the review input's bytes after the rubric, and the deadline.
   have assembled, review_prompt.md first. Control gets it byte for byte, so
   its rubric is review_prompt.md exactly. Treatment gets it with one clause
   of the rubric replaced (CONTROL_CLAUSE by TREATMENT_CLAUSE), and with a
-  treatment pointer. Both clauses keep the bans on commands, writes and
-  prior conversation or memory.
+  treatment pointer. Both clauses keep the bans on exploring the filesystem
+  and on prior conversation or memory; the bans on commands and writes are
+  in the pointers ("run commands", "Read only.").
 - Each child writes its input to `<input_dir>/input`, inside its own private
   workspace (launcher.py, Isolation). agy's ordinary dispatch shares one
   fixed input path under coreview-input-lock.py; the trial does not, so
