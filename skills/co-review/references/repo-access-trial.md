@@ -168,6 +168,9 @@ waiting after `deadlines.shared_deadline_seconds` plus
 out in full), and treat that as `grading deadline`. `gate`'s output does not
 carry them. Then read `<TRIAL-DIR>/grade/appendix.json`.
 
+- The wait stopped with `grade` still running and `appendix.json` absent →
+  `➖ skipped — grading deadline`. Leave `grade` running and do not re-run
+  it.
 - `grade` exited 2 and `appendix.json` is absent → `➖ skipped — grading
   failed: <error>`. When the error names `appendix.json`, the grading's rows
   are already in the ledger: **never re-run `grade`**. Do not re-run it for

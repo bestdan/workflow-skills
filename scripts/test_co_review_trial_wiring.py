@@ -9,9 +9,9 @@ enrolled, so each hook only names the trial subcommand its step calls and
 links the reference. This test holds both halves: each hook is present in its
 step, and SKILL.md stays under a line ceiling.
 
-MAX_SKILL_LINES counts the whole file, frontmatter included. It was 478 when
-the hooks were added (9257d665). To raise it, edit the constant in the same
-PR as the growth and give the reason in the PR body.
+MAX_SKILL_LINES counts the whole file, frontmatter included. To raise it,
+edit the constant in the same PR as the growth and give the reason in the PR
+body.
 """
 
 import re
