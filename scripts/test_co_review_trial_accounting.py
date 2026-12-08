@@ -487,6 +487,25 @@ class Purge(Case):
             "packet gone",
         )
 
+    def test_an_older_trials_orphaned_packets_are_purged(self):
+        result, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        gid = result["grading_id"]
+        path = self.gradings / gid / "manifest.json"
+        m = self.manifest(gid)
+        m["trial_version"] = "repo-access-v0"
+        for e in m["enrolled"]:
+            e["pair_key"]["trial_version"] = "repo-access-v0"
+        path.write_text(json.dumps(m))
+        (self.store / capture_id() / "capture.json").unlink()
+        code, out = self.cli("purge", now=CREATED + DAY)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["bad_gradings"], [])
+        self.assertEqual(out["purged_packets"], [gid])
+        self.assertFalse((self.gradings / gid / "packets").exists())
+        self.assertTrue(path.exists())
+
     def test_a_shared_capture_waits_for_every_grading(self):
         first, code = self.grade_once(
             mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")

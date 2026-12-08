@@ -455,7 +455,8 @@ def purge(
         errors.append({"error": f"expiry: {exc}"[:200]})
     captures += [{"capture": c, "why": "expired"} for c in expired["purged"]]
     try:
-        packets += _orphan_packets(ours, gradings, store)
+        # Every manifest: an older trial's packets outlive its capture too.
+        packets += _orphan_packets(manifests, gradings, store)
     except OSError as exc:
         errors.append({"error": f"packets: {exc}"[:200]})
     waiting = {m["capture"] for gid, m in ours.items() if not complete(gid, m, folded)}
