@@ -83,11 +83,10 @@ passed its gate:
    `references/recording.md`:
 
    ```bash
-   <TRIAL> reserve --reviewer <reviewer> --run-id <run_id> --capture-digest <digest> > "<TRIAL-DIR>/<reviewer>.pair.json"
+   mkdir -p "<TRIAL-DIR>" && <TRIAL> reserve --reviewer <reviewer> --run-id <run_id> --capture-digest <digest> > "<TRIAL-DIR>/<reviewer>.pair.json"
    ```
 
-   `<TRIAL-DIR>` is `$HOME/.claude/co-review-trial/runs/<run_id>`, made with
-   `mkdir -p`. Exit 0 (`reserved` or `existing`) → launch. Exit 1
+   `<TRIAL-DIR>` is `$HOME/.claude/co-review-trial/runs/<run_id>`. Exit 0 (`reserved` or `existing`) → launch. Exit 1
    (`refused`, the target is reached), 3 (`unreachable`) or 4 (`contended`)
    → nothing was reserved; dispatch ordinarily and note the outcome. Exit 2 →
    the same, noting the error.
