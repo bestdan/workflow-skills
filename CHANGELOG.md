@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.272.0] - 2026-12-08
+
+### Features
+
+- fail on PR and issue references in convention prose [N/A] (#1800) (aceddc0b)
+
 ## [2.271.0] - 2026-12-08
 
 ### Features
