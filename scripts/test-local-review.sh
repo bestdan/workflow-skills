@@ -787,7 +787,13 @@ def make_fake_gh_dir(diff_ok=False):
     return d
 
 
-def read_url(proc, deadline=5.0):
+# Every wait on the server returns as soon as it answers; the bound only
+# matters when something is wrong. CI runs every suite at once, and 5s was
+# short enough to fail healthy servers there.
+WAIT = 30
+
+
+def read_url(proc, deadline=WAIT):
     # readline() blocks until a line arrives or the pipe closes, so a server
     # that goes quiet without exiting would hang this forever. Read the raw fd
     # in non-blocking chunks, gated by select() against a real deadline, and
@@ -835,7 +841,7 @@ def url_parts(url):
     return host, int(port_s), host_port, "/" + token_path
 
 
-def open_token_url(url, timeout=5):
+def open_token_url(url, timeout=WAIT):
     # The tokenized URL now 302s to a cookie-scoped /, so opening it needs a
     # cookie jar to follow the redirect the way a browser would.
     opener = _urlrequest.build_opener(_urlrequest.HTTPCookieProcessor(_cookiejar.CookieJar()))
@@ -863,10 +869,10 @@ finally:
     for p in (proc1, proc2):
         p.terminate()
         try:
-            p.wait(timeout=5)
+            p.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             p.kill()
-            p.wait(timeout=5)
+            p.wait(timeout=WAIT)
     for p in (patch1, patch2):
         os.unlink(p)
 
@@ -898,10 +904,10 @@ try:
     finally:
         proc3.terminate()
         try:
-            proc3.wait(timeout=5)
+            proc3.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc3.kill()
-            proc3.wait(timeout=5)
+            proc3.wait(timeout=WAIT)
         os.unlink(patch3)
 finally:
     if acquired:
@@ -929,7 +935,7 @@ def run_startup_output(env):
             _time.sleep(0.05)
     proc.terminate()
     try:
-        out = proc.communicate(timeout=5)[0]
+        out = proc.communicate(timeout=WAIT)[0]
     except _subprocess.TimeoutExpired:
         proc.kill()
         out = proc.communicate()[0]
@@ -1099,12 +1105,12 @@ try:
             check("server: page response sets Referrer-Policy: no-referrer",
                   resp.headers.get("Referrer-Policy") == "no-referrer",
                   resp.headers.get("Referrer-Policy"))
-        with _urlrequest.urlopen(url + "vendor/marked.umd.js", timeout=5) as resp2:
+        with _urlrequest.urlopen(url + "vendor/marked.umd.js", timeout=WAIT) as resp2:
             check("server: asset response sets Referrer-Policy: no-referrer",
                   resp2.headers.get("Referrer-Policy") == "no-referrer",
                   resp2.headers.get("Referrer-Policy"))
         try:
-            _urlrequest.urlopen(url + "no-such-route", timeout=5)
+            _urlrequest.urlopen(url + "no-such-route", timeout=WAIT)
             bad("server: a bogus route 404s", "it did not")
         except _urlerror.HTTPError as e:
             check("server: error response sets Referrer-Policy: no-referrer",
@@ -1117,16 +1123,16 @@ try:
             f"{url}submit", data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: POST /submit returns 200", resp.status == 200, resp.status)
             once_info = json.loads(resp.read().decode())
         check("server: one-shot /submit response carries no replies key",
               "replies" not in once_info, once_info)
         try:
-            rc = proc.wait(timeout=5)
+            rc = proc.wait(timeout=WAIT)
             check("server: --once exits after a successful /submit", rc == 0, rc)
         except _subprocess.TimeoutExpired:
-            bad("server: --once exits after a successful /submit", "did not exit within 5s")
+            bad("server: --once exits after a successful /submit", f"did not exit within {WAIT}s")
         check("server: $OUT exists after submit", os.path.exists(out_path), out_path)
         if os.path.exists(out_path):
             with open(out_path) as f:
@@ -1159,10 +1165,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(out_path):
         os.unlink(out_path)
@@ -1181,7 +1187,7 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: unwritable --out returns 500", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             body = json.loads(e.read().decode())
@@ -1193,10 +1199,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     _shutil.rmtree(bad_out_root, ignore_errors=True)
 
@@ -1214,24 +1220,24 @@ try:
         raw = (b"POST " + (token_path + "submit").encode() + b" HTTP/1.1\r\nHost: " + host_port.encode()
                + b"\r\nContent-Type: application/json\r\nContent-Length: "
                + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
-        s = _socket.create_connection((host, port), timeout=5)
+        s = _socket.create_connection((host, port), timeout=WAIT)
         s.sendall(raw)
         s.close()  # walk away without reading the response
         try:
-            rc = proc.wait(timeout=5)
+            rc = proc.wait(timeout=WAIT)
             check("server: --once exits despite client disconnect", rc == 0, rc)
         except _subprocess.TimeoutExpired:
-            bad("server: --once exits despite client disconnect", "did not exit within 5s")
+            bad("server: --once exits despite client disconnect", f"did not exit within {WAIT}s")
         check("server: OUT is durable despite client disconnect",
               os.path.exists(dc_out) and json.load(open(dc_out)).get("summary") == "gone", dc_out)
 finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(dc_out):
         os.unlink(dc_out)
@@ -1251,7 +1257,7 @@ try:
                 headers={"Content-Type": "application/json"}, method="POST",
             )
             try:
-                with _urlrequest.urlopen(req, timeout=5) as resp:
+                with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                     results[idx] = resp.status
             except _urlerror.HTTPError as e:
                 results[idx] = e.code
@@ -1262,7 +1268,7 @@ try:
         for t in threads:
             t.start()
         for t in threads:
-            t.join(timeout=10)
+            t.join(timeout=WAIT + 5)
         check("server: concurrent submits each get 200 or 409, nothing else",
               all(r in (200, 409) for r in results), results)
         check("server: at least one concurrent submit wins", 200 in results, results)
@@ -1274,16 +1280,16 @@ try:
             f"{url}submit", data=b'{"meta":{},"summary":"round 2","comments":[]}',
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: a sequential second round still returns 200", resp.status == 200, resp.status)
 finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(slot_out):
         os.unlink(slot_out)
@@ -1306,7 +1312,7 @@ try:
             f"{url}submit", data=json.dumps(payload1).encode(),
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: threads-mode round 1 returns 200", resp.status == 200, resp.status)
             info1 = json.loads(resp.read().decode())
         check("server: threads-mode round 1 response mints ids t1, t2",
@@ -1334,7 +1340,7 @@ try:
             f"{url}submit", data=json.dumps(payload2).encode(),
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: threads-mode round 2 returns 200", resp.status == 200, resp.status)
             info2 = json.loads(resp.read().decode())
         check("server: threads-mode round 2 response mints id t3", info2.get("ids") == ["t3"], info2)
@@ -1357,7 +1363,7 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: a non-boolean finished returns 400", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: a non-boolean finished returns 400", e.code == 400, e.code)
@@ -1370,13 +1376,13 @@ try:
             f"{url}submit", data=json.dumps(payload3).encode(),
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: threads-mode Finish round returns 200", resp.status == 200, resp.status)
         try:
-            rc = proc.wait(timeout=5)
+            rc = proc.wait(timeout=WAIT)
             check("server: threads-mode Finish shuts the server down", rc == 0, rc)
         except _subprocess.TimeoutExpired:
-            bad("server: threads-mode Finish shuts the server down", "did not exit within 5s")
+            bad("server: threads-mode Finish shuts the server down", f"did not exit within {WAIT}s")
         with open(th_out) as f:
             written3 = json.load(f)
         check("server: threads-mode Finish --out sets finished true", written3.get("finished") is True, written3)
@@ -1385,10 +1391,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(th_out):
         os.unlink(th_out)
@@ -1407,11 +1413,11 @@ try:
                 f"{url}{route}", data=json.dumps(obj).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         def get_json(route):
-            with _urlrequest.urlopen(f"{url}{route}", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}{route}", timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         payload = {"meta": {}, "summary": "", "comments": [
@@ -1536,7 +1542,7 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /reply with no token and no cookie returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /reply with no token and no cookie returns 404", e.code == 404, e.code)
@@ -1545,7 +1551,7 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /<wrong-token>/reply returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /<wrong-token>/reply returns 404", e.code == 404, e.code)
@@ -1556,7 +1562,7 @@ try:
             headers={"Content-Type": "application/json", "Origin": "https://evil.example"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /reply with a cross-origin Origin returns 403", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /reply with a cross-origin Origin returns 403", e.code == 403, e.code)
@@ -1564,10 +1570,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(ep_out):
         os.unlink(ep_out)
@@ -1586,11 +1592,11 @@ try:
                 f"{url}{route}", data=json.dumps(obj).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         def get_json(route):
-            with _urlrequest.urlopen(f"{url}{route}", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}{route}", timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         # round 1: a non-empty summary alongside one line comment -> the
@@ -1653,10 +1659,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(sm_out):
         os.unlink(sm_out)
@@ -1675,11 +1681,11 @@ try:
                 f"{url}{route}", data=json.dumps(obj).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         def get_json(route):
-            with _urlrequest.urlopen(f"{url}{route}", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}{route}", timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         status, info1 = post_json("submit", {"meta": {}, "summary": "", "comments": [
@@ -1727,10 +1733,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(rc_out):
         os.unlink(rc_out)
@@ -1756,11 +1762,11 @@ try:
                 f"{url}{route}", data=json.dumps(obj).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         def get_json(route):
-            with _urlrequest.urlopen(f"{url}{route}", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}{route}", timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         # Two comments on different lines -- one plain (a Split/Single line
@@ -1808,10 +1814,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(ui_out):
         os.unlink(ui_out)
@@ -1830,12 +1836,12 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /reply in one-shot mode returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /reply in one-shot mode returns 404", e.code == 404, e.code)
         try:
-            _urlrequest.urlopen(f"{url}threads", timeout=5)
+            _urlrequest.urlopen(f"{url}threads", timeout=WAIT)
             bad("server: GET /threads in one-shot mode returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: GET /threads in one-shot mode returns 404", e.code == 404, e.code)
@@ -1844,11 +1850,11 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /resolve in one-shot mode returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /resolve in one-shot mode returns 404", e.code == 404, e.code)
-        with _urlrequest.urlopen(f"{url}state", timeout=5) as resp:
+        with _urlrequest.urlopen(f"{url}state", timeout=WAIT) as resp:
             state = json.loads(resp.read().decode())
         check("server: GET /state in one-shot mode carries no replies_since_round key",
               "replies_since_round" not in state, state)
@@ -1856,10 +1862,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(once_ep_out):
         os.unlink(once_ep_out)
@@ -1875,7 +1881,7 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /reply in human-only mode returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /reply in human-only mode returns 404", e.code == 404, e.code)
@@ -1884,11 +1890,11 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /resolve in human-only mode returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /resolve in human-only mode returns 404", e.code == 404, e.code)
-        with _urlrequest.urlopen(f"{url}state", timeout=5) as resp:
+        with _urlrequest.urlopen(f"{url}state", timeout=WAIT) as resp:
             state = json.loads(resp.read().decode())
         check("server: GET /state in human-only mode carries no replies_since_round key",
               "replies_since_round" not in state, state)
@@ -1896,10 +1902,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     _shutil.rmtree(human_ep_dir, ignore_errors=True)
 
@@ -1916,13 +1922,13 @@ try:
         base = f"http://{host_port}"
 
         try:
-            _urlrequest.urlopen(f"{base}/", timeout=5)
+            _urlrequest.urlopen(f"{base}/", timeout=WAIT)
             bad("server: GET / (no token) returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: GET / (no token) returns 404", e.code == 404, e.code)
 
         try:
-            _urlrequest.urlopen(f"{base}/not-the-token/", timeout=5)
+            _urlrequest.urlopen(f"{base}/not-the-token/", timeout=WAIT)
             bad("server: GET /<wrong-token>/ returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: GET /<wrong-token>/ returns 404", e.code == 404, e.code)
@@ -1940,7 +1946,7 @@ try:
                 return None
         opener_nr = _urlrequest.build_opener(_NoRedirectCookie)
         try:
-            opener_nr.open(url, timeout=5)
+            opener_nr.open(url, timeout=WAIT)
             bad("server: GET /<token>/ (redirects not followed) returns 302", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             set_cookie = e.headers.get("Set-Cookie", "")
@@ -1953,7 +1959,7 @@ try:
             check("server: GET /<token>/ Set-Cookie is SameSite=Strict", "SameSite=Strict" in set_cookie, set_cookie)
 
         req = _urlrequest.Request(f"{base}/", headers={"Cookie": f"{cookie_name}={token}"})
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             body = resp.read().decode()
             check("server: GET / with the session cookie returns 200", resp.status == 200, resp.status)
             check("server: GET / with the session cookie body contains 'Submit review'",
@@ -1961,7 +1967,7 @@ try:
 
         req = _urlrequest.Request(f"{base}/", headers={"Cookie": f"{cookie_name}=not-the-token"})
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: GET / with a wrong-value cookie returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: GET / with a wrong-value cookie returns 404", e.code == 404, e.code)
@@ -1971,14 +1977,14 @@ try:
         # have to be asserted there too, or that branch can regress on
         # everything except the page root while this suite stays green.
         req = _urlrequest.Request(f"{base}/state", headers={"Cookie": f"{cookie_name}={token}"})
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             state_body = json.loads(resp.read().decode())
             check("server: GET /state with the session cookie returns 200", resp.status == 200, resp.status)
             check("server: GET /state with the session cookie returns a sig", "sig" in state_body, state_body)
 
         req = _urlrequest.Request(f"{base}/vendor/marked.umd.js",
                                   headers={"Cookie": f"{cookie_name}={token}"})
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: GET /vendor/*.js with the session cookie returns 200", resp.status == 200, resp.status)
             check("server: GET /vendor/*.js with the session cookie returns the asset",
                   len(resp.read()) > 0, "")
@@ -1990,7 +1996,7 @@ try:
                 return None
         opener = _urlrequest.build_opener(_NoRedirect)
         try:
-            opener.open(url.rstrip("/"), timeout=5)
+            opener.open(url.rstrip("/"), timeout=WAIT)
             bad("server: GET /<token> (no slash) redirects to /<token>/", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: GET /<token> (no slash) redirects to /<token>/",
@@ -2002,7 +2008,7 @@ try:
             headers={"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /submit with Sec-Fetch-Site cross-site returns 403", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /submit with Sec-Fetch-Site cross-site returns 403", e.code == 403, e.code)
@@ -2013,7 +2019,7 @@ try:
             headers={"Content-Type": "application/json", "Origin": "https://evil.example"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /submit with a cross-origin Origin returns 403", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /submit with a cross-origin Origin returns 403", e.code == 403, e.code)
@@ -2023,7 +2029,7 @@ try:
             f"{url}submit", data=b'{"meta":{},"summary":"noorigin","comments":[]}',
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: POST /submit with no Origin header returns 200", resp.status == 200, resp.status)
         check("server: OUT written after no-Origin submit",
               os.path.exists(sec_out) and json.load(open(sec_out)).get("summary") == "noorigin", sec_out)
@@ -2034,7 +2040,7 @@ try:
             f"{url}submit", data=b'{"meta":{},"summary":"sameorigin","comments":[]}',
             headers={"Content-Type": "application/json", "Origin": same_origin}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: POST /submit with a matching Origin returns 200", resp.status == 200, resp.status)
         check("server: OUT written after same-origin submit",
               os.path.exists(sec_out) and json.load(open(sec_out)).get("summary") == "sameorigin", sec_out)
@@ -2045,7 +2051,7 @@ try:
             f"{url}submit", data=b'{"meta":{},"summary":"vanity","comments":[]}',
             headers={"Content-Type": "application/json", "Origin": vanity_origin}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: POST /submit with Origin review.localhost returns 200", resp.status == 200, resp.status)
         check("server: OUT written after review.localhost-origin submit",
               os.path.exists(sec_out) and json.load(open(sec_out)).get("summary") == "vanity", sec_out)
@@ -2057,7 +2063,7 @@ try:
             headers={"Content-Type": "application/json", "Origin": evil_vanity_origin}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /submit with Origin evil.localhost returns 403", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /submit with Origin evil.localhost returns 403", e.code == 403, e.code)
@@ -2071,7 +2077,7 @@ try:
             headers={"Content-Type": "application/json", "Cookie": f"{cookie_name}={token}"},
             method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: POST /submit with the session cookie returns 200", resp.status == 200, resp.status)
         check("server: OUT written after a cookie-authorized submit",
               os.path.exists(sec_out) and json.load(open(sec_out)).get("summary") == "cookiepath", sec_out)
@@ -2083,7 +2089,7 @@ try:
         # this path).
         raw = (b"GET " + (token_path + "vendor/../../server.py").encode() + b" HTTP/1.1\r\nHost: "
                + host_port.encode() + b"\r\nConnection: close\r\n\r\n")
-        s = _socket.create_connection((host, port), timeout=5)
+        s = _socket.create_connection((host, port), timeout=WAIT)
         s.sendall(raw)
         s.settimeout(5)
         resp_bytes = b""
@@ -2111,7 +2117,7 @@ try:
                     f"http://{host_port_b}/", headers={"Cookie": f"{cookie_name}={token}"},
                 )
                 try:
-                    _urlrequest.urlopen(req, timeout=5)
+                    _urlrequest.urlopen(req, timeout=WAIT)
                     bad("server: server1's cookie does not authorize server2's /", "request unexpectedly succeeded")
                 except _urlerror.HTTPError as e:
                     check("server: server1's cookie does not authorize server2's /", e.code == 404, e.code)
@@ -2119,19 +2125,19 @@ try:
             if proc_b.poll() is None:
                 proc_b.terminate()
                 try:
-                    proc_b.wait(timeout=5)
+                    proc_b.wait(timeout=WAIT)
                 except _subprocess.TimeoutExpired:
                     proc_b.kill()
-                    proc_b.wait(timeout=5)
+                    proc_b.wait(timeout=WAIT)
             os.unlink(patch_b)
 finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(sec_out):
         os.unlink(sec_out)
@@ -2149,7 +2155,7 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: --out as existing directory returns 500", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             body = json.loads(e.read().decode())
@@ -2160,10 +2166,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     _shutil.rmtree(dir_out, ignore_errors=True)
 
@@ -2181,7 +2187,7 @@ try:
             f"{url}submit", data=b'{"meta":{},"summary":"human-only","comments":[]}',
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: human-only POST /submit returns 200", resp.status == 200, resp.status)
         check("server: human-only submit writes pr_comments.json in the server's cwd",
               os.path.exists(human_only_out), human_only_out)
@@ -2198,10 +2204,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     _shutil.rmtree(human_only_dir, ignore_errors=True)
 
@@ -2218,14 +2224,14 @@ try:
             f"{url}submit", data=b'{"meta":{},"summary":"once-no-out","comments":[]}',
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: --once-no-out POST /submit returns 200", resp.status == 200, resp.status)
         try:
-            rc = proc.wait(timeout=5)
+            rc = proc.wait(timeout=WAIT)
             check("server: --once with no --out still exits after a successful /submit", rc == 0, rc)
         except _subprocess.TimeoutExpired:
             bad("server: --once with no --out still exits after a successful /submit",
-                "did not exit within 5s")
+                f"did not exit within {WAIT}s")
         check("server: --once with no --out still writes pr_comments.json",
               os.path.exists(once_no_out), once_no_out)
         if os.path.exists(once_no_out):
@@ -2237,10 +2243,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     _shutil.rmtree(once_no_out_dir, ignore_errors=True)
 
@@ -2259,10 +2265,10 @@ proc = _subprocess.Popen(
 )
 try:
     try:
-        rc = proc.wait(timeout=5)
+        rc = proc.wait(timeout=WAIT)
     except _subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait(timeout=5)
+        proc.wait(timeout=WAIT)
         rc = None
     output = proc.stdout.read()
     check("server: PR-mode startup with gh unavailable exits 1 (not starting degraded)",
@@ -2276,10 +2282,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     _shutil.rmtree(fake_gh_dir, ignore_errors=True)
     if os.path.exists(pr_out_path):
         os.unlink(pr_out_path)
@@ -2296,10 +2302,10 @@ proc = _subprocess.Popen(
 )
 try:
     try:
-        rc = proc.wait(timeout=5)
+        rc = proc.wait(timeout=WAIT)
     except _subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait(timeout=5)
+        proc.wait(timeout=WAIT)
         rc = None
     output = proc.stdout.read()
     check("server: gh-view failure after a good diff exits 1 (get_meta/resolve_gh propagate)",
@@ -2310,10 +2316,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     _shutil.rmtree(fake_gh_dir_v, ignore_errors=True)
 
 # -- the server never issues a gh WRITE, even for a github-flagged comment ----
@@ -2358,7 +2364,7 @@ try:
         req = _urlrequest.Request(
             f"{nw_url}submit", data=json.dumps(nw_payload).encode(),
             headers={"Content-Type": "application/json"}, method="POST")
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             nw_body = json.loads(resp.read().decode())
         check("no-write: /submit reports the comment as flagged, not posted",
               nw_body.get("github_flagged") == 1
@@ -2402,10 +2408,10 @@ finally:
     if nw_proc.poll() is None:
         nw_proc.terminate()
         try:
-            nw_proc.wait(timeout=5)
+            nw_proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             nw_proc.kill()
-            nw_proc.wait(timeout=5)
+            nw_proc.wait(timeout=WAIT)
     _shutil.rmtree(gh_log_dir, ignore_errors=True)
     if os.path.exists(nw_out):
         os.unlink(nw_out)
@@ -2425,10 +2431,10 @@ finally:
     if proc2.poll() is None:
         proc2.terminate()
         try:
-            proc2.wait(timeout=5)
+            proc2.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc2.kill()
-            proc2.wait(timeout=5)
+            proc2.wait(timeout=WAIT)
     os.unlink(patch2)
     _shutil.rmtree(fake_gh_dir2, ignore_errors=True)
 
@@ -2460,12 +2466,12 @@ def make_git_fixture():
     return d, env, git
 
 
-def wait_exit(proc, timeout=5.0):
+def wait_exit(proc, timeout=WAIT):
     try:
         return proc.wait(timeout=timeout)
     except _subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait(timeout=5)
+        proc.wait(timeout=WAIT)
         return None
 
 
@@ -2473,10 +2479,10 @@ def stop_proc(proc):
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
 
 
 # -- --git uncommitted: server starts on a modified tracked file, page shows -
@@ -2498,7 +2504,7 @@ try:
             with open_token_url(url) as resp:
                 body = resp.read().decode()
                 check("git uncommitted: page contains the modified file", "file.txt" in body, "")
-            with _urlrequest.urlopen(f"{url}state", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}state", timeout=WAIT) as resp:
                 state = json.loads(resp.read().decode())
                 check("git uncommitted: /state reports fresh right after startup",
                       state.get("stale") is False, state)
@@ -2511,13 +2517,13 @@ try:
             with open(file_path1, "w") as f:
                 f.write("line one\nline two CHANGED AGAIN\nline three\n")
             req = _urlrequest.Request(f"{url}refresh", data=b"", method="POST")
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 refresh_body = json.loads(resp.read().decode())
                 check("git uncommitted: POST /refresh returns ok", refresh_body.get("ok") is True, refresh_body)
             with open_token_url(url) as resp:
                 body2 = resp.read().decode()
                 check("git uncommitted: page after refresh shows the new edit", "CHANGED AGAIN" in body2, "")
-            with _urlrequest.urlopen(f"{url}state", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}state", timeout=WAIT) as resp:
                 state2 = json.loads(resp.read().decode())
                 check("git uncommitted: sig changed after refresh picks up the live edit",
                       state2.get("sig") != old_sig, (old_sig, state2.get("sig")))
@@ -2555,11 +2561,11 @@ try:
                     f"{url}{route}", data=json.dumps(obj).encode(),
                     headers={"Content-Type": "application/json"}, method="POST",
                 )
-                with _urlrequest.urlopen(req, timeout=5) as resp:
+                with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                     return resp.status, json.loads(resp.read().decode())
 
             def get_json1b(route):
-                with _urlrequest.urlopen(f"{url}{route}", timeout=5) as resp:
+                with _urlrequest.urlopen(f"{url}{route}", timeout=WAIT) as resp:
                     return resp.status, json.loads(resp.read().decode())
 
             status, info = post_json1b("submit", {"meta": {}, "summary": "", "comments": [
@@ -2577,7 +2583,7 @@ try:
             with open(file_path1b, "w") as f:
                 f.write("line one\nline two CHANGED AGAIN\nline three\n")
             req = _urlrequest.Request(f"{url}refresh", data=b"", method="POST")
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 refresh_body = json.loads(resp.read().decode())
                 check("git uncommitted threads mode: POST /refresh returns ok",
                       refresh_body.get("ok") is True, refresh_body)
@@ -3240,11 +3246,11 @@ try:
                 f"{url}{route}", data=json.dumps(obj).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         def get_json(route):
-            with _urlrequest.urlopen(f"{url}{route}", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}{route}", timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         payload = {"meta": {}, "summary": "", "comments": [
@@ -3283,10 +3289,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(ctl_out):
         os.unlink(ctl_out)
