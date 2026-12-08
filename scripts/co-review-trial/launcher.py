@@ -539,14 +539,18 @@ class _Run:
             copies.insert(0, (stdout, "out"))
         else:
             copies.insert(0, (stdout, "events"))
+            got = None
             try:
                 got = collect(stdout, ch.exit_code)
                 ch.usage = dict(got.usage)
-                if got.out is not None:
-                    write_atomic_bytes(self.run_dir / f"{ch.name}.out", got.out)
             except Exception as exc:
                 ch.usage = dict(UNKNOWN_USAGE)
                 self.note(f"{ch.name} collect: {exc}")
+            if got is not None and got.out is not None:
+                try:
+                    write_atomic_bytes(self.run_dir / f"{ch.name}.out", got.out)
+                except OSError as exc:
+                    self.note(f"{ch.name}.out: {exc}")
         for src, suffix in copies:
             try:
                 copy_private(src, self.run_dir / f"{ch.name}.{suffix}")

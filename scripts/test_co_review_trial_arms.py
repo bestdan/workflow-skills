@@ -407,6 +407,9 @@ class Usage(unittest.TestCase):
         self.assertEqual(
             arms.codex_usage(b"not json\n", None, launcher), launcher.UNKNOWN_USAGE
         )
+        # A completed turn whose usage holds no readable count is unknown.
+        empty = b'{"type":"turn.started"}\n{"type":"turn.completed","usage":{}}\n'
+        self.assertEqual(arms.codex_usage(empty, 0, launcher), launcher.UNKNOWN_USAGE)
 
     def test_agy(self):
         self.assertEqual(
@@ -470,6 +473,20 @@ class RunPair(ArmCase):
             trial.store.check_data(terminal)
         # The trial home's refreshed token reached the operator.
         self.assertEqual((self.operator / "auth.json").read_text(), '{"tokens": "v2"}')
+
+    def test_a_failed_out_write_keeps_the_collected_usage(self):
+        real = launcher.write_atomic_bytes
+
+        def refuse_out(path, data):
+            if str(path).endswith(".out"):
+                raise OSError("disk full")
+            return real(path, data)
+
+        with mock.patch.object(launcher, "write_atomic_bytes", refuse_out):
+            done = self.run_pair("codex")
+        for c in ("diff", "repo"):
+            self.assertEqual(done[c]["usage"]["status"], "reported", done[c])
+            self.assertFalse((self.run_dir / f"{c}.out").exists())
 
     def test_agy_pair_publishes_the_response_as_findings(self):
         done = self.run_pair("agy")
@@ -571,6 +588,15 @@ class PermissionsCheck(ArmCase):
         self.assertFalse(
             (self.home / ".claude" / "co-review-trial" / "permissions").exists()
         )
+
+    def test_a_failed_check_removes_an_earlier_pass(self):
+        proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
+        self.assertEqual(self.run_cmd("permissions-check", "codex")[0], 0)
+        self.assertNotIn("permissions", trial.gate_missing("codex", proto, ROOT))
+        with mock.patch.dict(trial.ARM_BUILDERS, {"codex": {"diff": len}}):
+            code, out = self.run_cmd("permissions-check", "codex")
+        self.assertEqual((code, out["missing"]), (1, ["arm_builders"]))
+        self.assertIn("permissions", trial.gate_missing("codex", proto, ROOT))
 
 
 class DriftTrial(unittest.TestCase):

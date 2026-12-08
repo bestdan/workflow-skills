@@ -55,9 +55,10 @@ working directory, an environment or a remote URL from its caller.
   treatment dispatch permission rule (coreview-rule-drift.py --trial reads
   it). It then writes T/permissions/<reviewer>.json and prints {"reviewer",
   "passed", "missing": [...], "settings_rule"}, where `settings_rule` is
-  live, dead or missing: whether a settings rule for the installed script
-  exists, which only a model-invoked co-review needs. Exit 1, writing
-  nothing, when any part fails.
+  live, dead or missing: whether a settings rule for the
+  installed script exists, which only a model-invoked co-review needs. Exit
+  1 when any part fails; that also removes the reviewer's existing record,
+  so an earlier pass cannot keep the gate open.
 
 - `grade` grades one enrolled review off the user's path, in the foreground
   (co-review-trial/grade.py holds the sequence). DIR holds `grade.json`,
@@ -1208,6 +1209,12 @@ def cmd_permissions_check(args: argparse.Namespace) -> int:
         missing.append("skill_grant")
     settings_rule = trial["settings_rule"]
     passed = not missing
+    path = permissions_dir() / f"{reviewer}.json"
+    if not passed:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise TrialError(f"{path}: cannot remove the earlier record: {exc}")
     if passed:
         record = {
             "trial_version": proto["trial_version"],
@@ -1216,7 +1223,6 @@ def cmd_permissions_check(args: argparse.Namespace) -> int:
             "checked_at": store.iso(store.utcnow()),
             "settings_rule": settings_rule,
         }
-        path = permissions_dir() / f"{reviewer}.json"
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             launcher.write_atomic(path, json.dumps(record) + "\n")

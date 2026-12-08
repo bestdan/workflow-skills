@@ -198,7 +198,7 @@ def codex_usage(stdout: bytes, exit_code: Optional[int], launcher: Any) -> Dict:
             n = _count(usage.get(key))
             prev = sums[key]
             sums[key] = None if n is None or prev is None else prev + n
-    if completed:
+    if completed and any(v is not None for v in sums.values()):
         return launcher.usage_record("reported", **sums)
     if not started and exit_code not in (None, 0):
         return dict(launcher.ZERO_USAGE)
