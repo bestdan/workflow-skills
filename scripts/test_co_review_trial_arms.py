@@ -413,13 +413,14 @@ class Usage(unittest.TestCase):
             self.agy("agy-ok.json"),
             launcher.usage_record(
                 "reported",
-                input_tokens=12062,
+                # agy's input leaves cache reads out; the record counts them.
+                input_tokens=12062 + 7863,
                 cached_input_tokens=7863,
                 output_tokens=90,
                 reasoning_output_tokens=49,
             ),
         )
-        self.assertEqual(self.agy("agy-retry.json")["input_tokens"], 24124)
+        self.assertEqual(self.agy("agy-retry.json")["input_tokens"], 24124 + 15726)
         self.assertEqual(self.agy("agy-no-usage.json"), launcher.UNKNOWN_USAGE)
         self.assertEqual(self.agy("agy-pre-model-failure.json", 1), launcher.ZERO_USAGE)
         self.assertEqual(arms.agy_usage(b"", 1, launcher), launcher.UNKNOWN_USAGE)

@@ -224,12 +224,21 @@ def agy_result(stdout: bytes) -> Optional[Dict[str, Any]]:
 def agy_usage(stdout: bytes, exit_code: Optional[int], launcher: Any) -> Dict:
     """agy `--output-format json`: its `usage` object, already summed over
     the run's model calls. An ERROR result with no turn and all-zero usage is
-    a verified pre-model failure (zero)."""
+    a verified pre-model failure (zero).
+
+    agy's `input_tokens` leaves cache reads out (its `total_tokens` is input
+    plus output, and a cached run reports more cache reads than input), while
+    codex's includes them. So `input_tokens` here is agy's input plus its
+    cache reads, which keeps the launcher's rule that input counts cached
+    input for both reviewers."""
     obj = agy_result(stdout)
     usage = obj.get("usage") if obj is not None else None
     if obj is None or not isinstance(usage, dict):
         return dict(launcher.UNKNOWN_USAGE)
     counts = {k: _count(usage.get(src)) for k, src in AGY_FIELDS.items()}
+    uncached, cached = counts["input_tokens"], counts["cached_input_tokens"]
+    if uncached is not None and cached is not None:
+        counts["input_tokens"] = uncached + cached
     if all(v is None for v in counts.values()):
         return dict(launcher.UNKNOWN_USAGE)
     if (
