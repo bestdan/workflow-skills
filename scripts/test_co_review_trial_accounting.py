@@ -314,6 +314,10 @@ class Audit(Case):
             "seed": lambda m: m.update(seed="42"),
             "target missing": lambda m: run_key(m).pop("target"),
             "target type": lambda m: run_key(m).update(target=3),
+            "label not a string": lambda m: run_key(m)["labels_with_findings"].append(
+                [1]
+            ),
+            "context value": lambda m: run_key(m)["contexts"].update(x="other"),
             "pair_key missing": lambda m: enrolled(m).pop("pair_key"),
             "pair_key not a dict": lambda m: enrolled(m).update(pair_key=None),
             "pair_key foreign": lambda m: enrolled(m)["pair_key"].update(

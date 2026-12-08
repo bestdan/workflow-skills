@@ -782,6 +782,10 @@ def write_private(path: Path, data: bytes) -> None:
         raise
 
 
+def _str_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
 def read_manifest(path: Path) -> Optional[Dict[str, Any]]:
     """The grading manifest at `path`, None when absent or not one."""
     data = _read_json(path)
@@ -812,9 +816,13 @@ def read_manifest(path: Path) -> Optional[Dict[str, Any]]:
                 else isinstance(r["target"], str)
             )
             or not isinstance(r.get("sha256"), str)
-            or not isinstance(r.get("labels"), list)
-            or not isinstance(r.get("labels_with_findings"), list)
+            or not _str_list(r.get("labels"))
+            or not _str_list(r.get("labels_with_findings"))
             or not isinstance(r.get("contexts"), dict)
+            or not all(
+                isinstance(k, str) and v in ("diff", "repo", None)
+                for k, v in r["contexts"].items()
+            )
         ):
             return None
     pk_fields = ("trial_version", "host", "run_id", "reviewer")
