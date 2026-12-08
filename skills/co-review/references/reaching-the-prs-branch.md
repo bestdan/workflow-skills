@@ -38,10 +38,17 @@ configured prefix, and `enter-path` in two cases: a `foreign` tree outside the
 hook's layout, and an `absent` branch without the prefix, after the helper has
 added a worktree for it under the configured root.
 
-Neither route touches `HEAD` in the tree the session is standing in, the main
-checkout included. That is why co-review takes the route without asking the user first. Checking the
+Neither of those routes touches `HEAD` in the tree the session is standing in,
+the main checkout included. That is why co-review takes the route without asking the user first. Checking the
 branch out in place would switch someone's main checkout out from under them.
 Adding or entering a worktree leaves every existing tree as it was.
+
+One case needs no new worktree: `switch-here`. With `--head-sha`, the helper
+reports it when the session is already in a clean linked worktree on a detached
+`HEAD` at the PR's head commit, and the local branch is at that same commit.
+Running `git switch <branch>` there changes no file: same commit, clean tree.
+The main checkout is excluded, so the rule above still holds. It needs no
+approval, so it runs unattended too, and records `warn=switched-here`.
 
 The helper prints one `ROUTE:` line, and `scripts/coreview-preflight.sh` turns it
 into an action: `here` continues, `enter-name` is a route either way, and

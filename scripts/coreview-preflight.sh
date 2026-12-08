@@ -10,7 +10,7 @@
 #
 # Usage:
 #   scripts/coreview-preflight.sh --mode default --head <headRefName> --base <baseRefName>
-#       [--remote <name>] [--non-interactive] [--after-route]
+#       [--remote <name>] [--head-sha <oid>] [--non-interactive] [--after-route]
 #   scripts/coreview-preflight.sh --mode local --base <branch> [--non-interactive]
 #   scripts/coreview-preflight.sh --mode post --pr <n> --repo <owner/name> [--non-interactive]
 #
@@ -21,6 +21,9 @@
 #   --remote        remote the base lives on, for the conflict check only:
 #                   the head and freshness checks stay on origin, where a
 #                   fork PR's head lives. Default: origin. --mode default only.
+#   --head-sha      the PR's head commit (headRefOid), --mode default only.
+#                   Lets a clean detached linked worktree already at that
+#                   commit switch onto the head branch in place.
 #   --pr, --repo    the PR to ask GitHub about. Required for --mode post.
 #   --after-route   this is the re-run from the tree a `route` action entered.
 #                   Any working-directory verdict but ok now stops the run.
@@ -56,7 +59,9 @@
 #
 #   cwd foreign/absent  default: reach-pr-branch.sh picks the route (with
 #                       --no-add under --non-interactive). `here` continues,
-#                       `enter-name` routes. `enter-path` routes when
+#                       `enter-name` routes. `switch-here` (needs --head-sha)
+#                       runs `git switch <head>` in this tree, re-checks, and
+#                       continues with warn=switched-here; allowed unattended. `enter-path` routes when
 #                       attended and is a hard error unattended, since entering
 #                       a path needs an approval. `none` stops.
 #   cwd unknown         default: stops, because step 12 pushes the current
@@ -86,6 +91,7 @@ mode=""
 head=""
 base=""
 remote=""
+head_sha=""
 pr=""
 repo=""
 ni=0
@@ -98,13 +104,14 @@ usage() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --mode | --head | --base | --remote | --pr | --repo)
+    --mode | --head | --base | --remote | --head-sha | --pr | --repo)
       [ $# -ge 2 ] || usage "$1 needs a value"
       case "$1" in
         --mode) mode="$2" ;;
         --head) head="$2" ;;
         --base) base="$2" ;;
         --remote) remote="$2" ;;
+        --head-sha) head_sha="$2" ;;
         --pr) pr="$2" ;;
         --repo) repo="$2" ;;
       esac
@@ -136,6 +143,10 @@ case "$mode" in
 esac
 if [ -n "$remote" ] && [ "$mode" != default ]; then
   usage "--remote is for --mode default only"
+fi
+
+if [ -n "$head_sha" ] && [ "$mode" != default ]; then
+  usage "--head-sha is for --mode default only"
 fi
 
 warns=""
@@ -194,11 +205,21 @@ case "$rc" in
     fi
     no_add=""
     [ "$ni" = 1 ] && no_add=1
-    step "$DIR/reach-pr-branch.sh" --ref "$head" ${no_add:+--no-add}
+    step "$DIR/reach-pr-branch.sh" --ref "$head" ${no_add:+--no-add} ${head_sha:+--commit "$head_sha"}
     # reach-pr-branch.sh quotes the path; drop the quotes for the log text.
     path="$(printf '%s\n' "$last" | sed -n 's/.* path="\{0,1\}\(.*[^"]\)"\{0,1\} ref=.*/\1/p')"
     case "$last" in
       "ROUTE: here "*) ;;
+      "ROUTE: switch-here "*)
+        if ! git switch "$head" >&2; then
+          blocked route-none "$verdict: git switch $head failed in this tree"
+        fi
+        step "$DIR/preflight-cwd.sh" --ref "$head"
+        if [ "$rc" != 0 ]; then
+          blocked cwd-not-reached "$verdict: switched, but the tree is still not on $head"
+        fi
+        add_warn switched-here
+        ;;
       "ROUTE: enter-name "*) finish route enter-name ;;
       "ROUTE: enter-path "*)
         if [ "$ni" = 1 ]; then
