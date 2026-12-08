@@ -43,8 +43,8 @@ If a path does not resolve (the plugin root was not substituted), find it with
 - `--wide` — dry run only; `apply` rejects it. Lets `<scope>` be wider than one epic: a project, a
   label, or a query the handler understands. Without it the handler refuses a
   wider scope and the run **stops** with its message, which names `--wide`.
-  The reason is cost: one epic of 30 tickets took about 440k judge tokens
-  (#1561), so a project of about 400 tickets would take about 6M.
+  The reason is cost: one epic of 30 tickets took about 440k judge tokens,
+  so a project of about 400 tickets would take about 6M.
 - `dry-run` — the default. Judge every ticket in scope, write the report, write
   nothing to the tracker.
 - `apply <report-file>` — apply a report a previous dry run wrote. The scope comes

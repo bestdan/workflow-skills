@@ -28,7 +28,7 @@ gh-issue:
   # AT CLAIM. Same key name, same Fibonacci scale, same default (3) and — since v2.59 —
   # the same lifecycle point as `linear.max_estimate` (see commands/handlers/linear-common.md
   # "Config block"). It used to differ: this handler gated at promote and demoted the card,
-  # which is the divergence bestdan/workflow-skills#746 named. commands/handlers/task-fill.md
+  # so the two handlers diverged. commands/handlers/task-fill.md
   # "Where the estimate gate lives" owns the rule for both handlers.
   # An oversized issue stays `status:2_ready` and is passed over at selection, not demoted.
   # Override it for one run with `max-estimate=<n>` (commands/task-config.md

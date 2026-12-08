@@ -169,7 +169,9 @@ Overlay the override on the committed layer (mappings merge recursively, local
 leaf values win). The helper prints the committed layer on stdout
 (possibly empty) and names the source it chose on stderr; **exit `4` means git
 could not answer, so stop rather than overlaying a guessed layer.** The three
-cases it exists to keep apart, any pair of which collapses back into #748:
+cases it exists to keep apart — conflate any two and the claim can lock under a
+stale `branch_prefix`, so two sessions each take a different ref for the same
+issue:
 
 - **Tracked and present in `<base>`** — only the fetched revision sees the new
   value, because a fetch updates a ref and leaves the index and working tree
@@ -203,14 +205,13 @@ can, and only once the other session's ref already exists; `/doctor` Check 1c
 flags the inverse case. Recovery is not free either: renaming the work branch to
 the correct ref **closes** the open PR, because GitHub retargets a pull request
 whose _base_ is renamed, not whose _head_ is — so a replacement PR has to be
-opened. See `gh-issue-claim.md` → "Branch name", and #748 for the delivery where
-both the split and that recovery cost were measured.
+opened. See `gh-issue-claim.md` → "Branch name".
 
 **Known gap:** the claim's step 2 fetches again and cuts the ref at
 `origin/<base>`, so the prefix and the `base_sha` can come from different
 revisions. The cross-prefix probe contains it — the later session stops and
 reports rather than double-claiming — and closing it properly means pinning one
-SHA through the `claim-lock.md` contract (#818).
+SHA through the `claim-lock.md` contract, which is open as #818.
 
 ## 2. Claim (the handler's protocol, verbatim)
 
@@ -341,7 +342,7 @@ PR ready. If the read fails, treat it as no write access.
 - **PR body:** step 3's evidence (check output, screenshots, artifact paths),
   **how-to-evaluate steps** for any human-judgment item, and, where a merge
   policy exists, the **decision brief** ([`references/decision-brief.md`](references/decision-brief.md)).
-- **Temp files** (the PR body, review inputs, payloads) go in the task-scoped directory `"${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh"` prints, never a bare name in `/tmp/claude/` or `$TMPDIR` ([#1011](https://github.com/bestdan/workflow-skills/issues/1011)).
+- **Temp files** (the PR body, review inputs, payloads) go in the task-scoped directory `"${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh"` prints, never a bare name in `/tmp/claude/` or `$TMPDIR`.
 - **After every PR body write** (`gh pr create`, `gh pr edit --body-file`, in any step), run `"${CLAUDE_PLUGIN_ROOT}/scripts/pr-closing-check.sh" --pr <n> --repo <owner/name>`, with `--expect <n>` (the issue number) on gh-issue; other handlers pass no `--expect`, so the PR must close nothing. A pass takes about 25s, while GitHub's closing set settles.
   Exit 1 means the body is crossed or closes a stray issue: fix the body and re-run before going on. Exit 4 (PR unreadable) is no verdict, never a pass: re-run, and report it if it persists. Exit 2 is a bad call: fix the arguments.
 - If the repo's review bots won't run on a **draft** PR, record

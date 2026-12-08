@@ -28,8 +28,7 @@ the **run-state branch** (below) — never to a task branch. Paths:
 | `.auto-pilot/QUESTIONS.md` | The decision log — one indexed entry per reversible call the run made without a human.                                                              |
 | `.auto-pilot/REPORT.md`    | The rolling, live human-facing report, read mid-run as well as at the end.                                                                          |
 
-`.auto-pilot/STATUS.md` is a **fourth, non-durable** artifact (task 20,
-finding #28): the periodic status report, overwritten every interval by
+`.auto-pilot/STATUS.md` is a **fourth, non-durable** artifact: the periodic status report, overwritten every interval by
 `spawn-orchestrator.sh status-report` (default every 15m, `--report-every off`
 disables) — a delta-aware rendering of `status --label` plus the reality
 cross-check below, never itself committed to the run-state branch and never a
@@ -98,13 +97,12 @@ usage_deltas: [] # rolling Claude-orchestrator consumption intervals: [{percent:
   empty (`—`) for an independent task, whose `base` is `main`. **This guard
   models one specific actor: the ORCHESTRATOR moving a base mid-run** — it is
   never meant to fire on a **human** reviewing/merging a parent PR, which moves
-  the parent's tip by design every time (finding #25's clarification: _"there is
-  always my review in between hand-off and merging. Files being changed should
-  be an expected part of the process."_). Do not park on that divergence — see
+  the parent's tip by design every time: there is always a human review between
+  hand-off and merging, and files changing there is an expected part of the
+  process. Do not park on that divergence — see
   "Restack" below, which is the actual remedy: a human merge is the trigger,
   never the error, and out-of-order/orphaned stacks are fixed mechanically
-  rather than by asking a human to merge bottom-up from memory (run #1's
-  finding #14, closed by automation, not by prose).
+  rather than by asking a human to merge bottom-up from memory.
 - `status` / `paused_until` / `pause_observed_at` / `pause_source` / `pause_reason`
   are the **run-level** fields the run loop writes atomically: `status: paused` +
   `paused_until` + observation time/source (+ reason) at a rate-window pause,
@@ -209,7 +207,7 @@ it instead of relaunching on a timer. Three rules keep it honest:
   outlives the wake that wrote it — `exit_reason_at` is compared against the wake's
   start. Without that, a wake that declared `continuing` and was then killed by a
   dead credential would have its stale reason out-vote the fatal classification,
-  reviving finding #22's 52-relaunch loop through a durable file.
+  and the supervisor would relaunch into the same dead credential on every wake.
 - **Fail safe.** An unknown, missing, or garbage reason never tears a live run
   down — it falls back to inference. And a `fatal` auth classification halts
   regardless of what was declared: over-halting is the safe direction.
@@ -246,7 +244,7 @@ record, goes in `RUN.md` instead.
 `supervisor-state` differs from the heartbeat in one load-bearing way, though:
 it is never written from inside the jail, and it lives outside the run
 worktree, where no jail grants the agent access (the exact path:
-[`run-budget.md`](run-budget.md#a-third-terminal-kind--the-supervisor-halt-finding-22))
+[`run-budget.md`](run-budget.md#a-third-terminal-kind--the-supervisor-halt))
 — the heartbeat is agent-writable by design, but a
 counter/ledger the no-progress guard trusts cannot be.
 
@@ -256,7 +254,7 @@ Squash-merging a parent orphans a chained child two ways: **loudly** (GitHub
 deletes the parent's branch → the child, still based on it, gets closed) or
 **quietly** (the child still targets the parent's _branch_, so merging it lands
 on that branch, never on `base_branch` — the PR looks healthy while doing
-nothing). Finding #25 hit the loud case for real, on a P1 PR. `restack`
+nothing). `restack`
 (`"${CLAUDE_PLUGIN_ROOT}/scripts/spawn-orchestrator.sh" restack --run-dir <dir> --repo <path>`) reads
 this table's `base`/`base_sha`/`pr` columns and, for every chained task whose
 parent PR has merged, runs the incantation a human would otherwise have to
@@ -282,8 +280,8 @@ easy to get wrong:
 
 - **Restack never moves the run worktree's HEAD.** `git rebase --onto X Y
   <branch>` _checks out_ `<branch>`, so a restack run in the run worktree would
-  park the orchestrator's HEAD on a task branch — finding #23 exactly, the thing
-  the run-HEAD guard exists to prevent. Every rebase therefore happens in a
+  park the orchestrator's HEAD on a task branch — the thing the run-HEAD guard
+  exists to prevent. Every rebase therefore happens in a
   throwaway worktree, removed on success, conflict, and push-rejection alike,
   and the caller's HEAD is asserted unchanged on exit. Restack also fails closed
   on a dirty or mid-rebase caller worktree rather than rebasing over it.
@@ -445,10 +443,9 @@ The run files live on a **dedicated branch**, distinct from every task branch:
 for the entire run.** Task code is written in a **separate worker worktree**
 (`/deliver-task` creates and removes its own — `commands/deliver-task.md`); the
 orchestrator never runs `git checkout <task-branch>` in the run worktree
-itself. Finding #23: an orchestrator that instead switches the run worktree
-onto a task branch to do the work, then switches back to commit run state,
-_works_ — task_2 and task_3 both shipped that way — which is exactly why it's
-dangerous: the run loop and `--resume` both assume the run worktree **is** the
+itself. An orchestrator that instead switches the run worktree onto a task
+branch to do the work, then switches back to commit run state, _works_ — which
+is exactly why it's dangerous: the run loop and `--resume` both assume the run worktree **is** the
 run-state branch checkout, since that's where `.auto-pilot/RUN.md` lives ("The
 three files" above). A crash while `HEAD` is parked on a task branch —
 precisely when a crash is most likely, since that's when the real work
@@ -494,7 +491,7 @@ returns a claim refusal (its step 2: lost race, already in flight under another
 session, open blockers, a held or oversized issue), the loop writes `skipped`
 and the handler's reason into the row. Without it the row stays `pending`,
 readiness selects it again on the next iteration, and the run ends only at its
-budget or deadline (#912). Only a `pending` task is a readiness candidate, so a
+budget or deadline. Only a `pending` task is a readiness candidate, so a
 `skipped` task is never selected again in the same run — not by the loop, and
 not by a `--resume` of it. A human who wants it retried sets the cell back to
 `pending`.
@@ -601,11 +598,11 @@ gh-issue only: a claim-time lock ref with no commits ahead of the row's `base` i
 
 ## Run doctor
 
-Findings #22 and #23 both hit a live run and **both presented as a clean
-`exit 0`** — the 401 loop exited 0 fifty-two times; the vanished-run-state exit
-was `exit 0`, `terminal_reason: completed`. Neither tripped the circuit
+A run relaunching into a dead credential, and a run whose state has vanished
+from its worktree, both **present as a clean `exit 0`** — the first on every
+wake, the second with `terminal_reason: completed`. Neither trips the circuit
 breaker, because the circuit breaker counts _delivery_ failures and neither of
-these was one. The run never asked "am I still a valid run?" — `doctor`
+these is one. The run never asked "am I still a valid run?" — `doctor`
 (`"${CLAUDE_PLUGIN_ROOT}/scripts/spawn-orchestrator.sh" doctor --dir <run worktree> --run-id <run_id>
 [--label <launchd label>] [--questions <path>] [--handler repo-pr|linear|gh-issue]
 [--gh <path>] [--no-progress-limit N] [--context loop|resume]`) is that
@@ -664,7 +661,8 @@ the request the doctor just filed.
    **halt** (`systemic`): the run has no memory, so it must not guess. A
    working-tree-only loss, where the branch is intact, is instead a **repair** —
    `git checkout <branch> -- .auto-pilot/`. Reading the working tree rather than
-   the branch is precisely what let finding #23 continue into a stateless void.
+   the branch is precisely what lets a run whose working tree lost its state
+   carry on with no memory.
 3. **Every task at `pr-open` / `in-review` / `iterating` / `handed-off` has a PR
    that actually exists.** → An **open** PR holds. A **merged** PR also holds — a
    human merging post-hand-off is the expected, healthy end state, never a
@@ -674,7 +672,7 @@ the request the doctor just filed.
    silent re-dispatch. A gh call that returns a **non-zero exit code**
    (401, rate limit, network blip) is **undetermined**, never a positive
    "the PR is gone" signal — parking on it would park every in-flight task on
-   one transient gh hiccup (the same 401 shape as finding #22). An
+   one transient gh hiccup, such as a 401 from an expired credential. An
    undetermined read is left alone and counted `skipped` in the summary, not
    `parked`; the PR cell may be a bare number, a `#`-prefixed number, or the
    markdown-link form RUN.md itself writes (`[#188](https://…/pull/188)`) — one
