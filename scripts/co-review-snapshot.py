@@ -145,6 +145,8 @@ until it too exits: reclaim errs towards keeping.
 PURGE. `purge-captures` deletes captures whose `created_at` is older than the
 duration; `purge-capture` deletes one, and succeeds when it is already gone.
 Both skip `.tmp-*` entries and anything without a readable `capture.json`.
+co-review-trial.py's `purge`, `recover`, `grade`, `gate` and `launch` call the
+same functions (`purge_captures`, `purge_one`) in-process.
 """
 
 from __future__ import annotations
@@ -1388,44 +1390,65 @@ def _capture_dir(store: Path, name: str) -> tuple[Path, dict] | None:
     return entry, m
 
 
-def cmd_purge_captures(args: argparse.Namespace, store: Path) -> int:
-    cutoff = time.time() - parse_duration(args.older_than)
+def capture_created(manifest: dict) -> float | None:
+    """A capture manifest's `created_at` as epoch seconds, None when unreadable."""
+    try:
+        return (
+            dt.datetime.strptime(manifest["created_at"], "%Y-%m-%dT%H:%M:%SZ")
+            .replace(tzinfo=dt.timezone.utc)
+            .timestamp()
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def find_capture(store: Path, name: str) -> tuple[Path, dict] | None:
+    """The capture `name` in `store` and its manifest, or None (see
+    _capture_dir). The trial's purge reads captures through this."""
+    return _capture_dir(store, check_id(name, "capture"))
+
+
+def purge_captures(store: Path, cutoff: float) -> dict[str, list]:
+    """Delete every capture created before `cutoff` (epoch seconds):
+    {"purged", "kept", "ignored"} capture names."""
     out: dict[str, list] = dict(purged=[], kept=[], ignored=[])
     for entry in sorted(store.iterdir()) if store.is_dir() else []:
         if entry.name.startswith(".tmp-"):
             continue
         found = _capture_dir(store, entry.name)
-        if found is None:
+        created = None if found is None else capture_created(found[1])
+        if created is None:
             out["ignored"].append(entry.name)
-            continue
-        try:
-            created = (
-                dt.datetime.strptime(found[1]["created_at"], "%Y-%m-%dT%H:%M:%SZ")
-                .replace(tzinfo=dt.timezone.utc)
-                .timestamp()
-            )
-        except (KeyError, TypeError, ValueError):
-            out["ignored"].append(entry.name)
-            continue
-        if created < cutoff:
+        elif created < cutoff:
             shutil.rmtree(entry)
             out["purged"].append(entry.name)
         else:
             out["kept"].append(entry.name)
-    print(json.dumps(out))
+    return out
+
+
+def purge_one(store: Path, name: str) -> str:
+    """Delete one capture: "purged", or "absent" when it is already gone.
+    CaptureError when the entry is not a capture this builder wrote."""
+    name = check_id(name, "capture")
+    entry = store / name
+    if not (entry.exists() or entry.is_symlink()):
+        return "absent"
+    if _capture_dir(store, name) is None:
+        raise CaptureError(f"{entry} is not a capture this builder wrote; left alone")
+    shutil.rmtree(entry)
+    return "purged"
+
+
+def cmd_purge_captures(args: argparse.Namespace, store: Path) -> int:
+    cutoff = time.time() - parse_duration(args.older_than)
+    print(json.dumps(purge_captures(store, cutoff)))
     return 0
 
 
 def cmd_purge_capture(args: argparse.Namespace, store: Path) -> int:
     name = check_id(args.capture, "capture")
-    entry = store / name
-    if not (entry.exists() or entry.is_symlink()):
-        print(json.dumps(dict(capture_id=name, result="absent")))
-        return 0
-    if _capture_dir(store, name) is None:
-        raise CaptureError(f"{entry} is not a capture this builder wrote; left alone")
-    shutil.rmtree(entry)
-    print(json.dumps(dict(capture_id=name, result="purged")))
+    print(json.dumps(dict(capture_id=name, result=purge_one(store, name))))
     return 0
 
 

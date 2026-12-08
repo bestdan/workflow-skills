@@ -59,6 +59,9 @@ FAKE = textwrap.dedent(
         sys.exit(0)
     if mode == "crash" and "CRASHME" in packet:
         sys.exit(3)
+    if mode == "empty":
+        print(json.dumps({"type": "result", "is_error": False, "result": "[]"}))
+        sys.exit(0)
     labels = re.findall(r"^### (.+)$", packet, re.M)
     # A section may steer its own verdict: @file:<path>, @issue:<word>, @medium.
     parts = re.split(r"^### (.+)$", packet.partition("## Findings\\n")[2],
@@ -668,7 +671,8 @@ class Grading(GradeCase):
             if isinstance(path, int):
                 return
             path = os.fsdecode(path)
-            if os.path.abspath(path).startswith(str(ledger_dir)):
+            # A path prefix, not a string one: T/ is .claude/co-review-trial/.
+            if os.path.abspath(path).startswith(str(ledger_dir) + os.sep):
                 opened.append((event, path, args[1], args[2]))
 
         sys.addaudithook(hook)

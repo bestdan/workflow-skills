@@ -15,6 +15,9 @@ Usage:
   co-review-trial.py launch --pair FILE --capture ID --input FILE --run-dir DIR
   co-review-trial.py grade --run-dir DIR
   co-review-trial.py permissions-check <reviewer>
+  co-review-trial.py audit
+  co-review-trial.py recover (--pair HOST/RUN_ID/REVIEWER | --all)
+  co-review-trial.py purge
 
 Every subcommand but `store-check` prints exactly one JSON line on stdout and
 exits 0 for yes/open, 1 for no/closed, and 2 on error (bad arguments, or an
@@ -25,8 +28,9 @@ or 1 (WARN); it never exits 2.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
 `eligible` does not evaluate the gate: the skill calls both.
 
-`reserve`, `check-key`, `flush`, `store-check`, `launch`, `grade` and
-`permissions-check` always read the default protocol, `keygen` reads none, and no subcommand takes a command, a
+`reserve`, `check-key`, `flush`, `store-check`, `launch`, `grade`,
+`permissions-check`, `audit`, `recover` and `purge` always read the default
+protocol, `keygen` reads none, and no subcommand takes a command, a
 working directory, an environment or a remote URL from its caller.
 
 - `launch` runs both children of one reserved pair, detached (double fork,
@@ -97,6 +101,14 @@ working directory, an environment or a remote URL from its caller.
        "recommended_fix", "rationale", "omitted_path", "base_matches_live",
        "diff_no_output": [label], "graded_at": <iso>|null}
 
+  A graded run whose grader returned no verdict objects gets one row with
+  every verdict field null, so every dispatched run leaves at least one row.
+  A recovery's rows (`recover`, below) repeat the original's grading_id,
+  seed, packet, target, dispatch_index, pair_keys, base_matches_live and
+  diff_no_output, and add `"recovered": true`; a row without the field is
+  an original. A run's state is the status of the last row with its
+  (grading_id, packet, target, dispatch_index).
+
   `source_contexts` is the arm each enrolled label carried in that packet
   (null for other sources, and for every label of a no-input run);
   `omitted_path` is co-review-snapshot.py's cites_omitted_path(file), so a
@@ -109,18 +121,27 @@ working directory, an environment or a remote URL from its caller.
   packet; a label not listed carried its real `diff.out`, even when that
   holds no findings. The list is the same on every row of a grading and
   empty when every diff child left output. `graded_at` is when the grader
-  exited, and null on a missing or no-input row. Nothing
-  reads R: it is the trial's half of the ledger firewall. Stdout is one line
+  exited, and null on a missing or no-input row. Nothing inside a co-review
+  run reads R, `grade` included: it is the trial's half of the ledger
+  firewall. Only the owner-run `audit`, `recover` and `purge` read it.
+  Before any grader starts, `grade` writes the grading record,
+  T/gradings/<grading_id>/ (State records, below). Stdout is one line
   {"grading_id", "seed", "order": [{"packet", "target"}], "runs":
-  [{"packet", "target", "status", "reason"?}], "deadline_hit",
+  [{"packet", "target", "dispatch_index", "status", "reason"?}],
+  "deadline_hit",
   "base_matches_live", "diff_no_output", "omitted": {"base": n,
   "swap:<reviewer>": n},
   "appendix": null | {"swap_high": {reviewer: [verdict objects graded
-  high that name its label]}}, "notes"?}; `appendix` is null when the
-  grading deadline hit or the grade was cancelled. Exit 0 when every
+  high that name its label]}}, "purge"?, "notes"?}; `appendix` is null when
+  the grading deadline hit or the grade was cancelled. Exit 0 when every
   dispatched run graded (a no-input run does not count), 1 when any is
   missing or invalid, 2 on error; a failed append, or an appendix.json
-  that cannot be written, is exit 2 with the full line plus "error".
+  that cannot be written, is exit 2 with the full line plus "error". On
+  exit 0 the grading's content is purged at once (`purge`, below) and
+  "purge" is {"capture": "purged"|"absent"|"shared",
+  "packets": "purged"|"absent"} or {"error"}: "shared" means another
+  grading's manifest names the same capture, so `grade`, which never reads
+  R, leaves it to the owner's `purge` or its expiry.
 
   The appendix file. The skill (#1768) writes DIR/live-findings.json, the
   live report: a JSON array of {"file": str, "line": int|null, "issue":
@@ -160,6 +181,71 @@ working directory, an environment or a remote URL from its caller.
   "file", "line", "issue", "recommended_fix", "skipped": null}, or on a
   skip one row with "skipped": "<reason>" and those five fields null.
   Stdout's `appendix.swap_high` is unchanged by any of this.
+- `audit` (owner-run) accounts for every pair and grading of this trial. It
+  fetches every enrolled reviewer's pairs from the reservation store and
+  reads R and T/gradings/, and prints {"trial_version", "clean",
+  "non_terminal": [{"pair_key", "child", "disposition", "deadline",
+  "past_deadline"}], "runs": [{"grading_id", "packet", "target",
+  "dispatch_index", "status", "reason"?, "recoverable", "lost"?}],
+  "ungraded": [{"grading_id", "packet", "target", "dispatch_index",
+  "label", "reviewer", "arm"}], "no_input": [{"grading_id", "target",
+  "reason"}], "counts": {reviewer: {"diff"|"repo": {"non_terminal",
+  "missing", "lost", "ungraded", "no_input"}}}, "unattributed_ungraded",
+  "bad_gradings", "skipped_lines"}. `runs` holds every run whose state is
+  missing or invalid, a manifest's run with no row at all included (its
+  reason "no row": the grader died before its append). A run is
+  `recoverable` when its manifest, its packet file with the manifest's
+  digest and its capture all exist; otherwise `lost` says which is gone,
+  and that grade is recorded loss. `ungraded` lists, for each graded run,
+  each label in its manifest's labels_with_findings that no verdict row of
+  the run names in `sources` (a verdict naming it beside another label is a
+  documented duplicate). no-input runs are operational failures, listed
+  apart and not loss. Counts go by reviewer and arm: a child by its own
+  arm; the base packet counts against every enrolled reviewer's diff arm, a
+  swap against its target's repo arm, and an ungraded label against its
+  reviewer's arm in that packet (a label of no enrolled reviewer counts
+  only in unattributed_ungraded). `skipped_lines` counts lines of R that
+  are not a row (a torn last line). Exit 0 when nothing is non-terminal,
+  missing, lost or ungraded and every grading dir has a readable manifest,
+  1 otherwise, 2 on error, an unset or unreadable store included.
+- `recover` (owner-run) re-runs, through `grade`'s own path, the missing
+  and invalid runs of every grading (`--all`) or of the gradings whose
+  pair_keys name one pair, spelled HOST/RUN_ID/REVIEWER (the trial_version
+  is the protocol's). Each run is sent its stored packet bytes, checked
+  against the manifest's sha256, under the original grading_id and seed,
+  against a fresh `--purpose grader` export of the manifest's capture; no
+  child is waited on, and the grading deadline applies. A run that is not
+  recoverable (as in `audit`) is not run. Prints {"gradings": [ids],
+  "runs": [{"grading_id", "packet", "target", "dispatch_index", "status":
+  "graded"|"missing"|"invalid"|"lost", "reason"?}], "purged_captures",
+  "purged_packets", "bad_gradings", "skipped_lines", "purge_errors"?:
+  [{"grading_id", "error"}], "error"?}. A grading dir whose manifest is
+  unreadable or malformed is listed in `bad_gradings` and never re-run. A
+  graded run that left a label ungraded is recorded loss `recover` cannot
+  repair. A grading complete after its recovery is purged as
+  by `purge`; a purge failure is listed in `purge_errors` and does not
+  change the exit code. Exit 0 when every selected run is
+  now graded (nothing to do included), 1 when any is not or was lost, 2 on
+  error, a failed append included.
+- `purge` (owner-run) deletes repo content the trial no longer needs. A
+  grading is complete when every dispatched run's state is graded (no-input
+  runs do not block). For each complete grading it deletes T/gradings/
+  <id>/packets/, and its capture once every grading naming that capture is
+  complete. It then deletes every capture created more than the recovery
+  window ago (snapshot_policy.capture_recovery_window_days, else
+  co-review-snapshot.py's RETENTION_DAYS; by `created_at`) whatever its
+  grades, which turns them into recorded loss, and the packets/ of every
+  grading whose capture is gone. A manifest is never deleted: it holds no
+  repo content. Captures go through co-review-snapshot.py's own purge
+  (`purge_one`, `purge_captures`). Prints {"purged_captures": [{"capture",
+  "why": "complete"|"expired"}], "purged_packets": [ids], "kept_captures":
+  [{"capture", "why": "grades missing"|"no grading"}],
+  "window_days", "bad_gradings", "skipped_lines", "errors"?}. Exit 0, 1 when
+  an item could not be purged, 2 on error.
+- `gate` and the detached `launch` also run an opportunistic purge: expired
+  captures and the packets of gradings whose capture is gone, and nothing
+  else. It reads no rows, prints nothing, and any failure is ignored, so it
+  never changes their output or exit code.
 - `reserve` reserves the pair (trial_version, host, run_id, reviewer) in the
   reservation store (co-review-trial/store.py holds its layout), host being
   $CO_REVIEW_HOST or the hostname. It needs the reviewer enrolled,
@@ -204,8 +290,9 @@ pinned to a sha256 hex digest, or null until the protocol is frozen.
 
 This file is the one home of the record layout. Everything lives under
 T = $HOME/.claude/co-review-trial/, resolved at call time. Nothing here reads
-$HOME/.claude/co-review/, the ordinary ledger: the trial keeps its records
-apart so they cannot distort the historical reviewer scores.
+$HOME/.claude/co-review/ but R, and only the owner-run `audit`, `recover`
+and `purge` read that: the trial keeps its records apart so they cannot
+distort the historical reviewer scores.
 
 - T/consent.json — operator consent per provider and repo:
   {"<owner>/<repo>": ["codex", "agy"]}. Malformed is an error. `gate` needs
@@ -245,6 +332,22 @@ apart so they cannot distort the historical reviewer scores.
 - T/children/ — the launcher's per-child workspaces, one random 0700
   directory each, removed when the run ends; the directory itself is 0300,
   so a child cannot list it to find its sibling's.
+- T/gradings/<grading_id>/manifest.json — the grading record `grade` writes
+  before any grader starts, metadata only, kept forever:
+  {"schema": 1, "trial_version", "host", "run_id", "grading_id", "seed",
+  "capture", "created_at", "base_matches_live", "diff_no_output",
+  "enrolled": [{"reviewer", "label", "pair_key"}], "runs":
+  [{"dispatch_index", "packet", "target", "sha256", "labels",
+  "labels_with_findings", "contexts": {label: "diff"|"repo"|null}}]}.
+  `runs` lists the dispatched runs (no-input runs are only in R); `labels`
+  is the packet's labels in position order, `labels_with_findings` those
+  whose findings section is not "(none)", and `sha256` the packet's bytes.
+  Dirs 0700, files 0600.
+- T/gradings/<grading_id>/packets/<dispatch_index>.in — each dispatched
+  packet's exact bytes, what `recover` resends. They hold repo content, so
+  they are purged with the capture.
+- Captures live in co-review-snapshot.py's store
+  ($CO_REVIEW_TRIAL_HOME/captures, else T/captures); see that script.
 - T/verification/<reviewer>.json — per-host CLI verification, written
   atomically by co-review-trial-verify.py only when every check passes (a
   failing run removes it): {"trial_version": ..., "reviewer": ...,
@@ -347,6 +450,15 @@ assert _ARMS_SPEC is not None and _ARMS_SPEC.loader is not None
 arms = importlib.util.module_from_spec(_ARMS_SPEC)
 sys.modules[_ARMS_SPEC.name] = arms
 _ARMS_SPEC.loader.exec_module(arms)
+
+_ACCOUNTING_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_accounting",
+    Path(__file__).resolve().parent / "co-review-trial" / "accounting.py",
+)
+assert _ACCOUNTING_SPEC is not None and _ACCOUNTING_SPEC.loader is not None
+accounting = importlib.util.module_from_spec(_ACCOUNTING_SPEC)
+sys.modules[_ACCOUNTING_SPEC.name] = accounting
+_ACCOUNTING_SPEC.loader.exec_module(accounting)
 
 # Each enrolled reviewer's arm builders, {"diff": Builder, "repo": Builder}
 # (launcher.Builder), from co-review-trial/arms.py (#1766). `launch` refuses
@@ -646,6 +758,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
             f"reviewer {args.reviewer!r} is not enrolled in {proto['trial_version']}"
         )
     missing = gate_missing(args.reviewer, proto, PLUGIN_ROOT)
+    opportunistic_purge(proto)
     emit(
         {
             "reviewer": args.reviewer,
@@ -1213,6 +1326,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             exporter=exporter,
             review_input=review_input,
         )
+        opportunistic_purge(proto)
     finally:
         if role == "detached":
             os._exit(0)
@@ -1323,6 +1437,148 @@ def cmd_grade(args: argparse.Namespace) -> int:
     return code
 
 
+# --- audit, recover, purge (owner-run) -----------------------------------------
+
+
+def now_s() -> float:
+    """The clock purge and audit read; tests replace it."""
+    return time.time()
+
+
+def opportunistic_purge(proto: Dict[str, Any]) -> None:
+    """Purge expired captures and their gradings' packets. Run by `gate` and
+    `launch`; it reads no rows, prints nothing, and no failure of it may
+    change their output or exit code."""
+    try:
+        accounting.purge_expired(
+            grade.gradings_root(),
+            grade.captures_store(),
+            now_s(),
+            accounting.window_days(proto),
+        )
+    except Exception:
+        pass
+
+
+def load_accounts(proto: Dict[str, Any]) -> Any:
+    """The folded rows file and the grading manifests; TrialError when the
+    rows file cannot be read."""
+    path = grade.rows_path()
+    try:
+        rows, skipped = accounting.read_rows(path)
+    except OSError as exc:
+        raise TrialError(f"{path}: unreadable: {exc}")
+    folded = accounting.fold_rows(rows, proto["trial_version"], skipped)
+    try:
+        manifests, bad = grade.read_manifests(grade.gradings_root())
+    except OSError as exc:
+        raise TrialError(f"{grade.gradings_root()}: unreadable: {exc}")
+    return folded, manifests, bad
+
+
+def store_pairs(proto: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """Every pair of this trial, by reviewer, from a live fetch of the store.
+    TrialError when the store is unset or cannot be read: an audit must never
+    report clean on a store it could not see."""
+    remote = get(proto, "reservation_store", "remote")
+    if not isinstance(remote, str) or not remote:
+        raise TrialError("the protocol has no reservation_store.remote")
+    gs = store.GitStore(state_root(), remote)
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for reviewer in proto["reviewers"]:
+        try:
+            out[reviewer] = store.list_pairs(
+                gs.events(proto["trial_version"], reviewer)
+            )
+        except (store.StoreError, OSError) as exc:
+            raise TrialError(f"reservation store ({reviewer}): {exc}")
+    return out
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    pairs = store_pairs(proto)
+    folded, manifests, bad = load_accounts(proto)
+    result, code = accounting.audit(
+        proto,
+        pairs,
+        folded,
+        manifests,
+        bad,
+        grade.gradings_root(),
+        grade.captures_store(),
+        now_s(),
+        store.TERMINAL,
+    )
+    emit(result)
+    return code
+
+
+def cmd_recover(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    pair = None
+    if args.pair is not None:
+        try:
+            host, run_id, reviewer = accounting.parse_pair(args.pair)
+            store.make_pair_key(proto["trial_version"], host, run_id, reviewer)
+        except (ValueError, store.StoreError) as exc:
+            raise TrialError(str(exc))
+        pair = (host, run_id, reviewer)
+    lease_seconds = get(proto, "snapshot_policy", "export_lease_seconds")
+    if type(lease_seconds) is not int or lease_seconds <= 0:
+        raise TrialError("the protocol has no snapshot_policy.export_lease_seconds")
+    folded, manifests, bad = load_accounts(proto)
+
+    def recover_fn(manifest, packets, indices, capture):
+        exporter = launcher.SnapshotExporter(capture, lease_seconds, purpose="grader")
+        try:
+            return grade.recover_grading(
+                manifest,
+                packets,
+                indices,
+                proto,
+                exporter,
+                PLUGIN_ROOT,
+                # Looked up per call, so tests can swap the grader in.
+                builder=grade.default_grader_command,
+            )
+        except grade.GradeError as exc:
+            return {"runs": [], "error": str(exc)}, 2
+
+    def reread():
+        return load_accounts(proto)[0]
+
+    result, code = accounting.recover(
+        proto,
+        folded,
+        manifests,
+        grade.gradings_root(),
+        grade.captures_store(),
+        pair,
+        recover_fn,
+        reread,
+        bad,
+    )
+    emit(result)
+    return code
+
+
+def cmd_purge(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    folded, manifests, bad = load_accounts(proto)
+    result, code = accounting.purge(
+        proto,
+        folded,
+        manifests,
+        bad,
+        grade.gradings_root(),
+        grade.captures_store(),
+        now_s(),
+    )
+    emit(result)
+    return code
+
+
 def emit(obj: Dict[str, Any]) -> None:
     print(json.dumps(obj, separators=(",", ":")))
 
@@ -1384,6 +1640,18 @@ def build_parser() -> Parser:
     p = sub.add_parser("grade", help="grade an enrolled review's packets")
     p.add_argument("--run-dir", required=True, type=Path, help="holds grade.json")
     p.set_defaults(func=cmd_grade)
+
+    p = sub.add_parser("audit", help="list unfinished children and grades")
+    p.set_defaults(func=cmd_audit)
+
+    p = sub.add_parser("recover", help="re-run missing grading runs")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--pair", help="<host>/<run_id>/<reviewer>")
+    which.add_argument("--all", action="store_true")
+    p.set_defaults(func=cmd_recover)
+
+    p = sub.add_parser("purge", help="purge graded and expired captures")
+    p.set_defaults(func=cmd_purge)
 
     p = sub.add_parser("keygen", help="write a new launch-slot key")
     p.set_defaults(func=cmd_keygen)
