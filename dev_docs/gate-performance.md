@@ -78,7 +78,7 @@ resharding has to keep them:
   git-mutating fixtures, some deliberately in a dir that is not its own repo, so
   git walks upward and can reach the caller's. Search for
   `# --- Caller-repo safety snapshot` in the prelude and
-  `# --- PRE-618 caller-repo integrity assertion` in the epilogue. Per-part
+  `caller-repo integrity assertion` in the epilogue. Per-part
   detection is _at least_ as strong as a whole-suite version. Be careful about
   the attribution claim, though: the parts run concurrently, so a persistent
   escape fails every part whose epilogue runs after it. That narrows the

@@ -165,6 +165,7 @@ DEV_FILES=(
   scripts/build-copilot-instructions.py
   scripts/bump-version.py
   scripts/check-cache.py
+  scripts/check-prose-refs.py
   scripts/check-select.py
   scripts/check-timings.py
   scripts/eval-triage.py

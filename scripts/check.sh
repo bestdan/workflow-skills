@@ -297,6 +297,9 @@ run dprint check --incremental=false
 run claude plugin validate . --strict
 run uv run scripts/validate.py
 run scripts/dev-docs-layout.sh
+# PR, issue and ticket references in convention prose; reads the tracked .md
+# files and scripts/prose-refs-allow.txt, so it runs in every mode.
+run python3 scripts/check-prose-refs.py
 run scripts/typecheck.sh
 run scripts/lint-python.sh
 if [[ "$docs_only" == 1 ]]; then

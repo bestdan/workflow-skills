@@ -11,8 +11,7 @@ instead of the tracker.
 This doc records why the command is shaped the way it is. How it runs — the
 arguments, the record schema, the report sections, the apply steps — is
 [`commands/garden-backlog.md`](../commands/garden-backlog.md), and this doc
-does not repeat it. It graduates the design from milestone
-[#21](https://github.com/bestdan/workflow-skills/milestone/21).
+does not repeat it.
 
 The motivating case was a product team's Jira backlog: about 400 open tickets
 on 2026-11-12, 283 with no Story Points and 308 at the default priority with no
