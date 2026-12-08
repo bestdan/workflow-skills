@@ -115,6 +115,22 @@ Two rules follow, and the second holds whatever the file is named:
   missing its `REVIEW_COMPLETE` line while the dispatch is running is a
   reviewer still at work, not a failed one.
 
+The output file needs the same care, and `coreview-reviewer-gate.py classify`
+enforces it from the stamp file (`--stamps`). Capture to
+`<INPUT>.<run_id>.out`, never a fixed path: a dispatch's redirect opens the
+file only when the reviewer starts, after the input lock, so until then a
+fixed path holds an earlier run's complete review. The symptom is a reviewer
+whose findings name files the diff never touches, read while its dispatch was
+still waiting, with its real review landing in the same file minutes later.
+`classify` prints `pending` while the stamp file lacks its closing line, and
+`stale` when the output was last written before the opening stamp.
+
+The duplicate skip stays. The ledger is append-only and synced between
+machines as plain rows, so a "replace this run" write would need a delete that
+every copy honours, and the dedup on `(host, run_id)` is what makes a retried
+record safe. The fix is to never write the wrong record: classify before
+recording, and record nothing for a reviewer still `pending`.
+
 ## The three input files
 
 Write them with the Write tool under

@@ -28,14 +28,32 @@ The probe binaries run directly, with no `timeout` wrapper, so a missing
 wrapper can never read as a failed login. Each is bounded by PROBE_TIMEOUT_S.
 agy and devin need network: run `pre` unsandboxed.
 
-`classify <agent> --output <file>` reads a finished dispatch's captured output
-and prints one line:
+`classify <agent> --output <file> --stamps <file>` reads a finished dispatch's
+captured output and prints one line:
 
     DISPOSITION: ran agent=<agent> verdict=PASS|FINDINGS
     DISPOSITION: ran agent=<agent> verdict=missing
     DISPOSITION: failed agent=<agent> class=auth|error reason=<text>
+    DISPOSITION: pending agent=<agent> reason=<text>
+    DISPOSITION: stale agent=<agent> reason=<text>
 
-Exit 0 is ran, 1 is failed. When the output holds a line that is exactly
+Exit 0 is ran, 1 is failed, 3 is pending or stale.
+
+`--stamps` is the dispatch's own stamp file, `<INPUT>.<run_id>.time`. Before
+the output is read, it must prove the output belongs to this dispatch:
+
+  pending  The stamp file has no closing line yet, so the dispatch is still
+           running. Wait for its own task to finish, then classify again.
+  stale    The output was last written before the dispatch's opening stamp,
+           so this dispatch never wrote it: it is an earlier run's leftover at
+           a reused path. Never send it to the reconciler. If the dispatch has
+           finished, the reviewer produced nothing for this run.
+
+Neither is a verdict on the reviewer, so neither may be recorded as one. A
+reviewer captured to `<INPUT>.<run_id>.out` cannot go stale, because no other
+run writes that name; the check exists for a path that was reused anyway.
+
+When the output holds a line that is exactly
 `</stdin>`, codex's echo of its prompt ends there and only what follows is
 read. The rules, in order:
 
@@ -56,11 +74,11 @@ read. The rules, in order:
   6. Anything else, empty output included, means failed (class=error).
 
 Call `classify` only after the dispatch itself has finished (its Bash call
-returned, or its background task completed). Output read while the reviewer is
-still writing has no verdict line yet and classifies as failed. A dispatch
-killed at its time bound is `timed-out`; do not classify it.
+returned, or its background task completed). A stamp file with its closing
+line is the floor `classify` enforces, not a substitute for that wait. A
+dispatch killed at its time bound is `timed-out`; do not classify it.
 
-Exit 2 is a usage error, or an output file that cannot be read.
+Exit 2 is a usage error, or an output or stamp file that cannot be read.
 """
 
 import argparse
@@ -242,6 +260,36 @@ def classify(text: str) -> Tuple[bool, str]:
     return False, "class=error reason=no REVIEW_COMPLETE line and no findings"
 
 
+def provenance(stamps: str, output: Path) -> Optional[Tuple[str, str]]:
+    """(disposition, reason) when the output is not this dispatch's, else None.
+
+    `stamps` is the stamp file's text: the opening `date +%s` line, then the
+    closing one once the dispatch has ended. Raises ValueError when the
+    opening line is not an integer, and OSError when a finished dispatch left
+    no output file.
+    """
+    lines = [line.strip() for line in stamps.splitlines() if line.strip()]
+    if not lines:
+        raise ValueError("stamp file is empty")
+    start = int(lines[0])
+    if len(lines) < 2:
+        # Checked before the output exists: a reviewer still waiting on the
+        # input lock has not opened its capture file yet.
+        return (
+            "pending",
+            "the dispatch has not written its closing stamp; "
+            "wait for its own task to finish",
+        )
+    written = int(output.stat().st_mtime)
+    if written < start:
+        return (
+            "stale",
+            f"output last written at {written}, before this dispatch began at "
+            f"{start}; it is an earlier run's leftover",
+        )
+    return None
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -250,6 +298,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     cls = sub.add_parser("classify", help="classify a finished dispatch's output")
     cls.add_argument("agent")
     cls.add_argument("--output", required=True, help="the captured output file")
+    cls.add_argument(
+        "--stamps",
+        required=True,
+        help="the dispatch's own stamp file, <INPUT>.<run_id>.time",
+    )
     args = ap.parse_args(argv)
 
     if args.cmd == "pre":
@@ -261,7 +314,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     try:
-        text = Path(args.output).read_bytes().decode("utf-8", "replace")
+        stamps = Path(args.stamps).read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        print(f"coreview-reviewer-gate: cannot read stamps: {exc}", file=sys.stderr)
+        return 2
+    output = Path(args.output)
+    try:
+        not_ours = provenance(stamps, output)
+    except ValueError as exc:
+        print(f"coreview-reviewer-gate: bad stamp file: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"coreview-reviewer-gate: cannot read output: {exc}", file=sys.stderr)
+        return 2
+    if not_ours is not None:
+        state, reason = not_ours
+        print(f"DISPOSITION: {state} agent={args.agent} reason={reason}")
+        return 3
+    try:
+        text = output.read_bytes().decode("utf-8", "replace")
     except OSError as exc:
         print(f"coreview-reviewer-gate: cannot read output: {exc}", file=sys.stderr)
         return 2

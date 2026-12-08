@@ -47,7 +47,7 @@ requested (`AWAIT_REVIEW: not-requested`). A skip costs nothing by itself, but
 it does not count towards the two. **A failure** is a reviewer that was
 dispatched and did not finish: it timed out (a CLI reviewer at its 15-minute
 bound, a bot at its 20-minute one), or `classify` printed
-`DISPOSITION: failed class=error`. Any failure makes the status `failure`, even when two others ran.
+`DISPOSITION: failed class=error`, or `DISPOSITION: stale` once its dispatch had finished. Any failure makes the status `failure`, even when two others ran.
 
 This is a status rule only. The ledger still records a `class=auth`
 failure as `failed` ([`recording.md`](recording.md)), because there the question

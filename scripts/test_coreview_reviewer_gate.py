@@ -129,19 +129,49 @@ class Gate(unittest.TestCase):
 
 
 class Classify(unittest.TestCase):
-    def classify(self, text: str, agent: str = "codex") -> tuple[int, str]:
-        with tempfile.NamedTemporaryFile("w", suffix=".out", delete=False) as f:
-            f.write(text)
-        try:
-            done = subprocess.run(
-                [sys.executable, str(SCRIPT), "classify", agent, "--output", f.name],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        finally:
-            os.unlink(f.name)
-        return done.returncode, done.stdout.strip()
+    # A finished dispatch: opened at START, closed at END, output written
+    # between the two.
+    START, END = 1_800_000_000, 1_800_000_090
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.output = self.tmp / "in.agy.run1.out"
+        self.stamps = self.tmp / "in.agy.run1.time"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def run_classify(self, agent: str = "codex") -> tuple[int, str, str]:
+        done = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "classify",
+                agent,
+                "--output",
+                str(self.output),
+                "--stamps",
+                str(self.stamps),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return done.returncode, done.stdout.strip(), done.stderr
+
+    def classify(
+        self,
+        text: str,
+        agent: str = "codex",
+        stamps: str = f"{START}\n{END}\n",
+        written: int = START + 45,
+    ) -> tuple[int, str]:
+        self.output.write_text(text)
+        os.utime(self.output, (written, written))
+        self.stamps.write_text(stamps)
+        rc, out, _ = self.run_classify(agent)
+        return rc, out
 
     def test_sentinel_means_ran_and_the_last_verdict_wins(self) -> None:
         rc, out = self.classify("a.py:3 bug\nREVIEW_COMPLETE: FINDINGS\n")
@@ -299,20 +329,54 @@ class Classify(unittest.TestCase):
         )
 
     def test_unreadable_output_is_a_usage_error(self) -> None:
-        done = subprocess.run(
-            [
-                sys.executable,
-                str(SCRIPT),
-                "classify",
-                "codex",
-                "--output",
-                "/nonexistent/x",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
+        self.stamps.write_text(f"{self.START}\n{self.END}\n")
+        rc, _, err = self.run_classify()
+        self.assertEqual(rc, 2)
+        self.assertIn("cannot read output", err)
+
+    def test_unreadable_or_empty_stamps_are_a_usage_error(self) -> None:
+        self.output.write_text("REVIEW_COMPLETE: PASS\n")
+        self.assertEqual(self.run_classify()[0], 2)
+        for bad in ("", "not-a-time\n"):
+            self.stamps.write_text(bad)
+            self.assertEqual(self.run_classify()[0], 2, repr(bad))
+
+    def test_an_earlier_runs_output_at_a_reused_path_is_stale(self) -> None:
+        # 2026-12-08: agy's capture file still held a previous session's
+        # complete review of another diff while this dispatch waited on the
+        # input lock. Its verdict line must not read as this run's review.
+        rc, out = self.classify(
+            "scripts/old.py:3 bug\nREVIEW_COMPLETE: FINDINGS\n",
+            "agy",
+            written=self.START - 600,
         )
-        self.assertEqual(done.returncode, 2)
+        self.assertEqual(rc, 3, out)
+        self.assertTrue(out.startswith("DISPOSITION: stale agent=agy reason="), out)
+
+    def test_a_dispatch_without_its_closing_stamp_is_pending(self) -> None:
+        # The same incident read early: the opening stamp alone means the
+        # dispatch has not ended, whatever the output file holds.
+        for written in (self.START - 600, self.START + 5):
+            rc, out = self.classify(
+                "REVIEW_COMPLETE: FINDINGS\n",
+                "agy",
+                stamps=f"{self.START}\n",
+                written=written,
+            )
+            self.assertEqual(rc, 3, out)
+            self.assertTrue(out.startswith("DISPOSITION: pending agent=agy"), out)
+
+    def test_pending_needs_no_output_file_yet(self) -> None:
+        # A reviewer still waiting on the input lock has not opened its
+        # capture file, which is not a usage error.
+        self.stamps.write_text(f"{self.START}\n")
+        rc, out, _ = self.run_classify("agy")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("DISPOSITION: pending", out)
+
+    def test_output_written_in_the_opening_second_is_fresh(self) -> None:
+        rc, out = self.classify("REVIEW_COMPLETE: PASS\n", written=self.START)
+        self.assertEqual((rc, out), (0, "DISPOSITION: ran agent=codex verdict=PASS"))
 
 
 if __name__ == "__main__":
