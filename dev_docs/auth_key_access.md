@@ -55,7 +55,7 @@ inherited `$..._REF` silently suppressed the operator's configured resolver.
 Rung 0 is numbered from zero because it is not something the helper sees: it is a config
 value the **agent** bridges into the environment, so an inherited `$<NAME>` (rung 1) is
 what the helper actually reads. Rung 3 is read by the helper rather than bridged because a
-missed bridge is indistinguishable from a keyless host (#1426).
+missed bridge is indistinguishable from a keyless host.
 
 A consumer **may** also read an [operator key file](#three-shapes-and-which-to-pick)
 between rungs 1 and 2 — the same raw secret as rung 0, kept outside every checkout and

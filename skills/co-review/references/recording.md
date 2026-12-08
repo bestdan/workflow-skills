@@ -5,7 +5,7 @@ run appends one run record and its graded findings to the reviewer ledger,
 `~/.claude/co-review/findings.jsonl`, through
 [`scripts/co-review-record.py`](../../../scripts/co-review-record.py). The
 design, and why each rule below exists, is
-[`dev_docs/reviewer-quality-score-design.md`](../../../dev_docs/reviewer-quality-score-design.md).
+[`dev_docs/designs/2026-07-14-reviewer-quality-score.md`](../../../dev_docs/designs/2026-07-14-reviewer-quality-score.md).
 
 Three rules hold throughout:
 

@@ -1,7 +1,13 @@
+---
+created: 2026-07-14
+question: "Is the first draft of the reviewer quality score design sound enough to implement?"
+feeds: ../designs/2026-07-14-reviewer-quality-score.md
+---
+
 # Architectural review: Reviewer quality score
 
 > **This reviews the first draft (2026-07-14) of
-> [`reviewer-quality-score-design.md`](reviewer-quality-score-design.md), not
+> [`2026-07-14-reviewer-quality-score.md`](../designs/2026-07-14-reviewer-quality-score.md), not
 > the current one.** Every finding below has since been answered in the design,
 > some by adopting the fix and some by declining it with a reason (prompt
 > hashes and CLI versions, for example). Its verdict and its line anchors refer

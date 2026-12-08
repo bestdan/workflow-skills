@@ -59,8 +59,7 @@ things deliberately _not_ built.
   repo-pr's claim-PR markers) rather than a shared claim skill. Only two verbs
   reference claim logic today, so abstracting it now would guess at a shape a
   third caller might not fit — the rule of three: don't extract a shared
-  abstraction until a third consumer shows up. A future shared claim skill, once
-  a third claim-referencing verb exists, is tracked as PRE-467.
+  abstraction until a third consumer shows up.
 - **A gh-issue source is a milestone or a label query, and it only narrows.**
   A milestone is the gh-issue handler's grouping container, the one `/push-plan`
   pushes a plan into, so it is the natural run boundary. A label query covers
@@ -81,7 +80,7 @@ things deliberately _not_ built.
   this prevents `gh-issue-pr-sync.yml` from setting `status:4_needs_review`
   before co-review completes. A readiness failure parks an auto-pilot task and
   leaves the tracker at `started`.
-- **The less-Claude profile rides the existing loop (CAO, PRs #224–#228).** To
+- **The less-Claude profile rides the existing loop (CAO).** To
   spend less Claude quota, a run can send each task's implementation to a CAO
   worker (Codex or Antigravity through `scripts/cao-coder.sh`) and turn
   co-review down. That is a run profile, not a second delivery loop: the CAO

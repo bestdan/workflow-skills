@@ -4,9 +4,8 @@ The `local-review` skill is the plugin's human-in-the-loop review surface: a
 local, stdlib-only web server renders a GitHub-style split diff, the user
 leaves inline line comments in their browser, and the submitted
 round lands in a JSON file the agent acts on. `/co-review` is agents reading a
-diff; `local-review` is the human reading it. This doc is the durable record of
-the port (PRs #369–#376, 2026-08-18); the plan scaffolding that produced it has
-been deleted per the repo's plan lifecycle.
+diff; `local-review` is the human reading it. This doc holds the skill's
+design and the contracts its code keeps.
 
 ## Provenance — why the code looks the way it does
 
@@ -57,7 +56,7 @@ history that anchored every hardening change to a small diff.
    attributes. Routes live under a per-launch token (below).
 5. **Hand off** — `/submit` writes `--out` atomically; the agent polls that
    file and posts any GitHub-flagged comments itself. The server holds no
-   GitHub write capability (#381).
+   GitHub write capability.
 
 ## View modes
 
@@ -77,8 +76,8 @@ buildable. `describe()` is a pure token-tree → description-tree function with
 no DOM, which is what makes the security property testable under bare `node`;
 `materialize()` adds no logic. Comments anchor to leaf blocks — a list item, a
 table row — and carry `kind: "block"` with `endLine`. A **labelled** fence is
-highlighted through the same structural token-tree path the diff view uses
-(#385); an unlabelled or unknown-labelled one renders plain rather than reach
+highlighted through the same structural token-tree path the diff view uses;
+an unlabelled or unknown-labelled one renders plain rather than reach
 `highlightAuto`, which would run all 36 vendored grammars over a body a fork
 PR chooses — 2.7s of synchronous work for 512 KiB, against 248ms for the same
 body labelled. A per-fence size cap would not fix that, because the cost is
@@ -95,7 +94,7 @@ draws. The fence stays one comment target, and its
 source is a toggle away. The source opens by default when it carries `%%`
 comments or `accTitle`/`accDescr` text, which the drawing would hide. If Pele
 is missing or fails, the fence renders as plain code. The server sends
-`Referrer-Policy: no-referrer` because the token is in the URL (see #386), and
+`Referrer-Policy: no-referrer` because the token can be in the URL, and
 the whole design including eight corrections to its first draft is in
 [`designs/2026-08-20-local-review-markdown-preview.md`](designs/2026-08-20-local-review-markdown-preview.md).
 
@@ -194,8 +193,8 @@ Only an explicit `--out` with no `--once` keeps the server alive.
   shape; threads mode adds `round`, per-comment `id`, the full-state
   `threads` array, and `finished` — see Round protocol below.
 - **Submission slot:** concurrent `/submit`s get 409; the slot releases before
-  the response on a stay-alive server (CI caught the after-response release as
-  a spurious sequential 409 — PR #374), and a completed `--once` submission
+  the response on a stay-alive server (releasing it after the response makes a
+  sequential submit read a spurious 409), and a completed `--once` submission
   keeps it.
 
 ### Round protocol (threads mode)
@@ -241,7 +240,7 @@ write. The **Comment on GitHub** button now only records `github: true`; the
 agent reads that and posts, where the write appears in the transcript and can be
 interrupted. `scripts/test-local-review.sh` asserts the absence rather than
 trusting it: a `gh` stand-in logs every invocation during a real PR-mode submit
-of a flagged comment, and the log must contain no write. Issue #381.
+of a flagged comment, and the log must contain no write.
 
 The remaining defences, for the file write and for reads: every route mounts
 under a path segment of four `secrets.choice()`-drawn words
@@ -253,7 +252,7 @@ arbitrary `*.localhost` origin (e.g. `evil.localhost`) is still rejected — and
 `[\w.\-]+\.js` fullmatch blocks traversal. The token is per-launch; showing it
 to the user is fine — it dies with the server.
 
-**The token leaves the URL after the first hit (#386).** A `GET /<token>/`
+**The token leaves the URL after the first hit.** A `GET /<token>/`
 302s to `/`, setting a `HttpOnly`, `SameSite=Strict` session cookie named
 `local_review_<port>=<token>` and stripping the token from `Location`. The
 browser then rests on the bare `/`, so history and `Referer` no longer
@@ -279,8 +278,8 @@ those services are the user's own, and the token dies with the server. There
 is no fix to reach for: cookies have no port scope, and a `__Host-` prefix
 would require `Secure`, hence HTTPS.
 
-**The page no longer parses attacker-derived HTML anywhere (#385).** It used to
-in one place: highlight.js was asked for an HTML string and the result was
+**The page parses no attacker-derived HTML anywhere.** It used to in one
+place: highlight.js was asked for an HTML string and the result was
 assigned to a diff cell's `innerHTML`. hljs escapes its input, so this was
 believed safe — but the belief rested on a vendored escaper being correct over
 content a fork PR chooses, not on a structural property. The same

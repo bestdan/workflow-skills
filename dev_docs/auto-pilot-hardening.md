@@ -12,8 +12,8 @@ It exists because the first fully detached run (findings recorded in
 succeeded only after three fatal spawn bugs were hand-patched at launch and five
 judgment calls were made live. Everything below is the graduated form of that
 backlog: the design a new dev should be able to follow without reading the run
-log. Finding numbers (`#N`) refer to that findings doc; task/PR numbers refer to
-the hardening plan that implemented them.
+log. Which finding each rule answers, and which task shipped it, is in
+[`research/2026-12-07-auto-pilot-hardening-delivery.md`](research/2026-12-07-auto-pilot-hardening-delivery.md).
 
 ## The jail
 
@@ -32,7 +32,7 @@ confined to the run/worker worktrees plus `$TMPDIR`, and egress is an explicit
 allowlist. Everything else in the profile is a **coarse guard**, not a
 containment boundary — a distinction the first run forced into the open.
 
-**Exec breadth is coarse on purpose (#3).** Seatbelt's `process-exec` is
+**Exec breadth is coarse on purpose.** Seatbelt's `process-exec` is
 strictly allowlisted, and a real workload shells out to dozens of coreutils,
 `git`-core helpers, `uv`→python, `node`, and the coders. An allowlist of
 individual resolved binaries is both unusable (the check harness and the coders
@@ -51,7 +51,7 @@ targeted `(deny mach-lookup (global-name "com.apple.xpc.launchd") (global-name
 submission binaries, so the coarse exec grant never becomes a confused-deputy
 escape.
 
-**Credential stores cannot be read-only (#5).** The design originally mounted
+**Credential stores cannot be read-only.** The design originally mounted
 `~/.claude`, `~/.config/gh`, and `~/.codex` read-only. That breaks a real run:
 a long orchestrator and its coders _write_ their own state there (sessions,
 todos, rollouts, caches). The resolution is to split the **credential file**
@@ -67,14 +67,14 @@ would still be writable.
 The jail denies `execve` of the repo's own `#!/usr/bin/env bash`
 scripts-under-test: `bad interpreter: Operation not permitted`, exit 126. The
 project's check harness is `scripts/check.sh` → `bash scripts/test-*.sh`, so
-**the run's stated definition of done cannot pass inside the jail** (#4). This
+**the run's stated definition of done cannot pass inside the jail**. This
 is not a code defect and not a flaky test: it reproduces identically on pristine
 `main`, regardless of the diff. It is environmental, and any run that treats a
 126 from a `test-*.sh` gate as a real failure will chase a ghost. Nested
 `sandbox-exec` (`codex --sandbox workspace-write`, and the spawn harness's own
-confinement smoke) compounds it — nesting does not compose (#6).
+confinement smoke) compounds it — nesting does not compose.
 
-The fix (task_4 / PR #172) is a **verify broker**: verify runs _outside_ the
+The fix is a **verify broker**: verify runs _outside_ the
 jail. A sandboxed process's children inherit its profile, so the jailed
 orchestrator cannot simply spawn an un-jailed verifier; the broker is therefore
 a **separate, un-jailed `launchd` job** that polls a sentinel directory:
@@ -132,9 +132,7 @@ and refusing mutable dependencies. Until then, treat a brokered `check.sh` resul
 as convenience, not as containment, and keep the human's own out-of-jail re-run as
 the real gate. This is tracked, not settled.
 
-**The degradation protocol (what runs did before the broker existed).** Every
-hardening task in this very plan shipped under it, and it remains the fallback
-whenever the broker is unavailable:
+**The degradation protocol.** The fallback whenever the broker is unavailable:
 
 1. Run the content gates that _do_ execute in-jail: `dprint check`,
    `claude plugin validate . --strict`, `uv run scripts/validate.py`.
@@ -178,41 +176,39 @@ be absolute and exist, and nothing partial is ever written.
 
 Four of those details are load-bearing and were each a fatal bug:
 
-- **`--verbose` is mandatory (#1).** `claude -p --output-format stream-json`
+- **`--verbose` is mandatory.** `claude -p --output-format stream-json`
   refuses to start without it, so a launch script missing it dies before doing
   anything. The `smoke-test` must therefore run the _exact_ flag set the launch
   script uses — a reduced probe (`claude -p 'ok'` with no `--output-format`)
   green-lights an invocation shape the real run never makes.
-- **PATH must be injected (#2).** A `launchd` job runs with
+- **PATH must be injected.** A `launchd` job runs with
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. `gh`, `claude`, `codex`, `uv`, `node`
   are all invisible there, so every tool call fails command-not-found. The
   pre-flight already resolves each binary's absolute path; those dirs are fed to
   `write-launch --path`.
-- **The ordering inside `launch` is the safety property (#8).** Smoke-test auth
+- **The ordering inside `launch` is the safety property.** Smoke-test auth
   _through the wrapper_ before detaching: a dead credential must fail loudly now,
-  not silently once no human can answer. `launch` was originally unusable precisely because the
-  above two bugs forced hand-editing the script _between_ write-launch and
-  detach; folding the fixes into `write-launch` is what makes the atomic
-  subcommand usable again.
-- **The done-sentinel is written before bootout (task_8 / PR #176, #17).** A
+  not silently once no human can answer. The two fixes above live in
+  `write-launch` so that nothing has to hand-edit the script _between_
+  write-launch and detach, which would defeat the atomic subcommand.
+- **The done-sentinel is written before bootout.** A
   watcher polling for completion must never observe "job gone, no done-marker."
   `teardown --done-sentinel` writes `.auto-pilot/orchestrator.done` via
   tmp-then-rename in the sentinel's own directory (same filesystem, so the rename
   is atomic) and only then boots the job out. `status` reads that same file —
   one completion mechanism, never two.
 
-`status --label` also replaces the ad-hoc `python -c` log scraping the first run
-needed for every progress check: the orchestrator log is stream-json only, and
-`REPORT.md` lags per-event.
+Use `status --label` for every progress check rather than scraping the log: the
+orchestrator log is stream-json only, and `REPORT.md` lags per-event.
 
-**Stop hooks (#18).** A project `Stop` hook that isn't jail-compatible fires
+**Stop hooks.** A project `Stop` hook that isn't jail-compatible fires
 `stop-hook-error` on every turn-stop. It is benign — the run still succeeds — but
 it floods the log. The detached launch neutralizes incompatible Stop hooks (a
 minimal settings hook set) rather than leaving the noise to be re-diagnosed.
 
 ## The pre-flight
 
-`scripts/preflight.sh` (task_5 / PR #173, #7 and #10) collapses ~20 manual
+`scripts/preflight.sh` collapses ~20 manual
 launch steps into one call:
 `preflight.sh --source <plan|linear> --run-root <the run worktree> [--base <branch>]`.
 
@@ -261,10 +257,9 @@ logged `skip` with a `SKIP_NOTE`, not a false pass and not a blocker.
 The normal shape of an auto-pilot run is a `/plan-with-docs` plan on a working
 branch, with the run-state branch cut from it. That shape breaks several
 assumptions repo-pr's handler was written with, and the adapter now states the
-resolutions outright rather than making each run re-derive them (task_6 / PR
-#174).
+resolutions outright rather than making each run re-derive them.
 
-- **No reservation `task-claim` PR for a single-orchestrator plan run (#12).**
+- **No reservation `task-claim` PR for a single-orchestrator plan run.**
   repo-pr's claim opens a draft PR seeded by an on-branch task-file status flip —
   but a plan-source code branch bases on `main`, where the task file does not
   exist, so there is nothing to seed it with; and one serialized orchestrator has
@@ -275,14 +270,13 @@ resolutions outright rather than making each run re-derive them (task_6 / PR
   run-state branch, so the `ready → in_progress → needs_review` status flips are
   committed **on the run-state branch**, never in the code PR's diff. repo-pr's
   "task file on `main`, deleted on merge" model does not apply.
-- **Scaffolding deletion is run-level teardown, not a graph task (#13).** A plan
+- **Scaffolding deletion is run-level teardown, not a graph task.** A plan
   whose last task is "delete the `<name>_plan/` folder" cannot be executed from a
   `main`-based PR: the folder was only ever committed on the working/run-state
   branch, so a PR branched from `main` has nothing to delete. The graduate-then-
   delete cleanup belongs to run teardown on the run-state branch (and, in
   practice, to a human follow-up) — the loop must never dispatch it as a task.
-  _This doc is the "graduate" half of that cleanup._
-- **Merge bottom-up, in dependency order (#14).** The stacked-PR freeze rule and
+- **Merge bottom-up, in dependency order.** The stacked-PR freeze rule and
   the `base_sha` park guard protect against the _orchestrator_ moving a base; they
   do not protect against a _human_ merging a stacked child ahead of its parent. A
   child's diff is only correct relative to its parent's branch. `REPORT.md` must
@@ -291,16 +285,15 @@ resolutions outright rather than making each run re-derive them (task_6 / PR
 
 ## The run loop's discipline
 
-**HEAD discipline (#23).** The run worktree's HEAD must stay on the run-state
+**HEAD discipline.** The run worktree's HEAD must stay on the run-state
 branch for the whole run. Task branches descend from `main`, and `main` has no
 `.auto-pilot/` — so checking a task branch out in the run worktree makes the
 **entire run state vanish from the working tree**: `RUN.md`, `QUESTIONS.md`,
 `REPORT.md`, the log, the sentinel. It looks exactly like a catastrophic loss of
-state and it is not; it is a checkout. This bit the live run. Coders work in
+state and it is not; it is a checkout. Coders work in
 their own worker worktrees; the run worktree never changes branches.
 
-**Cross-cutting findings get a tracked task, not a decision-log entry (task_7 /
-PR #175, #15 and #16).** Two classes of co-review finding must not die in
+**Cross-cutting findings get a tracked task, not a decision-log entry.** Two classes of co-review finding must not die in
 `QUESTIONS.md`: a finding whose faithful fix spans every sibling script plus the
 canonical spec (deferring it per-task is right; losing it is not), and a real
 finding surfaced in round 2 that the 2-round co-review bound leaves unaddressed.
@@ -310,36 +303,19 @@ Linear or Jira even on a plan-source run, the egress allowlist takes the resolve
 destination via `render-settings --add-task-host` — otherwise the run's own
 settings would deny the run's own follow-up filing.
 
-**What already worked — keep it.** The `QUESTIONS.md` decision log (options /
+**Keep the loop's working parts.** The `QUESTIONS.md` decision log (options /
 call / why / reversibility) is what made an unattended run auditable. The fast
 reviewer set (codex + Claude + reconciler) kept a task at ~13 minutes; cloud
 reviewers would have dominated the window. The adversarial review pass caught
 real bugs in workers that reported green. None of the hardening above touches
 those.
 
-## Status of the work
-
-All of this hardening has **merged into `main`**, across eight code/doc tasks:
-
-- `write-launch` `--verbose` + PATH propagation and the atomic `launch`
-  (task_1 / PR #169)
-- `render-profile` `--exec-dir` / `--toolchain` (task_2 / PR #170)
-- `render-profile --cred-ro` write-scopes (task_3 / PR #177)
-- the verify broker (task_4 / PR #172)
-- `scripts/preflight.sh` (task_5 / PR #173)
-- the adapter and SKILL corrections (task_6 / PR #174)
-- the cross-cutting follow-up routing and `--add-task-host` (task_7 / PR #175)
-- `status --label` plus the done-sentinel (task_8 / PR #176)
-
-This doc — graduating the design into `dev_docs/` — is task_9. The tasks landed
-**independently**: the one chain among them (task_4 on task_1) dissolved when
-task_1 merged and GitHub retargeted #172 onto `main`, so the bottom-up merge
-rule above had no live chain left to constrain.
-
 ## See also
 
 - `dev_docs/research/2026-07-10-autopilot-detached-run-1-findings.md` — the ranked findings this doc
-  graduates; the inline `#N` citations resolve to it.
+  graduates.
+- [`research/2026-12-07-auto-pilot-hardening-delivery.md`](research/2026-12-07-auto-pilot-hardening-delivery.md)
+  — which finding each rule answers, and the task and PR that shipped it.
 - `dev_docs/research/2026-07-09-autopilot-dry-run.md` — the earlier attended dry-run, which surfaced
   the plan-source seams (handler resolution, task files off `main`, `--until`
   sizing) before the detached run hit the jail.
