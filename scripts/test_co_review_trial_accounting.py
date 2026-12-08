@@ -496,6 +496,17 @@ class Rows(unittest.TestCase):
             json.dumps(dict(good, packet="other")),
             json.dumps(dict(good, trial_version="w", status="invalid")),
             json.dumps(later),
+            # An appendix row is neither a run nor a torn line.
+            json.dumps(
+                {
+                    "trial_version": "v",
+                    "grading_id": "g",
+                    "appendix": True,
+                    "skipped": None,
+                    "file": "f",
+                    "line": 1,
+                }
+            ),
             '{"torn',
         ]
         with tempfile.TemporaryDirectory() as d:

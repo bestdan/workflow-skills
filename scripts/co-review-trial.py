@@ -218,8 +218,10 @@ working directory, an environment or a remote URL from its caller.
   recoverable (as in `audit`) is not run. Prints {"gradings": [ids],
   "runs": [{"grading_id", "packet", "target", "dispatch_index", "status":
   "graded"|"missing"|"invalid"|"lost", "reason"?}], "purged_captures",
-  "purged_packets", "skipped_lines", "error"?}. A grading complete after
-  its recovery is purged as by `purge`. Exit 0 when every selected run is
+  "purged_packets", "skipped_lines", "purge_errors"?: [{"grading_id",
+  "error"}], "error"?}. A grading complete after its recovery is purged as
+  by `purge`; a purge failure is listed in `purge_errors` and does not
+  change the exit code. Exit 0 when every selected run is
   now graded (nothing to do included), 1 when any is not or was lost, 2 on
   error, a failed append included.
 - `purge` (owner-run) deletes repo content the trial no longer needs. A

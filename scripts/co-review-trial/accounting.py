@@ -133,6 +133,10 @@ def fold_rows(rows: List[Dict[str, Any]], trial_version: str, skipped: int) -> F
     for row in rows:
         if row.get("trial_version") != trial_version:
             continue
+        # Appendix rows (grade.py's _appendix_rows) are rows, not runs: they
+        # carry no packet or status, and are not torn lines either.
+        if row.get("appendix") is True:
+            continue
         key = _row_key(row)
         if key is None:
             skipped += 1
