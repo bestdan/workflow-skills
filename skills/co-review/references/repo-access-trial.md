@@ -6,10 +6,9 @@ the user's path, whose extra high findings return as an appendix
 ([design](../../../dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md)).
 
 `<TRIAL>` is `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py"`,
-typed out in full. Each subcommand prints one JSON line, documented in that
-script's docstring. Exit 2 is `{"error"}` and never fatal. Exit 3 means
-`--max-wait` ran out (540 keeps a call inside the Bash timeout): run the
-same command again.
+typed out in full; each subcommand's JSON line is in its docstring. Exit 2
+is `{"error"}` and never fatal. Exit 3 means `--max-wait` ran out (540 keeps
+a call inside the Bash timeout): run the same command again.
 
 ## Invariants
 
@@ -23,10 +22,11 @@ same command again.
 ## Step 5: `start`, then `wait-diff`
 
 After the pre-flight gates, run `start` in place of the ordinary
-`<REVIEWER-DIFF>` write, with one `--candidate` per candidate whose gate
-passed and the ordinary writer's `<RAW>`, `--config` and `--root`. Pass one
-`--input-part` per `<CONVENTIONS>` path, in order, then any `<REQUESTS>`.
-They apply to every candidate: when candidates' requests differ, enroll one.
+`<REVIEWER-DIFF>` write: one `--candidate` per candidate whose gate passed,
+the ordinary writer's `--config`, `--root` and, in PR mode, `<RAW>`, and
+one `--input-part` per `<CONVENTIONS>` path, in order, then any
+`<REQUESTS>`. Input parts apply to every candidate: when candidates'
+requests differ, enroll one.
 
 ```bash
 <TRIAL> start --run-id <run_id> --mode <pr|local> --reviewer-diff "<REVIEWER-DIFF>" [--input-part "<CONVENTIONS path>"]... [--input-part "<REQUESTS>"] (--head <headRefOid> --raw-diff "<RAW>" | --base <merge-base>) --config "<config>" --root "<checkout>" --candidate <reviewer>
@@ -52,8 +52,9 @@ its output from the reconciler. Exit 2 → record it as failed.
 
 Paste each `output` file into the reconciler verbatim under its neutral
 label, like any other source. After recording the run, write the sources the
-reconciler got, in label order, as `[{"label", "findings", "reviewer"?}]`,
-with `reviewer` set only on an `output`. Pass the full diff the reconciler
+reconciler got, in label order, as `[{"label", "findings", "reviewer"?}]`:
+`findings` is that source's text as a string, exactly as the reconciler got
+it, and `reviewer` is set only on an `output`. Pass the full diff the reconciler
 got as `--diff`: without it, `submit` reads the stubbed `<REVIEWER-DIFF>`.
 
 ```bash
