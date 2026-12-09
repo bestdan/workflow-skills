@@ -18,6 +18,16 @@ Usage:
   co-review-trial.py audit
   co-review-trial.py recover (--pair HOST/RUN_ID/REVIEWER | --all)
   co-review-trial.py purge
+  co-review-trial.py candidates --mode {pr,local} [--repo OWNER/NAME]
+      --review-mode {interactive,unattended,post} --reconciler-model M
+      [--reviewer NAME=MODEL]... [--root DIR]
+  co-review-trial.py start --run-id ID --mode {pr,local} --reviewer-diff OUT
+      [--input-part FILE]... (--head SHA --raw-diff F | --base SHA)
+      --config YML --root DIR --candidate R [--candidate R]
+  co-review-trial.py wait-diff --run-id ID --reviewer R [--max-wait S]
+  co-review-trial.py submit --run-id ID --sources FILE --findings FILE
+      [--diff FILE]
+  co-review-trial.py appendix --run-id ID [--max-wait S]
 
 Every subcommand but `store-check` prints exactly one JSON line on stdout and
 exits 0 for yes/open, 1 for no/closed, and 2 on error (bad arguments, or an
@@ -282,6 +292,76 @@ working directory, an environment or a remote URL from its caller.
   "commitment", "path"} and exits 0 only on a match. `gate` runs the same
   check for its key_commitment record.
 
+## The driver: one subcommand per co-review hook
+
+co-review calls these five and branches on their JSON
+(co-review-trial/driver.py holds the logic and T/runs/<run_id>/'s layout).
+Each runs the primitives above as subprocesses, so their exit codes are
+exactly the CLI's. Exit 2 is `{"error"}` as everywhere; 3 is --max-wait
+running out first, `{"pending": true}`, with nothing stamped or recorded, so
+calling again resumes the wait.
+
+- `candidates` runs `eligible` (with --own-repo --selected) and then, on exit
+  0, `gate` without --protocol, for each protocol reviewer. A reviewer not
+  named by --reviewer NAME=MODEL is not selected. Under --mode local with no
+  --repo, the repo is origin's OWNER/NAME read in --root; no GitHub origin
+  means no candidate. Prints {"mode", "repo", "candidates": [{"reviewer",
+  "candidate": bool, "reason", "eligible": <its line>|null, "gate": <its
+  line>|null}]}; exit 0 when any is a candidate, else 1. An exit 2 from
+  either check is that reviewer's reason, never fatal.
+- `start` captures once (co-review-snapshot.py `capture`), writes OUT from
+  the capture (`diff --json`, written beside OUT and renamed into place),
+  then for each --candidate: `reserve`, the input (review_prompt.md, each
+  --input-part in order, then OUT) with the opening stamp, and `launch`.
+  Prints {"run_id", "trial_dir", "capture": {"capture_id", "digest"}|null,
+  "reviewer_diff": {"written", "path", "exit"?, "report"?: diff's line},
+  "reviewers": [{"reviewer", "status": "enrolled"|"fallback", "stage"?:
+  "capture"|"diff"|"reserve"|"input"|"launch", "reason"?, "reserved",
+  "outcome"?: reserve's outcome, "pair_key"?, "run_dir"?}]}; exit 0 when any
+  reviewer is enrolled, else 1. A fallback reviewer is dispatched the
+  ordinary way. A capture or diff failure enrolls nobody and leaves OUT
+  unwritten (the skill writes it the ordinary way); an empty diff (exit 3)
+  enrolls nobody either. `reserved: true` on a fallback means the slot is
+  consumed and the pair stays non-terminal for `audit`: do not mark it.
+- `wait-diff` waits for the reviewer's `diff.done` up to
+  deadlines.shared_deadline_seconds plus 60s from its opening stamp, then
+  appends the closing stamp and, only when the diff child `ran`, runs
+  coreview-reviewer-gate.py `classify --stamps`. Prints {"reviewer",
+  "disposition": "ran"|"failed"|"timed-out"|"abandoned", "reason",
+  "classify": {"disposition", "agent", "verdict"?, "class"?, "reason"?}|null,
+  "record": "ran"|"failed"|"timed-out", "ready_at": <closing stamp>,
+  "duration_s", "output": <diff.out path>|null}. `output` is set only when
+  the child ran and classify said ran; `record` is the run record's
+  disposition. Exit 0 when output is set, else 1. A repeat call returns the
+  saved result and never stamps again.
+- `submit` reads --sources, the reconciler's sources in label order as
+  [{"label", "findings", "reviewer"?}] (`reviewer` tags an enrolled
+  reviewer's pasted diff.out and is stripped from grade.json), and
+  --findings, the reconciler's array. A reviewer is graded only when its
+  wait-diff output is set and a source carries its tag. Every launched
+  reviewer that is not gets one no-input row in R (the shape of grade's
+  no-input rows plus "submit_skip": true), so `audit` lists its ungraded
+  repo half under `no_input`. With one or more graded it writes
+  grade/grade.json (checked by grade's own parser first) and
+  grade/live-findings.json, starts `grade` detached, and records the time
+  the live report is shown. Prints {"started", "skipped_line": "➖ skipped —
+  <why>"|"➖ none — no reviewer enrolled"|null, "enrolled": [reviewer],
+  "not_enrolled": [{"reviewer", "reason"}], "record_error"?}; exit 0 when
+  grade started, 1 when it did not. A second submit for one run is exit 2:
+  grade never runs twice. With no reviewer launched it records nothing, so a
+  repeat is the same exit 1.
+- `appendix` renders the "Repo-access appendix" section. With no reviewer
+  enrolled, or submit's skip, it returns at once with no extra time.
+  Otherwise it waits for the detached grade to exit, up to
+  deadlines.shared_deadline_seconds plus grading_deadline_seconds from
+  grade's start, and reads grade/appendix.json. It never starts or re-runs
+  grade. Prints {"outcome": "none-enrolled"|"skipped"|"grading-deadline"|
+  "grading-failed"|"no-findings"|"findings", "summary", "findings":
+  [{"file", "line", "issue", "severity", "recommended_fix", "raised_by"}],
+  "extra_time_s"|null, "extra_time", "markdown"}; exit 0. In `markdown`
+  each finding's Comment-style label is the literal `<label>`, for the skill
+  to fill in.
+
 The protocol defaults to co-review-trial/repo-access-v1.json beside this
 script. Its `pinned_files` are repo-relative paths under the plugin root, each
 pinned to a sha256 hex digest, or null until the protocol is frozen.
@@ -362,6 +442,9 @@ distort the historical reviewer scores.
   (removed with it): repo-relative paths, one per line after a `#` comment
   line, the format `co-review-snapshot.py export --exclude-file` reads. Not
   wired into `launch`.
+- T/runs/<run_id>/ — the driver's per-run state: start.json, each
+  reviewer's pair, stamps, input and launch run dir, its wait-diff result,
+  submit.json and the grade/ dir (co-review-trial/driver.py lays it out).
 - T/permissions/<reviewer>.json — treatment permission check, written by
   `permissions-check`: {"trial_version": ..., "reviewer": ..., "passed":
   true, "checked_at": "<iso>", "settings_rule": "live"|"dead"|"missing"}.
@@ -459,6 +542,15 @@ assert _ACCOUNTING_SPEC is not None and _ACCOUNTING_SPEC.loader is not None
 accounting = importlib.util.module_from_spec(_ACCOUNTING_SPEC)
 sys.modules[_ACCOUNTING_SPEC.name] = accounting
 _ACCOUNTING_SPEC.loader.exec_module(accounting)
+
+_DRIVER_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_driver",
+    Path(__file__).resolve().parent / "co-review-trial" / "driver.py",
+)
+assert _DRIVER_SPEC is not None and _DRIVER_SPEC.loader is not None
+driver = importlib.util.module_from_spec(_DRIVER_SPEC)
+sys.modules[_DRIVER_SPEC.name] = driver
+_DRIVER_SPEC.loader.exec_module(driver)
 
 # Each enrolled reviewer's arm builders, {"diff": Builder, "repo": Builder}
 # (launcher.Builder), from co-review-trial/arms.py (#1766). `launch` refuses
@@ -1579,6 +1671,110 @@ def cmd_purge(args: argparse.Namespace) -> int:
     return code
 
 
+# --- the driver: candidates, start, wait-diff, submit, appendix ------------------
+
+
+def check_grade_input(packet: Any) -> None:
+    """`grade`'s own input check, run before submit starts it."""
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    try:
+        grade.parse_input(packet, proto, CAPTURE_ID_RE, store.make_pair_key)
+    except grade.GradeError as exc:
+        raise driver.DriverError(f"grade.json: {exc}")
+
+
+def driver_env() -> Any:
+    """The driver's Env: this script, its sibling scripts and the default
+    protocol. Tests replace `run`, `now`, `sleep` and `spawn_grade`."""
+    script = Path(__file__).resolve()
+    return driver.Env(
+        trial=script,
+        snapshot=script.parent / "co-review-snapshot.py",
+        gate=script.parent / "coreview-reviewer-gate.py",
+        review_prompt=PLUGIN_ROOT / "skills" / "co-review" / "review_prompt.md",
+        state_root=state_root(),
+        rows_path=grade.rows_path(),
+        proto=load_protocol(DEFAULT_PROTOCOL),
+        host=resolve_host(),
+        capture_re=CAPTURE_ID_RE,
+        sha_re=SHA256_RE,
+        is_segment=store.is_segment,
+        check_grade_input=check_grade_input,
+        append_rows=grade.append_rows,
+        spawn_grade=lambda d: driver.spawn_grade_process(sys.executable, script, d),
+    )
+
+
+def make_env() -> Any:
+    """The seam tests replace to stub children, the clock and the spawn."""
+    return driver_env()
+
+
+def run_driver(fn: Any, *args: Any) -> int:
+    try:
+        result, code = fn(make_env(), *args)
+    except driver.DriverError as exc:
+        raise TrialError(str(exc))
+    emit(result)
+    return int(code)
+
+
+def parse_models(pairs: List[str]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for item in pairs:
+        name, sep, model = item.partition("=")
+        if not sep or not name or not model:
+            raise TrialError(f"--reviewer {item!r}: expected NAME=MODEL")
+        if name in out:
+            raise TrialError(f"--reviewer {name} is repeated")
+        out[name] = model
+    return out
+
+
+def cmd_candidates(args: argparse.Namespace) -> int:
+    if args.repo is not None and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
+        raise TrialError("--repo must be OWNER/NAME")
+    return run_driver(
+        driver.candidates,
+        args.mode,
+        args.repo,
+        args.review_mode,
+        args.reconciler_model,
+        parse_models(args.reviewer),
+        args.root,
+    )
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    return run_driver(
+        driver.start,
+        args.run_id,
+        args.mode,
+        args.reviewer_diff,
+        list(args.input_part),
+        args.head,
+        args.raw_diff,
+        args.base,
+        args.config,
+        args.root,
+        list(args.candidate),
+    )
+
+
+def cmd_wait_diff(args: argparse.Namespace) -> int:
+    return run_driver(driver.wait_diff, args.run_id, args.reviewer, args.max_wait)
+
+
+def cmd_submit(args: argparse.Namespace) -> int:
+    return run_driver(
+        driver.submit, args.run_id, args.sources, args.findings, args.diff
+    )
+
+
+def cmd_appendix(args: argparse.Namespace) -> int:
+    return run_driver(driver.appendix, args.run_id, args.max_wait)
+
+
 def emit(obj: Dict[str, Any]) -> None:
     print(json.dumps(obj, separators=(",", ":")))
 
@@ -1658,6 +1854,51 @@ def build_parser() -> Parser:
 
     p = sub.add_parser("check-key", help="does the launch-slot key match")
     p.set_defaults(func=cmd_check_key)
+
+    p = sub.add_parser("candidates", help="eligible and gate for codex and agy")
+    p.add_argument("--mode", required=True, choices=("pr", "local"))
+    p.add_argument("--repo", help="OWNER/NAME; under --mode local, origin's")
+    p.add_argument("--review-mode", required=True, choices=MODES)
+    p.add_argument("--reconciler-model", required=True)
+    p.add_argument(
+        "--reviewer",
+        action="append",
+        default=[],
+        help="NAME=MODEL for each selected reviewer",
+    )
+    p.add_argument("--root", type=Path, default=Path("."), help="the checkout")
+    p.set_defaults(func=cmd_candidates)
+
+    p = sub.add_parser("start", help="capture, reserve, assemble and launch")
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--mode", required=True, choices=("pr", "local"))
+    p.add_argument("--reviewer-diff", required=True, type=Path)
+    p.add_argument("--input-part", action="append", default=[], type=Path)
+    p.add_argument("--head")
+    p.add_argument("--raw-diff", type=Path)
+    p.add_argument("--base")
+    p.add_argument("--config", required=True, type=Path)
+    p.add_argument("--root", required=True, type=Path)
+    p.add_argument("--candidate", action="append", default=[])
+    p.set_defaults(func=cmd_start)
+
+    p = sub.add_parser("wait-diff", help="wait for diff.done and classify it")
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--reviewer", required=True)
+    p.add_argument("--max-wait", type=float)
+    p.set_defaults(func=cmd_wait_diff)
+
+    p = sub.add_parser("submit", help="write the live packet and start grade")
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--sources", required=True, type=Path)
+    p.add_argument("--findings", required=True, type=Path)
+    p.add_argument("--diff", type=Path, help="default: start's reviewer diff")
+    p.set_defaults(func=cmd_submit)
+
+    p = sub.add_parser("appendix", help="wait for grade and render the appendix")
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--max-wait", type=float)
+    p.set_defaults(func=cmd_appendix)
     return parser
 
 

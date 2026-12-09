@@ -162,6 +162,7 @@
     "scripts/co-review-trial/arms.py": null,
     "scripts/co-review-snapshot-reader.py": null,
     "scripts/co-review-trial/accounting.py": null,
+    "scripts/co-review-trial/driver.py": null,
     "agents/co-review-reconciler.md": null,
     "scripts/co-review-record.py": null,
     "scripts/co-review-snapshot.py": null,
