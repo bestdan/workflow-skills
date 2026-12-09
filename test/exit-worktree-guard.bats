@@ -149,6 +149,7 @@ assert_denied() {
   assert_denied
   assert_output --partial "tester/unmerged could not be shown to have landed"
   assert_output --partial "no merged PR has it as head"
+  assert_output --partial "Next: Push the branch and merge its PR first"
 }
 
 @test "a clean tree whose tip merged into the default passes silently" {

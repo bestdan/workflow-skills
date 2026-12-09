@@ -105,6 +105,13 @@ fi
 root=$(dirname -- "$common")
 if ! why=$("$script_dir/branch-remove.sh" --check "$branch" "$root" 2>&1 >/dev/null); then
   why=$(tr '\n' ' ' <<<"$why" | sed 's/  */ /g; s/^ *//; s/ *$//; s/\.$//')
-  deny "discard_changes refused: branch $branch could not be shown to have landed on the default branch. branch-remove.sh --check: $why. $keep"
+  case "$why" in
+    *"could not reach"*) next="Run the removal where the network and auth work (unsandboxed), or keep." ;;
+    *"no merged PR"*) next="Push the branch and merge its PR first (an open PR is not enough), or keep." ;;
+    *"different commit"*) next="Compare the merged head with the tip (see the BEHIND/AHEAD line), push or merge what is missing, or keep." ;;
+    *"merged into"*) next="Wait for the parent PR to land, or keep." ;;
+    *) next="Land the branch's PR on the default branch, or keep." ;;
+  esac
+  deny "discard_changes refused: branch $branch could not be shown to have landed on the default branch. branch-remove.sh --check: $why. Next: $next $keep"
 fi
 exit 0

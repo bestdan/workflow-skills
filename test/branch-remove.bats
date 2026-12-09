@@ -102,6 +102,30 @@ run_br() {
   refute_output --partial "deleted branch"
 }
 
+@test "a tip behind its merged head says BEHIND" {
+  mkbranch behind
+  git -C "$REPO" commit -q --allow-empty -m extra
+  git -C "$REPO" branch ahead_head main
+  gh_says 0 "$(tip_of ahead_head) main"
+  run_br "$REPO" behind
+  assert_failure 3
+  assert has_branch behind
+  assert_output --partial "BEHIND merged head $(tip_of ahead_head)"
+  refute_output --partial "AHEAD"
+}
+
+@test "a tip ahead of its merged head says AHEAD and counts the commits" {
+  git -C "$REPO" branch aheadbase main
+  git -C "$REPO" checkout -q -b aheadtip main
+  git -C "$REPO" commit -q --allow-empty -m one
+  git -C "$REPO" commit -q --allow-empty -m two
+  git -C "$REPO" checkout -q main
+  gh_says 0 "$(tip_of aheadbase) main"
+  run_br "$REPO" aheadtip
+  assert_failure 3
+  assert_output --partial "AHEAD of merged head $(tip_of aheadbase) by 2 commit(s)"
+}
+
 @test "a tip matching no default-base head says none merged into the default" {
   mkbranch otherbase
   gh_says 0 "0000000000000000000000000000000000000000 feature/parent"

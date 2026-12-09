@@ -109,6 +109,32 @@ run_wr() {
   assert [ -f "$target/.claude/settings.json" ]
 }
 
+@test "a protected path the fixed list never named is still probed, via the tracked files" {
+  target=$(wt derived)
+  echo '{}' >"$target/.claude/brand-new.json"
+  git -C "$target" add .claude/brand-new.json
+  git -C "$target" commit -qm "add brand-new"
+  printf '#!/bin/sh\ncase "$*" in *brand-new.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/derived/.claude/brand-new.json"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test ".claude/.cc-writes is probed even though it is untracked" {
+  target=$(wt ccwrites)
+  : >"$target/.claude/.cc-writes"
+  printf '#!/bin/sh\ncase "$*" in *.cc-writes*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/ccwrites/.claude/.cc-writes"
+  assert [ -f "$target/file.txt" ]
+}
+
 @test "an unwritable admin dir is refused before the checkout is deleted" {
   # The removal's other half lives in the main checkout. An unwritable admin dir
   # would let the checkout be deleted and leave its .git/worktrees entry
@@ -213,6 +239,7 @@ run_wr() {
   assert_failure
   assert_output --partial "could not remove"
   assert_output --partial "not your work"
+  assert_output --partial "finish it unsandboxed"
 }
 
 @test "a locked worktree fails intact, so the guidance must not fire" {
@@ -338,6 +365,15 @@ swt() {
   echo "$TEST_TMPDIR/$1"
 }
 
+@test "a forced removal prints one success line, not a warning ahead of the work" {
+  mk_sub_fixture
+  target=$(swt oneline populate)
+  run_wr "$SUBROOT" "$target"
+  assert_success
+  refute_output --partial "block a plain remove"
+  assert_output --partial "removed $target (forced past"
+}
+
 @test "an unpopulated submodule is removed normally" {
   # Not the failing case — git removes it, so the script must not treat "repo has
   # submodules" as the trigger.
@@ -354,7 +390,7 @@ swt() {
   run_wr "$SUBROOT" "$target"
   assert_success
   assert [ ! -e "$target" ]
-  assert_output --partial "forcing is safe"
+  assert_output --partial "forced past populated submodules: tree clean, no submodule stash"
   run git -C "$SUBROOT" worktree list --porcelain
   refute_output --partial "sub-clean"
 }
@@ -368,7 +404,7 @@ swt() {
   run_wr "$TEST_TMPDIR" "$target"
   assert_success
   assert [ ! -e "$target" ]
-  assert_output --partial "forcing is safe"
+  assert_output --partial "forced past populated submodules: tree clean, no submodule stash"
   run git -C "$SUBROOT" worktree list --porcelain
   refute_output --partial "sub-outsideforce"
 }

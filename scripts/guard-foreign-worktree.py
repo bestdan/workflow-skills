@@ -660,6 +660,13 @@ def _name_for(holder: str, cwd: str) -> str | None:
     return name
 
 
+def _is_main_checkout(holder: str) -> bool:
+    """Whether ``holder`` is the repo's main working tree, not a linked one."""
+    git_dir = _git(holder, "rev-parse", "--path-format=absolute", "--git-dir")
+    common = _git(holder, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return bool(git_dir) and git_dir == common
+
+
 def _route(holder: str, name: str | None) -> str:
     # The ExitWorktree step is conditional in the prose, as in
     # guard-enter-by-path.py: outside a worktree it is a no-op that still
@@ -671,6 +678,16 @@ def _route(holder: str, name: str | None) -> str:
             "`ExitWorktree` with `action: keep` first; otherwise skip that step, because "
             "outside a worktree it is a no-op that reports an error. "
             f"Then call `EnterWorktree` with `name: {name}`.\n"
+        )
+    if _is_main_checkout(holder):
+        # EnterWorktree refuses the main working tree as "not a linked
+        # worktree", so offering it sends the agent into a second refusal.
+        return (
+            f"  - {holder} is the main checkout, which `EnterWorktree` cannot enter. "
+            "If this session is in a worktree, call `ExitWorktree` with `action: keep`: "
+            "that returns the session to the main checkout, and the command can then "
+            "run from there. For a worktree teardown, run "
+            "`scripts/worktree-remove.sh <path>` from the main checkout instead.\n"
         )
     return (
         f"  - Enter it instead: `EnterWorktree` with `path: {holder}`, or re-run from "
@@ -692,8 +709,7 @@ def _reason(target: str, holder: str, name: str | None) -> str:
         "verifies nothing and their editor shows stale content.\n"
         "  - It also costs any sidebar or tab title its signal: this session keeps advertising "
         "the checkout it launched from while the work happens elsewhere.\n\n"
-        'The rule is "stand in the tree you write" (agent-guidance, portable.md). '
-        f"To write into it from here anyway (exempts this whole Bash call): env {BYPASS}=1 <command>."
+        'The rule is "stand in the tree you write" (agent-guidance, portable.md).'
     )
 
 

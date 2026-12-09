@@ -15,15 +15,12 @@
 # binary; see bestdan/dotfiles#677.
 #
 # The payload carries `worktree_path` plus the common fields; there is no
-# `reason` field, whatever the public docs say. A non-zero exit does not block:
-# the harness re-stats the path afterwards and logs "WorktreeRemove hook did
-# not remove worktree, kept at: <path>" to the debug log. That log is the only
-# place it appears — verified end-to-end, ExitWorktree still answered "Exited
-# and removed worktree at <path>" for a worktree this hook had just kept. That
-# was Claude Code 2.1.260; 2.1.300 answers "could not remove it — kept at
-# <path>" for a non-zero exit, but an exit-0 keep still reads as removed. So a
-# refusal here is safe but easy to miss, which is why every refusal below
-# prints its reason.
+# `reason` field, whatever the public docs say. Every keep below exits 1, which
+# the hooks reference defines as a failed removal when the directory survives,
+# and which Claude Code 2.1.300 reports as "could not remove it — kept at
+# <path>". An exit-0 keep read as "Exited and removed" (observed 2.1.260 and
+# for exit 0 since), so the exit code is the only signal the caller gets; every
+# refusal also prints its reason and the manual clear-up command.
 #
 # ExitWorktree's remove cannot check a hook-supplied worktree before
 # dispatching: a hook-based session records no start commit, so it refuses with
@@ -45,6 +42,17 @@ set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
 
 say() { printf 'worktree-remove: %s\n' "$1" >&2; }
+
+# A keep is a failure to the harness, not a success: the hooks reference says
+# "any non-zero exit code makes worktree removal fail if the directory still
+# exists afterward" (https://code.claude.com/docs/en/hooks, WorktreeRemove), and
+# only a non-zero exit lets ExitWorktree report "could not remove it" instead of
+# "removed". The reason comes first, then how to clear the tree by hand.
+keep() {
+  say "$1"
+  say "the worktree was NOT removed. To clear it: run scripts/worktree-remove.sh $path from the main checkout"
+  exit 1
+}
 
 # One pass over the payload, same shape as the create hook's reader.
 payload=$(python3 -c '
@@ -79,34 +87,29 @@ fi
 # The same resolver the create hook used, run from the worktree so a repo-local
 # config is read from the repo this worktree belongs to.
 configured=$(cd -- "$real" && "$script_dir/worktree-config.sh" root) || {
-  say "keeping $path — the worktree root could not be resolved"
-  exit 1
+  keep "keeping $path — the worktree root could not be resolved"
 }
 parent=$(cd -- "$configured" 2>/dev/null && pwd -P) || true
 if [[ -z "$parent" || "$real" != "$parent"/*/* ]]; then
-  say "keeping $path — not under $configured/<repo>/, so this hook did not create it"
-  exit 0
+  keep "keeping $path — not under $configured/<repo>/, so this hook did not create it"
 fi
 
 gitdir=$(git -C "$real" rev-parse --path-format=absolute --git-dir 2>/dev/null) || true
 common=$(git -C "$real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || true
 if [[ -z "$gitdir" || -z "$common" || "$gitdir" == "$common" ]]; then
-  say "keeping $path — not a linked worktree"
-  exit 0
+  keep "keeping $path — not a linked worktree"
 fi
 
 # worktree-create-hook.sh names the directory and the branch together. A branch
 # that no longer matches means someone re-pointed the checkout, and this hook
 # has no business guessing what they meant.
 prefix=$(cd -- "$real" && "$script_dir/worktree-config.sh" prefix) || {
-  say "keeping $path — the branch prefix could not be resolved"
-  exit 1
+  keep "keeping $path — the branch prefix could not be resolved"
 }
 expected="$prefix$(basename -- "$real")"
 branch=$(git -C "$real" symbolic-ref --quiet --short HEAD 2>/dev/null) || true
 if [[ "$branch" != "$expected" ]]; then
-  say "keeping $path — on ${branch:-a detached HEAD}, not $expected"
-  exit 0
+  keep "keeping $path — on ${branch:-a detached HEAD}, not $expected"
 fi
 
 # The collision this closes: worktree-create-hook.sh deliberately hands an
@@ -120,19 +123,16 @@ fi
 owner_file="$gitdir/claude-session-owner"
 owner=$(cat -- "$owner_file" 2>/dev/null) || true
 if [[ -z "$owner" ]]; then
-  say "keeping $path — no session owner recorded, so it predates this hook"
-  exit 0
+  keep "keeping $path — no session owner recorded, so it predates this hook"
 fi
 # Ownership is the gate on a destructive operation, so an unidentifiable
 # session is a refusal, not a pass. A payload with no session_id would
 # otherwise skip the comparison and tear down a worktree a live session owns.
 if [[ -z "$session" ]]; then
-  say "keeping $path — payload carried no session_id, so ownership cannot be checked"
-  exit 0
+  keep "keeping $path — payload carried no session_id, so ownership cannot be checked"
 fi
 if [[ "$owner" != "$session" ]]; then
-  say "keeping $path — owned by session $owner, not $session"
-  exit 0
+  keep "keeping $path — owned by session $owner, not $session"
 fi
 
 # --- teardown --------------------------------------------------------------

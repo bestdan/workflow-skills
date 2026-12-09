@@ -330,6 +330,21 @@ if ! grep -Fqx "$tip" <<<"$oids"; then
   # is local and an ancestor of the tip makes `git log <head>..<tip>` list
   # exactly what -D would discard, and one that is not local points at the
   # other two shapes.
+  # Direction, when a merged head is local to ask about: behind means the tip is
+  # an ancestor of the merged head, so -D discards nothing a PR did not merge.
+  direction=""
+  for oid in $oids; do
+    git -C "$root" cat-file -e "$oid^{commit}" 2>/dev/null || continue
+    if git -C "$root" merge-base --is-ancestor "$tip" "$oid" 2>/dev/null; then
+      direction="this tip is BEHIND merged head $oid: every commit on it is already in that PR"
+    elif git -C "$root" merge-base --is-ancestor "$oid" "$tip" 2>/dev/null; then
+      n=$(git -C "$root" rev-list --count "$oid..$tip" 2>/dev/null)
+      direction="this tip is AHEAD of merged head $oid by ${n:-some} commit(s) no PR merged"
+    else
+      direction="this tip and merged head $oid have DIVERGED"
+    fi
+    break
+  done
   merged_heads=$(paste -sd' ' - <<<"$oids")
   merged_heads=${merged_heads:-none into $default}
   warn "$kept $branch — a PR with this name merged, but at a"
@@ -338,6 +353,7 @@ if ! grep -Fqx "$tip" <<<"$oids"; then
   cont "-D could discard commits no PR merged."
   cont "  merged head(s): $merged_heads"
   cont "  this tip:       $tip"
+  [ -z "$direction" ] || cont "  $direction"
   fix "Check, then:"
   fix "  git -C $root branch -D $branch"
   exit 3

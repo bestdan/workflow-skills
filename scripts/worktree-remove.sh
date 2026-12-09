@@ -72,21 +72,28 @@ fi
 if [ -n "$target" ]; then
   # Mirrors the harness's sandbox deny set (settings.json →
   # sandbox.filesystem.deny, the worktree-anchored entries). That list is not
-  # queryable from a shell, so it is copied here and will drift; only *tracked*
-  # paths matter, though, since an untracked one makes git refuse before
-  # deleting anything, and a missed path degrades into the postmortem message
-  # below rather than silent misdirection.
-  for rel in .claude .claude/settings.json .claude/settings.local.json .claude/hooks \
-    .claude/skills .claude/commands .claude/agents .claude/workflows \
+  # queryable from a shell, so the fixed names below are a copy and will drift.
+  # What git is about to delete is queryable, though: every tracked path under
+  # the agent-config prefixes is probed too, so a protected file the copy has
+  # never heard of is still caught. Only *tracked* paths matter, since an
+  # untracked one makes git refuse before deleting anything.
+  tracked=$(git -C "$target" ls-files -- .claude agents .mcp.json .vscode 2>/dev/null)
+  nl=$'\n'
+  for rel in .claude .claude/.cc-writes .claude/settings.json .claude/settings.local.json \
+    .claude/hooks .claude/skills .claude/commands .claude/agents .claude/workflows \
     .claude/routines .claude/output-styles .claude/launch.json \
     .claude/scheduled_tasks.json .claude/loop.md \
     .mcp.json agents/CLAUDE.md .vscode .vscode/tasks.json; do
+    tracked="$tracked$nl$rel"
+  done
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
     [ -e "$target/$rel" ] || continue
     touch -- "$target/$rel" 2>/dev/null && continue
     err "cannot write $target/$rel — removing would strand a"
     cont "half-deleted worktree, so nothing was touched. Re-run unsandboxed."
     exit 1
-  done
+  done <<<"$tracked"
 fi
 
 # The other half of the removal happens outside the worktree: git deletes the
@@ -275,8 +282,6 @@ if [ "$rc" -ne 0 ] && [ -n "$target" ]; then
       elif [ -n "$stashed" ]; then
         refuse="a submodule holds a stash that --force would destroy: $stashed"
       else
-        warn "populated submodules block a plain remove; the tree is"
-        cont "clean and no submodule holds a stash, so forcing is safe here"
         git -C "$root" worktree remove --force -- "$abs"
         rc=$?
         forced=1
@@ -291,6 +296,11 @@ if [ -n "$errtext" ] && { [ -z "$forced" ] || [ "$rc" -ne 0 ]; }; then
   printf '%s\n' "$errtext" >&2
 fi
 [ -n "$root" ] && git -C "$root" worktree prune -v
+# The one line a forced removal earns: the facts that made the force safe ride
+# on the success report instead of a standalone warning ahead of it.
+if [ -n "$forced" ] && [ "$rc" -eq 0 ]; then
+  warn "removed $path (forced past populated submodules: tree clean, no submodule stash)"
+fi
 
 # Report a gated refusal on its own terms and stop. The generic postmortem below
 # would add nothing, and its self-inflicted-damage guidance would be actively
@@ -321,8 +331,10 @@ if [ "$rc" -ne 0 ] && [ -e "$path" ]; then
   fi
   if [ -n "$damaged" ]; then
     cont "The tree was clean before this attempt, so a \"modified or untracked\""
-    cont "refusal on retry is this run's own partial deletion, not your work:"
-    cont "  git -C $root worktree remove --force -- $abs   # unsandboxed"
+    cont "refusal on retry is this run's own partial deletion, not your work."
+    cont "A sandbox denial on a protected path is the usual cause; a retry"
+    cont "sandboxed fails the same way, so finish it unsandboxed:"
+    cont "  git -C $root worktree remove --force -- $abs"
   fi
   exit "$rc"
 fi
