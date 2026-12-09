@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.273.0] - 2026-12-09
+
+### Features
+
+- switch in place from a clean detached worktree at the PR head [#1076] (#1810) (67c0ae86)
+
 ## [2.272.1] - 2026-12-08
 
 ### Fixes
