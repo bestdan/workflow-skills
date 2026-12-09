@@ -1,0 +1,1674 @@
+#!/usr/bin/env python3
+"""Entry point for the reviewer repo-access trial (design:
+dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md).
+
+Usage:
+  co-review-trial.py eligible <reviewer> --repo OWNER/NAME
+      --mode {interactive,unattended,post} --reconciler-model M --model M
+      [--own-repo] [--selected] [--skipped] [--protocol PATH]
+  co-review-trial.py gate <reviewer> [--protocol PATH]
+  co-review-trial.py reserve --reviewer R --run-id ID --capture-digest SHA256
+  co-review-trial.py keygen
+  co-review-trial.py check-key
+  co-review-trial.py flush [--detach]
+  co-review-trial.py store-check
+  co-review-trial.py launch --pair FILE --capture ID --input FILE --run-dir DIR
+  co-review-trial.py grade --run-dir DIR
+  co-review-trial.py permissions-check <reviewer>
+  co-review-trial.py audit
+  co-review-trial.py recover (--pair HOST/RUN_ID/REVIEWER | --all)
+  co-review-trial.py purge
+
+Every subcommand but `store-check` prints exactly one JSON line on stdout and
+exits 0 for yes/open, 1 for no/closed, and 2 on error (bad arguments, or an
+unreadable or malformed protocol or state file), when the line is
+`{"error": "<reason>"}`. `reserve` and `flush` also exit 3 and 4, described
+below. `store-check` prints one plain /doctor line instead and exits 0 (PASS)
+or 1 (WARN); it never exits 2.
+`--post` reviews are expressed as `--mode post`; they are never eligible.
+`eligible` does not evaluate the gate: the skill calls both.
+
+`reserve`, `check-key`, `flush`, `store-check`, `launch`, `grade`,
+`permissions-check`, `audit`, `recover` and `purge` always read the default
+protocol, `keygen` reads none, and no subcommand takes a command, a
+working directory, an environment or a remote URL from its caller.
+
+- `launch` runs both children of one reserved pair, detached (double fork,
+  setsid), and returns at once with {"detached": true, "run_dir"}. FILE holds
+  `reserve`'s output line (or its `pair` object); the pair's reviewer selects
+  the arm builders in ARM_BUILDERS (co-review-trial/arms.py), and --capture
+  names the frozen capture (#1754) the repo child's export is built from.
+  --input is the review input the reviewer's ordinary dispatch would have
+  assembled (review_prompt.md, the conventions, any requests, the reviewer
+  diff), read before detaching: the control child gets it byte for byte and
+  the treatment child with the rubric's access clause replaced (arms.py).
+  DIR must not exist or be
+  empty; it is created 0700. The run itself, the run-dir files (`diff.done`
+  is the one a caller waits on) and the timing fields are documented in
+  co-review-trial/launcher.py. Child updates go to the outbox, and the
+  detached launcher starts `flush --detach` as it exits. Exit 2 when the
+  pair is malformed or not this trial's, the reviewer has no arm builder
+  for either child, the input does not open with review_prompt.md, or DIR
+  is unusable; nothing is launched or recorded then.
+
+- `permissions-check` is what makes the `permissions` gate record hold. It
+  passes (exit 0) when the reviewer is enrolled, has both arm builders, and
+  co-review's SKILL.md `allowed-tools` carries this script's grant,
+  `Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py":*)`:
+  the launcher runs both arms as its own subprocesses, so that grant is the
+  treatment dispatch permission rule (coreview-rule-drift.py --trial reads
+  it). It then writes T/permissions/<reviewer>.json and prints {"reviewer",
+  "passed", "missing": [...], "settings_rule"}, where `settings_rule` is
+  live, dead or missing: whether a settings rule for the
+  installed script exists, which only a model-invoked co-review needs. Exit
+  1 when any part fails; for an enrolled reviewer that also removes its
+  existing record, so an earlier pass cannot keep the gate open. A name the
+  protocol does not enroll touches no file.
+
+- `grade` grades one enrolled review off the user's path, in the foreground
+  (co-review-trial/grade.py holds the sequence). DIR holds `grade.json`,
+  written by the skill (#1768):
+
+      {"trial_version", "run_id", "host", "capture": "<capture id>",
+       "live": {"diff": "<text>",
+                "sources": [{"label": "Reviewer A", "findings": "<text>"}, ...]},
+       "enrolled": [{"reviewer": "codex", "label": "Reviewer C",
+                     "pair_key": {...}, "launch_dir": "<absolute path>"}]}
+
+  `live` is what the live reconciler got, `sources` in position order; the
+  skill pastes each enrolled reviewer's `diff.out` into its label verbatim.
+  Each `launch_dir` is that pair's `launch` run dir. Exit 2 (nothing graded)
+  when the file is malformed, from another trial, names an enrolled label
+  that is not a live label, repeats a label or reviewer, has a pair_key that
+  is not this review's, a launch_dir that is not an existing absolute path,
+  or a capture that is not a capture id. It waits for every enrolled child
+  to be terminal (bounded by the shared deadline plus a margin), starts the
+  grading deadline when the wait ends, then grades the base packet and one
+  swap packet per reviewer whose repo child reached a `.done` and left a
+  `.out` against a `--purpose grader` export of the capture. One function renders packets,
+  and one (arm_section) turns both `diff.out` and `repo.out` into findings
+  text. Rows are appended, write-only and under one flock, to
+  R = $HOME/.claude/co-review/trial-repo-access.jsonl: one per verdict
+  object of a graded run, and one status row per missing, invalid or
+  no-input run:
+
+      {"schema": 1, "trial_version", "host", "run_id", "grading_id",
+       "seed", "packet": "base"|"swap", "target": <reviewer>|null,
+       "dispatch_index": <int>|null, "status":
+       "graded"|"missing"|"invalid"|"no-input", "reason"?,
+       "pair_keys": {reviewer: pair_key}, "source_contexts": {label:
+       "diff"|"repo"|null}, "sources", "file", "line", "verdict", "issue",
+       "recommended_fix", "rationale", "omitted_path", "base_matches_live",
+       "diff_no_output": [label], "graded_at": <iso>|null}
+
+  A graded run whose grader returned no verdict objects gets one row with
+  every verdict field null, so every dispatched run leaves at least one row.
+  A recovery's rows (`recover`, below) repeat the original's grading_id,
+  seed, packet, target, dispatch_index, pair_keys, base_matches_live and
+  diff_no_output, and add `"recovered": true`; a row without the field is
+  an original. A run's state is the status of the last row with its
+  (grading_id, packet, target, dispatch_index).
+
+  `source_contexts` is the arm each enrolled label carried in that packet
+  (null for other sources, and for every label of a no-input run);
+  `omitted_path` is co-review-snapshot.py's cites_omitted_path(file), so a
+  finding the grader could not check can be left out of live-versus-base
+  agreement; `base_matches_live` is false when an enrolled label's
+  `diff.out` differs from its live text (graded all the same);
+  `diff_no_output` lists, in position order, the enrolled labels whose diff
+  child left no `.out` or never reached a `.done`. Each such label carries
+  its live findings in every packet, so the base packet stays the live
+  packet; a label not listed carried its real `diff.out`, even when that
+  holds no findings. The list is the same on every row of a grading and
+  empty when every diff child left output. `graded_at` is when the grader
+  exited, and null on a missing or no-input row. Nothing inside a co-review
+  run reads R, `grade` included: it is the trial's half of the ledger
+  firewall. Only the owner-run `audit`, `recover` and `purge` read it.
+  Before any grader starts, `grade` writes the grading record,
+  T/gradings/<grading_id>/ (State records, below). Stdout is one line
+  {"grading_id", "seed", "order": [{"packet", "target"}], "runs":
+  [{"packet", "target", "dispatch_index", "status", "reason"?}],
+  "deadline_hit",
+  "base_matches_live", "diff_no_output", "omitted": {"base": n,
+  "swap:<reviewer>": n},
+  "appendix": null | {"swap_high": {reviewer: [verdict objects graded
+  high that name its label]}}, "purge"?, "notes"?}; `appendix` is null when
+  the grading deadline hit or the grade was cancelled. Exit 0 when every
+  dispatched run graded (a no-input run does not count), 1 when any is
+  missing or invalid, 2 on error; a failed append, or an appendix.json
+  that cannot be written, is exit 2 with the full line plus "error". On
+  exit 0 the grading's content is purged at once (`purge`, below) and
+  "purge" is {"capture": "purged"|"absent"|"shared",
+  "packets": "purged"|"absent"} or {"error"}: "shared" means another
+  grading's manifest names the same capture, so `grade`, which never reads
+  R, leaves it to the owner's `purge` or its expiry.
+
+  The appendix file. The skill (#1768) writes DIR/live-findings.json, the
+  live report: a JSON array of {"file": str, "line": int|null, "issue":
+  str, "severity": str}. For each reviewer whose swap run graded, its
+  `swap_high` verdicts are matched against the live report plus its
+  diff-only sibling's findings, which are the base run's verdict objects
+  naming its label (for a label in `diff_no_output`, its live findings as
+  the base run graded them; none when the base run did not grade). The
+  survivors are then matched across reviewers and merged. Matching is a
+  same-file prefilter (file stripped, a leading "./" dropped), then one
+  `claude -p` call per comparison with any candidate, on models.matcher
+  with the prompt co-review-trial/matcher-prompt.md, whose sha256 must
+  equal models.matcher_prompt_sha256; a comparison with no candidate makes
+  no call. The model sees only each finding's id, file, line and issue,
+  and answers {"pairs": [[a_id, b_id]]}. Every call is appended to
+  DIR/matcher.jsonl as {"grading_id", "call", "purpose": "live:<reviewer>"|
+  "cross", "model", "prompt_sha256", "input", "output": <text>|null,
+  "error"?}, failed calls included. DIR/appendix.json is then written,
+  atomically, before `grade` exits on every path where grading ran (exit
+  1, and a failed append, included; not an exit 2 on bad input). When that
+  write fails, `grade` exits 2 with "error" naming the file, so no exit 0
+  or 1 is ever seen without it. The file is:
+
+      {"grading_id", "findings": [{"file", "line", "issue",
+       "recommended_fix", "raised_by": [reviewer]}]}  or
+      {"skipped": "cancelled (<SIGNAL>)" | "grading deadline" |
+       "live report missing" | "live report invalid" | "matcher not frozen"
+       | "matcher failed: <reason>"}
+
+  Each finding is a survivor's verdict fields, once per merged finding,
+  `raised_by` sorted. A skip or failure at any step skips the whole
+  appendix; the matcher must finish inside the grading deadline. The
+  appendix reaches R in the same append as the grading rows: one row per
+  finding, {"schema", "trial_version", "host", "run_id", "grading_id",
+  "seed", "pair_keys", "base_matches_live", "diff_no_output" as on the
+  grading rows, "appendix": true, "raised_by",
+  "file", "line", "issue", "recommended_fix", "skipped": null}, or on a
+  skip one row with "skipped": "<reason>" and those five fields null.
+  Stdout's `appendix.swap_high` is unchanged by any of this.
+- `audit` (owner-run) accounts for every pair and grading of this trial. It
+  fetches every enrolled reviewer's pairs from the reservation store and
+  reads R and T/gradings/, and prints {"trial_version", "clean",
+  "non_terminal": [{"pair_key", "child", "disposition", "deadline",
+  "past_deadline"}], "runs": [{"grading_id", "packet", "target",
+  "dispatch_index", "status", "reason"?, "recoverable", "lost"?}],
+  "ungraded": [{"grading_id", "packet", "target", "dispatch_index",
+  "label", "reviewer", "arm"}], "no_input": [{"grading_id", "target",
+  "reason"}], "counts": {reviewer: {"diff"|"repo": {"non_terminal",
+  "missing", "lost", "ungraded", "no_input"}}}, "unattributed_ungraded",
+  "bad_gradings", "skipped_lines"}. `runs` holds every run whose state is
+  missing or invalid, a manifest's run with no row at all included (its
+  reason "no row": the grader died before its append). A run is
+  `recoverable` when its manifest, its packet file with the manifest's
+  digest and its capture all exist; otherwise `lost` says which is gone,
+  and that grade is recorded loss. `ungraded` lists, for each graded run,
+  each label in its manifest's labels_with_findings that no verdict row of
+  the run names in `sources` (a verdict naming it beside another label is a
+  documented duplicate). no-input runs are operational failures, listed
+  apart and not loss. Counts go by reviewer and arm: a child by its own
+  arm; the base packet counts against every enrolled reviewer's diff arm, a
+  swap against its target's repo arm, and an ungraded label against its
+  reviewer's arm in that packet (a label of no enrolled reviewer counts
+  only in unattributed_ungraded). `skipped_lines` counts lines of R that
+  are not a row (a torn last line). Exit 0 when nothing is non-terminal,
+  missing, lost or ungraded and every grading dir has a readable manifest,
+  1 otherwise, 2 on error, an unset or unreadable store included.
+- `recover` (owner-run) re-runs, through `grade`'s own path, the missing
+  and invalid runs of every grading (`--all`) or of the gradings whose
+  pair_keys name one pair, spelled HOST/RUN_ID/REVIEWER (the trial_version
+  is the protocol's). Each run is sent its stored packet bytes, checked
+  against the manifest's sha256, under the original grading_id and seed,
+  against a fresh `--purpose grader` export of the manifest's capture; no
+  child is waited on, and the grading deadline applies. A run that is not
+  recoverable (as in `audit`) is not run. Prints {"gradings": [ids],
+  "runs": [{"grading_id", "packet", "target", "dispatch_index", "status":
+  "graded"|"missing"|"invalid"|"lost", "reason"?}], "purged_captures",
+  "purged_packets", "bad_gradings", "skipped_lines", "purge_errors"?:
+  [{"grading_id", "error"}], "error"?}. A grading dir whose manifest is
+  unreadable or malformed is listed in `bad_gradings` and never re-run. A
+  graded run that left a label ungraded is recorded loss `recover` cannot
+  repair. A grading complete after its recovery is purged as
+  by `purge`; a purge failure is listed in `purge_errors` and does not
+  change the exit code. Exit 0 when every selected run is
+  now graded (nothing to do included), 1 when any is not or was lost, 2 on
+  error, a failed append included.
+- `purge` (owner-run) deletes repo content the trial no longer needs. A
+  grading is complete when every dispatched run's state is graded (no-input
+  runs do not block). For each complete grading it deletes T/gradings/
+  <id>/packets/, and its capture once every grading naming that capture is
+  complete. It then deletes every capture created more than the recovery
+  window ago (snapshot_policy.capture_recovery_window_days, else
+  co-review-snapshot.py's RETENTION_DAYS; by `created_at`) whatever its
+  grades, which turns them into recorded loss, and the packets/ of every
+  grading whose capture is gone. A manifest is never deleted: it holds no
+  repo content. Captures go through co-review-snapshot.py's own purge
+  (`purge_one`, `purge_captures`). Prints {"purged_captures": [{"capture",
+  "why": "complete"|"expired"}], "purged_packets": [ids], "kept_captures":
+  [{"capture", "why": "grades missing"|"no grading"}],
+  "window_days", "bad_gradings", "skipped_lines", "errors"?}. Exit 0, 1 when
+  an item could not be purged, 2 on error.
+- `gate` and the detached `launch` also run an opportunistic purge: expired
+  captures and the packets of gradings whose capture is gone, and nothing
+  else. It reads no rows, prints nothing, and any failure is ignored, so it
+  never changes their output or exit code.
+- `reserve` reserves the pair (trial_version, host, run_id, reviewer) in the
+  reservation store (co-review-trial/store.py holds its layout), host being
+  $CO_REVIEW_HOST or the hostname. It needs the reviewer enrolled,
+  reservation_store.remote set, distinct from $CO_REVIEW_LEDGER_REMOTE, and
+  T/hmac.key matching the key commitment. It prints {"outcome", "pair",
+  "slot_order", "deadlines": {"diff", "repo"}, "position", "target"} and exits
+  0 for `reserved` or `existing` (a retry of a pair already in the store,
+  returned as it stands there: position, slot order and deadlines unchanged,
+  child dispositions current), 1 for `refused` (target reached), 3 for
+  `unreachable`,
+  4 for `contended` (every push lost its race, or another run on this host
+  held the store lock), and 2 for any error, a push URL that differs from the
+  store remote included and a push the remote refuses for good (a pre-receive
+  hook, a protected branch). `reserve` never queues anything: an unreachable
+  store is exit 3 and nothing is written. Before reserving it flushes a
+  non-empty outbox inline and ignores that flush's result entirely.
+- `flush` sends the queued child updates (the outbox, below) to the store,
+  oldest first, and prints {"outcome": "flushed"|"unreachable"|"contended"|
+  "error", "flushed", "rejected", "remaining", "reason"?}. Exit 0 flushed (the
+  queue is empty), 3 unreachable, 4 contended (another flush holds the outbox
+  lock), 2 error. `--detach` forks into its own session and returns at once
+  with {"detached": true, "log"}; the detached flush writes its own result
+  line to T/last-flush.log.
+- `store-check` is what makes the `store` gate record hold. It reads the
+  default protocol, builds T/store-clone for reservation_store.remote, runs a
+  live `ls-remote` and writes T/store.json. Its one line is
+  `PASS  co-review trial store — ...` (exit 0: the store is off because the
+  remote is unset, or the remote is reachable, the key matches and the outbox
+  is empty) or `WARN  ...` (exit 1, naming each problem). It never prints the
+  remote URL.
+- `keygen` writes a new 32-byte T/hmac.key (mode 0600) and prints
+  {"commitment": "<sha256 hex>", "path"}; it refuses (2) when a key exists.
+- `check-key` prints {"key": "match"|"mismatch"|"absent"|"no-commitment",
+  "commitment", "path"} and exits 0 only on a match. `gate` runs the same
+  check for its key_commitment record.
+
+The protocol defaults to co-review-trial/repo-access-v1.json beside this
+script. Its `pinned_files` are repo-relative paths under the plugin root, each
+pinned to a sha256 hex digest, or null until the protocol is frozen.
+
+## State records
+
+This file is the one home of the record layout. Everything lives under
+T = $HOME/.claude/co-review-trial/, resolved at call time. Nothing here reads
+$HOME/.claude/co-review/ but R, and only the owner-run `audit`, `recover`
+and `purge` read that: the trial keeps its records apart so they cannot
+distort the historical reviewer scores.
+
+- T/consent.json — operator consent per provider and repo:
+  {"<owner>/<repo>": ["codex", "agy"]}. Malformed is an error. `gate` needs
+  the reviewer consented in at least one repo; `eligible` checks the repo
+  under review.
+- T/cohorts.json — {"<reviewer>": {"status": "open"|"paused"|"closed",
+  "enrolled": <int>}}. An absent file or reviewer means the cohort is not
+  open; `enrolled` at or past the protocol's
+  allocation.target_pairs[reviewer] means it is full.
+- T/store.json — written by `store-check`: {"trial_version": ...,
+  "remote": "<url>", "reachable": true, "checked_at": "<iso>"}. The `store`
+  gate record holds only when `remote` equals the protocol's
+  reservation_store.remote, `reachable` is true, T/store-clone exists with that
+  remote as its origin (and no differing pushurl), and the launch-slot key
+  matches its commitment. `gate` makes no network call itself.
+- T/hmac.key — the launch-slot key, written by `keygen`. Its commitment
+  holds when sha256(key bytes) hex equals the protocol's
+  launch_slots.key_commitment.
+- T/store-clone/ — a bare, shallow, disposable clone of
+  reservation_store.remote, used by `reserve`, `flush` and `store-check`; safe
+  to delete (`store-check` rebuilds it).
+- T/store.lock — flock that keeps two runs on one host out of the clone at
+  once.
+- T/outbox/ — child updates waiting for the store, one file each, named
+  <time_ns, 20 digits>-<pid>-<4 hex>.json so name order is queue order:
+  {"pair_key", "child", "disposition", "data", "queued_at"}, mode 0600. Written
+  by queue_child_update(), which never touches the network. Dot-prefixed files
+  are half-written temps and are ignored. `flush` sends them in order and
+  deletes each once stored (a repeat is a no-op in the store, so a flush that
+  died between send and delete is safe). An unreachable, contended or failing
+  store stops the flush with the rest still queued; an update the store
+  rejects, or a file that is not a valid update, moves to T/outbox/rejected/
+  and does not block the queue.
+- T/outbox.lock — flock held while a flush runs, so two flushes never send the
+  same file.
+- T/last-flush.log — the last `flush --detach` receipt, overwritten each time.
+- T/children/ — the launcher's per-child workspaces, one random 0700
+  directory each, removed when the run ends; the directory itself is 0300,
+  so a child cannot list it to find its sibling's.
+- T/gradings/<grading_id>/manifest.json — the grading record `grade` writes
+  before any grader starts, metadata only, kept forever:
+  {"schema": 1, "trial_version", "host", "run_id", "grading_id", "seed",
+  "capture", "created_at", "base_matches_live", "diff_no_output",
+  "enrolled": [{"reviewer", "label", "pair_key"}], "runs":
+  [{"dispatch_index", "packet", "target", "sha256", "labels",
+  "labels_with_findings", "contexts": {label: "diff"|"repo"|null}}]}.
+  `runs` lists the dispatched runs (no-input runs are only in R); `labels`
+  is the packet's labels in position order, `labels_with_findings` those
+  whose findings section is not "(none)", and `sha256` the packet's bytes.
+  Dirs 0700, files 0600.
+- T/gradings/<grading_id>/packets/<dispatch_index>.in — each dispatched
+  packet's exact bytes, what `recover` resends. They hold repo content, so
+  they are purged with the capture.
+- Captures live in co-review-snapshot.py's store
+  ($CO_REVIEW_TRIAL_HOME/captures, else T/captures); see that script.
+- T/verification/<reviewer>.json — per-host CLI verification, written
+  atomically by co-review-trial-verify.py only when every check passes (a
+  failing run removes it): {"trial_version": ..., "reviewer": ...,
+  "cli_version": "<x.y.z>" (the installed version, parsed as
+  installed_version() does), "passed": true, "checks": {"<check>":
+  {"passed": true, "detail": {...}}}, "protocol_sha256": "<sha256 of the
+  protocol file's bytes>", "checked_at": "<iso>"}, and for agy
+  "extra_exclusions": ["<repo-relative path>", ...]. The gate reads only
+  trial_version, reviewer, passed and cli_version.
+- T/verification/agy-extra-exclusions.txt — the convention files whose
+  planted marker reached an agy arm's output, written with agy's record
+  (removed with it): repo-relative paths, one per line after a `#` comment
+  line, the format `co-review-snapshot.py export --exclude-file` reads. Not
+  wired into `launch`.
+- T/permissions/<reviewer>.json — treatment permission check, written by
+  `permissions-check`: {"trial_version": ..., "reviewer": ..., "passed":
+  true, "checked_at": "<iso>", "settings_rule": "live"|"dead"|"missing"}.
+
+A record carrying a trial_version other than the protocol's counts as
+missing, so a stale record from an earlier trial can never open a new one.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict, List, Optional
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_PROTOCOL = (
+    Path(__file__).resolve().parent / "co-review-trial" / "repo-access-v1.json"
+)
+MODES = ("interactive", "unattended", "post")
+GATE_RECORDS = (
+    "consent",
+    "store",
+    "key_commitment",
+    "cli_verification",
+    "permissions",
+    "frozen",
+)
+VERSION_RE = re.compile(r"\d+(?:\.\d+)+\S*")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+VERSION_TIMEOUT_SECONDS = 15
+OUTBOX_LOCK_WAIT_SECONDS = 2.0
+KEY_BYTES = 32
+RESERVE_EXIT = {
+    "reserved": 0,
+    "existing": 0,
+    "refused": 1,
+    "unreachable": 3,
+    "contended": 4,
+}
+FLUSH_EXIT = {"flushed": 0, "unreachable": 3, "contended": 4, "error": 2}
+STORE_CHECK_NAME = "co-review trial store"
+
+_STORE_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_store",
+    Path(__file__).resolve().parent / "co-review-trial" / "store.py",
+)
+assert _STORE_SPEC is not None and _STORE_SPEC.loader is not None
+store = importlib.util.module_from_spec(_STORE_SPEC)
+_STORE_SPEC.loader.exec_module(store)
+
+_LAUNCHER_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_launcher",
+    Path(__file__).resolve().parent / "co-review-trial" / "launcher.py",
+)
+assert _LAUNCHER_SPEC is not None and _LAUNCHER_SPEC.loader is not None
+launcher = importlib.util.module_from_spec(_LAUNCHER_SPEC)
+# dataclasses resolve a class's module through sys.modules.
+sys.modules[_LAUNCHER_SPEC.name] = launcher
+_LAUNCHER_SPEC.loader.exec_module(launcher)
+
+_GRADE_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_grade",
+    Path(__file__).resolve().parent / "co-review-trial" / "grade.py",
+)
+assert _GRADE_SPEC is not None and _GRADE_SPEC.loader is not None
+grade = importlib.util.module_from_spec(_GRADE_SPEC)
+sys.modules[_GRADE_SPEC.name] = grade
+_GRADE_SPEC.loader.exec_module(grade)
+
+_ARMS_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_arms",
+    Path(__file__).resolve().parent / "co-review-trial" / "arms.py",
+)
+assert _ARMS_SPEC is not None and _ARMS_SPEC.loader is not None
+arms = importlib.util.module_from_spec(_ARMS_SPEC)
+sys.modules[_ARMS_SPEC.name] = arms
+_ARMS_SPEC.loader.exec_module(arms)
+
+_ACCOUNTING_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_accounting",
+    Path(__file__).resolve().parent / "co-review-trial" / "accounting.py",
+)
+assert _ACCOUNTING_SPEC is not None and _ACCOUNTING_SPEC.loader is not None
+accounting = importlib.util.module_from_spec(_ACCOUNTING_SPEC)
+sys.modules[_ACCOUNTING_SPEC.name] = accounting
+_ACCOUNTING_SPEC.loader.exec_module(accounting)
+
+# Each enrolled reviewer's arm builders, {"diff": Builder, "repo": Builder}
+# (launcher.Builder), from co-review-trial/arms.py (#1766). `launch` refuses
+# a reviewer missing either one.
+ARM_BUILDERS: Dict[str, Dict[str, Any]] = arms.arm_builders(
+    launcher, PLUGIN_ROOT, DEFAULT_PROTOCOL
+)
+CAPTURE_ID_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
+
+
+class TrialError(Exception):
+    """Exit 2: bad arguments or unreadable/malformed input."""
+
+
+class Parser(argparse.ArgumentParser):
+    # argparse would print usage to stderr and exit 2 with nothing on stdout;
+    # callers parse stdout, so usage errors must still emit the JSON line.
+    def error(self, message):
+        raise TrialError(message)
+
+
+def state_root() -> Path:
+    return Path.home() / ".claude" / "co-review-trial"
+
+
+def read_json(path: Path) -> Optional[Any]:
+    """Parsed JSON at `path`, None when absent; TrialError when unreadable."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise TrialError(f"{path}: unreadable: {exc}")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise TrialError(f"{path}: malformed JSON: {exc}")
+
+
+def read_object(path: Path) -> Optional[Dict[str, Any]]:
+    data = read_json(path)
+    if data is not None and not isinstance(data, dict):
+        raise TrialError(f"{path}: expected a JSON object")
+    return data
+
+
+def get(obj: Any, *keys: str) -> Any:
+    for key in keys:
+        if not isinstance(obj, dict):
+            return None
+        obj = obj.get(key)
+    return obj
+
+
+def load_protocol(path: Path) -> Dict[str, Any]:
+    proto = read_object(path)
+    if proto is None:
+        raise TrialError(f"{path}: protocol not found")
+    if not isinstance(proto.get("trial_version"), str):
+        raise TrialError(f"{path}: protocol has no trial_version")
+    reviewers = proto.get("reviewers")
+    if not isinstance(reviewers, list) or not all(
+        isinstance(r, str) for r in reviewers
+    ):
+        raise TrialError(f"{path}: protocol reviewers must be a list of names")
+    return proto
+
+
+def load_consent() -> Dict[str, List[str]]:
+    path = state_root() / "consent.json"
+    data = read_object(path)
+    if data is None:
+        return {}
+    for repo, reviewers in data.items():
+        if not isinstance(reviewers, list) or not all(
+            isinstance(r, str) for r in reviewers
+        ):
+            raise TrialError(f"{path}: {repo!r} must map to a list of reviewer names")
+    return data
+
+
+def current_record(path: Path, proto: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The record at `path` when it belongs to this trial version, else None."""
+    record = read_object(path)
+    if record is None or record.get("trial_version") != proto["trial_version"]:
+        return None
+    return record
+
+
+def run_version(argv: List[str]) -> Optional[str]:
+    """The single subprocess seam; tests replace it. None when the CLI is
+    absent, fails or hangs."""
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=VERSION_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout + proc.stderr
+
+
+def installed_version(argv: Any) -> Optional[str]:
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or not all(isinstance(a, str) for a in argv)
+    ):
+        return None
+    out = run_version(argv)
+    if out is None:
+        return None
+    match = VERSION_RE.search(out)
+    return match.group(0) if match else None
+
+
+def sha256_file(path: Path, strict: bool = False) -> Optional[str]:
+    """Hex digest, or None when the file is unreadable. `strict` is for state
+    records: only an absent file is None, and any other failure is an error,
+    as read_json treats the JSON records."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if strict:
+            raise TrialError(f"{path}: unreadable: {exc}")
+        return None
+
+
+def pins_hold(pins: Any, root: Path) -> bool:
+    if not isinstance(pins, dict) or not pins:
+        return False
+    for rel, digest in pins.items():
+        if not isinstance(digest, str) or not SHA256_RE.match(digest):
+            return False
+        # A pin must name a file inside the plugin, never one it escapes to.
+        pure = PurePosixPath(rel)
+        if pure.is_absolute() or ".." in pure.parts:
+            return False
+        if sha256_file(root / pure) != digest:
+            return False
+    return True
+
+
+# --- checks ------------------------------------------------------------------
+
+
+def key_path() -> Path:
+    return state_root() / "hmac.key"
+
+
+def key_status(proto: Dict[str, Any]) -> str:
+    """match | mismatch | absent | no-commitment. The one home of the key
+    check: `gate` and `reserve` both call it. The key is not read when there
+    is no commitment to hold it to."""
+    commitment = get(proto, "launch_slots", "key_commitment")
+    if commitment is None:
+        return "no-commitment"
+    digest = sha256_file(key_path(), strict=True)
+    if digest is None:
+        return "absent"
+    return "match" if digest == commitment else "mismatch"
+
+
+def eligibility_reasons(args: argparse.Namespace, proto: Dict[str, Any]) -> List[str]:
+    reviewer = args.reviewer
+    if reviewer not in proto["reviewers"]:
+        # Model, consent and cohort have no meaning for a reviewer the trial
+        # does not enroll, so listing them would only be noise.
+        return ["reviewer-not-enrolled"]
+    reasons = []
+    if args.mode in (get(proto, "eligibility", "excluded_modes") or []):
+        reasons.append("post-excluded")
+    elif args.mode not in (get(proto, "eligibility", "modes") or []):
+        reasons.append("mode-not-eligible")
+    if not args.own_repo:
+        reasons.append("not-own-repo")
+    if args.reconciler_model != get(proto, "eligibility", "reconciler_model"):
+        reasons.append("reconciler-model-mismatch")
+    if not args.selected:
+        reasons.append("not-selected")
+    if args.skipped:
+        reasons.append("skipped")
+    pinned_model = get(proto, "models", "reviewers", reviewer)
+    if pinned_model is None or args.model != pinned_model:
+        reasons.append("model-mismatch")
+    if reviewer not in load_consent().get(args.repo, []):
+        reasons.append("no-consent")
+    reasons.extend(cohort_reasons(reviewer, proto))
+    return reasons
+
+
+def cohort_reasons(reviewer: str, proto: Dict[str, Any]) -> List[str]:
+    path = state_root() / "cohorts.json"
+    cohort = get(read_object(path), reviewer)
+    if cohort is None:
+        return ["cohort-not-open"]
+    if not isinstance(cohort, dict):
+        raise TrialError(f"{path}: {reviewer!r} must be an object")
+    reasons = []
+    if cohort.get("status") != "open":
+        reasons.append("cohort-not-open")
+    enrolled = cohort.get("enrolled")
+    target = get(proto, "allocation", "target_pairs", reviewer)
+    # `type(...) is int`, not isinstance: bool is an int subclass, so
+    # `"enrolled": false` would otherwise count as an empty cohort.
+    if type(enrolled) is not int or enrolled < 0 or type(target) is not int:
+        # An uncountable cohort cannot be shown to have room left.
+        reasons.append("cohort-full")
+    elif enrolled >= target:
+        reasons.append("cohort-full")
+    return reasons
+
+
+def clone_ok(remote: str) -> bool:
+    """Local git only: T/store-clone exists and its origin is `remote`."""
+    try:
+        return bool(store.GitStore(state_root(), remote).origin_ok())
+    except (store.StoreError, OSError):
+        return False
+
+
+def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
+    t = state_root()
+    present = {}
+
+    present["consent"] = any(reviewer in r for r in load_consent().values())
+
+    record = current_record(t / "store.json", proto)
+    remote = get(proto, "reservation_store", "remote")
+    key = key_status(proto)
+    present["store"] = (
+        record is not None
+        and isinstance(remote, str)
+        and bool(remote)
+        and record.get("remote") == remote
+        and record.get("reachable") is True
+        and clone_ok(remote)
+        and key == "match"
+    )
+
+    present["key_commitment"] = key == "match"
+
+    pin = get(proto, "cli", reviewer, "version")
+    verification = current_record(t / "verification" / f"{reviewer}.json", proto)
+    present["cli_verification"] = (
+        pin is not None
+        and verification is not None
+        and verification.get("reviewer") == reviewer
+        and verification.get("passed") is True
+        and verification.get("cli_version") == pin
+        # Run last: the CLI is only invoked once everything else holds.
+        and installed_version(get(proto, "cli", reviewer, "version_command")) == pin
+    )
+
+    permissions = current_record(t / "permissions" / f"{reviewer}.json", proto)
+    present["permissions"] = (
+        permissions is not None
+        and permissions.get("reviewer") == reviewer
+        and permissions.get("passed") is True
+    )
+
+    present["frozen"] = proto.get("frozen") is True and pins_hold(
+        proto.get("pinned_files"), root
+    )
+
+    return [name for name in GATE_RECORDS if not present[name]]
+
+
+# --- commands ----------------------------------------------------------------
+
+
+def cmd_eligible(args: argparse.Namespace) -> int:
+    if not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
+        raise TrialError("--repo must be OWNER/NAME")
+    proto = load_protocol(args.protocol)
+    reasons = eligibility_reasons(args, proto)
+    emit(
+        {
+            "reviewer": args.reviewer,
+            "eligible": "no" if reasons else "yes",
+            "reasons": reasons,
+        }
+    )
+    return 1 if reasons else 0
+
+
+def cmd_gate(args: argparse.Namespace) -> int:
+    proto = load_protocol(args.protocol)
+    if args.reviewer not in proto["reviewers"]:
+        raise TrialError(
+            f"reviewer {args.reviewer!r} is not enrolled in {proto['trial_version']}"
+        )
+    missing = gate_missing(args.reviewer, proto, PLUGIN_ROOT)
+    opportunistic_purge(proto)
+    emit(
+        {
+            "reviewer": args.reviewer,
+            "gate": "closed" if missing else "open",
+            "missing": missing,
+            "trial_version": proto["trial_version"],
+        }
+    )
+    return 1 if missing else 0
+
+
+def cmd_keygen(args: argparse.Namespace) -> int:
+    path = key_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key = secrets.token_bytes(KEY_BYTES)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise TrialError(f"{path}: a key already exists; refusing to replace it")
+    except OSError as exc:
+        raise TrialError(f"{path}: cannot create: {exc}")
+    # A partial key would block every later keygen (O_EXCL), so a failed or
+    # short write removes the file it created.
+    try:
+        os.fchmod(fd, 0o600)
+        written = os.write(fd, key)
+        if written != KEY_BYTES:
+            raise OSError(f"short write ({written} of {KEY_BYTES} bytes)")
+    except OSError as exc:
+        os.close(fd)
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise TrialError(f"{path}: cannot write: {exc}")
+    os.close(fd)
+    emit({"commitment": hashlib.sha256(key).hexdigest(), "path": str(path)})
+    return 0
+
+
+def cmd_check_key(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    status = key_status(proto)
+    emit(
+        {
+            "key": status,
+            "commitment": get(proto, "launch_slots", "key_commitment"),
+            "path": str(key_path()),
+        }
+    )
+    return 0 if status == "match" else 1
+
+
+# --- the outbox ----------------------------------------------------------------
+
+
+def outbox_dir() -> Path:
+    return state_root() / "outbox"
+
+
+def outbox_files() -> List[Path]:
+    """Queued update files, oldest first; dotfiles and rejected/ are not queued."""
+    box = outbox_dir()
+    try:
+        names = sorted(
+            n for n in os.listdir(box) if n.endswith(".json") and not n.startswith(".")
+        )
+    except OSError:
+        return []
+    return [box / n for n in names if (box / n).is_file()]
+
+
+def outbox_depth() -> int:
+    return len(outbox_files())
+
+
+def rejected_depth() -> int:
+    try:
+        names = os.listdir(outbox_dir() / "rejected")
+    except OSError:
+        return 0
+    return sum(1 for n in names if n.endswith(".json"))
+
+
+def validate_update(
+    pair_key: Any, child: Any, disposition: Any, data: Any
+) -> Dict[str, str]:
+    """The pair key as the store sees it; TrialError on any bad field."""
+    try:
+        fields = ("trial_version", "host", "run_id", "reviewer")
+        if not isinstance(pair_key, dict) or set(pair_key) != set(fields):
+            raise store.StoreError(f"pair_key needs exactly {', '.join(fields)}")
+        pk = store.make_pair_key(**pair_key)
+        if child not in store.CHILDREN:
+            raise store.StoreError(f"child must be one of {', '.join(store.CHILDREN)}")
+        if disposition not in store.RANK:
+            raise store.StoreError(f"unknown disposition {disposition!r}")
+        store.check_data(data)
+    except store.StoreError as exc:
+        raise TrialError(str(exc))
+    return pk
+
+
+def queue_child_update(
+    pair_key: Dict[str, str],
+    child: str,
+    disposition: str,
+    data: Optional[Dict[str, Any]] = None,
+) -> Path:
+    """Queue one child update for the store without touching the network. The
+    launcher calls this, so a store outage can never fail a review."""
+    pk = validate_update(pair_key, child, disposition, data)
+    record = {
+        "pair_key": pk,
+        "child": child,
+        "disposition": disposition,
+        "data": data or {},
+        "queued_at": store.iso(store.utcnow()),
+    }
+    box = outbox_dir()
+    name = f"{time.time_ns():020d}-{os.getpid()}-{secrets.token_hex(2)}.json"
+    tmp = box / f".{name}.tmp"
+    try:
+        box.mkdir(parents=True, exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        # Atomic, so a flush never reads half a file.
+        os.replace(tmp, box / name)
+    except OSError as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise TrialError(f"{box}: cannot queue: {exc}")
+    return box / name
+
+
+def load_queued(path: Path) -> Optional[Dict[str, Any]]:
+    """The queued update, or None when the file is not a valid one."""
+    try:
+        rec = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(rec, dict):
+            return None
+        validate_update(
+            rec.get("pair_key"),
+            rec.get("child"),
+            rec.get("disposition"),
+            rec.get("data"),
+        )
+    except (OSError, ValueError, TrialError):
+        return None
+    return rec
+
+
+def dead_letter(path: Path) -> None:
+    dest = outbox_dir() / "rejected"
+    dest.mkdir(parents=True, exist_ok=True)
+    os.replace(path, dest / path.name)
+
+
+def lock_outbox() -> Optional[Any]:
+    """The held outbox lock, or None when another flush keeps it past a short
+    wait."""
+    root = state_root()
+    root.mkdir(parents=True, exist_ok=True)
+    fh = (root / "outbox.lock").open("a")
+    deadline = time.monotonic() + OUTBOX_LOCK_WAIT_SECONDS
+    while True:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
+        except OSError:
+            if time.monotonic() >= deadline:
+                fh.close()
+                return None
+            time.sleep(0.05)
+
+
+def flush_outbox() -> Dict[str, Any]:
+    """Send the queue to the store in order. It stops at the first update the
+    store cannot take now, so a later one never overtakes it."""
+    result: Dict[str, Any] = {"flushed": 0, "rejected": 0, "remaining": outbox_depth()}
+    try:
+        lock = lock_outbox()
+        if lock is None:
+            return dict(result, outcome="contended")
+        with lock:
+            return _flush_locked(result)
+    except (TrialError, store.StoreError, OSError) as exc:
+        result["remaining"] = outbox_depth()
+        return dict(result, outcome="error", reason=str(exc))
+
+
+def _flush_locked(result: Dict[str, Any]) -> Dict[str, Any]:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    remote = get(proto, "reservation_store", "remote")
+    if not isinstance(remote, str) or not remote:
+        raise TrialError("the protocol has no reservation_store.remote")
+    gs = store.GitStore(state_root(), remote)
+    for path in outbox_files():
+        rec = load_queued(path)
+        if rec is None:
+            dead_letter(path)
+            result["rejected"] += 1
+            continue
+        out = gs.update_child(
+            rec["pair_key"], rec["child"], rec["disposition"], rec.get("data") or None
+        )
+        outcome = out.get("outcome")
+        if outcome in ("updated", "noop"):
+            path.unlink(missing_ok=True)
+            result["flushed"] += 1
+        elif outcome == "rejected":
+            dead_letter(path)
+            result["rejected"] += 1
+        else:
+            result["remaining"] = outbox_depth()
+            if outcome not in ("unreachable", "contended"):
+                outcome = "error"
+            extra = {"reason": out["reason"]} if out.get("reason") else {}
+            return dict(result, outcome=outcome, **extra)
+    result["remaining"] = outbox_depth()
+    return dict(result, outcome="flushed")
+
+
+def detach() -> str:
+    """Fork into a new session: "detached" in the detached process, "parent"
+    in the caller, "inline" when fork fails. A new session keeps a kill of the
+    caller's process group from reaching the detached work, and it holds none
+    of the caller's descriptors."""
+    sys.stdout.flush()
+    try:
+        pid = os.fork()
+        if pid:
+            # The first child only calls setsid and forks again; waiting for
+            # it leaves no window where the flush is still in our group.
+            os.waitpid(pid, 0)
+            return "parent"
+    except OSError:
+        return "inline"
+    try:
+        os.setsid()
+        if os.fork():
+            os._exit(0)
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        return "detached"
+    except BaseException:
+        os._exit(0)
+
+
+def write_receipt(log: Path, result: Dict[str, Any]) -> None:
+    tmp = log.with_name(f".{log.name}.{os.getpid()}")
+    tmp.write_text(json.dumps(result, separators=(",", ":")) + "\n", encoding="utf-8")
+    os.replace(tmp, log)
+
+
+def cmd_flush(args: argparse.Namespace) -> int:
+    log = state_root() / "last-flush.log"
+    if args.detach:
+        role = detach()
+        if role == "detached":
+            try:
+                log.parent.mkdir(parents=True, exist_ok=True)
+                write_receipt(log, flush_outbox())
+            finally:
+                os._exit(0)
+        if role == "parent":
+            emit({"detached": True, "log": str(log)})
+            return 0
+    result = flush_outbox()
+    emit(result)
+    return FLUSH_EXIT.get(result["outcome"], 2)
+
+
+# --- store-check -----------------------------------------------------------------
+
+
+def write_store_record(proto: Dict[str, Any], remote: str, reachable: bool) -> None:
+    root = state_root()
+    root.mkdir(parents=True, exist_ok=True)
+    record = {
+        "trial_version": proto["trial_version"],
+        "remote": remote,
+        "reachable": reachable,
+        "checked_at": store.iso(store.utcnow()),
+    }
+    tmp = root / f".store.json.{os.getpid()}"
+    tmp.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, root / "store.json")
+
+
+def store_check_line() -> str:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    remote = get(proto, "reservation_store", "remote")
+    if not isinstance(remote, str) or not remote:
+        return f"PASS  {STORE_CHECK_NAME} — off (reservation_store.remote unset)"
+    problems = []
+    reachable = False
+    if remote == os.environ.get("CO_REVIEW_LEDGER_REMOTE"):
+        problems.append(
+            "reservation_store.remote is the co-review ledger remote; it must be distinct"
+        )
+    else:
+        gs = store.GitStore(state_root(), remote)
+        gs.ensure_clone()
+        reachable = gs.ls_remote()
+        if not reachable:
+            problems.append(
+                "remote unreachable (check network and access to reservation_store.remote)"
+            )
+        elif not gs.origin_ok():
+            # gate checks this too, so a PASS here must mean the record holds.
+            problems.append(
+                "T/store-clone pushes elsewhere (remote.origin.pushurl differs);"
+                " remove T/store-clone and re-run store-check"
+            )
+    write_store_record(proto, remote, reachable)
+    key = key_status(proto)
+    if key != "match":
+        # keygen refuses while a key exists, so only absent/no-commitment get it.
+        hint = {
+            "absent": "copy the key matching launch_slots.key_commitment to"
+            " T/hmac.key (0600), or run keygen and update the commitment",
+            "mismatch": "replace T/hmac.key with the key matching"
+            " launch_slots.key_commitment",
+            "no-commitment": "run keygen and set launch_slots.key_commitment",
+        }.get(key, "run co-review-trial.py check-key")
+        problems.append(f"launch-slot key: {key} ({hint})")
+    queued, rejected = outbox_depth(), rejected_depth()
+    outbox = f"outbox {queued} queued"
+    if rejected:
+        outbox += f", {rejected} rejected"
+    if queued and reachable:
+        problems.append(f"{outbox} (run co-review-trial.py flush)")
+    elif problems or rejected:
+        problems.append(outbox)
+    if problems:
+        return f"WARN  {STORE_CHECK_NAME} — " + "; ".join(problems)
+    return f"PASS  {STORE_CHECK_NAME} — remote reachable, key matches, {outbox}"
+
+
+def cmd_store_check(args: argparse.Namespace) -> int:
+    # The one subcommand that prints a /doctor line, not JSON, and never exits
+    # 2: every failure is a WARN naming its reason.
+    try:
+        line = store_check_line()
+    except (TrialError, store.StoreError, OSError) as exc:
+        line = f"WARN  {STORE_CHECK_NAME} — {exc}"
+    print(line)
+    return 0 if line.startswith("PASS") else 1
+
+
+def resolve_host() -> str:
+    return os.environ.get("CO_REVIEW_HOST") or socket.gethostname()
+
+
+def cmd_reserve(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    reviewer = args.reviewer
+    if reviewer not in proto["reviewers"]:
+        raise TrialError(
+            f"reviewer {reviewer!r} is not enrolled in {proto['trial_version']}"
+        )
+    if not store.is_segment(args.run_id):
+        raise TrialError("--run-id must match [A-Za-z0-9._-]+")
+    if not SHA256_RE.match(args.capture_digest):
+        raise TrialError("--capture-digest must be sha256 hex")
+    remote = get(proto, "reservation_store", "remote")
+    if not isinstance(remote, str) or not remote:
+        raise TrialError("the protocol has no reservation_store.remote")
+    # Runs read the trial store, and no run may read the findings ledger.
+    if remote == os.environ.get("CO_REVIEW_LEDGER_REMOTE"):
+        raise TrialError("reservation_store.remote is the co-review ledger remote")
+    status = key_status(proto)
+    if status != "match":
+        raise TrialError(f"launch-slot key: {status}; run keygen or check-key")
+    target = get(proto, "allocation", "target_pairs", reviewer)
+    deadline = get(proto, "deadlines", "shared_deadline_seconds")
+    if outbox_depth():
+        # Catch up on queued updates first. A flush problem must never change
+        # this reserve's outcome, so nothing from it is read or raised.
+        try:
+            flush_outbox()
+        except Exception:
+            pass
+    try:
+        pk = store.make_pair_key(
+            proto["trial_version"], resolve_host(), args.run_id, reviewer
+        )
+        key = key_path().read_bytes()
+    except store.StoreError as exc:
+        raise TrialError(str(exc))
+    except OSError as exc:
+        raise TrialError(f"{key_path()}: unreadable: {exc}")
+    # An uncaught OSError would exit 1, which this command reserves for
+    # `refused`, so a filesystem failure under the state root is an error.
+    try:
+        result = store.GitStore(state_root(), remote).reserve(
+            pk, target, args.capture_digest, deadline, key
+        )
+    except OSError as exc:
+        raise TrialError(f"reservation store: {exc}")
+    outcome = result["outcome"]
+    if outcome not in RESERVE_EXIT:
+        raise TrialError(result.get("reason") or f"store outcome {outcome}")
+    pair = result.get("pair")
+    emit(
+        {
+            "outcome": outcome,
+            "pair": pair,
+            "slot_order": pair["slot_order"] if pair else None,
+            "deadlines": (
+                {c: pair["children"][c]["deadline"] for c in store.CHILDREN}
+                if pair
+                else None
+            ),
+            "position": pair["position"] if pair else None,
+            "target": target,
+        }
+    )
+    return RESERVE_EXIT[outcome]
+
+
+# --- launch ------------------------------------------------------------------
+
+
+def load_pair(path: Path, proto: Dict[str, Any]) -> Dict[str, Any]:
+    """The reservation in FILE, checked enough to launch: a pair of this
+    trial, an enrolled reviewer, a slot order over both children and a
+    deadline for each."""
+    data = read_object(path)
+    if data is None:
+        raise TrialError(f"{path}: not found")
+    pair = data.get("pair", data)
+    if not isinstance(pair, dict):
+        raise TrialError(f"{path}: no pair object")
+    pk = pair.get("pair_key")
+    fields = ("trial_version", "host", "run_id", "reviewer")
+    if not isinstance(pk, dict) or set(pk) != set(fields):
+        raise TrialError(f"{path}: pair_key needs exactly {', '.join(fields)}")
+    try:
+        store.make_pair_key(**pk)
+    except store.StoreError as exc:
+        raise TrialError(f"{path}: {exc}")
+    if pk["trial_version"] != proto["trial_version"]:
+        raise TrialError(f"{path}: pair is not from {proto['trial_version']}")
+    if pk["reviewer"] not in proto["reviewers"]:
+        raise TrialError(f"{path}: reviewer {pk['reviewer']!r} is not enrolled")
+    order = pair.get("slot_order")
+    if (
+        not isinstance(order, list)
+        or not all(isinstance(x, str) for x in order)
+        or sorted(order) != sorted(store.CHILDREN)
+    ):
+        raise TrialError(f"{path}: slot_order must order {', '.join(store.CHILDREN)}")
+    children = pair.get("children")
+    for c in store.CHILDREN:
+        deadline = get(children, c, "deadline")
+        try:
+            launcher.parse_deadline(deadline)
+        except launcher.SetupError:
+            raise TrialError(f"{path}: child {c} has no readable deadline")
+    return pair
+
+
+def make_run_dir(path: Path) -> Path:
+    path = path.absolute()
+    try:
+        path.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        try:
+            used = not path.is_dir() or path.is_symlink() or any(path.iterdir())
+        except OSError as exc:
+            raise TrialError(f"{path}: unusable run dir: {exc}")
+        if used:
+            raise TrialError(f"{path}: run dir must not exist or be empty")
+    except OSError as exc:
+        raise TrialError(f"{path}: cannot create: {exc}")
+    try:
+        os.chmod(path, 0o700)
+    except OSError as exc:
+        raise TrialError(f"{path}: unusable run dir: {exc}")
+    return path
+
+
+def spawn_detached_flush() -> None:
+    """Start `flush --detach`; it returns at once and the flush runs on."""
+    subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "flush", "--detach"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+        check=False,
+    )
+
+
+def complete_builders(reviewer: str) -> Dict[str, Any]:
+    """The reviewer's builders, refused unless both children have one: a
+    partial entry would launch one arm and leave its sibling `failed`."""
+    builders = ARM_BUILDERS.get(reviewer)
+    if not builders:
+        raise TrialError(f"no arm builders for {reviewer}")
+    if (
+        not isinstance(builders, dict)
+        or set(builders) != set(store.CHILDREN)
+        or not all(callable(builders[c]) for c in store.CHILDREN)
+    ):
+        raise TrialError(
+            f"{reviewer} needs an arm builder for each of "
+            f"{', '.join(store.CHILDREN)}, and only those"
+        )
+    return builders
+
+
+def read_review_input(path: Path) -> bytes:
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise TrialError(f"{path}: unreadable review input: {exc}")
+    try:
+        arms.check_review_input(data, PLUGIN_ROOT)
+    except (arms.InputError, OSError, UnicodeDecodeError) as exc:
+        raise TrialError(f"{path}: {exc}")
+    return data
+
+
+def cmd_launch(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    pair = load_pair(args.pair, proto)
+    reviewer = pair["pair_key"]["reviewer"]
+    builders = complete_builders(reviewer)
+    if not CAPTURE_ID_RE.match(args.capture):
+        raise TrialError("--capture must be a capture id")
+    review_input = read_review_input(args.input)
+    lease_seconds = get(proto, "snapshot_policy", "export_lease_seconds")
+    if type(lease_seconds) is not int or lease_seconds <= 0:
+        raise TrialError("the protocol has no snapshot_policy.export_lease_seconds")
+    run_dir = make_run_dir(args.run_dir)
+    # Create the workspace root before detaching: past the fork a failure
+    # here would leave no launch.json and no .done for the caller to read.
+    workspaces = state_root() / "children"
+    try:
+        launcher.private_workspace_root(workspaces)
+    except OSError as exc:
+        raise TrialError(f"{workspaces}: unusable workspace root: {exc}")
+    exporter = launcher.SnapshotExporter(args.capture, lease_seconds)
+    role = detach()
+    if role == "parent":
+        emit({"detached": True, "run_dir": str(run_dir)})
+        return 0
+    try:
+        launcher.run_pair(
+            pair,
+            run_dir,
+            builders,
+            queue_child_update,
+            spawn_detached_flush,
+            workspaces,
+            exporter=exporter,
+            review_input=review_input,
+        )
+        opportunistic_purge(proto)
+    finally:
+        if role == "detached":
+            os._exit(0)
+    emit({"detached": False, "run_dir": str(run_dir)})
+    return 0
+
+
+# --- permissions-check ---------------------------------------------------------
+
+
+def load_drift() -> Any:
+    """coreview-rule-drift.py, loaded on use: its trial analysis is the one
+    home of the grant check."""
+    spec = importlib.util.spec_from_file_location(
+        "coreview_rule_drift",
+        Path(__file__).resolve().parent / "coreview-rule-drift.py",
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def permissions_dir() -> Path:
+    return state_root() / "permissions"
+
+
+def cmd_permissions_check(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    reviewer = args.reviewer
+    missing: List[str] = []
+    if reviewer not in proto["reviewers"]:
+        missing.append("enrolled")
+    try:
+        complete_builders(reviewer)
+    except TrialError:
+        missing.append("arm_builders")
+    drift = load_drift()
+    try:
+        allow_rules, _ = drift.load_allow_rules(drift.default_settings_paths())
+    except SystemExit:
+        raise TrialError("a settings file is unreadable; run coreview-rule-drift.py")
+    trial = drift.analyze_trial(PLUGIN_ROOT, allow_rules)
+    if not trial["skill_grant"]:
+        missing.append("skill_grant")
+    settings_rule = trial["settings_rule"]
+    passed = not missing
+    # Only an enrolled reviewer names a file: the protocol's list is trusted,
+    # and the argument is not, so `../x` never reaches the path.
+    enrolled = reviewer in proto["reviewers"]
+    path = permissions_dir() / f"{reviewer}.json" if enrolled else None
+    if not passed and path is not None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise TrialError(f"{path}: cannot remove the earlier record: {exc}")
+    if passed and path is not None:
+        record = {
+            "trial_version": proto["trial_version"],
+            "reviewer": reviewer,
+            "passed": True,
+            "checked_at": store.iso(store.utcnow()),
+            "settings_rule": settings_rule,
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            launcher.write_atomic(path, json.dumps(record) + "\n")
+        except OSError as exc:
+            raise TrialError(f"{path}: cannot write: {exc}")
+    emit(
+        {
+            "reviewer": reviewer,
+            "passed": passed,
+            "missing": missing,
+            "settings_rule": settings_rule,
+        }
+    )
+    return 0 if passed else 1
+
+
+# --- grade -------------------------------------------------------------------
+
+
+def load_grade_input(run_dir: Path, proto: Dict[str, Any]) -> Any:
+    data = read_json(run_dir / "grade.json")
+    if data is None:
+        raise TrialError(f"{run_dir / 'grade.json'}: not found")
+    try:
+        return grade.parse_input(data, proto, CAPTURE_ID_RE, store.make_pair_key)
+    except grade.GradeError as exc:
+        raise TrialError(str(exc))
+
+
+def cmd_grade(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    inp = load_grade_input(args.run_dir.absolute(), proto)
+    lease_seconds = get(proto, "snapshot_policy", "export_lease_seconds")
+    if type(lease_seconds) is not int or lease_seconds <= 0:
+        raise TrialError("the protocol has no snapshot_policy.export_lease_seconds")
+    exporter = launcher.SnapshotExporter(inp.capture, lease_seconds, purpose="grader")
+    try:
+        result, code = grade.run_grading(
+            inp, proto, exporter, PLUGIN_ROOT, run_dir=args.run_dir.absolute()
+        )
+    except grade.GradeError as exc:
+        raise TrialError(str(exc))
+    emit(result)
+    return code
+
+
+# --- audit, recover, purge (owner-run) -----------------------------------------
+
+
+def now_s() -> float:
+    """The clock purge and audit read; tests replace it."""
+    return time.time()
+
+
+def opportunistic_purge(proto: Dict[str, Any]) -> None:
+    """Purge expired captures and their gradings' packets. Run by `gate` and
+    `launch`; it reads no rows, prints nothing, and no failure of it may
+    change their output or exit code."""
+    try:
+        accounting.purge_expired(
+            grade.gradings_root(),
+            grade.captures_store(),
+            now_s(),
+            accounting.window_days(proto),
+        )
+    except Exception:
+        pass
+
+
+def load_accounts(proto: Dict[str, Any]) -> Any:
+    """The folded rows file and the grading manifests; TrialError when the
+    rows file cannot be read."""
+    path = grade.rows_path()
+    try:
+        rows, skipped = accounting.read_rows(path)
+    except OSError as exc:
+        raise TrialError(f"{path}: unreadable: {exc}")
+    folded = accounting.fold_rows(rows, proto["trial_version"], skipped)
+    try:
+        manifests, bad = grade.read_manifests(grade.gradings_root())
+    except OSError as exc:
+        raise TrialError(f"{grade.gradings_root()}: unreadable: {exc}")
+    return folded, manifests, bad
+
+
+def store_pairs(proto: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """Every pair of this trial, by reviewer, from a live fetch of the store.
+    TrialError when the store is unset or cannot be read: an audit must never
+    report clean on a store it could not see."""
+    remote = get(proto, "reservation_store", "remote")
+    if not isinstance(remote, str) or not remote:
+        raise TrialError("the protocol has no reservation_store.remote")
+    gs = store.GitStore(state_root(), remote)
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for reviewer in proto["reviewers"]:
+        try:
+            out[reviewer] = store.list_pairs(
+                gs.events(proto["trial_version"], reviewer)
+            )
+        except (store.StoreError, OSError) as exc:
+            raise TrialError(f"reservation store ({reviewer}): {exc}")
+    return out
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    pairs = store_pairs(proto)
+    folded, manifests, bad = load_accounts(proto)
+    result, code = accounting.audit(
+        proto,
+        pairs,
+        folded,
+        manifests,
+        bad,
+        grade.gradings_root(),
+        grade.captures_store(),
+        now_s(),
+        store.TERMINAL,
+    )
+    emit(result)
+    return code
+
+
+def cmd_recover(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    pair = None
+    if args.pair is not None:
+        try:
+            host, run_id, reviewer = accounting.parse_pair(args.pair)
+            store.make_pair_key(proto["trial_version"], host, run_id, reviewer)
+        except (ValueError, store.StoreError) as exc:
+            raise TrialError(str(exc))
+        pair = (host, run_id, reviewer)
+    lease_seconds = get(proto, "snapshot_policy", "export_lease_seconds")
+    if type(lease_seconds) is not int or lease_seconds <= 0:
+        raise TrialError("the protocol has no snapshot_policy.export_lease_seconds")
+    folded, manifests, bad = load_accounts(proto)
+
+    def recover_fn(manifest, packets, indices, capture):
+        exporter = launcher.SnapshotExporter(capture, lease_seconds, purpose="grader")
+        try:
+            return grade.recover_grading(
+                manifest,
+                packets,
+                indices,
+                proto,
+                exporter,
+                PLUGIN_ROOT,
+                # Looked up per call, so tests can swap the grader in.
+                builder=grade.default_grader_command,
+            )
+        except grade.GradeError as exc:
+            return {"runs": [], "error": str(exc)}, 2
+
+    def reread():
+        return load_accounts(proto)[0]
+
+    result, code = accounting.recover(
+        proto,
+        folded,
+        manifests,
+        grade.gradings_root(),
+        grade.captures_store(),
+        pair,
+        recover_fn,
+        reread,
+        bad,
+    )
+    emit(result)
+    return code
+
+
+def cmd_purge(args: argparse.Namespace) -> int:
+    proto = load_protocol(DEFAULT_PROTOCOL)
+    folded, manifests, bad = load_accounts(proto)
+    result, code = accounting.purge(
+        proto,
+        folded,
+        manifests,
+        bad,
+        grade.gradings_root(),
+        grade.captures_store(),
+        now_s(),
+    )
+    emit(result)
+    return code
+
+
+def emit(obj: Dict[str, Any]) -> None:
+    print(json.dumps(obj, separators=(",", ":")))
+
+
+def build_parser() -> Parser:
+    parser = Parser(prog="co-review-trial.py", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", parser_class=Parser)
+    sub.required = True
+
+    def with_common(name: str, help_text: str) -> Parser:
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("reviewer")
+        p.add_argument("--protocol", type=Path, default=DEFAULT_PROTOCOL)
+        return p
+
+    p = with_common("eligible", "is this review eligible to enroll this reviewer")
+    p.add_argument("--repo", required=True, help="OWNER/NAME")
+    p.add_argument("--mode", required=True, choices=MODES)
+    p.add_argument("--reconciler-model", required=True)
+    p.add_argument("--model", required=True, help="the reviewer's dispatched model")
+    p.add_argument("--own-repo", action="store_true")
+    p.add_argument("--selected", action="store_true")
+    p.add_argument(
+        "--skipped", action="store_true", help="skip known before enrollment"
+    )
+    p.set_defaults(func=cmd_eligible)
+
+    p = with_common("gate", "are all of this reviewer's pre-enrollment gates present")
+    p.set_defaults(func=cmd_gate)
+
+    p = sub.add_parser("reserve", help="reserve a pair in the reservation store")
+    p.add_argument("--reviewer", required=True)
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--capture-digest", required=True)
+    p.set_defaults(func=cmd_reserve)
+
+    p = sub.add_parser("flush", help="send queued child updates to the store")
+    p.add_argument("--detach", action="store_true")
+    p.set_defaults(func=cmd_flush)
+
+    p = sub.add_parser("store-check", help="check the store; one /doctor line")
+    p.set_defaults(func=cmd_store_check)
+
+    p = sub.add_parser("launch", help="run both children of a reserved pair")
+    p.add_argument("--pair", required=True, type=Path, help="reserve's output")
+    p.add_argument("--capture", required=True, help="the frozen capture id")
+    p.add_argument(
+        "--input", required=True, type=Path, help="the assembled review input"
+    )
+    p.add_argument("--run-dir", required=True, type=Path)
+    p.set_defaults(func=cmd_launch)
+
+    p = sub.add_parser(
+        "permissions-check", help="check the trial grant; write the gate record"
+    )
+    p.add_argument("reviewer")
+    p.set_defaults(func=cmd_permissions_check)
+
+    p = sub.add_parser("grade", help="grade an enrolled review's packets")
+    p.add_argument("--run-dir", required=True, type=Path, help="holds grade.json")
+    p.set_defaults(func=cmd_grade)
+
+    p = sub.add_parser("audit", help="list unfinished children and grades")
+    p.set_defaults(func=cmd_audit)
+
+    p = sub.add_parser("recover", help="re-run missing grading runs")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--pair", help="<host>/<run_id>/<reviewer>")
+    which.add_argument("--all", action="store_true")
+    p.set_defaults(func=cmd_recover)
+
+    p = sub.add_parser("purge", help="purge graded and expired captures")
+    p.set_defaults(func=cmd_purge)
+
+    p = sub.add_parser("keygen", help="write a new launch-slot key")
+    p.set_defaults(func=cmd_keygen)
+
+    p = sub.add_parser("check-key", help="does the launch-slot key match")
+    p.set_defaults(func=cmd_check_key)
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    try:
+        args = build_parser().parse_args(argv)
+        return int(args.func(args))
+    except TrialError as exc:
+        emit({"error": str(exc)})
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -5,7 +5,7 @@ run appends one run record and its graded findings to the reviewer ledger,
 `~/.claude/co-review/findings.jsonl`, through
 [`scripts/co-review-record.py`](../../../scripts/co-review-record.py). The
 design, and why each rule below exists, is
-[`dev_docs/reviewer-quality-score-design.md`](../../../dev_docs/reviewer-quality-score-design.md).
+[`dev_docs/designs/2026-07-14-reviewer-quality-score.md`](../../../dev_docs/designs/2026-07-14-reviewer-quality-score.md).
 
 Three rules hold throughout:
 
@@ -66,7 +66,8 @@ date +%s > "<INPUT>.<run_id>.time"; <the reviewer's line, byte-for-byte>; date +
 
 **For a host-managed child,** record the coordinator time immediately before
 dispatch and when the completed result arrives, the child fails, or the wait
-expires. For `duration_s` use that interval, or the host's request-to-terminal
+expires, appending each as `date +%s >> "<INPUT>.<run_id>.time"` (the first
+with `>`) so step 5's `classify` can read it as `--stamps`. For `duration_s` use that interval, or the host's request-to-terminal
 timestamps from one clock. If the interval is unavailable, record null. Save
 the completed review text to the reviewer's own output file and run step 5's
 `classify` on it. A launch rejected before child creation is a skip. A child
@@ -98,8 +99,7 @@ transcript; subtract.
 
 A path named only for the agent is the same file for **every** co-review run
 on the machine, in any repo and any session. That is why `<INPUT>` carries the
-run id or is held under a lock (SKILL.md's Built-in invocations,
-[#1071](https://github.com/bestdan/workflow-skills/issues/1071)). A stamp file
+run id or is held under a lock (SKILL.md's Built-in invocations). A stamp file
 named only for the agent would be shared the same way: a second run's start
 stamp truncates it and its end stamp appends to it, while the first run is
 still waiting. The
@@ -108,15 +108,12 @@ count, or reads the file as "the dispatch has returned", it reads its output
 file while its reviewer is still writing, and it records a live reviewer as
 `failed`.
 
-That happened to PR #1050's run on 2026-10-18 ([#1051](https://github.com/bestdan/workflow-skills/issues/1051)).
-A `bestdan/dotfiles` session reviewing PR #902 dispatched its own codex while
-#1050's codex was running. #1050's session read `1792332438` and `1792332447`
-as its stamps, neither of which its dispatch wrote, and recorded codex as
-failed after 9 s. Its real end stamp, `1792332471`, matched the second the
-output file stopped changing, and that file held a complete review ending
-`REVIEW_COMPLETE: FINDINGS`. A solo re-run of the same dispatch showed codex
-and the shell behaving correctly: the call returned when codex exited, and the
-output did not change afterwards.
+Two concurrent sessions dispatching the same agent are enough to cause this.
+The symptom is a reviewer recorded as failed after a few seconds whose output
+file goes on to hold a complete review ending `REVIEW_COMPLETE: FINDINGS`, with
+its real end stamp matching the moment that file stopped changing. A solo
+re-run of the same dispatch behaves correctly, so the fault is the shared stamp
+file, not the agent or the shell.
 
 Two rules follow, and the second holds whatever the file is named:
 
@@ -127,6 +124,24 @@ Two rules follow, and the second holds whatever the file is named:
   Never infer that from a file another process can write. Output that is still
   missing its `REVIEW_COMPLETE` line while the dispatch is running is a
   reviewer still at work, not a failed one.
+
+The output file needs the same care, and `coreview-reviewer-gate.py classify`
+enforces it from the stamp file (`--stamps`). Capture to
+`<INPUT>.<run_id>.out`, never a fixed path: a dispatch's redirect opens the
+file only when the reviewer starts, after the input lock, so until then a
+fixed path holds an earlier run's complete review. The symptom is a reviewer
+whose findings name files the diff never touches, read while its dispatch was
+still waiting, with its real review landing in the same file minutes later.
+`classify` prints `pending` while the stamp file lacks its closing line, and
+`stale` when the output was last written before the opening stamp. The stamps
+are whole seconds, so `stale` catches only output written before the dispatch
+began; output another run wrote to a reused path after that is invisible to
+it. The per-run name is the guard, and the check is the backstop.
+
+A ledger row, once written, is never replaced: the ledger is append-only and
+synced between machines as plain rows, and its dedup on `(host, run_id)` is
+what makes a retried record safe. So classify before recording, and record
+nothing for a reviewer still `pending`.
 
 ## The three input files
 

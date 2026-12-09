@@ -1,9 +1,8 @@
 # The gh-issue task loop — why it is shaped this way
 
-The reasoning behind the `gh-issue` handler: the parts that look arbitrary until you know
-what was tried. Not a usage guide — `commands/handlers/gh-issue*.md`, `claim-lock.md` and
-the assets under `commands/handlers/assets/` are authoritative for behaviour. Everything
-below was measured against real repos in August and September 2026.
+The reasoning behind the `gh-issue` handler's less obvious choices. For behaviour,
+`commands/handlers/gh-issue*.md`, `claim-lock.md` and the assets under
+`commands/handlers/assets/` are authoritative.
 
 ## 1. Labels are the state model
 
@@ -36,8 +35,8 @@ Three choices that look like taste and are not:
 - **The routing pair is explicit.** An issue merely _lacking_ `auto:eligible` is
   indistinguishable from an untriaged one; naming both ends fails an unclassified issue
   safe out of both queues.
-- **The prefixes are spelled out** because `s:`/`p:`/`e:` was misread in practice — `s:`
-  as _size_.
+- **The prefixes are spelled out** because `s:`/`p:`/`e:` gets misread — `s:` as
+  _size_.
 
 **"Carrying a rung" means carrying one the vocabulary defines**, never merely a label
 whose name starts with `status:`. A hand-typed `status:blocked` passes the prefix test, so
@@ -50,16 +49,14 @@ the issue reads as healthy while sitting in a state nothing can act on. Ask `lab
 non-zero before any network call on an unknown name or a broken invariant, then issues
 **one** `PATCH /repos/{owner}/{repo}/issues/{n}` carrying the complete `labels` array.
 
-Two measured failures force that shape, and each closes the other's hole:
+Two failures force that shape, and each closes the other's hole:
 
-- **`gh issue edit --add-label X --remove-label Y` is not atomic** — 8 HTTP request lines,
-  several mutating. Incremental edits cannot carry a state transition; there is a window
-  in which two `status:` rungs coexist. That leaves the full-set PATCH as the only usable
-  transition.
-- **A raw REST write silently CREATES an unknown label** — `POST /issues/{n}/labels` with
-  `zz-undefined-label` created it. The enum guarantee belongs to the `gh` CLI, which
-  rejects one outright (`'zz-junk-e7' not found`, exit 1) — and the CLI path is the one
-  just ruled out. So validation has to happen locally, first.
+- **`gh issue edit --add-label X --remove-label Y` is not atomic** — it issues several
+  mutating requests, so there is a window in which two `status:` rungs coexist. That
+  leaves the full-set PATCH as the only usable transition.
+- **A raw REST write silently CREATES an unknown label.** Only the `gh` CLI rejects an
+  unknown name, and the CLI path is the one just ruled out. So validation has to happen
+  locally, first.
 
 The rule holds on **every** channel, the GitHub MCP connector included: `issue_write`
 replaces the full set the same way.
@@ -84,8 +81,7 @@ account id, read it back, and both conclude they won. It cannot be repaired in p
 GitHub's issue-edit API offers no compare-and-swap. Assignee, labels and status remain the
 **human-visible** claim marker; they no longer decide the race.
 
-**Why not `git push origin <branch>`.** Measured against a real remote: two racers cutting
-from the same base tip push the **identical sha**, so the loser gets `Everything
+**Why not `git push origin <branch>`.** Two racers cutting from the same base tip push the **identical sha**, so the loser gets `Everything
 up-to-date` and **exits 0**. `--force-with-lease` does not rescue it — git short-circuits
 on nothing-to-update before evaluating the lease, and also exits 0. A plain push is a
 reliable compare-and-swap only when the racers push _different_ commits, which two sessions
@@ -103,16 +99,14 @@ An issue completes when its PR merges, via GitHub's closing keywords (`closes`/`
 the review gate on GitHub is **pre-merge**, so the open, **non-draft** PR _is_
 `status:4_needs_review` and merging is the act of accepting it; and `/auto-pilot`'s
 contract is "nothing is merged or tracker-completed unattended", which makes a merge always
-a human act. The keywords themselves are GitHub's documented mechanism with **explicit
-rather than heuristic** semantics — which is the whole point, since heuristic auto-close is
-what made Linear untrustworthy here.
+a human act. The keywords are GitHub's documented mechanism with **explicit rather than
+heuristic** semantics.
 
 The draft qualifier is load-bearing, not pedantic: the house convention makes some repos'
 PRs always draft, which is why `.github/workflows/gh-issue-pr-sync.yml` guards its `opened`
 trigger on `!github.event.pull_request.draft` rather than trusting the event name.
 
-Hence `/sweep-for-complete` is **unsupported** here and refuses by design — it existed
-because Linear could not be trusted to close correctly.
+Hence `/sweep-for-complete` is **unsupported** here and refuses by design.
 
 > **The gate is a convention, and the doc trail hides that.** These repos use **rulesets**,
 > not legacy branch protection, so `/branches/main/protection` returns **404 and that does
@@ -135,13 +129,11 @@ instant repair** — until it runs, a live `auto:` points a scheduler at finishe
 
 Label namespaces are **per-repo**, so a rung the vocabulary defines may never have been
 created on a given board — and then "does this issue carry it?" is _unanswerable_, not
-answered "no". Two measured consequences:
+answered "no". Two consequences:
 
 - **`gh issue transfer` silently drops labels the target repo lacks.** Since labels _are_
   the state model, transferring into an unprovisioned repo **destroys every issue's status,
-  priority and estimate**. The 2026-09-07 transfer of 28 papercut issues from
-  `bestdan/dotfiles` is the live instance — seven labels had to be created on the target
-  first.
+  priority and estimate**. Provision the target first.
 - **A label scope does not vouch for provisioning.** `gh-issue.labels` separates loop
   issues from strangers; it says nothing about which rungs exist.
 
@@ -207,10 +199,7 @@ keep text out of the model's context. `/list-tasks` reads its board through
 `/reoptimize-tasks` reads through `gh-issue-graph.py`, which blanks an untrusted
 node's title and body and drops the footer and prose references parsed from it,
 keeping its labels, state and edges. Both read association once per distinct author,
-since it is the author's relation to the repo rather than a property of one issue,
-so the cost is one read per distinct author rather than one per issue: a few calls
-for a 500-issue graph with a handful of authors. Neither may then fetch a
-withheld title or body another way.
+not once per issue. Neither may then fetch a withheld title or body another way.
 
 Everywhere else, the helpers and handlers that list issues read numbers and labels
 and never `title`: the WIP count (`gh-issue-claim.py wip`), `gh-issue-ready.py`'s
@@ -220,11 +209,10 @@ the issues it mentions, and prints only numbers.
 
 ## 7. What Linear keeps
 
-**Nothing was retired.** The `linear` handler and every command dispatching to it stay, and
-the rule is _no Linear command is deleted while any repo's `.task-config.yml` says
-`handler: linear`_. **`workflow-skills` is the only repo that moved** — `finplan` and
-`aiutopilot` stay on Linear by decision rather than deferral, so the handler is a permanent
-part of this plugin, not a shim awaiting retirement.
+The `linear` handler and every command dispatching to it stay: _no Linear command is
+deleted while any repo's `.task-config.yml` says `handler: linear`_. `finplan` and
+`aiutopilot` stay on Linear by decision, so the handler is a permanent part of
+this plugin, not a shim awaiting retirement.
 
 `commands/task-config.md`'s capability matrix is the source of truth for the **verbs it
 lists**. Three commands are not verbs in it and are **Linear-only**, each command's own
@@ -237,19 +225,13 @@ reason. Gathered here only because all three turn on §4:
 | `/find-false-closures` | GitHub closes only on an explicit keyword, so the bare-id over-close bug cannot occur |
 | `/sweep-for-archive`   | composes the two above                                                                |
 
-What **was** removed is the one-shot tooling that moved the board: `linear-export.py`,
-`linear-import.py`, `linear-verify.py`, `linear-successor.py` and the shared
-`_linear_auth.py`, with their test pairs. Every installed user carried them for no ongoing
-purpose, and with no further repo migrating they have no remaining consumer — the verifier
-and the successor tool cannot even be invoked, since they take as required arguments the
-plan and mapping files one migration produced. The commit that deleted them names each
-file, so recovery is a checkout rather than a rewrite.
+The one-shot migration tooling (`linear-export.py`, `linear-import.py`,
+`linear-verify.py`, `linear-successor.py`, `_linear_auth.py`) was removed; the commit that
+deleted them names each file, so recovery is a checkout rather than a rewrite.
 
-> Worth carrying forward, since the code is gone: **`gql()` answered a GraphQL error with
-> `sys.exit`**, so one bad issue ended a whole batch pass — 19 issues in, taking the
-> remaining 105 with it — while the docstring two lines up claimed a failed write does not
-> abort the others. The catch belongs at the call site in every sibling copying that
-> pattern.
+> A lesson from that code: **a `gql()` that answers a GraphQL error with `sys.exit` lets
+> one bad issue end a whole batch pass.** The catch belongs at the call site in every
+> sibling copying that pattern.
 
 ## Not here
 

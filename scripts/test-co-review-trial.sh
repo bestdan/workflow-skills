@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# test-co-review-trial.sh — hermetic tests for co-review-trial.py.
+#
+# Wraps scripts/test_co_review_trial.py (stdlib unittest, no network: HOME is a
+# temp dir and the CLI version probe is replaced by a seam, and one case runs
+# the script as a subprocess) so eligibility, the enrollment gate and the
+# shipped protocol run under the same `scripts/test-*.sh` gate as the other
+# hermetic tests. Also runs scripts/test_co_review_trial_store.py, the
+# reservation store's tests against a local bare repo, and
+# scripts/test_co_review_trial_launch.py, the pair launcher's tests with fake
+# CLIs, scripts/test_co_review_trial_grade.py, the grading runner's tests
+# with a fake grader, scripts/test_co_review_trial_arms.py, the codex and
+# agy arm builders, permissions-check and the drift check's --trial mode,
+# scripts/test_co_review_trial_verify.py, the CLI verification harness's
+# judges, record and an end-to-end run against fake codex and agy, and
+# scripts/test_co_review_trial_accounting.py, the audit, recover and purge
+# tests built on that fake grader.
+#
+# Run directly: bash scripts/test-co-review-trial.sh
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+rc=0
+python3 "$ROOT/scripts/test_co_review_trial.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_store.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_launch.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_grade.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_arms.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_verify.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_accounting.py" || rc=1
+exit "$rc"

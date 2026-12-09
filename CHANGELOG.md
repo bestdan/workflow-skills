@@ -4,6 +4,120 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.273.0] - 2026-12-09
+
+### Features
+
+- switch in place from a clean detached worktree at the PR head [#1076] (#1810) (67c0ae86)
+
+## [2.272.1] - 2026-12-08
+
+### Fixes
+
+- reject stale or in-flight reviewer output [N/A] (#1813) (f187f1b2)
+
+## [2.272.0] - 2026-12-08
+
+### Features
+
+- fail on PR and issue references in convention prose [N/A] (#1800) (aceddc0b)
+
+## [2.271.0] - 2026-12-08
+
+### Features
+
+- audit trial runs and recover missing grades [#1763] (#1799) (bb44c9c5)
+
+## [2.270.0] - 2026-12-08
+
+### Features
+
+- verify trial arms against the live CLIs [#1767] (#1806) (7666d052)
+
+## [2.269.2] - 2026-12-08
+
+### Fixes
+
+- move PR and issue history out of dev_docs convention files [N/A] (#1801) (2f37db60)
+
+## [2.269.1] - 2026-12-08
+
+### Fixes
+
+- strip PR and issue citations from shipped skill and command prose [N/A] (#1802) (9f15fb3d)
+
+## [2.269.0] - 2026-12-08
+
+### Features
+
+- build the repo-only high appendix [#1762] (#1804) (dfde793f)
+
+## [2.268.0] - 2026-12-08
+
+### Features
+
+- build codex and agy trial arms and grant the launcher [#1766] (#1798) (913bc0f4)
+
+## [2.267.0] - 2026-12-07
+
+### Features
+
+- grade trial packets with off-path Opus reconcilers [#1761] (#1794) (c86bb28a)
+
+## [2.266.0] - 2026-12-07
+
+### Features
+
+- launch both children of a trial pair from one barrier [#1760] (#1789) (40dd20ef)
+
+## [2.265.0] - 2026-12-07
+
+### Features
+
+- confine codex file reads to one export via an MCP reader [#1756] (#1791) (5a525aa5)
+
+## [2.264.0] - 2026-12-07
+
+### Features
+
+- build snapshot exports under the exposure policy [#1755] (#1787) (f6d1b330)
+
+## [2.263.0] - 2026-12-07
+
+### Features
+
+- freeze the reviewed input as a capture [#1754] (#1779) (a4efefa6)
+
+## [2.262.0] - 2026-12-07
+
+### Features
+
+- add the trial-store outbox and store-check [#1759] (#1785) (fb2f98af)
+
+## [2.261.0] - 2026-12-07
+
+### Features
+
+- check a PR's closing issues after every body write [#1011] (#1728) (ca7ba4e6)
+
+## [2.260.1] - 2026-12-07
+
+### Fixes
+
+- run the codex reviewer from a neutral cwd [#1618] (#1783) (2a9a4d87)
+
+## [2.260.0] - 2026-12-07
+
+### Features
+
+- reserve trial pairs in a git-backed store [#1758] (#1780) (ada9fdab)
+
+## [2.259.0] - 2026-12-07
+
+### Features
+
+- add repo-access trial protocol and gate [#1757] (#1777) (d9e2444e)
+
 ## [2.258.0] - 2026-12-07
 
 ### Features

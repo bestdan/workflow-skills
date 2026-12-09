@@ -34,7 +34,7 @@ primitive must itself be relaunchable:
   `launchctl submit`).
 - **Linux** — `systemd-run --user --unit=<label> --on-active=0
   --on-unit-inactive=<interval>s`, a transient timer + service pair in the user
-  manager, with no unit file written (#1350). The first wake fires at once; each
+  manager, with no unit file written. The first wake fires at once; each
   later one fires `<interval>` after the previous wake **ended**, so a long wake
   is never overlapped, as with launchd. `CollectMode=inactive-or-failed` unloads
   the service once the timer is stopped, even after a failed last wake. The
@@ -65,7 +65,7 @@ and records a supervisor-written pause marker before rescheduling — because a
 rate-limited agent can't run its own pause bookkeeping (see
 [`run-budget.md`](run-budget.md) "Rate-window check" and "Two pause kinds").
 
-**The generated launch script does not `exec` into `claude` (finding #22).**
+**The generated launch script does not `exec` into `claude`.**
 An earlier version did — `exec sandbox-exec -f <profile> claude -p …`, so the
 launchd-tracked PID was `claude` itself, never a wrapper shell. That leaves
 no way for the supervisor to see the exit: `exec` replaces the process, so
@@ -117,10 +117,9 @@ general backstop that catches the same class of stall even without a string
 match, while never firing across a legitimate `paused_until` wait (a paused
 wake is expected to make no progress). Full mechanics in
 [`run-budget.md`](run-budget.md) "A third terminal kind — the supervisor
-halt (finding #22)".
+halt".
 
-**The wrapper gates the relaunch BEFORE invoking `claude` at all (finding
-#19).** `StartInterval` wakes every 5 minutes regardless of run state, so a
+**The wrapper gates the relaunch BEFORE invoking `claude` at all.** `StartInterval` wakes every 5 minutes regardless of run state, so a
 run sitting through a `paused_until` pause used to boot a full agent on every
 wake just to re-read `RUN.md` and conclude "not yet time" — a model call
 spent at the exact moment a pause exists because tokens are scarce.
@@ -232,7 +231,7 @@ behind to prune.
 
 **The harness's own runtime surface is part of the required write surface —
 and the jail is _broken_ without it.** Three paths, each with its own failure
-mode if denied (finding #20 / task 12):
+mode if denied:
 
 | Path                              | What it is                                                                                          | Denied ⇒                                                                                 |
 | --------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
@@ -241,7 +240,7 @@ mode if denied (finding #20 / task 12):
 | `~/.claude/session-env/<session>` | the per-session env dir it `mkdir`s on startup                                                      | same — the Bash tool never executes the command at all                                   |
 
 A fourth grant is not the harness's own but every shell's: **here-document
-temp files** (#1396). `/bin/bash` 3.2 writes a here-doc or here-string to
+temp files**. `/bin/bash` 3.2 writes a here-doc or here-string to
 `/var/tmp/sh-thd-<n>` and zsh to `/tmp/zsh<random>`, and both ignore `TMPDIR`.
 Denied, every `<<` and `<<<` in the jail fails with `cannot create temp file
 for here document`, which is how the `WorktreeCreate` hook failed in-jail.
@@ -591,7 +590,7 @@ un-jailed verifier. So verify runs in a **separate, un-jailed job** (launchd on 
    authoritative gate; the in-jail content gates (`dprint`, `validate.py`, `bash
    -n`) become a fast pre-check, not the definition of done.
 
-**On Linux** (#1351) the broker is a second transient `systemd-run --user`
+**On Linux** the broker is a second transient `systemd-run --user`
 timer + service pair, started with `detach --label <broker label> --script
 <broker script>`. It wakes 10 s after each scan ends, the same mechanism as the
 orchestrator supervisor (§ "Spawn mechanics"). The request and result protocol

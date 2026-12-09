@@ -1,5 +1,5 @@
 ---
-description: Diagnose and optionally fix the plugin setup — config validity, handler prerequisites, legacy dirs, schema drift, hygiene, co-review and teardown allow-rule drift, the worktree root and branch prefix, co-review ledger sync, the task-dashboard agent, and an admin gh account on a personal repo
+description: Diagnose and optionally fix the plugin setup — config validity, handler prerequisites, legacy dirs, schema drift, hygiene, co-review and teardown allow-rule drift, the worktree root and branch prefix, co-review ledger sync, the task-dashboard agent, an admin gh account on a personal repo, and the co-review trial store
 allowed-tools: Bash(git *), Bash(gh *), Bash(cat *), Bash(find *), Bash(grep *), Bash(uv *), Bash(python3 *), Bash(mkdir *), Bash(rmdir *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/worktree-config.sh":*), Glob, Grep, Read, Edit, Write, AskUserQuestion, mcp__claude_ai_Linear__list_teams, mcp__linear__list_teams, mcp__claude_ai_Atlassian__getAccessibleAtlassianResources, mcp__atlassian__getAccessibleAtlassianResources, mcp__claude_ai_Atlassian__getJiraIssueTypeMetaWithFields, mcp__atlassian__getJiraIssueTypeMetaWithFields, mcp__claude_ai_Atlassian__getJiraProjectIssueTypesMetadata, mcp__atlassian__getJiraProjectIssueTypesMetadata, Bash(twg *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh")
 argument-hint: "[--fix]"
 ---
@@ -8,10 +8,10 @@ argument-hint: "[--fix]"
 
 One explicit "diagnose and fix my setup" entry point. It runs a set of checks
 against `dev_docs/tasks/` and the configured handler — plus one over co-review's and the teardown scripts'
-allow-rules, Check 7, one over the worktree root and branch prefix, Check 8, one over co-review ledger sync, Check 9, one over the task-dashboard agent, Check 10, and one over the active `gh` account's role, Check 11 — prints a `PASS` / `WARN` / `FAIL` line per check with a
+allow-rules, Check 7, one over the worktree root and branch prefix, Check 8, one over co-review ledger sync, Check 9, one over the task-dashboard agent, Check 10, one over the active `gh` account's role, Check 11, and one over the co-review trial store, Check 12 — prints a `PASS` / `WARN` / `FAIL` line per check with a
 remediation hint, and changes **nothing** unless invoked with `--fix`.
 
-Most of what it checks is the task loop. Checks 7 to 11 are not, and that is deliberate:
+Most of what it checks is the task loop. Checks 7 to 12 are not, and that is deliberate:
 each covers a failure that is **silent by construction**, so the only way anyone
 learns of it is by asking, and this is the one place people already come to ask.
 A check nobody runs does not fix a problem nobody notices. Read that as the bar
@@ -583,7 +583,7 @@ config's `branch_prefix`), or `default (<what it was derived from>)`.
 only its owner knows, so there is no mechanical value to write. And this check
 never writes a permission rule either: a settings rule can match a plugin script
 only by its full installed path, which carries the version and stops matching at
-the next release (#816). This command's own `allowed-tools` grant covers the
+the next release. This command's own `allowed-tools` grant covers the
 resolver call.
 
 **Check 9 — co-review ledger sync.** Whether this machine's co-review rows can
@@ -662,6 +662,23 @@ protection. Neither needs admin. `co-review` is required when either prints
 
 **Never touched by `--fix`.** Switching accounts is the user's call, and an
 agent switching `gh` to another account is exactly what this check guards.
+
+**Check 12 — co-review trial store.** Whether this machine can reach the
+repo-access trial's reservation store, so the `store` gate record holds. Run it
+**unsandboxed**, since it calls `git ls-remote`:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py" store-check
+```
+
+It prints exactly one line, already in this report's shape, and never prints
+the remote URL; quote it as is. Exit `0` is a `PASS`, including the trial being
+off because `reservation_store.remote` is unset. Exit `1` is a `WARN`: the
+remote is unreachable, `reservation_store.remote` is the co-review ledger
+remote, the store clone pushes elsewhere, the launch-slot key is absent or does
+not match its commitment, or updates are queued or rejected in the outbox. The
+line suggests `co-review-trial.py flush` when updates are queued and the remote
+is reachable. **Never touched by `--fix`.**
 
 ### 3. Report (and fix under `--fix`)
 

@@ -228,3 +228,69 @@ STUB
   preflight --mode local --base main --remote upstream
   assert_failure 2
 }
+
+# A preflight-cwd stub that says `absent` on its first call, then <line>/<rc>.
+cwd_then() { # <rc> <line>
+  rm -f "$TEST_TMPDIR/cwd-n"
+  cat >"$SIB/preflight-cwd.sh" <<EOF
+#!/usr/bin/env bash
+echo "preflight-cwd \$*" >>"$CALLS"
+if [ -e "$TEST_TMPDIR/cwd-n" ]; then
+  echo '$2'
+  exit $1
+fi
+: >"$TEST_TMPDIR/cwd-n"
+echo 'CWD: absent ref=feat cwd=/w head=main'
+exit 1
+EOF
+  chmod +x "$SIB/preflight-cwd.sh"
+}
+
+git_stub() { # <rc>
+  make_stub git "echo \"git \$*\" >>\"$CALLS\"" "exit $1"
+}
+
+@test "--head-sha is passed to reach-pr-branch as --commit" {
+  sib preflight-cwd 1 "CWD: absent ref=feat cwd=/w head=main"
+  default --head-sha abc123
+  run cat "$CALLS"
+  assert_line 'reach-pr-branch --ref feat --commit abc123'
+}
+
+@test "switch-here switches in place, re-checks, and proceeds with warn=switched-here" {
+  cwd_then 0 "CWD: ok ref=feat cwd=/w"
+  sib reach-pr-branch 0 "ROUTE: switch-here ref=feat"
+  git_stub 0
+  default --head-sha abc123 --non-interactive
+  assert_success
+  assert_line 'PREFLIGHT: action=proceed mode=default warn=switched-here'
+  run cat "$CALLS"
+  assert_line 'git switch feat'
+  assert_line 'preflight-freshness --ref feat'
+}
+
+@test "switch-here with a failing git switch is a hard error unattended" {
+  cwd_then 0 "CWD: ok ref=feat cwd=/w"
+  sib reach-pr-branch 0 "ROUTE: switch-here ref=feat"
+  git_stub 1
+  default --head-sha abc123 --non-interactive
+  assert_failure 4
+  assert_output --partial 'reason=route-none'
+  assert_output --partial 'git switch feat failed in this tree'
+}
+
+@test "switch-here whose re-check is still not ok is cwd-not-reached" {
+  cwd_then 1 "CWD: absent ref=feat cwd=/w head=main"
+  sib reach-pr-branch 0 "ROUTE: switch-here ref=feat"
+  git_stub 0
+  default --head-sha abc123
+  assert_failure 1
+  assert_output --partial 'reason=cwd-not-reached'
+  assert_output --partial 'switched, but the tree is still not on feat'
+}
+
+@test "--head-sha with --mode local is a usage error" {
+  preflight --mode local --base main --head-sha abc123
+  assert_failure 2
+  assert_output --partial '--head-sha is for --mode default only'
+}

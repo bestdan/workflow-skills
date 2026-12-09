@@ -1,10 +1,9 @@
 # Auto-pilot mode — design decisions
 
-Auto-pilot advances a whole task graph unattended. This doc is the durable
-**why** — the cross-cutting decisions made while building it, and a map to where
-the mechanics live. It is deliberately not an "architecture" restatement: the
-skills and their references below are authoritative for _how_ things work, and
-this doc never duplicates their formats (which would only drift out of sync).
+Auto-pilot advances a whole task graph unattended. This doc holds the
+cross-cutting **why** and a map to where the mechanics live; the skills and
+references below are authoritative for _how_ things work, so don't copy their
+formats here.
 
 ## The two skills
 
@@ -29,17 +28,12 @@ this doc never duplicates their formats (which would only drift out of sync).
 
 ## Decisions (locked)
 
-The rationale a future dev can't reconstruct from any single file — including the
-things deliberately _not_ built.
-
 - **Compose, never duplicate.** `/deliver-task` and `/auto-pilot` are
   compositions over existing, battle-tested skills and handler protocols, not a
   fork of their logic: claim reuses each handler's own claim protocol, implement
-  reuses `select-coder` + `orchestrate-coders`, review reuses `/co-review`. Where
-  an existing skill almost fit, it was tweaked (e.g. co-review gained a
-  `--non-interactive` mode) rather than re-implemented in auto-pilot prose. This
-  is the load-bearing constraint on every future change: solve a new need by
-  extending an existing skill, not by restating its behavior here.
+  reuses `select-coder` + `orchestrate-coders`, review reuses `/co-review`.
+  Solve a new need by extending an existing skill (as co-review gained
+  `--non-interactive`), not by restating its behavior in auto-pilot prose.
 - **Hand-off ≠ done.** `/deliver-task` and every adapter's `set_needs_review`
   stop at `needs_review`; nothing in-run merges a PR or completes a tracker item.
   Completion is merge-verified later, by `/sweep-for-complete`, with a human's PR
@@ -56,11 +50,8 @@ things deliberately _not_ built.
   tools this run actually uses). The jail, not a human, is what bounds it.
 - **Claim stays per-handler, not centralized.** Each adapter's `claim` verb
   delegates to its own handler's claim protocol (Linear's token-comment election,
-  repo-pr's claim-PR markers) rather than a shared claim skill. Only two verbs
-  reference claim logic today, so abstracting it now would guess at a shape a
-  third caller might not fit — the rule of three: don't extract a shared
-  abstraction until a third consumer shows up. A future shared claim skill, once
-  a third claim-referencing verb exists, is tracked as PRE-467.
+  repo-pr's claim-PR markers) rather than a shared claim skill. Don't extract
+  a shared abstraction until a third consumer shows up.
 - **A gh-issue source is a milestone or a label query, and it only narrows.**
   A milestone is the gh-issue handler's grouping container, the one `/push-plan`
   pushes a plan into, so it is the natural run boundary. A label query covers
@@ -81,7 +72,7 @@ things deliberately _not_ built.
   this prevents `gh-issue-pr-sync.yml` from setting `status:4_needs_review`
   before co-review completes. A readiness failure parks an auto-pilot task and
   leaves the tracker at `started`.
-- **The less-Claude profile rides the existing loop (CAO, PRs #224–#228).** To
+- **The less-Claude profile rides the existing loop (CAO).** To
   spend less Claude quota, a run can send each task's implementation to a CAO
   worker (Codex or Antigravity through `scripts/cao-coder.sh`) and turn
   co-review down. That is a run profile, not a second delivery loop: the CAO
@@ -90,16 +81,15 @@ things deliberately _not_ built.
   and the less-claude coder routing, a flat task list is a plan directory with no `is_blocked_by` edges
   read by the existing plan adapter, and pause and resume are the existing
   rate-window machinery. A dedicated `cao-run` loop that bypassed
-  `/deliver-task` was rejected: implementation is offloaded either way and
-  co-review is already a knob, so that loop would save only the claim, PR and
-  hand-off bookkeeping while duplicating the delivery and recovery logic.
-  Revisit only if the per-task usage deltas show the profile missing its
-  target. The orchestrator still judges every worker's diff, because nothing
-  else tells a real success from a stalled or empty worker. Treat the diff as
-  the result and `cao-run`'s own exit and stderr as advisory: in the live smoke
-  test it reported `Timed out after 300s waiting for terminal` on a task that
-  had succeeded, and a trivial task took over five minutes, so a per-task
-  timeout has to be sized well above that.
+  `/deliver-task` was rejected: it would save only the claim, PR and hand-off
+  bookkeeping while duplicating the delivery and recovery logic. Revisit only
+  if the per-task usage deltas show the profile missing its target. The
+  orchestrator judges every worker's diff, because nothing else tells a real
+  success from a stalled or empty worker: treat the diff as the result and
+  `cao-run`'s own exit and stderr as advisory (it can report
+  `Timed out after 300s waiting for terminal` on a task that succeeded). Even a
+  trivial task can take over five minutes, so size the per-task timeout well
+  above that.
 
 ## Out of scope (v1)
 

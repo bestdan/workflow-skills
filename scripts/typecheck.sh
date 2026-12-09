@@ -92,7 +92,16 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/references/stamping.md, co-review-status.py the same way by
 # skills/co-review/references/status.md, co-review-carry.py the same way by
 # the same file, co-review-route.py the same way by
-# skills/co-review/references/routes.md, pr-complexity.py the same way by
+# skills/co-review/references/routes.md, co-review-trial.py, the
+# repo-access trial's entry point, the same way by
+# skills/co-review/SKILL.md once #1768 wires it in (with the
+# launcher, grade.py, arms.py and accounting.py it loads),
+# co-review-trial-verify.py, its CLI verification harness, which the owner
+# runs as bare python3 on each host, co-review-snapshot.py, the trial's
+# frozen reviewed input, the same way once #1768 wires it in,
+# co-review-snapshot-reader.py, the only file tool a trial reviewer gets, by
+# the trial launcher (#1760) and, through the MCP config it writes, by codex,
+# pr-complexity.py the same way by
 # skills/co-review/references/complexity.md, coreview-reviewer-diff.py, which
 # loads pr-complexity.py, the same way by skills/co-review/SKILL.md step 5,
 # land-pr.py, the lander, which runs
@@ -119,6 +128,15 @@ CONSUMER_FILES=(
   scripts/co-review-evidence.py
   scripts/co-review-status.py
   scripts/co-review-carry.py
+  scripts/co-review-trial.py
+  scripts/co-review-trial-verify.py
+  scripts/co-review-trial/store.py
+  scripts/co-review-trial/launcher.py
+  scripts/co-review-trial/grade.py
+  scripts/co-review-trial/arms.py
+  scripts/co-review-trial/accounting.py
+  scripts/co-review-snapshot.py
+  scripts/co-review-snapshot-reader.py
   scripts/co-review-route.py
   scripts/agent_host.py
   scripts/agent_host_t3.py
@@ -152,6 +170,7 @@ DEV_FILES=(
   scripts/build-copilot-instructions.py
   scripts/bump-version.py
   scripts/check-cache.py
+  scripts/check-prose-refs.py
   scripts/check-select.py
   scripts/check-timings.py
   scripts/eval-triage.py

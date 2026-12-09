@@ -27,7 +27,7 @@ hand, and before `/co-review-stats`.
 > lands with the next one.
 
 The ledger's format and the firewall it serves are in
-[`../reviewer-quality-score-design.md`](../reviewer-quality-score-design.md);
+[`2026-07-14-reviewer-quality-score.md`](2026-07-14-reviewer-quality-score.md);
 this design depends on both and changes neither.
 
 ## What is true today
@@ -371,6 +371,6 @@ Made by the owner on 2026-10-18.
 ## Graduation
 
 - When built, the sync section moves into
-  [`../reviewer-quality-score-design.md`](../reviewer-quality-score-design.md)
+  [`2026-07-14-reviewer-quality-score.md`](2026-07-14-reviewer-quality-score.md)
   §2 ("Several machines, one table"), replacing its pointer to #1041.
 - The decision to copy `repo` as-is becomes a decision record.

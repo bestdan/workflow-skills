@@ -4,9 +4,8 @@ How a credential reference becomes a credential in this plugin. Follow this for 
 secret a skill, command, or asset script needs — the Linear API key today, a Jira token
 or a GitHub token tomorrow.
 
-The design rationale, the alternatives that were rejected, and why the rules are shaped
-this way live in [`dev_docs/designs/2026-08-01-auth-key-resolution.md`](designs/2026-08-01-auth-key-resolution.md).
-This document is the contract itself.
+This is the contract; the rationale and rejected alternatives live in
+[`dev_docs/designs/2026-08-01-auth-key-resolution.md`](designs/2026-08-01-auth-key-resolution.md).
 
 ## The three names
 
@@ -52,10 +51,9 @@ inherited `$..._REF` silently suppressed the operator's configured resolver.
 4. Nothing → unavailable (`unconfigured`). The helper's message lists each source it
    checked, and for each config file whether it was absent or lacked the key.
 
-Rung 0 is numbered from zero because it is not something the helper sees: it is a config
-value the **agent** bridges into the environment, so an inherited `$<NAME>` (rung 1) is
-what the helper actually reads. Rung 3 is read by the helper rather than bridged because a
-missed bridge is indistinguishable from a keyless host (#1426).
+Rung 0 is not something the helper sees: the **agent** bridges it into the environment,
+so the helper reads it as rung 1. Rung 3 is read by the helper rather than bridged because
+a missed bridge is indistinguishable from a keyless host.
 
 A consumer **may** also read an [operator key file](#three-shapes-and-which-to-pick)
 between rungs 1 and 2 — the same raw secret as rung 0, kept outside every checkout and
@@ -99,25 +97,21 @@ A reference must start with a scheme — `^[a-z][a-z0-9+.-]*://` at position 0 �
 leading or trailing whitespace and no newline.
 
 Whitespace **inside** a reference is legal and must stay legal: 1Password item titles
-routinely contain spaces, so `op://Private/Linear API/credential` — note the space in
-the item title — is valid. What the rule rejects is a value
-that begins with something other than a scheme — notably a command-prefixed one like
-`opx op://Private/x/y`, which is a `malformed-ref` failure with its own distinct message
-rather than a generic "no key" error.
+routinely contain spaces, so `op://Private/Linear API/credential` is valid. What the rule
+rejects is a value that begins with something other than a scheme — notably a
+command-prefixed one like `opx op://Private/x/y`, which fails as `malformed-ref` rather
+than a generic "no key" error.
 
 ## Provenance
 
 `*_resolver` is honored **only** from the environment or the gitignored
 `.task-config.local.yml`. Never from the committed `.task-config.yml`.
 
-A resolver key found in the committed config is a **loud error** — report it, do not
-bridge it. Silently ignoring it recreates the failure mode this contract exists to kill.
-
-Enforcement lives in the **bridging agent**, not in the helper: the helper receives
-environment variables and cannot see where they came from. So the agent must read
-`*_resolver` from the raw `.task-config.local.yml` leaf in isolation — a deliberate
-exception to the repo-wide "always read the merged view" rule, and the only key that has
-one.
+`_secret_resolve.py` enforces this itself: it reads `*_resolver` from
+`.task-config.local.yml` only, and a resolver key in the committed config is reported on
+stderr and ignored. An agent bridging a resolver must likewise read it from the raw
+`.task-config.local.yml` leaf, not the merged view. This is a deliberate exception to the
+repo-wide merged-view rule (`commands/task-config.md` → Local override).
 
 What this buys, precisely: it stops an **untrusted checkout** from naming the program
 that runs on your machine. It does not defend against a hostile environment — anyone who
@@ -140,32 +134,22 @@ Two rules, both enforced the same way as the resolver's provenance rule:
 - **Never echoed in prose.** It is a secret, so it never appears in a diagnostic, a log
   line, or a summary — the same rule that governs a resolved value.
 
-There is a third consequence, and it is the one most easily missed: bridging a config
-value into the environment means the agent writes it into the **command it runs**, so a
-plaintext key lands in the session transcript and is briefly visible in `ps`. A pointer
-does not have that problem — only the reference is bridged, and the resolver hands the
-secret to the process directly. This is inherent to the **bridge**, not a defect in it,
-and it is part of what you accept.
+The cost most easily missed: bridging a config value into the environment means the
+agent writes it into the **command it runs**, so a plaintext key lands in the session
+transcript and is briefly visible in `ps`. A pointer avoids this — only the reference is
+bridged. The cost belongs to the bridge, not to plaintext: a script that reads the raw
+leaf **in-process** puts nothing on a command line. `_secret_resolve.py` never reads the
+raw secret, which is why rung 0 needs the agent; a Class A script outside
+`commands/handlers/assets/` may, as the instrument in
+[`research/2026-09-17-jev-applications/`](research/2026-09-17-jev-applications/README.md#the-secret-plumbing-already-exists-and-the-name-already-matches)
+does.
 
-It follows from the bridge rather than from plaintext as such, which is worth stating
-because the two get conflated. A script that reads the raw `.task-config.local.yml` leaf
-**itself**, in-process, pays the repo-tree cost below and not this one: nothing is
-bridged, so nothing reaches a command line. `_secret_resolve.py` never does this — it
-reads the config only for the pointer and resolver rungs, never the raw secret, which is
-why rung 0 needs the agent at all — but a Class A
-script outside `commands/handlers/assets/` may, and one does: the instrument in
-[`research/2026-09-17-jev-applications/`](research/2026-09-17-jev-applications/README.md#the-secret-plumbing-already-exists-and-the-name-already-matches),
-which defines its own `resolve_key` and reads the config leaf in-process.
-
-The trade, stated plainly so the choice is informed. `.task-config.local.yml` is ignored
-robustly: `.gitignore` ignores `dev_docs/tasks/*` wholesale and negates only the committed
-config, so this is not one forgotten ignore line away from being committed, and
-`git stash -u` does not sweep ignored files — though `git add -f` would still stage it,
-so this is exclusion from ordinary staging rather than an absolute. What you accept
-instead is twofold: a plaintext full-account token **inside the repo tree**, where every
-agent session, editor index, directory-wide grep, and backup of that folder can read it —
-and, wherever the agent bridges it into the command it runs, the token also appears in the
-**session transcript**.
+`.task-config.local.yml` is ignored robustly — `.gitignore` ignores `dev_docs/tasks/*`
+and negates only the committed config, and `git stash -u` does not sweep ignored files —
+though `git add -f` would still stage it. What you accept is a plaintext full-account
+token **inside the repo tree**, readable by every agent session, editor index,
+directory-wide grep, and backup of that folder, and in the **session transcript**
+wherever the agent bridges it.
 
 ### Three shapes, and which to pick
 
@@ -190,10 +174,9 @@ OPERATOR_KEY_FILE = Path.home() / ".config" / "workflow-skills" / "typesafe_api_
 ```
 
 placed **after** `$<NAME>` in the consumer's ladder — so a one-off prefix can still
-override it — and **before** any pointer, because a raw secret beats a reference, the same
-precedence rung 0 has over rung 3. `_secret_resolve.py` does **not** do this: it reads no
-key file, and its callers get a raw secret only as one bridged by the agent. The Class A
-instruments under `dev_docs/research/` do, which is what lets a human run one by hand.
+override it — and **before** any pointer, because a raw secret beats a reference.
+`_secret_resolve.py` reads no key file; the Class A instruments under
+`dev_docs/research/` do.
 
 **Or bridge it on the command line**, for a consumer that reads only `$<NAME>`:
 
@@ -220,11 +203,10 @@ What it buys, and what it does not:
   different place. A consumer that only reads `$<NAME>` still works via the prefix.
 
 The cost is **one branch in each consumer that wants to read it directly** — about five
-lines, and none at all for a consumer reached through the prefix. An earlier draft of this
-section priced the cost as "you must type the prefix" and argued the friction was load-
-bearing. It is not: an operator who will not type it reaches for a profile `export`
-instead, which is the broadest shape here. Making the file directly readable removes the
-friction without widening anything, because the value's lifetime is still one process.
+lines, and none for a consumer reached through the prefix. That cost is worth paying: an
+operator who will not type the prefix reaches for a profile `export`, the broadest shape
+here, and a direct read removes that friction without widening anything, because the
+value's lifetime is still one process.
 
 A wrapper script that sets the variable and runs the command is also fine — its assignment
 dies with the command it ran. What it must not become is an `export` in a shell profile,
@@ -286,7 +268,7 @@ Three kinds of secret configuration, and none of them may be committed:
 |                                  | Where it belongs                             | Enforced by                                                         |
 | -------------------------------- | -------------------------------------------- | ------------------------------------------------------------------- |
 | A raw secret                     | `.task-config.local.yml`, or `$<NAME>`       | [Plaintext keys](#plaintext-keys) — refused in the committed config |
-| A `*_resolver` identifier        | `.task-config.local.yml`, or the environment | [Provenance](#provenance) — a loud error in the committed config    |
+| A `*_resolver` identifier        | `.task-config.local.yml`, or the environment | [Provenance](#provenance) — warned and ignored if committed         |
 | **A personal `op://` reference** | `.task-config.local.yml`                     | **nothing — prose only**                                            |
 
 The third is the one that gets committed, because it looks harmless. It is a
@@ -294,13 +276,10 @@ pointer, not a key: reading it requires an authorized `op` session for the
 account that owns the vault. That is exactly why it slips through review.
 
 Commit it anyway and you publish the **location** of a full-account bearer
-token — which vault, which item, which field. A credential can be rotated; the
-fact that a particular named item in a particular named vault is worth
-attacking cannot be. That is what a targeted phishing or social-engineering
-attempt wants, and `commands/handlers/linear-config.md:78` already forbids
-advertising it. Note also that a committed pointer is **not inert**: as
-[Provenance](#provenance) says, on any machine with a live `op` session it
-resolves.
+token — which vault, which item, which field — which is what a targeted phishing
+attempt wants; `commands/handlers/linear-config.md` already forbids advertising
+it. And a committed pointer is **not inert**: on any machine with a live `op`
+session it resolves.
 
 This applies to prose and test fixtures, not only to config. A reference in a
 design doc or an assertion is as public as one in a YAML file.
@@ -332,22 +311,14 @@ in `.task-config.local.yml`. Every copy of the old pointer now names a dead
 credential: the disclosure is not hidden, it is made worthless.
 
 Revocation is the whole mitigation. Renaming a segment of the reference is
-**not** a substitute and is easy to overrate — resolution needs all three
-segments to match, so renaming any one of them breaks the disclosed reference
-equally, and none of it reaches someone who already read the value while it was
-live. Renaming the **item** buys a little residual hygiene, since it is the
-segment that identifies what the item holds; renaming the field buys almost
-none. Neither is worth doing in place of revoking, and after revoking neither is
-worth much at all.
+**not** a substitute: it does nothing about anyone who already read the value
+while it was live.
 
-A rewrite, by contrast, renumbers every commit since the reference landed,
-breaks existing clones and forks, invalidates any commit hash cited in
-`dev_docs/`, and still leaves the blob fetchable by SHA until GitHub purges
-unreachable objects. It buys partial removal at high cost, and buys nothing once
-the pointer is already false.
-
-The general rule: **for a leaked pointer or credential, invalidate the referent.**
-Rewriting history is at best cleanup afterwards, never the remedy.
+A rewrite renumbers every commit since the reference landed, breaks existing
+clones and forks, invalidates commit hashes cited in `dev_docs/`, and still
+leaves the blob fetchable by SHA until GitHub purges unreachable objects.
+**For a leaked pointer or credential, invalidate the referent**; rewriting
+history is at best cleanup afterwards.
 
 ### Searching for one correctly
 
@@ -360,8 +331,7 @@ clean when it is not. Two shapes escape it:
   field, which is common in comments and shell fixtures.
 
 Search for the **vault/item prefix**, not the full reference, and read every hit
-rather than counting them. An audit that missed both shapes once reported a
-third of the real number.
+rather than counting them.
 
 ## Failure semantics
 

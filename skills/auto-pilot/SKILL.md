@@ -75,8 +75,8 @@ The one physical constraint is power: the machine must stay awake
   dispatch cap, and the run-level circuit breaker. The run loop's budget
   check reads this. It also owns **the alarm**: a halted or stalled run
   actively notifies a human (OS notification + an `ALARM` sentinel + the top
-  line of `REPORT.md`), from the un-jailed supervisor, in shell — silence, not
-  the failure, was the expensive half of finding #22.
+  line of `REPORT.md`), from the un-jailed supervisor, in shell — a run that
+  stops without telling anyone costs more than the failure that stopped it.
 - [`references/resume.md`](references/resume.md) — the `--resume` reconciliation
   procedure: which pre-flight is re-run vs skipped, locating the one resumable
   run-state branch, the stale-orchestrator guard, and the per-task reconciliation
@@ -309,8 +309,8 @@ semantics, precedence, and fail-safe rules:
 **Every iteration opens with the run doctor**, `"${CLAUDE_PLUGIN_ROOT}/scripts/spawn-orchestrator.sh"
 doctor` — a cheap, deterministic, no-model-call audit of seven invariants
 (HALT on `status: systemic`, exit 30 — the loop must not dispatch). The
-invariant table, each one's repair, the exit codes, and the finding-#22/#23
-rationale: [`references/run-state.md`](references/run-state.md) "Run doctor".
+invariant table, each one's repair, the exit codes, and why each
+invariant exists: [`references/run-state.md`](references/run-state.md) "Run doctor".
 
 **Pre-dispatch deadline guard.** Before claiming each task, when `--until` is
 set, if `now + min_task_budget > until`, stop the loop cleanly and record why

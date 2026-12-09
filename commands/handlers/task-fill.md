@@ -132,7 +132,7 @@ cards with complete acceptance criteria and no open questions were demoted to
 `needs_refinement` by nothing but the default `max_estimate: 3` against an
 exclusive bound — three of them sized exactly `3`. Recovering them required
 editing committed config and re-running, because a demoted card is out of the
-promoter's lane. See bestdan/workflow-skills#746.
+promoter's lane.
 
 **The bound is EXCLUSIVE on every handler**: `est:3` / `estimate 3` fails
 against `max_estimate: 3`. The reason string is `estimate <n> >= <max>`,

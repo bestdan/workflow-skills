@@ -1,11 +1,10 @@
 # Finding prose that should be code
 
 How to spot prose in this repo that should be a helper script, how to rank
-what you find, and the mistakes that have already been paid for. The rule
-itself, and where an extracted helper goes, live in
-[CONTRIBUTING.md](../CONTRIBUTING.md#logic-goes-in-a-typed-file); this file is
-only about finding and ranking the candidates. Candidates already found and not
-yet extracted are filed as issues.
+what you find, and the mistakes to avoid. The rule itself, and where an
+extracted helper goes, live in
+[CONTRIBUTING.md](../CONTRIBUTING.md#logic-goes-in-a-typed-file). Candidates
+already found and not yet extracted are filed as issues.
 
 ## The smell
 
@@ -41,9 +40,9 @@ right column is what replaced each one.
 is what makes a finding a finding, and it is the claim a reader is most likely
 to get wrong — inference cannot tell "not there" from "not where I looked". Run
 `rg` against `scripts/` and `commands/handlers/assets/` for the concept, not
-only for the filename you expect, and record that you did. Several past
-findings landed as an extra flag or subcommand on an existing asset rather than
-a new script, which is the outcome this step exists to produce.
+only for the filename you expect, and record that you did. A finding often
+lands as an extra flag or subcommand on an existing asset rather than a new
+script.
 
 ## How to rank
 
@@ -73,8 +72,7 @@ invocable only by the agent, so anything that must call one stays in prose.
 Shape findings accordingly: JSON in on stdin, a decision out on stdout, with
 the agent doing the reads before and the writes after.
 
-Two refinements the rounds earned, both worth knowing before you write a
-finding off:
+Two refinements, both worth knowing before you write a finding off:
 
 - **A raw-credential or CLI path is not MCP.** Linear reads over GraphQL with a
   personal API key are scriptable and mostly are already
@@ -102,11 +100,9 @@ surviving hand-walk is the next round's finding.
 
 ## Gotchas that generalise
 
-Each of these cost a review round or a production defect once. Every entry is
-the **rule** in bold, then the **mistake** that produced it, then the file where
-the **correct form** lives today — that file's header carries the specifics.
-The mistakes are described rather than linked because none of them survive in
-the tree.
+Every entry is the **rule** in bold, then the **mistake** it prevents, then the
+file where the **correct form** lives today — that file's header carries the
+specifics.
 
 1. **Default a path to the caller's cwd, never to `__file__` or a git-root
    lookup.** An asset ships to consumers and runs from the installed plugin, so
@@ -120,8 +116,7 @@ the tree.
    argument. Do not unify these.
 2. **Match an identifier as a whole token.** Substring matching lets `task_1`
    match a `Claims-task: task_13` line, and a bracket-form-only title filter
-   made a 2026-09-02 nightly run report an issue as having no PR while an open
-   PR named it. `scripts/claim-scan.sh` uses `grep -Fxq`;
+   reports an issue as having no PR while an open PR names it. `scripts/claim-scan.sh` uses `grep -Fxq`;
    `linear-pr-resolve.py`'s `identifier_in_title` keeps that title as a
    fixture.
 3. **A failed read is not a zero value.** Give it its own exit code and verdict
@@ -180,8 +175,7 @@ the tree.
 
 ## Do not re-propose
 
-Each of these looks extractable and is prose by design. Both prior rounds
-recorded them so a third does not spend a reader on them again.
+Each of these looks extractable and is prose by design.
 
 - **research-spike decision promote** (`skills/research-spike/SKILL.md`).
   Promoting a decision into `decisions.md` is reserved to the organizer;
