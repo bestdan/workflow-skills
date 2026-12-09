@@ -345,9 +345,11 @@ calling again resumes the wait.
   grade/grade.json (checked by grade's own parser first) and
   grade/live-findings.json, starts `grade` detached, and records the time
   the live report is shown. Prints {"started", "skipped_line": "➖ skipped —
-  <why>"|null, "enrolled": [reviewer], "not_enrolled": [{"reviewer",
-  "reason"}], "record_error"?}; exit 0 when grade started, 1 when it did
-  not. A second submit for one run is exit 2: grade never runs twice.
+  <why>"|"➖ none — no reviewer enrolled"|null, "enrolled": [reviewer],
+  "not_enrolled": [{"reviewer", "reason"}], "record_error"?}; exit 0 when
+  grade started, 1 when it did not. A second submit for one run is exit 2:
+  grade never runs twice. With no reviewer launched it records nothing, so a
+  repeat is the same exit 1.
 - `appendix` renders the "Repo-access appendix" section. With no reviewer
   enrolled, or submit's skip, it returns at once with no extra time.
   Otherwise it waits for the detached grade to exit, up to

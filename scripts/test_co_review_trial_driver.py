@@ -883,6 +883,7 @@ class SubmitTests(SubmitCase):
         code, out = self.submit([{"label": "Reviewer A", "findings": "mine"}])
         self.assertEqual(code, 1)
         self.assertEqual(out["skipped_line"], driver.NONE_ENROLLED)
+        self.assertEqual((out["enrolled"], out["not_enrolled"]), ([], []))
         self.assertEqual(self.rows(), [])
 
     def test_a_packet_grade_would_reject_starts_nothing(self):

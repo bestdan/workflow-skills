@@ -813,7 +813,12 @@ def submit(
         raise DriverError("a reviewer tags more than one source")
     runs = launched(start_state)
     if not runs:
-        return {"started": False, "skipped_line": NONE_ENROLLED, "enrolled": []}, 1
+        return {
+            "started": False,
+            "skipped_line": NONE_ENROLLED,
+            "enrolled": [],
+            "not_enrolled": [],
+        }, 1
 
     enrolled: List[Dict[str, Any]] = []
     not_enrolled: List[Tuple[Dict[str, Any], str]] = []
