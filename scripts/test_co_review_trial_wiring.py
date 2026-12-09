@@ -86,6 +86,8 @@ class TrialWiringTests(unittest.TestCase):
     def test_gate_is_called_without_protocol(self):
         paragraph = hook(span(*HOOKS["4"][0]))
         self.assertIn("no `--protocol`", paragraph)
+        # gate runs only after eligible passes, never alongside it.
+        self.assertLess(paragraph.index("exits 0"), paragraph.index("gate <reviewer>"))
         self.assertNotRegex(paragraph, r"--protocol\s+\S")
 
     def test_skill_grants_both_trial_scripts(self):

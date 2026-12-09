@@ -50,15 +50,18 @@ substituted in `SKILL.md`, not here.
 A reviewer that passed both is a **candidate**, not yet enrolled:
 enrollment is the `reserve` in step 5, so a reviewer whose pre-flight gate
 skips it is never enrolled. `--own-repo` holds because the default
-disposition and `--local` both review the user's own work. `gate` is called
-without `--protocol`.
+disposition and `--local` both review the user's own work. Under `--local`,
+`--repo` is `origin`'s owner/name; with no GitHub `origin` there is no
+candidate. `gate` runs only after `eligible` exits 0, and without
+`--protocol`.
 
 ## Step 5: capture, reserve, launch
 
-Run the reviewer pre-flight gates first, as usual. Then, when a candidate
-passed its gate:
+Run the reviewer pre-flight gates first, as usual. Then, when at least one
+candidate passed its gate:
 
-1. **Capture once, before `<REVIEWER-DIFF>` is written.** In GitHub mode,
+1. **Capture once per run, before `<REVIEWER-DIFF>` is written.** One capture
+   serves every candidate. In GitHub mode,
    write `<RAW>` as `references/generated-files.md` does, then:
 
    ```bash
@@ -79,7 +82,7 @@ passed its gate:
    failure → no reviewer is enrolled this run; write `<REVIEWER-DIFF>` the
    ordinary way.
 
-2. **Reserve the pair**, with `<run_id>` this run's id from
+2. **Reserve each candidate's pair**, with `<run_id>` this run's id from
    `references/recording.md`:
 
    ```bash
@@ -105,10 +108,17 @@ passed its gate:
    the reserved slot stays non-terminal for `audit` (Invariants); dispatch the
    reviewer ordinarily.
 
-4. **Wait on `diff.done` only**, in the foreground, with a bounded until-loop
-   or Monitor. The diff child is bounded by the protocol's shared deadline, so
-   `diff.done` always lands. The moment it does, run
-   `date +%s >> "<TRIAL-DIR>/<reviewer>.time"`: that closing stamp is the
+4. **Start everything, then wait on `diff.done` only.** Start every ordinary
+   dispatch and every `launch` before waiting on any `diff.done`, so no
+   reviewer starts late behind another's wait. Wait in the foreground, with an
+   until-loop or Monitor, and stop at
+   `deadlines.shared_deadline_seconds` from the default protocol
+   `${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial/repo-access-v1.json`
+   (typed out in full) plus 60 seconds of grace, counted from the opening
+   stamp. The diff child is bounded by that same deadline, so `diff.done`
+   normally lands well inside it. A `diff.done` still absent at the bound
+   counts as `timed-out`; close the stamp file then. The moment it does land,
+   run `date +%s >> "<TRIAL-DIR>/<reviewer>.time"`: that closing stamp is the
    reviewer's `ready_at`, and its `duration_s` for the run record is the
    closing stamp minus the opening one, since the ordinary dispatch's stamps
    never run. Its `disposition` (`ran`, `failed`, `timed-out`, `abandoned`)
@@ -144,13 +154,21 @@ Then write two files to `<TRIAL-DIR>/grade/` (make it with `mkdir -p`):
   ```
 
   `sources` lists every source the reconciler got, in its label order, with
-  the text exactly as pasted. `launch_dir` is an absolute path.
+  the text exactly as pasted. `launch_dir` is an absolute path. `enrolled`
+  lists only the reviewers whose diff child finished with `ran`. A reviewer
+  whose diff child ended `failed`, `timed-out` or `abandoned` is left out, so
+  its pair's repo half goes ungraded. `audit` lists that pair only while one
+  of its children is still non-terminal; once both have ended, no grading
+  names it and `audit` does not report it.
 
 - **`live-findings.json`**, the live report: one object per entry of the
   reconciler's array, `{"file", "line", "issue", "severity"}`, where
   `severity` is its verdict and `line` is an integer or `null`.
 
-Then start grading in the background and move on to step 9 without waiting:
+When no enrolled reviewer remains, write neither file and do not start
+`grade`: the appendix is `➖ skipped — <reviewer>'s diff child
+<disposition>`, naming each reviewer that was launched. Otherwise start
+grading in the background and move on to step 9 without waiting:
 
 ```bash
 <TRIAL> grade --run-dir "<TRIAL-DIR>/grade"
@@ -181,7 +199,11 @@ carry them. Then read `<TRIAL-DIR>/grade/appendix.json`.
   means no appendix.
 - `{"grading_id", "findings": []}` → `➖ none — no extra findings`.
 - Otherwise, list each finding as a judgment call, in the template's shape,
-  with its `recommended_fix` and its `raised_by` reviewers. These are never
+  with its `recommended_fix` and its `raised_by` reviewers. Label each
+  per `SKILL.md`'s **Comment style** as for a high finding, judged from the
+  finding itself (`issue` for a defect, `suggestion` for an improvement, the
+  decoration its cost to the merge); any prefix a reviewer wrote is replaced.
+  A `null` `line` renders as the bare `` `file` ``, with no `:line`. These are never
   auto-fixes. Interactively, put them to
   the user one at a time, as step 9 does. A fix the user accepts goes in a
   separate follow-up commit on the branch, after the round's commit and
