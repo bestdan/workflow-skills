@@ -842,9 +842,13 @@ def submit(
     }
     out: Dict[str, Any] = dict(state)
 
-    if not_enrolled:
+    def record_skips() -> None:
         # Its repo child may finish later, but no grading will ever name it;
-        # this row is how `audit` sees the ungraded repo half.
+        # this row is how `audit` sees the ungraded repo half. It runs only
+        # right before the marker is written: any earlier failure exits with
+        # no marker, and a retry must not append the rows a second time.
+        if not not_enrolled:
+            return
         try:
             env.append_rows(env.rows_path, _skip_rows(env, run_id, not_enrolled))
         except OSError as exc:
@@ -853,6 +857,7 @@ def submit(
     if not enrolled:
         line = "➖ skipped — " + "; ".join(r for _, r in not_enrolled)
         state.update(started=False, skipped_line=line)
+        record_skips()
         write_json(marker, state)
         out.update(started=False, skipped_line=line)
         return out, 1
@@ -890,6 +895,7 @@ def submit(
     # The marker goes first: a crash after the spawn must never let a second
     # submit start grade again.
     state.update(started=True, skipped_line=None, grade_started_at=started_at)
+    record_skips()
     write_json(marker, state)
     env.spawn_grade(grade_dir)
     state["shown_at"] = env.now()

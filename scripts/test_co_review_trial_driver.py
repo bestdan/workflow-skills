@@ -899,6 +899,30 @@ class SubmitTests(SubmitCase):
         self.assertEqual(self.spawned, [])
         self.assertFalse((self.tdir / "submit.json").exists())
 
+    def test_a_failed_submit_records_no_skip_row_until_the_retry(self):
+        self.enroll("codex", "agy")
+        self.ran("codex")
+        self.finish_diff("agy", "timed-out")
+        self.wait("agy")
+        bad = [
+            {"label": "Same", "findings": "a"},
+            {"label": "Same", "findings": "b", "reviewer": "codex"},
+        ]
+        code, _ = self.submit(bad)
+        self.assertEqual(code, 2)
+        self.assertEqual(self.rows(), [])
+        self.assertFalse((self.tdir / "submit.json").exists())
+
+        good = [
+            {"label": "Reviewer A", "findings": "a"},
+            {"label": "Reviewer B", "findings": "b", "reviewer": "codex"},
+        ]
+        code, out = self.submit(good)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["not_enrolled"][0]["reviewer"], "agy")
+        self.assertEqual([r["target"] for r in self.rows()], ["agy"])
+        self.assertEqual(len(self.spawned), 1)
+
     def test_malformed_inputs(self):
         self.enroll("codex")
         code, _ = self.submit({"not": "a list"})
