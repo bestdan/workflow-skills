@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.274.0] - 2026-12-09
+
+### Features
+
+- add trial driver subcommands that print JSON [#1817] (#1818) (6fc49b4e)
+
 ## [2.273.0] - 2026-12-09
 
 ### Features

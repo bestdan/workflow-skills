@@ -1,0 +1,1070 @@
+"""The trial's driver: the five subcommands co-review calls at its hooks.
+
+co-review-trial.py loads this file by path (its directory has a hyphen) for
+`candidates`, `start`, `wait-diff`, `submit` and `appendix`; that module's
+docstring holds each one's arguments and JSON line. The design is
+dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md; the issue is #1817.
+
+Each subcommand composes primitives that already exist and keep their own
+contracts: `eligible`, `gate`, `reserve`, `launch` and `grade` (run as
+subprocesses of co-review-trial.py, so their exit codes and the launcher's
+detach are exactly what a caller of the CLI gets), co-review-snapshot.py
+`capture` and `diff`, and coreview-reviewer-gate.py `classify`. The skill
+branches on the JSON these print instead of on prose.
+
+Every child process goes through Env.run, the clock through Env.now and
+Env.sleep, and the detached grade through Env.spawn_grade, so the tests run
+every branch against stubbed children and a fake store.
+
+## Run state
+
+Under T/runs/<run_id>/ (T is co-review-trial.py's state root), 0700:
+
+    start.json          {"run_id", "mode", "capture": {"capture_id",
+                        "digest"}|null, "reviewer_diff": <path>, "reviewers":
+                        [{"reviewer", "status": "enrolled"|"fallback",
+                        "stage"?, "reason"?, "reserved", "pair_key"?,
+                        "run_dir"?}]}
+    <reviewer>.pair.json  reserve's output line, launch's --pair
+    <reviewer>.time     the opening stamp, then the closing one wait-diff adds
+    <reviewer>.input    the assembled review input, launch's --input
+    <reviewer>/         launch's run dir (diff.done, diff.out, ...)
+    <reviewer>.wait.json  wait-diff's result, so a repeat call never re-stamps
+    submit.json         {"started", "skipped_line", "grade_started_at"?,
+                        "shown_at"?, "enrolled", "not_enrolled"}
+    grade/              grade.json and live-findings.json (submit), and
+                        grade's own appendix.json; grade.out, grade.err and
+                        grade.exit come from the detached wrapper
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Pattern, Tuple
+
+GRACE_S = 60
+POLL_S = 1.0
+CAPTURE_TIMEOUT_S = 600.0
+RESERVE_TIMEOUT_S = 300.0
+LAUNCH_TIMEOUT_S = 120.0
+QUICK_TIMEOUT_S = 120.0
+CHILD_DISPOSITIONS = ("ran", "failed", "timed-out", "abandoned")
+NONE_ENROLLED = "➖ none — no reviewer enrolled"
+HEADING = "## Repo-access appendix"
+LABEL_PLACEHOLDER = "<label>"
+GITHUB_RE = re.compile(
+    r"^(?:https://(?:[^@/\s]+@)?github\.com/|git@github\.com:"
+    r"|ssh://git@github\.com/)([^/\s]+)/([^/\s]+?)(?:\.git)?/?$"
+)
+DISPOSITION_RE = re.compile(r"^DISPOSITION: (\S+) agent=(\S+)(.*)$")
+ExitCode = int
+Result = Tuple[Dict[str, Any], ExitCode]
+
+
+class DriverError(Exception):
+    """Bad arguments or unusable state; the caller exits 2."""
+
+
+@dataclass
+class Proc:
+    code: int
+    stdout: str
+    stderr: str
+
+
+def run_process(argv: List[str], timeout: Optional[float]) -> Proc:
+    """The default Env.run: no stdin, output captured, a hang or a missing
+    binary reported as an exit code rather than raised."""
+    try:
+        proc = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return Proc(124, "", f"timed out after {timeout}s")
+    except OSError as exc:
+        return Proc(127, "", str(exc))
+    return Proc(proc.returncode, proc.stdout, proc.stderr)
+
+
+def spawn_grade_process(python: str, script: Path, grade_dir: Path) -> None:
+    """The default Env.spawn_grade: start `grade --run-dir` in its own
+    session and return at once. A small sh wrapper outlives this process and
+    records grade's stdout, stderr and exit status in grade_dir, the exit
+    status last and atomically, so `appendix` can tell a running grade from
+    one that exited."""
+    wrapper = (
+        '"$1" "$2" grade --run-dir "$3" > "$3/grade.out" 2> "$3/grade.err"; '
+        'echo $? > "$3/.grade.exit.tmp" && mv -f "$3/.grade.exit.tmp" "$3/grade.exit"'
+    )
+    subprocess.Popen(
+        ["sh", "-c", wrapper, "sh", python, str(script), str(grade_dir)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+
+
+@dataclass
+class Env:
+    """Everything the driver touches outside its own run dir."""
+
+    trial: Path
+    snapshot: Path
+    gate: Path
+    review_prompt: Path
+    state_root: Path
+    rows_path: Path
+    proto: Dict[str, Any]
+    host: str
+    capture_re: Pattern[str]
+    sha_re: Pattern[str]
+    is_segment: Callable[[str], bool]
+    check_grade_input: Callable[[Any], None]
+    append_rows: Callable[[Path, List[Dict[str, Any]]], None]
+    run: Callable[[List[str], Optional[float]], Proc] = run_process
+    now: Callable[[], float] = time.time
+    sleep: Callable[[float], None] = time.sleep
+    spawn_grade: Optional[Callable[[Path], None]] = None
+    python: str = sys.executable
+
+    def trial_argv(self, *args: str) -> List[str]:
+        return [self.python, str(self.trial), *args]
+
+
+# --- helpers -------------------------------------------------------------------
+
+
+def last_json(text: str) -> Optional[Dict[str, Any]]:
+    """The last non-empty stdout line as a JSON object, else None."""
+    for line in reversed(text.splitlines()):
+        if line.strip():
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                return None
+            return obj if isinstance(obj, dict) else None
+    return None
+
+
+def error_of(proc: Proc) -> str:
+    """A child's own error text: its JSON `error`, else its last stderr line,
+    else its exit status."""
+    out = last_json(proc.stdout)
+    if out is not None and isinstance(out.get("error"), str):
+        return str(out["error"])
+    lines = [line for line in proc.stderr.splitlines() if line.strip()]
+    return lines[-1].strip() if lines else f"exit {proc.code}"
+
+
+def write_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def write_json(path: Path, obj: Any) -> None:
+    write_atomic(path, (json.dumps(obj, indent=1, sort_keys=True) + "\n").encode())
+
+
+def read_json_file(path: Path) -> Optional[Any]:
+    """Parsed JSON, None when absent; DriverError when unreadable."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise DriverError(f"{path}: unreadable: {exc}")
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise DriverError(f"{path}: malformed JSON: {exc}")
+
+
+def deadline_s(proto: Dict[str, Any], key: str) -> int:
+    value = (proto.get("deadlines") or {}).get(key)
+    if type(value) is not int or value <= 0:
+        raise DriverError(f"the protocol has no deadlines.{key}")
+    return value
+
+
+def run_dir(env: Env, run_id: str) -> Path:
+    if not env.is_segment(run_id):
+        raise DriverError("--run-id must match [A-Za-z0-9._-]+")
+    return env.state_root / "runs" / run_id
+
+
+def load_start(env: Env, run_id: str) -> Optional[Dict[str, Any]]:
+    data = read_json_file(run_dir(env, run_id) / "start.json")
+    if data is not None and not isinstance(data, dict):
+        raise DriverError("start.json: expected a JSON object")
+    return data
+
+
+def launched(start: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The reviewers `start` enrolled, in its order."""
+    if start is None:
+        return []
+    return [r for r in start.get("reviewers") or [] if r.get("status") == "enrolled"]
+
+
+def origin_repo(env: Env, root: Path) -> Optional[str]:
+    """origin's OWNER/NAME when it is a GitHub remote, else None."""
+    proc = env.run(
+        ["git", "-C", str(root), "remote", "get-url", "origin"], QUICK_TIMEOUT_S
+    )
+    if proc.code != 0:
+        return None
+    match = GITHUB_RE.match(proc.stdout.strip())
+    return f"{match.group(1)}/{match.group(2)}" if match else None
+
+
+# --- candidates ------------------------------------------------------------------
+
+
+def candidates(
+    env: Env,
+    mode: str,
+    repo: Optional[str],
+    review_mode: str,
+    reconciler_model: str,
+    selected: Dict[str, str],
+    root: Path,
+) -> Result:
+    """`eligible`, then `gate` with no --protocol, for every reviewer the
+    protocol enrolls. Exit 0 when any reviewer is a candidate, else 1."""
+    unknown = sorted(set(selected) - set(env.proto["reviewers"]))
+    if unknown:
+        raise DriverError(f"not a trial reviewer: {', '.join(unknown)}")
+    if repo is None:
+        if mode == "pr":
+            raise DriverError("--repo is required with --mode pr")
+        repo = origin_repo(env, root)
+    entries: List[Dict[str, Any]] = []
+    for reviewer in env.proto["reviewers"]:
+        entry: Dict[str, Any] = {
+            "reviewer": reviewer,
+            "candidate": False,
+            "eligible": None,
+            "gate": None,
+        }
+        entries.append(entry)
+        if reviewer not in selected:
+            entry["reason"] = "not selected"
+            continue
+        if repo is None:
+            entry["reason"] = "no GitHub origin"
+            continue
+        el = env.run(
+            env.trial_argv(
+                "eligible",
+                reviewer,
+                "--repo",
+                repo,
+                "--mode",
+                review_mode,
+                "--reconciler-model",
+                reconciler_model,
+                "--model",
+                selected[reviewer],
+                "--own-repo",
+                "--selected",
+            ),
+            QUICK_TIMEOUT_S,
+        )
+        entry["eligible"] = last_json(el.stdout)
+        if el.code == 1:
+            reasons = (entry["eligible"] or {}).get("reasons") or []
+            entry["reason"] = "not eligible: " + (
+                ", ".join(str(r) for r in reasons) or "no reason given"
+            )
+            continue
+        if el.code != 0:
+            entry["reason"] = f"eligible error: {error_of(el)}"
+            continue
+        gt = env.run(env.trial_argv("gate", reviewer), QUICK_TIMEOUT_S)
+        entry["gate"] = last_json(gt.stdout)
+        if gt.code == 0:
+            entry["candidate"] = True
+            entry["reason"] = "eligible, gate open"
+        elif gt.code == 1:
+            missing = (entry["gate"] or {}).get("missing") or []
+            entry["reason"] = "gate closed: " + (
+                ", ".join(str(m) for m in missing) or "no record named"
+            )
+        else:
+            entry["reason"] = f"gate error: {error_of(gt)}"
+    out = {"mode": mode, "repo": repo, "candidates": entries}
+    return out, 0 if any(e["candidate"] for e in entries) else 1
+
+
+# --- start -----------------------------------------------------------------------
+
+
+RESERVE_REASONS = {
+    1: "refused (target reached)",
+    3: "unreachable",
+    4: "contended",
+}
+
+
+def _reserve_reason(proc: Proc) -> str:
+    out = last_json(proc.stdout) or {}
+    if proc.code == 2:
+        return f"reserve error: {error_of(proc)}"
+    if proc.code == 1 and out.get("outcome") != "refused":
+        # An uncaught crash also exits 1; only reserve's own line says refused.
+        return f"reserve failed: {error_of(proc)}"
+    if proc.code in RESERVE_REASONS:
+        return f"reserve {RESERVE_REASONS[proc.code]}"
+    return f"reserve failed: {error_of(proc)}"
+
+
+def start(
+    env: Env,
+    run_id: str,
+    mode: str,
+    reviewer_diff: Path,
+    input_parts: List[Path],
+    head: Optional[str],
+    raw_diff: Optional[Path],
+    base: Optional[str],
+    config: Path,
+    root: Path,
+    chosen: List[str],
+) -> Result:
+    """Capture once, write the reviewer diff from it, then reserve, assemble
+    and launch each candidate. Exit 0 when any reviewer is enrolled, else 1."""
+    tdir = run_dir(env, run_id)
+    if mode == "pr" and (not head or raw_diff is None or base is not None):
+        raise DriverError("--mode pr takes --head and --raw-diff, not --base")
+    if mode == "local" and (not base or head is not None or raw_diff is not None):
+        raise DriverError("--mode local takes --base, not --head or --raw-diff")
+    if not chosen:
+        raise DriverError("start needs at least one --candidate")
+    if len(set(chosen)) != len(chosen):
+        raise DriverError("a --candidate is repeated")
+    unknown = sorted(set(chosen) - set(env.proto["reviewers"]))
+    if unknown:
+        raise DriverError(f"not a trial reviewer: {', '.join(unknown)}")
+    if (tdir / "start.json").exists():
+        raise DriverError(f"run {run_id} has already started")
+    reviewer_diff = reviewer_diff.absolute()
+
+    entries: List[Dict[str, Any]] = [
+        {"reviewer": r, "status": "fallback", "reserved": False} for r in chosen
+    ]
+    out: Dict[str, Any] = {
+        "run_id": run_id,
+        "trial_dir": str(tdir),
+        "capture": None,
+        "reviewer_diff": {"written": False, "path": str(reviewer_diff)},
+        "reviewers": entries,
+    }
+
+    def nobody(stage: str, reason: str) -> Result:
+        for e in entries:
+            e.update(stage=stage, reason=reason)
+        return out, 1
+
+    argv = [env.python, str(env.snapshot), "capture", "--mode", mode]
+    if mode == "pr":
+        assert head is not None and raw_diff is not None
+        argv += ["--head", head, "--raw-diff", str(raw_diff)]
+    else:
+        assert base is not None
+        argv += ["--base", base]
+    argv += ["--repo", str(root)]
+    cap = env.run(argv, CAPTURE_TIMEOUT_S)
+    receipt = last_json(cap.stdout) or {}
+    capture_id, digest = receipt.get("capture_id"), receipt.get("digest")
+    if (
+        cap.code != 0
+        or not isinstance(capture_id, str)
+        or not env.capture_re.match(capture_id)
+        or not isinstance(digest, str)
+        or not env.sha_re.match(digest)
+    ):
+        return nobody("capture", f"capture failed: {error_of(cap)}")
+    out["capture"] = {"capture_id": capture_id, "digest": digest}
+
+    # Written beside OUT and renamed, so a failed diff leaves OUT unwritten
+    # and the skill writes it the ordinary way.
+    tmp = reviewer_diff.with_name(f".{reviewer_diff.name}.{os.getpid()}.tmp")
+    diff = env.run(
+        [
+            env.python,
+            str(env.snapshot),
+            "diff",
+            "--capture",
+            capture_id,
+            "--config",
+            str(config),
+            "--root",
+            str(root),
+            "--repo",
+            str(root),
+            "--json",
+            "--out",
+            str(tmp),
+        ],
+        CAPTURE_TIMEOUT_S,
+    )
+    report = last_json(diff.stdout)
+    if diff.code not in (0, 3):
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return nobody("diff", f"reviewer diff failed: {error_of(diff)}")
+    try:
+        if tmp.exists():
+            os.replace(tmp, reviewer_diff)
+    except OSError as exc:
+        return nobody("diff", f"reviewer diff failed: {exc}")
+    out["reviewer_diff"] = {
+        "written": reviewer_diff.exists(),
+        "path": str(reviewer_diff),
+        "exit": diff.code,
+        "report": report,
+    }
+    if diff.code == 3:
+        # Empty, as for the ordinary writer: nothing to review.
+        return nobody("diff", "the reviewer diff is empty")
+
+    try:
+        tdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(tdir, 0o700)
+    except OSError as exc:
+        return nobody("reserve", f"trial dir unusable: {exc}")
+
+    def save() -> None:
+        write_json(
+            tdir / "start.json",
+            {
+                "run_id": run_id,
+                "mode": mode,
+                "capture": out["capture"],
+                "reviewer_diff": str(reviewer_diff),
+                "reviewers": entries,
+            },
+        )
+
+    save()
+    for e in entries:
+        _start_one(env, run_id, tdir, e, capture_id, digest, input_parts, reviewer_diff)
+        save()
+    return out, 0 if launched({"reviewers": entries}) else 1
+
+
+def _start_one(
+    env: Env,
+    run_id: str,
+    tdir: Path,
+    e: Dict[str, Any],
+    capture_id: str,
+    digest: str,
+    input_parts: List[Path],
+    reviewer_diff: Path,
+) -> None:
+    reviewer = e["reviewer"]
+    pair_file = tdir / f"{reviewer}.pair.json"
+    res = env.run(
+        env.trial_argv(
+            "reserve",
+            "--reviewer",
+            reviewer,
+            "--run-id",
+            run_id,
+            "--capture-digest",
+            digest,
+        ),
+        RESERVE_TIMEOUT_S,
+    )
+    line = last_json(res.stdout) or {}
+    e["outcome"] = line.get("outcome")
+    if res.code != 0:
+        e.update(stage="reserve", reason=_reserve_reason(res))
+        return
+    pair = line.get("pair")
+    pk = pair.get("pair_key") if isinstance(pair, dict) else None
+    # From here the slot is consumed: every later failure leaves the pair
+    # non-terminal for the owner's `audit`, and nothing marks it failed.
+    e["reserved"] = True
+    if not isinstance(pk, dict):
+        e.update(stage="reserve", reason="reserve printed no pair")
+        return
+    e["pair_key"] = pk
+    stamps = tdir / f"{reviewer}.time"
+    input_file = tdir / f"{reviewer}.input"
+    try:
+        write_atomic(pair_file, (json.dumps(line) + "\n").encode())
+        write_atomic(stamps, f"{int(env.now())}\n".encode())
+        data = env.review_prompt.read_bytes()
+        for part in input_parts:
+            data += part.read_bytes()
+        data += reviewer_diff.read_bytes()
+        write_atomic(input_file, data)
+    except OSError as exc:
+        e.update(stage="input", reason=f"input: {exc}")
+        return
+    child_dir = tdir / reviewer
+    lau = env.run(
+        env.trial_argv(
+            "launch",
+            "--pair",
+            str(pair_file),
+            "--capture",
+            capture_id,
+            "--input",
+            str(input_file),
+            "--run-dir",
+            str(child_dir),
+        ),
+        LAUNCH_TIMEOUT_S,
+    )
+    if lau.code != 0 or not isinstance(
+        (last_json(lau.stdout) or {}).get("run_dir"), str
+    ):
+        what = "error" if lau.code == 2 else "failed"
+        e.update(stage="launch", reason=f"launch {what}: {error_of(lau)}")
+        return
+    e.update(status="enrolled", run_dir=str(child_dir))
+    e.pop("stage", None)
+    e.pop("reason", None)
+
+
+# --- wait-diff -------------------------------------------------------------------
+
+
+def parse_disposition(text: str) -> Optional[Dict[str, Any]]:
+    """classify's `DISPOSITION:` line as {"disposition", "agent", "verdict"?,
+    "class"?, "reason"?}, else None."""
+    for line in text.splitlines():
+        match = DISPOSITION_RE.match(line.strip())
+        if not match:
+            continue
+        out: Dict[str, Any] = {"disposition": match.group(1), "agent": match.group(2)}
+        rest = match.group(3)
+        reason = re.search(r"\breason=(.*)$", rest)
+        if reason:
+            out["reason"] = reason.group(1).strip()
+            rest = rest[: reason.start()]
+        for key, value in re.findall(r"\b(verdict|class)=(\S+)", rest):
+            out[key] = value
+        return out
+    return None
+
+
+def _enrolled_entry(start: Optional[Dict[str, Any]], reviewer: str) -> Dict[str, Any]:
+    for e in launched(start):
+        if e.get("reviewer") == reviewer:
+            return e
+    raise DriverError(f"{reviewer} is not enrolled in this run")
+
+
+def opening_stamp(stamps: Path) -> int:
+    try:
+        first = stamps.read_text(encoding="utf-8").splitlines()[0]
+        return int(first.strip())
+    except (OSError, ValueError, IndexError):
+        raise DriverError(f"{stamps}: no opening stamp")
+
+
+def wait_diff(
+    env: Env, run_id: str, reviewer: str, max_wait: Optional[float]
+) -> Result:
+    """Wait for `diff.done` up to the shared deadline plus GRACE_S from the
+    opening stamp, close the stamp file and classify a `ran` output. Exit 0
+    when the output may reach the reconciler, 1 when it may not, 3 when
+    --max-wait ran out first (nothing stamped; call again)."""
+    tdir = run_dir(env, run_id)
+    entry = _enrolled_entry(load_start(env, run_id), reviewer)
+    saved = tdir / f"{reviewer}.wait.json"
+    prior = read_json_file(saved)
+    if isinstance(prior, dict):
+        return prior, 0 if prior.get("output") else 1
+    stamps = tdir / f"{reviewer}.time"
+    opening = opening_stamp(stamps)
+    deadline = opening + deadline_s(env.proto, "shared_deadline_seconds") + GRACE_S
+    child_dir = Path(str(entry["run_dir"]))
+    done = child_dir / "diff.done"
+    began = env.now()
+    while not done.is_file():
+        now = env.now()
+        if now >= deadline:
+            break
+        if max_wait is not None and now - began >= max_wait:
+            return {"reviewer": reviewer, "pending": True}, 3
+        env.sleep(max(0.0, min(POLL_S, deadline - now)))
+
+    closing = int(env.now())
+    try:
+        with stamps.open("a", encoding="utf-8") as fh:
+            fh.write(f"{closing}\n")
+    except OSError as exc:
+        raise DriverError(f"{stamps}: cannot close: {exc}")
+    reason: Optional[str] = None
+    if done.is_file():
+        try:
+            record = read_json_file(done)
+        except DriverError:
+            record = None
+        disposition = record.get("disposition") if isinstance(record, dict) else None
+        if disposition not in CHILD_DISPOSITIONS:
+            disposition, reason = "failed", "diff.done unreadable"
+        elif isinstance(record, dict) and isinstance(record.get("reason"), str):
+            reason = record["reason"]
+    else:
+        disposition, reason = "timed-out", "no diff.done by the deadline"
+
+    classify: Optional[Dict[str, Any]] = None
+    output: Optional[str] = None
+    diff_out = child_dir / "diff.out"
+    if disposition == "ran":
+        proc = env.run(
+            [
+                env.python,
+                str(env.gate),
+                "classify",
+                reviewer,
+                "--output",
+                str(diff_out),
+                "--stamps",
+                str(stamps),
+            ],
+            QUICK_TIMEOUT_S,
+        )
+        classify = parse_disposition(proc.stdout) or {
+            "disposition": "failed",
+            "reason": f"classify printed no disposition ({error_of(proc)})",
+        }
+        if classify["disposition"] == "ran":
+            output = str(diff_out)
+    if output is not None:
+        record_as = "ran"
+    elif disposition == "timed-out":
+        record_as = "timed-out"
+    else:
+        record_as = "failed"
+    result = {
+        "reviewer": reviewer,
+        "disposition": disposition,
+        "reason": reason,
+        "classify": classify,
+        "record": record_as,
+        "ready_at": closing,
+        "duration_s": closing - opening,
+        "output": output,
+    }
+    write_json(saved, result)
+    return result, 0 if output else 1
+
+
+# --- submit ----------------------------------------------------------------------
+
+
+def _read_list(path: Path, what: str) -> List[Any]:
+    data = read_json_file(path)
+    if not isinstance(data, list):
+        raise DriverError(f"{path}: {what} must be a JSON array")
+    return data
+
+
+def _sources(path: Path) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for i, src in enumerate(_read_list(path, "sources")):
+        where = f"{path}: sources[{i}]"
+        if not isinstance(src, dict):
+            raise DriverError(f"{where} must be an object")
+        if not isinstance(src.get("label"), str) or not isinstance(
+            src.get("findings"), str
+        ):
+            raise DriverError(f"{where} needs a string label and findings")
+        if "reviewer" in src and not isinstance(src["reviewer"], str):
+            raise DriverError(f"{where}: reviewer must be a string")
+        out.append(src)
+    return out
+
+
+def _live_findings(path: Path) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for i, f in enumerate(_read_list(path, "findings")):
+        where = f"{path}: findings[{i}]"
+        if not isinstance(f, dict):
+            raise DriverError(f"{where} must be an object")
+        severity = f.get("verdict", f.get("severity"))
+        if not (
+            isinstance(f.get("file"), str)
+            and isinstance(f.get("issue"), str)
+            and isinstance(severity, str)
+        ):
+            raise DriverError(f"{where} needs a string file, issue and verdict")
+        line = f.get("line")
+        out.append(
+            {
+                "file": f["file"],
+                "line": line if type(line) is int else None,
+                "issue": f["issue"],
+                "severity": severity,
+            }
+        )
+    return out
+
+
+def _not_reached(reviewer: str, wait: Any, tagged: bool) -> str:
+    if not isinstance(wait, dict):
+        return f"{reviewer}'s diff child was never waited on"
+    if wait.get("output"):
+        if not tagged:
+            return f"{reviewer}'s diff.out did not reach the reconciler"
+        return ""
+    disposition = wait.get("disposition")
+    classify = wait.get("classify")
+    if disposition == "ran" and isinstance(classify, dict):
+        why = f"{reviewer}'s diff child ran, but classify said {classify.get('disposition')}"
+        if classify.get("reason"):
+            why += f" ({classify['reason']})"
+        return why
+    return f"{reviewer}'s diff child {disposition}"
+
+
+def _skip_rows(
+    env: Env, run_id: str, skipped: List[Tuple[Dict[str, Any], str]]
+) -> List[Dict[str, Any]]:
+    """One no-input row per ungraded repo half, shaped like grade's own
+    no-input rows, so the owner's `audit` lists it under `no_input`."""
+    grading_id = uuid.uuid4().hex
+    rows = []
+    for e, reason in skipped:
+        rows.append(
+            {
+                "schema": 1,
+                "trial_version": env.proto["trial_version"],
+                "host": env.host,
+                "run_id": run_id,
+                "grading_id": grading_id,
+                "seed": None,
+                "packet": "swap",
+                "target": e["reviewer"],
+                "dispatch_index": None,
+                "status": "no-input",
+                "reason": f"not graded: {reason}",
+                "pair_keys": {e["reviewer"]: e.get("pair_key")},
+                "source_contexts": {},
+                "sources": None,
+                "file": None,
+                "line": None,
+                "verdict": None,
+                "omitted_path": None,
+                "issue": None,
+                "recommended_fix": None,
+                "rationale": None,
+                "base_matches_live": None,
+                "diff_no_output": [],
+                "graded_at": None,
+                "submit_skip": True,
+            }
+        )
+    return rows
+
+
+def submit(
+    env: Env,
+    run_id: str,
+    sources_path: Path,
+    findings_path: Path,
+    diff_path: Optional[Path],
+) -> Result:
+    """Write grade.json and live-findings.json and start `grade` detached;
+    with no enrolled reviewer left, record the skip and start nothing. Exit 0
+    when grade started, 1 when it did not."""
+    tdir = run_dir(env, run_id)
+    start_state = load_start(env, run_id)
+    marker = tdir / "submit.json"
+    if marker.exists():
+        raise DriverError(f"run {run_id} was already submitted; grade never runs twice")
+    sources = _sources(sources_path)
+    live = _live_findings(findings_path)
+    tags = [s["reviewer"] for s in sources if "reviewer" in s]
+    if len(set(tags)) != len(tags):
+        raise DriverError("a reviewer tags more than one source")
+    runs = launched(start_state)
+    if not runs:
+        return {
+            "started": False,
+            "skipped_line": NONE_ENROLLED,
+            "enrolled": [],
+            "not_enrolled": [],
+        }, 1
+
+    enrolled: List[Dict[str, Any]] = []
+    not_enrolled: List[Tuple[Dict[str, Any], str]] = []
+    for e in runs:
+        reviewer = e["reviewer"]
+        wait = read_json_file(tdir / f"{reviewer}.wait.json")
+        tagged = next((s for s in sources if s.get("reviewer") == reviewer), None)
+        why = _not_reached(reviewer, wait, tagged is not None)
+        if why:
+            not_enrolled.append((e, why))
+            continue
+        assert tagged is not None
+        enrolled.append(
+            {
+                "reviewer": reviewer,
+                "label": tagged["label"],
+                "pair_key": e.get("pair_key"),
+                "launch_dir": str(Path(str(e["run_dir"])).absolute()),
+            }
+        )
+    state: Dict[str, Any] = {
+        "enrolled": [x["reviewer"] for x in enrolled],
+        "not_enrolled": [
+            {"reviewer": e["reviewer"], "reason": r} for e, r in not_enrolled
+        ],
+    }
+    out: Dict[str, Any] = dict(state)
+
+    def record_skips() -> None:
+        # Its repo child may finish later, but no grading will ever name it;
+        # this row is how `audit` sees the ungraded repo half. It runs only
+        # right before the marker is written: any earlier failure exits with
+        # no marker, and a retry must not append the rows a second time.
+        if not not_enrolled:
+            return
+        try:
+            env.append_rows(env.rows_path, _skip_rows(env, run_id, not_enrolled))
+        except OSError as exc:
+            out["record_error"] = str(exc)
+
+    if not enrolled:
+        line = "➖ skipped — " + "; ".join(r for _, r in not_enrolled)
+        state.update(started=False, skipped_line=line)
+        record_skips()
+        write_json(marker, state)
+        out.update(started=False, skipped_line=line)
+        return out, 1
+
+    capture = (start_state or {}).get("capture") or {}
+    diff_file = diff_path or Path(str((start_state or {}).get("reviewer_diff")))
+    try:
+        diff_text = diff_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise DriverError(f"{diff_file}: unreadable live diff: {exc}")
+    packet = {
+        "trial_version": env.proto["trial_version"],
+        "run_id": run_id,
+        "host": env.host,
+        "capture": capture.get("capture_id"),
+        "live": {
+            "diff": diff_text,
+            "sources": [
+                {"label": s["label"], "findings": s["findings"]} for s in sources
+            ],
+        },
+        "enrolled": enrolled,
+    }
+    env.check_grade_input(packet)
+    grade_dir = tdir / "grade"
+    try:
+        grade_dir.mkdir(mode=0o700, exist_ok=True)
+        write_json(grade_dir / "grade.json", packet)
+        write_json(grade_dir / "live-findings.json", live)
+    except OSError as exc:
+        raise DriverError(f"{grade_dir}: cannot write: {exc}")
+    if env.spawn_grade is None:
+        raise DriverError("no grade launcher")
+    started_at = env.now()
+    # The marker goes first: a crash after the spawn must never let a second
+    # submit start grade again.
+    state.update(started=True, skipped_line=None, grade_started_at=started_at)
+    record_skips()
+    write_json(marker, state)
+    env.spawn_grade(grade_dir)
+    state["shown_at"] = env.now()
+    write_json(marker, state)
+    out.update(started=True, skipped_line=None)
+    return out, 0
+
+
+# --- appendix --------------------------------------------------------------------
+
+
+def _finding_line(f: Dict[str, Any]) -> str:
+    where = f["file"] if f.get("line") is None else f"{f['file']}:{f['line']}"
+    return (
+        f"- ❓ {LABEL_PLACEHOLDER}: {f['issue']} — `{where}` · raised by "
+        f"{', '.join(f['raised_by'])} · fix: {f['recommended_fix']}"
+    )
+
+
+def render(
+    outcome: str,
+    summary: str,
+    findings: List[Dict[str, Any]],
+    extra_time_s: Optional[int],
+) -> Dict[str, Any]:
+    lines = [HEADING, "", summary]
+    if findings:
+        lines.append("")
+        lines.extend(_finding_line(f) for f in findings)
+    extra = None
+    if extra_time_s is not None:
+        extra = f"**Extra time:** {extra_time_s}s after the live report, apart from its latency"
+        lines += ["", extra]
+    return {
+        "outcome": outcome,
+        "summary": summary,
+        "findings": findings,
+        "extra_time_s": extra_time_s,
+        "extra_time": extra,
+        "markdown": "\n".join(lines) + "\n",
+    }
+
+
+def _appendix_findings(data: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    raw = data.get("findings")
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for f in raw:
+        if not isinstance(f, dict):
+            return None
+        raised = f.get("raised_by")
+        if (
+            not isinstance(f.get("file"), str)
+            or not isinstance(f.get("issue"), str)
+            or not isinstance(raised, list)
+            or not all(isinstance(r, str) for r in raised)
+        ):
+            return None
+        line = f.get("line")
+        fix = f.get("recommended_fix")
+        out.append(
+            {
+                "file": f["file"],
+                "line": line if type(line) is int else None,
+                "issue": f["issue"],
+                "severity": "high",
+                "recommended_fix": fix if isinstance(fix, str) else "",
+                "raised_by": sorted(raised),
+            }
+        )
+    return out
+
+
+def _grade_failure(grade_dir: Path) -> str:
+    try:
+        status = (grade_dir / "grade.exit").read_text(encoding="utf-8").strip()
+    except OSError:
+        status = "?"
+    try:
+        stdout = (grade_dir / "grade.out").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        stdout = ""
+    line = last_json(stdout)
+    if line is not None and isinstance(line.get("error"), str) and line["error"]:
+        return str(line["error"])
+    return f"exit status {status}"
+
+
+def appendix(env: Env, run_id: str, max_wait: Optional[float]) -> Result:
+    """Wait for the detached grade, bounded by the shared plus the grading
+    deadline from grade's start, and render the appendix. Never starts or
+    re-runs `grade`. Exit 0, or 3 when --max-wait ran out first."""
+    tdir = run_dir(env, run_id)
+    if not launched(load_start(env, run_id)):
+        return render("none-enrolled", NONE_ENROLLED, [], None), 0
+    state = read_json_file(tdir / "submit.json")
+    if not isinstance(state, dict):
+        raise DriverError(f"run {run_id} has not been submitted")
+    if not state.get("started"):
+        line = state.get("skipped_line")
+        return render("skipped", str(line or NONE_ENROLLED), [], None), 0
+    started_at = state.get("grade_started_at")
+    shown_at = state.get("shown_at", started_at)
+    if not isinstance(started_at, (int, float)) or not isinstance(
+        shown_at, (int, float)
+    ):
+        raise DriverError("submit.json has no grade start time")
+    grade_dir = tdir / "grade"
+    exit_file = grade_dir / "grade.exit"
+    deadline = (
+        started_at
+        + deadline_s(env.proto, "shared_deadline_seconds")
+        + deadline_s(env.proto, "grading_deadline_seconds")
+    )
+    began = env.now()
+    while not exit_file.is_file():
+        now = env.now()
+        if now >= deadline:
+            break
+        if max_wait is not None and now - began >= max_wait:
+            return {"pending": True}, 3
+        env.sleep(max(0.0, min(POLL_S, deadline - now)))
+    exited = exit_file.is_file()
+    extra = max(0, int(round(env.now() - shown_at)))
+
+    try:
+        data = read_json_file(grade_dir / "appendix.json")
+    except DriverError:
+        return render(
+            "grading-failed",
+            "➖ skipped — grading failed: appendix.json unreadable",
+            [],
+            extra,
+        ), 0
+    if data is None:
+        if not exited:
+            # grade keeps running; it is never re-run.
+            return render(
+                "grading-deadline", "➖ skipped — grading deadline", [], extra
+            ), 0
+        why = _grade_failure(grade_dir)
+        return render(
+            "grading-failed", f"➖ skipped — grading failed: {why}", [], extra
+        ), 0
+    if not isinstance(data, dict):
+        return render(
+            "grading-failed",
+            "➖ skipped — grading failed: appendix.json malformed",
+            [],
+            extra,
+        ), 0
+    if "skipped" in data:
+        return render("skipped", f"➖ skipped — {data['skipped']}", [], extra), 0
+    findings = _appendix_findings(data)
+    if findings is None:
+        return render(
+            "grading-failed",
+            "➖ skipped — grading failed: appendix.json malformed",
+            [],
+            extra,
+        ), 0
+    if not findings:
+        return render("no-findings", "➖ none — no extra findings", [], extra), 0
+    n = len(findings)
+    summary = f"{n} judgment call{'s' if n != 1 else ''}, never fixes:"
+    return render("findings", summary, findings, extra), 0

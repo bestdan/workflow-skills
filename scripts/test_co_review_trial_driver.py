@@ -1,0 +1,1161 @@
+#!/usr/bin/env python3
+"""Hermetic tests for the driver subcommands of scripts/co-review-trial.py:
+candidates, start, wait-diff, submit and appendix (co-review-trial/driver.py).
+
+HOME is a temp dir, so the trial's state root, run dirs and the grading rows
+file are fixtures. Every child process (eligible, gate, reserve, launch, the
+snapshot's capture and diff, classify) is answered by Fakes.run, the clock is
+a fake that only moves when the driver sleeps, and the detached grade is a
+recording stub, so each branch the skill used to walk in prose runs here
+without a network, a reviewer CLI or a real wait.
+"""
+
+import contextlib
+import dataclasses
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "co-review-trial.py"
+
+_spec = importlib.util.spec_from_file_location("co_review_trial_drv", SCRIPT)
+assert _spec is not None and _spec.loader is not None, f"cannot load {SCRIPT}"
+trial = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(trial)
+driver = trial.driver
+accounting = trial.accounting
+
+VERSION = "repo-access-v1"
+HOST = "testhost"
+RUN = "run-1"
+CAPTURE = "0123456789abcdef-20261209T000000Z-a1b2c3"
+DIGEST = "d" * 64
+T0 = 1_800_000_000.0
+SHARED = 900
+GRADING = 1200
+PROMPT = b"RUBRIC\n"
+
+
+def proc(code=0, out=None, err=""):
+    if out is None:
+        stdout = ""
+    elif isinstance(out, str):
+        stdout = out
+    else:
+        stdout = json.dumps(out) + "\n"
+    return driver.Proc(code, stdout, err)
+
+
+def pair_line(reviewer, outcome="reserved"):
+    pk = {"trial_version": VERSION, "host": HOST, "run_id": RUN, "reviewer": reviewer}
+    return {
+        "outcome": outcome,
+        "pair": {
+            "pair_key": pk,
+            "slot_order": ["diff", "repo"],
+            "children": {
+                "diff": {"deadline": "2027-01-01T00:00:00Z"},
+                "repo": {"deadline": "2027-01-01T00:00:00Z"},
+            },
+            "position": 1,
+        },
+        "slot_order": ["diff", "repo"],
+        "position": 1,
+        "target": 285,
+    }
+
+
+class Fakes:
+    """Stubbed children and a fake clock. A handler is a Proc or a callable
+    taking argv; an unhandled call fails the test."""
+
+    def __init__(self):
+        self.t = T0
+        self.calls = []
+        self.handlers = {}
+        self.timers = []
+        self.sleeps = 0
+
+    @staticmethod
+    def key(argv):
+        if argv[0] == "git":
+            return "git"
+        name, sub = Path(argv[1]).name, argv[2]
+        if name == "co-review-snapshot.py":
+            return f"snapshot:{sub}"
+        if name == "coreview-reviewer-gate.py":
+            return f"classify:{argv[3]}"
+        assert name == "co-review-trial.py", argv
+        if sub in ("eligible", "gate"):
+            return f"{sub}:{argv[3]}"
+        if sub == "reserve":
+            return f"reserve:{argv[argv.index('--reviewer') + 1]}"
+        if sub == "launch":
+            return f"launch:{Path(argv[argv.index('--run-dir') + 1]).name}"
+        return sub
+
+    def run(self, argv, timeout):
+        key = self.key(argv)
+        self.calls.append((key, list(argv)))
+        if key not in self.handlers:
+            raise AssertionError(f"unexpected child: {argv}")
+        h = self.handlers[key]
+        return h(argv) if callable(h) else h
+
+    def keys(self):
+        return [k for k, _ in self.calls]
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.sleeps += 1
+        self.t += seconds
+        due = [x for x in self.timers if x[0] <= self.t]
+        self.timers = [x for x in self.timers if x[0] > self.t]
+        for _, fn in due:
+            fn()
+
+    def at(self, moment, fn):
+        self.timers.append((moment, fn))
+
+
+class DriverCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.state = self.home / ".claude" / "co-review-trial"
+        self.plugin = self.tmp / "plugin"
+        prompt = self.plugin / "skills" / "co-review" / "review_prompt.md"
+        prompt.parent.mkdir(parents=True)
+        prompt.write_bytes(PROMPT)
+        for patch in (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "HOME": str(self.home),
+                    "CO_REVIEW_HOST": HOST,
+                    "CO_REVIEW_TRIAL_HOME": str(self.state),
+                },
+            ),
+            mock.patch.object(trial, "PLUGIN_ROOT", self.plugin),
+            mock.patch.object(trial, "make_env", self.make_env),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.fx = Fakes()
+        self.spawned = []
+        self.checkout = self.tmp / "checkout"
+        self.checkout.mkdir()
+        self.out = self.tmp / "reviewer.diff"
+        self.raw = self.tmp / "raw.diff"
+        self.raw.write_text("raw\n")
+        self.config = self.tmp / "config.yml"
+        self.config.write_text("")
+        self.part = self.tmp / "conventions.md"
+        self.part.write_bytes(b"CONVENTIONS\n")
+
+    def make_env(self):
+        return dataclasses.replace(
+            trial.driver_env(),
+            run=self.fx.run,
+            now=self.fx.now,
+            sleep=self.fx.sleep,
+            spawn_grade=self.spawned.append,
+        )
+
+    def main(self, *argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = trial.main(list(argv))
+        lines = buf.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, buf.getvalue())
+        return code, json.loads(lines[0])
+
+    @property
+    def tdir(self):
+        return self.state / "runs" / RUN
+
+    # -- fixtures for the start path
+
+    def ok_capture(self):
+        self.fx.handlers["snapshot:capture"] = proc(
+            0, {"capture_id": CAPTURE, "digest": DIGEST, "mode": "pr"}
+        )
+
+        def diff(argv):
+            Path(argv[argv.index("--out") + 1]).write_text("REVIEWER DIFF\n")
+            return proc(0, {"kept": 1, "omitted": []})
+
+        self.fx.handlers["snapshot:diff"] = diff
+
+    def ok_reserve(self, reviewer):
+        self.fx.handlers[f"reserve:{reviewer}"] = proc(0, pair_line(reviewer))
+
+    def ok_launch(self, reviewer):
+        def launch(argv):
+            d = Path(argv[argv.index("--run-dir") + 1])
+            d.mkdir(parents=True)
+            return proc(0, {"detached": True, "run_dir": str(d)})
+
+        self.fx.handlers[f"launch:{reviewer}"] = launch
+
+    def start(self, *candidates, extra=()):
+        argv = [
+            "start",
+            "--run-id",
+            RUN,
+            "--mode",
+            "pr",
+            "--reviewer-diff",
+            str(self.out),
+            "--input-part",
+            str(self.part),
+            "--head",
+            "a" * 40,
+            "--raw-diff",
+            str(self.raw),
+            "--config",
+            str(self.config),
+            "--root",
+            str(self.checkout),
+        ]
+        for c in candidates:
+            argv += ["--candidate", c]
+        return self.main(*argv, *extra)
+
+    def enroll(self, *reviewers):
+        self.ok_capture()
+        for r in reviewers:
+            self.ok_reserve(r)
+            self.ok_launch(r)
+        code, out = self.start(*reviewers)
+        self.assertEqual(code, 0, out)
+        return out
+
+    def finish_diff(self, reviewer, disposition="ran", body="a.py:1 bug\n"):
+        d = self.tdir / reviewer
+        (d / "diff.out").write_text(body)
+        (d / "diff.done").write_text(
+            json.dumps({"child": "diff", "disposition": disposition})
+        )
+
+    def classify(self, reviewer, line="DISPOSITION: ran agent={r} verdict=FINDINGS"):
+        self.fx.handlers[f"classify:{reviewer}"] = proc(
+            0, line.format(r=reviewer) + "\n"
+        )
+
+    def wait(self, reviewer, *extra):
+        return self.main("wait-diff", "--run-id", RUN, "--reviewer", reviewer, *extra)
+
+    def ran(self, reviewer):
+        """Enrolled reviewer whose diff child ran and classified ran."""
+        self.finish_diff(reviewer)
+        self.classify(reviewer)
+        code, out = self.wait(reviewer)
+        self.assertEqual(code, 0, out)
+        return out
+
+
+# --- candidates -------------------------------------------------------------------
+
+
+class CandidatesTests(DriverCase):
+    def candidates(self, *extra, mode="pr", repo="owner/name"):
+        argv = ["candidates", "--mode", mode]
+        if repo is not None:
+            argv += ["--repo", repo]
+        argv += [
+            "--review-mode",
+            "unattended",
+            "--reconciler-model",
+            "claude-opus-5-5",
+            "--root",
+            str(self.checkout),
+        ]
+        return self.main(*argv, *extra)
+
+    def test_eligible_then_gate(self):
+        self.fx.handlers.update(
+            {
+                "eligible:codex": proc(0, {"eligible": "yes", "reasons": []}),
+                "gate:codex": proc(0, {"gate": "open", "missing": []}),
+                "eligible:agy": proc(1, {"eligible": "no", "reasons": ["no-consent"]}),
+            }
+        )
+        code, out = self.candidates("--reviewer", "codex=m1", "--reviewer", "agy=m2")
+        self.assertEqual(code, 0)
+        by = {c["reviewer"]: c for c in out["candidates"]}
+        self.assertTrue(by["codex"]["candidate"])
+        self.assertFalse(by["agy"]["candidate"])
+        self.assertEqual(by["agy"]["reason"], "not eligible: no-consent")
+        # gate runs only after eligible exits 0, and without --protocol.
+        self.assertNotIn("gate:agy", self.fx.keys())
+        gate_argv = dict(self.fx.calls)["gate:codex"]
+        self.assertNotIn("--protocol", gate_argv)
+        el = dict(self.fx.calls)["eligible:codex"]
+        for flag in ("--own-repo", "--selected"):
+            self.assertIn(flag, el)
+        self.assertEqual(el[el.index("--model") + 1], "m1")
+        self.assertEqual(el[el.index("--mode") + 1], "unattended")
+        self.assertEqual(el[el.index("--repo") + 1], "owner/name")
+
+    def test_gate_closed_and_errors_are_reasons_not_failures(self):
+        self.fx.handlers.update(
+            {
+                "eligible:codex": proc(0, {"eligible": "yes", "reasons": []}),
+                "gate:codex": proc(
+                    1, {"gate": "closed", "missing": ["store", "frozen"]}
+                ),
+                "eligible:agy": proc(2, {"error": "consent.json: malformed JSON"}),
+            }
+        )
+        code, out = self.candidates("--reviewer", "codex=m1", "--reviewer", "agy=m2")
+        self.assertEqual(code, 1)
+        by = {c["reviewer"]: c for c in out["candidates"]}
+        self.assertEqual(by["codex"]["reason"], "gate closed: store, frozen")
+        self.assertEqual(
+            by["agy"]["reason"], "eligible error: consent.json: malformed JSON"
+        )
+
+    def test_gate_error(self):
+        self.fx.handlers.update(
+            {
+                "eligible:codex": proc(0, {"eligible": "yes", "reasons": []}),
+                "gate:codex": proc(2, {"error": "protocol unreadable"}),
+            }
+        )
+        code, out = self.candidates("--reviewer", "codex=m1")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out["candidates"][0]["reason"], "gate error: protocol unreadable"
+        )
+
+    def test_unselected_reviewer_runs_nothing(self):
+        code, out = self.candidates()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.fx.calls, [])
+        self.assertEqual(
+            [c["reason"] for c in out["candidates"]], ["not selected", "not selected"]
+        )
+
+    def test_local_derives_repo_from_origin(self):
+        self.fx.handlers.update(
+            {
+                "git": proc(0, "git@github.com:someone/proj.git\n"),
+                "eligible:codex": proc(0, {"eligible": "yes", "reasons": []}),
+                "gate:codex": proc(0, {"gate": "open", "missing": []}),
+            }
+        )
+        code, out = self.candidates("--reviewer", "codex=m1", mode="local", repo=None)
+        self.assertEqual(code, 0)
+        self.assertEqual(out["repo"], "someone/proj")
+        el = dict(self.fx.calls)["eligible:codex"]
+        self.assertEqual(el[el.index("--repo") + 1], "someone/proj")
+
+    def test_local_https_origin(self):
+        self.assertEqual(
+            driver.GITHUB_RE.match("https://github.com/a/b").groups(), ("a", "b")
+        )
+        self.assertEqual(
+            driver.GITHUB_RE.match("ssh://git@github.com/a/b.git").groups(), ("a", "b")
+        )
+
+    def test_local_without_github_origin_has_no_candidate(self):
+        self.fx.handlers["git"] = proc(0, "https://gitlab.com/a/b.git\n")
+        code, out = self.candidates("--reviewer", "codex=m1", mode="local", repo=None)
+        self.assertEqual(code, 1)
+        self.assertIsNone(out["repo"])
+        self.assertEqual(out["candidates"][0]["reason"], "no GitHub origin")
+        self.assertEqual(self.fx.keys(), ["git"])
+
+    def test_local_with_no_origin(self):
+        self.fx.handlers["git"] = proc(2, "", "error: No such remote 'origin'")
+        code, out = self.candidates("--reviewer", "agy=m2", mode="local", repo=None)
+        self.assertEqual(code, 1)
+        self.assertEqual(out["candidates"][1]["reason"], "no GitHub origin")
+
+    def test_pr_mode_needs_repo(self):
+        code, out = self.candidates("--reviewer", "codex=m1", repo=None)
+        self.assertEqual(code, 2)
+        self.assertIn("--repo", out["error"])
+
+    def test_bad_reviewer_spec(self):
+        code, out = self.candidates("--reviewer", "codex")
+        self.assertEqual(code, 2)
+        code, out = self.candidates("--reviewer", "devin=m")
+        self.assertEqual(code, 2)
+        self.assertIn("devin", out["error"])
+
+
+# --- start --------------------------------------------------------------------------
+
+
+class StartTests(DriverCase):
+    def test_enrolls_every_candidate(self):
+        out = self.enroll("codex", "agy")
+        self.assertEqual(
+            [(r["reviewer"], r["status"]) for r in out["reviewers"]],
+            [("codex", "enrolled"), ("agy", "enrolled")],
+        )
+        self.assertEqual(out["capture"], {"capture_id": CAPTURE, "digest": DIGEST})
+        self.assertEqual(self.out.read_text(), "REVIEWER DIFF\n")
+        self.assertTrue(out["reviewer_diff"]["written"])
+        # One capture for every candidate, then reserve before launch.
+        keys = self.fx.keys()
+        self.assertEqual(keys.count("snapshot:capture"), 1)
+        self.assertLess(keys.index("reserve:codex"), keys.index("launch:codex"))
+        # The input opens with review_prompt.md, then the parts, then OUT.
+        self.assertEqual(
+            (self.tdir / "codex.input").read_bytes(),
+            PROMPT + b"CONVENTIONS\n" + b"REVIEWER DIFF\n",
+        )
+        self.assertEqual((self.tdir / "codex.time").read_text(), f"{int(T0)}\n")
+        launch = dict(self.fx.calls)["launch:codex"]
+        pair_file = Path(launch[launch.index("--pair") + 1])
+        self.assertEqual(json.loads(pair_file.read_text())["outcome"], "reserved")
+        self.assertEqual(launch[launch.index("--capture") + 1], CAPTURE)
+        res = dict(self.fx.calls)["reserve:codex"]
+        self.assertEqual(res[res.index("--capture-digest") + 1], DIGEST)
+        diff = dict(self.fx.calls)["snapshot:diff"]
+        for flag in ("--config", "--root", "--json"):
+            self.assertIn(flag, diff)
+        state = json.loads((self.tdir / "start.json").read_text())
+        self.assertEqual(state["reviewers"][0]["pair_key"]["reviewer"], "codex")
+
+    def test_capture_failure_enrolls_nobody_and_leaves_out_unwritten(self):
+        self.fx.handlers["snapshot:capture"] = proc(
+            1, "", "capture: input changed during capture"
+        )
+        code, out = self.start("codex", "agy")
+        self.assertEqual(code, 1)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(out["reviewer_diff"]["written"])
+        self.assertEqual(self.fx.keys(), ["snapshot:capture"])
+        for r in out["reviewers"]:
+            self.assertEqual(r["status"], "fallback")
+            self.assertEqual(r["stage"], "capture")
+            self.assertFalse(r["reserved"])
+            self.assertIn("input changed during capture", r["reason"])
+
+    def test_capture_with_an_unusable_receipt_enrolls_nobody(self):
+        self.fx.handlers["snapshot:capture"] = proc(0, {"capture_id": "../x"})
+        code, out = self.start("codex")
+        self.assertEqual(code, 1)
+        self.assertEqual(out["reviewers"][0]["stage"], "capture")
+        self.assertFalse(self.out.exists())
+
+    def test_diff_failure_leaves_out_unwritten(self):
+        self.ok_capture()
+
+        def bad_diff(argv):
+            Path(argv[argv.index("--out") + 1]).write_text("partial")
+            return proc(1, "", "corrupt capture")
+
+        self.fx.handlers["snapshot:diff"] = bad_diff
+        code, out = self.start("codex")
+        self.assertEqual(code, 1)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(list(self.tmp.glob(".reviewer.diff.*")), [])
+        self.assertEqual(out["reviewers"][0]["stage"], "diff")
+        self.assertNotIn("reserve:codex", self.fx.keys())
+
+    def test_empty_diff_enrolls_nobody(self):
+        self.ok_capture()
+        self.fx.handlers["snapshot:diff"] = proc(3, {"kept": 0, "omitted": []})
+        code, out = self.start("codex")
+        self.assertEqual(code, 1)
+        self.assertEqual(out["reviewer_diff"]["exit"], 3)
+        self.assertEqual(out["reviewers"][0]["reason"], "the reviewer diff is empty")
+        self.assertNotIn("reserve:codex", self.fx.keys())
+
+    def test_every_reserve_exit_code_falls_back_without_launching(self):
+        cases = [
+            (
+                proc(1, pair_line("agy", "refused") | {"pair": None}),
+                "reserve refused (target reached)",
+            ),
+            (proc(1, "", "Traceback ...\nKeyError: x"), "reserve failed: KeyError: x"),
+            (
+                proc(2, {"error": "launch-slot key: absent"}),
+                "reserve error: launch-slot key: absent",
+            ),
+            (proc(3, {"outcome": "unreachable", "pair": None}), "reserve unreachable"),
+            (proc(4, {"outcome": "contended", "pair": None}), "reserve contended"),
+            (
+                proc(124, "", "timed out after 300.0s"),
+                "reserve failed: timed out after 300.0s",
+            ),
+        ]
+        for response, reason in cases:
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.ok_capture()
+                self.ok_reserve("codex")
+                self.ok_launch("codex")
+                self.fx.handlers["reserve:agy"] = response
+                code, out = self.start("codex", "agy")
+                self.assertEqual(code, 0)
+                by = {r["reviewer"]: r for r in out["reviewers"]}
+                self.assertEqual(by["codex"]["status"], "enrolled")
+                self.assertEqual(by["agy"]["status"], "fallback")
+                self.assertEqual(by["agy"]["stage"], "reserve")
+                self.assertEqual(by["agy"]["reason"], reason)
+                self.assertFalse(by["agy"]["reserved"])
+                self.assertNotIn("launch:agy", self.fx.keys())
+                self.assertFalse((self.tdir / "agy.time").exists())
+
+    def test_existing_reservation_launches(self):
+        self.ok_capture()
+        self.fx.handlers["reserve:codex"] = proc(0, pair_line("codex", "existing"))
+        self.ok_launch("codex")
+        code, out = self.start("codex")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["reviewers"][0]["outcome"], "existing")
+
+    def test_reserve_without_a_pair_consumes_the_slot(self):
+        self.ok_capture()
+        self.fx.handlers["reserve:codex"] = proc(0, {"outcome": "reserved"})
+        code, out = self.start("codex")
+        self.assertEqual(code, 1)
+        r = out["reviewers"][0]
+        self.assertEqual((r["stage"], r["reserved"]), ("reserve", True))
+        self.assertNotIn("launch:codex", self.fx.keys())
+
+    def test_every_launch_failure_leaves_the_pair_for_audit(self):
+        cases = [
+            (
+                proc(2, {"error": "input does not open with review_prompt.md"}),
+                "launch error: input does not open with review_prompt.md",
+            ),
+            (proc(1, "", "Killed"), "launch failed: Killed"),
+            (proc(0, {"detached": True}), "launch failed: exit 0"),
+            (
+                proc(124, "", "timed out after 120.0s"),
+                "launch failed: timed out after 120.0s",
+            ),
+        ]
+        for response, reason in cases:
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.ok_capture()
+                self.ok_reserve("codex")
+                self.fx.handlers["launch:codex"] = response
+                code, out = self.start("codex")
+                self.assertEqual(code, 1)
+                r = out["reviewers"][0]
+                self.assertEqual(
+                    (r["status"], r["stage"], r["reason"], r["reserved"]),
+                    ("fallback", "launch", reason, True),
+                )
+                # Nothing is marked failed: no other child runs.
+                self.assertEqual(self.fx.keys()[-1], "launch:codex")
+
+    def test_input_failure_after_reserve(self):
+        self.ok_capture()
+        self.ok_reserve("codex")
+        self.part.unlink()
+        code, out = self.start("codex")
+        self.assertEqual(code, 1)
+        r = out["reviewers"][0]
+        self.assertEqual((r["stage"], r["reserved"]), ("input", True))
+        self.assertNotIn("launch:codex", self.fx.keys())
+
+    def test_a_run_starts_once(self):
+        self.enroll("codex")
+        code, out = self.start("codex")
+        self.assertEqual(code, 2)
+        self.assertIn("already started", out["error"])
+
+    def test_argument_checks(self):
+        code, out = self.start("codex", extra=("--base", "b" * 40))
+        self.assertEqual(code, 2)
+        code, out = self.start()
+        self.assertEqual(code, 2)
+        code, out = self.start("devin")
+        self.assertEqual(code, 2)
+        code, out = self.main(
+            "start", "--run-id", "../x", "--mode", "local", "--base", "b",
+            "--reviewer-diff", str(self.out), "--config", str(self.config),
+            "--root", str(self.checkout), "--candidate", "codex",
+        )  # fmt: skip
+        self.assertEqual(code, 2)
+
+
+# --- wait-diff ----------------------------------------------------------------------
+
+
+class WaitDiffTests(DriverCase):
+    def setUp(self):
+        super().setUp()
+        self.enroll("codex", "agy")
+
+    def stamps(self, reviewer):
+        return (self.tdir / f"{reviewer}.time").read_text().splitlines()
+
+    def test_done_then_classified(self):
+        self.classify("codex")
+        self.fx.at(T0 + 30, lambda: self.finish_diff("codex"))
+        code, out = self.wait("codex")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["disposition"], "ran")
+        self.assertEqual(out["record"], "ran")
+        self.assertEqual(out["output"], str(self.tdir / "codex" / "diff.out"))
+        self.assertEqual(out["ready_at"], int(T0 + 30))
+        self.assertEqual(out["duration_s"], 30)
+        self.assertEqual(self.stamps("codex"), [str(int(T0)), str(int(T0 + 30))])
+        argv = dict(self.fx.calls)["classify:codex"]
+        self.assertEqual(
+            argv[argv.index("--stamps") + 1], str(self.tdir / "codex.time")
+        )
+        self.assertEqual(out["classify"]["verdict"], "FINDINGS")
+
+    def test_times_out_at_the_shared_deadline_plus_grace(self):
+        code, out = self.wait("codex")
+        self.assertEqual(code, 1)
+        self.assertEqual(out["disposition"], "timed-out")
+        self.assertEqual(out["record"], "timed-out")
+        self.assertIsNone(out["output"])
+        self.assertIsNone(out["classify"])
+        self.assertEqual(out["ready_at"], int(T0) + SHARED + 60)
+        self.assertEqual(self.fx.t, T0 + SHARED + 60)
+        self.assertNotIn("classify:codex", self.fx.keys())
+
+    def test_done_just_before_the_bound_is_not_a_timeout(self):
+        self.classify("codex")
+        self.fx.at(T0 + SHARED + 59, lambda: self.finish_diff("codex"))
+        code, out = self.wait("codex")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["disposition"], "ran")
+
+    def test_a_failed_child_is_never_classified(self):
+        for disposition in ("failed", "timed-out", "abandoned"):
+            with self.subTest(disposition=disposition):
+                self.setUp()
+                self.finish_diff("codex", disposition, body="partial findings\n")
+                code, out = self.wait("codex")
+                self.assertEqual(code, 1)
+                self.assertEqual(out["disposition"], disposition)
+                self.assertEqual(
+                    out["record"],
+                    "timed-out" if disposition == "timed-out" else "failed",
+                )
+                self.assertIsNone(out["output"])
+                self.assertNotIn("classify:codex", self.fx.keys())
+
+    def test_classify_rejecting_a_ran_output(self):
+        for line, disposition in (
+            (
+                "DISPOSITION: stale agent={r} reason=output predates the dispatch",
+                "stale",
+            ),
+            (
+                "DISPOSITION: failed agent={r} class=auth reason=login required",
+                "failed",
+            ),
+        ):
+            with self.subTest(disposition=disposition):
+                self.setUp()
+                self.finish_diff("codex")
+                self.classify("codex", line)
+                code, out = self.wait("codex")
+                self.assertEqual(code, 1)
+                self.assertEqual(out["disposition"], "ran")
+                self.assertEqual(out["classify"]["disposition"], disposition)
+                self.assertEqual(out["record"], "failed")
+                self.assertIsNone(out["output"])
+
+    def test_missing_verdict_still_runs(self):
+        self.finish_diff("codex")
+        self.classify("codex", "DISPOSITION: ran agent={r} verdict=missing")
+        code, out = self.wait("codex")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["classify"]["verdict"], "missing")
+
+    def test_classify_printing_nothing_is_a_failure(self):
+        self.finish_diff("codex")
+        self.fx.handlers["classify:codex"] = proc(2, "", "usage: ...")
+        code, out = self.wait("codex")
+        self.assertEqual(code, 1)
+        self.assertEqual(out["classify"]["disposition"], "failed")
+
+    def test_unreadable_done(self):
+        (self.tdir / "codex" / "diff.done").write_text("{not json")
+        code, out = self.wait("codex")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            (out["disposition"], out["reason"]), ("failed", "diff.done unreadable")
+        )
+
+    def test_max_wait_returns_pending_and_resumes(self):
+        code, out = self.wait("codex", "--max-wait", "5")
+        self.assertEqual((code, out), (3, {"reviewer": "codex", "pending": True}))
+        self.assertEqual(len(self.stamps("codex")), 1)
+        self.classify("codex")
+        self.finish_diff("codex")
+        code, out = self.wait("codex", "--max-wait", "5")
+        self.assertEqual(code, 0)
+
+    def test_a_repeat_call_never_stamps_again(self):
+        self.finish_diff("codex")
+        self.classify("codex")
+        first = self.wait("codex")
+        second = self.wait("codex")
+        self.assertEqual(first, second)
+        self.assertEqual(len(self.stamps("codex")), 2)
+        self.assertEqual(self.fx.keys().count("classify:codex"), 1)
+
+    def test_an_unenrolled_reviewer(self):
+        code, out = self.main("wait-diff", "--run-id", "other", "--reviewer", "codex")
+        self.assertEqual(code, 2)
+
+
+# --- submit -------------------------------------------------------------------------
+
+
+class SubmitCase(DriverCase):
+    def write_inputs(self, sources, findings=None):
+        s = self.tmp / "sources.json"
+        f = self.tmp / "recon.json"
+        s.write_text(json.dumps(sources))
+        f.write_text(json.dumps(findings if findings is not None else []))
+        return s, f
+
+    def submit(self, sources, findings=None):
+        s, f = self.write_inputs(sources, findings)
+        return self.main(
+            "submit", "--run-id", RUN, "--sources", str(s), "--findings", str(f)
+        )
+
+    def rows(self):
+        path = self.home / ".claude" / "co-review" / "trial-repo-access.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(x) for x in path.read_text().splitlines()]
+
+
+class SubmitTests(SubmitCase):
+    def test_graded_reviewers_start_grade_once(self):
+        self.enroll("codex", "agy")
+        self.ran("codex")
+        self.ran("agy")
+        sources = [
+            {"label": "Reviewer A", "findings": "mine"},
+            {"label": "Reviewer B", "findings": "a.py:1 bug\n", "reviewer": "codex"},
+            {"label": "Reviewer C", "findings": "a.py:1 bug\n", "reviewer": "agy"},
+        ]
+        findings = [
+            {
+                "file": "a.py",
+                "line": 1,
+                "issue": "bug",
+                "verdict": "high",
+                "sources": ["Reviewer B"],
+            },
+            {"file": "b.py", "line": "n/a", "issue": "nit", "verdict": "medium"},
+        ]
+        code, out = self.submit(sources, findings)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((out["started"], out["skipped_line"]), (True, None))
+        self.assertEqual(out["enrolled"], ["codex", "agy"])
+        grade_dir = self.tdir / "grade"
+        self.assertEqual(self.spawned, [grade_dir])
+        packet = json.loads((grade_dir / "grade.json").read_text())
+        self.assertEqual(packet["capture"], CAPTURE)
+        self.assertEqual(packet["host"], HOST)
+        self.assertEqual(packet["live"]["diff"], "REVIEWER DIFF\n")
+        # The tag never reaches grade.json.
+        self.assertEqual(
+            packet["live"]["sources"],
+            [{k: s[k] for k in ("label", "findings")} for s in sources],
+        )
+        self.assertEqual(
+            [(e["reviewer"], e["label"]) for e in packet["enrolled"]],
+            [("codex", "Reviewer B"), ("agy", "Reviewer C")],
+        )
+        self.assertTrue(os.path.isabs(packet["enrolled"][0]["launch_dir"]))
+        self.assertEqual(
+            json.loads((grade_dir / "live-findings.json").read_text()),
+            [
+                {"file": "a.py", "line": 1, "issue": "bug", "severity": "high"},
+                {"file": "b.py", "line": None, "issue": "nit", "severity": "medium"},
+            ],
+        )
+        # grade.json is what grade's own parser accepts.
+        trial.check_grade_input(packet)
+        state = json.loads((self.tdir / "submit.json").read_text())
+        self.assertEqual(state["shown_at"], T0)
+        self.assertEqual(self.rows(), [])
+
+        code, again = self.submit(sources, findings)
+        self.assertEqual(code, 2)
+        self.assertIn("grade never runs twice", again["error"])
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_no_enrolled_reviewer_left_records_the_skip_and_starts_nothing(self):
+        self.enroll("codex", "agy")
+        self.finish_diff("codex", "timed-out")
+        self.wait("codex")
+        self.finish_diff("agy")
+        self.classify(
+            "agy", "DISPOSITION: stale agent={r} reason=output predates the dispatch"
+        )
+        self.wait("agy")
+        code, out = self.submit([{"label": "Reviewer A", "findings": "mine"}])
+        self.assertEqual(code, 1)
+        self.assertFalse(out["started"])
+        self.assertEqual(
+            out["skipped_line"],
+            "➖ skipped — codex's diff child timed-out; agy's diff child ran, "
+            "but classify said stale (output predates the dispatch)",
+        )
+        self.assertEqual(self.spawned, [])
+        self.assertFalse((self.tdir / "grade").exists())
+        rows = self.rows()
+        self.assertEqual([r["target"] for r in rows], ["codex", "agy"])
+        self.assertTrue(all(r["status"] == "no-input" for r in rows))
+        self.assertEqual(rows[0]["pair_keys"]["codex"]["run_id"], RUN)
+
+        # The owner's audit now sees both ungraded repo halves.
+        folded = accounting.fold_rows(rows, VERSION, 0)
+        result, _ = accounting.audit(
+            json.loads(trial.DEFAULT_PROTOCOL.read_text()),
+            {"codex": [], "agy": []},
+            folded,
+            {},
+            [],
+            self.tmp / "gradings",
+            self.tmp / "captures",
+            T0,
+            frozenset(),
+        )
+        self.assertEqual([n["target"] for n in result["no_input"]], ["agy", "codex"])
+        self.assertEqual(result["counts"]["codex"]["repo"]["no_input"], 1)
+        self.assertEqual(result["counts"]["agy"]["repo"]["no_input"], 1)
+
+    def test_an_ungraded_sibling_is_recorded_beside_a_graded_one(self):
+        self.enroll("codex", "agy")
+        self.ran("codex")
+        self.ran("agy")
+        code, out = self.submit(
+            [
+                {"label": "Reviewer A", "findings": "mine"},
+                {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out["enrolled"], ["codex"])
+        self.assertEqual(
+            out["not_enrolled"],
+            [
+                {
+                    "reviewer": "agy",
+                    "reason": "agy's diff.out did not reach the reconciler",
+                }
+            ],
+        )
+        self.assertEqual([r["target"] for r in self.rows()], ["agy"])
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_a_never_waited_reviewer(self):
+        self.enroll("codex")
+        code, out = self.submit([{"label": "Reviewer A", "findings": "mine"}])
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out["skipped_line"], "➖ skipped — codex's diff child was never waited on"
+        )
+
+    def test_nothing_launched(self):
+        self.fx.handlers["snapshot:capture"] = proc(1, "", "boom")
+        self.start("codex")
+        code, out = self.submit([{"label": "Reviewer A", "findings": "mine"}])
+        self.assertEqual(code, 1)
+        self.assertEqual(out["skipped_line"], driver.NONE_ENROLLED)
+        self.assertEqual((out["enrolled"], out["not_enrolled"]), ([], []))
+        self.assertEqual(self.rows(), [])
+
+    def test_a_packet_grade_would_reject_starts_nothing(self):
+        self.enroll("codex")
+        self.ran("codex")
+        code, out = self.submit(
+            [
+                {"label": "Same", "findings": "a"},
+                {"label": "Same", "findings": "b", "reviewer": "codex"},
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("duplicate label", out["error"])
+        self.assertEqual(self.spawned, [])
+        self.assertFalse((self.tdir / "submit.json").exists())
+
+    def test_a_failed_submit_records_no_skip_row_until_the_retry(self):
+        self.enroll("codex", "agy")
+        self.ran("codex")
+        self.finish_diff("agy", "timed-out")
+        self.wait("agy")
+        bad = [
+            {"label": "Same", "findings": "a"},
+            {"label": "Same", "findings": "b", "reviewer": "codex"},
+        ]
+        code, _ = self.submit(bad)
+        self.assertEqual(code, 2)
+        self.assertEqual(self.rows(), [])
+        self.assertFalse((self.tdir / "submit.json").exists())
+
+        good = [
+            {"label": "Reviewer A", "findings": "a"},
+            {"label": "Reviewer B", "findings": "b", "reviewer": "codex"},
+        ]
+        code, out = self.submit(good)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["not_enrolled"][0]["reviewer"], "agy")
+        self.assertEqual([r["target"] for r in self.rows()], ["agy"])
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_malformed_inputs(self):
+        self.enroll("codex")
+        code, _ = self.submit({"not": "a list"})
+        self.assertEqual(code, 2)
+        code, _ = self.submit([{"label": "A", "findings": "x"}], [{"file": 1}])
+        self.assertEqual(code, 2)
+        code, _ = self.submit(
+            [
+                {"label": "A", "findings": "x", "reviewer": "codex"},
+                {"label": "B", "findings": "y", "reviewer": "codex"},
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(self.spawned, [])
+
+
+# --- appendix -----------------------------------------------------------------------
+
+
+class AppendixTests(SubmitCase):
+    def setUp(self):
+        super().setUp()
+        self.enroll("codex")
+        self.ran("codex")
+        self.submit(
+            [
+                {"label": "Reviewer A", "findings": "mine"},
+                {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
+            ]
+        )
+        self.grade_dir = self.tdir / "grade"
+        self.started = self.fx.t
+        self.calls_before = len(self.fx.calls)
+
+    def appendix(self, *extra):
+        code, out = self.main("appendix", "--run-id", RUN, *extra)
+        # appendix never starts or re-runs grade, and runs no child at all.
+        self.assertEqual(len(self.spawned), 1)
+        self.assertEqual(len(self.fx.calls), self.calls_before)
+        return code, out
+
+    def grade_exits(self, status, appendix=None, stdout=""):
+        if appendix is not None:
+            (self.grade_dir / "appendix.json").write_text(json.dumps(appendix))
+        (self.grade_dir / "grade.out").write_text(stdout)
+        (self.grade_dir / "grade.exit").write_text(f"{status}\n")
+
+    def test_findings(self):
+        self.fx.at(
+            self.started + 100,
+            lambda: self.grade_exits(
+                0,
+                {
+                    "grading_id": "g",
+                    "findings": [
+                        {
+                            "file": "a.py",
+                            "line": 3,
+                            "issue": "off by one",
+                            "recommended_fix": "use <=",
+                            "raised_by": ["codex"],
+                        },
+                        {
+                            "file": "b.py",
+                            "line": None,
+                            "issue": "leak",
+                            "recommended_fix": "close it",
+                            "raised_by": ["codex", "agy"],
+                        },
+                    ],
+                },
+            ),
+        )
+        code, out = self.appendix()
+        self.assertEqual(code, 0)
+        self.assertEqual(out["outcome"], "findings")
+        self.assertEqual(out["summary"], "2 judgment calls, never fixes:")
+        self.assertEqual(out["extra_time_s"], 100)
+        self.assertEqual(
+            out["findings"][1],
+            {
+                "file": "b.py",
+                "line": None,
+                "issue": "leak",
+                "severity": "high",
+                "recommended_fix": "close it",
+                "raised_by": ["agy", "codex"],
+            },
+        )
+        md = out["markdown"]
+        self.assertIn(
+            "- ❓ <label>: off by one — `a.py:3` · raised by codex · fix: use <=", md
+        )
+        self.assertIn(
+            "- ❓ <label>: leak — `b.py` · raised by agy, codex · fix: close it", md
+        )
+        self.assertTrue(md.startswith("## Repo-access appendix\n"))
+        self.assertTrue(
+            md.endswith(
+                "\n\n**Extra time:** 100s after the live report, apart from its latency\n"
+            )
+        )
+
+    def test_no_findings(self):
+        self.grade_exits(0, {"grading_id": "g", "findings": []})
+        code, out = self.appendix()
+        self.assertEqual(
+            (out["outcome"], out["summary"]),
+            ("no-findings", "➖ none — no extra findings"),
+        )
+        self.assertEqual(out["extra_time_s"], 0)
+
+    def test_skipped_appendix(self):
+        self.grade_exits(1, {"skipped": "matcher not frozen"})
+        code, out = self.appendix()
+        self.assertEqual(out["summary"], "➖ skipped — matcher not frozen")
+        self.assertIsNotNone(out["extra_time"])
+
+    def test_failed_with_no_file_names_the_error(self):
+        self.grade_exits(
+            2, stdout=json.dumps({"error": "appendix.json: cannot write"}) + "\n"
+        )
+        code, out = self.appendix()
+        self.assertEqual(out["outcome"], "grading-failed")
+        self.assertEqual(
+            out["summary"], "➖ skipped — grading failed: appendix.json: cannot write"
+        )
+
+    def test_failed_with_no_file_and_no_error_names_the_status(self):
+        self.grade_exits(137)
+        code, out = self.appendix()
+        self.assertEqual(out["summary"], "➖ skipped — grading failed: exit status 137")
+
+    def test_grading_deadline_leaves_grade_running(self):
+        code, out = self.appendix()
+        self.assertEqual(out["outcome"], "grading-deadline")
+        self.assertEqual(out["summary"], "➖ skipped — grading deadline")
+        self.assertEqual(self.fx.t, self.started + SHARED + GRADING)
+        self.assertEqual(out["extra_time_s"], SHARED + GRADING)
+
+    def test_deadline_with_appendix_written_reads_it(self):
+        (self.grade_dir / "appendix.json").write_text(
+            json.dumps({"grading_id": "g", "findings": []})
+        )
+        code, out = self.appendix()
+        self.assertEqual(out["outcome"], "no-findings")
+
+    def test_malformed_appendix(self):
+        self.grade_exits(0, {"grading_id": "g", "findings": [{"file": "a.py"}]})
+        code, out = self.appendix()
+        self.assertEqual(out["outcome"], "grading-failed")
+
+    def test_max_wait(self):
+        code, out = self.appendix("--max-wait", "10")
+        self.assertEqual((code, out), (3, {"pending": True}))
+
+    def test_a_second_appendix_call_reads_the_same_file(self):
+        self.grade_exits(0, {"grading_id": "g", "findings": []})
+        first = self.appendix()[1]
+        second = self.appendix()[1]
+        self.assertEqual(first["summary"], second["summary"])
+
+
+class AppendixWithoutGradeTests(SubmitCase):
+    def test_no_reviewer_enrolled(self):
+        code, out = self.main("appendix", "--run-id", RUN)
+        self.assertEqual(code, 0)
+        self.assertEqual(out["summary"], driver.NONE_ENROLLED)
+        self.assertIsNone(out["extra_time"])
+
+    def test_submit_skip_is_the_whole_section(self):
+        self.enroll("codex")
+        self.finish_diff("codex", "failed")
+        self.wait("codex")
+        self.submit([{"label": "Reviewer A", "findings": "mine"}])
+        sleeps = self.fx.sleeps
+        code, out = self.main("appendix", "--run-id", RUN)
+        self.assertEqual(code, 0)
+        self.assertEqual(out["summary"], "➖ skipped — codex's diff child failed")
+        self.assertIsNone(out["extra_time"])
+        self.assertNotIn("Extra time", out["markdown"])
+        self.assertEqual(self.fx.sleeps, sleeps)
+        self.assertEqual(self.spawned, [])
+
+    def test_before_submit_is_an_error(self):
+        self.enroll("codex")
+        code, out = self.main("appendix", "--run-id", RUN)
+        self.assertEqual(code, 2)
+
+
+# --- the real detached grade wrapper -------------------------------------------------
+
+
+class SpawnGradeTests(unittest.TestCase):
+    def test_wrapper_records_stdout_and_exit_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake = tmp_path / "fake-trial.py"
+            fake.write_text(
+                "import json, sys\n"
+                "assert sys.argv[1:3] == ['grade', '--run-dir'], sys.argv\n"
+                "print(json.dumps({'error': 'grade.json: not found'}))\n"
+                "sys.exit(2)\n"
+            )
+            grade_dir = tmp_path / "grade dir"
+            grade_dir.mkdir()
+            driver.spawn_grade_process(sys.executable, fake, grade_dir)
+            deadline = time.monotonic() + 20
+            while not (grade_dir / "grade.exit").exists():
+                self.assertLess(time.monotonic(), deadline, "wrapper never exited")
+                time.sleep(0.05)
+            self.assertEqual((grade_dir / "grade.exit").read_text().strip(), "2")
+            self.assertEqual(driver._grade_failure(grade_dir), "grade.json: not found")
+
+
+class CliTests(unittest.TestCase):
+    def test_usage_documents_every_driver_subcommand(self):
+        doc = trial.__doc__ or ""
+        for sub in ("candidates", "start", "wait-diff", "submit", "appendix"):
+            self.assertIn(f"co-review-trial.py {sub} ", doc)
+            self.assertIn(f"- `{sub}`", doc)
+
+    def test_subprocess_usage_error_is_one_json_line(self):
+        out = subprocess.run(
+            [sys.executable, str(SCRIPT), "wait-diff", "--run-id", RUN],
+            capture_output=True,
+            text=True,
+            env=dict(os.environ, HOME=tempfile.gettempdir()),
+        )
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("error", json.loads(out.stdout))
+
+
+if __name__ == "__main__":
+    unittest.main()
