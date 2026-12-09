@@ -1,0 +1,78 @@
+# The repo-access trial
+
+An enrolled reviewer runs a **diff** child, which reviews what its ordinary
+dispatch would and feeds the live review, and a **repo** child, graded off
+the user's path, whose extra high findings return as an appendix
+([design](../../../dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md)).
+
+`<TRIAL>` is `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py"`,
+typed out in full; each subcommand's JSON line is in its docstring. Exit 2
+is `{"error"}` and never fatal. Exit 3 means `--max-wait` ran out (540 keeps
+a call inside the Bash timeout): run the same command again.
+
+## Invariants
+
+- **The live report never waits on a repo child**, only on `wait-diff`.
+- **No trial identity reaches the live reconciler**: never the word trial, an
+  arm, a timing, a pair key or a path.
+- **No step reads `$HOME/.claude/co-review/`**, the ledger firewall.
+- **A reviewer that is not enrolled is dispatched the ordinary way.** Never
+  mark a pair failed and never run `grade` yourself: the driver owns both.
+
+## Step 5: `start`, then `wait-diff`
+
+After the pre-flight gates, run `start` in place of the ordinary
+`<REVIEWER-DIFF>` write: one `--candidate` per candidate whose gate passed,
+the ordinary writer's `--config`, `--root` and, in PR mode, `<RAW>`, and
+one `--input-part` per `<CONVENTIONS>` path, in order, then any
+`<REQUESTS>`. Input parts apply to every candidate: when candidates'
+requests differ, enroll one.
+
+```bash
+<TRIAL> start --run-id <run_id> --mode <pr|local> --reviewer-diff "<REVIEWER-DIFF>" [--input-part "<CONVENTIONS path>"]... [--input-part "<REQUESTS>"] (--head <headRefOid> --raw-diff "<RAW>" | --base <merge-base>) --config "<config>" --root "<checkout>" --candidate <reviewer>
+```
+
+- `reviewer_diff.written` false, or exit 2 → write `<REVIEWER-DIFF>` the
+  ordinary way; `reviewer_diff.exit` 3 → the diff is empty.
+- Each `reviewers[]` entry: `enrolled` → no ordinary dispatch; `fallback`
+  (every candidate, on exit 2) → dispatch it ordinarily, noting `reason`.
+
+Start every ordinary dispatch, then wait on each enrolled reviewer:
+
+```bash
+<TRIAL> wait-diff --run-id <run_id> --reviewer <reviewer> --max-wait 540
+```
+
+Record its `duration_s`, `ready_at`, `ready_disposition` (from `record`) and
+`context: "diff"`. Exit 0 → `output` is the reviewer's output. Exit 1 → note
+`disposition`, `reason` and any `classify` on the reviewer line, and keep
+its output from the reconciler. Exit 2 → record it as failed.
+
+## Step 8: `submit`
+
+Paste each `output` file into the reconciler verbatim under its neutral
+label, like any other source. After recording the run, write the sources the
+reconciler got, in label order, as `[{"label", "findings", "reviewer"?}]`:
+`findings` is that source's text as a string, exactly as the reconciler got
+it, and `reviewer` is set only on an `output`. Pass the full diff the reconciler
+got as `--diff`: without it, `submit` reads the stubbed `<REVIEWER-DIFF>`.
+
+```bash
+<TRIAL> submit --run-id <run_id> --sources <sources.json> --findings <the recorded findings.json> --diff "<the diff file the reconciler got>"
+```
+
+Whatever it exits, `appendix` reports the outcome; never run `submit` twice.
+
+## After step 12: `appendix`
+
+```bash
+<TRIAL> appendix --run-id <run_id> --max-wait 540
+```
+
+Print its `markdown` (on exit 2, the section is `➖ skipped — <error>`),
+replacing each `<label>` per `SKILL.md`'s **Comment style** as for a high
+finding: `issue` for a defect, `suggestion` for an improvement. These are
+judgment calls, never auto-fixes: interactively, put each to the user in
+turn, as step 9 does; under `--non-interactive`, record each as a deferred
+judgment call in the run summary. An accepted fix goes in a separate
+follow-up commit, after the round's commit and evidence record.
