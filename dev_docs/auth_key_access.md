@@ -4,17 +4,7 @@ How a credential reference becomes a credential in this plugin. Follow this for 
 asset script needs: the Linear API key today, a Jira token or a GitHub token tomorrow.
 
 This document is the contract. You can follow it without reading the decision records; they hold the reasons and the
-rejected alternatives, for whoever revisits a choice:
-
-- [The environment beats the config on every rung, and the helper reads every rung itself](decisions/2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md)
-- [A raw key in the local config is the last rung, warned about, not refused](decisions/2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md)
-- [A key file is named by a `file://` pointer](decisions/2026-12-01-auth-key-key-file-is-a-file-pointer.md)
-- [The helper reads the config pointer and resolver itself](decisions/2026-11-06-auth-key-helper-reads-config-rungs.md)
-- [The resolver is an allow-listed identifier, never a command](decisions/2026-08-01-auth-key-resolver-is-an-allow-listed-identifier.md)
-- [The resolver is machine-scoped](decisions/2026-08-01-auth-key-resolver-is-machine-scoped.md)
-- [A reference must start with a scheme](decisions/2026-08-01-auth-key-reference-grammar.md)
-- [Failures are typed, redacted categories](decisions/2026-08-01-auth-key-failures-are-redacted-categories.md)
-- [The resolver timeout is 120 seconds](decisions/2026-08-01-auth-key-resolver-timeout.md)
+rejected alternatives, for whoever revisits a choice, and are listed under [Decision records](#decision-records).
 
 The code does not match all of this yet. See [Current code](#current-code).
 
@@ -325,3 +315,15 @@ config to check which it is.
 `opx` invalidates the `op` session after every read. So once something resolves through `opx`, the next plain `op read`
 in that shell (`/doctor`'s probe, a live smoke test, a manual read) fails until the next approval. That is `opx` working
 as designed, not a broken session.
+
+## Decision records
+
+- [The environment beats the config on every rung, and the helper reads every rung itself](decisions/2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md)
+- [A raw key in the local config is the last rung, warned about, not refused](decisions/2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md)
+- [A key file is named by a `file://` pointer](decisions/2026-12-01-auth-key-key-file-is-a-file-pointer.md)
+- [The helper reads the config pointer and resolver itself](decisions/2026-11-06-auth-key-helper-reads-config-rungs.md)
+- [The resolver is an allow-listed identifier, never a command](decisions/2026-08-01-auth-key-resolver-is-an-allow-listed-identifier.md)
+- [The resolver is machine-scoped](decisions/2026-08-01-auth-key-resolver-is-machine-scoped.md)
+- [A reference must start with a scheme](decisions/2026-08-01-auth-key-reference-grammar.md)
+- [Failures are typed, redacted categories](decisions/2026-08-01-auth-key-failures-are-redacted-categories.md)
+- [The resolver timeout is 120 seconds](decisions/2026-08-01-auth-key-resolver-timeout.md)
