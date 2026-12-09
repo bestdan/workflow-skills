@@ -38,17 +38,21 @@ unverified. The PR body is left as it was.
 
 ## When the head is unseen
 
-- **A `GUARDED: <path>` line** names a guard or hook file
-  (`scripts/guard-*.py`, `hooks/`) changed since the nearest reviewed head. That is the code where an
-  unread fix costs most, so the two-round bound gives way once: run **one**
-  more co-review round on the PR, naming those paths as its focus, and apply
-  only its `(blocking)` fixes. Then re-run the check. Whatever it says next
-  stands; a third round never earns a fourth. `GUARDED: unknown` means no
-  reviewed head is an ancestor of this one, or the clone lacks a commit, so the
-  guard question has no answer. It earns no extra round; name it in the
-  hand-off's **For you** item as unverified guard coverage.
+**A `GUARDED: <path>` line** names a guard or hook file changed since the
+nearest reviewed head (the set is in the script's docstring). That is the code
+where an unread fix costs most, so the two-round bound gives way once: run
+**one** more co-review round on the PR, naming those paths as its focus, and
+apply only its `(blocking)` fixes. Then re-run the check. Whatever it says
+next stands; a third round never earns a fourth. `GUARDED: unknown` means no
+reviewed head is an ancestor of this one, or the clone lacks a commit, so the
+guard question has no answer. It earns no extra round; name it in the
+hand-off's **For you** item as unverified guard coverage.
+
+Once the check is final and still exits `3`:
+
 - **Post the `MARKER:` line** to the task's tracker item: the issue on gh-issue,
-  Linear and Jira, the PR itself on repo-pr.
+  Linear and Jira, the PR itself on repo-pr. Not before: a re-run that exits
+  `0` clears the body's block, but nothing clears a tracker comment.
 - **Lead the hand-off with it.** It goes on the summary's verdict line and is
   the first **For you** item, with the options: run another round on the head,
   or merge it unread. With `--questions`, append it there too, because the

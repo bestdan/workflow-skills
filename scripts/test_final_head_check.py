@@ -129,6 +129,30 @@ class VerdictTests(Base):
         code, _ = self.run_check()
         self.assertEqual(code, 0)
 
+    def test_malformed_trusted_stamps(self):
+        broken_evidence = {
+            "id": 1,
+            "login": "me",
+            "body": check.stamp.stamp_body(HEAD_B, "claude ✅")
+            + "\n<!-- co-review-evidence v1\n{not json\n-->\n",
+        }
+        no_head = {
+            "id": 1,
+            "login": "me",
+            "body": check.stamp.MARKER_PREFIX + "v1 -->\nreviewed\n",
+        }
+        cases = [
+            ("unparseable evidence still counts, uncarried", broken_evidence, 0),
+            ("no head= on the marker line is skipped", no_head, 3),
+        ]
+        for name, stamp_comment, want in cases:
+            with self.subTest(name):
+                self.use(FakeGh(comments=[stamp_comment]))
+                code, lines = self.run_check(body=False)
+                self.assertEqual(code, want)
+                if want == 0:
+                    self.assertEqual(lines, [f"HEAD: reviewed sha={HEAD_B}"])
+
     def test_gh_failure_gives_no_verdict_and_leaves_the_body(self):
         self.use(FakeGh(fail_on="GET", fail_path="comments"))
         before = self.body.read_text()
@@ -238,6 +262,24 @@ class GuardedTests(Base):
         code, lines = self.run_check(head=self.head, body=False)
         self.assertEqual(code, 3)
         self.assertFalse([line for line in lines if line.startswith("GUARDED")])
+
+    def test_a_script_wired_in_hooks_json_counts_as_guarded(self):
+        # Wired in by the unreviewed commits themselves, so the wiring has to
+        # be read at the head, not at the reviewed one.
+        self.commit(
+            "hooks/hooks.json",
+            '{"command": "${CLAUDE_PLUGIN_ROOT}/scripts/exit-worktree-guard.sh"}\n',
+        )
+        self.commit("scripts/exit-worktree-guard.sh", "exit 0\n")
+        self.commit("scripts/unwired.sh", "exit 0\n")
+        head = self.git("rev-parse", "HEAD")
+        self.use(FakeGh(comments=[comment(1, self.head)]))
+        code, lines = self.run_check(head=head, body=False)
+        self.assertEqual(code, 3)
+        self.assertEqual(
+            [x for x in lines if x.startswith("GUARDED")],
+            ["GUARDED: hooks/hooks.json", "GUARDED: scripts/exit-worktree-guard.sh"],
+        )
 
     def test_a_rebased_away_head_is_named_but_never_diffed(self):
         # A stamped head that exists locally but is not an ancestor: the branch

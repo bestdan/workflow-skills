@@ -438,11 +438,11 @@ instead — never fatal, the run continues. Full rule and the cap value live in
 "`REPORT.md`". Without `--questions`, skip this — findings are asked (attended)
 or ride out in the hand-off summary (unattended), as above.
 
-**Hard bound: 2 rounds** (two review→fix passes total). Stop early when a round
-surfaces no new high-confidence fixes; after the second round, record any
+**Hard bound: 2 rounds** (two review→fix passes total), plus at most one round
+for unreviewed guard or hook code
+([`references/final-head.md`](references/final-head.md)). Stop early when a
+round surfaces no new high-confidence fixes; after the last round, record any
 remaining findings and proceed — don't loop.
-The one exception, a third round for unreviewed guard or hook code, is in
-[`references/final-head.md`](references/final-head.md).
 
 ## 7. Hand off (and freeze)
 

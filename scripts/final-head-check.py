@@ -25,7 +25,8 @@ Output, one fact per line:
   HEAD: reviewed sha=<sha> [carried_from=<sha>]
   HEAD: not reviewed sha=<sha> last_reviewed=<sha|none>
   MARKER: final head not reviewed: <sha>
-  GUARDED: <path>      (a guard or hook file among the unreviewed changes)
+  GUARDED: <path>      (a guard or hook file among the unreviewed changes:
+                        GUARDED_GLOBS, or a script hooks/hooks.json wires in)
   GUARDED: unknown     (no reviewed head is an ancestor of this one, or the
                         local clone lacks a commit needed to diff)
 
@@ -66,8 +67,11 @@ BLOCK_RE = re.compile(
     re.escape(BLOCK_OPEN) + r".*?" + re.escape(BLOCK_CLOSE) + r"\n*", re.DOTALL
 )
 # Guard and hook code: a fix there that no reviewer saw costs the most, so
-# deliver-task allows one extra round scoped to these.
+# deliver-task allows one extra round scoped to these. The static globs are
+# joined by every script the reviewed repo's own hooks/hooks.json wires in.
 GUARDED_GLOBS = ("scripts/guard-*.py", "hooks/*")
+HOOKS_JSON = "hooks/hooks.json"
+HOOK_SCRIPT_RE = re.compile(r"\bscripts/[\w./-]+")
 
 
 def pr_head(repo, pr):
@@ -132,6 +136,18 @@ def nearest_reviewed(heads, head):
     return best[1] if best else None
 
 
+def hook_scripts(head):
+    """Scripts the repo's hooks/hooks.json wires in at `head`.
+
+    Read from the reviewed repo at `head`, never from beside this script: that
+    copy is the installed plugin's, not the repo under review. Read at `head`
+    so a hook wired in by the unreviewed commits counts too. No file, or one
+    git cannot show, adds nothing and leaves the static globs.
+    """
+    text = _git("show", f"{head}:{HOOKS_JSON}")
+    return set(HOOK_SCRIPT_RE.findall(text)) if text else set()
+
+
 def guarded_paths(last, head):
     """Guard/hook files changed since `last`, or None when git cannot say."""
     if last is None:
@@ -139,8 +155,11 @@ def guarded_paths(last, head):
     out = _git("diff", "--name-only", last, head)
     if out is None:
         return None
+    hooks = hook_scripts(head)
     return [
-        p for p in out.splitlines() if any(fnmatch.fnmatch(p, g) for g in GUARDED_GLOBS)
+        p
+        for p in out.splitlines()
+        if p in hooks or any(fnmatch.fnmatch(p, g) for g in GUARDED_GLOBS)
     ]
 
 
