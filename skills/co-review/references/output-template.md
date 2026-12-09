@@ -47,4 +47,4 @@ Symbols: ✅ pass / ran / done · 🟡 pass with suggestions · ⛔ blocking · 
 
 <➖ none — no reviewer enrolled | ➖ skipped — <reason> | ➖ none — no extra findings | <N> judgment calls, never fixes:>
 <only with findings: - ❓ <label>: <issue> — `<file:line>` · raised by <reviewers> · fix: <recommended_fix>>
-<only when a reviewer enrolled: **Extra time:** <N>s after the live report, apart from its latency>
+<only when `grade` was started: **Extra time:** <N>s after the live report, apart from its latency>

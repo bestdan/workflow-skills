@@ -155,9 +155,12 @@ Then write two files to `<TRIAL-DIR>/grade/` (make it with `mkdir -p`):
 
   `sources` lists every source the reconciler got, in its label order, with
   the text exactly as pasted. `launch_dir` is an absolute path. `enrolled`
-  lists only the reviewers whose diff child finished with `ran`. A reviewer
-  whose diff child ended `failed`, `timed-out` or `abandoned` is left out, so
-  its pair's repo half goes ungraded. `audit` lists that pair only while one
+  lists only the reviewers whose `diff.out` reached the reconciler: the diff
+  child finished with `ran` **and** `classify` printed `DISPOSITION: ran`.
+  `grade` rejects the whole packet when an enrolled label is missing from
+  `sources`. Any other reviewer is left out (a diff child that ended
+  `failed`, `timed-out` or `abandoned`, or a `ran` whose `classify` printed
+  `failed` or `stale`), so its pair's repo half goes ungraded. `audit` lists that pair only while one
   of its children is still non-terminal; once both have ended, no grading
   names it and `audit` does not report it.
 
@@ -167,7 +170,9 @@ Then write two files to `<TRIAL-DIR>/grade/` (make it with `mkdir -p`):
 
 When no enrolled reviewer remains, write neither file and do not start
 `grade`: the appendix is `➖ skipped — <reviewer>'s diff child
-<disposition>`, naming each reviewer that was launched. Otherwise start
+<disposition>`, naming each reviewer that was launched, with `classify`'s
+disposition and reason in place of `<disposition>` when the child itself
+finished `ran`. Otherwise start
 grading in the background and move on to step 9 without waiting:
 
 ```bash
@@ -178,6 +183,10 @@ Run `date +%s` as the live report is shown: the appendix's extra time is
 measured from there.
 
 ## After step 12: the appendix
+
+When step 8 started no `grade`, print its `➖ skipped — …` line as the whole
+section: do not wait, do not read `appendix.json`, and print no extra time.
+Everything below applies only when `grade` was started.
 
 Wait for the background `grade` to exit. It waits for every child, then
 grades inside the protocol's grading deadline, so the wait is bounded; stop
@@ -210,5 +219,5 @@ carry them. Then read `<TRIAL-DIR>/grade/appendix.json`.
   evidence record. Under `--non-interactive`, record each as a deferred
   judgment call in the run summary.
 
-Close the section with the extra time: `<N>s after the live report`, kept
+Close the section with `**Extra time:** <N>s after the live report`, kept
 apart from the live report's own latency.
