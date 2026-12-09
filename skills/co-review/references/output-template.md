@@ -46,5 +46,5 @@ Symbols: ✅ pass / ran / done · 🟡 pass with suggestions · ⛔ blocking · 
 ## Repo-access appendix
 
 <➖ none — no reviewer enrolled | ➖ skipped — <reason> | ➖ none — no extra findings | <N> judgment calls, never fixes:>
-<only with findings: - ❓ <label>: <issue> — `<file:line>` · raised by <reviewers> · fix: <recommended_fix>>
+<only with findings: - ❓ <label>: <issue> — `<file:line, or file when line is null>` · raised by <reviewers> · fix: <recommended_fix>>
 <only when `grade` was started: **Extra time:** <N>s after the live report, apart from its latency>
