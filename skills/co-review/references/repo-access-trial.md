@@ -23,18 +23,17 @@ same command again.
 ## Step 5: `start`, then `wait-diff`
 
 After the pre-flight gates, run `start` in place of the ordinary
-`<REVIEWER-DIFF>` write, with one `--candidate` per candidate whose
-pre-flight gate passed. `<RAW>`, `--config` and `--root` are the ordinary writer's
-(`references/generated-files.md`). The input parts apply to every candidate,
-so when two candidates' requests differ, enroll only one of them.
+`<REVIEWER-DIFF>` write, with one `--candidate` per candidate whose gate
+passed and the ordinary writer's `<RAW>`, `--config` and `--root`. Pass one
+`--input-part` per `<CONVENTIONS>` path, in order, then any `<REQUESTS>`.
+They apply to every candidate: when candidates' requests differ, enroll one.
 
 ```bash
-<TRIAL> start --run-id <run_id> --mode <pr|local> --reviewer-diff "<REVIEWER-DIFF>" --input-part <CONVENTIONS> [--input-part "<REQUESTS>"] (--head <headRefOid> --raw-diff "<RAW>" | --base <merge-base>) --config "<config>" --root "<checkout>" --candidate <reviewer>
+<TRIAL> start --run-id <run_id> --mode <pr|local> --reviewer-diff "<REVIEWER-DIFF>" [--input-part "<CONVENTIONS path>"]... [--input-part "<REQUESTS>"] (--head <headRefOid> --raw-diff "<RAW>" | --base <merge-base>) --config "<config>" --root "<checkout>" --candidate <reviewer>
 ```
 
 - `reviewer_diff.written` false, or exit 2 → write `<REVIEWER-DIFF>` the
-  ordinary way. `reviewer_diff.exit` 3 → the diff is empty, as for that
-  writer's exit 3.
+  ordinary way; `reviewer_diff.exit` 3 → the diff is empty.
 - Each `reviewers[]` entry: `enrolled` → no ordinary dispatch; `fallback`
   (every candidate, on exit 2) → dispatch it ordinarily, noting `reason`.
 
@@ -54,10 +53,11 @@ its output from the reconciler. Exit 2 → record it as failed.
 Paste each `output` file into the reconciler verbatim under its neutral
 label, like any other source. After recording the run, write the sources the
 reconciler got, in label order, as `[{"label", "findings", "reviewer"?}]`,
-with `reviewer` set only on an `output`. Then run, and move on:
+with `reviewer` set only on an `output`. Pass the full diff the reconciler
+got as `--diff`: without it, `submit` reads the stubbed `<REVIEWER-DIFF>`.
 
 ```bash
-<TRIAL> submit --run-id <run_id> --sources <sources.json> --findings <the recorded findings.json> [--diff <the diff the reconciler got>]
+<TRIAL> submit --run-id <run_id> --sources <sources.json> --findings <the recorded findings.json> --diff "<the diff file the reconciler got>"
 ```
 
 Whatever it exits, `appendix` reports the outcome; never run `submit` twice.
