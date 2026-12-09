@@ -102,7 +102,7 @@ When you adopt a new shape, delete the raw key from **both** local files the hel
 A raw key kept in a file outside every checkout is named with a pointer, never read from a conventional path:
 
 ```sh
-LINEAR_API_KEY_REF=file:///<absolute path to the key file>
+LINEAR_API_KEY_REF='file:///<absolute path to the key file>' <command>
 ```
 
 or `linear.api_key_ref: file:///<absolute path>` in `.task-config.local.yml`. The helper reads a `file://` reference
@@ -129,12 +129,12 @@ The **recommended** shapes:
 
 **Supported, but not recommended:**
 
-| Shape                                                           | Exposure                                                                     |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| A `file://` pointer to a mode-600 key file outside any checkout | whatever can read the file; hidden from agent sessions only if you mask it   |
-| A raw `$<NAME>` exported from a shell profile                   | every process of every login session, for as long as the line is there       |
-| An exported `$OP_SERVICE_ACCOUNT_TOKEN`                         | every secret the account can read, to every process in that environment      |
-| A raw key in `.task-config.local.yml` (warned; after #1547)     | the repo tree: every agent session, editor index, checkout-wide grep, backup |
+| Shape                                                                         | Exposure                                                                     |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| A `file://` pointer to a mode-600 key file outside any checkout (after #1547) | whatever can read the file; hidden from agent sessions only if you mask it   |
+| A raw `$<NAME>` exported from a shell profile                                 | every process of every login session, for as long as the line is there       |
+| An exported `$OP_SERVICE_ACCOUNT_TOKEN`                                       | every secret the account can read, to every process in that environment      |
+| A raw key in `.task-config.local.yml` (warned; after #1547)                   | the repo tree: every agent session, editor index, checkout-wide grep, backup |
 
 A repo whose own conventions define its keys as environment variables follows them; the helper supports that shape
 without comment.
@@ -147,7 +147,8 @@ ship the wrapper; [`task-dashboard.md`](task-dashboard.md#linear-now-and-workstr
 ## Provenance
 
 `*_resolver` and a `file://` reference are honoured **only** from the environment or `.task-config.local.yml`. In the
-committed `.task-config.yml`, which every clone carries, each is a hard error, as is a raw secret. The committed config
+committed `.task-config.yml`, which every clone carries, each is a hard error, as is a raw secret (after #1547; see
+[Current code](#current-code)). The committed config
 can name a pointer, never the program that runs or the file that is read.
 
 ## The resolver allow-list
@@ -177,12 +178,12 @@ space in the item title, is valid. A value that begins with something else, such
 
 None of these may be committed:
 
-|                                  | Where it belongs                                    | Enforced by                          |
-| -------------------------------- | --------------------------------------------------- | ------------------------------------ |
-| A raw secret                     | the environment, or a pointer to where it is stored | a hard error in the committed config |
-| A `*_resolver` identifier        | `.task-config.local.yml`, or the environment        | a hard error in the committed config |
-| A `file://` reference            | `.task-config.local.yml`, or the environment        | a hard error in the committed config |
-| **A personal `op://` reference** | `.task-config.local.yml`                            | **nothing: prose only**              |
+|                                  | Where it belongs                                    | Enforced by                                        |
+| -------------------------------- | --------------------------------------------------- | -------------------------------------------------- |
+| A raw secret                     | the environment, or a pointer to where it is stored | a hard error in the committed config (after #1547) |
+| A `*_resolver` identifier        | `.task-config.local.yml`, or the environment        | a hard error in the committed config (after #1547) |
+| A `file://` reference            | `.task-config.local.yml`, or the environment        | a hard error in the committed config (after #1547) |
+| **A personal `op://` reference** | `.task-config.local.yml`                            | **nothing: prose only**                            |
 
 The last is the one that gets committed, because it looks harmless: it is a pointer, not a key. Committing it publishes
 the **location** of a full-account token (which vault, which item, which field), and on any machine with a live `op`
@@ -327,3 +328,5 @@ as designed, not a broken session.
 - [A reference must start with a scheme](decisions/2026-08-01-auth-key-reference-grammar.md)
 - [Failures are typed, redacted categories](decisions/2026-08-01-auth-key-failures-are-redacted-categories.md)
 - [The resolver timeout is 120 seconds](decisions/2026-08-01-auth-key-resolver-timeout.md)
+- [The TypeSafe key moves out of the repo tree](decisions/2026-09-20-typesafe-key-out-of-tree.md), whose
+  conventional-path key file is replaced by the `file://` pointer
