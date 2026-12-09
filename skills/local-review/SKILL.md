@@ -176,7 +176,8 @@ machine. To reach it from a phone or another computer on the tailnet, run
 `--http=` when the tailnet has no HTTPS certificates. `<port>` is the port in
 `LOCAL_REVIEW_URL`. Any helper that wraps `tailscale serve` also works, as long
 as it keeps the tailnet port equal to the local one. Then hand the user
-`https://<host>.<tailnet>.ts.net:<port>/<token>/`. The server reads this host's
+`https://<host>.<tailnet>.ts.net:<port>/<token>/`, or `http://…` for an
+`--http=` share. The server reads this host's
 tailnet names from `tailscale status` at startup and accepts submits from them
 on the bound port, over http or https. A different tailnet port fails the way a
 mismatched tunnel does: the page renders and every submit is rejected. So does

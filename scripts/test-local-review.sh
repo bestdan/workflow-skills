@@ -1087,6 +1087,11 @@ check("serve_hosts: MagicDNS name, short name, then each address",
       server.serve_hosts(_ts_st)
       == ("box.tail1.ts.net", "box", "100.121.7.78", "[fd7a:115c:a1e0::2]"), server.serve_hosts(_ts_st))
 check("serve_hosts: none without Tailscale", server.serve_hosts(None) == ())
+check("tailscale_state: asks Tailscale when the tailnet is allowed",
+      server.tailscale_state(False, probe=lambda: _ts_st) == _ts_st)
+check("tailscale_state: --no-tailnet never asks, so no serve origins",
+      server.tailscale_state(True, probe=lambda: _ts_st) is None
+      and server.serve_hosts(server.tailscale_state(True, probe=lambda: _ts_st)) == ())
 _saved_serve = server.Handler.serve_hosts
 try:
     server.Handler.port = 50250

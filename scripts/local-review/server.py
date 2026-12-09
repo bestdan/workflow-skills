@@ -3269,6 +3269,12 @@ def tailnet_self(ip, st=None):
     return names
 
 
+def tailscale_state(no_tailnet, probe=None):
+    """tailscale_self()'s answer, or None under --no-tailnet, which keeps the
+    server off the tailnet entirely: no listener and no serve origins."""
+    return None if no_tailnet else (probe or tailscale_self)()
+
+
 def serve_hosts(st):
     """Every name this host answers to on the tailnet — MagicDNS name, short
     name, each Tailscale address — for a page published with `tailscale
@@ -3395,7 +3401,7 @@ def main():
     Handler.port = port
     if fell_back:
         print(f"port 8765 busy; using {port}", file=sys.stderr)
-    ts_st = None if args.no_tailnet else tailscale_self()
+    ts_st = tailscale_state(args.no_tailnet)
     Handler.serve_hosts = serve_hosts(ts_st)
     ts_ip = None if args.no_tailnet else tailnet_ip()
     ts_hosts = tailnet_self(ts_ip, ts_st) if ts_ip and ts_st else None
