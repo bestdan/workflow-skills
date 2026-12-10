@@ -27,14 +27,11 @@ Print the slice list, N, D and the chosen slice in your output.
 
 ## 3. Worktree and baseline
 
-- Make the run's worktree, detached at the latest `main`, where `<slug>` is the slice's file name without its directory, `test-`/`test_` prefix or extension (for `scripts/test-co-review-stats.sh`, `co-review-stats`), and `<date>` is `date +%Y%m%d`:
-
-  ```sh
-  git -C ~/src/workflow-skills worktree add --detach "$HOME/src/worktrees/workflow-skills/test-gardening-<slug>-<date>" origin/main
-  cd "$HOME/src/worktrees/workflow-skills/test-gardening-<slug>-<date>"
-  ```
-
-  If that directory already exists, an earlier run today got that far: finish (section 10) without touching that directory. The worktree has no branch until section 6 makes one, so a run that ends without a commit leaves no branch behind.
+- Make the run's worktree with the `EnterWorktree` tool and `name: test-gardening-<slug>-<date>`, where `<slug>` is the slice's file name without its directory, `test-`/`test_` prefix or extension (for `scripts/test-co-review-stats.sh`, `co-review-stats`), and `<date>` is `date +%Y%m%d`. This plugin's create hook makes it at `$HOME/src/worktrees/workflow-skills/test-gardening-<slug>-<date>` on the branch `bestdan/test-gardening-<slug>-<date>`, started from local `main`, and moves the session into it. Do not `git worktree add` and `cd` instead: the write guard refuses edits in a worktree the session never entered, and entering one by `path` raises an approval prompt nobody is here to answer.
+  - Before the call, check that neither exists: `test -e "$HOME/src/worktrees/workflow-skills/test-gardening-<slug>-<date>"`, and `git -C ~/src/workflow-skills rev-parse --verify --quiet refs/heads/bestdan/test-gardening-<slug>-<date>`. If either does, an earlier run today got that far: finish (section 10) without entering it. `EnterWorktree` would hand the existing one back rather than fail.
+  - Check that the path `EnterWorktree` reports is the one above. Anywhere else (a path under `.claude/worktrees/` means the create hook is not registered), finish (section 10) naming the path.
+  - Local `main` can be behind the `origin/main` section 2 fetched, so bring the new branch up to it: `git merge --ff-only origin/main`. If that fails, local `main` holds commits `origin` lacks: finish (section 10) naming it.
+  - From here on the cwd is the worktree. Use relative paths and `git` without `-C`, and spell any absolute path with `$HOME`, never `~`: the isolation guard cannot resolve a `~` and refuses the command.
 - For a Bats slice, run `scripts/ensure-bats.sh` first: a new worktree starts with the `test/vendor/` submodules empty.
 - Run the slice and time it: `time test/vendor/bats-core/bin/bats <file>` for a Bats file, `time bash scripts/test-<name>.sh` for a harness. Record the test count, pass/fail and wall time, the line count of each file in the slice, and every skipped test with its skip reason.
 - If any baseline test fails, do not touch the slice. File an issue (section 9), then finish (section 10). Never delete or weaken a failing test.
@@ -54,7 +51,7 @@ Classify each finding:
 
 ## 5. Make the change
 
-Edit in the detached worktree. The branch is made in section 6, just before the commit, so a run that abandons its edits leaves no branch behind.
+Edit in the run's worktree. A run that abandons its edits removes the worktree and its branch in section 10.
 
 Rules for edits:
 
@@ -76,7 +73,6 @@ Keep the diff reviewable: aim for under ~300 changed lines. If you find more, do
 
 ## 6. Open the draft PR
 
-- Put the worktree on its branch: `git switch -c bestdan/test-gardening-<slug>-<date>`.
 - Stage the slice's files, and any helper or fixture you changed, by name: `git add -- <files>`. Never `git add -A`.
 - Commit with a Conventional Commit message of type `test`, e.g. `test(worktree-remove): table the refusal cases`. The scope is the slug. The type matters here: merges are squashed and the PR title decides the release, and `test:` ships none ([`releasing.md`](../releasing.md)).
 - Push: `git push -u origin HEAD`.
@@ -112,7 +108,7 @@ A failing baseline, or a setup that will not run (`ensure-bats.sh` fails, the ha
 
 ## 10. Finish
 
-A run that made no commit, failure stops included, removes the worktree it created, which has no branch. A run that stopped because the worktree directory already existed created none, so it removes nothing. To remove one: `cd ~/src/workflow-skills`, then `git worktree remove --force "$HOME/src/worktrees/workflow-skills/test-gardening-<slug>-<date>"`. `--force` is needed because git refuses to remove a worktree holding populated submodules (`ensure-bats.sh` fills `test/vendor/`) or uncommitted edits. It is safe here because nothing in that worktree was committed or pushed. A run that opened a PR leaves its worktree; the runner's sweep removes it once it has sat clean for a day.
+A run that made no commit, failure stops included, removes the worktree it entered. First undo its edits: `git restore -- <files>` for each tracked file it changed, and `rm` for each file it created, until `git status --porcelain` lists nothing but sandbox placeholders (section 5). Then call `ExitWorktree` with `action: "remove"` and `discard_changes: true`. The flag is required for every worktree the create hook made, clean or not, and discards nothing by itself: the plugin's remove hook still refuses a tree with uncommitted edits, forces past the populated `test/vendor/` submodules only when the tree is clean, and deletes the branch because its tip is already on `origin/main`. If the removal is refused, leave the worktree and say so in the report. A run that stopped before `EnterWorktree` created nothing, so it removes nothing. A run that opened a PR leaves its worktree; the runner's sweep removes it once it has sat clean for a day.
 
 End with a short report: slice chosen and why, baseline vs after numbers, each change with its rule, the `just check`, CI and co-review results, the PR URL or no-change reason, any issue filed or cited, and anything that went wrong. If the wrapper that started this run asks for a final result line, print it last.
 
