@@ -925,7 +925,10 @@ def run_startup_output(env):
     port = probe.getsockname()[1]
     probe.close()
     proc, patch = start_server(["--port", str(port)], env=env)
-    for _ in range(100):
+    # Bounded by time, not by count: a refused connect returns at once, so
+    # 100 tries came to about 5s, the same bound WAIT replaced.
+    ready_by = _time.monotonic() + WAIT
+    while _time.monotonic() < ready_by:
         try:
             _urlrequest.urlopen(f"http://127.0.0.1:{port}/", timeout=0.5).close()
             break
@@ -2091,7 +2094,7 @@ try:
                + host_port.encode() + b"\r\nConnection: close\r\n\r\n")
         s = _socket.create_connection((host, port), timeout=WAIT)
         s.sendall(raw)
-        s.settimeout(5)
+        s.settimeout(WAIT)
         resp_bytes = b""
         try:
             while True:
@@ -2370,7 +2373,7 @@ try:
               nw_body.get("github_flagged") == 1
               and "github_posted" not in nw_body
               and "github_failed" not in nw_body, nw_body)
-        deadline = _time.time() + 5
+        deadline = _time.time() + WAIT
         while _time.time() < deadline and not (os.path.exists(nw_out) and os.path.getsize(nw_out)):
             _time.sleep(0.05)
         written = json.load(open(nw_out)) if os.path.exists(nw_out) else {}
