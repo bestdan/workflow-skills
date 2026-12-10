@@ -320,7 +320,9 @@ _READ_TURNS_WRITE = {
 # value-taking flag's value is counted as an operand too (`uniq -f 1 in`), so
 # that read is refused: the over-refusal is kept on purpose, since a table of
 # value-taking flags is one more place a permissive error could hide. The
-# attached form (`uniq -f1 in`) passes. Every token after `--` is an operand.
+# attached form (`uniq -f1 in`) passes. xxd's `-l`, `-s`, `-c` and other value
+# flags are refused the same way (`cd <foreign> && xxd -l 16 f`); `-l16` passes.
+# Every token after `--` is an operand.
 _READ_OUTPUT_OPERAND = {"uniq", "xxd"}
 
 # Shells. Running one on a script file is a program run like any other; fed a
@@ -874,8 +876,9 @@ def _write_targets(cmd: str, cwd: str):
         (REACH). The code is opaque there, and that is the shape a ghost edit
         usually takes.
 
-    Read-only uses of a foreign path are not evidence: a source argument, a
-    `--config <path>` or any other argument of a program, the script a program
+    Read-only uses of a foreign path are not evidence: a source argument
+    (except when an option follows a copier's first operand, where every
+    operand counts; see `_writer_targets`), a `--config <path>` or any other argument of a program, the script a program
     runs, and text inside a heredoc body (`_strip_heredoc_bodies`).
 
     A `cd` (or `pushd`) is tracked through the command in segment order, so a
