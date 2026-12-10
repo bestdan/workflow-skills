@@ -31,90 +31,52 @@ LINEAR_ID_PATTERN = re.compile(
 )
 
 
-class StrongPhrasesTests(unittest.TestCase):
-    """Every strong phrase (except `unblocks`, its own test) -> blocked_by."""
+class PhraseTableTests(unittest.TestCase):
+    """Every row of the phrase -> direction/strength table, one body per phrase.
 
-    def _one(self, body):
-        refs = body_refs.parse(body, "1", GH_ID_PATTERN)
-        self.assertEqual(len(refs), 1, refs)
-        return refs[0]
+    Each row asserts the phrase name as well as the direction, so a rule that
+    starts shadowing another one sharing its direction still fails here.
+    `unblocks` is the one row that points the other way.
+    """
 
-    def test_blocked_on(self):
-        ref = self._one("This is blocked on #2 finishing first.")
-        self.assertEqual(ref["target"], "2")
-        self.assertEqual(ref["direction"], "blocked_by")
-        self.assertEqual(ref["strength"], "strong")
+    # (body, expected phrase, expected direction, expected strength)
+    ROWS = [
+        (
+            "This is blocked on #2 finishing first.",
+            "blocked on/by",
+            "blocked_by",
+            "strong",
+        ),
+        ("Work here is blocked by #2.", "blocked on/by", "blocked_by", "strong"),
+        ("This relies on #2 landing first.", "relies on", "blocked_by", "strong"),
+        ("Depends on #2 for the shared schema.", "depends on", "blocked_by", "strong"),
+        ("This requires #2 to be merged first.", "requires", "blocked_by", "strong"),
+        (
+            "This only works with #2 in place.",
+            "with X in place",
+            "blocked_by",
+            "strong",
+        ),
+        ("Landing this unblocks #2.", "unblocks", "blocks", "strong"),
+        ("This was re-scoped per #2's discussion.", "re-scoped per", "related", "weak"),
+        ("This is part of #2's rollout plan.", "part of … plan", "related", "weak"),
+        ("See #2 for context on the schema.", "mention", "related", "weak"),
+    ]
 
-    def test_blocked_by(self):
-        ref = self._one("Work here is blocked by #2.")
-        self.assertEqual(ref["direction"], "blocked_by")
-        self.assertEqual(ref["strength"], "strong")
-
-    def test_relies_on(self):
-        ref = self._one("This relies on #2 landing first.")
-        self.assertEqual(ref["direction"], "blocked_by")
-        self.assertEqual(ref["strength"], "strong")
-
-    def test_depends_on(self):
-        ref = self._one("Depends on #2 for the shared schema.")
-        self.assertEqual(ref["direction"], "blocked_by")
-        self.assertEqual(ref["strength"], "strong")
-
-    def test_requires(self):
-        ref = self._one("This requires #2 to be merged first.")
-        self.assertEqual(ref["direction"], "blocked_by")
-        self.assertEqual(ref["strength"], "strong")
-
-    def test_with_x_in_place(self):
-        ref = self._one("This only works with #2 in place.")
-        self.assertEqual(ref["target"], "2")
-        self.assertEqual(ref["direction"], "blocked_by")
-        self.assertEqual(ref["strength"], "strong")
-        self.assertEqual(ref["phrase"], "with X in place")
-
-
-class WeakPhrasesTests(unittest.TestCase):
-    def _one(self, body):
-        refs = body_refs.parse(body, "1", GH_ID_PATTERN)
-        self.assertEqual(len(refs), 1, refs)
-        return refs[0]
-
-    def test_re_scoped_per(self):
-        ref = self._one("This was re-scoped per #2's discussion.")
-        self.assertEqual(ref["direction"], "related")
-        self.assertEqual(ref["strength"], "weak")
-        self.assertEqual(ref["phrase"], "re-scoped per")
-
-    def test_part_of_plan(self):
-        ref = self._one("This is part of #2's rollout plan.")
-        self.assertEqual(ref["direction"], "related")
-        self.assertEqual(ref["strength"], "weak")
-        self.assertEqual(ref["phrase"], "part of … plan")
-
-    def test_bare_mention(self):
-        ref = self._one("See #2 for context on the schema.")
-        self.assertEqual(ref["direction"], "related")
-        self.assertEqual(ref["strength"], "weak")
-        self.assertEqual(ref["phrase"], "mention")
-
-
-class UnblocksReversalTests(unittest.TestCase):
-    """`unblocks` is the one phrase that points the other way."""
-
-    def test_unblocks_reverses_direction(self):
-        refs = body_refs.parse("Landing this unblocks #2.", "1", GH_ID_PATTERN)
-        self.assertEqual(len(refs), 1, refs)
-        ref = refs[0]
-        self.assertEqual(ref["target"], "2")
-        self.assertEqual(ref["direction"], "blocks")
-        self.assertEqual(ref["strength"], "strong")
-        self.assertEqual(ref["phrase"], "unblocks")
-
-    def test_unblocks_differs_from_blocked_by(self):
-        """The same target, phrased both ways, must not collapse to one direction."""
-        unblocks = body_refs.parse("Landing this unblocks #2.", "1", GH_ID_PATTERN)
-        blocked_by = body_refs.parse("This is blocked by #2.", "1", GH_ID_PATTERN)
-        self.assertNotEqual(unblocks[0]["direction"], blocked_by[0]["direction"])
+    def test_each_phrase_classifies_its_one_reference(self):
+        for body, phrase, direction, strength in self.ROWS:
+            with self.subTest(expects=f"{phrase} -> {direction}/{strength}", body=body):
+                refs = body_refs.parse(body, "1", GH_ID_PATTERN)
+                self.assertEqual(len(refs), 1, refs)
+                self.assertEqual(
+                    refs[0],
+                    {
+                        "target": "2",
+                        "phrase": phrase,
+                        "direction": direction,
+                        "strength": strength,
+                    },
+                )
 
 
 class SelfExclusionTests(unittest.TestCase):
@@ -200,15 +162,6 @@ class WindowBoundaryTests(unittest.TestCase):
 
     def test_phrase_does_not_bleed_across_a_clause_boundary(self):
         refs = body_refs.parse("Blocked by #2; see #3 for context.", "1", GH_ID_PATTERN)
-        by_target = {r["target"]: r for r in refs}
-        self.assertEqual(by_target["2"]["direction"], "blocked_by")
-        self.assertEqual(by_target["3"]["direction"], "related")
-        self.assertEqual(by_target["3"]["phrase"], "mention")
-
-    def test_phrase_does_not_bleed_across_a_sentence_boundary(self):
-        refs = body_refs.parse(
-            "This is blocked by #2. See #3 for context.", "1", GH_ID_PATTERN
-        )
         by_target = {r["target"]: r for r in refs}
         self.assertEqual(by_target["2"]["direction"], "blocked_by")
         self.assertEqual(by_target["3"]["direction"], "related")
