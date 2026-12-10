@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.282.0] - 2026-12-10
+
+### Features
+
+- report trial elapsed time and token cost [#1852] (#1878) (1ca46008)
+
 ## [2.281.3] - 2026-12-10
 
 ### Fixes
