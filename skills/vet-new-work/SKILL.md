@@ -69,27 +69,29 @@ drop it?`). Follow that skill for the brief and the model; give the consultant,
 per item:
 
 - what the item is and where you saw it (paths, commands);
-- its "worth doing" figure from test 1, and how you know it;
+- its test-1 justification (a figure, a symptom, or user value), and how you
+  know it;
 - the tracker search you ran and what it returned;
 - your cost estimate from test 3.
-
-Then, per item:
 
 This step overrides one row of consult's step-4 table on purpose. Consult
 counts anything published as hard to undo and sends it to the user; here the
 step-5 list is the owner's undo, since any filing it names can be closed.
 
+Then, per item:
+
 - **Consultant says file, at 70% confidence or higher** → file it with
   `/add-task`, without asking the owner. Its agreement stands in for
   `/add-task`'s draft review; file at `status: new`, priority `low` unless the
-  figure says otherwise, and put the test-1 figure in the task's Context. Any
+  justification says otherwise, and put the test-1 justification in the task's
+  Context. Any
   prompt the handler itself requires (for example a Jira epic with no default)
   still goes to the owner.
 - **Consultant says drop, or is below 70%** → drop it, with the
   consultant's crux as the reason line.
 
 If `agent-guidance:consult` is not installed, do not file: list each survivor
-as `held for your call: <item> — <figure>` in step 5 instead.
+as `held for your call: <item> — <justification>` in step 5 instead.
 
 ## 5. Reconcile at a concrete event
 
@@ -104,7 +106,7 @@ in the PR body:
 
 ```
 New work vetted this session:
-- Filed: <link> — <title> (<figure>)
+- Filed: <link> — <title> (<justification>)
 - Dropped: <item> — <reason>
 - Held for your call: <item> — <why>
 ```
