@@ -395,10 +395,19 @@ class LoadingTests(Case):
 
     def test_other_trial_versions_and_torn_lines_are_ignored(self):
         two_reviewer_grading(self.fx)
+        manifest, swap_codex = self.fx.lines["h1"][0], self.fx.lines["h1"][-2]
+        assert swap_codex["target"] == "codex" and swap_codex["sources"] == [
+            LABEL["codex"]
+        ]
+        # A v0 manifest ahead of the v1 one (the first copy wins) that runs no
+        # codex swap, and a v0 grade for codex's swap run: each would change
+        # codex's repo arm if its trial_version filter were gone.
+        self.fx.lines["h1"].insert(0, dict(manifest, trial_version="v0", runs=[
+            r for r in manifest["runs"] if r["target"] != "codex"]))  # fmt: skip
         self.fx.write()
         with (self.fx.trial / "h1.jsonl").open("a") as fh:
-            fh.write(json.dumps(dict(self.fx.lines["h1"][1], trial_version="v0",
-                                     verdict="wrong", sources=[LABEL["codex"]])) + "\n")  # fmt: skip
+            fh.write(json.dumps(dict(swap_codex, trial_version="v0", status="missing",
+                                     sources=None, verdict=None)) + "\n")  # fmt: skip
             fh.write('{"type": "grade", "torn\n')
         files = rec.read_trial_files(self.fx.trial)
         self.assertEqual(files.skipped, 1)
@@ -406,6 +415,7 @@ class LoadingTests(Case):
         manifests, bad = rec.index_manifests(files.manifests, TV)
         pairs = rec.store_pairs_from_dir(self.fx.store, TV, ["codex"])
         out = rec.build(pairs, folded, manifests, store.TERMINAL)["codex"]
+        self.assertEqual(out.missing_pairs, 0)
         self.assertEqual(out.analysed[0]["repo"]["grades"], ["wrong"])
 
 
@@ -424,6 +434,27 @@ class ReportTests(Case):
         )
         self.assertIn("decision: undefined", out)
         self.assertIn("missing data: a child is non-terminal or a grade is lost", out)
+        self.assertIn(
+            "estimates cover the 1 analysed pairs only; 1 pair(s) with missing data are excluded.",
+            out,
+        )
+
+    def test_non_terminal_child_at_target_is_not_reported_as_no_missing_data(self):
+        two_reviewer_grading(self.fx)
+        self.fx.enroll(
+            "h1", "r2", "codex", diff="launched", repo="launched"
+        )  # still running
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("analysed 2; non-terminal children 2", out)
+        self.assertIn(
+            "missing data: none recorded; 2 non-terminal child(ren) withhold the decision",
+            out,
+        )
+        self.assertNotIn("missing data: none\n", out)
+        self.assertIn("decision: undefined", out)
 
     def test_estimates_wait_for_the_target(self):
         two_reviewer_grading(self.fx)

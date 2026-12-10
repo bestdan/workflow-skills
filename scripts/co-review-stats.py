@@ -530,8 +530,13 @@ def load_trial(
     return proto, records, files
 
 
-def missing_line(rec: Any) -> str:
+def missing_line(rec: Any, nonterminal: int) -> str:
     if not rec.missing_pairs:
+        if nonterminal:
+            return (
+                f"missing data: none recorded; {nonterminal} non-terminal "
+                "child(ren) withhold the decision"
+            )
         return "missing data: none"
     parts = []
     for arm in trial_records.ARMS:
@@ -551,7 +556,7 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
         f"repo-access trial ({tv}): {rec.reviewer}",
         f"enrolled {rec.enrolled} of {DASH if target is None else target} pairs; "
         f"analysed {len(pairs)}; non-terminal children {nonterminal}",
-        missing_line(rec),
+        missing_line(rec, nonterminal),
     ]
     if target is None or rec.enrolled < target:
         lines.append(
@@ -568,6 +573,10 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
             report.bootstrap.useful_yield,
             report.point.failure_rate,
             True,
+        )
+        lines.append(
+            f"estimates cover the {len(pairs)} analysed pairs only; "
+            f"{rec.missing_pairs} pair(s) with missing data are excluded."
         )
     table = [
         ["arm", "assignments", "grades", "wrong", "high", "wrong share",
@@ -645,7 +654,7 @@ def render_safety(rec: Any, tv: str) -> Tuple[List[str], bool]:
     if gaps:
         lines.append(
             f"{gaps} of these pairs lack grading data; their failures are read "
-            "from the store alone."
+            "from the store, plus any no-result failure a grading row records."
         )
     return lines, False
 

@@ -69,7 +69,9 @@ label, but no verdict names it: the grades were lost). A
 pair with a missing arm is left out of the analysed pairs and counted by arm
 and reason; the caller passes `missing_data=True` to the decision. It still
 gets a best-known record, which the safety look reads: there its failures
-come from the store alone, since the look reads failures only.
+come from the store, plus any no_result a grading row establishes (a no-input
+swap row, or the grading's `diff_no_output`), since the look reads failures
+only.
 """
 
 from __future__ import annotations
@@ -273,7 +275,7 @@ def fold_grades(rows: List[Dict[str, Any]], trial_version: str) -> Folded:
         prev = states.get(key)
         verdicts: List[Tuple[List[str], str]] = []
         if status == "graded" and prev is not None and prev.status == "graded":
-            verdicts = prev.verdicts
+            verdicts = list(prev.verdicts)
         pks: Dict[str, PairKey] = {}
         raw = row.get("pair_keys")
         if isinstance(raw, dict):
