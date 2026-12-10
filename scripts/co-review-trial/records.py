@@ -62,8 +62,10 @@ under a grading of its own, with no manifest) through that row's
 An arm whose findings cannot be reconstructed is missing, with a reason:
 `no synced manifest` (the child ran, but no synced grading enrolls it),
 `two gradings` (two gradings name the pair), `base run <state>` or `swap run
-<state>` (the run is missing, invalid, or has no record), and `no swap run`
-(the repo child ran, but its grading neither dispatched nor skipped it). A
+<state>` (the run is missing, invalid, or has no record), `no swap run`
+(the repo child ran, but its grading neither dispatched nor skipped it), and
+`ungraded findings` (the run's `labels_with_findings` lists the reviewer's
+label, but no verdict names it: the grades were lost). A
 pair with a missing arm is left out of the analysed pairs and counted by arm
 and reason; the caller passes `missing_data=True` to the decision. It still
 gets a best-known record, which the safety look reads: there its failures
@@ -78,7 +80,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 ARMS = ("diff", "repo")
 STATUSES = ("graded", "missing", "invalid", "no-input")
@@ -94,6 +96,7 @@ FAILURE_OUTCOMES = {
 }
 CROSSED_OVER = "crossed-over"
 DIFF_NO_OUTPUT = "diff_no_output"
+UNGRADED = "ungraded findings"
 NO_INPUT = "no-input"
 
 PairKey = Tuple[str, str, str, str]  # trial_version, host, run_id, reviewer
@@ -303,6 +306,10 @@ class Manifest:
     labels: Dict[str, str]  # reviewer -> label
     pair_keys: Dict[str, PairKey]  # reviewer -> pair key
     runs: List[Tuple[str, Optional[str], int]]  # (packet, target, dispatch_index)
+    # run -> the labels whose reviewer output had findings for the grader
+    findings: Dict[Tuple[str, Optional[str], int], FrozenSet[str]] = field(
+        default_factory=dict
+    )
 
 
 def index_manifests(
@@ -327,6 +334,7 @@ def index_manifests(
         labels: Dict[str, str] = {}
         pks: Dict[str, PairKey] = {}
         parsed: List[Tuple[str, Optional[str], int]] = []
+        findings: Dict[Tuple[str, Optional[str], int], FrozenSet[str]] = {}
         ok = True
         for e in enrolled:
             reviewer = e.get("reviewer") if isinstance(e, dict) else None
@@ -353,11 +361,18 @@ def index_manifests(
             ):
                 ok = False
                 break
+            with_findings = r.get("labels_with_findings", [])
+            if not isinstance(with_findings, list) or not all(
+                isinstance(lbl, str) for lbl in with_findings
+            ):
+                ok = False
+                break
             parsed.append((packet, target, index))
+            findings[(packet, target, index)] = frozenset(with_findings)
         if not ok:
             bad += 1
             continue
-        out.setdefault((host, gid), Manifest(labels, pks, parsed))
+        out.setdefault((host, gid), Manifest(labels, pks, parsed, findings))
     return out, bad
 
 
@@ -424,6 +439,23 @@ def _child(
 
 def _credited(state: RunState, label: str) -> List[str]:
     return [verdict for sources, verdict in state.verdicts if label in sources]
+
+
+def _graded_child(
+    manifest: Manifest,
+    run: Tuple[str, Optional[str], int],
+    st: RunState,
+    label: str,
+    outcome: Optional[str],
+    reason: Optional[str],
+    terminal: bool,
+) -> Tuple[Dict[str, Any], Optional[str]]:
+    """The child a graded run credits to `label`. A label the grader saw
+    findings for that no verdict names lost its grades: missing data."""
+    grades = _credited(st, label)
+    if not grades and label in manifest.findings.get(run, frozenset()):
+        return _child([], outcome, reason, terminal), UNGRADED
+    return _child(grades, outcome, reason, terminal), None
 
 
 def _state_name(state: Optional[RunState]) -> str:
@@ -513,7 +545,7 @@ class _Builder:
         st = self.folded.states.get((grading[0], grading[1], p, t, i))
         if st is None or st.status != "graded":
             return _child([], outcome, reason, terminal), f"base run {_state_name(st)}"
-        return _child(_credited(st, label), outcome, reason, terminal), None
+        return _graded_child(manifest, base[0], st, label, outcome, reason, terminal)
 
     def repo_child(
         self, state: Dict[str, Any], reviewer: str, grading: Optional[Grading]
@@ -528,7 +560,7 @@ class _Builder:
             else []
         )
         if swaps and label is not None:
-            assert grading is not None
+            assert grading is not None and manifest is not None
             if len(swaps) != 1:
                 return _child([], outcome, reason, terminal), "two swap runs"
             p, t, i = swaps[0]
@@ -537,7 +569,9 @@ class _Builder:
                 return _child(
                     [], outcome, reason, terminal
                 ), f"swap run {_state_name(st)}"
-            return _child(_credited(st, label), outcome, reason, terminal), None
+            return _graded_child(
+                manifest, swaps[0], st, label, outcome, reason, terminal
+            )
         if grading is not None and (grading, reviewer) in self.no_input:
             return _child(
                 [], outcome or "no_result", reason or NO_INPUT, terminal

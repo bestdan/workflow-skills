@@ -49,8 +49,8 @@ and missing by arm and reason), then, once its enrolled pairs reach the
 protocol's target, the arm estimates, the `repo − diff` intervals and the
 decision. A pair whose grades cannot be rebuilt is missing data, and its
 reviewer's decision reads `undefined`. `--safety-look` prints only the one look
-at the first 50 pairs; it exits 1 and refuses while any of those pairs has a
-non-terminal child. On exit 2, show stderr and stop. The definitions are the
+at the first 50 pairs; it exits 1 and refuses while fewer than 50 pairs are
+enrolled or any of their children is non-terminal. On exit 2, show stderr and stop. The definitions are the
 script's docstring and `scripts/co-review-trial/records.py`'s.
 
 ## How to read it

@@ -348,6 +348,21 @@ class AttributionTests(Case):
         recs = self.fx.records(["codex"])["codex"]
         self.assertEqual(recs.missing, {("diff", "base run has no record"): 1})
 
+    def test_findings_no_verdict_names_are_missing_not_zero(self):
+        # The base run lists agy's label with findings, but the grader lost
+        # every verdict naming it: agy's diff arm is missing, not empty.
+        two_reviewer_grading(self.fx)
+        A = LABEL["agy"]
+        self.fx.lines["h1"] = [
+            r for r in self.fx.lines["h1"]
+            if not (r["type"] == "grade" and r["packet"] == "base"
+                    and A in (r["sources"] or []))
+        ]  # fmt: skip
+        recs = self.fx.records()
+        self.assertEqual(recs["agy"].missing, {("diff", "ungraded findings"): 1})
+        self.assertEqual(recs["agy"].analysed, [])
+        self.assertEqual(recs["codex"].missing_pairs, 0)
+
 
 class LoadingTests(Case):
     def test_two_hosts_load_together_and_a_recovered_row_grades_the_run(self):
