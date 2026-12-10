@@ -144,7 +144,9 @@ until it too exits: reclaim errs towards keeping.
 
 PURGE. `purge-captures` deletes captures whose `created_at` is older than the
 duration; `purge-capture` deletes one, and succeeds when it is already gone.
-Both skip `.tmp-*` entries and anything without a readable `capture.json`.
+Both skip `.tmp-*` entries and anything without a `capture.json`.
+`purge-captures` lists a capture whose `capture.json` cannot be read under
+`errors` and keeps sweeping; `purge-capture` fails on one.
 co-review-trial.py's `purge`, `recover`, `grade`, `gate` and `launch` call the
 same functions (`purge_captures`, `purge_one`) in-process.
 """
@@ -1377,13 +1379,15 @@ def parse_duration(text: str) -> float:
 
 def _capture_dir(store: Path, name: str) -> tuple[Path, dict] | None:
     """A capture this builder wrote, or None: not `.tmp-*`, a real directory,
-    and a readable manifest naming this directory."""
+    and a manifest naming this directory. A manifest that cannot be read
+    raises OSError rather than read as absent: the trial's purge deletes
+    packets on "capture gone"."""
     entry = store / name
     if name.startswith(".tmp-") or entry.is_symlink() or not entry.is_dir():
         return None
     try:
         m = json.loads((entry / "capture.json").read_text())
-    except (OSError, ValueError):
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
     if not isinstance(m, dict) or m.get("capture_id") != name:
         return None
@@ -1410,12 +1414,18 @@ def find_capture(store: Path, name: str) -> tuple[Path, dict] | None:
 
 def purge_captures(store: Path, cutoff: float) -> dict[str, list]:
     """Delete every capture created before `cutoff` (epoch seconds):
-    {"purged", "kept", "ignored"} capture names."""
-    out: dict[str, list] = dict(purged=[], kept=[], ignored=[])
+    {"purged", "kept", "ignored"} capture names, and "errors", one
+    {"capture", "error"} per entry whose manifest could not be read. An
+    unreadable entry is left alone; the sweep goes on past it."""
+    out: dict[str, list] = dict(purged=[], kept=[], ignored=[], errors=[])
     for entry in sorted(store.iterdir()) if store.is_dir() else []:
         if entry.name.startswith(".tmp-"):
             continue
-        found = _capture_dir(store, entry.name)
+        try:
+            found = _capture_dir(store, entry.name)
+        except OSError as exc:
+            out["errors"].append({"capture": entry.name, "error": str(exc)[:200]})
+            continue
         created = None if found is None else capture_created(found[1])
         if created is None:
             out["ignored"].append(entry.name)

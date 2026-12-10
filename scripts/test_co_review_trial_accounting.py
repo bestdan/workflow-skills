@@ -342,6 +342,16 @@ class Audit(Case):
                     {("lost", "no grading record")},
                 )
 
+    def test_an_unreadable_capture_is_exit_2_not_lost(self):
+        self.clean_store()
+        self.grade_once(mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n"))
+        manifest = self.store / capture_id() / "capture.json"
+        manifest.unlink()
+        manifest.mkdir()  # reading it now fails with an OSError, not "absent"
+        code, out = self.cli("audit")
+        self.assertEqual(code, 2, out)
+        self.assertIn("store unreadable", out["error"])
+
     def test_an_unset_or_unreachable_store_is_exit_2(self):
         proto = json.loads(self.protocol_path.read_text())
         proto["reservation_store"]["remote"] = None
@@ -444,6 +454,57 @@ class Recover(Case):
         )
         self.assertTrue((self.store / capture_id()).is_dir())
 
+    def test_all_fails_on_an_unreadable_grading_with_no_rows_and_pair_does_not(self):
+        bad = self.gradings / ("0" * 32)
+        bad.mkdir(parents=True)
+        (bad / "manifest.json").write_text("{not json")
+        code, out = self.cli("recover", "--all")
+        self.assertEqual((code, out["bad_gradings"], out["runs"]), (1, [bad.name], []))
+        code, out = self.cli("recover", "--pair", "testhost/run-1/codex")
+        self.assertEqual((code, out["bad_gradings"]), (0, [bad.name]))
+
+    def crash_grading(self, run_id):
+        """An incomplete grading whose manifest names `run_id`."""
+        for d in self.tmp.glob("launch-*"):
+            for f in d.iterdir():
+                f.unlink()
+            d.rmdir()
+        result, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        self.assertEqual(code, 1, result)
+        gid = result["grading_id"]
+        path = self.gradings / gid / "manifest.json"
+        m = self.manifest(gid)
+        m["run_id"] = run_id
+        for e in m["enrolled"]:
+            e["pair_key"]["run_id"] = run_id
+        path.write_text(json.dumps(m))
+        return gid
+
+    def test_pair_recovers_only_the_grading_it_names(self):
+        first = self.crash_grading("run-1")
+        second = self.crash_grading("run-2")
+        with mock.patch.object(grade, "default_grader_command", self.builder("ok")):
+            code, out = self.cli("recover", "--pair", "testhost/run-1/codex")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["gradings"], [first])
+        self.assertEqual({r["grading_id"] for r in out["runs"]}, {first})
+        self.assertFalse((self.gradings / first / "packets").exists())
+        # The other grading is untouched, and still holds the shared capture.
+        self.assertTrue((self.gradings / second / "packets").is_dir())
+        self.assertTrue((self.store / capture_id()).is_dir())
+        self.assertEqual(out["purged_captures"], [])
+        # ...and recoverable by its own pair, which then frees the capture.
+        with mock.patch.object(grade, "default_grader_command", self.builder("ok")):
+            code, out = self.cli("recover", "--pair", "testhost/run-2/codex")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["gradings"], [second])
+        self.assertTrue(out["runs"])
+        self.assertEqual(
+            out["purged_captures"], [{"capture": capture_id(), "why": "complete"}]
+        )
+
     def test_pair_selects_only_its_gradings(self):
         self.grade_once(mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n"))
         code, out = self.cli("recover", "--pair", "testhost/run-2/codex")
@@ -526,6 +587,45 @@ class Purge(Case):
         self.assertTrue((self.store / capture_id()).is_dir())
         self.assertFalse((self.gradings / second["grading_id"] / "packets").exists())
         self.assertTrue((self.gradings / first["grading_id"] / "packets").exists())
+
+    def test_a_capture_shared_with_another_trial_version_is_kept(self):
+        first, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        path = self.gradings / first["grading_id"] / "manifest.json"
+        m = self.manifest(first["grading_id"])
+        m["trial_version"] = "repo-access-v0"
+        for e in m["enrolled"]:
+            e["pair_key"]["trial_version"] = "repo-access-v0"
+        path.write_text(json.dumps(m))
+        for d in self.tmp.glob("launch-*"):
+            for f in d.iterdir():
+                f.unlink()
+            d.rmdir()
+        second, code = self.grade_once()
+        self.assertEqual(code, 0, second)
+        code, out = self.cli("purge", now=CREATED + DAY)
+        self.assertEqual(code, 0, out)
+        # The older trial's grading still needs the capture to be recovered.
+        self.assertEqual(out["purged_captures"], [])
+        self.assertTrue((self.store / capture_id()).is_dir())
+        self.assertTrue((self.gradings / first["grading_id"] / "packets").is_dir())
+
+    def test_an_unreadable_capture_never_reads_as_gone(self):
+        result, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        gid = result["grading_id"]
+        manifest = self.store / capture_id() / "capture.json"
+        manifest.unlink()
+        manifest.mkdir()
+        self.assertRaises(OSError, accounting.capture_exists, self.store, capture_id())
+        self.assertFalse(accounting.capture_exists(self.store, "../not-an-id"))
+        code, out = self.cli("purge", now=CREATED + DAY)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out["errors"])
+        self.assertEqual(out["purged_packets"], [])
+        self.assertTrue((self.gradings / gid / "packets").is_dir())
 
     def test_gate_purges_an_expired_capture_without_changing_its_output(self):
         def gate():
