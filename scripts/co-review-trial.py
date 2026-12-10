@@ -245,7 +245,8 @@ working directory, an environment or a remote URL from its caller.
   runs do not block). For each complete grading it deletes T/gradings/
   <id>/packets/, and its capture once every grading naming that capture is
   complete, any trial version's gradings counted. It then deletes every
-  capture created more than the recovery window ago (snapshot_policy.capture_recovery_window_days, else
+  capture created more than the recovery window ago
+  (snapshot_policy.capture_recovery_window_days, else
   co-review-snapshot.py's RETENTION_DAYS; by `created_at`) whatever its
   grades, which turns them into recorded loss, and the packets/ of every
   grading whose capture is gone. A manifest is never deleted: it holds no
