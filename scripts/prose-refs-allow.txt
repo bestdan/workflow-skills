@@ -78,6 +78,8 @@ commands/push-plan.md PLAT-142 syntax-example
 commands/push-plan.md PRE-12 placeholder
 commands/push-plan.md owner/repo#142 syntax-example
 commands/task-config.md PLAT-100 placeholder
+dev_docs/auth_key_access.md #1547 open-work
+dev_docs/auth_key_access.md bestdan/workflow-skills#1547 open-work
 dev_docs/gh_issue_task_loop.md #123 syntax-example
 evals/README.md #840 open-work
 evals/README.md #841 open-work
