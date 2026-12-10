@@ -64,7 +64,17 @@ date +%s > "<INPUT>.<run_id>.time"; <the reviewer's line, byte-for-byte>; date +
   killed reviewer can leave a third line (below), and the last one is still the
   moment the wait ended.
 
-**A timed-out reviewer** (the `--non-interactive` 15-minute bound) never
+**For a host-managed child,** record the coordinator time immediately before
+dispatch and when the completed result arrives, the child fails, or the wait
+expires, appending each as `date +%s >> "<INPUT>.<run_id>.time"` (the first
+with `>`) so step 5's `classify` can read it as `--stamps`. For `duration_s` use that interval, or the host's request-to-terminal
+timestamps from one clock. If the interval is unavailable, record null. Save
+the completed review text to the reviewer's own output file and run step 5's
+`classify` on it. A launch rejected before child creation is a skip. A child
+that fails records `failed`. At the unattended deadline, stop waiting, request
+cancellation if supported and record `timed-out`. Both carry a null actual model.
+
+**A timed-out CLI reviewer** (the `--non-interactive` 15-minute bound) never
 reaches its end stamp. When you stop waiting and kill it, append the stamp
 yourself, `date +%s >> "<INPUT>.<run_id>.time"`, so its duration is how long it was
 waited on — a lower bound on how long it would have taken. Killing only the
@@ -241,7 +251,12 @@ script: a rejected finding stays unrecorded, and the warning says why.
   - `timed-out`: it hit its bound;
   - `failed`: `classify` printed `DISPOSITION: failed`, with its `reason`.
 
-  `model` is the model the invocation pins, or `null` where it pins none.
+  `model` is the model the invocation pins, or `null` where it pins none. On a
+  reviewer dispatched over a named route ([`routes.md`](routes.md)) it is the
+  model that returned the review, `null` for any reviewer that did not, and the
+  entry adds `route` (the launcher name, e.g. `cli` or `t3`) and `requested_model`, which differs from
+  `model` after an approved replacement. The record script rejects a `route`
+  entry that is not `ran` but carries a `model`.
   `command` is the reviewer's own dispatch tail as it ran, never the assembly
   segments. The script fills in `host` itself: the hostname, or
   `CO_REVIEW_HOST` when set, for machines that share a hostname.
