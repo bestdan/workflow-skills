@@ -314,6 +314,64 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case allow "$repo" "pushd $wt && cat file.txt"
 }
 
+# The main checkout's ignored, untracked files are local state every worktree
+# shares (co-review's config, a .env), and writing one moves nothing tracked.
+@test "a write to an ignored, untracked path in the main checkout is allowed" {
+  own_fixture
+  printf '.env\nlocal/\n.claude/\ntracked.txt\n' >"$repo/.gitignore"
+  echo x >"$repo/tracked.txt"
+  git -C "$repo" add .gitignore
+  git -C "$repo" add -f tracked.txt
+  git -C "$repo" commit -q -m ignore
+  bash_case allow "$wt" "echo K=v > $repo/.env"
+  bash_case allow "$wt" "cp /tmp/claude/x $repo/local/cfg.yml"
+  expect allow Write "$wt" file_path "$repo/local/cfg.yml"
+}
+
+@test "a tracked, unignored, .claude or guessed write into the main checkout is still denied" {
+  own_fixture
+  printf '.env\n.claude/\ntracked.txt\n' >"$repo/.gitignore"
+  echo x >"$repo/tracked.txt"
+  git -C "$repo" add .gitignore
+  git -C "$repo" add -f tracked.txt
+  git -C "$repo" commit -q -m ignore
+  bash_case deny "$wt" "echo x > $repo/file.txt"
+  bash_case deny "$wt" "echo x > $repo/new.txt"
+  bash_case deny "$wt" "echo x > $repo/tracked.txt"
+  bash_case deny "$wt" "echo x > $repo/.claude/settings.json"
+  expect deny Write "$wt" file_path "$repo/.claude/settings.json"
+  bash_case deny "$wt" "rm -rf $repo"
+  bash_case deny "$wt" "python3 -c 'open(\"$repo/.env\", \"w\")'"
+  # A linked worktree's ignored files are its own session's state.
+  printf '.env\n' >"$wt/.gitignore"
+  bash_case deny "$repo" "echo K=v > $wt/.env"
+}
+
+@test "a fast-forward of a clean main checkout on its default branch is allowed" {
+  own_fixture
+  bash_case allow "$wt" "git -C $repo pull --ff-only"
+  bash_case allow "$wt" "git -C $repo pull --ff-only origin main"
+  bash_case allow "$wt" "git -C $repo merge --ff-only origin/main"
+  bash_case allow "$wt" "cd $repo && git pull --ff-only"
+}
+
+@test "any other pull or merge into the main checkout, or into a dirty or moved one, is denied" {
+  own_fixture
+  bash_case deny "$wt" "git -C $repo pull"
+  bash_case deny "$wt" "git -C $repo pull --rebase --ff-only"
+  bash_case deny "$wt" "git -C $repo pull --ff-only origin feature"
+  bash_case deny "$wt" "git -C $repo pull --ff-only upstream main"
+  bash_case deny "$wt" "git -C $repo merge --ff-only feature"
+  bash_case deny "$wt" "git -C $repo merge --ff-only origin/feature"
+  bash_case deny "$wt" "git -C $repo pull --ff-only && git -C $repo commit -m x"
+  bash_case deny "$repo" "git -C $wt pull --ff-only"
+  echo dirty >>"$repo/file.txt"
+  bash_case deny "$wt" "git -C $repo pull --ff-only"
+  git -C "$repo" checkout -q file.txt
+  git -C "$repo" switch -q -c other
+  bash_case deny "$wt" "git -C $repo pull --ff-only"
+}
+
 @test "a write or an unknown program after a cd into a foreign worktree is denied" {
   bash_case deny "$repo" "cd $wt && make"
   bash_case deny "$repo" "cd $wt && just check"
