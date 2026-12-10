@@ -12,6 +12,8 @@ Capture follow-up work with full context, then deliver it to the destination con
 
 > **Auto-pilot caller.** The `/auto-pilot` orchestrator (via `/deliver-task`'s iterate step) calls this command unattended to file a co-review finding that is cross-cutting or still open at the 2-round bound, tagged `auto-pilot`, with `status: new` (never `ready` — `/promote-tasks`' human-confidence gate still applies). See `skills/auto-pilot/references/run-state.md` "`REPORT.md`" for the full rule.
 
+> **vet-new-work caller.** When the `vet-new-work` skill files an item a second agent agreed to, that agreement stands in for step 5's review: present the draft but do not wait for confirmation, and file at `status: new`. A prompt the handler itself requires still goes to the user. See `skills/vet-new-work/SKILL.md` step 4.
+
 ## Steps
 
 ### 1. Gather context
