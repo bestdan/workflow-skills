@@ -599,6 +599,18 @@ def read_stamps(stamps: Path) -> Tuple[int, Optional[int]]:
     return opening, closing
 
 
+def _written_after(done: Path, closed: Optional[int]) -> bool:
+    """True when a reused closing stamp predates `done`: the child finished
+    after the wait already closed at the deadline, so it counts as timed
+    out, as it did for the call that wrote the stamp."""
+    if closed is None:
+        return False
+    try:
+        return int(done.stat().st_mtime) > closed
+    except OSError:
+        return False
+
+
 def wait_diff(
     env: Env, run_id: str, reviewer: str, max_wait: Optional[float]
 ) -> Result:
@@ -638,7 +650,7 @@ def wait_diff(
         except OSError as exc:
             raise DriverError(f"{stamps}: cannot close: {exc}")
     reason: Optional[str] = None
-    if done.is_file():
+    if done.is_file() and not _written_after(done, closed):
         try:
             record = read_json_file(done)
         except DriverError:
@@ -929,7 +941,18 @@ def submit(
         line = f"➖ skipped — {reason}"
         del state["grade_started_at"]
         state.update(started=False, skipped_line=line)
-        write_json(marker, state)
+        try:
+            write_json(marker, state)
+        except OSError:
+            # A marker left saying "started" is the deadline wait this path
+            # exists to avoid. With none, appendix fails at once and submit
+            # can be run again; that retry appends the not_enrolled rows a
+            # second time, which costs less than a 35-minute stall.
+            try:
+                marker.unlink()
+            except OSError:
+                pass
+            raise
         record_skips([(e, reason) for e in graded_runs])
         out.update(started=False, skipped_line=line)
         return out, 1

@@ -768,6 +768,22 @@ class WaitDiffTests(DriverCase):
         self.assertEqual(self.stamps("codex"), [str(int(T0)), str(int(T0 + 30))])
         self.assertEqual((out["ready_at"], out["duration_s"]), (int(T0 + 30), 30))
 
+    def test_a_retry_counts_a_diff_done_written_after_the_stamp_as_late(self):
+        self.failing_write("codex.wait.json")
+        code, out = self.wait("codex")
+        self.assertEqual(code, 2)
+        closing = int(T0) + SHARED + 60
+        self.assertEqual(self.stamps("codex"), [str(int(T0)), str(closing)])
+        # The child finishes after the deadline closed the wait.
+        self.classify("codex")
+        self.finish_diff("codex")
+        done = self.tdir / "codex" / "diff.done"
+        os.utime(done, (closing + 30, closing + 30))
+        code, out = self.wait("codex")
+        self.assertEqual(code, 1, out)
+        self.assertEqual((out["disposition"], out["output"]), ("timed-out", None))
+        self.assertNotIn("classify:codex", self.fx.keys())
+
     def test_an_unenrolled_reviewer(self):
         code, out = self.main("wait-diff", "--run-id", "other", "--reviewer", "codex")
         self.assertEqual(code, 2)
@@ -1032,6 +1048,41 @@ class SubmitTests(SubmitCase):
         code, again = self.submit(sources)
         self.assertEqual(code, 2)
         self.assertEqual(len(self.rows()), 2)
+
+    def test_a_failed_rewrite_after_a_failed_start_leaves_no_started_marker(self):
+        self.enroll("codex")
+        self.ran("codex")
+        real = driver.write_json
+        writes = []
+
+        def write(path, obj):
+            if Path(path).name == "submit.json":
+                writes.append(dict(obj))
+                if len(writes) == 2:
+                    raise OSError(28, "No space left on device", str(path))
+            real(path, obj)
+
+        def no_fork(grade_dir):
+            raise OSError(11, "Resource temporarily unavailable")
+
+        sources = [
+            {"label": "Reviewer A", "findings": "mine"},
+            {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
+        ]
+        with (
+            mock.patch.object(driver, "write_json", write),
+            mock.patch.object(self, "spawned", mock.Mock(append=no_fork)),
+        ):
+            code, out = self.submit(sources)
+        self.assertEqual(code, 2, out)
+        self.assertFalse((self.tdir / "submit.json").exists())
+        # appendix fails at once rather than waiting for a grade that never ran.
+        sleeps = self.fx.sleeps
+        code, _ = self.main("appendix", "--run-id", RUN)
+        self.assertEqual((code, self.fx.sleeps), (2, sleeps))
+        # And submit can run again.
+        code, out = self.submit(sources)
+        self.assertEqual(code, 0, out)
 
     def test_a_marker_write_failure_is_exit_2_and_appends_no_row(self):
         self.enroll("codex", "agy")

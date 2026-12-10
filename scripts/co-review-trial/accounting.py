@@ -460,6 +460,8 @@ def purge(
         expired = {"purged": [], "kept": []}
         errors.append({"error": f"expiry: {exc}"[:200]})
     captures += [{"capture": c, "why": "expired"} for c in expired["purged"]]
+    for e in expired.get("errors", []):
+        errors.append({"error": f"expiry: {e['capture']}: {e['error']}"[:200]})
     try:
         # Every manifest: an older trial's packets outlive its capture too.
         packets += _orphan_packets(manifests, gradings, store)
