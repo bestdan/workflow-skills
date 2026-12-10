@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.281.1] - 2026-12-10
+
+### Fixes
+
+- stop refusing reads of a foreign worktree [N/A] (#1849) (d39dcb7b)
+
 ## [2.281.0] - 2026-12-10
 
 ### Features
