@@ -246,15 +246,32 @@ class Ordering(unittest.TestCase):
         self.assertEqual(crossings(graph), 0)
         row2 = graph["rows"][2]
         self.assertEqual(sorted(row2), ["IP-1000", "IP-628", "IP-999"])
-        self.assertEqual(row2[-1], "IP-1000")
+        self.assertEqual(row2[0], "IP-1000")
         # The stub links only to the task below it; between the two siblings
         # it would sit under their parent's bar, beside them under no one's.
-        self.assertLess(row2.index("IP-628"), row2.index("IP-999"))
-        self.assertEqual(graph["rows"][0], ["IP-996", "IP-997"])
+        self.assertGreater(row2.index("IP-628"), row2.index("IP-999"))
+        # IP-997 leads to six open items, IP-996 to three: heavier goes left.
+        self.assertEqual(graph["rows"][0], ["IP-997", "IP-996"])
         via = {(e["from"], e["to"]): e["via"] for e in graph["edges"]}
         self.assertEqual(len(via[("IP-996", "IP-1001")]), 2)
         self.assertEqual(len(via[("IP-1000", "IP-1003")]), 2)
         self.assertEqual(via[("IP-998", "IP-999")], [])
+
+    def test_heavy_blockers_go_left_and_free_tasks_right(self):
+        # Milestone 28 of bestdan/workflow-skills, where the chain that gates
+        # the most work sat at the far right of a wide Ready row.
+        gate = [1778, 1781, 1782, 1792, 1793, 1796, 1803, 1805, 1808, 1824]
+        edges = [(1852, 1853), (1853, 1854), (1854, 1769), (1769, 1770),
+                 (1770, 1771), (1863, 1770)] + [(g, 1769) for g in gate]  # fmt: skip
+        keys = [1764, 1765, 1863, 1852, 1853, 1854, 1769, 1770, 1771, *gate]
+        url = "https://github.com/bestdan/workflow-skills/issues/{}".format
+        graph = epic_graph.build(
+            [task(url(k)) for k in keys], [(url(b), url(d)) for b, d in edges]
+        )
+        self.assertEqual(crossings(graph), 0)
+        ready = [int(k.rsplit("/", 1)[1]) for k in graph["rows"][0]]
+        self.assertEqual(ready[0], 1852)
+        self.assertEqual(ready[-2:], [1764, 1765])
 
     def test_ordering_is_stable_under_input_order(self):
         tasks = [task(k) for k in ("O-1", "O-2", "O-3", "O-4", "O-5")]

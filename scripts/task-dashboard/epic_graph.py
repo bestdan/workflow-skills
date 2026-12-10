@@ -92,7 +92,9 @@ def build(
     row = dict(depth)
     for s in stubs:
         row[s] = max(0, min(depth[d] for d in succs[s]) - 1)
-    rows, lanes, via = _order_rows(row, dag)
+    unlocks = {k: _descendants(k, all_succs, open_tasks) for k in row}
+    weight = {k: (unlocks[k], len(all_succs.get(k, []))) for k in row}
+    rows, lanes, via = _order_rows(row, dag, weight)
 
     nodes = []
     for r, keys in enumerate(rows):
@@ -114,7 +116,7 @@ def build(
                     "internal_depth": None if is_stub else internal[key],
                     "row": r,
                     "order": i,
-                    "unlocks": _descendants(key, all_succs, open_tasks),
+                    "unlocks": unlocks[key],
                     "blocks": len(all_succs.get(key, [])),
                     "blockers": blockers_of.get(key, []),
                     **{f: src.get(f) for f in CARD_FIELDS},
@@ -211,7 +213,9 @@ def _longest(key: str, preds: dict[str, list[str]], memo: dict[str, int]) -> Non
 
 
 def _order_rows(
-    row: dict[str, int], dag: set[tuple[str, str]]
+    row: dict[str, int],
+    dag: set[tuple[str, str]],
+    weight: "dict[str, tuple[int, int]] | None" = None,
 ) -> tuple[list[list[str]], list[list[str]], dict[tuple[str, str], list[str]]]:
     """Order each row to cross as few edges as the heuristic finds.
 
@@ -222,9 +226,14 @@ def _order_rows(
     order, keeping the ordering with the fewest crossings. One start is not
     enough: a node sometimes has to jump past several others at once, which
     no single sweep or swap does. Then neighbours swap where that takes an
-    item out from under a bar it is not on, at no cost in crossings. Of an
-    ordering and its mirror image, the one whose rows compare smaller wins:
-    the first row that differs decides, by key string order. Returns the rows
+    item out from under a bar it is not on, at no cost in crossings.
+
+    Crossings come first; after them, heavy blockers go left and free tasks
+    right, so what to start on reads from the left. `weight` is each key's
+    (open items downstream, items it blocks directly): the first start
+    sorts a row's unanchored items by it, heaviest first, and of an ordering
+    and its mirror image, the one listing heavier items first wins, the
+    first row that differs deciding, then key string order. Returns the rows
     of keys, the same rows with the slots in place, and each long edge's
     slots from top to bottom.
     """
@@ -242,7 +251,8 @@ def _order_rows(
         unit.add((prev, d))
     up = _adjacency(unit, reverse=True)
     down = _adjacency(unit, reverse=False)
-    first = _barycenter(level, up)
+    weight = weight or {}
+    first = _barycenter(level, up, weight)
     best: tuple[int, list[list[str]]] | None = None
     for start in (first, [list(reversed(keys)) for keys in first]):
         layers = [list(keys) for keys in start]
@@ -261,7 +271,7 @@ def _order_rows(
     lanes = best[1] if best else []
     _clear_bars(lanes, up, down)
     mirror = [list(reversed(keys)) for keys in lanes]
-    if _real(mirror) < _real(lanes):
+    if _heavy_left(mirror, weight) < _heavy_left(lanes, weight):
         lanes = mirror
     return _real(lanes), lanes, via
 
@@ -307,15 +317,33 @@ def _intruders(
 
 
 def _real(lanes: list[list[str]]) -> list[list[str]]:
-    """The rows without their slots. Also the tie-break between an ordering
-    and its mirror image, which cross the same edges: the smaller row listing
-    wins, decided by the first row that differs."""
+    """The rows without their slots."""
     return [[k for k in keys if SLOT not in k] for keys in lanes]
 
 
-def _barycenter(level: dict[str, int], up: dict[str, list[str]]) -> list[list[str]]:
+def _heavy_left(
+    lanes: list[list[str]], weight: dict[str, tuple[int, int]]
+) -> list[list[tuple[int, int, str]]]:
+    """The tie-break between an ordering and its mirror image, which cross
+    the same edges: the rows without their slots, each item as a sort key
+    that puts heavier blockers first, then key string order. The smaller
+    listing wins, decided by the first row that differs."""
+    return [[_heavy_first(k, weight) for k in keys] for keys in _real(lanes)]
+
+
+def _heavy_first(k: str, weight: dict[str, tuple[int, int]]) -> tuple[int, int, str]:
+    unlocks, blocks = weight.get(k, (0, 0))
+    return (-unlocks, -blocks, k)
+
+
+def _barycenter(
+    level: dict[str, int],
+    up: dict[str, list[str]],
+    weight: dict[str, tuple[int, int]],
+) -> list[list[str]]:
     """One top-down pass: each row sorted by the mean centred position of a
-    node's blockers in the row above; ties, and nodes with none, by key."""
+    node's blockers in the row above; ties by key, and nodes with none
+    heaviest blocker first (_heavy_first)."""
     by_row: dict[int, list[str]] = {}
     for key, r in level.items():
         by_row.setdefault(r, []).append(key)
@@ -323,9 +351,11 @@ def _barycenter(level: dict[str, int], up: dict[str, list[str]]) -> list[list[st
     rows: list[list[str]] = []
     for r in range(max(by_row, default=-1) + 1):
 
-        def sort_key(k: str) -> tuple[int, float, str]:
+        def sort_key(k: str) -> tuple[int, float, tuple[int, int, str]]:
             placed = [x[p] for p in up.get(k, []) if p in x]
-            return (0, sum(placed) / len(placed), k) if placed else (1, 0.0, k)
+            if placed:
+                return (0, sum(placed) / len(placed), (0, 0, k))
+            return (1, 0.0, _heavy_first(k, weight))
 
         keys = sorted(by_row.get(r, []), key=sort_key)
         centre = (len(keys) - 1) / 2

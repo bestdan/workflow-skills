@@ -183,6 +183,9 @@ Clicking an epic card shows that epic's graph below the grid.
   Each row is labelled with its depth and item count in a left gutter.
 - **Order within a row** is the mean position of the task's blockers in the
   row above (barycenter), ties broken by key, and the row is centred.
+  Crossings come first; after them, heavy blockers go left and free tasks
+  right (most open items downstream first, then most blocked directly), so
+  what gates the most work reads from the left (amended 2026-12-10).
 - **Edges** run from the bottom of a blocker to the top of what it blocks,
   orthogonally (down, across, down), ending in a dot.
 - **Card encoding:** left edge colour is priority; width is size when story
