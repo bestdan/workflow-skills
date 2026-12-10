@@ -767,6 +767,39 @@ def _bypassed(cmd: str) -> bool:
 # session's one warning on itself.
 DEFINITE = "definite"
 REACH = "reach"
+# A `git pull --ff-only` / `git merge --ff-only` from upstream: a DEFINITE
+# write, but one that moves a branch only forward to where upstream already
+# is. `_main_local` lets it into a clean main checkout on its default branch.
+FAST_FORWARD = "fast-forward"
+
+
+def _fast_forward(target: str, sub: str, args: list[str]) -> bool:
+    """Whether a git call run in ``target`` only fast-forwards it from upstream.
+
+    `pull --ff-only` naming nothing, `origin`, or `origin <branch>`, and
+    `merge --ff-only origin/<branch>`, where a named branch is the one
+    ``target`` has checked out. Anything that could rebase, or bring in
+    another branch, is an ordinary write. `@{u}` is not read: the shared
+    parser takes its braces for a brace group, so it stays refused.
+    """
+    if "--ff-only" not in args or any(
+        a.startswith(("--rebase", "-r", "--no-ff", "--squash", "--commit"))
+        for a in args
+    ):
+        return False
+    operands = [a for a in args if not a.startswith("-")]
+    branch = None
+    if sub == "pull":
+        if operands[:1] not in ([], ["origin"]) or len(operands) > 2:
+            return False
+        branch = operands[1] if len(operands) == 2 else None
+    elif sub == "merge":
+        if len(operands) != 1 or not operands[0].startswith("origin/"):
+            return False
+        branch = operands[0][len("origin/") :]
+    else:
+        return False
+    return branch is None or branch == _git(target, "branch", "--show-current")
 
 
 def _write_targets(cmd: str, cwd: str):
@@ -830,8 +863,10 @@ def _write_targets(cmd: str, cwd: str):
                 if not _git_writes(sub, git_args):
                     continue
                 target = expand(dir_override, cur) if dir_override else cur
-                if target:
-                    yield _real(target), DEFINITE
+                if not target:
+                    continue
+                ff = _fast_forward(target, sub, git_args)
+                yield _real(target), FAST_FORWARD if ff else DEFINITE
             for token in _writer_targets(head, tokens, head_at):
                 resolved = expand(token, cur)
                 if resolved:
@@ -898,6 +933,35 @@ def _is_main_checkout(holder: str) -> bool:
         return False
     parts = out.splitlines()
     return len(parts) == 2 and bool(parts[0]) and parts[0] == parts[1]
+
+
+def _main_local(target: str, grade: str, holder: str) -> bool:
+    """Whether a write into a foreign ``holder`` touches only main's local state.
+
+    Two writes into the MAIN checkout leave every tracked file, and so the
+    guard's reason for existing, alone:
+
+      - a definite write to a path git ignores and does not track, such as
+        co-review's `.co-review.yml` or a `.env`. `.claude/` and `.git/` are
+        excluded however they are ignored: they hold agent and repo config.
+      - a fast-forward from upstream (`FAST_FORWARD`), when nothing tracked
+        is modified and main is on its default branch.
+
+    A linked worktree gets neither: its ignored files are its own session's
+    state. A REACH grade gets neither: its target is a guess.
+    """
+    if grade == REACH or not _is_main_checkout(holder):
+        return False
+    if grade == FAST_FORWARD:
+        dirty = _git(holder, "status", "--porcelain", "--untracked-files=no")
+        branch = _git(holder, "branch", "--show-current")
+        return dirty == "" and bool(branch) and branch == _default_branch(holder)
+    rel = os.path.relpath(target, holder)
+    if rel == "." or rel.split(os.sep)[0] in (".claude", ".git"):
+        return False
+    ignored = _git(holder, "check-ignore", "-q", "--", rel) is not None
+    tracked = _git(holder, "ls-files", "--error-unmatch", "--", rel) is not None
+    return ignored and not tracked
 
 
 def _route(holder: str, name: str | None, *, is_main: bool = False) -> str:
@@ -1062,15 +1126,15 @@ def main() -> None:
             return  # cannot enumerate: fail open rather than guess
         foreign = [r for r in roots if r != own_top]
 
-        for target, _grade in targets:
+        for target, grade in targets:
             holder = _owning_foreign(target, own_top, foreign)
-            if holder:
+            if holder and not _main_local(target, grade, holder):
                 _deny(target, holder, cwd)
                 return
 
         # No foreign write. The remaining question is whether write-work is
         # happening in a main checkout that should be left alone.
-        if not any(g == DEFINITE and _inside(t, own_top) for t, g in targets):
+        if not any(g != REACH and _inside(t, own_top) for t, g in targets):
             return
         git_dir = _git(cwd, "rev-parse", "--path-format=absolute", "--git-dir")
         common = _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
