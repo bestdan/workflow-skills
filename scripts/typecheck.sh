@@ -99,6 +99,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # frozen reviewed input, the same way once #1768 wires it in,
 # co-review-snapshot-reader.py, the only file tool a trial reviewer gets, by
 # the trial launcher (#1760) and, through the MCP config it writes, by codex,
+# final-head-check.py, which loads co-review-evidence.py, the same way by
+# skills/deliver-task/SKILL.md step 7,
 # pr-complexity.py the same way by
 # skills/co-review/references/complexity.md, coreview-reviewer-diff.py, which
 # loads pr-complexity.py, the same way by skills/co-review/SKILL.md step 5,
@@ -126,6 +128,7 @@ CONSUMER_FILES=(
   scripts/co-review-evidence.py
   scripts/co-review-status.py
   scripts/co-review-carry.py
+  scripts/final-head-check.py
   scripts/co-review-trial.py
   scripts/co-review-trial-verify.py
   scripts/co-review-trial/store.py
