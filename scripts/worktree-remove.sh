@@ -70,23 +70,44 @@ fi
 # worktree. Those paths are anchored per session, so only a probe from inside
 # this shell can tell — check them before deleting anything.
 if [ -n "$target" ]; then
-  # Mirrors the harness's sandbox deny set (settings.json →
-  # sandbox.filesystem.deny, the worktree-anchored entries). That list is not
-  # queryable from a shell, so it is copied here and will drift; only *tracked*
-  # paths matter, though, since an untracked one makes git refuse before
-  # deleting anything, and a missed path degrades into the postmortem message
-  # below rather than silent misdirection.
-  for rel in .claude .claude/settings.json .claude/settings.local.json .claude/hooks \
-    .claude/skills .claude/commands .claude/agents .claude/workflows \
-    .claude/routines .claude/output-styles .claude/launch.json \
-    .claude/scheduled_tasks.json .claude/loop.md \
-    .mcp.json agents/CLAUDE.md .vscode .vscode/tasks.json; do
-    [ -e "$target/$rel" ] || continue
-    touch -- "$target/$rel" 2>/dev/null && continue
-    err "cannot write $target/$rel — removing would strand a"
-    cont "half-deleted worktree, so nothing was touched. Re-run unsandboxed."
-    exit 1
+  # Covers the harness's sandbox deny set (settings.json →
+  # sandbox.filesystem.deny, the worktree-anchored entries). .claude, .mcp.json
+  # and .vscode are its roots; agents/ is walked whole as a superset of the
+  # denied agents/CLAUDE.md, so a protected file added there later is caught.
+  # The deny list is not queryable from a shell, so copying individual
+  # filenames drifts whenever a new protected file appears. Walking the roots
+  # directly with `find -P` covers every file, subdirectory, and symlink
+  # (tracked, gitignored, or untracked, including dangling symlinks) without
+  # quoting non-ASCII names, collapsing ignored directories, or following
+  # symlinks outside the worktree.
+  # `-c` ensures a race where an entry vanishes never creates a file; `-h`
+  # probes a symlink itself rather than its target.
+  #
+  # The probe sets each entry's times to now, so a tree that survives (a later
+  # probe fails, or git refuses a dirty tree) keeps fresh atimes and mtimes
+  # under these roots; git does not count that as a change. It must stay "now":
+  # `touch -r "$p" "$p"` would preserve the times, but setting explicit times
+  # needs the file's owner where "now" needs only write access (utimensat(2)),
+  # so a writable file owned by another user would read as a sandbox denial.
+  probe_roots=()
+  for rel in .claude agents .mcp.json .vscode; do
+    if [ -e "$target/$rel" ] || [ -L "$target/$rel" ]; then
+      probe_roots+=("$target/$rel")
+    fi
   done
+  if [ "${#probe_roots[@]}" -gt 0 ]; then
+    while IFS= read -r -d '' p; do
+      [ -n "$p" ] || continue
+      if [ -L "$p" ]; then
+        touch -c -h -- "$p" 2>/dev/null && continue
+      else
+        touch -c -- "$p" 2>/dev/null && continue
+      fi
+      err "cannot write $p — removing would strand a"
+      cont "half-deleted worktree, so nothing was removed. Re-run unsandboxed."
+      exit 1
+    done < <(find -P "${probe_roots[@]}" -print0 2>/dev/null)
+  fi
 fi
 
 # The other half of the removal happens outside the worktree: git deletes the
@@ -275,8 +296,6 @@ if [ "$rc" -ne 0 ] && [ -n "$target" ]; then
       elif [ -n "$stashed" ]; then
         refuse="a submodule holds a stash that --force would destroy: $stashed"
       else
-        warn "populated submodules block a plain remove; the tree is"
-        cont "clean and no submodule holds a stash, so forcing is safe here"
         git -C "$root" worktree remove --force -- "$abs"
         rc=$?
         forced=1
@@ -291,6 +310,11 @@ if [ -n "$errtext" ] && { [ -z "$forced" ] || [ "$rc" -ne 0 ]; }; then
   printf '%s\n' "$errtext" >&2
 fi
 [ -n "$root" ] && git -C "$root" worktree prune -v
+# The one line a forced removal earns: the facts that made the force safe ride
+# on the success report instead of a standalone warning ahead of it.
+if [ -n "$forced" ] && [ "$rc" -eq 0 ]; then
+  warn "removed $path (forced past populated submodules: tree clean, no submodule stash)"
+fi
 
 # Report a gated refusal on its own terms and stop. The generic postmortem below
 # would add nothing, and its self-inflicted-damage guidance would be actively
@@ -321,8 +345,10 @@ if [ "$rc" -ne 0 ] && [ -e "$path" ]; then
   fi
   if [ -n "$damaged" ]; then
     cont "The tree was clean before this attempt, so a \"modified or untracked\""
-    cont "refusal on retry is this run's own partial deletion, not your work:"
-    cont "  git -C $root worktree remove --force -- $abs   # unsandboxed"
+    cont "refusal on retry is this run's own partial deletion, not your work."
+    cont "A sandbox denial on a protected path is the usual cause; a retry"
+    cont "sandboxed fails the same way, so finish it unsandboxed:"
+    cont "  git -C $root worktree remove --force -- $abs"
   fi
   exit "$rc"
 fi

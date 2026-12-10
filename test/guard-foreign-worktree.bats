@@ -383,6 +383,22 @@ hook_layout_worktree() {
   [[ "$text" != *'`name:'* ]]
 }
 
+@test "a write into the main checkout does not offer EnterWorktree, and names the keep route" {
+  local text
+  text=$(reason "$HOOK" "$wt" "echo x > $repo/file.txt")
+  [[ "$text" == *'main checkout'* ]]
+  [[ "$text" == *'`ExitWorktree` with `action: keep`'* ]]
+  [[ "$text" == *"$REPO_ROOT/scripts/worktree-remove.sh"* ]]
+  [[ "$text" != *'Enter it instead'* ]]
+}
+
+@test "a denial never offers the env bypass to the agent" {
+  local text
+  text=$(reason "$HOOK" "$repo" "echo x > $wt/file.txt")
+  [[ "$text" != *WORKFLOW_SKILLS_ALLOW_FOREIGN_WRITE* ]]
+  [[ "$text" != *'anyway'* ]]
+}
+
 # stub_hook <resolver body> — a copy of the hook, and the parser it imports,
 # beside a stub resolver; prints the copy's path.
 stub_hook() {

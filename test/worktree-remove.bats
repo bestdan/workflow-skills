@@ -109,6 +109,135 @@ run_wr() {
   assert [ -f "$target/.claude/settings.json" ]
 }
 
+@test "a protected path the fixed list never named is still probed" {
+  target=$(wt derived)
+  echo '{}' >"$target/.claude/brand-new.json"
+  git -C "$target" add .claude/brand-new.json
+  git -C "$target" commit -qm "add brand-new"
+  printf '#!/bin/sh\ncase "$*" in *brand-new.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/derived/.claude/brand-new.json"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test "a gitignored file under a protected prefix is probed, since git deletes it silently" {
+  target=$(wt ignored)
+  echo '{}' >"$target/.claude/local-only.json"
+  common=$(git -C "$target" rev-parse --path-format=absolute --git-common-dir)
+  mkdir -p "$common/info"
+  echo '.claude/local-only.json' >>"$common/info/exclude"
+  printf '#!/bin/sh\ncase "$*" in *local-only.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/ignored/.claude/local-only.json"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test "a file inside a wholly ignored directory is probed, not just the directory" {
+  target=$(wt ignoreddir)
+  mkdir -p "$target/.claude/cache/sub"
+  echo '{}' >"$target/.claude/cache/sub/deep.json"
+  common=$(git -C "$target" rev-parse --path-format=absolute --git-common-dir)
+  mkdir -p "$common/info"
+  echo '.claude/cache/' >>"$common/info/exclude"
+  printf '#!/bin/sh\ncase "$*" in *deep.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/ignoreddir/.claude/cache/sub/deep.json"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test "a tracked symlink is probed as itself, never through to its target" {
+  target=$(wt symlinked)
+  outside="$TEST_TMPDIR/outside.json"
+  echo '{}' >"$outside"
+  touch -d '2001-01-01' "$outside" 2>/dev/null || touch -t 200101010000 "$outside"
+  before=$(ls -l "$outside")
+  ln -s "$outside" "$target/.claude/link.json"
+  git -C "$target" add .claude/link.json
+  git -C "$target" commit -qm "add link"
+  run_wr "$REPO" "$target"
+  assert_success
+  assert [ "$(ls -l "$outside")" = "$before" ]
+}
+
+@test "a dangling tracked symlink is still probed" {
+  target=$(wt dangling)
+  ln -s "$TEST_TMPDIR/nowhere.json" "$target/.claude/gone.json"
+  git -C "$target" add .claude/gone.json
+  git -C "$target" commit -qm "add dangling link"
+  printf '#!/bin/sh\ncase "$*" in *gone.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/dangling/.claude/gone.json"
+  assert [ ! -e "$TEST_TMPDIR/nowhere.json" ]
+}
+
+@test "a subdirectory under a protected prefix is probed, not only files inside it" {
+  target=$(wt subdir)
+  mkdir -p "$target/.claude/custom-dir"
+  echo '{}' >"$target/.claude/custom-dir/item.json"
+  git -C "$target" add .claude/custom-dir/item.json
+  git -C "$target" commit -qm "add custom-dir"
+  printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */custom-dir) exit 1;; esac; done\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/subdir/.claude/custom-dir"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test "a symlinked directory under a protected prefix is never descended into" {
+  target=$(wt linkdir)
+  outside_dir="$TEST_TMPDIR/outside-dir"
+  mkdir -p "$outside_dir"
+  echo '{}' >"$outside_dir/secret.json"
+  touch -d '2001-01-01' "$outside_dir/secret.json" 2>/dev/null || touch -t 200101010000 "$outside_dir/secret.json"
+  before=$(ls -l "$outside_dir/secret.json")
+  ln -s "$outside_dir" "$target/.claude/ext"
+  git -C "$target" add .claude/ext
+  git -C "$target" commit -qm "add dir symlink"
+  run_wr "$REPO" "$target"
+  assert_success
+  assert [ "$(ls -l "$outside_dir/secret.json")" = "$before" ]
+}
+
+@test "a non-ASCII file under a protected prefix is probed" {
+  target=$(wt unicode)
+  echo '{}' >"$target/.claude/café.json"
+  git -C "$target" add "$target/.claude/café.json"
+  git -C "$target" commit -qm "add unicode"
+  printf '#!/bin/sh\ncase "$*" in *café.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/unicode/.claude/café.json"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test ".claude/.cc-writes is probed even though it is untracked" {
+  target=$(wt ccwrites)
+  : >"$target/.claude/.cc-writes"
+  printf '#!/bin/sh\ncase "$*" in *.cc-writes*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/ccwrites/.claude/.cc-writes"
+  assert [ -f "$target/file.txt" ]
+}
+
 @test "an unwritable admin dir is refused before the checkout is deleted" {
   # The removal's other half lives in the main checkout. An unwritable admin dir
   # would let the checkout be deleted and leave its .git/worktrees entry
@@ -213,6 +342,7 @@ run_wr() {
   assert_failure
   assert_output --partial "could not remove"
   assert_output --partial "not your work"
+  assert_output --partial "finish it unsandboxed"
 }
 
 @test "a locked worktree fails intact, so the guidance must not fire" {
@@ -338,6 +468,15 @@ swt() {
   echo "$TEST_TMPDIR/$1"
 }
 
+@test "a forced removal prints one success line, not a warning ahead of the work" {
+  mk_sub_fixture
+  target=$(swt oneline populate)
+  run_wr "$SUBROOT" "$target"
+  assert_success
+  refute_output --partial "block a plain remove"
+  assert_output --partial "removed $target (forced past"
+}
+
 @test "an unpopulated submodule is removed normally" {
   # Not the failing case — git removes it, so the script must not treat "repo has
   # submodules" as the trigger.
@@ -354,7 +493,7 @@ swt() {
   run_wr "$SUBROOT" "$target"
   assert_success
   assert [ ! -e "$target" ]
-  assert_output --partial "forcing is safe"
+  assert_output --partial "forced past populated submodules: tree clean, no submodule stash"
   run git -C "$SUBROOT" worktree list --porcelain
   refute_output --partial "sub-clean"
 }
@@ -368,7 +507,7 @@ swt() {
   run_wr "$TEST_TMPDIR" "$target"
   assert_success
   assert [ ! -e "$target" ]
-  assert_output --partial "forcing is safe"
+  assert_output --partial "forced past populated submodules: tree clean, no submodule stash"
   run git -C "$SUBROOT" worktree list --porcelain
   refute_output --partial "sub-outsideforce"
 }

@@ -149,6 +149,108 @@ assert_denied() {
   assert_denied
   assert_output --partial "tester/unmerged could not be shown to have landed"
   assert_output --partial "no merged PR has it as head"
+  assert_output --partial "Next: Push the branch and merge its PR first"
+}
+
+@test "an unreachable gh names keeping and the manual removal" {
+  dir=$(make_worktree offline s1)
+  # The guard prints git's toplevel, which resolves macOS's /var -> /private/var.
+  top=$(cd "$dir" && pwd -P)
+  gh_says 1
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "could not reach"
+  assert_output --partial "Next: Keep the worktree, then run $REPO_ROOT/scripts/worktree-remove.sh $top where gh can reach GitHub (unsandboxed)."
+  refute_output --partial "reason="
+}
+
+@test "stderr ahead of the reason code still picks the tailored advice" {
+  dir=$(make_worktree noisy s1)
+  gh_says 1
+  real_git=$(command -v git)
+  # A git that writes a warning on the `worktree list` branch-remove.sh runs,
+  # unredirected, before it emits its reason code.
+  printf '#!/bin/sh\ncase "$*" in *"worktree list"*) echo "warning: noise" >&2 ;; esac\nexec %s "$@"\n' "$real_git" >"$BIN_DIR/git"
+  chmod +x "$BIN_DIR/git"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  # The noise must reach the guard, or this case is the plain unreachable one.
+  assert_output --partial "branch-remove.sh --check: warning: noise"
+  assert_output --partial "Next: Keep the worktree, then run"
+  refute_output --partial "reason="
+}
+
+@test "a tip behind its merged head says nothing is lost" {
+  dir=$(make_worktree behindtip s1)
+  top=$(cd "$dir" && pwd -P)
+  git -C "$REPO" commit -q --allow-empty -m later
+  gh_says 0 "$(git -C "$REPO" rev-parse main) main"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "Next: Nothing on the tip is unmerged: keep, run $REPO_ROOT/scripts/worktree-remove.sh $top"
+  refute_output --partial "reason="
+}
+
+@test "the BEHIND advice quotes a branch name the shell would split" {
+  # The create hook only makes plain names; a hand rename is how a branch with
+  # shell metacharacters reaches a stamped worktree.
+  dir=$(make_worktree oddname s1)
+  git -C "$dir" branch -m 'tester/odd(1)'
+  git -C "$REPO" commit -q --allow-empty -m later
+  gh_says 0 "$(git -C "$REPO" rev-parse main) main"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial 'git branch -D tester/odd\\(1\\)'
+}
+
+@test "a tip ahead of its merged head says to push and merge the extra commits" {
+  dir=$(make_worktree aheadtip s1)
+  base=$(git -C "$dir" rev-parse HEAD)
+  git -C "$dir" commit -q --allow-empty -m extra
+  gh_says 0 "$base main"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "Next: Push the extra commits"
+}
+
+@test "a diverged tip falls back to comparing by hand" {
+  dir=$(make_worktree divtip s1)
+  git -C "$dir" commit -q --allow-empty -m mine
+  git -C "$REPO" commit -q --allow-empty -m theirs
+  gh_says 0 "$(git -C "$REPO" rev-parse main) main"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "have DIVERGED"
+  assert_output --partial "Next: Compare the merged head with the tip"
+}
+
+@test "a merged head that is not local falls back to comparing by hand" {
+  dir=$(make_worktree farhead s1)
+  git -C "$dir" commit -q --allow-empty -m work
+  gh_says 0 "0000000000000000000000000000000000000001 main"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "Next: Compare the merged head with the tip"
+}
+
+@test "a tip merged into a parent branch says to wait for the parent" {
+  dir=$(make_worktree stacked s1)
+  gh_says 0 "$(git -C "$dir" rev-parse HEAD) feature/parent"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "Next: Wait for the parent PR to land"
+}
+
+@test "an unknown default branch says to set origin/HEAD, not to wait for a parent" {
+  dir=$(make_worktree nodefault s1)
+  git -C "$REPO" symbolic-ref --delete refs/remotes/origin/HEAD
+  git -C "$dir" commit -q --allow-empty -m work
+  printf '#!/bin/sh\ncase "$*" in *"repo view"*) exit 1;; esac\nprintf %%s "0000000000000000000000000000000000000000 main"\n' >"$BIN_DIR/gh"
+  chmod +x "$BIN_DIR/gh"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "Next: Point origin/HEAD at the default branch"
+  refute_output --partial "Wait for the parent PR"
 }
 
 @test "a clean tree whose tip merged into the default passes silently" {
