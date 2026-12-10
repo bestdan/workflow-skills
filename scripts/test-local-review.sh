@@ -1078,6 +1078,40 @@ try:
 finally:
     server.Handler.port, server.Handler.tailnet_hosts = _saved_port, _saved_hosts
 
+# A page published with `tailscale serve --https=<port> http://127.0.0.1:<port>`
+# (a local session, so no tailnet listener) sends this host's MagicDNS name as
+# its Origin, over https or http. Those submit; anything else still does not.
+_ts_st = ([server.ipaddress.ip_address("100.121.7.78"), server.ipaddress.ip_address("fd7a:115c:a1e0::2")],
+          "box.tail1.ts.net")
+check("serve_hosts: MagicDNS name, short name, then each address",
+      server.serve_hosts(_ts_st)
+      == ("box.tail1.ts.net", "box", "100.121.7.78", "[fd7a:115c:a1e0::2]"), server.serve_hosts(_ts_st))
+check("serve_hosts: none without Tailscale", server.serve_hosts(None) == ())
+check("tailscale_state: asks Tailscale when the tailnet is allowed",
+      server.tailscale_state(False, probe=lambda: _ts_st) == _ts_st)
+check("tailscale_state: --no-tailnet never asks, so no serve origins",
+      server.tailscale_state(True, probe=lambda: _ts_st) is None
+      and server.serve_hosts(server.tailscale_state(True, probe=lambda: _ts_st)) == ())
+_saved_serve = server.Handler.serve_hosts
+try:
+    server.Handler.port = 50250
+    server.Handler.tailnet_hosts = ()
+    server.Handler.serve_hosts = server.serve_hosts(_ts_st)
+    for o in ("https://box.tail1.ts.net:50250", "http://box.tail1.ts.net:50250",
+              "https://box:50250", "http://100.121.7.78:50250", "http://[fd7a:115c:a1e0::2]:50250"):
+        check(f"origin: tailscale serve origin allowed ({o})", server.Handler._origin_ok(_OriginProbe(o)))
+    for o in ("https://evil.example", "https://other.tail1.ts.net:50250",
+              "https://box.tail1.ts.net.evil.example:50250", "https://box.tail1.ts.net:443",
+              "https://box.tail1.ts.net:9000", "https://box.tail1.ts.net"):
+        check(f"origin: foreign origin still rejected under serve ({o})",
+              not server.Handler._origin_ok(_OriginProbe(o)))
+    server.Handler.serve_hosts = ()
+    check("origin: serve origin rejected when Tailscale is not running (or --no-tailnet)",
+          not server.Handler._origin_ok(_OriginProbe("https://box.tail1.ts.net:50250")))
+finally:
+    server.Handler.port, server.Handler.tailnet_hosts = _saved_port, _saved_hosts
+    server.Handler.serve_hosts = _saved_serve
+
 # -- full round trip: GET /, POST /submit, atomic $OUT, --once exits --------
 # (--out with --once: one-shot mode)
 out_fd, out_path = _tempfile.mkstemp(suffix=".json")

@@ -169,6 +169,22 @@ permanent fix: a `LocalForward` entry for the host in the user's own
 opens with no extra step. No `SSH:` lines means a local launch; nothing
 changes.
 
+**A local launch, with the reviewer on another device: publish the port with
+`tailscale serve` on the same port.** `review.localhost` opens only on this
+machine. To reach it from a phone or another computer on the tailnet, run
+`tailscale serve --bg --https=<port> http://127.0.0.1:<port>`, unsandboxed, or
+`--http=` when the tailnet has no HTTPS certificates. `<port>` is the port in
+`LOCAL_REVIEW_URL`. Any helper that wraps `tailscale serve` also works, as long
+as it keeps the tailnet port equal to the local one. Then hand the user
+`https://<host>.<tailnet>.ts.net:<port>/<token>/`, or `http://…` for an
+`--http=` share. The server reads this host's
+tailnet names from `tailscale status` at startup and accepts submits from them
+on the bound port, over http or https. A different tailnet port fails the way a
+mismatched tunnel does: the page renders and every submit is rejected. So does
+`--no-tailnet`, and so does Tailscale not running when the server started.
+When the review ends, stop the share with `tailscale serve --https=<port> off`
+(or `--http=`), because `--bg` shares survive a reboot.
+
 In threads mode the server shuts itself down when the user clicks Finish. The
 recorded PID is cleanup only for an abandoned session — one the user never
 finishes: `kill "$(cat <scratch>/lr_server.pid)"`.

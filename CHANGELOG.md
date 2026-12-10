@@ -4,6 +4,24 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.275.2] - 2026-12-10
+
+### Fixes
+
+- trial driver write errors and purge safety [#1809] (#1828) (fd76f502)
+
+## [2.275.1] - 2026-12-10
+
+### Fixes
+
+- accept submits through tailscale serve [N/A] (#1822) (17084769)
+
+## [2.275.0] - 2026-12-09
+
+### Features
+
+- wire the repo-access trial into co-review [#1768] (#1811) (0b571990)
+
 ## [2.274.0] - 2026-12-09
 
 ### Features
