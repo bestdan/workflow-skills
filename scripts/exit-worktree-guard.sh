@@ -105,17 +105,11 @@ fi
 
 root=$(dirname -- "$common")
 if ! raw=$("$script_dir/branch-remove.sh" --check --reason-code -- "$branch" "$root" 2>&1 >/dev/null); then
-  nl=$'\n'
-  code=""
-  why="$raw"
-  case "$raw" in
-    reason=*)
-      code=${raw%%"$nl"*}
-      code=${code#reason=}
-      why=${raw#*"$nl"}
-      [[ "$why" == "$raw" ]] && why=""
-      ;;
-  esac
+  # The code is the first `reason=` line wherever it falls: the interpreter
+  # (a setlocale warning) or an unredirected git call can write ahead of it.
+  # Only that one line leaves the prose.
+  code=$(awk '/^reason=/ { sub(/^reason=/, ""); print; exit }' <<<"$raw")
+  why=$(awk '!done && /^reason=/ { done = 1; next } { print }' <<<"$raw")
   why=$(tr '\n' ' ' <<<"$why" | sed 's/  */ /g; s/^ *//; s/ *$//; s/\.$//')
   case "$code" in
     gh_unreachable)

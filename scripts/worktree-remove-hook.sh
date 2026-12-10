@@ -20,8 +20,8 @@
 # and which Claude Code 2.1.300 reports as "could not remove it — kept at
 # <path>". An exit-0 keep read as "Exited and removed" (observed 2.1.260 and
 # for exit 0 since), so the exit code is the only signal the caller gets; every
-# keep also prints its reason, and adds the manual clear-up command only once
-# ownership is established.
+# keep also prints its reason, and keep() below decides whether the manual
+# clear-up command follows it.
 #
 # ExitWorktree's remove cannot check a hook-supplied worktree before
 # dispatching: a hook-based session records no start commit, so it refuses with
@@ -48,10 +48,13 @@ say() { printf 'worktree-remove: %s\n' "$1" >&2; }
 # "any non-zero exit code makes worktree removal fail if the directory still
 # exists afterward" (https://code.claude.com/docs/en/hooks, WorktreeRemove), and
 # only a non-zero exit lets ExitWorktree report "could not remove it" instead of
-# "removed". The reason comes first, then how to clear the tree by hand — but
-# only where clearing it is this session's call. The manual removal is exactly
-# what the ownership gate refuses for another session's tree, and for a path
-# this hook never created it is not advice at all.
+# "removed". The reason comes first, then how to clear the tree by hand, in
+# one of three forms. A tree this session owns gets the worktree-remove.sh
+# command. A tree another session may hold (no stamp, no session_id, a
+# different or `shared` owner) gets the same command with a warning to wait
+# until no other session is using it, since that removal is what the
+# ownership gate refuses to do on its own. A path this hook never created
+# (root unresolved, outside the root, not a linked worktree) gets no command.
 #   keep <reason> [own|others|none]   (default none: no command unless a caller
 #   has established whose tree it is)
 keep() {

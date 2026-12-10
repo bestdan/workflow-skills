@@ -162,6 +162,20 @@ assert_denied() {
   refute_output --partial "reason="
 }
 
+@test "stderr ahead of the reason code still picks the tailored advice" {
+  dir=$(make_worktree noisy s1)
+  gh_says 1
+  real_git=$(command -v git)
+  # A git that writes a warning on the `worktree list` branch-remove.sh runs,
+  # unredirected, before it emits its reason code.
+  printf '#!/bin/sh\ncase "$*" in *"worktree list"*) echo "warning: noise" >&2 ;; esac\nexec %s "$@"\n' "$real_git" >"$BIN_DIR/git"
+  chmod +x "$BIN_DIR/git"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "Next: Keep the worktree, then run"
+  refute_output --partial "reason="
+}
+
 @test "a tip behind its merged head says nothing is lost" {
   dir=$(make_worktree behindtip s1)
   git -C "$REPO" commit -q --allow-empty -m later

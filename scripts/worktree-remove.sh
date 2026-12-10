@@ -70,15 +70,25 @@ fi
 # worktree. Those paths are anchored per session, so only a probe from inside
 # this shell can tell — check them before deleting anything.
 if [ -n "$target" ]; then
-  # Mirrors the harness's sandbox deny roots (settings.json →
-  # sandbox.filesystem.deny, the worktree-anchored entries). That list is not
-  # queryable from a shell, so copying individual filenames drifts whenever a
-  # new protected file appears. Walking the four roots directly with `find -P`
+  # Covers the harness's sandbox deny set (settings.json →
+  # sandbox.filesystem.deny, the worktree-anchored entries). .claude, .mcp.json
+  # and .vscode are its roots; agents/ is walked whole as a superset of the
+  # denied agents/CLAUDE.md, so a protected file added there later is caught.
+  # The deny list is not queryable from a shell, so copying individual
+  # filenames drifts whenever a new protected file appears. Walking the roots
+  # directly with `find -P`
   # covers every file, subdirectory, and symlink (tracked, gitignored, or
   # untracked, including dangling symlinks) without quoting non-ASCII names,
   # collapsing ignored directories, or following symlinks outside the worktree.
   # `-c` ensures a race where an entry vanishes never creates a file; `-h`
   # probes a symlink itself rather than its target.
+  #
+  # The probe sets each entry's times to now, so a tree that survives (a later
+  # probe fails, or git refuses a dirty tree) keeps fresh atimes and mtimes
+  # under these roots; git does not count that as a change. It must stay "now":
+  # `touch -r "$p" "$p"` would preserve the times, but setting explicit times
+  # needs the file's owner where "now" needs only write access (utimensat(2)),
+  # so a writable file owned by another user would read as a sandbox denial.
   probe_roots=()
   for rel in .claude agents .mcp.json .vscode; do
     if [ -e "$target/$rel" ] || [ -L "$target/$rel" ]; then
@@ -94,7 +104,7 @@ if [ -n "$target" ]; then
         touch -c -- "$p" 2>/dev/null && continue
       fi
       err "cannot write $p — removing would strand a"
-      cont "half-deleted worktree, so nothing was touched. Re-run unsandboxed."
+      cont "half-deleted worktree, so nothing was removed. Re-run unsandboxed."
       exit 1
     done < <(find -P "${probe_roots[@]}" -print0 2>/dev/null)
   fi
