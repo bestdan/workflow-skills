@@ -152,7 +152,9 @@ def _align(
 ) -> dict[str, str]:
     """Each item's block: walking the rows in order, left to right, line an
     item up with its leftmost neighbour in the row before, unless that
-    crosses a line already drawn or a long edge's inner segment."""
+    crosses a line already drawn or a long edge's inner segment. There is
+    no fallback to the next neighbour: an item sits under its leftmost
+    blocker or under none, so a card never jumps to a lighter blocker."""
     pos = {k: i for row in rows for i, k in enumerate(row)}
     root = {k: k for row in rows for k in row}
     for row in rows[1:]:
