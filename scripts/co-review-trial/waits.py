@@ -107,6 +107,7 @@ class Wait:
     exclusive: int
     reconcile_at: int
     timeout: bool
+    timed_out: Tuple[str, ...] = ()  # the last finishers that timed out, sorted
 
 
 @dataclass(frozen=True)
@@ -155,6 +156,7 @@ def rank(finishes: List[Finish], prereqs_at: float) -> Wait:
         exclusive=exclusive,
         reconcile_at=max(prereqs, last_at),
         timeout=any(f.disposition == TIMED_OUT for f in tied),
+        timed_out=tuple(sorted(f.name for f in tied if f.disposition == TIMED_OUT)),
     )
 
 
@@ -266,7 +268,9 @@ class InputWaits:
 @dataclass
 class Side:
     inputs: Dict[str, InputWaits] = field(default_factory=dict)
-    timeouts: "Counter[str]" = field(default_factory=Counter)  # last finisher -> runs
+    timeouts: "Counter[str]" = field(
+        default_factory=Counter
+    )  # timed-out last finisher -> runs
     timeout_exclusive: List[int] = field(default_factory=list)
 
 
@@ -286,7 +290,7 @@ def _side(waits: List[Tuple[Wait, Tuple[str, ...]]]) -> Side:
     side = Side()
     for wait, inputs in waits:
         if wait.timeout:
-            side.timeouts.update(wait.last)
+            side.timeouts.update(wait.timed_out)
             side.timeout_exclusive.append(wait.exclusive)
             continue
         alone = wait.last[0] if len(wait.last) == 1 else None

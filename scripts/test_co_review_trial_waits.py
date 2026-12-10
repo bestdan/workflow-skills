@@ -116,6 +116,20 @@ class RankTests(unittest.TestCase):
         )
         self.assertTrue(w.timeout)
         self.assertEqual((w.gap, w.exclusive), (900, 900))
+        self.assertEqual(w.timed_out, ("agy",))
+
+    def test_tie_names_only_the_input_that_timed_out(self):
+        # agy timed out at 1000.2, codex ran at 1000.7: joint last in second
+        # 1000, a timeout wait, but only agy timed out.
+        w = tw.rank(
+            [Finish("claude", 100, "ran"), Finish("agy", 1000.2, "timed-out"),
+             Finish("codex", 1000.7, "ran")], 90,
+        )  # fmt: skip
+        self.assertEqual(w.last, ("agy", "codex"))
+        self.assertTrue(w.timeout)
+        self.assertEqual(w.timed_out, ("agy",))
+        s = tw._side([(w, ("agy", "claude", "codex"))])
+        self.assertEqual(dict(s.timeouts), {"agy": 1})
 
     def test_one_input_cannot_be_ranked(self):
         with self.assertRaises(ValueError):
