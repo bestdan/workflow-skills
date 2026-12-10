@@ -310,7 +310,8 @@ _READ_TURNS_WRITE = {
     ),
     "fd": ("-x", "-X", "--exec", "--exec-batch"),
     "rg": ("--pre", "--hostname-bin"),
-    "yq": ("-i", "--inplace", "--in-place"),
+    "yq": ("-i", "--inplace", "--in-place", "-s", "--split-exp"),
+    "file": ("-C", "--compile"),
     "tree": ("-o",),
     "less": ("-o", "-O", "--log-file", "--LOG-FILE"),
     "bat": ("--pager",),
@@ -505,7 +506,7 @@ def _reads_only(head: str | None, tokens: list[str], head_at: int) -> bool:
         args = tokens[head_at + 1 :]
         if head in _READ_OUTPUT_OPERAND:
             end = args.index("--") if "--" in args else len(args)
-            operands = [a for a in args[:end] if not a.startswith("-")]
+            operands = [a for a in args[:end] if a == "-" or a[:1] != "-"]
             return len(operands) + len(args[end + 1 :]) < 2
         return not any(_turns_write(head, a) for a in args)
     return False
@@ -542,9 +543,12 @@ def _writer_targets(head: str | None, tokens: list[str], head_at: int) -> list[s
     """The arguments a writer command writes, unresolved. Empty for any other.
 
     A copier writes only its destination: the `-t`/`--target-directory`
-    value, else its last operand. `install -d` and `rsync
-    --remove-source-files` change every operand. `dd` writes its `of=`. Every other writer, and an in-place editor,
-    writes every operand.
+    value (`cp` and `install`; rsync's `-t` is `--times`), else its last
+    operand. When an option follows the first operand, its value may be that
+    last token (`rsync -a src/ dst/ --exclude .git`), so every operand counts.
+    `install -d` and `rsync --remove-source-files` change every operand. `dd`
+    writes its `of=`. Every other writer, and an in-place editor, writes every
+    operand.
     """
     args = tokens[head_at + 1 :]
     operands = [t for t in args if not t.startswith("-")]
@@ -560,11 +564,15 @@ def _writer_targets(head: str | None, tokens: list[str], head_at: int) -> list[s
         head == "install" and ("-d" in args or "--directory" in args)
     ):
         return operands
-    for k, arg in enumerate(args):
-        if arg in ("-t", "--target-directory") and k + 1 < len(args):
-            return [args[k + 1]]
-        if arg.startswith("--target-directory="):
-            return [arg.split("=", 1)[1]]
+    if head in {"cp", "install"}:
+        for k, arg in enumerate(args):
+            if arg in ("-t", "--target-directory") and k + 1 < len(args):
+                return [args[k + 1]]
+            if arg.startswith("--target-directory="):
+                return [arg.split("=", 1)[1]]
+    first = next((k for k, a in enumerate(args) if not a.startswith("-")), None)
+    if first is not None and any(a.startswith("-") for a in args[first + 1 :]):
+        return operands
     return operands[-1:]
 
 
@@ -774,6 +782,18 @@ def _git_writes(sub: str, args: list[str]) -> bool:
     """Whether this git subcommand changes anything, given its arguments."""
     if sub in _MUTATING_GIT:
         return True
+    # Output files, graded as writes into the directory git runs in: they land
+    # there when relative, and `--output` truncates even a tracked file.
+    # `-o` writes only for `archive` (`grep -o` and `ls-files -o` read).
+    if any(a == "--output" or a.startswith("--output=") for a in args):
+        return True
+    if sub == "archive" and any(a.startswith("-o") for a in args):
+        return True
+    if sub == "format-patch":
+        return "--stdout" not in args
+    if sub == "bundle":
+        first = next((a for a in args if not a.startswith("-")), None)
+        return first == "create"
     if sub in _DUAL_READ_POSITIONALS:
         first = next((a for a in args if not a.startswith("-")), None)
         if first is None:

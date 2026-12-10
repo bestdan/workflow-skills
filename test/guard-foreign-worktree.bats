@@ -289,6 +289,26 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$repo" "ln $wt/file.txt /tmp/claude/hard"
   bash_case deny "$repo" "dd if=/tmp/claude/x of=$wt/x"
   bash_case deny "$repo" "mv $wt/file.txt /tmp/claude/x"
+  # An option after the destination may hide it, so every operand counts.
+  bash_case deny "$repo" "rsync -a /tmp/claude/dir/ $wt/dir/ --exclude .git"
+  bash_case deny "$repo" "cp /tmp/claude/x $wt/x -S .bak"
+  # rsync's `-t` is --times, not a target directory.
+  bash_case deny "$repo" "rsync -t /tmp/claude/x $wt/dir/"
+  bash_case allow "$repo" "rsync -t $wt/dir/ /tmp/claude/dir/"
+}
+
+# A git call that writes an output file writes where git runs, `-C` or cd.
+@test "git output files in a foreign worktree are denied" {
+  bash_case deny "$repo" "git -C $wt log --output=x -1"
+  bash_case deny "$repo" "cd $wt && git log --output=x -1"
+  bash_case deny "$repo" "git -C $wt format-patch -1"
+  bash_case deny "$repo" "git -C $wt archive -o x.tar HEAD"
+  bash_case deny "$repo" "git -C $wt bundle create x HEAD"
+  bash_case allow "$repo" "git -C $wt format-patch --stdout -1"
+  bash_case allow "$repo" "git -C $wt archive HEAD"
+  bash_case allow "$repo" "git -C $wt bundle verify x"
+  bash_case allow "$repo" "git -C $wt ls-files -o && git -C $wt grep -o x"
+  bash_case allow "$repo" "git -C $wt diff --output-indicator-new=+"
 }
 
 # A body is data to the command reading it: a note that mentions a worktree,
@@ -358,6 +378,12 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$repo" "cd $wt && less -o out.txt file.txt"
   bash_case deny "$repo" "cd $wt && bat --pager ./x file.txt"
   bash_case deny "$repo" "cd $wt && uniq -- -in -out"
+  bash_case deny "$repo" "cd $wt && uniq - out.txt"
+  bash_case deny "$repo" "cd $wt && xxd - out.hex"
+  bash_case deny "$repo" "cd $wt && less -O out.txt file.txt"
+  bash_case deny "$repo" "cd $wt && rg --pr ./x pattern"
+  bash_case deny "$repo" "cd $wt && yq -s .a f.yml"
+  bash_case deny "$repo" "cd $wt && file -C -m magic"
   bash_case deny "$repo" "cd $wt && find -- . -delete"
   # A value-taking flag's value counts as an operand: refused on purpose.
   bash_case deny "$repo" "cd $wt && uniq -f 1 file.txt"
