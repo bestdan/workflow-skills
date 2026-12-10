@@ -70,7 +70,7 @@ def parse_ref(ref, repo):
     if not match:
         raise SplitError(f"{ref!r} is not an issue reference")
     named = match.group("repo")
-    if named and named != repo:
+    if named and named.lower() != repo.lower():
         raise SplitError(f"{ref!r} is not an issue in {repo}")
     return int(match.group("number"))
 
@@ -88,7 +88,7 @@ def read_issue(repo, issue):
     )
     if not isinstance(payload, dict) or "id" not in payload:
         raise SystemExit(f"reading {repo}#{issue}: response carried no `id`")
-    if payload.get("pull_request"):
+    if "pull_request" in payload:
         raise SystemExit(f"{repo}#{issue} is a pull request, not an issue")
     return payload
 

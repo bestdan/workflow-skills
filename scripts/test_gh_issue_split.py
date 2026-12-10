@@ -198,6 +198,24 @@ class LinkTests(Base):
         self.assertEqual(code, 2)
 
 
+class RefTests(Base):
+    def test_repo_prefix_matches_case_insensitively(self):
+        self.assertEqual(gh_issue_split.parse_ref("BestDan/Scratch#41", REPO), 41)
+
+    def test_pull_request_is_refused(self):
+        class PullRequestRepo(FakeRepo):
+            def run_gh(self, args, stdin=None):
+                code, out, err = super().run_gh(args, stdin)
+                if args == ["api", f"repos/{REPO}/issues/40"]:
+                    out = json.dumps({**json.loads(out), "pull_request": {}})
+                return code, out, err
+
+        self.use(PullRequestRepo({40: 1}))
+        with self.assertRaises(SystemExit) as ctx:
+            gh_issue_split.inspect(REPO, 40)
+        self.assertIn("is a pull request", str(ctx.exception))
+
+
 class InspectTests(Base):
     def test_reports_edges_and_rollup_count(self):
         self.use(

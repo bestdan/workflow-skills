@@ -1,8 +1,8 @@
 # break-down-task on the `gh-issue` handler
 
-The source task is a GitHub issue `#N`. The analysis is the skill's own (shear points, slice budget, confidence gate); only the reads and writes differ. The source becomes a **parent rollup**: it stays open, the components are filed as its **sub-issues**, and the blocker graph moves onto the components. That is the shape `/promote-tasks` already recognises and skips (`commands/handlers/gh-issue-promote.md` step 3a), so the parent never reaches an automation queue as work.
+The source task is a GitHub issue `#N`. The analysis is the skill's own (shear points, slice budget, confidence gate); only the reads and writes differ. The source becomes a **parent rollup**: it stays open, the components are filed as its **sub-issues**, the issues waiting on it move onto the components, and its own blockers are copied to them. That is the shape `/promote-tasks` already recognises and skips (`commands/handlers/gh-issue-promote.md` step 3a), so the parent never reaches an automation queue as work.
 
-Every script below lives in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/`; if that path does not resolve, Glob `**/handlers/assets/<name>`. `<repo>` comes from `task-config-resolve.py repo` (exit `4` → relay its stderr and stop). Writes go through `gh api` POST/DELETE, which the local sandbox guard blocks, so run the `--apply` calls unsandboxed.
+Every script below lives in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/`; if that path does not resolve, Glob `**/handlers/assets/<name>`. `<repo>` comes from `task-config-resolve.py repo` (exit `4` → relay its stderr and stop). Writes go through `gh api` POST/PATCH/DELETE, which the local sandbox guard blocks, so run the `--apply` calls unsandboxed.
 
 ## 1. Read the source
 
@@ -13,7 +13,7 @@ gh issue view <N> --repo "<repo>" --json number,title,body,labels,milestone,stat
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/gh-issue-split.py" inspect --repo "<repo>" --issue <N>
 ```
 
-Stop, naming the reason, when `state` is `closed`, or when `sub_issues` is above `0`: the issue is already a parent rollup, the gh-issue counterpart of an epic file, and is never broken down again. Also stop when `gh issue list --repo "<repo>" --state open --search '"Split from #<N>" in:body'` finds anything: an earlier split filed those components and failed before linking them, so list them for the user rather than filing duplicates. Read the body whole as you would a task card. Its `est:` label is the size that triggered this. Entries in `inspect`'s `foreign` are dependencies in another repo: no edge is drawn for them, so name them in the report.
+Stop, naming the reason, when `state` is `closed`, or when `sub_issues` is above `0`: the issue is already a parent rollup, the gh-issue counterpart of an epic file, and is never broken down again. Also stop when `gh issue list --repo "<repo>" --state open --search '"Split from #<N>" in:body'` finds an issue whose body holds the exact line `Split from #<N>.`: an earlier split filed it and failed before linking it, so list those issues for the user rather than filing duplicates. Ignore hits that only mention the phrase. When `inspect` fails on the `sub_issues` read, say that GitHub's sub-issues feature is not available on `<repo>` and stop: this path needs it. Read the body whole as you would a task card. Its `est:` label is the size that triggered this. Entries in `inspect`'s `foreign` are dependencies in another repo: no edge is drawn for them, so name them in the report.
 
 ## 2. HIGH confidence: file, link, rewire
 
@@ -38,4 +38,4 @@ Present the breakdown first, as the repo-pr path does. Then, in this order:
 
 ## 3. LOW confidence: leave it for a human
 
-File nothing. Restamp `#N` with `gh-issue-state.py --labels "status:1_needs_refinement,auto:human-review-needed[,<its prio: label>][,<its est: label>]" --apply`. List its current `prio:` and `est:` labels there, because the write replaces all four managed namespaces. Then comment the partial proposal on it under an `## Open Questions` heading: the candidate slices, where you got stuck, and what a human must decide. Report what blocks a confident split.
+File nothing. Restamp `#N` with `gh-issue-state.py --repo "<repo>" --issue <N> --labels "status:1_needs_refinement,auto:human-review-needed[,<its prio: label>][,<its est: label>]" --apply`. List its current `prio:` and `est:` labels there, because the write replaces all four managed namespaces. Then comment the partial proposal on it under an `## Open Questions` heading: the candidate slices, where you got stuck, and what a human must decide. Report what blocks a confident split.
