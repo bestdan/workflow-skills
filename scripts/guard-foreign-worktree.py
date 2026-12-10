@@ -296,17 +296,30 @@ _READS = {
 # `system()`, or a program read from a file with `awk -f`).
 #
 # Flags that turn one of the reads above into a writer or a runner of other
-# commands. A two-character flag also counts inside a short-option cluster
-# (`sort -uo out`), see `_reads_only`.
+# commands. A two-character flag also counts anywhere in a short-option
+# cluster (`sort -uo out`, `sort -uoout`), and a `--` flag also counts
+# abbreviated (`sort --outp=x`), see `_reads_only`.
 _READ_TURNS_WRITE = {
     "find": ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fls"),
-    "sort": ("-o", "--output"),
+    "sort": (
+        "-o",
+        "--output",
+        "-T",
+        "--temporary-directory",
+        "--compress-program",
+    ),
     "fd": ("-x", "-X", "--exec", "--exec-batch"),
-    "rg": ("--pre",),
-    "yq": ("-i", "--inplace"),
+    "rg": ("--pre", "--hostname-bin"),
+    "yq": ("-i", "--inplace", "--in-place"),
     "tree": ("-o",),
+    "less": ("-o", "-O", "--log-file", "--LOG-FILE"),
+    "bat": ("--pager",),
 }
-# Reads that write their second operand when given one (`uniq in out`).
+# Reads that write their second operand when given one (`uniq in out`). A
+# value-taking flag's value is counted as an operand too (`uniq -f 1 in`), so
+# that read is refused: the over-refusal is kept on purpose, since a table of
+# value-taking flags is one more place a permissive error could hide. The
+# attached form (`uniq -f1 in`) passes. Every token after `--` is an operand.
 _READ_OUTPUT_OPERAND = {"uniq", "xxd"}
 
 # Shells. Running one on a script file is a program run like any other; fed a
@@ -491,16 +504,38 @@ def _reads_only(head: str | None, tokens: list[str], head_at: int) -> bool:
     if head in _READS:
         args = tokens[head_at + 1 :]
         if head in _READ_OUTPUT_OPERAND:
-            return len([a for a in args if not a.startswith("-")]) < 2
-        bad = _READ_TURNS_WRITE.get(head, ())
-        letters = {f[1] for f in bad if len(f) == 2}
-        for a in args:
-            if bad and a.startswith(bad):
-                return False
-            if re.fullmatch(r"-[A-Za-z]+", a) and letters & set(a[1:]):
-                return False
-        return True
+            end = args.index("--") if "--" in args else len(args)
+            operands = [a for a in args[:end] if not a.startswith("-")]
+            return len(operands) + len(args[end + 1 :]) < 2
+        return not any(_turns_write(head, a) for a in args)
     return False
+
+
+def _turns_write(head: str, arg: str) -> bool:
+    """Whether ``arg`` is one of ``head``'s `_READ_TURNS_WRITE` flags.
+
+    A `--` flag matches exactly, with an `=value`, or abbreviated as getopt
+    allows (`--outp`), but never as a prefix of a longer name (`rg --pretty`
+    is not `--pre`). A two-character flag matches anywhere in a single-dash
+    token, attached value included (`-uoout.txt`), so an unrelated cluster
+    holding the letter (`fd -etxt`) is refused too. A longer single-dash flag
+    (`find -fprint`) matches as a prefix, which covers `-fprintf`. Tokens
+    after `--` are still checked: `find -- . -delete` still deletes.
+    """
+    bad = _READ_TURNS_WRITE.get(head, ())
+    if not bad or arg == "--":
+        return False
+    if arg.startswith("--"):
+        name = arg.split("=", 1)[0]
+        return len(name) > 2 and any(
+            f.startswith("--") and f.startswith(name) for f in bad
+        )
+    if not arg.startswith("-"):
+        return False
+    letters = {f[1] for f in bad if len(f) == 2}
+    if letters & set(arg[1:]):
+        return True
+    return any(arg.startswith(f) for f in bad if len(f) > 2 and f[1] != "-")
 
 
 def _writer_targets(head: str | None, tokens: list[str], head_at: int) -> list[str]:
@@ -570,7 +605,11 @@ def _code_in_command(cmd: str, cwd: str) -> bool:
     this command writes, by redirect or `tee`, that an interpreter then runs or
     reads on stdin (`cat > s.py <<'PY' … PY` then `python3 s.py`), or that a
     shell or `source` runs, or that is run by its own path (`bash s.sh`,
-    `./s.sh`).
+    `./s.sh`). Known gaps: a written file renamed or copied before it runs
+    (`mv s.sh t.sh; bash t.sh`), code read back through a substitution (`bash
+    -c "$(cat s.sh)"`), and any script written in one Bash call and run in the
+    next. Tracking `cp`/`mv` destinations would close the first, at the cost
+    of refusing `cp a.sh b.sh && bash b.sh <foreign path>`.
     """
     heredoc = "<<" in cmd
     cmd = cmd.replace("\\\n", " ")  # join line continuations, as bash does

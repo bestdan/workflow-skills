@@ -323,6 +323,9 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case allow "$repo" "cd $wt"
   bash_case allow "$repo" "pushd $wt && cat file.txt"
   bash_case allow "$repo" "cd $wt && sort -u file.txt && uniq file.txt && fd -H x"
+  bash_case allow "$repo" "cd $wt && sort -k1 file.txt && uniq -f1 file.txt"
+  bash_case allow "$repo" "cd $wt && rg --pretty pattern && rg --pre-glob '*.gz' pattern"
+  bash_case allow "$repo" "cd $wt && bat --paging=never file.txt && less -R file.txt"
 }
 
 @test "a write or an unknown program after a cd into a foreign worktree is denied" {
@@ -346,6 +349,18 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$repo" "cd $wt && xxd file.txt out.hex"
   bash_case deny "$repo" "cd $wt && sed -n 'w out' file.txt"
   bash_case deny "$repo" "cd $wt && awk -f prog.awk file.txt"
+  bash_case deny "$repo" "cd $wt && sed -n p file.txt"
+  bash_case deny "$repo" "cd $wt && sort -uoout.txt file.txt"
+  bash_case deny "$repo" "cd $wt && sort --outp=out.txt file.txt"
+  bash_case deny "$repo" "cd $wt && sort -T . file.txt"
+  bash_case deny "$repo" "cd $wt && sort --compress-program=./x file.txt"
+  bash_case deny "$repo" "cd $wt && fd . -Hx./evil"
+  bash_case deny "$repo" "cd $wt && less -o out.txt file.txt"
+  bash_case deny "$repo" "cd $wt && bat --pager ./x file.txt"
+  bash_case deny "$repo" "cd $wt && uniq -- -in -out"
+  bash_case deny "$repo" "cd $wt && find -- . -delete"
+  # A value-taking flag's value counts as an operand: refused on purpose.
+  bash_case deny "$repo" "cd $wt && uniq -f 1 file.txt"
   bash_case deny "$repo" "cd ../wt && git commit -m x"
   bash_case deny "$repo" "cd $wt && python3 -c 'print(1)'"
   bash_case deny "$repo" "cd $wt && uv sync"
