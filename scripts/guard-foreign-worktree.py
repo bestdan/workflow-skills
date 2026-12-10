@@ -65,6 +65,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 
@@ -630,9 +631,9 @@ def _write_targets(cmd: str, cwd: str):
                 yield _real(resolved), REACH
 
 
-RESOLVER = os.path.join(
-    os.path.dirname(os.path.realpath(__file__)), "worktree-name-for.sh"
-)
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+RESOLVER = os.path.join(SCRIPT_DIR, "worktree-name-for.sh")
+WORKTREE_REMOVE = os.path.join(SCRIPT_DIR, "worktree-remove.sh")
 
 # The resolver only ever prints a name scripts/lib/worktree-name.sh accepts.
 # This only keeps an unexpected stdout (a stray line, a stub) out of the reason.
@@ -662,15 +663,29 @@ def _name_for(holder: str, cwd: str) -> str | None:
 
 def _is_main_checkout(holder: str) -> bool:
     """Whether ``holder`` is the repo's main working tree, not a linked one."""
-    git_dir = _git(holder, "rev-parse", "--path-format=absolute", "--git-dir")
-    common = _git(holder, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return bool(git_dir) and git_dir == common
+    out = _git(
+        holder, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"
+    )
+    if not out:
+        return False
+    parts = out.splitlines()
+    return len(parts) == 2 and bool(parts[0]) and parts[0] == parts[1]
 
 
-def _route(holder: str, name: str | None) -> str:
+def _route(holder: str, name: str | None, *, is_main: bool = False) -> str:
     # The ExitWorktree step is conditional in the prose, as in
     # guard-enter-by-path.py: outside a worktree it is a no-op that still
     # reports is_error (#1001), and no hook input says which case applies.
+    if is_main:
+        # EnterWorktree refuses the main working tree as "not a linked
+        # worktree", so offering it sends the agent into a second refusal.
+        return (
+            f"  - {holder} is the main checkout, which `EnterWorktree` cannot enter. "
+            "If this session is in a worktree, call `ExitWorktree` with `action: keep`: "
+            "that returns the session to the main checkout, and the command can then "
+            "run from there. For a worktree teardown, run "
+            f"`{shlex.quote(WORKTREE_REMOVE)} <path>` from the main checkout instead.\n"
+        )
     if name:
         return (
             f"  - Enter it instead: `EnterWorktree` with `name: {name}` hands it back "
@@ -679,16 +694,6 @@ def _route(holder: str, name: str | None) -> str:
             "outside a worktree it is a no-op that reports an error. "
             f"Then call `EnterWorktree` with `name: {name}`.\n"
         )
-    if _is_main_checkout(holder):
-        # EnterWorktree refuses the main working tree as "not a linked
-        # worktree", so offering it sends the agent into a second refusal.
-        return (
-            f"  - {holder} is the main checkout, which `EnterWorktree` cannot enter. "
-            "If this session is in a worktree, call `ExitWorktree` with `action: keep`: "
-            "that returns the session to the main checkout, and the command can then "
-            "run from there. For a worktree teardown, run "
-            "`scripts/worktree-remove.sh <path>` from the main checkout instead.\n"
-        )
     return (
         f"  - Enter it instead: `EnterWorktree` with `path: {holder}`, or re-run from "
         "inside it. Entering by `path` raises an approval prompt that no allow rule "
@@ -696,11 +701,13 @@ def _route(holder: str, name: str | None) -> str:
     )
 
 
-def _reason(target: str, holder: str, name: str | None) -> str:
+def _reason(
+    target: str, holder: str, name: str | None, *, is_main: bool = False
+) -> str:
     return (
         f"{holder} is a worktree this session has not entered, and this command writes "
         f"into it ({target}).\n\n"
-        f"{_route(holder, name)}"
+        f"{_route(holder, name, is_main=is_main)}"
         "  - Which `EnterWorktree` call reaches which worktree, and why: the "
         "`worktree-entry` skill.\n"
         "  - Do not reach in with `git -C <path>`, `cd <path> && …`, or an absolute path. "
@@ -751,13 +758,15 @@ def _emit(payload: dict) -> None:
 
 
 def _deny(target: str, holder: str, cwd: str) -> None:
+    is_main = _is_main_checkout(holder)
+    name = None if is_main else _name_for(holder, cwd)
     _emit(
         {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
                 "permissionDecisionReason": _reason(
-                    target, holder, _name_for(holder, cwd)
+                    target, holder, name, is_main=is_main
                 ),
             }
         }

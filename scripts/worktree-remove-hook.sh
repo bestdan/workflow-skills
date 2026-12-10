@@ -20,7 +20,8 @@
 # and which Claude Code 2.1.300 reports as "could not remove it — kept at
 # <path>". An exit-0 keep read as "Exited and removed" (observed 2.1.260 and
 # for exit 0 since), so the exit code is the only signal the caller gets; every
-# refusal also prints its reason and the manual clear-up command.
+# keep also prints its reason, and adds the manual clear-up command only once
+# ownership is established.
 #
 # ExitWorktree's remove cannot check a hook-supplied worktree before
 # dispatching: a hook-based session records no start commit, so it refuses with
@@ -56,10 +57,15 @@ say() { printf 'worktree-remove: %s\n' "$1" >&2; }
 keep() {
   local clear
   say "$1"
-  clear="$(printf '%q' "$script_dir/worktree-remove.sh") $(printf '%q' "$path")"
   case "${2:-none}" in
-    own) say "the worktree was NOT removed. To clear it, run from outside it: $clear" ;;
-    others) say "the worktree was NOT removed. Clear it only once no other session is using it: $clear" ;;
+    own)
+      clear="$(printf '%q' "$script_dir/worktree-remove.sh") $(printf '%q' "$path")"
+      say "the worktree was NOT removed. To clear it, run from outside it: $clear"
+      ;;
+    others)
+      clear="$(printf '%q' "$script_dir/worktree-remove.sh") $(printf '%q' "$path")"
+      say "the worktree was NOT removed. Clear it only once no other session is using it: $clear"
+      ;;
     *) say "the worktree was NOT removed." ;;
   esac
   exit 1
@@ -111,26 +117,13 @@ if [[ -z "$gitdir" || -z "$common" || "$gitdir" == "$common" ]]; then
   keep "keeping $path — not a linked worktree" none
 fi
 
-# Whose tree this is decides how the two gates below word a keep, though the
-# ownership gate itself runs last: a tree another session may hold must not be
-# offered to this one for manual removal.
-owner_file="$gitdir/claude-session-owner"
-owner=$(cat -- "$owner_file" 2>/dev/null) || true
-whose=others
-[[ -n "$session" && "$owner" == "$session" ]] && whose=own
-
-# worktree-create-hook.sh names the directory and the branch together. A branch
-# that no longer matches means someone re-pointed the checkout, and this hook
-# has no business guessing what they meant.
-prefix=$(cd -- "$real" && "$script_dir/worktree-config.sh" prefix) || {
-  keep "keeping $path — the branch prefix could not be resolved" "$whose"
-}
-expected="$prefix$(basename -- "$real")"
-branch=$(git -C "$real" symbolic-ref --quiet --short HEAD 2>/dev/null) || true
-if [[ "$branch" != "$expected" ]]; then
-  keep "keeping $path — on ${branch:-a detached HEAD}, not $expected" "$whose"
-fi
-
+# --- ownership gate --------------------------------------------------------
+# Check ownership BEFORE the prefix/branch gates so the three phases are
+# monotonic: unmanaged paths (above) get no removal command, trees another
+# session may hold (here) are always refused on ownership with the
+# wait-for-other-sessions wording, and the branch/prefix gates below only ever
+# run on a worktree this session is proven to own.
+#
 # The collision this closes: worktree-create-hook.sh deliberately hands an
 # existing worktree back rather than refusing a re-used name, so two sessions
 # can share one checkout, and one session's exit would delete the other's live
@@ -139,6 +132,8 @@ fi
 # the sticky `shared`, which matches nothing here, and a hand-back of an
 # unmarked worktree leaves it unmarked. So the three keeps below cover every
 # shared tree, and a worktree predating this scheme is kept as well.
+owner_file="$gitdir/claude-session-owner"
+owner=$(cat -- "$owner_file" 2>/dev/null) || true
 if [[ -z "$owner" ]]; then
   keep "keeping $path — no session owner recorded, so it predates this hook" others
 fi
@@ -150,6 +145,20 @@ if [[ -z "$session" ]]; then
 fi
 if [[ "$owner" != "$session" ]]; then
   keep "keeping $path — owned by session $owner, not $session" others
+fi
+
+# --- owned-worktree invariants ---------------------------------------------
+# This session is the sole owner; offering the manual clear command on a keep
+# here is safe. worktree-create-hook.sh names the directory and the branch
+# together — a branch that no longer matches means someone re-pointed the
+# checkout, and this hook has no business guessing what they meant.
+prefix=$(cd -- "$real" && "$script_dir/worktree-config.sh" prefix) || {
+  keep "keeping $path — the branch prefix could not be resolved" own
+}
+expected="$prefix$(basename -- "$real")"
+branch=$(git -C "$real" symbolic-ref --quiet --short HEAD 2>/dev/null) || true
+if [[ "$branch" != "$expected" ]]; then
+  keep "keeping $path — on ${branch:-a detached HEAD}, not $expected" own
 fi
 
 # --- teardown --------------------------------------------------------------

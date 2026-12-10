@@ -158,7 +158,8 @@ assert_denied() {
   run_guard "$dir" s1 "$DISCARD"
   assert_denied
   assert_output --partial "could not reach"
-  assert_output --partial "Next: Keep the worktree, then run worktree-remove.sh"
+  assert_output --partial "Next: Keep the worktree, then run $REPO_ROOT/scripts/worktree-remove.sh $dir where gh can reach GitHub (unsandboxed)."
+  refute_output --partial "reason="
 }
 
 @test "a tip behind its merged head says nothing is lost" {
@@ -167,7 +168,8 @@ assert_denied() {
   gh_says 0 "$(git -C "$REPO" rev-parse main) main"
   run_guard "$dir" s1 "$DISCARD"
   assert_denied
-  assert_output --partial "Next: Nothing on the tip is unmerged"
+  assert_output --partial "Next: Nothing on the tip is unmerged: keep, run $REPO_ROOT/scripts/worktree-remove.sh $dir"
+  refute_output --partial "reason="
 }
 
 @test "the BEHIND advice quotes a branch name the shell would split" {
@@ -190,6 +192,17 @@ assert_denied() {
   run_guard "$dir" s1 "$DISCARD"
   assert_denied
   assert_output --partial "Next: Push the extra commits"
+}
+
+@test "a diverged tip falls back to comparing by hand" {
+  dir=$(make_worktree divtip s1)
+  git -C "$dir" commit -q --allow-empty -m mine
+  git -C "$REPO" commit -q --allow-empty -m theirs
+  gh_says 0 "$(git -C "$REPO" rev-parse main) main"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "have DIVERGED"
+  assert_output --partial "Next: Compare the merged head with the tip"
 }
 
 @test "a merged head that is not local falls back to comparing by hand" {

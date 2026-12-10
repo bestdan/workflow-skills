@@ -182,6 +182,50 @@ run_wr() {
   assert [ ! -e "$TEST_TMPDIR/nowhere.json" ]
 }
 
+@test "a subdirectory under a protected prefix is probed, not only files inside it" {
+  target=$(wt subdir)
+  mkdir -p "$target/.claude/custom-dir"
+  echo '{}' >"$target/.claude/custom-dir/item.json"
+  git -C "$target" add .claude/custom-dir/item.json
+  git -C "$target" commit -qm "add custom-dir"
+  printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */custom-dir) exit 1;; esac; done\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/subdir/.claude/custom-dir"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test "a symlinked directory under a protected prefix is never descended into" {
+  target=$(wt linkdir)
+  outside_dir="$TEST_TMPDIR/outside-dir"
+  mkdir -p "$outside_dir"
+  echo '{}' >"$outside_dir/secret.json"
+  touch -d '2001-01-01' "$outside_dir/secret.json" 2>/dev/null || touch -t 200101010000 "$outside_dir/secret.json"
+  before=$(ls -l "$outside_dir/secret.json")
+  ln -s "$outside_dir" "$target/.claude/ext"
+  git -C "$target" add .claude/ext
+  git -C "$target" commit -qm "add dir symlink"
+  run_wr "$REPO" "$target"
+  assert_success
+  assert [ "$(ls -l "$outside_dir/secret.json")" = "$before" ]
+}
+
+@test "a non-ASCII file under a protected prefix is probed" {
+  target=$(wt unicode)
+  echo '{}' >"$target/.claude/café.json"
+  git -C "$target" add "$target/.claude/café.json"
+  git -C "$target" commit -qm "add unicode"
+  printf '#!/bin/sh\ncase "$*" in *café.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/unicode/.claude/café.json"
+  assert [ -f "$target/file.txt" ]
+}
+
 @test ".claude/.cc-writes is probed even though it is untracked" {
   target=$(wt ccwrites)
   : >"$target/.claude/.cc-writes"

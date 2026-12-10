@@ -2,7 +2,7 @@
 # Delete a local branch once a merged PR proves it is spent, and clear the
 # [branch "..."] stanza that outlives it.
 #
-#   scripts/branch-remove.sh [--check] <branch> [root]
+#   scripts/branch-remove.sh [--check] [--reason-code] <branch> [root]
 #
 #   exit 0   deleted (or the branch was already gone and its stanza was cleared)
 #   exit 3   kept, with the reason on stderr
@@ -13,6 +13,9 @@
 # is no such branch (an unborn one included). It skips the
 # checked-out refusal, because its caller (exit-worktree-guard.sh) asks about the
 # branch of the worktree it is about to let go, which is checked out by design.
+# `--reason-code` prefixes stderr refusals with a machine-readable `reason=<code>`
+# line so callers like exit-worktree-guard.sh dispatch on a closed code set
+# instead of scraping English prose.
 #
 # `root` defaults to the repo containing the cwd; a caller that has already torn
 # down a worktree passes its own pinned root, because by then the cwd may be a
@@ -45,10 +48,25 @@ cont() { printf '    %s\n' "$1" >&2; }
 err() { printf ' !! %s\n' "$1" >&2; }
 
 check=
-if [ "${1-}" = --check ]; then
-  check=1
-  shift
-fi
+reason_code=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check)
+      check=1
+      shift
+      ;;
+    --reason-code)
+      reason_code=1
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *) break ;;
+  esac
+done
+emit_code() { [ -z "$reason_code" ] || printf 'reason=%s\n' "$1" >&2; }
 # Under --check nothing is kept or deleted, and the stderr becomes a deny reason
 # a model reads, so the delete advice is left out and the refusal is not "kept".
 kept="kept branch"
@@ -118,11 +136,13 @@ if ! git -C "$root" show-ref --quiet --verify "refs/heads/$branch"; then
       say "branch $branch was already gone — cleared the [branch] stanza it left"
       exit 0
     fi
+    emit_code stanza_denied
     warn "branch $branch is already gone, but its [branch] stanza"
     cont "could not be cleared — the sandbox denies that write. Unsandboxed:"
     cont "  git -C $root config --remove-section branch.$branch"
     exit 3
   fi
+  emit_code no_branch
   err "no branch named $branch in $root"
   exit 64
 fi
@@ -137,6 +157,7 @@ held=$(git -C "$root" worktree list --porcelain | awk -v b="branch refs/heads/$b
   /^worktree / { path = substr($0, 10) }
   $0 == b { print path; exit }')
 if [ -n "$held" ] && [ -z "$check" ]; then
+  emit_code checked_out
   warn "kept branch $branch — it is checked out at $held,"
   cont "so nothing can delete it. Switch away, or remove that worktree, first."
   exit 3
@@ -159,6 +180,7 @@ finish() { # check-reason delete-reason
   # and is the only question that answers the first.
   git -C "$root" branch -D -- "$branch" >/dev/null 2>&1
   if git -C "$root" show-ref --quiet --verify "refs/heads/$branch"; then
+    emit_code delete_failed
     warn "kept branch $branch — $2, but the delete"
     cont "did not take:"
     cont "  git -C $root branch -D $branch"
@@ -263,6 +285,7 @@ gh_rc=$?
 # `length` query could, would report a definite "not merged" as a gh that could
 # not be reached.
 if [ "$gh_rc" -ne 0 ]; then
+  emit_code gh_unreachable
   warn "$kept $branch — could not reach gh to check whether it"
   cont "merged (no network sandboxed, or no auth)."
   fix "Delete it yourself once you know:"
@@ -270,6 +293,7 @@ if [ "$gh_rc" -ne 0 ]; then
   exit 3
 fi
 if [ -z "$merged" ]; then
+  emit_code no_merged_pr
   warn "$kept $branch — no merged PR has it as head"
   exit 3
 fi
@@ -285,6 +309,7 @@ if [ -z "$default" ]; then
   default=$(cd "$root" 2>/dev/null && gh repo view --json defaultBranchRef --jq .defaultBranchRef.name 2>/dev/null)
 fi
 if [ -z "$default" ]; then
+  emit_code unknown_default
   warn "$kept $branch — could not tell which branch is the"
   cont "default, and without it a PR merged into a parent branch reads the same as one"
   cont "merged into the default. Point the ref at it and retry:"
@@ -315,6 +340,7 @@ if ! grep -Fqx "$tip" <<<"$oids"; then
   # wait is the answer.
   parent=$(awk -v d="$default" -v t="$tip" '$2 != d && $1 == t { print $2; exit }' <<<"$merged")
   if [ -n "$parent" ]; then
+    emit_code merged_into_parent
     warn "$kept $branch — its PR merged into $parent, not"
     cont "$default (per $default_src), so the work has not reached $default."
     fix "Once $parent lands:"
@@ -330,23 +356,47 @@ if ! grep -Fqx "$tip" <<<"$oids"; then
   # is local and an ancestor of the tip makes `git log <head>..<tip>` list
   # exactly what -D would discard, and one that is not local points at the
   # other two shapes.
-  # Direction, when a merged head is local to ask about: behind means the tip is
-  # an ancestor of the merged head, so -D discards nothing a PR did not merge.
+  # Direction, when any merged head is local to ask about. Check every local
+  # OID rather than stopping at the first, so gh's PR ordering never hides a
+  # stricter match when a branch name had more than one merged PR:
+  #   1. BEHIND any merged head: every commit on it is already in that PR.
+  #   2. AHEAD of merged head(s): pick the closest ancestor (fewest unmerged commits).
+  #   3. DIVERGED from a local merged head.
+  #   4. No merged head is local: no direction line.
+  dir_code="different_commit"
   direction=""
+  behind_oid=""
+  ahead_oid=""
+  ahead_min=""
+  diverged_oid=""
   for oid in $oids; do
     git -C "$root" cat-file -e "$oid^{commit}" 2>/dev/null || continue
     if git -C "$root" merge-base --is-ancestor "$tip" "$oid" 2>/dev/null; then
-      direction="this tip is BEHIND merged head $oid: every commit on it is already in that PR"
+      behind_oid="$oid"
+      break
     elif git -C "$root" merge-base --is-ancestor "$oid" "$tip" 2>/dev/null; then
       n=$(git -C "$root" rev-list --count "$oid..$tip" 2>/dev/null)
-      direction="this tip is AHEAD of merged head $oid by ${n:-some} commit(s) no PR merged"
-    else
-      direction="this tip and merged head $oid have DIVERGED"
+      if [ -z "$ahead_oid" ] || { [ -n "$n" ] && { [ -z "$ahead_min" ] || [ "$n" -lt "$ahead_min" ]; }; }; then
+        ahead_oid="$oid"
+        ahead_min="$n"
+      fi
+    elif [ -z "$diverged_oid" ]; then
+      diverged_oid="$oid"
     fi
-    break
   done
+  if [ -n "$behind_oid" ]; then
+    dir_code="tip_behind"
+    direction="this tip is BEHIND merged head $behind_oid: every commit on it is already in that PR"
+  elif [ -n "$ahead_oid" ]; then
+    dir_code="tip_ahead"
+    direction="this tip is AHEAD of merged head $ahead_oid by ${ahead_min:-some} commit(s) no PR merged"
+  elif [ -n "$diverged_oid" ]; then
+    dir_code="tip_diverged"
+    direction="this tip and merged head $diverged_oid have DIVERGED"
+  fi
   merged_heads=$(paste -sd' ' - <<<"$oids")
   merged_heads=${merged_heads:-none into $default}
+  emit_code "$dir_code"
   warn "$kept $branch — a PR with this name merged, but at a"
   cont "different commit than this tip: the branch gained commits after the merge,"
   cont "the PR was rebased or updated elsewhere, or the name was reused. Either way"

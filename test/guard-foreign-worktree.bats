@@ -388,7 +388,7 @@ hook_layout_worktree() {
   text=$(reason "$HOOK" "$wt" "echo x > $repo/file.txt")
   [[ "$text" == *'main checkout'* ]]
   [[ "$text" == *'`ExitWorktree` with `action: keep`'* ]]
-  [[ "$text" == *'worktree-remove.sh'* ]]
+  [[ "$text" == *"$REPO_ROOT/scripts/worktree-remove.sh"* ]]
   [[ "$text" != *'Enter it instead'* ]]
 }
 

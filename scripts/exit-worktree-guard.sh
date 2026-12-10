@@ -7,11 +7,11 @@
 # worktree worktree-create-hook.sh makes with "Could not verify worktree state",
 # because a hook-based session records no start commit, so the flag is the only
 # way through, and it skips the harness check entirely (#980). Passing it becomes
-# a reflex. Behind it, worktree-remove.sh still refuses a dirty tree, which
-# Claude Code 2.1.300 reports only as "could not remove it — kept at <path>",
-# and the remove hook's ownership keeps exit 0, so ExitWorktree reports those
-# as "removed". This hook runs the checks the teardown reference asks for before
-# the flag, and denies with the reason where the model can read it.
+# a reflex. Behind it, worktree-remove.sh and worktree-remove-hook.sh still
+# refuse a dirty tree or unowned checkout, which Claude Code 2.1.300 reports
+# only as "could not remove it — kept at <path>" (older versions reported exit-0
+# keeps as "removed"). This hook runs the checks the teardown reference asks for
+# before the flag, and denies with the reason where the model can read it.
 #
 # Why here and not in input rewriting: the refusal is the tool's input
 # validation, which runs before any PreToolUse hook, so a hook cannot add the
@@ -85,7 +85,8 @@ if [[ -z "$owner" || -z "$session" || "$owner" != "$session" ]]; then
   exit 0
 fi
 
-keep="Use ExitWorktree with action \"keep\" instead; a kept worktree costs one scripts/worktree-remove.sh later."
+clear="$(printf '%q' "$script_dir/worktree-remove.sh") $(printf '%q' "$top")"
+keep="Use ExitWorktree with action \"keep\" instead; a kept worktree costs one $clear later."
 
 # Captured on its own rather than piped: under pipefail a failed status would
 # abort the script, and a hook that dies passes the call it was meant to stop.
@@ -103,18 +104,44 @@ if [[ -z "$branch" ]]; then
 fi
 
 root=$(dirname -- "$common")
-if ! why=$("$script_dir/branch-remove.sh" --check "$branch" "$root" 2>&1 >/dev/null); then
+if ! raw=$("$script_dir/branch-remove.sh" --check --reason-code -- "$branch" "$root" 2>&1 >/dev/null); then
+  nl=$'\n'
+  code=""
+  why="$raw"
+  case "$raw" in
+    reason=*)
+      code=${raw%%"$nl"*}
+      code=${code#reason=}
+      why=${raw#*"$nl"}
+      [[ "$why" == "$raw" ]] && why=""
+      ;;
+  esac
   why=$(tr '\n' ' ' <<<"$why" | sed 's/  */ /g; s/^ *//; s/ *$//; s/\.$//')
-  case "$why" in
-    *"could not reach"*) next="Keep the worktree, then run worktree-remove.sh <path> where gh can reach GitHub (unsandboxed)." ;;
-    *"no merged PR"*) next="Push the branch and merge its PR first (an open PR is not enough), or keep." ;;
-    *"tip is BEHIND"*) next="Nothing on the tip is unmerged: keep, run worktree-remove.sh <path>, then git branch -D $(printf '%q' "$branch") from the main checkout is safe." ;;
-    *"tip is AHEAD"*) next="Push the extra commits and merge them in a PR, or keep." ;;
-    *"different commit"*) next="Compare the merged head with the tip, push or merge what is missing, or keep." ;;
-    # Before "merged into": this refusal's own text says "merged into" twice.
-    *"could not tell which branch"*) next="Point origin/HEAD at the default branch (git remote set-head origin -a, unsandboxed, in the main checkout) and retry, or keep." ;;
-    *"merged into"*) next="Wait for the parent PR to land, or keep." ;;
-    *) next="Land the branch's PR on the default branch, or keep." ;;
+  case "$code" in
+    gh_unreachable)
+      next="Keep the worktree, then run $clear where gh can reach GitHub (unsandboxed)."
+      ;;
+    no_merged_pr)
+      next="Push the branch and merge its PR first (an open PR is not enough), or keep."
+      ;;
+    tip_behind)
+      next="Nothing on the tip is unmerged: keep, run $clear, then git branch -D $(printf '%q' "$branch") from the main checkout is safe."
+      ;;
+    tip_ahead)
+      next="Push the extra commits and merge them in a PR, or keep."
+      ;;
+    tip_diverged | different_commit)
+      next="Compare the merged head with the tip, push or merge what is missing, or keep."
+      ;;
+    unknown_default)
+      next="Point origin/HEAD at the default branch (git remote set-head origin -a, unsandboxed, in the main checkout) and retry, or keep."
+      ;;
+    merged_into_parent)
+      next="Wait for the parent PR to land, or keep."
+      ;;
+    *)
+      next="Land the branch's PR on the default branch, or keep."
+      ;;
   esac
   deny "discard_changes refused: branch $branch could not be shown to have landed on the default branch. branch-remove.sh --check: $why. Next: $next $keep"
 fi

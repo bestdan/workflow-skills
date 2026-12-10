@@ -94,14 +94,24 @@ owner_file_of() {
   assert_output --partial "run from outside it: $REPO_ROOT/scripts/worktree-remove.sh $dir"
 }
 
-@test "a re-pointed tree another session owns is not offered for manual removal" {
+@test "a re-pointed tree another session owns is refused on ownership, not offered for manual removal" {
   dir=$(make_worktree keep-repointed session-1)
   git -C "$dir" checkout -q -b tester/elsewhere
   run_remove "$dir" session-2
   assert_failure
-  assert_output --partial "not tester/keep-repointed"
+  assert_output --partial "owned by session session-1"
   assert_output --partial "only once no other session is using it"
   refute_output --partial "run from outside it"
+}
+
+@test "a keep when the worktree root cannot be resolved offers no removal command" {
+  dir=$(make_worktree badroot session-1)
+  WORKFLOW_SKILLS_WORKTREE_ROOT="relative/not-absolute" run_remove "$dir" session-1
+  assert_failure
+  assert_output --partial "root could not be resolved"
+  assert_output --partial "was NOT removed"
+  refute_output --partial "worktree-remove.sh"
+  assert [ -d "$dir" ]
 }
 
 @test "a keep of another session's tree says to wait for that session" {
