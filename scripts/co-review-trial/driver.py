@@ -947,7 +947,8 @@ def submit(
             # A marker left saying "started" is the deadline wait this path
             # exists to avoid. With none, appendix fails at once and submit
             # can be run again; that retry appends the not_enrolled rows a
-            # second time, which costs less than a 35-minute stall.
+            # second time, which costs less than waiting out the grading
+            # deadline.
             try:
                 marker.unlink()
             except OSError:

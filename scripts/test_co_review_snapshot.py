@@ -1013,6 +1013,7 @@ class Exports(Fixture):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(json.loads(p.stdout)["result"], want)
         self.assertEqual(self.snap("purge-capture", "--capture", "stray").returncode, 1)
+        self.assertEqual(self.snap("purge-capture", "--capture", "../x").returncode, 2)
 
     def test_an_unreadable_capture_is_listed_and_the_sweep_goes_on(self) -> None:
         old = self.fake_capture({"a": b"a"}, created_at="2026-11-01T00:00:00Z")
@@ -1024,7 +1025,6 @@ class Exports(Fixture):
         self.assertEqual(out["purged"], [old])
         self.assertEqual([e["capture"] for e in out["errors"]], [bad.name])
         self.assertTrue(bad.is_dir())
-        self.assertEqual(self.snap("purge-capture", "--capture", "../x").returncode, 2)
 
 
 if __name__ == "__main__":
