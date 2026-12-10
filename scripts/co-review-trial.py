@@ -133,7 +133,11 @@ working directory, an environment or a remote URL from its caller.
   empty when every diff child left output. `graded_at` is when the grader
   exited, and null on a missing or no-input row. Nothing inside a co-review
   run reads R, `grade` included: it is the trial's half of the ledger
-  firewall. Only the owner-run `audit`, `recover` and `purge` read it.
+  firewall. Only the owner-run `audit`, `recover` and `purge` read it, and
+  co-review-ledger-sync.py, which pushes it and the grading manifests,
+  redacted through an allowlist (no `reason`, finding text, `file`, `line`
+  or appendix rows), to trial/<host>.jsonl in the shared ledger repo; the
+  record shapes are in dev_docs/designs/2026-10-18-co-review-ledger-sync.md.
   Before any grader starts, `grade` writes the grading record,
   T/gradings/<grading_id>/ (State records, below). Stdout is one line
   {"grading_id", "seed", "order": [{"packet", "target"}], "runs":
