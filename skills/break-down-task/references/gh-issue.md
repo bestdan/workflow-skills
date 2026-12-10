@@ -13,13 +13,21 @@ gh issue view <N> --repo "<repo>" --json number,title,body,labels,milestone,stat
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/gh-issue-split.py" inspect --repo "<repo>" --issue <N>
 ```
 
-Stop, naming the reason, when `state` is `closed`, or when `sub_issues` is above `0`: the issue is already a parent rollup, the gh-issue counterpart of an epic file, and is never broken down again. Also stop when `gh issue list --repo "<repo>" --state open --search '"Split from #<N>" in:body'` finds an issue whose body holds the exact line `Split from #<N>.`: an earlier split filed it and failed before linking it, so list those issues for the user rather than filing duplicates. Ignore hits that only mention the phrase. When `inspect` fails on the `sub_issues` read, say that GitHub's sub-issues feature is not available on `<repo>` and stop: this path needs it. Read the body whole as you would a task card. Its `est:` label is the size that triggered this. Entries in `inspect`'s `foreign` are dependencies in another repo: no edge is drawn for them, so name them in the report.
+Then look for components an earlier split filed:
+
+```bash
+gh issue list --repo "<repo>" --state open --limit 200 --json number,title,body --search '"Split from #<N>" in:body'
+```
+
+Count only hits whose body holds the exact line `Split from #<N>.`; ignore those that merely mention the phrase.
+
+Stop, naming the reason, when `state` is `closed`, when `sub_issues` is above `0`, or when that search counts any hit. With `sub_issues` at `0`, the issue has never been split: a hit means an earlier split filed components and failed before linking them. With `sub_issues` above `0`, the issue is already a parent rollup, the gh-issue counterpart of an epic file, and is never broken down again; a hit that is not among its sub-issues means that earlier split stopped partway, so its edges and the parent's restamp may be missing too. Either way, list the hits for the user rather than filing duplicates. When `inspect` fails on the `sub_issues` read, say that GitHub's sub-issues feature is not available on `<repo>` and stop: this path needs it. Read the body whole as you would a task card. Its `est:` label is the size that triggered this. Entries in `inspect`'s `foreign` are dependencies in another repo: no edge is drawn for them, so name them in the report.
 
 ## 2. HIGH confidence: file, link, rewire
 
 Present the breakdown first, as the repo-pr path does. Then, in this order:
 
-1. **File each component in topological order** through `commands/handlers/gh-issue.md` steps 2–5. Each one carries its own `title`, a body with `## Context` (including `Split from #<N>.`), `## Task` and `## Acceptance Criteria`, and the slice's own `size`. Give step 4's `encode` only `--estimate <size>`, then add the source's `prio:` label (from `inspect`'s `labels`) to the `gh-issue-state.py --labels` write beside `encode`'s output: `encode` takes a symbolic priority, and the source carries only the label. Pass in-breakdown blockers as **issue references** (`#<n>` of a component already filed), so step 2's footer reads `Blocked by: #<n>`. When the source has a milestone, add `--milestone "<title>"` to step 4's `gh issue create`. Record each new number.
+1. **File each component in topological order** through `commands/handlers/gh-issue.md` steps 2–5. Each one carries its own `title`, a body with `## Context` (holding the line `Split from #<N>.` on its own, which the search above matches), `## Task` and `## Acceptance Criteria`, and the slice's own `size`. Give step 4's `encode` only `--estimate <size>`, then add the source's `prio:` label (from `inspect`'s `labels`) to the `gh-issue-state.py --labels` write beside `encode`'s output: `encode` takes a symbolic priority, and the source carries only the label. Pass in-breakdown blockers as **issue references** (`#<n>` of a component already filed), so step 2's footer reads `Blocked by: #<n>`. When the source has a milestone, add `--milestone "<title>"` to step 4's `gh issue create`. Record each new number.
 2. **Link them as sub-issues of `#N`:**
 
    ```bash

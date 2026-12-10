@@ -217,6 +217,14 @@ class RefTests(Base):
 
 
 class InspectTests(Base):
+    def test_issue_with_no_edges_or_sub_issues(self):
+        self.use(FakeRepo({40: 1}))
+        data = gh_issue_split.inspect(REPO, 40)
+        self.assertEqual(data["blocked_by"], [])
+        self.assertEqual(data["blocking"], [])
+        self.assertEqual(data["foreign"], [])
+        self.assertEqual(data["sub_issues"], 0)
+
     def test_reports_edges_and_rollup_count(self):
         self.use(
             FakeRepo(

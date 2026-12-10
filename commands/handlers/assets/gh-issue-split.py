@@ -15,7 +15,7 @@ covers:
   the parent rollup `gh-issue-rollups.py` already recognises and
   `/promote-tasks` already skips.
 
-Measured facts this relies on (GitHub REST docs, "REST API endpoints for
+Documented behaviour this relies on (GitHub REST docs, "REST API endpoints for
 sub-issues", read 2026-12-10):
 
 - **The POST body carries `sub_issue_id`, a database id — not an issue number.**
@@ -27,7 +27,8 @@ sub-issues", read 2026-12-10):
   check reads it with `--paginate --slurp`; a bare read would miss a link past
   page one and try to add it twice.
 - **An issue has at most one parent.** Adding a child that already has a
-  different parent returns 422 unless `replace_parent` is sent. This script
+  different parent returns 422 unless `replace_parent` is sent (documented,
+  not yet seen against a live repo). This script
   never sends it: moving an issue out from under another parent is a human's
   call, so a 422 is recorded in `refused` and the batch continues.
 
