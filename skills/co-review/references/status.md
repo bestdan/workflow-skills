@@ -45,8 +45,8 @@ a reviewer not configured or not installed, a `GATE: skip`, a
 (an auth, policy or entitlement error in the output), a host-managed reviewer skipped before launch ([routes.md](routes.md)), an untrusted custom command, or a bot that was not
 requested (`AWAIT_REVIEW: not-requested`). A skip costs nothing by itself, but
 it does not count towards the two. **A failure** is a reviewer that was
-dispatched and did not finish: it timed out (a CLI reviewer at its 15-minute
-bound, a bot at its 20-minute one), or `classify` printed
+dispatched and did not finish: it timed out (a CLI or host-managed reviewer at its
+15-minute bound, a bot at its 20-minute one), or `classify` printed
 `DISPOSITION: failed class=error` (except `reason=no output` from a dispatch whose output holds the input lock's `skip this reviewer` line, which is a skip), or `DISPOSITION: stale` once its dispatch had finished. Any failure makes the status `failure`, even when two others ran.
 
 This is a status rule only. The ledger still records a `class=auth`
