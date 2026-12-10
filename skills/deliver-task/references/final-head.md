@@ -42,8 +42,10 @@ unverified. The PR body is left as it was.
 nearest reviewed head (the set is in the script's docstring). That is the code
 where an unread fix costs most, so the two-round bound gives way once: run
 **one** more co-review round on the PR, naming those paths as its focus, and
-apply only its `(blocking)` fixes. Then re-run the check. Whatever it says
-next stands; a third round never earns a fourth. `GUARDED: unknown` means no
+apply only its `(blocking)` fixes. Then re-run the check. If that round pushed
+a fix, expect exit `3` again: co-review never carries a pass past an applied
+`(blocking)` fix. Whatever it says next stands; a third round never earns a
+fourth. `GUARDED: unknown` means no
 reviewed head is an ancestor of this one, or the clone lacks a commit, so the
 guard question has no answer. It earns no extra round; name it in the
 hand-off's **For you** item as unverified guard coverage.

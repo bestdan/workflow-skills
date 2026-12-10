@@ -26,8 +26,11 @@ Output, one fact per line:
   HEAD: not reviewed sha=<sha> last_reviewed=<sha|none>
   MARKER: final head not reviewed: <sha>
   GUARDED: <path>      (a guard or hook file among the unreviewed changes:
-                        GUARDED_GLOBS, or a script hooks/hooks.json wires in)
-  GUARDED: unknown     (no reviewed head is an ancestor of this one, or the
+                        GUARDED_GLOBS, or a script hooks/hooks.json wires in.
+                        Code those scripts load, such as bash_command.py, is
+                        not followed: a change only there gets the MARKER
+                        but no GUARDED line)
+  GUARDED: unknown    (no reviewed head is an ancestor of this one, or the
                         local clone lacks a commit needed to diff)
 
 Exit 0: reviewed. Exit 3: not reviewed. Exit 1: a gh failure, so no verdict;
