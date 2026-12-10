@@ -17,8 +17,10 @@
 # tests built on that fake grader,
 # scripts/test_co_review_trial_driver.py, the driver subcommands (candidates,
 # start, wait-diff, submit, appendix) against stubbed children and a fake
-# store, and scripts/test_co_review_trial_analysis.py, the trial statistics in
-# co-review-trial/analysis.py.
+# store, scripts/test_co_review_trial_analysis.py, the trial statistics in
+# co-review-trial/analysis.py, and scripts/test_co_review_trial_records.py,
+# the per-pair records co-review-trial/records.py builds from the store and
+# the synced trial files, and co-review-stats.py --trial's report.
 #
 # Run directly: bash scripts/test-co-review-trial.sh
 set -uo pipefail
@@ -34,4 +36,5 @@ python3 "$ROOT/scripts/test_co_review_trial_verify.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_accounting.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_driver.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_analysis.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_records.py" || rc=1
 exit "$rc"

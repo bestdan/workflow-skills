@@ -69,7 +69,36 @@ are skipped (with their findings) and counted in the footer, as are
 unparseable lines.
 
 The repo-access trial's statistics live in co-review-trial/analysis.py, loaded
-here as `trial_analysis`.
+here as `trial_analysis`, and its per-pair records are built by
+co-review-trial/records.py, loaded as `trial_records`.
+
+The trial report (owner-run; never from inside a review):
+  uv run scripts/co-review-stats.py --trial repo-access [--reviewer codex|agy]
+                                    [--safety-look]
+
+It reads the reservation store (a live fetch, as co-review-trial.py `audit`
+does) and every host's synced trial/<host>.jsonl, which
+co-review-ledger-sync.py --pull leaves in the shared clone; records.py's
+docstring says how a grade is credited to a reviewer and an arm. Each
+reviewer is reported separately, over every enrolled pair:
+
+  accounting   pairs enrolled, analysed and missing (by arm and reason), and
+               non-terminal children. A pair with a missing arm is left out
+               of the estimates, and its reviewer's decision is withheld.
+  estimates    shown only once the reviewer's enrolled pairs reach the
+               protocol's allocation.target_pairs: the design allows no
+               interim efficacy look. Per arm: assignments, grades, wrong,
+               high, wrong share, high per assignment, failures and failure
+               rate; repo − diff with the pair bootstrap's 95% intervals
+               (and Newcombe's paired score interval for failures); the
+               failure table and reasons; and the decision.
+
+--safety-look prints only the one safety look at the first 50 enrolled
+pairs, and refuses (exit 1) for a reviewer while fewer than 50 pairs are
+enrolled or any of their children is non-terminal. Exit 2 when the store or
+a trial file cannot be read. --trial-dir, --store-dir (a local copy of the
+store, pairs/<trial_version>/<reviewer>.jsonl) and --protocol override the
+inputs, for tests.
 """
 
 from __future__ import annotations
@@ -91,22 +120,31 @@ BASE = "claude"
 DASH = "—"
 Key = Tuple[str, str]
 
+
 # Loaded by path: the directory name has a hyphen. Registered in sys.modules
 # because dataclasses resolve a class's module through it, and an existing
 # registration is reused so a caller that already loaded the module shares its
 # classes with this one.
-_TRIAL_ANALYSIS_NAME = "co_review_trial_analysis"
-if _TRIAL_ANALYSIS_NAME in sys.modules:
-    trial_analysis = sys.modules[_TRIAL_ANALYSIS_NAME]
-else:
-    _TRIAL_ANALYSIS_SPEC = importlib.util.spec_from_file_location(
-        _TRIAL_ANALYSIS_NAME,
-        Path(__file__).resolve().parent / "co-review-trial" / "analysis.py",
+def _trial_module(name: str, filename: str) -> Any:
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(
+        name, Path(__file__).resolve().parent / "co-review-trial" / filename
     )
-    assert _TRIAL_ANALYSIS_SPEC is not None and _TRIAL_ANALYSIS_SPEC.loader is not None
-    trial_analysis = importlib.util.module_from_spec(_TRIAL_ANALYSIS_SPEC)
-    sys.modules[_TRIAL_ANALYSIS_NAME] = trial_analysis
-    _TRIAL_ANALYSIS_SPEC.loader.exec_module(trial_analysis)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+trial_analysis = _trial_module("co_review_trial_analysis", "analysis.py")
+trial_records = _trial_module("co_review_trial_records", "records.py")
+TRIAL_PROTOCOLS = {
+    "repo-access": Path(__file__).resolve().parent
+    / "co-review-trial"
+    / "repo-access-v1.json"
+}
 
 
 def pct(num: int, den: int) -> Optional[float]:
@@ -416,6 +454,249 @@ def render(rows, n_runs: int, stats, weights: Dict[str, float] = WEIGHTS) -> str
     return "\n".join(lines)
 
 
+# --- the repo-access trial report ----------------------------------------------
+
+
+class TrialInputError(Exception):
+    """The trial's protocol, store or synced files could not be read."""
+
+
+def pp(value: Any) -> str:
+    """A proportion or difference as percentage points, one decimal."""
+    return DASH if value is None else f"{float(value) * 100:+.1f}"
+
+
+def share(value: Any) -> str:
+    return DASH if value is None else f"{float(value) * 100:.1f}%"
+
+
+def per(value: Any) -> str:
+    return DASH if value is None else f"{float(value):.3f}"
+
+
+def signed(value: Any) -> str:
+    return DASH if value is None else f"{float(value):+.3f}"
+
+
+def interval(lower: Any, upper: Any, fmt: Any) -> str:
+    if lower is None or upper is None:
+        return "undefined"
+    return f"[{fmt(lower)}, {fmt(upper)}]"
+
+
+def table_lines(table: List[List[str]]) -> List[str]:
+    widths = [max(len(row[i]) for row in table) for i in range(len(table[0]))]
+    lines = []
+    for i, row in enumerate(table):
+        cells = [row[0].ljust(widths[0])] + [
+            c.rjust(w) for c, w in zip(row[1:], widths[1:])
+        ]
+        lines.append("  ".join(cells).rstrip())
+        if i == 0:
+            lines.append("  ".join("-" * w for w in widths))
+    return lines
+
+
+def load_trial(
+    protocol: Path, trial_dir: Path, store_dir: Optional[Path], reviewers: List[str]
+) -> Tuple[Dict[str, Any], Dict[str, Any], Any]:
+    """(protocol, {reviewer: ReviewerRecords}, TrialFiles)."""
+    try:
+        proto = json.loads(protocol.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise TrialInputError(f"{protocol}: {exc}")
+    tv = proto.get("trial_version") if isinstance(proto, dict) else None
+    if not isinstance(tv, str):
+        raise TrialInputError(f"{protocol}: no trial_version")
+    tr = trial_records
+    try:
+        if store_dir is not None:
+            pairs = tr.store_pairs_from_dir(store_dir, tv, reviewers)
+        else:
+            remote = (proto.get("reservation_store") or {}).get("remote")
+            if not isinstance(remote, str) or not remote:
+                raise TrialInputError(
+                    "the protocol has no reservation_store.remote, so there is "
+                    "no store to read"
+                )
+            pairs = tr.store_pairs_from_remote(remote, tv, reviewers, tr.STATE_ROOT)
+        files = tr.read_trial_files(trial_dir)
+        folded = tr.fold_grades(files.grades, tv)
+        manifests, bad = tr.index_manifests(files.manifests, tv)
+        files.skipped += folded.skipped + bad
+        records = tr.build(pairs, folded, manifests, tr.terminal_dispositions())
+    except tr.RecordsError as exc:
+        raise TrialInputError(str(exc))
+    return proto, records, files
+
+
+def missing_line(rec: Any) -> str:
+    if not rec.missing_pairs:
+        return "missing data: none"
+    parts = []
+    for arm in trial_records.ARMS:
+        reasons = sorted((r, n) for (a, r), n in rec.missing.items() if a == arm)
+        if reasons:
+            parts.append(f"{arm}: " + ", ".join(f"{r} {n}" for r, n in reasons))
+    return f"missing data: {rec.missing_pairs} pair(s) ({'; '.join(parts)})"
+
+
+def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
+    an = trial_analysis
+    pairs = [an.pair_from_dict(p) for p in rec.analysed]
+    nonterminal = sum(
+        1 for p in rec.all_pairs for arm in an.ARMS if not p[arm]["terminal"]
+    )
+    lines = [
+        f"repo-access trial ({tv}): {rec.reviewer}",
+        f"enrolled {rec.enrolled} of {DASH if target is None else target} pairs; "
+        f"analysed {len(pairs)}; non-terminal children {nonterminal}",
+        missing_line(rec),
+    ]
+    if target is None or rec.enrolled < target:
+        lines.append(
+            "estimates withheld until the target is enrolled: the protocol allows "
+            "no interim efficacy look."
+        )
+        return lines
+
+    report = an.reviewer_report(rec.reviewer, pairs)
+    decision = report.decision
+    if rec.missing_pairs:
+        decision = an.decide(
+            report.bootstrap.primary,
+            report.bootstrap.useful_yield,
+            report.point.failure_rate,
+            True,
+        )
+    table = [
+        ["arm", "assignments", "grades", "wrong", "high", "wrong share",
+         "high/assignment", "failures", "failure rate"],
+    ]  # fmt: skip
+    for m in (report.diff, report.repo):
+        table.append([
+            m.arm, str(m.assignments), str(m.grades), str(m.wrong), str(m.high),
+            share(m.primary), per(m.useful_yield), str(m.failures),
+            share(m.failure_rate),
+        ])  # fmt: skip
+    lines += [""] + table_lines(table)
+    boot = report.bootstrap
+    ci = report.failure_interval
+    contrast = [
+        ["repo − diff", "point", "95% interval"],
+        ["wrong share (pp)", pp(report.point.primary),
+         interval(boot.primary.lower, boot.primary.upper, pp)],
+        ["high/assignment", signed(report.point.useful_yield),
+         interval(boot.useful_yield.lower, boot.useful_yield.upper, signed)],
+        ["failure rate (pp)", pp(report.point.failure_rate),
+         interval(boot.failure_rate.lower, boot.failure_rate.upper, pp)],
+        ["failure rate, Newcombe (pp)", pp(report.point.failure_rate),
+         DASH if ci is None else interval(ci[0], ci[1], pp)],
+    ]  # fmt: skip
+    lines += [""] + table_lines(contrast)
+    f = report.failures
+    lines += [
+        f"intervals: pair bootstrap, {boot.draws} draws, seed {boot.seed}, "
+        "nearest-rank percentiles",
+        "",
+        f"failures by pair: neither {f.neither}, diff only {f.diff_only}, "
+        f"repo only {f.repo_only}, both {f.both}",
+    ]
+    for m in (report.diff, report.repo):
+        for (outcome, reason), n in sorted(m.failure_reasons.items()):
+            lines.append(f"  {m.arm}  {outcome}  {reason}: {n}")
+    verdict = decision.verdict
+    if decision.classification:
+        verdict += f" ({decision.classification})"
+    lines += ["", f"decision: {verdict}"]
+    lines += [f"  {reason}" for reason in decision.reasons]
+    return lines
+
+
+def render_safety(rec: Any, tv: str) -> Tuple[List[str], bool]:
+    """(lines, refused)."""
+    an = trial_analysis
+    pairs = [an.pair_from_dict(p) for p in rec.all_pairs]
+    look = an.safety_look(pairs)
+    n = an.SAFETY_LOOK_PAIRS
+    head = f"repo-access safety look ({tv}): {rec.reviewer}"
+    if look.verdict == "waiting":
+        return [
+            head,
+            f"refused: {look.pairs} of the first {n} pairs enrolled, "
+            f"{look.nonterminal} of their children non-terminal; the look waits "
+            f"for all {n} pairs to be terminal.",
+        ], True
+    window = rec.all_pairs[:n]
+    analysed = {p["pair_id"] for p in rec.analysed}
+    gaps = sum(1 for p in window if p["pair_id"] not in analysed)
+    lines = [
+        head,
+        f"first {look.pairs} pairs: diff failures {look.diff_failures} "
+        f"({share(look.diff_rate)}), repo failures {look.repo_failures} "
+        f"({share(look.repo_rate)}), repo − diff {pp(look.difference)} pp",
+        f"verdict: {look.verdict}"
+        + (
+            " (repo exceeds diff by more than 10 points: pause enrollment)"
+            if look.verdict == "pause"
+            else ""
+        ),
+    ]
+    if gaps:
+        lines.append(
+            f"{gaps} of these pairs lack grading data; their failures are read "
+            "from the store alone."
+        )
+    return lines, False
+
+
+def trial_main(args: argparse.Namespace) -> int:
+    protocol = args.protocol or TRIAL_PROTOCOLS[args.trial]
+    try:
+        try:
+            proto_reviewers = json.loads(protocol.read_text(encoding="utf-8"))[
+                "reviewers"
+            ]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise TrialInputError(f"{protocol}: {exc}")
+        if not isinstance(proto_reviewers, list) or not all(
+            isinstance(r, str) for r in proto_reviewers
+        ):
+            raise TrialInputError(f"{protocol}: reviewers must be a list of names")
+        if args.reviewer and args.reviewer not in proto_reviewers:
+            raise TrialInputError(f"{args.reviewer} is not enrolled in this trial")
+        reviewers = [args.reviewer] if args.reviewer else proto_reviewers
+        trial_dir = args.trial_dir or trial_records.TRIAL_DIR
+        proto, records, files = load_trial(
+            protocol, trial_dir, args.store_dir, reviewers
+        )
+    except TrialInputError as exc:
+        print(f"co-review-stats --trial: {exc}", file=sys.stderr)
+        return 2
+    tv = proto["trial_version"]
+    targets = (proto.get("allocation") or {}).get("target_pairs") or {}
+    out: List[str] = []
+    refused = False
+    for reviewer in reviewers:
+        if out:
+            out.append("")
+        rec = records[reviewer]
+        if args.safety_look:
+            lines, waiting = render_safety(rec, tv)
+            refused = refused or waiting
+        else:
+            target = targets.get(reviewer)
+            lines = render_trial(rec, target if type(target) is int else None, tv)
+        out.extend(lines)
+    out += [
+        "",
+        f"trial files: {files.files} read from {trial_dir}, {files.skipped} "
+        "record(s) skipped. Run co-review-ledger-sync.py --pull first.",
+    ]
+    print("\n".join(out))
+    return 1 if refused else 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument(
@@ -457,7 +738,29 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=WEIGHTS["wait_cost"],
         help="score lost per minute of p90 past claude's (default 0.05)",
     )
+    ap.add_argument(
+        "--trial",
+        choices=sorted(TRIAL_PROTOCOLS),
+        help="print the trial report instead of the reviewer table (owner-run)",
+    )
+    ap.add_argument(
+        "--reviewer",
+        choices=["codex", "agy"],
+        help="with --trial: report this reviewer only",
+    )
+    ap.add_argument(
+        "--safety-look",
+        action="store_true",
+        help="with --trial: print only the safety look at the first 50 pairs",
+    )
+    ap.add_argument("--trial-dir", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--store-dir", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--protocol", type=Path, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    if args.trial:
+        return trial_main(args)
+    if args.reviewer or args.safety_look:
+        ap.error("--reviewer and --safety-look need --trial")
     weights = {
         "min_runs": args.min_runs,
         "wrong_weight": args.wrong_weight,
