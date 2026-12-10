@@ -79,7 +79,7 @@ Keep the diff reviewable: aim for under ~300 changed lines. If you find more, do
 - Put the worktree on its branch: `git switch -c bestdan/test-gardening-<slug>-<date>`.
 - Commit with a Conventional Commit message of type `test`, e.g. `test(worktree-remove): table the refusal cases`. The scope is the slug. The type matters here: merges are squashed and the PR title decides the release, and `test:` ships none ([`releasing.md`](../releasing.md)).
 - Push: `git push -u origin HEAD`.
-- Open a DRAFT PR against `main` with `gh pr create --draft`, title the commit subject. Future runs find open tidy-up PRs by the body marker below, not the title. Body: follow `.github/PULL_REQUEST_TEMPLATE.md`, and include:
+- Open a DRAFT PR against `main` with `gh pr create --draft`. Title: the commit subject followed by the ticket key for unticketed work, `[N/A]`, e.g. `test(worktree-remove): table the refusal cases [N/A]`. Future runs find open tidy-up PRs by the body marker below, not the title. Body: follow `.github/PULL_REQUEST_TEMPLATE.md`, and include:
   - First line, verbatim format: `<!-- test-gardening slice: <slice path> -->`
   - Why: one or two sentences, bottom line first, on what got cheaper or clearer.
   - A before/after table: tests, wall time, lines, per file.
