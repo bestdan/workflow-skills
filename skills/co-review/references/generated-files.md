@@ -16,11 +16,24 @@ the reviewers' copy of it. `<RAW>` and `<REVIEWER-DIFF>` are
 files, with `<run_id>` minted as
 [`recording.md`](recording.md#timing-every-reviewer) says; `<config>` and
 `<checkout>` are what [`complexity.md`](complexity.md) passes to
-`pr-complexity.py`. Run it unsandboxed, since `gh` needs the network.
+`pr-complexity.py`. It takes two Bash calls. Run the first unsandboxed, since
+`gh` needs the network:
 
 ```bash
-gh pr diff <n> --repo <owner>/<name> > "<RAW>" && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-diff.py" --config "<config>" --root "<checkout>" --json --out "<REVIEWER-DIFF>" < "<RAW>"
+gh pr diff <n> --repo <owner>/<name> > "<RAW>"
 ```
+
+Then, only if that exited 0:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-diff.py" --config "<config>" --root "<checkout>" --json --out "<REVIEWER-DIFF>" < "<RAW>"
+```
+
+Keep them apart. In a linked worktree `<config>` is in the main checkout, and
+the plugin's `guard-foreign-worktree.py` hook refuses a command that writes a
+file and feeds it to an interpreter on stdin, counting every path in it as a
+write. Joined with `&&`, the main checkout's `.co-review.yml` reads as a
+write there, and the call is denied.
 
 Type the script's path as SKILL.md renders `${CLAUDE_PLUGIN_ROOT}`: the
 variable is substituted there, not in this file.
@@ -42,8 +55,8 @@ exclusions, the `complexity.exclude` list in `.co-review.yml`,
 marks it `linguist-generated`; that also collapses it in GitHub's own diff
 view.
 
-**If the call exits non-zero, dispatch no reviewer.** A failed diff command
-stops the `&&` chain before the script runs, so no `<REVIEWER-DIFF>` is
+**If either call exits non-zero, dispatch no reviewer.** After a failed diff
+command, do not run the script, so no `<REVIEWER-DIFF>` is
 written. Exit `3` is the case where the diff command succeeded but printed
 nothing; the script then removes any `<REVIEWER-DIFF>` at that path. Record every local reviewer as ➖ skipped — `reviewer diff not
 written: <stderr line>`, and carry on with your own review. Never fatal.
