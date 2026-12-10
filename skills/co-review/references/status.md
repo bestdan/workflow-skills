@@ -99,7 +99,14 @@ applied fixes that change behaviour (anything but a code comment, a
 docstring, test wording, or prose nothing loads at runtime; an edit to prompt
 text such as a skill, command or agent page counts as behavioural),
 `--unresolved-high` counts high findings left unapplied,
-and `--evidence` is the file step 12 just stamped with. Pass the verdict as it
+and `--evidence` is the file step 12 just stamped with. Count
+`--applied-behavioural` honestly anyway: the script lowers it to 0 only when
+every path the fix commit changes is known documentation: a `.md` under the
+top-level `dev_docs/` or `docs/`, or a root `README.md`, `CHANGELOG.md` or
+`CONTRIBUTING.md`. An instruction file such as `AGENTS.md`, and anything under
+a directory named `skills`, `commands`, `agents`, `.claude`, `.codex` or
+`.github`, never counts. Any other `.md` keeps the count, because a prompt can
+live anywhere. It never raises the count. Pass the verdict as it
 is: the script decides, so a round that is not carryable gets a refusal
 rather than a status. It carries when the verdict is `pass` and the record counts no
 unresolved finding, or when it is `pass with suggestions`, every applied fix

@@ -18,7 +18,14 @@ evidence file and from GitHub:
    prompt text (a skill, command or agent page) is behavioural
    (`--applied-behavioural` is 0), and no high finding is
    left unresolved (`--unresolved-high` is 0). What remains is deferred
-   mediums, which a later round would only re-litigate.
+   mediums, which a later round would only re-litigate. The count is the
+   agent's, and an agent can miscount, so the script also reads the fix
+   commit's paths: when every one is known documentation (a `.md` under the
+   top-level `dev_docs/` or `docs/`, or a root README.md, CHANGELOG.md or
+   CONTRIBUTING.md; never an instruction file such as AGENTS.md, nor anything
+   under a skills, commands, agents, .claude, .codex or .github directory), a
+   non-zero count is treated as 0, with
+   a note on stderr. Otherwise the count stands; the paths never raise it.
 4. Its evidence record recommends `no further round`. On a plain `pass` it
    also counts no unresolved finding, which catches a `pass` the record
    contradicts; on `pass with suggestions` the deferred mediums stay counted
@@ -136,7 +143,8 @@ def compare(repo, base, head):
             "api",
             f"repos/{repo}/compare/{base}...{head}",
             "--jq",
-            "{status, ahead_by, behind_by}",
+            "{status, ahead_by, behind_by,"
+            " files: [(.files // [])[] | .filename, (.previous_filename // empty)]}",
         ]
     )
     try:
@@ -148,8 +156,53 @@ def compare(repo, base, head):
     return data
 
 
+# Inert prose is an allow-list: a prompt can live anywhere (a script's
+# matcher-prompt.md, a plugin's root writing_about_code.md), so a path counts
+# only when it is known documentation. A miss costs one more round; a wrong
+# "inert" would carry an unreviewed prompt change.
+INERT_DIRS = frozenset({"dev_docs", "docs"})  # top-level only
+INERT_ROOT_FILES = frozenset({"readme.md", "changelog.md", "contributing.md"})
+# Never inert, even inside an allowed directory.
+LOADED_DIRS = frozenset(
+    {"skills", "commands", "agents", ".claude", ".codex", ".github"}
+)
+LOADED_NAMES = frozenset(
+    {"agents.md", "claude.md", "claude_only.md", "gemini.md", "skill.md"}
+)
+# GitHub's compare lists at most this many files; a list that long may be cut.
+COMPARE_FILE_CAP = 300
+
+
+def inert_prose(path):
+    """True when `path` is prose nothing loads at runtime."""
+    parts = path.split("/")
+    name = parts[-1].lower()
+    if not name.endswith(".md") or name in LOADED_NAMES:
+        return False
+    if LOADED_DIRS.intersection(parts[:-1]):
+        return False
+    if len(parts) == 1:
+        return name in INERT_ROOT_FILES
+    return parts[0] in INERT_DIRS
+
+
+def prose_only(files):
+    """True when the fix commit's paths are all inert prose.
+
+    Used only to lower --applied-behavioural to 0, never to raise it, so any
+    doubt (no list, a list GitHub may have cut short) answers False.
+    """
+    if not isinstance(files, list) or not files or len(files) >= COMPARE_FILE_CAP:
+        return False
+    return all(isinstance(f, str) and inert_prose(f) for f in files)
+
+
 def check(args, record):
-    """Raise Refused with the first condition that does not hold."""
+    """Raise Refused with the first condition that does not hold.
+
+    Returns a note when the fix commit's own paths overrode a non-zero
+    --applied-behavioural, else None.
+    """
     skip = status_mod.owner_skip_reason(args.repo)
     if skip:
         raise Refused(skip)
@@ -161,10 +214,6 @@ def check(args, record):
         if args.applied_behavioural is None or args.unresolved_high is None:
             raise Refused(
                 "pass with suggestions needs --applied-behavioural and --unresolved-high"
-            )
-        if args.applied_behavioural:
-            raise Refused(
-                f"{args.applied_behavioural} applied fix(es) changed behaviour"
             )
         if args.unresolved_high:
             raise Refused(f"{args.unresolved_high} high finding(s) unresolved")
@@ -183,10 +232,25 @@ def check(args, record):
             f"{args.head[:7]} is not one commit on top of {args.reviewed[:7]}"
             f" (ahead {diff.get('ahead_by')}, behind {diff.get('behind_by')})"
         )
+    if args.verdict == "pass with suggestions" and args.applied_behavioural:
+        # The agent's count can be wrong; the commit's paths cannot. A commit
+        # that touches only prose nothing loads changed no behaviour, whatever
+        # count was passed. Anything else keeps the count as given.
+        if not prose_only(diff.get("files")):
+            raise Refused(
+                f"{args.applied_behavioural} applied fix(es) changed behaviour"
+            )
+        return (
+            f"--applied-behavioural {args.applied_behavioural} overridden:"
+            f" {args.head[:7]} changes only prose nothing loads"
+        )
+    return None
 
 
 def carry(args, record):
-    check(args, record)
+    override = check(args, record)
+    if override:
+        print(f"co-review-carry: note: {override}", file=sys.stderr)
     carried = {**record, "head": args.head, stamp_mod.CARRIED_FROM: args.reviewed}
     stamp_mod.validate_evidence(carried, args.head)
     outcome, _url, warning = stamp_mod.stamp(
