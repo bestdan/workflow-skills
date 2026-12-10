@@ -27,6 +27,12 @@ SO_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
 SR="$BASE/status-report"
 mkdir -p "$SR"
 
+# The orphan checks below poll `! pgrep …` for "gone", and pgrep exits 3 when
+# it cannot list processes at all (macOS sandbox: "Cannot get process list"),
+# so they would pass without looking. Probe once; skip them when it can't.
+PGREP_OK=0
+pgrep -f . >/dev/null 2>&1 && PGREP_OK=1
+
 if command -v git >/dev/null 2>&1; then
   SR_REPO="$SR/repo"
   git init -q "$SR_REPO"
@@ -563,6 +569,8 @@ USEOF
   # marker gates it: no marker means there was nothing to reap.
   if [ ! -f "$SR/hang-started" ]; then
     bad "status-report [hung gh]: the whole process group is reaped — no orphaned gh" "the hung gh never started"
+  elif [ "$PGREP_OK" != 1 ]; then
+    echo "skip - status-report [hung gh]: no orphaned gh (pgrep cannot list processes here)"
   else
     srh_reaped=0
     srh_tries=0
@@ -691,20 +699,71 @@ EOF
   # inherits that argv — so this also covers _run_bounded's job and watchdog and
   # anything its TERM handler does. The 10s is a budget for that teardown as
   # well as for the reap; spend against it knowingly.
-  srl_reaped=0
-  srl_tries=0
-  while [ "$srl_tries" -lt 50 ]; do
-    if ! pgrep -f "report-tick --dir $SRL" >/dev/null 2>&1; then
-      srl_reaped=1
-      break
+  # The second pattern is the loop itself: a forked subshell keeps the
+  # wrapper's argv, so between ticks (asleep) it matches only that, and a
+  # report-tick-only match passed with the loop alive.
+  if [ "$PGREP_OK" = 1 ]; then
+    srl_reaped=0
+    srl_tries=0
+    while [ "$srl_tries" -lt 50 ]; do
+      if ! pgrep -f "report-tick --dir $SRL" >/dev/null 2>&1 \
+        && ! pgrep -f "$SRL/launch.sh" >/dev/null 2>&1; then
+        srl_reaped=1
+        break
+      fi
+      sleep 0.2
+      srl_tries=$((srl_tries + 1))
+    done
+    if [ "$srl_reaped" = 1 ]; then
+      ok "status-report [in-wake]: the reporter loop is reaped when claude exits"
+    else
+      bad "status-report [in-wake]: the reporter loop is reaped when claude exits" "pgrep still matched after 10s"
     fi
-    sleep 0.2
-    srl_tries=$((srl_tries + 1))
-  done
-  if [ "$srl_reaped" = 1 ]; then
-    ok "status-report [in-wake]: the reporter loop is reaped when claude exits"
   else
-    bad "status-report [in-wake]: the reporter loop is reaped when claude exits" "pgrep still matched after 10s"
+    echo "skip - status-report [in-wake]: reporter loop reaped (pgrep cannot list processes here)"
+  fi
+  # A SIGKILLed wrapper runs no trap, and the loop sits in a process group of
+  # its own, so only the loop's own liveness check can end it. Own stub, log
+  # and script name: claude-slow would exit at once on o.log's digests, and the
+  # loop is matched by the script path it inherits.
+  if [ "$PGREP_OK" = 1 ]; then
+    SRK_CLAUDE="$SRL/bin/claude-hang"
+    printf '#!/bin/sh\n: >"%s/hang-called"\nsleep 30\n' "$SRL" >"$SRK_CLAUDE"
+    chmod +x "$SRK_CLAUDE"
+    "$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$SRL" \
+      --log "$SRL/kill.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.sr.loopkill \
+      --claude-bin "$SRK_CLAUDE" --path "$SRL_PATH" --report-every 1 \
+      --out-script "$SRL/launch-kill.sh" --out-plist "$SRL/job-kill.plist" >/dev/null 2>&1
+    "$SRL/launch-kill.sh" >/dev/null 2>&1 &
+    srk_wrapper=$!
+    srk_tries=0
+    while [ ! -f "$SRL/hang-called" ] && [ "$srk_tries" -lt 50 ]; do
+      sleep 0.2
+      srk_tries=$((srk_tries + 1))
+    done
+    srk_before="$(pgrep -f "$SRL/launch-kill.sh" 2>/dev/null | wc -l | tr -d ' ')"
+    kill -KILL "$srk_wrapper" 2>/dev/null
+    wait "$srk_wrapper" 2>/dev/null
+    pkill -f "$SRK_CLAUDE" 2>/dev/null
+    srk_gone=0
+    srk_tries=0
+    while [ "$srk_tries" -lt 50 ]; do
+      if ! pgrep -f "$SRL/launch-kill.sh" >/dev/null 2>&1; then
+        srk_gone=1
+        break
+      fi
+      sleep 0.2
+      srk_tries=$((srk_tries + 1))
+    done
+    if [ "$srk_before" -ge 2 ] && [ "$srk_gone" = 1 ]; then
+      ok "status-report [in-wake]: the reporter loop exits when its wrapper is SIGKILLed"
+    else
+      bad "status-report [in-wake]: the reporter loop exits when its wrapper is SIGKILLed" \
+        "matches before the kill=$srk_before (want wrapper + loop = 2), gone within 10s after=$srk_gone"
+      pkill -KILL -f "$SRL/launch-kill.sh" 2>/dev/null
+    fi
+  else
+    echo "skip - status-report [in-wake]: reporter loop exits with a SIGKILLed wrapper (pgrep cannot list processes here)"
   fi
   # --report-every off must emit NO reporter loop at all.
   "$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$SRL" \
