@@ -147,12 +147,10 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case allow "$wt" "$(printf 'python3 -I - < script.py && cat <<EOF\nread %s\nEOF\n' "$snap")"
 }
 
-# The narrowing must not open the routes code reaches an interpreter by: the
-# script's own location still counts, and code spelled out in the command —
-# piped from a heredoc, or written to a file and then run — is still opaque.
-@test "code an interpreter runs from this command, or a foreign script, is still denied" {
-  bash_case deny "$wt" "python3 $repo/script.py"
-  bash_case deny "$wt" "uv run $repo/script.py"
+# The narrowing must not open the routes code reaches an interpreter by: code
+# spelled out in the command — piped from a heredoc, or written to a file and
+# then run — is still opaque.
+@test "code an interpreter runs from this command is still denied" {
   bash_case deny "$repo" "$(printf 'cat <<PY | python3 -\nopen("%s/file.txt", "w")\nPY\n' "$wt")"
   bash_case deny "$repo" "$(printf 'cat > s.py <<%s\nopen("%s/file.txt", "w")\nPY\npython3 -I - < s.py\n' "'PY'" "$wt")"
   bash_case deny "$repo" "$(printf 'cat > s.py <<%s\nopen("%s/file.txt", "w")\nPY\npython3 s.py\n' "'PY'" "$wt")"
@@ -164,11 +162,16 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$repo" "$(printf 'cat > "s p.py" <<%s\nopen("%s/file.txt", "w")\nPY\npython3 "s p.py"\n' "'PY'" "$wt")"
 }
 
-# An option that may take a value must not be mistaken for the program and so
-# hide the real one; such a call is not narrowed at all.
-@test "an option ahead of the script does not release a foreign script" {
-  bash_case deny "$wt" "python3 -W ignore $repo/script.py"
-  bash_case deny "$wt" "uv run --with pkg $repo/script.py"
+# A script is a program run, wherever it lives: neither its location nor its
+# arguments are write evidence, as for `./script.py`. An option that may take
+# a value ahead of it changes nothing, and a script written by this command
+# still counts as code spelled out in it.
+@test "a script run from a foreign worktree is a read" {
+  bash_case allow "$wt" "python3 $repo/script.py"
+  bash_case allow "$wt" "uv run $repo/script.py"
+  bash_case allow "$wt" "python3 -W ignore $repo/script.py"
+  bash_case allow "$wt" "uv run --with pkg $repo/script.py"
+  bash_case allow "$wt" "$repo/scripts/run_with_timeout.py 60 -- echo hi"
   bash_case deny "$repo" "$(printf 'cat > s.py <<%s\nopen("%s/file.txt", "w")\nPY\npython3 -W ignore s.py\n' "'PY'" "$wt")"
 }
 
@@ -245,6 +248,88 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case allow "$repo" "rg pattern $wt"
   bash_case allow "$repo" "cat $wt/file.txt"
   bash_case allow "$repo" "diff $repo/file.txt $wt/file.txt"
+}
+
+# The shapes the papercuts ledger reported refused, from a session in a linked
+# worktree reading the main checkout: co-review's gitignored config lives only
+# there.
+@test "a foreign path that is only a source or a program argument is a read" {
+  local cfg="$repo/dev_docs/co-review/.co-review.yml"
+  bash_case allow "$wt" "cat $cfg"
+  bash_case allow "$wt" "cp $cfg /tmp/claude/co-review.yml"
+  bash_case allow "$wt" "cp -r $repo/dir/ /tmp/claude/dir"
+  bash_case allow "$wt" "rsync -a $repo/dir/ /tmp/claude/dir/"
+  bash_case allow "$wt" "install -m 644 $cfg /tmp/claude/co.yml"
+  bash_case allow "$wt" "ln -s $cfg /tmp/claude/co.yml"
+  bash_case allow "$wt" "dd if=$cfg of=/tmp/claude/co.yml"
+  bash_case allow "$wt" "gh pr diff 1 | python3 scripts/pr-complexity.py --config $cfg"
+  bash_case allow "$wt" "jq . $repo/data/x.json && fd . $repo/data"
+  bash_case allow "$wt" "python3 scripts/refresh.py --snapshot $repo/s.csv > /tmp/claude/o && cp $repo/s.csv /tmp/claude/s.csv"
+}
+
+# A copier's destination, `mv`'s source, and a `-t` target are still writes.
+@test "a copier's destination in a foreign worktree is still denied" {
+  bash_case deny "$repo" "cp /tmp/claude/x $wt/x"
+  bash_case deny "$repo" "cp -t $wt /tmp/claude/x"
+  bash_case deny "$repo" "cp --target-directory=$wt /tmp/claude/x"
+  bash_case deny "$repo" "rsync -a /tmp/claude/dir/ $wt/dir/"
+  bash_case deny "$repo" "rsync --remove-source-files $wt/x /tmp/claude/x"
+  bash_case deny "$repo" "install -d $wt/newdir /tmp/claude/d"
+  bash_case deny "$repo" "ln -s /tmp/claude/x $wt/link"
+  bash_case deny "$repo" "dd if=/tmp/claude/x of=$wt/x"
+  bash_case deny "$repo" "mv $wt/file.txt /tmp/claude/x"
+}
+
+# A body is data to the command reading it: a note that mentions a worktree,
+# even with a `>` or a writer at the start of a line, writes nothing there.
+@test "a foreign path inside a heredoc body is a read" {
+  bash_case allow "$repo" "$(printf 'cat > /tmp/claude/note.md <<%s\nWork is in %s\n> quoted %s/file.txt\ncp a %s/b\npython3 x\nMD\n' "'MD'" "$wt" "$wt" "$wt")"
+  bash_case allow "$wt" "$(printf 'git commit -F - <<-EOF\n\trm %s/file.txt\n\tEOF\n' "$repo")"
+  bash_case allow "$repo" "$(printf 'cat <<A <<B > /tmp/claude/n\n%s/x\nA\n%s/y\nB\n' "$wt" "$wt")"
+  bash_case allow "$wt" "$(printf 'git commit -m "$(cat <<%s\nfix: cp a %s/b\nEOF\n)"\n' "'EOF'" "$repo")"
+}
+
+# A body fed to a shell is commands, a stray `<<` inside quotes is no operator,
+# and one with no terminator is not stripped, so none hides a write.
+@test "a heredoc that runs, or is no heredoc, still shows its writes" {
+  bash_case deny "$repo" "$(printf 'bash <<EOF\ntouch %s/x\nEOF\n' "$wt")"
+  bash_case deny "$repo" "$(printf 'cat <<EOF | sh\nrm %s/file.txt\nEOF\n' "$wt")"
+  bash_case deny "$repo" "$(printf 'cat <<EOF |\nrm %s/file.txt\nEOF\nbash\n' "$wt")"
+  bash_case deny "$repo" "$(printf 'echo \"a << b\"\nrm %s/file.txt\nb\n' "$wt")"
+  bash_case deny "$repo" "$(printf 'cat <<EOF\nnote\nrm %s/file.txt\n' "$wt")"
+  bash_case deny "$repo" "$(printf 'cat > /tmp/claude/n <<EOF\nnote\nEOF\necho x > %s/file.txt\n' "$wt")"
+}
+
+# `cd <tree> && <read>` is how a sibling checkout is inspected. Only what runs
+# there decides: a known read, git's read verbs, or a script run by path pass;
+# a write, or any other program, is still refused.
+@test "a read after a cd into a foreign worktree is a read" {
+  bash_case allow "$repo" "cd $wt && git log --oneline -3 && git diff"
+  bash_case allow "$repo" "cd $wt && git status; rg pattern . | head"
+  bash_case allow "$repo" "cd $wt && ./scripts/run-tests.sh --quick"
+  bash_case allow "$repo" "cd $wt && bash scripts/run-tests.sh"
+  bash_case allow "$repo" "cd $wt && git diff > /tmp/claude/d.diff"
+  bash_case allow "$wt" "cd $repo; git log; cd $wt && touch a"
+  bash_case allow "$repo" "cd $wt"
+  bash_case allow "$repo" "pushd $wt && cat file.txt"
+}
+
+@test "a write or an unknown program after a cd into a foreign worktree is denied" {
+  bash_case deny "$repo" "cd $wt && make"
+  bash_case deny "$repo" "cd $wt && just check"
+  bash_case deny "$repo" "cd $wt && bash -c 'echo hi'"
+  bash_case deny "$repo" "cd $wt && echo x > out.txt"
+  bash_case deny "$repo" "cd $wt && cp /tmp/claude/x ."
+  bash_case deny "$repo" "cd $wt && git switch --detach"
+  bash_case deny "$repo" "cd $wt && find . -name '*.pyc' -delete"
+  bash_case deny "$repo" "cd $wt && sort -o file.txt file.txt"
+  bash_case deny "$repo" "cd $wt && sed -i '' s/a/b/ file.txt"
+  bash_case deny "$repo" "cd ../wt && git commit -m x"
+  bash_case deny "$repo" "cd $wt && python3 -c 'print(1)'"
+  bash_case deny "$repo" "cd $wt && uv sync"
+  bash_case deny "$repo" "cd $wt && python3 -m pytest"
+  bash_case deny "$repo" "cd $wt && /usr/bin/make"
+  bash_case deny "$repo" "$(printf 'cd %s && python3 - <<%s\nopen(\"f\",\"w\")\nPY\n' "$wt" "'PY'")"
 }
 
 @test "the bypass, another repo, no repo, and a path outside every worktree are allowed" {
