@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.278.1] - 2026-12-10
+
+### Fixes
+
+- resolve model pins on the dispatch route [#1752] (#1773) (69275144)
+
 ## [2.278.0] - 2026-12-10
 
 ### Features
