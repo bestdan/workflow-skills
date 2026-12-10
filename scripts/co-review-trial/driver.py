@@ -585,12 +585,18 @@ def _enrolled_entry(start: Optional[Dict[str, Any]], reviewer: str) -> Dict[str,
     raise DriverError(f"{reviewer} is not enrolled in this run")
 
 
-def opening_stamp(stamps: Path) -> int:
+def read_stamps(stamps: Path) -> Tuple[int, Optional[int]]:
+    """The opening stamp, and the closing one when an earlier wait-diff
+    wrote it but not its result."""
     try:
-        first = stamps.read_text(encoding="utf-8").splitlines()[0]
-        return int(first.strip())
+        lines = [
+            x for x in stamps.read_text(encoding="utf-8").splitlines() if x.strip()
+        ]
+        opening = int(lines[0].strip())
+        closing = int(lines[1].strip()) if len(lines) > 1 else None
     except (OSError, ValueError, IndexError):
         raise DriverError(f"{stamps}: no opening stamp")
+    return opening, closing
 
 
 def wait_diff(
@@ -607,12 +613,12 @@ def wait_diff(
     if isinstance(prior, dict):
         return prior, 0 if prior.get("output") else 1
     stamps = tdir / f"{reviewer}.time"
-    opening = opening_stamp(stamps)
+    opening, closed = read_stamps(stamps)
     deadline = opening + deadline_s(env.proto, "shared_deadline_seconds") + GRACE_S
     child_dir = Path(str(entry["run_dir"]))
     done = child_dir / "diff.done"
     began = env.now()
-    while not done.is_file():
+    while closed is None and not done.is_file():
         now = env.now()
         if now >= deadline:
             break
@@ -620,12 +626,17 @@ def wait_diff(
             return {"reviewer": reviewer, "pending": True}, 3
         env.sleep(max(0.0, min(POLL_S, deadline - now)))
 
-    closing = int(env.now())
-    try:
-        with stamps.open("a", encoding="utf-8") as fh:
-            fh.write(f"{closing}\n")
-    except OSError as exc:
-        raise DriverError(f"{stamps}: cannot close: {exc}")
+    if closed is not None:
+        # A retry after the result failed to save: classify reads the stamp
+        # file, so it keeps exactly two lines.
+        closing = closed
+    else:
+        closing = int(env.now())
+        try:
+            with stamps.open("a", encoding="utf-8") as fh:
+                fh.write(f"{closing}\n")
+        except OSError as exc:
+            raise DriverError(f"{stamps}: cannot close: {exc}")
     reason: Optional[str] = None
     if done.is_file():
         try:
@@ -812,6 +823,9 @@ def submit(
     if len(set(tags)) != len(tags):
         raise DriverError("a reviewer tags more than one source")
     runs = launched(start_state)
+    stray = sorted(set(tags) - {e["reviewer"] for e in runs})
+    if stray:
+        raise DriverError(f"a source is tagged with an unlaunched reviewer: {stray[0]}")
     if not runs:
         return {
             "started": False,
@@ -821,6 +835,7 @@ def submit(
         }, 1
 
     enrolled: List[Dict[str, Any]] = []
+    graded_runs: List[Dict[str, Any]] = []
     not_enrolled: List[Tuple[Dict[str, Any], str]] = []
     for e in runs:
         reviewer = e["reviewer"]
@@ -831,6 +846,7 @@ def submit(
             not_enrolled.append((e, why))
             continue
         assert tagged is not None
+        graded_runs.append(e)
         enrolled.append(
             {
                 "reviewer": reviewer,
@@ -847,23 +863,24 @@ def submit(
     }
     out: Dict[str, Any] = dict(state)
 
-    def record_skips() -> None:
+    def record_skips(skipped: List[Tuple[Dict[str, Any], str]]) -> None:
         # Its repo child may finish later, but no grading will ever name it;
         # this row is how `audit` sees the ungraded repo half. It runs only
-        # right before the marker is written: any earlier failure exits with
-        # no marker, and a retry must not append the rows a second time.
-        if not not_enrolled:
+        # after the marker is written: any earlier failure exits with no
+        # marker, and the marker refuses the retry that would append the rows
+        # a second time.
+        if not skipped:
             return
         try:
-            env.append_rows(env.rows_path, _skip_rows(env, run_id, not_enrolled))
+            env.append_rows(env.rows_path, _skip_rows(env, run_id, skipped))
         except OSError as exc:
             out["record_error"] = str(exc)
 
     if not enrolled:
         line = "➖ skipped — " + "; ".join(r for _, r in not_enrolled)
         state.update(started=False, skipped_line=line)
-        record_skips()
         write_json(marker, state)
+        record_skips(not_enrolled)
         out.update(started=False, skipped_line=line)
         return out, 1
 
@@ -900,11 +917,28 @@ def submit(
     # The marker goes first: a crash after the spawn must never let a second
     # submit start grade again.
     state.update(started=True, skipped_line=None, grade_started_at=started_at)
-    record_skips()
     write_json(marker, state)
-    env.spawn_grade(grade_dir)
-    state["shown_at"] = env.now()
-    write_json(marker, state)
+    record_skips(not_enrolled)
+    try:
+        env.spawn_grade(grade_dir)
+    except OSError as exc:
+        # No grade will ever write grade.exit, so a marker left saying
+        # "started" would hold `appendix` until the grading deadline. Say
+        # why nothing started, and record the halves no grading will name.
+        reason = f"grade did not start: {exc}"
+        line = f"➖ skipped — {reason}"
+        del state["grade_started_at"]
+        state.update(started=False, skipped_line=line)
+        write_json(marker, state)
+        record_skips([(e, reason) for e in graded_runs])
+        out.update(started=False, skipped_line=line)
+        return out, 1
+    try:
+        state["shown_at"] = env.now()
+        write_json(marker, state)
+    except OSError as exc:
+        # grade is running; appendix measures from its start instead.
+        out["shown_at_error"] = str(exc)
     out.update(started=True, skipped_line=None)
     return out, 0
 

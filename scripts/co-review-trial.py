@@ -217,7 +217,8 @@ working directory, an environment or a remote URL from its caller.
   only in unattributed_ungraded). `skipped_lines` counts lines of R that
   are not a row (a torn last line). Exit 0 when nothing is non-terminal,
   missing, lost or ungraded and every grading dir has a readable manifest,
-  1 otherwise, 2 on error, an unset or unreadable store included.
+  1 otherwise, 2 on error, an unset or unreadable store included (the
+  reservation store or the capture store).
 - `recover` (owner-run) re-runs, through `grade`'s own path, the missing
   and invalid runs of every grading (`--all`) or of the gradings whose
   pair_keys name one pair, spelled HOST/RUN_ID/REVIEWER (the trial_version
@@ -235,14 +236,16 @@ working directory, an environment or a remote URL from its caller.
   repair. A grading complete after its recovery is purged as
   by `purge`; a purge failure is listed in `purge_errors` and does not
   change the exit code. Exit 0 when every selected run is
-  now graded (nothing to do included), 1 when any is not or was lost, 2 on
-  error, a failed append included.
+  now graded (nothing to do included), 1 when any is not or was lost, or
+  under `--all` when `bad_gradings` is not empty (as in `audit`; `--pair`
+  ignores them), 2 on error, a failed append or an unreadable capture store
+  included.
 - `purge` (owner-run) deletes repo content the trial no longer needs. A
   grading is complete when every dispatched run's state is graded (no-input
   runs do not block). For each complete grading it deletes T/gradings/
   <id>/packets/, and its capture once every grading naming that capture is
-  complete. It then deletes every capture created more than the recovery
-  window ago (snapshot_policy.capture_recovery_window_days, else
+  complete, any trial version's gradings counted. It then deletes every
+  capture created more than the recovery window ago (snapshot_policy.capture_recovery_window_days, else
   co-review-snapshot.py's RETENTION_DAYS; by `created_at`) whatever its
   grades, which turns them into recorded loss, and the packets/ of every
   grading whose capture is gone. A manifest is never deleted: it holds no
@@ -297,7 +300,8 @@ working directory, an environment or a remote URL from its caller.
 co-review calls these five and branches on their JSON
 (co-review-trial/driver.py holds the logic and T/runs/<run_id>/'s layout).
 Each runs the primitives above as subprocesses, so their exit codes are
-exactly the CLI's. Exit 2 is `{"error"}` as everywhere; 3 is --max-wait
+exactly the CLI's. Exit 2 is `{"error"}` as everywhere, a failed read or
+write of the run state included; 3 is --max-wait
 running out first, `{"pending": true}`, with nothing stamped or recorded, so
 calling again resumes the wait.
 
@@ -333,7 +337,8 @@ calling again resumes the wait.
   "duration_s", "output": <diff.out path>|null}. `output` is set only when
   the child ran and classify said ran; `record` is the run record's
   disposition. Exit 0 when output is set, else 1. A repeat call returns the
-  saved result and never stamps again.
+  saved result and never stamps again; one whose result failed to save
+  reuses the closing stamp it wrote.
 - `submit` reads --sources, the reconciler's sources in label order as
   [{"label", "findings", "reviewer"?}] (`reviewer` tags an enrolled
   reviewer's pasted diff.out and is stripped from grade.json), and
@@ -346,10 +351,14 @@ calling again resumes the wait.
   grade/live-findings.json, starts `grade` detached, and records the time
   the live report is shown. Prints {"started", "skipped_line": "➖ skipped —
   <why>"|"➖ none — no reviewer enrolled"|null, "enrolled": [reviewer],
-  "not_enrolled": [{"reviewer", "reason"}], "record_error"?}; exit 0 when
-  grade started, 1 when it did not. A second submit for one run is exit 2:
-  grade never runs twice. With no reviewer launched it records nothing, so a
-  repeat is the same exit 1.
+  "not_enrolled": [{"reviewer", "reason"}], "record_error"?,
+  "shown_at_error"?}; exit 0 when grade started, 1 when it did not. When
+  `grade` itself cannot be started, that is exit 1 too: the skip line names
+  the error and each graded reviewer also gets a no-input row, so `appendix`
+  returns at once. A source tagged with a reviewer `start` did not launch is
+  exit 2. A second submit for one run is exit 2: grade never runs twice.
+  With no reviewer launched it records nothing, so a repeat is the same
+  exit 1.
 - `appendix` renders the "Repo-access appendix" section. With no reviewer
   enrolled, or submit's skip, it returns at once with no extra time.
   Otherwise it waits for the detached grade to exit, up to
@@ -1587,11 +1596,22 @@ def store_pairs(proto: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
     return out
 
 
+def accounting_call(fn: Any, *args: Any) -> Any:
+    """`audit`, `recover` or `purge`, with a store it cannot read as exit 2:
+    uncaught, an OSError is a traceback and exit 1, which reads as "loss
+    outstanding" rather than "could not look"."""
+    try:
+        return fn(*args)
+    except OSError as exc:
+        raise TrialError(f"store unreadable: {exc}")
+
+
 def cmd_audit(args: argparse.Namespace) -> int:
     proto = load_protocol(DEFAULT_PROTOCOL)
     pairs = store_pairs(proto)
     folded, manifests, bad = load_accounts(proto)
-    result, code = accounting.audit(
+    result, code = accounting_call(
+        accounting.audit,
         proto,
         pairs,
         folded,
@@ -1640,7 +1660,8 @@ def cmd_recover(args: argparse.Namespace) -> int:
     def reread():
         return load_accounts(proto)[0]
 
-    result, code = accounting.recover(
+    result, code = accounting_call(
+        accounting.recover,
         proto,
         folded,
         manifests,
@@ -1658,7 +1679,8 @@ def cmd_recover(args: argparse.Namespace) -> int:
 def cmd_purge(args: argparse.Namespace) -> int:
     proto = load_protocol(DEFAULT_PROTOCOL)
     folded, manifests, bad = load_accounts(proto)
-    result, code = accounting.purge(
+    result, code = accounting_call(
+        accounting.purge,
         proto,
         folded,
         manifests,
@@ -1715,6 +1737,10 @@ def run_driver(fn: Any, *args: Any) -> int:
         result, code = fn(make_env(), *args)
     except driver.DriverError as exc:
         raise TrialError(str(exc))
+    except OSError as exc:
+        # Uncaught it is a traceback and exit 1, which every driver
+        # subcommand reserves for "did not run" or "did not start".
+        raise TrialError(f"run state: {exc}")
     emit(result)
     return int(code)
 

@@ -1377,13 +1377,15 @@ def parse_duration(text: str) -> float:
 
 def _capture_dir(store: Path, name: str) -> tuple[Path, dict] | None:
     """A capture this builder wrote, or None: not `.tmp-*`, a real directory,
-    and a readable manifest naming this directory."""
+    and a manifest naming this directory. A manifest that cannot be read
+    raises OSError rather than read as absent: the trial's purge deletes
+    packets on "capture gone"."""
     entry = store / name
     if name.startswith(".tmp-") or entry.is_symlink() or not entry.is_dir():
         return None
     try:
         m = json.loads((entry / "capture.json").read_text())
-    except (OSError, ValueError):
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
     if not isinstance(m, dict) or m.get("capture_id") != name:
         return None

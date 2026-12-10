@@ -195,9 +195,13 @@ def arms_of(
 
 
 def capture_exists(store: Path, capture: str) -> bool:
+    """False only when the store answers that `capture` is not a capture.
+    A read error raises OSError: "gone" is what deletes packets, so it must
+    never stand in for "could not look"."""
+    snapshot = _snapshot()
     try:
-        return _snapshot().find_capture(store, capture) is not None
-    except Exception:
+        return snapshot.find_capture(store, capture) is not None
+    except snapshot.UsageError:  # not a capture id, so never a capture
         return False
 
 
@@ -444,8 +448,10 @@ def purge(
         for gid, m in manifests.items()
         if m.get("trial_version") == proto["trial_version"]
     }
+    # Every manifest, as `recover` passes: a grading from another trial
+    # version that names the same capture still needs it.
     captures, packets, errors = purge_complete(
-        sorted(ours), ours, folded, gradings, store
+        sorted(ours), manifests, folded, gradings, store
     )
     days = window_days(proto)
     try:
@@ -613,4 +619,9 @@ def recover(
         out["error"] = "; ".join(errors)[:400]
         return out, 2
     ok = all(o.get("status") == "graded" for o in outcomes)
+    # --all answers for every grading, so one it could not read is not done,
+    # as in `audit`. --pair is not: an unrelated corrupt grading would fail
+    # it forever.
+    if pair is None and bad_manifests:
+        ok = False
     return out, 0 if ok else 1

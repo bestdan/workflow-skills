@@ -167,6 +167,22 @@ class DriverCase(unittest.TestCase):
         self.part = self.tmp / "conventions.md"
         self.part.write_bytes(b"CONVENTIONS\n")
 
+    def failing_write(self, name, times=1):
+        """Make driver.write_json raise OSError for a file called `name`,
+        `times` times, as a full disk or a lost permission would."""
+        real = driver.write_json
+        left = [times]
+
+        def write(path, obj):
+            if Path(path).name == name and left[0] > 0:
+                left[0] -= 1
+                raise OSError(28, "No space left on device", str(path))
+            real(path, obj)
+
+        patch = mock.patch.object(driver, "write_json", write)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def make_env(self):
         return dataclasses.replace(
             trial.driver_env(),
@@ -579,6 +595,27 @@ class StartTests(DriverCase):
         self.assertEqual(code, 2)
         self.assertIn("already started", out["error"])
 
+    def test_local_mode_captures_from_the_base(self):
+        self.ok_capture()
+        self.ok_reserve("codex")
+        self.ok_launch("codex")
+        code, out = self.main(
+            "start", "--run-id", RUN, "--mode", "local", "--base", "b" * 40,
+            "--reviewer-diff", str(self.out), "--input-part", str(self.part),
+            "--config", str(self.config), "--root", str(self.checkout),
+            "--candidate", "codex",
+        )  # fmt: skip
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["reviewers"][0]["status"], "enrolled")
+        cap = dict(self.fx.calls)["snapshot:capture"]
+        self.assertEqual(cap[cap.index("--mode") + 1], "local")
+        self.assertEqual(cap[cap.index("--base") + 1], "b" * 40)
+        self.assertNotIn("--head", cap)
+        self.assertNotIn("--raw-diff", cap)
+        state = json.loads((self.tdir / "start.json").read_text())
+        self.assertEqual(state["mode"], "local")
+        self.assertEqual(self.out.read_text(), "REVIEWER DIFF\n")
+
     def test_argument_checks(self):
         code, out = self.start("codex", extra=("--base", "b" * 40))
         self.assertEqual(code, 2)
@@ -716,6 +753,20 @@ class WaitDiffTests(DriverCase):
         self.assertEqual(first, second)
         self.assertEqual(len(self.stamps("codex")), 2)
         self.assertEqual(self.fx.keys().count("classify:codex"), 1)
+
+    def test_a_failed_save_is_an_error_and_the_retry_reuses_its_stamp(self):
+        self.classify("codex")
+        self.fx.at(T0 + 30, lambda: self.finish_diff("codex"))
+        self.failing_write("codex.wait.json")
+        code, out = self.wait("codex")
+        self.assertEqual(code, 2)
+        self.assertIn("No space left on device", out["error"])
+        self.assertEqual(self.stamps("codex"), [str(int(T0)), str(int(T0 + 30))])
+        self.fx.t += 500
+        code, out = self.wait("codex")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.stamps("codex"), [str(int(T0)), str(int(T0 + 30))])
+        self.assertEqual((out["ready_at"], out["duration_s"]), (int(T0 + 30), 30))
 
     def test_an_unenrolled_reviewer(self):
         code, out = self.main("wait-diff", "--run-id", "other", "--reviewer", "codex")
@@ -923,6 +974,143 @@ class SubmitTests(SubmitCase):
         self.assertEqual(out["not_enrolled"][0]["reviewer"], "agy")
         self.assertEqual([r["target"] for r in self.rows()], ["agy"])
         self.assertEqual(len(self.spawned), 1)
+
+    def test_diff_flag_replaces_the_reviewer_diff(self):
+        self.enroll("codex")
+        self.ran("codex")
+        other = self.tmp / "live.diff"
+        other.write_text("LIVE DIFF\n")
+        s, f = self.write_inputs(
+            [
+                {"label": "Reviewer A", "findings": "mine"},
+                {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
+            ]
+        )
+        code, out = self.main(
+            "submit", "--run-id", RUN, "--sources", str(s), "--findings", str(f),
+            "--diff", str(other),
+        )  # fmt: skip
+        self.assertEqual(code, 0, out)
+        packet = json.loads((self.tdir / "grade" / "grade.json").read_text())
+        self.assertEqual(packet["live"]["diff"], "LIVE DIFF\n")
+
+    def test_grade_that_cannot_start_is_a_skip_not_a_wait(self):
+        self.enroll("codex", "agy")
+        self.ran("codex")
+        self.finish_diff("agy", "timed-out")
+        self.wait("agy")
+
+        def no_fork(grade_dir):
+            raise OSError(11, "Resource temporarily unavailable")
+
+        sources = [
+            {"label": "Reviewer A", "findings": "mine"},
+            {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
+        ]
+        with mock.patch.object(self, "spawned", mock.Mock(append=no_fork)):
+            code, out = self.submit(sources)
+        self.assertEqual(code, 1, out)
+        self.assertFalse(out["started"])
+        self.assertIn("grade did not start", out["skipped_line"])
+        self.assertIn("Resource temporarily unavailable", out["skipped_line"])
+        state = json.loads((self.tdir / "submit.json").read_text())
+        self.assertFalse(state["started"])
+        self.assertNotIn("grade_started_at", state)
+        # Both repo halves are recorded once: agy's, and codex's that no
+        # grading will name.
+        self.assertEqual([r["target"] for r in self.rows()], ["agy", "codex"])
+        self.assertIn("grade did not start", self.rows()[1]["reason"])
+
+        sleeps = self.fx.sleeps
+        code, app = self.main("appendix", "--run-id", RUN)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            (app["outcome"], app["summary"]), ("skipped", out["skipped_line"])
+        )
+        self.assertEqual(self.fx.sleeps, sleeps)
+
+        code, again = self.submit(sources)
+        self.assertEqual(code, 2)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_a_marker_write_failure_is_exit_2_and_appends_no_row(self):
+        self.enroll("codex", "agy")
+        self.ran("codex")
+        self.finish_diff("agy", "timed-out")
+        self.wait("agy")
+        self.failing_write("submit.json")
+        sources = [
+            {"label": "Reviewer A", "findings": "mine"},
+            {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
+        ]
+        code, out = self.submit(sources)
+        self.assertEqual(code, 2)
+        self.assertIn("No space left on device", out["error"])
+        self.assertEqual((self.rows(), self.spawned), ([], []))
+        code, out = self.submit(sources)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([r["target"] for r in self.rows()], ["agy"])
+
+    def test_a_skip_marker_write_failure_appends_no_row_until_the_retry(self):
+        self.enroll("codex")
+        self.finish_diff("codex", "failed")
+        self.wait("codex")
+        self.failing_write("submit.json")
+        code, _ = self.submit([{"label": "Reviewer A", "findings": "mine"}])
+        self.assertEqual(code, 2)
+        self.assertEqual(self.rows(), [])
+        code, _ = self.submit([{"label": "Reviewer A", "findings": "mine"}])
+        self.assertEqual(code, 1)
+        self.assertEqual([r["target"] for r in self.rows()], ["codex"])
+
+    def test_a_lost_shown_at_still_reports_grade_started(self):
+        self.enroll("codex")
+        self.ran("codex")
+        # The first marker write succeeds; the shown_at rewrite fails.
+        real = driver.write_json
+        writes = []
+
+        def write(path, obj):
+            if Path(path).name == "submit.json":
+                writes.append(dict(obj))
+                if len(writes) == 2:
+                    raise OSError(28, "No space left on device", str(path))
+            real(path, obj)
+
+        with mock.patch.object(driver, "write_json", write):
+            code, out = self.submit(
+                [
+                    {"label": "Reviewer A", "findings": "mine"},
+                    {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
+                ]
+            )
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out["started"])
+        self.assertIn("No space left on device", out["shown_at_error"])
+        self.assertEqual(len(self.spawned), 1)
+        state = json.loads((self.tdir / "submit.json").read_text())
+        self.assertNotIn("shown_at", state)
+        (self.tdir / "grade" / "appendix.json").write_text(
+            json.dumps({"grading_id": "g", "findings": []})
+        )
+        (self.tdir / "grade" / "grade.exit").write_text("0\n")
+        self.fx.t += 40
+        code, app = self.main("appendix", "--run-id", RUN)
+        self.assertEqual((code, app["extra_time_s"]), (0, 40))
+
+    def test_a_tag_naming_an_unlaunched_reviewer(self):
+        self.enroll("codex")
+        self.ran("codex")
+        code, out = self.submit(
+            [
+                {"label": "Reviewer A", "findings": "mine", "reviewer": "agy"},
+                {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("agy", out["error"])
+        self.assertEqual(self.spawned, [])
+        self.assertFalse((self.tdir / "submit.json").exists())
 
     def test_malformed_inputs(self):
         self.enroll("codex")
