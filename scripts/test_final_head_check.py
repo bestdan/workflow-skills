@@ -263,6 +263,17 @@ class GuardedTests(Base):
         self.assertEqual(code, 3)
         self.assertFalse([line for line in lines if line.startswith("GUARDED")])
 
+    def test_the_command_parser_the_guards_import_counts_as_guarded(self):
+        self.commit("scripts/bash_command.py", "# parser\n")
+        head = self.git("rev-parse", "HEAD")
+        self.use(FakeGh(comments=[comment(1, self.head)]))
+        code, lines = self.run_check(head=head, body=False)
+        self.assertEqual(code, 3)
+        self.assertEqual(
+            [x for x in lines if x.startswith("GUARDED")],
+            ["GUARDED: scripts/bash_command.py"],
+        )
+
     def test_a_script_wired_in_hooks_json_counts_as_guarded(self):
         # Wired in by the unreviewed commits themselves, so the wiring has to
         # be read at the head, not at the reviewed one.

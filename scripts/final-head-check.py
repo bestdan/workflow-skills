@@ -27,9 +27,9 @@ Output, one fact per line:
   MARKER: final head not reviewed: <sha>
   GUARDED: <path>      (a guard or hook file among the unreviewed changes:
                         GUARDED_GLOBS, or a script hooks/hooks.json wires in.
-                        Code those scripts load, such as bash_command.py, is
-                        not followed: a change only there gets the MARKER
-                        but no GUARDED line)
+                        Other code those scripts load is not followed: a
+                        change only there gets the MARKER but no GUARDED
+                        line)
   GUARDED: unknown    (no reviewed head is an ancestor of this one, or the
                         local clone lacks a commit needed to diff)
 
@@ -72,7 +72,8 @@ BLOCK_RE = re.compile(
 # Guard and hook code: a fix there that no reviewer saw costs the most, so
 # deliver-task allows one extra round scoped to these. The static globs are
 # joined by every script the reviewed repo's own hooks/hooks.json wires in.
-GUARDED_GLOBS = ("scripts/guard-*.py", "hooks/*")
+# bash_command.py is named because the Bash guards parse every command with it.
+GUARDED_GLOBS = ("scripts/guard-*.py", "hooks/*", "scripts/bash_command.py")
 HOOKS_JSON = "hooks/hooks.json"
 HOOK_SCRIPT_RE = re.compile(r"\bscripts/[\w./-]+")
 
