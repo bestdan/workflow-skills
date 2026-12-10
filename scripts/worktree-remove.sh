@@ -84,7 +84,7 @@ if [ -n "$target" ]; then
   # it would write outside the worktree and refuse on a target git never deletes.
   while IFS= read -r -d '' rel; do
     [ -n "$rel" ] || continue
-    [ -e "$target/$rel" ] || continue
+    [ -e "$target/$rel" ] || [ -L "$target/$rel" ] || continue
     if [ -L "$target/$rel" ]; then
       touch -h -- "$target/$rel" 2>/dev/null && continue
     else

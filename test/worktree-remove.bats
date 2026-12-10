@@ -168,6 +168,20 @@ run_wr() {
   assert [ "$(ls -l "$outside")" = "$before" ]
 }
 
+@test "a dangling tracked symlink is still probed" {
+  target=$(wt dangling)
+  ln -s "$TEST_TMPDIR/nowhere.json" "$target/.claude/gone.json"
+  git -C "$target" add .claude/gone.json
+  git -C "$target" commit -qm "add dangling link"
+  printf '#!/bin/sh\ncase "$*" in *gone.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/dangling/.claude/gone.json"
+  assert [ ! -e "$TEST_TMPDIR/nowhere.json" ]
+}
+
 @test ".claude/.cc-writes is probed even though it is untracked" {
   target=$(wt ccwrites)
   : >"$target/.claude/.cc-writes"

@@ -170,6 +170,18 @@ assert_denied() {
   assert_output --partial "Next: Nothing on the tip is unmerged"
 }
 
+@test "the BEHIND advice quotes a branch name the shell would split" {
+  # The create hook only makes plain names; a hand rename is how a branch with
+  # shell metacharacters reaches a stamped worktree.
+  dir=$(make_worktree oddname s1)
+  git -C "$dir" branch -m 'tester/odd(1)'
+  git -C "$REPO" commit -q --allow-empty -m later
+  gh_says 0 "$(git -C "$REPO" rev-parse main) main"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial 'git branch -D tester/odd\\(1\\)'
+}
+
 @test "a tip ahead of its merged head says to push and merge the extra commits" {
   dir=$(make_worktree aheadtip s1)
   base=$(git -C "$dir" rev-parse HEAD)

@@ -51,12 +51,13 @@ say() { printf 'worktree-remove: %s\n' "$1" >&2; }
 # only where clearing it is this session's call. The manual removal is exactly
 # what the ownership gate refuses for another session's tree, and for a path
 # this hook never created it is not advice at all.
-#   keep <reason> [own|others|none]   (default own)
+#   keep <reason> [own|others|none]   (default none: no command unless a caller
+#   has established whose tree it is)
 keep() {
   local clear
   say "$1"
   clear="$(printf '%q' "$script_dir/worktree-remove.sh") $(printf '%q' "$path")"
-  case "${2:-own}" in
+  case "${2:-none}" in
     own) say "the worktree was NOT removed. To clear it, run from outside it: $clear" ;;
     others) say "the worktree was NOT removed. Clear it only once no other session is using it: $clear" ;;
     *) say "the worktree was NOT removed." ;;
@@ -97,7 +98,7 @@ fi
 # The same resolver the create hook used, run from the worktree so a repo-local
 # config is read from the repo this worktree belongs to.
 configured=$(cd -- "$real" && "$script_dir/worktree-config.sh" root) || {
-  keep "keeping $path — the worktree root could not be resolved"
+  keep "keeping $path — the worktree root could not be resolved" none
 }
 parent=$(cd -- "$configured" 2>/dev/null && pwd -P) || true
 if [[ -z "$parent" || "$real" != "$parent"/*/* ]]; then
