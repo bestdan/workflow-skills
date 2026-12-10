@@ -21,6 +21,7 @@ resolution; never merge the table by hand.
 | Path                  | Holds                                                                         |
 | --------------------- | ----------------------------------------------------------------------------- |
 | `<topic>.md`          | conventions and runbooks — how a subsystem works, how to release, how to test |
+| `routines/`           | prompts that unattended scheduled jobs follow; a scheduler names each path    |
 | `designs/`            | proposals for changes not yet made                                            |
 | `decisions/`          | why a choice was made and what would reopen it                                |
 | `research/`           | evidence gathered to answer a question, including run and review records      |
