@@ -126,6 +126,90 @@ STUB
   assert_line 'PREFLIGHT: action=route mode=default reason=enter-path'
 }
 
+@test "default Codex session rooted on main reviews with or without an existing PR worktree" {
+  unset COREVIEW_PREFLIGHT_DIR
+  local repo="$TEST_TMPDIR/repo" topic="$TEST_TMPDIR/pr-worktree"
+  git init "$repo"
+  cd "$repo"
+  printf 'from main\n' >source.txt
+  git add source.txt
+  git commit -m base
+  local base
+  base="$(git rev-parse HEAD)"
+
+  default --no-handoff
+  assert_success
+  assert_output --partial 'CWD: absent ref=feat'
+  assert_line 'PREFLIGHT: action=review-read-only mode=default reason=no-handoff'
+  refute_output --partial 'ROUTE:'
+  run git worktree list
+  assert_output --partial '[main]'
+  refute_output --partial '[feat]'
+
+  git worktree add -b feat "$topic"
+  printf 'from pinned PR head\n' >"$topic/source.txt"
+  git -C "$topic" commit -am 'pinned change'
+  local head
+  head="$(git -C "$topic" rev-parse HEAD)"
+  printf 'from later PR worktree edit\n' >"$topic/source.txt"
+
+  default --no-handoff --head-sha "$head"
+  assert_success
+  assert_output --partial 'CWD: foreign ref=feat'
+  assert_line 'PREFLIGHT: action=review-read-only mode=default reason=no-handoff'
+  refute_output --partial 'ROUTE:'
+  refute_output --partial 'FRESHNESS:'
+  refute_output --partial 'CONFLICT:'
+
+  local raw="$TEST_TMPDIR/pinned.diff" store="$TEST_TMPDIR/captures"
+  git diff "$base...$head" >"$raw"
+  local capture
+  capture="$(python3 "$REPO_ROOT/scripts/co-review-snapshot.py" --store "$store" capture --mode pr --head "$head" --raw-diff "$raw")"
+  local path
+  path="$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["path"])' "$capture")"
+  assert_files_equal "$path/raw.diff" "$raw"
+  run cat "$path/files/source.txt"
+  assert_output 'from pinned PR head'
+  run git branch --show-current
+  assert_output main
+  run git status --porcelain
+  assert_output ''
+  run cat "$topic/source.txt"
+  assert_output 'from later PR worktree edit'
+}
+
+@test "no handoff does not disable normal checks when already on the PR branch" {
+  default --no-handoff
+  assert_success
+  assert_line 'PREFLIGHT: action=proceed mode=default'
+  run cat "$CALLS"
+  assert_line 'preflight-freshness --ref feat'
+  assert_line 'preflight-conflict --base main'
+}
+
+@test "no handoff unattended: a foreign or unknown tree is a hard error, not a read-only review" {
+  # A read-only review posts no stamp or status, so an unattended caller
+  # (deliver-task) would hand off a PR nobody reviewed. It must end the run.
+  sib preflight-cwd 1 "CWD: foreign ref=feat worktree=/wt cwd=/w"
+  default --non-interactive --no-handoff
+  assert_failure 4
+  assert_line --partial 'PREFLIGHT: action=hard-error mode=default reason=no-handoff'
+  refute_output --partial 'review-read-only'
+  run cat "$CALLS"
+  refute_line --partial 'reach-pr-branch'
+
+  sib preflight-cwd 3 "CWD: unknown ref=feat cwd=/w"
+  default --non-interactive --no-handoff
+  assert_failure 4
+  assert_line --partial 'PREFLIGHT: action=hard-error mode=default reason=no-handoff'
+}
+
+@test "no handoff unattended: already on the PR branch proceeds" {
+  default --non-interactive --no-handoff
+  assert_success
+  assert_line 'PREFLIGHT: action=proceed mode=default'
+}
+
 @test "default absent unattended: needs-path is a hard error naming the path" {
   sib preflight-cwd 1 "CWD: absent ref=feat cwd=/w head=main"
   sib reach-pr-branch 1 'ROUTE: none reason=needs-path path="/wt/feat" ref=feat'
