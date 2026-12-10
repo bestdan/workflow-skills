@@ -158,11 +158,12 @@ refuses a write into a worktree of the same repo that the session never
 entered — `git -C <path> commit`, a redirect or copy into it, `cd <path> &&`
 anything not known to only read, or interpreter code naming the path — and points
 at `EnterWorktree` instead. Reads are allowed: a source or `--config` argument, a
-script run from that tree, a heredoc body that mentions it, and `cd <path> &&
-git log`.
+script that lives in that tree run from this one, a heredoc body that mentions
+it, and `cd <path> && git log`.
 It also warns once when write-work starts in a main checkout on its default
-branch. Bypass one Bash call with
-`env WORKFLOW_SKILLS_ALLOW_FOREIGN_WRITE=1 <command>`.
+branch. The owner can bypass it for one Bash call with
+`env WORKFLOW_SKILLS_ALLOW_FOREIGN_WRITE=1 <command>`. The refusal does not name
+this on purpose: it is not a route for an agent that was refused.
 
 The fifth, also on `PreToolUse`
 ([`scripts/guard-pinned-branch.py`](scripts/guard-pinned-branch.py)), applies
