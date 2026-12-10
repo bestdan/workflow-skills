@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Hermetic tests for commands/handlers/assets/gh-issue-split.py.
+
+Stubs the module's run_gh() seam so nothing shells out to `gh`. Covers what
+fails silently when wrong: the sub-issue POST carries the child's DATABASE id,
+existing links past page one are not re-added, a 422 (child already has another
+parent) is recorded and the batch continues, and `inspect` reports a parent
+rollup so the skill can refuse it.
+"""
+
+import contextlib
+import importlib.util
+import io
+import json
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ASSET = ROOT / "commands" / "handlers" / "assets" / "gh-issue-split.py"
+
+_spec = importlib.util.spec_from_file_location("gh_issue_split", ASSET)
+assert _spec is not None and _spec.loader is not None, f"cannot load {ASSET}"
+gh_issue_split = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gh_issue_split)
+
+REPO = "bestdan/scratch"
+
+
+def pages(numbers, size):
+    items = [{"number": n, "state": "open"} for n in numbers]
+    return [items[i : i + size] for i in range(0, len(items), size)] or [[]]
+
+
+class FakeRepo:
+    def __init__(self, ids, lists=None, page_size=100, refuse=(), post_error=None):
+        self.ids = dict(ids)
+        self.lists = dict(lists or {})  # (issue, tail) -> [numbers]
+        self.page_size = page_size
+        self.refuse = set(refuse)
+        self.post_error = post_error
+        self.posts = []
+
+    def run_gh(self, args, stdin=None):
+        if args[:3] == ["api", "--method", "POST"]:
+            parent = int(args[3].split("/issues/")[1].split("/")[0])
+            if self.post_error:
+                return 1, "", self.post_error
+            child_id = json.loads(stdin)["sub_issue_id"]
+            child = next(n for n, i in self.ids.items() if i == child_id)
+            if child in self.refuse:
+                return 1, "", "gh: Validation Failed (HTTP 422)"
+            self.posts.append((parent, json.loads(stdin)))
+            return 0, "{}", ""
+        if args[:3] == ["api", "--paginate", "--slurp"]:
+            path = args[3]
+            issue = int(path.split("/issues/")[1].split("/")[0])
+            tail = path.split(f"/issues/{issue}/")[1]
+            return (
+                0,
+                json.dumps(pages(self.lists.get((issue, tail), []), self.page_size)),
+                "",
+            )
+        if args[0] == "api":
+            issue = int(args[1].rsplit("/", 1)[1])
+            if issue not in self.ids:
+                return 1, "", "gh: Not Found (HTTP 404)"
+            return (
+                0,
+                json.dumps(
+                    {
+                        "id": self.ids[issue],
+                        "title": f"issue {issue}",
+                        "state": "open",
+                        "labels": [{"name": "status:2_ready"}],
+                        "milestone": {"title": "M1"},
+                    }
+                ),
+                "",
+            )
+        raise AssertionError(f"unexpected gh call: {args}")
+
+
+class Base(unittest.TestCase):
+    def use(self, fake):
+        original = gh_issue_split.run_gh
+        gh_issue_split.run_gh = fake.run_gh
+        self.addCleanup(setattr, gh_issue_split, "run_gh", original)
+        return fake
+
+
+class LinkTests(Base):
+    def test_post_carries_database_id_not_number(self):
+        fake = self.use(FakeRepo({40: 9040, 41: 9041, 42: 9042}))
+        result = gh_issue_split.link(REPO, 40, [41, 42], apply=True)
+        self.assertEqual(
+            fake.posts, [(40, {"sub_issue_id": 9041}), (40, {"sub_issue_id": 9042})]
+        )
+        self.assertEqual([e["child"] for e in result["linked"]], [41, 42])
+
+    def test_dry_run_writes_nothing(self):
+        fake = self.use(FakeRepo({40: 1, 41: 2}))
+        result = gh_issue_split.link(REPO, 40, [41])
+        self.assertEqual(fake.posts, [])
+        self.assertFalse(result["applied"])
+        self.assertEqual([e["child"] for e in result["linked"]], [41])
+
+    def test_existing_link_past_page_one_is_not_readded(self):
+        existing = list(range(100, 135)) + [41]
+        ids = {n: n + 9000 for n in existing + [40, 42]}
+        fake = self.use(FakeRepo(ids, {(40, "sub_issues"): existing}, page_size=30))
+        result = gh_issue_split.link(REPO, 40, [41, 42], apply=True)
+        self.assertEqual(result["existing"], [41])
+        self.assertEqual(fake.posts, [(40, {"sub_issue_id": 9042})])
+
+    def test_repeated_child_is_linked_once(self):
+        fake = self.use(FakeRepo({40: 1, 41: 2}))
+        result = gh_issue_split.link(REPO, 40, [41, 41], apply=True)
+        self.assertEqual(len(fake.posts), 1)
+        self.assertEqual(result["existing"], [41])
+
+    def test_422_is_refused_and_batch_continues(self):
+        fake = self.use(FakeRepo({40: 1, 41: 2, 42: 3}, refuse={41}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = gh_issue_split.link(REPO, 40, [41, 42], apply=True)
+        self.assertEqual([e["child"] for e in result["refused"]], [41])
+        self.assertEqual(fake.posts, [(40, {"sub_issue_id": 3})])
+
+    def test_other_post_failure_is_fatal(self):
+        self.use(FakeRepo({40: 1, 41: 2}, post_error="gh: Forbidden (HTTP 403)"))
+        with self.assertRaises(SystemExit):
+            gh_issue_split.link(REPO, 40, [41], apply=True)
+
+    def test_missing_child_is_fatal(self):
+        self.use(FakeRepo({40: 1}))
+        with self.assertRaises(SystemExit):
+            gh_issue_split.link(REPO, 40, [99], apply=True)
+
+    def test_self_link_refused_before_any_call(self):
+        self.use(FakeRepo({}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = gh_issue_split.main(
+                ["link", "--repo", REPO, "--parent", "40", "--child", "#40"]
+            )
+        self.assertEqual(code, 2)
+
+    def test_other_repo_ref_refused(self):
+        self.use(FakeRepo({}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = gh_issue_split.main(
+                ["link", "--repo", REPO, "--parent", "40", "--child", "other/repo#41"]
+            )
+        self.assertEqual(code, 2)
+
+
+class InspectTests(Base):
+    def test_reports_edges_and_rollup_count(self):
+        self.use(
+            FakeRepo(
+                {40: 1},
+                {
+                    (40, "dependencies/blocked_by"): [10],
+                    (40, "dependencies/blocking"): [50, 51],
+                    (40, "sub_issues"): [41],
+                },
+            )
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = gh_issue_split.main(
+                ["inspect", "--repo", REPO, "--issue", f"{REPO}#40"]
+            )
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual([e["number"] for e in data["blocked_by"]], [10])
+        self.assertEqual([e["number"] for e in data["blocking"]], [50, 51])
+        self.assertEqual(data["sub_issues"], 1)
+        self.assertEqual(data["milestone"], "M1")
+        self.assertEqual(data["labels"], ["status:2_ready"])
+
+
+if __name__ == "__main__":
+    unittest.main()
