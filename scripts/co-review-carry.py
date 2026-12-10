@@ -20,9 +20,11 @@ evidence file and from GitHub:
    left unresolved (`--unresolved-high` is 0). What remains is deferred
    mediums, which a later round would only re-litigate. The count is the
    agent's, and an agent can miscount, so the script also reads the fix
-   commit's paths: when every one is prose nothing loads (`dev_docs/**`, or a
-   `.md` outside the skill, command and agent directories and not an
-   instruction file such as AGENTS.md), a non-zero count is treated as 0, with
+   commit's paths: when every one is known documentation (a `.md` under the
+   top-level `dev_docs/` or `docs/`, or a root README.md, CHANGELOG.md or
+   CONTRIBUTING.md; never an instruction file such as AGENTS.md, nor anything
+   under a skills, commands, agents, .claude, .codex or .github directory), a
+   non-zero count is treated as 0, with
    a note on stderr. Otherwise the count stands; the paths never raise it.
 4. Its evidence record recommends `no further round`. On a plain `pass` it
    also counts no unresolved finding, which catches a `pass` the record
@@ -154,8 +156,13 @@ def compare(repo, base, head):
     return data
 
 
-# Prose an agent loads as instructions: anything under these directories, and
-# these file names wherever they sit.
+# Inert prose is an allow-list: a prompt can live anywhere (a script's
+# matcher-prompt.md, a plugin's root writing_about_code.md), so a path counts
+# only when it is known documentation. A miss costs one more round; a wrong
+# "inert" would carry an unreviewed prompt change.
+INERT_DIRS = frozenset({"dev_docs", "docs"})  # top-level only
+INERT_ROOT_FILES = frozenset({"readme.md", "changelog.md", "contributing.md"})
+# Never inert, even inside an allowed directory.
 LOADED_DIRS = frozenset(
     {"skills", "commands", "agents", ".claude", ".codex", ".github"}
 )
@@ -169,11 +176,14 @@ COMPARE_FILE_CAP = 300
 def inert_prose(path):
     """True when `path` is prose nothing loads at runtime."""
     parts = path.split("/")
-    if parts[0] == "dev_docs":
-        return True
-    if not path.endswith(".md") or parts[-1].lower() in LOADED_NAMES:
+    name = parts[-1].lower()
+    if not name.endswith(".md") or name in LOADED_NAMES:
         return False
-    return not LOADED_DIRS.intersection(parts[:-1])
+    if LOADED_DIRS.intersection(parts[:-1]):
+        return False
+    if len(parts) == 1:
+        return name in INERT_ROOT_FILES
+    return parts[0] in INERT_DIRS
 
 
 def prose_only(files):

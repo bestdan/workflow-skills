@@ -190,7 +190,12 @@ class CarryTests(unittest.TestCase):
         self.assert_refused("changed behaviour", **self.suggestions(behavioural="1"))
 
     def test_a_prose_only_fix_commit_carries_whatever_count_was_passed(self):
-        self.fake.files = ["dev_docs/designs/plan.md", "README.md", "docs/x.md"]
+        self.fake.files = [
+            "dev_docs/designs/plan.md",
+            "README.md",
+            "CHANGELOG.md",
+            "docs/guide/x.md",
+        ]
         code, out, err = self.run_main(**self.suggestions(behavioural="4"))
         self.assertEqual(code, 0, out)
         self.assertIn("--applied-behavioural 4 overridden", err)
@@ -210,6 +215,13 @@ class CarryTests(unittest.TestCase):
             "sub/CLAUDE.md",
             "scripts/check.sh",
             "dev_docs_not/x.py",
+            "dev_docs/research/check.py",
+            "dev_docs/AGENTS.md",
+            "scripts/agent-host-t3.md",
+            "scripts/co-review-trial/matcher-prompt.md",
+            "writing_about_code.md",
+            "sub/README.md",
+            "docs/skills/x.md",
         ):
             self.fake.files = ["dev_docs/plan.md", path]
             self.assert_refused(
