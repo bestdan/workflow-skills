@@ -225,17 +225,122 @@ _WRITERS = {
     "unzip",
 }
 
+# Of the writers, those whose sources are only read: just the destination is
+# written. `mv` is not here, because it removes its source, and neither is
+# `ln`: its destination is the source, an alias later writes go through.
+_COPIERS = {"cp", "install", "rsync"}
+
+# Commands known only to read, so running one after a `cd` into a foreign
+# worktree is not a write. Anything not listed, run there, still counts as
+# reaching in (see `_reads_only`).
+_READS = {
+    "cat",
+    "bat",
+    "less",
+    "more",
+    "head",
+    "tail",
+    "wc",
+    "rg",
+    "grep",
+    "egrep",
+    "fgrep",
+    "ag",
+    "ls",
+    "eza",
+    "exa",
+    "tree",
+    "fd",
+    "find",
+    "stat",
+    "file",
+    "du",
+    "diff",
+    "cmp",
+    "comm",
+    "jq",
+    "yq",
+    "sort",
+    "uniq",
+    "cut",
+    "tr",
+    "paste",
+    "column",
+    "nl",
+    "od",
+    "xxd",
+    "hexdump",
+    "strings",
+    "echo",
+    "printf",
+    "pwd",
+    "true",
+    "false",
+    "test",
+    "[",
+    "realpath",
+    "readlink",
+    "basename",
+    "dirname",
+    "which",
+    "type",
+    "shasum",
+    "sha1sum",
+    "sha256sum",
+    "md5",
+    "md5sum",
+    "cksum",
+}
+# `sed` and `awk` are deliberately absent: their programs write files and run
+# commands with no flag at all (sed's `w` and `e`, awk's `print >` and
+# `system()`, or a program read from a file with `awk -f`).
+#
+# Flags that turn one of the reads above into a writer or a runner of other
+# commands. A two-character flag also counts anywhere in a short-option
+# cluster (`sort -uo out`, `sort -uoout`), and a `--` flag also counts
+# abbreviated (`sort --outp=x`), see `_reads_only`.
+_READ_TURNS_WRITE = {
+    "find": ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fls"),
+    "sort": (
+        "-o",
+        "--output",
+        "-T",
+        "--temporary-directory",
+        "--compress-program",
+    ),
+    "fd": ("-x", "-X", "--exec", "--exec-batch"),
+    "rg": ("--pre", "--hostname-bin"),
+    "yq": ("-i", "--inplace", "--in-place", "-s", "--split-exp"),
+    "file": ("-C", "--compile"),
+    "tree": ("-o",),
+    "less": ("-o", "-O", "--log-file", "--LOG-FILE"),
+    "bat": ("--pager",),
+}
+# Reads that write their second operand when given one (`uniq in out`). A
+# value-taking flag's value is counted as an operand too (`uniq -f 1 in`), so
+# that read is refused: the over-refusal is kept on purpose, since a table of
+# value-taking flags is one more place a permissive error could hide. The
+# attached form (`uniq -f1 in`) passes. xxd's `-l`, `-s`, `-c` and other value
+# flags are refused the same way (`cd <foreign> && xxd -l 16 f`); `-l16` passes.
+# Every token after `--` is an operand.
+_READ_OUTPUT_OPERAND = {"uniq", "xxd"}
+
+# Shells. Running one on a script file is a program run like any other; fed a
+# heredoc or `-c`, it runs commands this guard has to read as commands.
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+# Heads that run the lines of a heredoc as shell commands, so its body is kept.
+_RUNS_HEREDOC = _SHELLS | {"eval", "source", ".", "xargs", "ssh"}
+
 # Interpreters. Code fed to one inline is opaque to this guard — the usual ghost
 # edit is a foreign path inside a `python3 - <<'PY'` heredoc — so a foreign path
 # anywhere in such a command is treated as a write. This is the guard's one
 # deliberately fail-CLOSED rule, and the bypass exists for it.
 #
-# An interpreter running a script FILE is narrower. The script's location
-# still counts (a script commonly writes relative to itself), but the
-# arguments after it are data, exactly as they are for `./script.py <path>` or
-# any other program: a foreign one carries no write evidence, so it is not
-# refused. `python3 tool.py --out <foreign>` therefore goes through; telling
-# that from `--snapshot <foreign>` would need the script's code.
+# An interpreter running a script FILE is a program run, and a program run is
+# not write evidence: neither the script's location nor its arguments are
+# graded, exactly as for `./script.py <path>`. `python3 <foreign>/tool.py`
+# therefore goes through, as `python3 tool.py --out <foreign>` already did;
+# telling either from a read would need the script's code.
 _INTERPRETERS = {"python", "python3", "node", "ruby", "perl", "php", "osascript", "uv"}
 
 # The flag that makes each interpreter run code given on its command line. Per
@@ -303,13 +408,174 @@ def _program(head: str, args: list[str]) -> tuple[str | None, bool]:
     return None, True
 
 
-def _program_operands(head: str, args: list[str]) -> list[str]:
-    """The operands of an interpreter call graded as reaching in: its program,
-    or every operand, as before this narrowing, when that is uncertain."""
-    program, certain = _program(head, args)
-    if not certain:
-        return [a for a in args if not a.startswith("-")]
-    return [program] if program else []
+# A heredoc operator and its delimiter word, quoted or not. `<<<` is a
+# here-string and has no body.
+_HEREDOC_OP = re.compile(
+    r"""(?<!<) << (?!<) (-?) [ \t]* (?: '([^'\n]*)' | "([^"\n]*)" | \\?([^\s|;&()<>`'"]+) )""",
+    re.VERBOSE,
+)
+
+
+def _is_operator(line: str, at: int) -> bool:
+    """Whether the `<<` at ``at`` is a heredoc operator rather than quoted text.
+
+    Approximate: it counts quote characters and ignores escapes. Outside any
+    quotes it is an operator. Inside double quotes it is one only within a
+    command substitution opened after the quote — the usual
+    ``git commit -m "$(cat <<'EOF'`` — so `echo "a << b"` is text.
+    """
+    before = line[:at]
+    if before.count("'") % 2:
+        return False
+    if before.count('"') % 2 == 0:
+        return True
+    return "$(" in before[before.rindex('"') :]
+
+
+def _feeds_shell(lines: list[str]) -> bool:
+    """Whether any command on these lines runs a heredoc as shell commands."""
+    for piece in SEGMENT_SPLIT.split(REDIRECT.sub(" ", "\n".join(lines))):
+        for tokens in tokenize(piece):
+            if head_word(tokens) in _RUNS_HEREDOC:
+                return True
+    return False
+
+
+def _strip_heredoc_bodies(cmd: str) -> str:
+    """The command with each heredoc's body and terminator removed.
+
+    A body is data to the command that reads it, so its lines are not
+    commands and a `>` or a path in them is not a write: a note written with
+    `cat > /tmp/note.md <<EOF` that mentions a worktree is not a write into it.
+    Two kinds of body are kept. One fed to a shell, `eval`, `xargs` or `ssh`
+    is commands, and is read as commands. And an operator with no terminator
+    line, or one inside quotes, is left alone, so a stray `<<` cannot swallow
+    the rest of the command. Interpreter heredocs are stripped here but still
+    graded: the inline-code rule scans the raw command, bodies included.
+    """
+    lines = cmd.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        header = lines[i]
+        out.append(header)
+        i += 1
+        ops = [
+            m for m in _HEREDOC_OP.finditer(header) if _is_operator(header, m.start())
+        ]
+        if not ops:
+            continue
+        j = i
+        closed = True
+        for m in ops:
+            delim = next(g for g in m.group(2, 3, 4) if g is not None)
+            while (
+                j < len(lines)
+                and (lines[j].lstrip("\t") if m.group(1) else lines[j]) != delim
+            ):
+                j += 1
+            if j >= len(lines):
+                closed = False
+                break
+            j += 1  # past the terminator
+        if not closed:
+            continue
+        # A header ending in a pipe or `&&` continues on the line after the
+        # body: `cat <<EOF |` … `EOF` … `bash`.
+        follow = lines[j : j + 1] if re.search(r"(\||&&|\\)\s*$", header) else []
+        if _feeds_shell([header, *follow]):
+            continue
+        i = j
+    return "\n".join(out)
+
+
+def _reads_only(head: str | None, tokens: list[str], head_at: int) -> bool:
+    """Whether a segment run in a foreign directory is known not to write there.
+
+    True for an empty segment, a git call (whose writes `_git_writes` grades
+    precisely), and a command in `_READS` without a flag that makes it write.
+    Anything else run after a `cd` into a foreign worktree is graded as
+    reaching in, as every `cd` into one was before. That includes a script,
+    run by path or through an interpreter or shell: it runs with the foreign
+    tree as its working directory, so any relative write it makes lands
+    there, the same risk as `make` or `just check`. A script run without a
+    `cd` into a foreign tree never reaches this function: its working
+    directory is this tree, and it is a read (see `_INTERPRETERS`).
+    """
+    if head is None or head == "git":
+        return True
+    if head in _READS:
+        args = tokens[head_at + 1 :]
+        if head in _READ_OUTPUT_OPERAND:
+            end = args.index("--") if "--" in args else len(args)
+            operands = [a for a in args[:end] if a == "-" or a[:1] != "-"]
+            return len(operands) + len(args[end + 1 :]) < 2
+        return not any(_turns_write(head, a) for a in args)
+    return False
+
+
+def _turns_write(head: str, arg: str) -> bool:
+    """Whether ``arg`` is one of ``head``'s `_READ_TURNS_WRITE` flags.
+
+    A `--` flag matches exactly, with an `=value`, or abbreviated as getopt
+    allows (`--outp`), but never as a prefix of a longer name (`rg --pretty`
+    is not `--pre`). A two-character flag matches anywhere in a single-dash
+    token, attached value included (`-uoout.txt`), so an unrelated cluster
+    holding the letter (`fd -etxt`) is refused too. A longer single-dash flag
+    (`find -fprint`) matches as a prefix, which covers `-fprintf`. Tokens
+    after `--` are still checked: `find -- . -delete` still deletes.
+    """
+    bad = _READ_TURNS_WRITE.get(head, ())
+    if not bad or arg == "--":
+        return False
+    if arg.startswith("--"):
+        name = arg.split("=", 1)[0]
+        return len(name) > 2 and any(
+            f.startswith("--") and f.startswith(name) for f in bad
+        )
+    if not arg.startswith("-"):
+        return False
+    letters = {f[1] for f in bad if len(f) == 2}
+    if letters & set(arg[1:]):
+        return True
+    return any(arg.startswith(f) for f in bad if len(f) > 2 and f[1] != "-")
+
+
+def _writer_targets(head: str | None, tokens: list[str], head_at: int) -> list[str]:
+    """The arguments a writer command writes, unresolved. Empty for any other.
+
+    A copier writes only its destination: the `-t`/`--target-directory`
+    value (`cp` and `install`; rsync's `-t` is `--times`), else its last
+    operand. When an option follows the first operand, its value may be that
+    last token (`rsync -a src/ dst/ --exclude .git`), so every operand counts.
+    `install -d` and `rsync --remove-source-files` change every operand. `dd`
+    writes its `of=`. Every other writer, and an in-place editor, writes every
+    operand.
+    """
+    args = tokens[head_at + 1 :]
+    operands = [t for t in args if not t.startswith("-")]
+    if head in _INPLACE and any(t.startswith(("-i", "--in-place")) for t in args):
+        return operands
+    if head not in _WRITERS:
+        return []
+    if head == "dd":
+        return [a[len("of=") :] for a in args if a.startswith("of=")]
+    if head not in _COPIERS:
+        return operands
+    if "--remove-source-files" in args or (
+        head == "install" and ("-d" in args or "--directory" in args)
+    ):
+        return operands
+    if head in {"cp", "install"}:
+        for k, arg in enumerate(args):
+            if arg in ("-t", "--target-directory") and k + 1 < len(args):
+                return [args[k + 1]]
+            if arg.startswith("--target-directory="):
+                return [arg.split("=", 1)[1]]
+    first = next((k for k, a in enumerate(args) if not a.startswith("-")), None)
+    if first is not None and any(a.startswith("-") for a in args[first + 1 :]):
+        return operands
+    return operands[-1:]
 
 
 # A stdin redirect from a file. `<<`/`<<<` are heredocs, `<&` duplicates an fd,
@@ -347,7 +613,13 @@ def _code_in_command(cmd: str, cwd: str) -> bool:
     continuations all move it — so `python3 -I - < script` beside a `cat
     <<EOF` note goes through, and `cat <<PY | python3 -` does not. And a file
     this command writes, by redirect or `tee`, that an interpreter then runs or
-    reads on stdin (`cat > s.py <<'PY' … PY` then `python3 s.py`).
+    reads on stdin (`cat > s.py <<'PY' … PY` then `python3 s.py`), or that a
+    shell or `source` runs, or that is run by its own path (`bash s.sh`,
+    `./s.sh`). Known gaps: a written file renamed or copied before it runs
+    (`mv s.sh t.sh; bash t.sh`), code read back through a substitution (`bash
+    -c "$(cat s.sh)"`), and any script written in one Bash call and run in the
+    next. Tracking `cp`/`mv` destinations would close the first, at the cost
+    of refusing `cp a.sh b.sh && bash b.sh <foreign path>`.
     """
     heredoc = "<<" in cmd
     cmd = cmd.replace("\\\n", " ")  # join line continuations, as bash does
@@ -364,7 +636,17 @@ def _code_in_command(cmd: str, cwd: str) -> bool:
         stdin = [s for s in stdin if not _is_stdin(s)]
         for tokens in tokenize(REDIRECT.sub(" ", piece)):
             head = head_word(tokens)
+            at = head_index(tokens)
             if head not in _INTERPRETERS:
+                # A written file run by a shell, `source`, or by its own path
+                # (`chmod +x s.sh && ./s.sh`) is code spelled out here too.
+                ran = tokens[at : at + 1]
+                if head in _SHELLS or head in {"source", "."}:
+                    ran += stdin + [a for a in tokens[at + 1 :] if a[:1] != "-"]
+                for path in ran:
+                    resolved = expand(path, cwd)
+                    if resolved and os.path.normpath(resolved) in written:
+                        return True
                 continue
             program, certain = _program(head, tokens[head_index(tokens) + 1 :])
             on_stdin = not certain or not program or _is_stdin(program)
@@ -374,7 +656,15 @@ def _code_in_command(cmd: str, cwd: str) -> bool:
             # and a named script's stdin is not treated as data (#998).
             if "<<" in piece or (heredoc and on_stdin and not stdin):
                 return True
-            sources = stdin + ([] if on_stdin else [program])
+            args = tokens[head_index(tokens) + 1 :]
+            if program and not _is_stdin(program):
+                sources = stdin + [program]
+            elif not certain:
+                # The program is somewhere among the operands (`python3 -W
+                # ignore s.py`): any one of them this command wrote counts.
+                sources = stdin + [a for a in args if not a.startswith("-")]
+            else:
+                sources = stdin
             for path in sources:
                 resolved = expand(path, cwd)
                 if resolved and os.path.normpath(resolved) in written:
@@ -494,6 +784,18 @@ def _git_writes(sub: str, args: list[str]) -> bool:
     """Whether this git subcommand changes anything, given its arguments."""
     if sub in _MUTATING_GIT:
         return True
+    # Output files, graded as writes into the directory git runs in: they land
+    # there when relative, and `--output` truncates even a tracked file.
+    # `-o` writes only for `archive` (`grep -o` and `ls-files -o` read).
+    if any(a == "--output" or a.startswith("--output=") for a in args):
+        return True
+    if sub == "archive" and any(a.startswith("-o") for a in args):
+        return True
+    if sub == "format-patch":
+        return "--stdout" not in args
+    if sub == "bundle":
+        first = next((a for a in args if not a.startswith("-")), None)
+        return first == "create"
     if sub in _DUAL_READ_POSITIONALS:
         first = next((a for a in args if not a.startswith("-")), None)
         if first is None:
@@ -557,75 +859,87 @@ def _write_targets(cmd: str, cwd: str):
 
     The evidence, in the order it is looked for:
 
-      - ``cd <path>`` as any segment's command (REACH). A `cd` that leaves the
-        session's working directory does not even persist to the next Bash
-        call, so this shape exists only to reach in — which is what makes a
-        bare directory count here with no writer beside it.
       - ``git -C <path> <mutating subcommand>``, and a mutating git call with
-        no ``-C``, which lands in the session's cwd (DEFINITE).
+        no ``-C``, which lands in the current directory (DEFINITE).
+      - a path a writer command writes, or an in-place editor's file
+        (DEFINITE). A copier's sources are read, so only its destination
+        counts (`_writer_targets`).
+      - after a ``cd <path>``, the new directory, when the command run there
+        is not known to only read (REACH; `_reads_only`). A `cd` that leaves
+        the session's working directory does not persist to the next Bash
+        call, so `cd <foreign> && make` exists only to reach in. `cd <foreign>
+        && git log` only reads, and is not evidence.
       - a write redirect's target (DEFINITE).
-      - a path argument of a writer command or an in-place editor (DEFINITE),
-        or the script an interpreter runs (REACH). The script's own arguments
-        are data, as they are for any other program, and are not evidence.
       - every path mentioned anywhere in a command that feeds an interpreter
         code it spells out — an inline-code flag, a heredoc beside an
         interpreter reading stdin, or a file the command writes and then runs
         (REACH). The code is opaque there, and that is the shape a ghost edit
         usually takes.
 
-    Relative paths resolve against the payload's cwd rather than against a `cd`
-    tracked through the command. Tracking it would only matter for a relative
-    path resolved after a `cd` into a directory that is not itself foreign, and
-    a `cd` into one that IS foreign is already denied.
+    Read-only uses of a foreign path are not evidence: a source argument
+    (except when an option follows a copier's first operand, where every
+    operand counts; see `_writer_targets`), a `--config <path>` or any other argument of a program, the script a program
+    runs, and text inside a heredoc body (`_strip_heredoc_bodies`).
+
+    A `cd` (or `pushd`) is tracked through the command in segment order, so a
+    relative path or a git call with no ``-C`` after it resolves where it
+    lands. Subshells are not tracked, so a `cd` inside one is taken to last for
+    the rest of the command, which can only over-refuse. A redirect target is
+    found on the whole command rather than per segment (see ``segments``), so a
+    relative one is resolved against the starting directory and every `cd`
+    target in the command.
     """
-    # A heredoc is asked of the raw command rather than this loop's segments:
-    # the operator is stripped along with the rest of the redirect before the
-    # split, and a heredoc BODY is its own segment anyway, since the splitter
-    # cuts on newlines.
+    raw = cmd
+    cmd = _strip_heredoc_bodies(cmd)
+    # A heredoc is asked of the command rather than this loop's segments: the
+    # operator is stripped along with the rest of the redirect before the
+    # split. The bodies are gone, but each operator stays on its header line.
     inline_interpreter = _code_in_command(cmd, cwd)
+    cur = cwd
+    bases = [cwd]
     for forms in segments(cmd):
+        moved_to = None
         for tokens in forms:
             head_at = head_index(tokens)
             head = head_word(tokens)
-            operands = [t for t in tokens[head_at + 1 :] if not t.startswith("-")]
-            if head in _INTERPRETERS and _inline_code(head, tokens[head_at + 1 :]):
+            args = tokens[head_at + 1 :]
+            if head in _INTERPRETERS and _inline_code(head, args):
                 inline_interpreter = True
             # Only a `cd` in command position: `rg cd <path>` is a read.
-            if head == "cd" and operands:
-                resolved = expand(operands[0], cwd)
+            if head in {"cd", "pushd"}:
+                operands = [t for t in args if not t.startswith("-")]
+                resolved = expand(operands[0], cur) if operands else None
                 if resolved:
-                    yield _real(resolved), REACH
-            for dir_override, sub, args in git_calls(tokens):
-                if not _git_writes(sub, args):
+                    moved_to = _real(resolved)
+                continue
+            for dir_override, sub, git_args in git_calls(tokens):
+                if not _git_writes(sub, git_args):
                     continue
-                target = expand(dir_override, cwd) if dir_override else cwd
+                target = expand(dir_override, cur) if dir_override else cur
                 if target:
                     yield _real(target), DEFINITE
-            grade = None
-            if head in _WRITERS or (
-                head in _INPLACE
-                and any(t.startswith(("-i", "--in-place")) for t in tokens)
-            ):
-                grade = DEFINITE
-            elif head in _INTERPRETERS:
-                grade = REACH
-                operands = _program_operands(head, tokens[head_at + 1 :])
-            if grade:
-                for token in operands:
-                    resolved = expand(token, cwd)
-                    if resolved:
-                        yield _real(resolved), grade
+            for token in _writer_targets(head, tokens, head_at):
+                resolved = expand(token, cur)
+                if resolved:
+                    yield _real(resolved), DEFINITE
+            if cur is not cwd and not _reads_only(head, tokens, head_at):
+                yield cur, REACH
+        if moved_to:
+            cur = moved_to
+            bases.append(cur)
     for match in _WRITE_REDIRECT.finditer(cmd):
         target = match.group(1).strip("\"'")
-        resolved = expand(target, cwd)
-        if resolved:
-            yield _real(resolved), DEFINITE
+        for base in dict.fromkeys(bases):
+            resolved = expand(target, base)
+            if resolved:
+                yield _real(resolved), DEFINITE
     if inline_interpreter:
         # The paths are inside the code, so there is nothing to tokenize. Every
         # path-looking run of text in the command — absolute, or relative with
         # a leading `./` or `../` — is offered instead, and the caller decides
-        # which of them lands in a foreign worktree.
-        for match in re.finditer(r"(?:\.\.?/|\$HOME|~|/)[^\s\"'`,;:)\]}]*", cmd):
+        # which of them lands in a foreign worktree. Heredoc bodies included:
+        # that is where the code usually is.
+        for match in re.finditer(r"(?:\.\.?/|\$HOME|~|/)[^\s\"'`,;:)\]}]*", raw):
             resolved = expand(match.group(0), cwd)
             if resolved:
                 yield _real(resolved), REACH
