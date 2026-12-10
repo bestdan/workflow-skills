@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.277.0] - 2026-12-10
+
+### Features
+
+- sync redacted trial grading rows to the ledger repo [#1831] (#1841) (bf29e987)
+
 ## [2.276.0] - 2026-12-10
 
 ### Features
