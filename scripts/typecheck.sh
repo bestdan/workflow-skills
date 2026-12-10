@@ -98,7 +98,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # launcher, grade.py, arms.py, accounting.py and driver.py it loads),
 # co-review-stats.py loads co-review-trial/analysis.py, the trial's
 # statistics, co-review-trial/records.py, its per-pair records, and
-# co-review-trial/waits.py, its wait replay, the same way,
+# co-review-trial/waits.py, its wait replay, and co-review-trial/costs.py,
+# its cost outcomes, the same way,
 # co-review-trial-verify.py, its CLI verification harness, which the owner
 # runs as bare python3 on each host, co-review-snapshot.py, the trial's
 # frozen reviewed input, the same way once #1768 wires it in,
@@ -145,6 +146,7 @@ CONSUMER_FILES=(
   scripts/co-review-trial/analysis.py
   scripts/co-review-trial/records.py
   scripts/co-review-trial/waits.py
+  scripts/co-review-trial/costs.py
   scripts/co-review-snapshot.py
   scripts/co-review-snapshot-reader.py
   scripts/co-review-route.py
