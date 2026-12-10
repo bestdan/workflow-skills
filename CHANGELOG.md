@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.278.2] - 2026-12-10
+
+### Fixes
+
+- count bash_command.py as guard code [#1843] (#1844) (2243a90b)
+
 ## [2.278.1] - 2026-12-10
 
 ### Fixes
