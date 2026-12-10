@@ -1,6 +1,6 @@
 # Nightly test tidy-up
 
-This file is the prompt for an unattended nightly job that runs locally on lindev as `claude -p`. A short wrapper prompt in `bestdan/dotfiles` (`agents/routines/workflow-skills-test-tidy-up.md`) starts it and asks for its final result line; `scripts/nightly-gh-issue.sh` runs the wrapper at 22:00, on the schedule `hosts/lindev/69a-workflow-skills-test-tidy-up.sh` installs. The wrapper only adds the result line, so a change here changes what the next run does, and **moving or renaming this file breaks the job**: update the wrapper's path in the same change. Each run opens at most one draft PR.
+This file is the prompt for an unattended nightly job that runs locally on lindev as `claude -p`. A short wrapper prompt in `bestdan/dotfiles` (`agents/routines/workflow-skills-test-tidy-up.md`) starts it and asks for its final result line; dotfiles' `scripts/nightly-gh-issue.sh` runs the wrapper at 22:00, on the schedule its `hosts/lindev/69a-workflow-skills-test-tidy-up.sh` installs. The wrapper only adds the result line, so a change here changes what the next run does, and **moving or renaming this file breaks the job**: update the wrapper's path in the same change. Each run opens at most one draft PR.
 
 It is a port of the same job in `Betterment/mobile` and `bestdan/finplan`. It runs on lindev rather than as a cloud routine because `gh`'s porcelain is GraphQL, which a cloud routine's proxy refuses ([`nightly-gh-issue-routine.md`](../nightly-gh-issue-routine.md#where-it-runs--the-measured-environment)).
 
@@ -62,11 +62,11 @@ Rules for edits:
 - Apply A, B and C only. Keep each change justified by a specific rule from the review rules or [`testing.md`](../testing.md).
 - Keep this repo's conventions: Bats stays runnable under Bash 3.2 (no associative arrays, no `declare -A`), temp paths follow the gate's temp-path lint, git fixtures stay isolated from the host's git config, and Python tests stay stdlib `unittest` with no network and the subprocess seam stubbed.
 - Keep every mention of a file the slice covers that `scripts/check-select.py` relies on to pick this unit for a change to that file. A consolidation that drops the only mention makes `just check-changed` skip this test.
-- For every C deletion, verify the covering test really covers it: write down the bug the deleted test would catch, temporarily introduce that bug in the production code, run both the test you plan to delete and the covering test, and confirm both fail (the deleted test failing shows the bug is the one it guards; the covering test failing shows it still gets caught). Then revert the production change; `git status --porcelain` must show only the slice's files before you commit. If you cannot demonstrate this, do not delete; downgrade to D.
+- For every C deletion, verify the covering test really covers it: write down the bug the deleted test would catch, temporarily introduce that bug in the production code, run both the test you plan to delete and the covering test, and confirm both fail (the deleted test failing shows the bug is the one it guards; the covering test failing shows it still gets caught). Then revert the production change; before you commit, `git status --porcelain --untracked-files=no` must show no tracked file modified outside the slice and its helpers. Untracked files such as `.bashrc` or `.mcp.json` can be the sandbox's placeholders: never stage them. If you cannot demonstrate this, do not delete; downgrade to D.
 - When merging tests into one test with several assertions, order the assertions so each can still fail on its own: the looser check (for example, that the output parses) before the stricter one (the exact string). Otherwise the stricter check passing makes the looser one unable to fail, and it failing stops the looser one from running.
 - In a table test, name each row for what it expects as well as its input, so a row that expects no output says so.
-- Re-run the slice twice, as in section 3. Both runs must pass with the same skips as the baseline. Record the new test count, wall time and line counts.
-- Run `just fmt`, then `just check`. It runs the whole gate, the shell lint and every suite. If it fails, fix the issues in the files you changed. CI runs the same gate on the PR, plus the macOS job, which is the only place the Bash 3.2 floor and the seatbelt layer are exercised (section 7).
+- Run `just fmt`, then re-run the slice twice, as in section 3. Both runs must pass with the same skips as the baseline. Record the new test count, wall time and line counts.
+- Run `just check`. If fixing a failure here, or in CI (section 7), edits the slice, re-record its line counts. `just check` runs the whole gate, the shell lint and every suite. If it fails, fix the issues in the files you changed. CI runs the same gate on the PR, plus the macOS job, which is the only place the Bash 3.2 floor and the seatbelt layer are exercised (section 7).
 
 If the re-runs or `just check` still fail after one attempt to fix the files you changed, abandon the change: commit and push nothing, then finish (section 10) naming the check that failed.
 
@@ -77,10 +77,11 @@ Keep the diff reviewable: aim for under ~300 changed lines. If you find more, do
 ## 6. Open the draft PR
 
 - Put the worktree on its branch: `git switch -c bestdan/test-gardening-<slug>-<date>`.
+- Stage the slice's files, and any helper or fixture you changed, by name: `git add -- <files>`. Never `git add -A`.
 - Commit with a Conventional Commit message of type `test`, e.g. `test(worktree-remove): table the refusal cases`. The scope is the slug. The type matters here: merges are squashed and the PR title decides the release, and `test:` ships none ([`releasing.md`](../releasing.md)).
 - Push: `git push -u origin HEAD`.
 - Open a DRAFT PR against `main` with `gh pr create --draft`. Title: the commit subject followed by the ticket key for unticketed work, `[N/A]`, e.g. `test(worktree-remove): table the refusal cases [N/A]`. Future runs find open tidy-up PRs by the body marker below, not the title. Body: follow `.github/PULL_REQUEST_TEMPLATE.md`, and include:
-  - First line, verbatim format: `<!-- test-gardening slice: <slice path> -->`
+  - First line, verbatim format: `<!-- test-gardening slice: <slice path> -->`, where `<slice path>` is the unit's path as section 2 lists it: the `test/*.bats` file or the `scripts/test-*.sh` harness, never the `.py` a harness runs.
   - Why: one or two sentences, bottom line first, on what got cheaper or clearer.
   - A before/after table: tests, wall time, lines, per file.
   - Each change with the rule it applies (e.g. review rules rule 3, or the [`testing.md`](../testing.md) section it follows). For each deleted test: its name, the bug it would catch, the covering test that still catches it, and the failure each of the two tests reported under that bug. `AGENTS.md` allows removing a redundant test only when its PR names the test that still covers the behaviour, and this is that record.
@@ -100,7 +101,7 @@ CI runs on draft PRs here, and its macOS job checks what lindev cannot.
 
 ## 8. Co-review
 
-`co-review` is a required status check on `main` ([`releasing.md`](../releasing.md)), so run `/workflow-skills:co-review --non-interactive <PR url>` once CI is settled. It applies the fixes it is confident in and records its result on the head. Report its outcome. Do not run a second round.
+`co-review` is a required status check on `main` ([`releasing.md`](../releasing.md)), so run `/workflow-skills:co-review --non-interactive <PR url>` once section 7 is done: CI passed, you pushed its one fix, or the 20 polls ran out. It applies the fixes it is confident in and records its result on the head. Report its outcome. Do not run a second round.
 
 ## 9. Failures go to a GitHub issue
 
@@ -111,7 +112,7 @@ A failing baseline, or a setup that will not run (`ensure-bats.sh` fails, the ha
 
 ## 10. Finish
 
-A run that made no commit, failure stops included, removes the worktree it created, which has no branch. A run that stopped because the worktree directory already existed created none, so it removes nothing. To remove one: `cd ~/src/workflow-skills`, then `git worktree remove "$HOME/src/worktrees/workflow-skills/test-gardening-<slug>-<date>"`. A run that abandoned its edits has uncommitted changes there, which `git worktree remove` refuses, so it adds `--force`: nothing in that worktree was committed or pushed. A run that opened a PR leaves its worktree; the runner's sweep removes it once it has sat clean for a day.
+A run that made no commit, failure stops included, removes the worktree it created, which has no branch. A run that stopped because the worktree directory already existed created none, so it removes nothing. To remove one: `cd ~/src/workflow-skills`, then `git worktree remove --force "$HOME/src/worktrees/workflow-skills/test-gardening-<slug>-<date>"`. `--force` is needed because git refuses to remove a worktree holding populated submodules (`ensure-bats.sh` fills `test/vendor/`) or uncommitted edits. It is safe here because nothing in that worktree was committed or pushed. A run that opened a PR leaves its worktree; the runner's sweep removes it once it has sat clean for a day.
 
 End with a short report: slice chosen and why, baseline vs after numbers, each change with its rule, the `just check`, CI and co-review results, the PR URL or no-change reason, any issue filed or cited, and anything that went wrong. If the wrapper that started this run asks for a final result line, print it last.
 
