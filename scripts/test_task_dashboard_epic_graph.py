@@ -295,6 +295,17 @@ class Ordering(unittest.TestCase):
         pos = epic_graph_layout.plan([["A", "B"], ["X", "Y"]], edges, widths).pos
         self.assertEqual(pos["Y"][0], pos["A"][0])
 
+    def test_a_blocker_does_not_pull_in_a_task_another_blocks_first(self):
+        # B blocks X and Y, but X's leftmost blocker is A, so walking down
+        # B lines up with Y, not X, and Y stays under B rather than C.
+        pairs = [("A", "W"), ("A", "X"), ("B", "X"), ("B", "Y"), ("C", "Y")]
+        edges = [{"from": a, "to": b, "broken": False, "via": []} for a, b in pairs]
+        widths = dict.fromkeys("ABCWXY", 100)
+        pos = epic_graph_layout.plan(
+            [["A", "B", "C"], ["W", "X", "Y"]], edges, widths
+        ).pos
+        self.assertEqual(pos["Y"][0], pos["B"][0])
+
     def test_ordering_is_stable_under_input_order(self):
         tasks = [task(k) for k in ("O-1", "O-2", "O-3", "O-4", "O-5")]
         edges = [("O-1", "O-4"), ("O-2", "O-4"), ("O-3", "O-5"), ("O-2", "O-5")]

@@ -87,9 +87,10 @@ def _place(lanes: list[list[str]], edges: list[dict[str, Any]]) -> dict[str, int
     upward or downward and packed to the left or the right, then each item's
     median two averaged and rounded down. Alignment is computed once per
     vertical direction, on the rows as `lanes` orders them, and both packs
-    share it: each item lines up with its neighbour furthest left in
-    `lanes`, so lanes run straight and a task sits under its leftmost
-    blocker, which the row order makes the heaviest it can."""
+    share it: a task lines up with its leftmost blocker in `lanes`, which
+    the row order makes the heaviest it can, unless that would cross
+    another line, so lanes run straight and the median usually keeps a
+    task under that blocker."""
     up: dict[str, list[str]] = {}
     down: dict[str, list[str]] = {}
     for e in edges:
@@ -152,15 +153,24 @@ def _align(
 ) -> dict[str, str]:
     """Each item's block: walking the rows in order, left to right, line an
     item up with its leftmost neighbour in the row before, unless that
-    crosses a line already drawn or a long edge's inner segment. There is
-    no fallback to the next neighbour: an item sits under its leftmost
-    blocker or under none, so a card never jumps to a lighter blocker."""
+    crosses a line already drawn or a long edge's inner segment. Walking
+    downward the item is a blocker and its neighbours are the tasks it
+    blocks; it takes one only when it is that task's leftmost blocker, so
+    both walks pair a task with its leftmost blocker. There is no fallback
+    to the next neighbour: an item lines up with its leftmost neighbour or
+    with none."""
     pos = {k: i for row in rows for i, k in enumerate(row)}
     root = {k: k for row in rows for k in row}
+    first: dict[str, str] = {}
+    if not upward:
+        for v in sorted(nbrs, key=pos.__getitem__, reverse=True):
+            for u in nbrs[v]:
+                first[u] = v
     for row in rows[1:]:
         last = -1
         for v in row:
             ns = sorted(nbrs.get(v, []), key=pos.__getitem__)
+            ns = [u for u in ns if upward or first.get(u) == v]
             for u in ns[:1]:
                 seg = (u, v) if upward else (v, u)
                 if root[v] == v and seg not in marked and pos[u] > last:
