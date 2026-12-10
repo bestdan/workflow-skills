@@ -85,12 +85,27 @@ owner_file_of() {
   assert [ -d "$dir" ]
 }
 
-@test "a keep says the worktree was not removed and how to clear it" {
+@test "a keep this session could clear names the plugin's removal command" {
   dir=$(make_worktree keep-msg session-1)
-  run_remove "$dir" session-2
+  git -C "$dir" checkout -q -b tester/elsewhere
+  run_remove "$dir" session-1
   assert_failure
   assert_output --partial "was NOT removed"
-  assert_output --partial "scripts/worktree-remove.sh $dir"
+  assert_output --partial "run from outside it: $REPO_ROOT/scripts/worktree-remove.sh $dir"
+}
+
+@test "a keep of another session's tree says to wait for that session" {
+  dir=$(make_worktree keep-other session-1)
+  run_remove "$dir" session-2
+  assert_failure
+  assert_output --partial "only once no other session is using it"
+}
+
+@test "a keep of a path the hook never created offers no removal command" {
+  run_remove "$REPO" session-1
+  assert_failure
+  assert_output --partial "was NOT removed"
+  refute_output --partial "worktree-remove.sh"
 }
 
 @test "a worktree two sessions entered is kept whichever exits first" {

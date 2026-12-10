@@ -73,27 +73,28 @@ if [ -n "$target" ]; then
   # Mirrors the harness's sandbox deny set (settings.json →
   # sandbox.filesystem.deny, the worktree-anchored entries). That list is not
   # queryable from a shell, so the fixed names below are a copy and will drift.
-  # What git is about to delete is queryable, though: every tracked path under
-  # the agent-config prefixes is probed too, so a protected file the copy has
-  # never heard of is still caught. Only *tracked* paths matter, since an
-  # untracked one makes git refuse before deleting anything.
-  tracked=$(git -C "$target" ls-files -- .claude agents .mcp.json .vscode 2>/dev/null)
-  nl=$'\n'
-  for rel in .claude .claude/.cc-writes .claude/settings.json .claude/settings.local.json \
-    .claude/hooks .claude/skills .claude/commands .claude/agents .claude/workflows \
-    .claude/routines .claude/output-styles .claude/launch.json \
-    .claude/scheduled_tasks.json .claude/loop.md \
-    .mcp.json agents/CLAUDE.md .vscode .vscode/tasks.json; do
-    tracked="$tracked$nl$rel"
-  done
-  while IFS= read -r rel; do
+  # What git is about to delete is queryable, though: every tracked and every
+  # gitignored path under the agent-config prefixes is probed too, so a
+  # protected file the copy has never heard of is still caught. Those are the
+  # two kinds git deletes: an untracked, unignored file makes it refuse before
+  # deleting anything, but an ignored one goes without a word. -z keeps a
+  # non-ASCII name from coming back quoted, which `-e` would never find.
+  while IFS= read -r -d '' rel; do
     [ -n "$rel" ] || continue
     [ -e "$target/$rel" ] || continue
     touch -- "$target/$rel" 2>/dev/null && continue
     err "cannot write $target/$rel — removing would strand a"
     cont "half-deleted worktree, so nothing was touched. Re-run unsandboxed."
     exit 1
-  done <<<"$tracked"
+  done < <(
+    git -C "$target" ls-files -z -- .claude agents .mcp.json .vscode 2>/dev/null
+    git -C "$target" ls-files -z -o -i --exclude-standard --directory -- .claude agents .mcp.json .vscode 2>/dev/null
+    printf '%s\0' .claude .claude/.cc-writes .claude/settings.json .claude/settings.local.json \
+      .claude/hooks .claude/skills .claude/commands .claude/agents .claude/workflows \
+      .claude/routines .claude/output-styles .claude/launch.json \
+      .claude/scheduled_tasks.json .claude/loop.md \
+      .mcp.json agents/CLAUDE.md .vscode .vscode/tasks.json
+  )
 fi
 
 # The other half of the removal happens outside the worktree: git deletes the

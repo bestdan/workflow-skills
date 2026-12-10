@@ -126,6 +126,28 @@ run_br() {
   assert_output --partial "AHEAD of merged head $(tip_of aheadbase) by 2 commit(s)"
 }
 
+@test "a tip on a sibling of its merged head says DIVERGED" {
+  git -C "$REPO" checkout -q -b divtip main
+  git -C "$REPO" commit -q --allow-empty -m mine
+  git -C "$REPO" checkout -q -b divhead main
+  git -C "$REPO" commit -q --allow-empty -m theirs
+  git -C "$REPO" checkout -q main
+  gh_says 0 "$(tip_of divhead) main"
+  run_br "$REPO" divtip
+  assert_failure 3
+  assert_output --partial "this tip and merged head $(tip_of divhead) have DIVERGED"
+}
+
+@test "a merged head that is not local adds no direction line" {
+  mkbranch absenthead
+  gh_says 0 "0000000000000000000000000000000000000000 main"
+  run_br "$REPO" absenthead
+  assert_failure 3
+  refute_output --partial "BEHIND"
+  refute_output --partial "AHEAD"
+  refute_output --partial "DIVERGED"
+}
+
 @test "a tip matching no default-base head says none merged into the default" {
   mkbranch otherbase
   gh_says 0 "0000000000000000000000000000000000000000 feature/parent"

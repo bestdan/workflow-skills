@@ -106,9 +106,13 @@ root=$(dirname -- "$common")
 if ! why=$("$script_dir/branch-remove.sh" --check "$branch" "$root" 2>&1 >/dev/null); then
   why=$(tr '\n' ' ' <<<"$why" | sed 's/  */ /g; s/^ *//; s/ *$//; s/\.$//')
   case "$why" in
-    *"could not reach"*) next="Run the removal where the network and auth work (unsandboxed), or keep." ;;
+    *"could not reach"*) next="Keep the worktree, then run worktree-remove.sh <path> where gh can reach GitHub (unsandboxed)." ;;
     *"no merged PR"*) next="Push the branch and merge its PR first (an open PR is not enough), or keep." ;;
-    *"different commit"*) next="Compare the merged head with the tip (see the BEHIND/AHEAD line), push or merge what is missing, or keep." ;;
+    *"tip is BEHIND"*) next="Nothing on the tip is unmerged: keep, run worktree-remove.sh <path>, then git branch -D $branch from the main checkout is safe." ;;
+    *"tip is AHEAD"*) next="Push the extra commits and merge them in a PR, or keep." ;;
+    *"different commit"*) next="Compare the merged head with the tip, push or merge what is missing, or keep." ;;
+    # Before "merged into": this refusal's own text says "merged into" twice.
+    *"could not tell which branch"*) next="Point origin/HEAD at the default branch (git remote set-head origin -a, unsandboxed, in the main checkout) and retry, or keep." ;;
     *"merged into"*) next="Wait for the parent PR to land, or keep." ;;
     *) next="Land the branch's PR on the default branch, or keep." ;;
   esac

@@ -47,10 +47,20 @@ say() { printf 'worktree-remove: %s\n' "$1" >&2; }
 # "any non-zero exit code makes worktree removal fail if the directory still
 # exists afterward" (https://code.claude.com/docs/en/hooks, WorktreeRemove), and
 # only a non-zero exit lets ExitWorktree report "could not remove it" instead of
-# "removed". The reason comes first, then how to clear the tree by hand.
+# "removed". The reason comes first, then how to clear the tree by hand — but
+# only where clearing it is this session's call. The manual removal is exactly
+# what the ownership gate refuses for another session's tree, and for a path
+# this hook never created it is not advice at all.
+#   keep <reason> [own|others|none]   (default own)
 keep() {
+  local clear
   say "$1"
-  say "the worktree was NOT removed. To clear it: run scripts/worktree-remove.sh $path from the main checkout"
+  clear="$(printf '%q' "$script_dir/worktree-remove.sh") $(printf '%q' "$path")"
+  case "${2:-own}" in
+    own) say "the worktree was NOT removed. To clear it, run from outside it: $clear" ;;
+    others) say "the worktree was NOT removed. Clear it only once no other session is using it: $clear" ;;
+    *) say "the worktree was NOT removed." ;;
+  esac
   exit 1
 }
 
@@ -91,13 +101,13 @@ configured=$(cd -- "$real" && "$script_dir/worktree-config.sh" root) || {
 }
 parent=$(cd -- "$configured" 2>/dev/null && pwd -P) || true
 if [[ -z "$parent" || "$real" != "$parent"/*/* ]]; then
-  keep "keeping $path — not under $configured/<repo>/, so this hook did not create it"
+  keep "keeping $path — not under $configured/<repo>/, so this hook did not create it" none
 fi
 
 gitdir=$(git -C "$real" rev-parse --path-format=absolute --git-dir 2>/dev/null) || true
 common=$(git -C "$real" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || true
 if [[ -z "$gitdir" || -z "$common" || "$gitdir" == "$common" ]]; then
-  keep "keeping $path — not a linked worktree"
+  keep "keeping $path — not a linked worktree" none
 fi
 
 # worktree-create-hook.sh names the directory and the branch together. A branch
@@ -123,16 +133,16 @@ fi
 owner_file="$gitdir/claude-session-owner"
 owner=$(cat -- "$owner_file" 2>/dev/null) || true
 if [[ -z "$owner" ]]; then
-  keep "keeping $path — no session owner recorded, so it predates this hook"
+  keep "keeping $path — no session owner recorded, so it predates this hook" others
 fi
 # Ownership is the gate on a destructive operation, so an unidentifiable
 # session is a refusal, not a pass. A payload with no session_id would
 # otherwise skip the comparison and tear down a worktree a live session owns.
 if [[ -z "$session" ]]; then
-  keep "keeping $path — payload carried no session_id, so ownership cannot be checked"
+  keep "keeping $path — payload carried no session_id, so ownership cannot be checked" others
 fi
 if [[ "$owner" != "$session" ]]; then
-  keep "keeping $path — owned by session $owner, not $session"
+  keep "keeping $path — owned by session $owner, not $session" others
 fi
 
 # --- teardown --------------------------------------------------------------

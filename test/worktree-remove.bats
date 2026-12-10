@@ -123,6 +123,21 @@ run_wr() {
   assert [ -f "$target/file.txt" ]
 }
 
+@test "a gitignored file under a protected prefix is probed, since git deletes it silently" {
+  target=$(wt ignored)
+  echo '{}' >"$target/.claude/local-only.json"
+  common=$(git -C "$target" rev-parse --path-format=absolute --git-common-dir)
+  mkdir -p "$common/info"
+  echo '.claude/local-only.json' >>"$common/info/exclude"
+  printf '#!/bin/sh\ncase "$*" in *local-only.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/ignored/.claude/local-only.json"
+  assert [ -f "$target/file.txt" ]
+}
+
 @test ".claude/.cc-writes is probed even though it is untracked" {
   target=$(wt ccwrites)
   : >"$target/.claude/.cc-writes"

@@ -152,6 +152,54 @@ assert_denied() {
   assert_output --partial "Next: Push the branch and merge its PR first"
 }
 
+@test "an unreachable gh names keeping and the manual removal" {
+  dir=$(make_worktree offline s1)
+  gh_says 1
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "could not reach"
+  assert_output --partial "Next: Keep the worktree, then run worktree-remove.sh"
+}
+
+@test "a tip behind its merged head says nothing is lost" {
+  dir=$(make_worktree behindtip s1)
+  git -C "$REPO" commit -q --allow-empty -m later
+  gh_says 0 "$(git -C "$REPO" rev-parse main) main"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "Next: Nothing on the tip is unmerged"
+}
+
+@test "a tip ahead of its merged head says to push and merge the extra commits" {
+  dir=$(make_worktree aheadtip s1)
+  base=$(git -C "$dir" rev-parse HEAD)
+  git -C "$dir" commit -q --allow-empty -m extra
+  gh_says 0 "$base main"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "Next: Push the extra commits"
+}
+
+@test "a tip merged into a parent branch says to wait for the parent" {
+  dir=$(make_worktree stacked s1)
+  gh_says 0 "$(git -C "$dir" rev-parse HEAD) feature/parent"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "Next: Wait for the parent PR to land"
+}
+
+@test "an unknown default branch says to set origin/HEAD, not to wait for a parent" {
+  dir=$(make_worktree nodefault s1)
+  git -C "$REPO" symbolic-ref --delete refs/remotes/origin/HEAD
+  git -C "$dir" commit -q --allow-empty -m work
+  printf '#!/bin/sh\ncase "$*" in *"repo view"*) exit 1;; esac\nprintf %%s "0000000000000000000000000000000000000000 main"\n' >"$BIN_DIR/gh"
+  chmod +x "$BIN_DIR/gh"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "Next: Point origin/HEAD at the default branch"
+  refute_output --partial "Wait for the parent PR"
+}
+
 @test "a clean tree whose tip merged into the default passes silently" {
   dir=$(make_worktree landed s1)
   tip=$(git -C "$dir" rev-parse HEAD)
