@@ -109,7 +109,7 @@ run_wr() {
   assert [ -f "$target/.claude/settings.json" ]
 }
 
-@test "a protected path the fixed list never named is still probed, via the tracked files" {
+@test "a protected path the fixed list never named is still probed" {
   target=$(wt derived)
   echo '{}' >"$target/.claude/brand-new.json"
   git -C "$target" add .claude/brand-new.json

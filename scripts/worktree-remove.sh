@@ -76,10 +76,10 @@ if [ -n "$target" ]; then
   # denied agents/CLAUDE.md, so a protected file added there later is caught.
   # The deny list is not queryable from a shell, so copying individual
   # filenames drifts whenever a new protected file appears. Walking the roots
-  # directly with `find -P`
-  # covers every file, subdirectory, and symlink (tracked, gitignored, or
-  # untracked, including dangling symlinks) without quoting non-ASCII names,
-  # collapsing ignored directories, or following symlinks outside the worktree.
+  # directly with `find -P` covers every file, subdirectory, and symlink
+  # (tracked, gitignored, or untracked, including dangling symlinks) without
+  # quoting non-ASCII names, collapsing ignored directories, or following
+  # symlinks outside the worktree.
   # `-c` ensures a race where an entry vanishes never creates a file; `-h`
   # probes a symlink itself rather than its target.
   #

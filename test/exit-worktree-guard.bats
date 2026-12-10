@@ -154,11 +154,13 @@ assert_denied() {
 
 @test "an unreachable gh names keeping and the manual removal" {
   dir=$(make_worktree offline s1)
+  # The guard prints git's toplevel, which resolves macOS's /var -> /private/var.
+  top=$(cd "$dir" && pwd -P)
   gh_says 1
   run_guard "$dir" s1 "$DISCARD"
   assert_denied
   assert_output --partial "could not reach"
-  assert_output --partial "Next: Keep the worktree, then run $REPO_ROOT/scripts/worktree-remove.sh $dir where gh can reach GitHub (unsandboxed)."
+  assert_output --partial "Next: Keep the worktree, then run $REPO_ROOT/scripts/worktree-remove.sh $top where gh can reach GitHub (unsandboxed)."
   refute_output --partial "reason="
 }
 
@@ -172,17 +174,20 @@ assert_denied() {
   chmod +x "$BIN_DIR/git"
   run_guard "$dir" s1 "$DISCARD"
   assert_denied
+  # The noise must reach the guard, or this case is the plain unreachable one.
+  assert_output --partial "branch-remove.sh --check: warning: noise"
   assert_output --partial "Next: Keep the worktree, then run"
   refute_output --partial "reason="
 }
 
 @test "a tip behind its merged head says nothing is lost" {
   dir=$(make_worktree behindtip s1)
+  top=$(cd "$dir" && pwd -P)
   git -C "$REPO" commit -q --allow-empty -m later
   gh_says 0 "$(git -C "$REPO" rev-parse main) main"
   run_guard "$dir" s1 "$DISCARD"
   assert_denied
-  assert_output --partial "Next: Nothing on the tip is unmerged: keep, run $REPO_ROOT/scripts/worktree-remove.sh $dir"
+  assert_output --partial "Next: Nothing on the tip is unmerged: keep, run $REPO_ROOT/scripts/worktree-remove.sh $top"
   refute_output --partial "reason="
 }
 
