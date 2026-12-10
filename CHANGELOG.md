@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.280.0] - 2026-12-10
+
+### Features
+
+- split gh-issue issues into sub-issues [N/A] (#1855) (aadb8c05)
+
 ## [2.279.1] - 2026-12-10
 
 ### Fixes
