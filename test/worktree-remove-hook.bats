@@ -94,6 +94,16 @@ owner_file_of() {
   assert_output --partial "run from outside it: $REPO_ROOT/scripts/worktree-remove.sh $dir"
 }
 
+@test "a re-pointed tree another session owns is not offered for manual removal" {
+  dir=$(make_worktree keep-repointed session-1)
+  git -C "$dir" checkout -q -b tester/elsewhere
+  run_remove "$dir" session-2
+  assert_failure
+  assert_output --partial "not tester/keep-repointed"
+  assert_output --partial "only once no other session is using it"
+  refute_output --partial "run from outside it"
+}
+
 @test "a keep of another session's tree says to wait for that session" {
   dir=$(make_worktree keep-other session-1)
   run_remove "$dir" session-2

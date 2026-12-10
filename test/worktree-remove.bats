@@ -138,6 +138,36 @@ run_wr() {
   assert [ -f "$target/file.txt" ]
 }
 
+@test "a file inside a wholly ignored directory is probed, not just the directory" {
+  target=$(wt ignoreddir)
+  mkdir -p "$target/.claude/cache/sub"
+  echo '{}' >"$target/.claude/cache/sub/deep.json"
+  common=$(git -C "$target" rev-parse --path-format=absolute --git-common-dir)
+  mkdir -p "$common/info"
+  echo '.claude/cache/' >>"$common/info/exclude"
+  printf '#!/bin/sh\ncase "$*" in *deep.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/ignoreddir/.claude/cache/sub/deep.json"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test "a tracked symlink is probed as itself, never through to its target" {
+  target=$(wt symlinked)
+  outside="$TEST_TMPDIR/outside.json"
+  echo '{}' >"$outside"
+  touch -d '2001-01-01' "$outside" 2>/dev/null || touch -t 200101010000 "$outside"
+  before=$(ls -l "$outside")
+  ln -s "$outside" "$target/.claude/link.json"
+  git -C "$target" add .claude/link.json
+  git -C "$target" commit -qm "add link"
+  run_wr "$REPO" "$target"
+  assert_success
+  assert [ "$(ls -l "$outside")" = "$before" ]
+}
+
 @test ".claude/.cc-writes is probed even though it is untracked" {
   target=$(wt ccwrites)
   : >"$target/.claude/.cc-writes"

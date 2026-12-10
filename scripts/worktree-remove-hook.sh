@@ -110,16 +110,24 @@ if [[ -z "$gitdir" || -z "$common" || "$gitdir" == "$common" ]]; then
   keep "keeping $path — not a linked worktree" none
 fi
 
+# Whose tree this is decides how the two gates below word a keep, though the
+# ownership gate itself runs last: a tree another session may hold must not be
+# offered to this one for manual removal.
+owner_file="$gitdir/claude-session-owner"
+owner=$(cat -- "$owner_file" 2>/dev/null) || true
+whose=others
+[[ -n "$session" && "$owner" == "$session" ]] && whose=own
+
 # worktree-create-hook.sh names the directory and the branch together. A branch
 # that no longer matches means someone re-pointed the checkout, and this hook
 # has no business guessing what they meant.
 prefix=$(cd -- "$real" && "$script_dir/worktree-config.sh" prefix) || {
-  keep "keeping $path — the branch prefix could not be resolved"
+  keep "keeping $path — the branch prefix could not be resolved" "$whose"
 }
 expected="$prefix$(basename -- "$real")"
 branch=$(git -C "$real" symbolic-ref --quiet --short HEAD 2>/dev/null) || true
 if [[ "$branch" != "$expected" ]]; then
-  keep "keeping $path — on ${branch:-a detached HEAD}, not $expected"
+  keep "keeping $path — on ${branch:-a detached HEAD}, not $expected" "$whose"
 fi
 
 # The collision this closes: worktree-create-hook.sh deliberately hands an
@@ -130,8 +138,6 @@ fi
 # the sticky `shared`, which matches nothing here, and a hand-back of an
 # unmarked worktree leaves it unmarked. So the three keeps below cover every
 # shared tree, and a worktree predating this scheme is kept as well.
-owner_file="$gitdir/claude-session-owner"
-owner=$(cat -- "$owner_file" 2>/dev/null) || true
 if [[ -z "$owner" ]]; then
   keep "keeping $path — no session owner recorded, so it predates this hook" others
 fi

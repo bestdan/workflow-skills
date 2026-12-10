@@ -180,6 +180,15 @@ assert_denied() {
   assert_output --partial "Next: Push the extra commits"
 }
 
+@test "a merged head that is not local falls back to comparing by hand" {
+  dir=$(make_worktree farhead s1)
+  git -C "$dir" commit -q --allow-empty -m work
+  gh_says 0 "0000000000000000000000000000000000000001 main"
+  run_guard "$dir" s1 "$DISCARD"
+  assert_denied
+  assert_output --partial "Next: Compare the merged head with the tip"
+}
+
 @test "a tip merged into a parent branch says to wait for the parent" {
   dir=$(make_worktree stacked s1)
   gh_says 0 "$(git -C "$dir" rev-parse HEAD) feature/parent"

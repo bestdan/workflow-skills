@@ -108,7 +108,7 @@ if ! why=$("$script_dir/branch-remove.sh" --check "$branch" "$root" 2>&1 >/dev/n
   case "$why" in
     *"could not reach"*) next="Keep the worktree, then run worktree-remove.sh <path> where gh can reach GitHub (unsandboxed)." ;;
     *"no merged PR"*) next="Push the branch and merge its PR first (an open PR is not enough), or keep." ;;
-    *"tip is BEHIND"*) next="Nothing on the tip is unmerged: keep, run worktree-remove.sh <path>, then git branch -D $branch from the main checkout is safe." ;;
+    *"tip is BEHIND"*) next="Nothing on the tip is unmerged: keep, run worktree-remove.sh <path>, then git branch -D $(printf '%q' "$branch") from the main checkout is safe." ;;
     *"tip is AHEAD"*) next="Push the extra commits and merge them in a PR, or keep." ;;
     *"different commit"*) next="Compare the merged head with the tip, push or merge what is missing, or keep." ;;
     # Before "merged into": this refusal's own text says "merged into" twice.

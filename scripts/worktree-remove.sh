@@ -78,17 +78,24 @@ if [ -n "$target" ]; then
   # protected file the copy has never heard of is still caught. Those are the
   # two kinds git deletes: an untracked, unignored file makes it refuse before
   # deleting anything, but an ignored one goes without a word. -z keeps a
-  # non-ASCII name from coming back quoted, which `-e` would never find.
+  # non-ASCII name from coming back quoted, which `-e` would never find. The
+  # ignored listing names each file, not its directory, since a directory entry
+  # would probe nothing inside it. A symlink is probed as itself (-h): following
+  # it would write outside the worktree and refuse on a target git never deletes.
   while IFS= read -r -d '' rel; do
     [ -n "$rel" ] || continue
     [ -e "$target/$rel" ] || continue
-    touch -- "$target/$rel" 2>/dev/null && continue
+    if [ -L "$target/$rel" ]; then
+      touch -h -- "$target/$rel" 2>/dev/null && continue
+    else
+      touch -- "$target/$rel" 2>/dev/null && continue
+    fi
     err "cannot write $target/$rel — removing would strand a"
     cont "half-deleted worktree, so nothing was touched. Re-run unsandboxed."
     exit 1
   done < <(
     git -C "$target" ls-files -z -- .claude agents .mcp.json .vscode 2>/dev/null
-    git -C "$target" ls-files -z -o -i --exclude-standard --directory -- .claude agents .mcp.json .vscode 2>/dev/null
+    git -C "$target" ls-files -z -o -i --exclude-standard -- .claude agents .mcp.json .vscode 2>/dev/null
     printf '%s\0' .claude .claude/.cc-writes .claude/settings.json .claude/settings.local.json \
       .claude/hooks .claude/skills .claude/commands .claude/agents .claude/workflows \
       .claude/routines .claude/output-styles .claude/launch.json \
