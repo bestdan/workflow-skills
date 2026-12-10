@@ -46,8 +46,11 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-stats.py" --trial repo-access [
 
 Each reviewer is reported apart: its run accounting (pairs enrolled, analysed,
 and missing by arm and reason), then, once its enrolled pairs reach the
-protocol's target, the arm estimates, the `repo − diff` intervals and the
-decision. A pair whose grades cannot be rebuilt is missing data, and its
+protocol's target, the arm estimates, the `repo − diff` intervals, the
+decision and the wait replay: which input held up reconciliation, observed and
+with the reviewer's repo-access finish replayed. The replay reads readiness
+stamps from the local ledger, which the sync does not carry, so another host's
+runs show as `no readiness fields`. A pair whose grades cannot be rebuilt is missing data, and its
 reviewer's decision reads `undefined`. `--safety-look` prints only the one look
 at the first 50 pairs; it exits 1 and refuses while fewer than 50 pairs are
 enrolled or any of their children is non-terminal. On exit 2, show stderr and stop. The definitions are the
