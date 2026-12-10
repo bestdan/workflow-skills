@@ -612,6 +612,25 @@ print([(r["type"], r.get("status"), r.get("recovered")) for r in map(json.loads,
   assert_equal "$(trial_file same | wc -l | tr -d ' ')" 2
 }
 
+@test "a rejected push with trial rows pending re-selects them against the fetched file" {
+  trial_row "$A" ga graded
+  tsync "$A" same push
+  trial_row "$B" gb graded
+  tsync "$B" same push
+  # A's clone is now behind: its push is rejected, fetched, and retried.
+  trial_row "$A" ga2 graded
+  tsync "$A" same push
+  assert_success
+  assert_output "ledger sync: pushed 0 runs, 1 trial records"
+  run python3 -c '
+import json, sys
+print(sorted(r["grading_id"] for r in map(json.loads, sys.stdin)))
+' < <(trial_file same)
+  assert_output "['ga', 'ga2', 'gb']"
+  tsync "$A" same push
+  assert_output "ledger sync: up to date"
+}
+
 @test "the trial home defaults to co-review-trial beside --dir" {
   H="$TEST_TMPDIR/home/.claude"
   mkdir -p "$H/co-review" "$H/co-review-trial/gradings/g1"
