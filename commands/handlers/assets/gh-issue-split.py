@@ -102,13 +102,29 @@ def read_list(repo, issue, tail):
     return [entry for page in pages or [] for entry in page]
 
 
+def repo_of(entry):
+    """`owner/name` from an API entry's `repository_url`, or None when absent."""
+    url = entry.get("repository_url") or ""
+    marker = "/repos/"
+    return url.split(marker, 1)[1] if marker in url else None
+
+
 def inspect(repo, issue):
     payload = read_issue(repo, issue)
+    foreign = []
 
-    def summarise(entries):
-        return [
-            {"number": e["number"], "state": e.get("state", "open")} for e in entries
-        ]
+    def summarise(entries, relation):
+        # A dependency can cross repositories. Passed on as a bare number it
+        # would name a different issue in `repo`, so it is set aside instead:
+        # gh-issue-deps.py draws no cross-repo edge.
+        local = []
+        for e in entries:
+            owner = repo_of(e)
+            if owner and owner.lower() != repo.lower():
+                foreign.append({"relation": relation, "ref": f"{owner}#{e['number']}"})
+                continue
+            local.append({"number": e["number"], "state": e.get("state", "open")})
+        return local
 
     milestone = payload.get("milestone") or {}
     return {
@@ -118,8 +134,13 @@ def inspect(repo, issue):
         "state": payload.get("state", "open"),
         "labels": [label["name"] for label in payload.get("labels", [])],
         "milestone": milestone.get("title"),
-        "blocked_by": summarise(read_list(repo, issue, "dependencies/blocked_by")),
-        "blocking": summarise(read_list(repo, issue, "dependencies/blocking")),
+        "blocked_by": summarise(
+            read_list(repo, issue, "dependencies/blocked_by"), "blocked_by"
+        ),
+        "blocking": summarise(
+            read_list(repo, issue, "dependencies/blocking"), "blocking"
+        ),
+        "foreign": foreign,
         "sub_issues": len(read_list(repo, issue, "sub_issues")),
     }
 
@@ -148,7 +169,7 @@ def link(repo, parent, children, apply=False):
             )
             if code != 0:
                 detail = err.strip() or out.strip()
-                if "422" in detail or "validation" in detail.lower():
+                if "HTTP 422" in detail:
                     # Most often: the child already has another parent. Leave
                     # it there and say so — moving it is a human's call.
                     refused.append({"child": child, "reason": detail})

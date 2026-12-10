@@ -26,8 +26,24 @@ _spec.loader.exec_module(gh_issue_split)
 REPO = "bestdan/scratch"
 
 
-def pages(numbers, size):
-    items = [{"number": n, "state": "open"} for n in numbers]
+def entry(ref):
+    """An API list entry. An int is a local issue; `owner/name#n` is foreign."""
+    if isinstance(ref, int):
+        return {
+            "number": ref,
+            "state": "open",
+            "repository_url": f"https://api.github.com/repos/{REPO}",
+        }
+    owner, number = ref.split("#")
+    return {
+        "number": int(number),
+        "state": "open",
+        "repository_url": f"https://api.github.com/repos/{owner}",
+    }
+
+
+def pages(refs, size):
+    items = [entry(r) for r in refs]
     return [items[i : i + size] for i in range(0, len(items), size)] or [[]]
 
 
@@ -135,6 +151,36 @@ class LinkTests(Base):
         with self.assertRaises(SystemExit):
             gh_issue_split.link(REPO, 40, [99], apply=True)
 
+    def test_text_report_names_linked_existing_and_refused(self):
+        self.use(
+            FakeRepo(
+                {40: 1, 41: 2, 42: 3, 43: 4}, {(40, "sub_issues"): [41]}, refuse={42}
+            )
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = gh_issue_split.main(
+                [
+                    "link",
+                    "--repo",
+                    REPO,
+                    "--parent",
+                    "40",
+                    "--child",
+                    "41",
+                    "--child",
+                    "42",
+                    "--child",
+                    "43",
+                    "--apply",
+                ]
+            )
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn("linked 1 sub-issue(s)\n  #43", text)
+        self.assertIn("Already a sub-issue (1):\n  #41", text)
+        self.assertIn("Refused by GitHub (1):\n  #42", text)
+
     def test_self_link_refused_before_any_call(self):
         self.use(FakeRepo({}))
         with contextlib.redirect_stderr(io.StringIO()):
@@ -158,7 +204,7 @@ class InspectTests(Base):
             FakeRepo(
                 {40: 1},
                 {
-                    (40, "dependencies/blocked_by"): [10],
+                    (40, "dependencies/blocked_by"): [10, "other/repo#7"],
                     (40, "dependencies/blocking"): [50, 51],
                     (40, "sub_issues"): [41],
                 },
@@ -173,6 +219,9 @@ class InspectTests(Base):
         data = json.loads(out.getvalue())
         self.assertEqual([e["number"] for e in data["blocked_by"]], [10])
         self.assertEqual([e["number"] for e in data["blocking"]], [50, 51])
+        self.assertEqual(
+            data["foreign"], [{"relation": "blocked_by", "ref": "other/repo#7"}]
+        )
         self.assertEqual(data["sub_issues"], 1)
         self.assertEqual(data["milestone"], "M1")
         self.assertEqual(data["labels"], ["status:2_ready"])
