@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.281.0] - 2026-12-10
+
+### Features
+
+- report the trial wait replay [#1851] (#1860) (b65d5f58)
+
 ## [2.280.0] - 2026-12-10
 
 ### Features
