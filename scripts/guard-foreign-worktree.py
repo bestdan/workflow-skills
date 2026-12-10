@@ -226,8 +226,9 @@ _WRITERS = {
 }
 
 # Of the writers, those whose sources are only read: just the destination is
-# written. `mv` is not here, because it removes its source.
-_COPIERS = {"cp", "install", "ln", "rsync"}
+# written. `mv` is not here, because it removes its source, and neither is
+# `ln`: its destination is the source, an alias later writes go through.
+_COPIERS = {"cp", "install", "rsync"}
 
 # Commands known only to read, so running one after a `cd` into a foreign
 # worktree is not a write. Anything not listed, run there, still counts as
@@ -270,9 +271,6 @@ _READS = {
     "xxd",
     "hexdump",
     "strings",
-    "sed",
-    "awk",
-    "gawk",
     "echo",
     "printf",
     "pwd",
@@ -293,15 +291,23 @@ _READS = {
     "md5sum",
     "cksum",
 }
+# `sed` and `awk` are deliberately absent: their programs write files and run
+# commands with no flag at all (sed's `w` and `e`, awk's `print >` and
+# `system()`, or a program read from a file with `awk -f`).
+#
 # Flags that turn one of the reads above into a writer or a runner of other
-# commands. `sed -i`/`awk -i` are caught by `_INPLACE` as well.
+# commands. A two-character flag also counts inside a short-option cluster
+# (`sort -uo out`), see `_reads_only`.
 _READ_TURNS_WRITE = {
     "find": ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fls"),
     "sort": ("-o", "--output"),
-    "sed": ("-i", "--in-place"),
-    "awk": ("-i",),
-    "gawk": ("-i",),
+    "fd": ("-x", "-X", "--exec", "--exec-batch"),
+    "rg": ("--pre",),
+    "yq": ("-i", "--inplace"),
+    "tree": ("-o",),
 }
+# Reads that write their second operand when given one (`uniq in out`).
+_READ_OUTPUT_OPERAND = {"uniq", "xxd"}
 
 # Shells. Running one on a script file is a program run like any other; fed a
 # heredoc or `-c`, it runs commands this guard has to read as commands.
@@ -476,15 +482,24 @@ def _reads_only(head: str | None, tokens: list[str], head_at: int) -> bool:
     reaching in, as every `cd` into one was before. That includes a script,
     run by path or through an interpreter or shell: it runs with the foreign
     tree as its working directory, so any relative write it makes lands
-    there, the same risk as `make` or `just check`. A script run from this
-    tree is a read (see `_INTERPRETERS`); its working directory is this tree.
+    there, the same risk as `make` or `just check`. A script run without a
+    `cd` into a foreign tree never reaches this function: its working
+    directory is this tree, and it is a read (see `_INTERPRETERS`).
     """
     if head is None or head == "git":
         return True
     if head in _READS:
         args = tokens[head_at + 1 :]
+        if head in _READ_OUTPUT_OPERAND:
+            return len([a for a in args if not a.startswith("-")]) < 2
         bad = _READ_TURNS_WRITE.get(head, ())
-        return not any(a.startswith(bad) for a in args) if bad else True
+        letters = {f[1] for f in bad if len(f) == 2}
+        for a in args:
+            if bad and a.startswith(bad):
+                return False
+            if re.fullmatch(r"-[A-Za-z]+", a) and letters & set(a[1:]):
+                return False
+        return True
     return False
 
 
@@ -492,9 +507,8 @@ def _writer_targets(head: str | None, tokens: list[str], head_at: int) -> list[s
     """The arguments a writer command writes, unresolved. Empty for any other.
 
     A copier writes only its destination: the `-t`/`--target-directory`
-    value, else its last operand (`ln` with one operand links into the current
-    directory). `install -d` and `rsync --remove-source-files` change every
-    operand. `dd` writes its `of=`. Every other writer, and an in-place editor,
+    value, else its last operand. `install -d` and `rsync
+    --remove-source-files` change every operand. `dd` writes its `of=`. Every other writer, and an in-place editor,
     writes every operand.
     """
     args = tokens[head_at + 1 :]
@@ -516,8 +530,6 @@ def _writer_targets(head: str | None, tokens: list[str], head_at: int) -> list[s
             return [args[k + 1]]
         if arg.startswith("--target-directory="):
             return [arg.split("=", 1)[1]]
-    if head == "ln" and len(operands) == 1:
-        return [os.path.basename(operands[0].rstrip("/"))]
     return operands[-1:]
 
 
@@ -556,7 +568,9 @@ def _code_in_command(cmd: str, cwd: str) -> bool:
     continuations all move it — so `python3 -I - < script` beside a `cat
     <<EOF` note goes through, and `cat <<PY | python3 -` does not. And a file
     this command writes, by redirect or `tee`, that an interpreter then runs or
-    reads on stdin (`cat > s.py <<'PY' … PY` then `python3 s.py`).
+    reads on stdin (`cat > s.py <<'PY' … PY` then `python3 s.py`), or that a
+    shell or `source` runs, or that is run by its own path (`bash s.sh`,
+    `./s.sh`).
     """
     heredoc = "<<" in cmd
     cmd = cmd.replace("\\\n", " ")  # join line continuations, as bash does
@@ -573,7 +587,17 @@ def _code_in_command(cmd: str, cwd: str) -> bool:
         stdin = [s for s in stdin if not _is_stdin(s)]
         for tokens in tokenize(REDIRECT.sub(" ", piece)):
             head = head_word(tokens)
+            at = head_index(tokens)
             if head not in _INTERPRETERS:
+                # A written file run by a shell, `source`, or by its own path
+                # (`chmod +x s.sh && ./s.sh`) is code spelled out here too.
+                ran = tokens[at : at + 1]
+                if head in _SHELLS or head in {"source", "."}:
+                    ran += stdin + [a for a in tokens[at + 1 :] if a[:1] != "-"]
+                for path in ran:
+                    resolved = expand(path, cwd)
+                    if resolved and os.path.normpath(resolved) in written:
+                        return True
                 continue
             program, certain = _program(head, tokens[head_index(tokens) + 1 :])
             on_stdin = not certain or not program or _is_stdin(program)

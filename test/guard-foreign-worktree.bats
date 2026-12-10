@@ -155,6 +155,14 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$repo" "$(printf 'cat > s.py <<%s\nopen("%s/file.txt", "w")\nPY\npython3 -I - < s.py\n' "'PY'" "$wt")"
   bash_case deny "$repo" "$(printf 'cat > s.py <<%s\nopen("%s/file.txt", "w")\nPY\npython3 s.py\n' "'PY'" "$wt")"
   bash_case deny "$repo" "$(printf 'tee s.py >/dev/null <<%s\nopen("%s/file.txt", "w")\nPY\npython3 s.py\n' "'PY'" "$wt")"
+  # A shell script written here and run, by a shell, `source` or its own path.
+  bash_case deny "$repo" "$(printf 'cat > s.sh <<%s\necho hi > %s/file.txt\nSH\nbash s.sh\n' "'SH'" "$wt")"
+  bash_case deny "$repo" "$(printf 'cat > s.sh <<%s\ntouch %s/x\nSH\nsource s.sh\n' "'SH'" "$wt")"
+  bash_case deny "$repo" "$(printf 'cat > s.sh <<%s\ntouch %s/x\nSH\nchmod +x s.sh && ./s.sh\n' "'SH'" "$wt")"
+  bash_case deny "$repo" "$(printf 'cat > s.sh <<%s\ntouch %s/x\nSH\nsh < s.sh\n' "'SH'" "$wt")"
+  bash_case deny "$repo" "echo \"touch $wt/x\" > /tmp/claude/s.sh && bash -x /tmp/claude/s.sh"
+  # A note beside an unrelated shell run stays a read.
+  bash_case allow "$repo" "$(printf 'cat > /tmp/claude/n.md <<%s\nrm %s/x broke it\nMD\nbash scripts/check.sh\n' "'MD'" "$wt")"
   bash_case deny "$repo" "$(printf 'python3 - \\\n  <<%s\nopen("%s/file.txt", "w")\nPY\n' "'PY'" "$wt")"
   bash_case deny "$repo" "$(printf 'cat <<%s |\nopen("%s/file.txt", "w")\nPY\npython3 -\n' "'PY'" "$wt")"
   bash_case deny "$repo" "$(printf 'cat <<%s 2>&1 | python3 -\nopen("%s/file.txt", "w")\nPY\n' "'PY'" "$wt")"
@@ -261,7 +269,6 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case allow "$wt" "cp -r $repo/dir/ /tmp/claude/dir"
   bash_case allow "$wt" "rsync -a $repo/dir/ /tmp/claude/dir/"
   bash_case allow "$wt" "install -m 644 $cfg /tmp/claude/co.yml"
-  bash_case allow "$wt" "ln -s $cfg /tmp/claude/co.yml"
   bash_case allow "$wt" "dd if=$cfg of=/tmp/claude/co.yml"
   bash_case allow "$wt" "gh pr diff 1 | python3 scripts/pr-complexity.py --config $cfg"
   bash_case allow "$wt" "jq . $repo/data/x.json && fd . $repo/data"
@@ -277,6 +284,9 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$repo" "rsync --remove-source-files $wt/x /tmp/claude/x"
   bash_case deny "$repo" "install -d $wt/newdir /tmp/claude/d"
   bash_case deny "$repo" "ln -s /tmp/claude/x $wt/link"
+  # A link's source is not only read: the link is an alias into the tree.
+  bash_case deny "$repo" "ln -s $wt /tmp/claude/x"
+  bash_case deny "$repo" "ln $wt/file.txt /tmp/claude/hard"
   bash_case deny "$repo" "dd if=/tmp/claude/x of=$wt/x"
   bash_case deny "$repo" "mv $wt/file.txt /tmp/claude/x"
 }
@@ -312,6 +322,7 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case allow "$wt" "cd $repo; git log; cd $wt && touch a"
   bash_case allow "$repo" "cd $wt"
   bash_case allow "$repo" "pushd $wt && cat file.txt"
+  bash_case allow "$repo" "cd $wt && sort -u file.txt && uniq file.txt && fd -H x"
 }
 
 @test "a write or an unknown program after a cd into a foreign worktree is denied" {
@@ -324,6 +335,17 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$repo" "cd $wt && find . -name '*.pyc' -delete"
   bash_case deny "$repo" "cd $wt && sort -o file.txt file.txt"
   bash_case deny "$repo" "cd $wt && sed -i '' s/a/b/ file.txt"
+  # Reads that write or run commands through a flag, an operand or a program.
+  bash_case deny "$repo" "cd $wt && sort -uo file.txt file.txt"
+  bash_case deny "$repo" "cd $wt && fd -x rm"
+  bash_case deny "$repo" "cd $wt && fd . --exec-batch touch"
+  bash_case deny "$repo" "cd $wt && rg --pre ./x pattern"
+  bash_case deny "$repo" "cd $wt && yq -i .a=1 f.yml"
+  bash_case deny "$repo" "cd $wt && tree -o out.txt"
+  bash_case deny "$repo" "cd $wt && uniq file.txt out.txt"
+  bash_case deny "$repo" "cd $wt && xxd file.txt out.hex"
+  bash_case deny "$repo" "cd $wt && sed -n 'w out' file.txt"
+  bash_case deny "$repo" "cd $wt && awk -f prog.awk file.txt"
   bash_case deny "$repo" "cd ../wt && git commit -m x"
   bash_case deny "$repo" "cd $wt && python3 -c 'print(1)'"
   bash_case deny "$repo" "cd $wt && uv sync"
