@@ -16,6 +16,8 @@ a call inside the Bash timeout): run the same command again.
 - **No trial identity reaches the live reconciler**: never the word trial, an
   arm, a timing, a pair key or a path.
 - **No step reads `$HOME/.claude/co-review/`**, the ledger firewall.
+- **Only CLI-routed reviewers enroll.** A reviewer on a host-managed route
+  dispatches through [`routes.md`](routes.md) and is never a candidate.
 - **A reviewer that is not enrolled is dispatched the ordinary way.** Never
   mark a pair failed and never run `grade` yourself: the driver owns both.
 
