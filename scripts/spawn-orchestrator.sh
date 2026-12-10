@@ -2294,7 +2294,8 @@ write_launch() {
       # without the check a killed wrapper leaves the loop running forever
       # (seen as a `bash …/launch.sh` orphan under PID 1 after a killed gate
       # run). `$$` is the wrapper's pid even inside the subshell. The loop now
-      # outlives a killed wrapper by at most one interval and ticks no more.
+      # outlives a killed wrapper by at most one interval plus any tick already
+      # in flight (bounded by the report timeout), and starts no new tick.
       printf 'set -m\n'
       printf '( while :; do sleep %q; kill -0 $$ 2>/dev/null || exit 0; %s >>%q 2>&1 || true; done ) &\n' \
         "$report_secs" "$tick_line" "$log"

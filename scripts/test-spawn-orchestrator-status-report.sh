@@ -728,7 +728,10 @@ EOF
   # loop is matched by the script path it inherits.
   if [ "$PGREP_OK" = 1 ]; then
     SRK_CLAUDE="$SRL/bin/claude-hang"
-    printf '#!/bin/sh\n: >"%s/hang-called"\nsleep 30\n' "$SRL" >"$SRK_CLAUDE"
+    # Short sleeps, not one `sleep 30`: killing this sh leaves its foreground
+    # sleep reparented, so a long one would outlive the test.
+    printf '#!/bin/sh\n: >"%s/hang-called"\ni=0\nwhile [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done\n' \
+      "$SRL" >"$SRK_CLAUDE"
     chmod +x "$SRK_CLAUDE"
     "$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$SRL" \
       --log "$SRL/kill.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.sr.loopkill \
@@ -755,7 +758,11 @@ EOF
       sleep 0.2
       srk_tries=$((srk_tries + 1))
     done
-    if [ "$srk_before" -ge 2 ] && [ "$srk_gone" = 1 ]; then
+    if [ ! -f "$SRL/hang-called" ]; then
+      bad "status-report [in-wake]: the reporter loop exits when its wrapper is SIGKILLed" \
+        "the stub claude never started (gate closed, or the wrapper failed before it)"
+      pkill -KILL -f "$SRL/launch-kill.sh" 2>/dev/null
+    elif [ "$srk_before" -ge 2 ] && [ "$srk_gone" = 1 ]; then
       ok "status-report [in-wake]: the reporter loop exits when its wrapper is SIGKILLed"
     else
       bad "status-report [in-wake]: the reporter loop exits when its wrapper is SIGKILLed" \
