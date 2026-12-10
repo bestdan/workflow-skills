@@ -56,9 +56,11 @@ a branch pinned to `main`:
 
 ```
 ledgers/<host>.jsonl
+trial/<host>.jsonl
 ```
 
-Each machine writes only its own file, so two machines with distinct hostnames
+`trial/` holds the repo-access trial's grading data (see "The trial's grading
+data" below). Each machine writes only its own files, so two machines with distinct hostnames
 never edit the same file. A machine is pointed at the repo by one environment
 variable:
 
@@ -215,6 +217,81 @@ reason:
 ask whether a reviewer is good on one codebase and bad on another (see the open
 question below), and `host` names the file and the run.
 
+### The trial's grading data — `trial/<host>.jsonl`
+
+Added for [#1831](https://github.com/bestdan/workflow-skills/issues/1831). The
+repo-access trial (`scripts/co-review-trial.py`) grades on the host that ran
+the review, so its grades stay there: the rows file
+`~/.claude/co-review/trial-repo-access.jsonl` (R) and one manifest per grading
+at `~/.claude/co-review-trial/gradings/<grading_id>/manifest.json`. The trial's
+analysis ([#1833](https://github.com/bestdan/workflow-skills/issues/1833))
+needs every host's grades, so the same `--push` also writes this host's R rows
+and manifests, redacted, to `trial/<host>.jsonl`, in the same commit as
+`ledgers/<host>.jsonl`, which it does not change. `--pull` leaves every host's
+`trial/*.jsonl` in the clone at `~/.claude/co-review/shared/trial/`, and its
+receipt counts them. `--trial-dir` moves the trial's home for tests.
+
+The firewall is the same: an allowlist, a receipt-only flush, and nothing
+inside a review reads the synced files. The file holds two kinds of record,
+told apart by `type`, which the flush adds; R rows carry no `type`.
+
+| Record                      | Fields copied                                                                                                                                                                                                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `grade` (one R row)         | `schema`, `trial_version`, `host`, `run_id`, `grading_id`, `packet`, `target`, `dispatch_index`, `status`, `pair_keys`, `source_contexts`, `sources`, `verdict`, `omitted_path`, `base_matches_live`, `diff_no_output`, `recovered`, `graded_at` |
+| `manifest` (one grading)    | `schema`, `trial_version`, `host`, `run_id`, `grading_id`, `enrolled`, `runs`                                                                                                                                                                    |
+| manifest → each `enrolled`  | `reviewer`, `label`, `pair_key`                                                                                                                                                                                                                  |
+| manifest → each `runs` item | `dispatch_index`, `packet`, `target`, `labels`, `labels_with_findings`, `contexts`                                                                                                                                                               |
+| each `pair_key`             | `trial_version`, `host`, `run_id`, `reviewer`                                                                                                                                                                                                    |
+
+Each field means what `co-review-trial.py`'s docstring says it means in R and
+in the manifest ("State records"). A field is absent when R or the manifest
+lacks it: `recovered` appears only on a recovery's rows. The flush also checks
+each value's shape, because a named key could otherwise carry text:
+`source_contexts` and `contexts` keep only `{label: "diff" | "repo" | null}`
+entries, `sources`, `diff_no_output`, `labels` and `labels_with_findings` keep
+only their string items, `pair_keys` is `{reviewer: pair_key}`, and every other
+field must be a JSON scalar. A value of another shape is written as `null`.
+
+Left behind, with the reason:
+
+- **A row's `reason`.** Some reasons embed error text that names repo files:
+  an export failure's is `export: <exc>`, and the snapshot exporter's stderr
+  says "capture entry <path> has no sha256". The analysis counts grading loss
+  from `status` alone. The owner-run `audit` and `recover` read the reason
+  from the full local R on the host itself.
+- **`issue`, `recommended_fix`, `rationale`, `file`, `line`**: finding text and
+  repo paths. `omitted_path` is kept: it is a boolean computed from `file`.
+- **Rows with `appendix: true`**, dropped whole rather than stripped. They
+  are the swap-only high findings, and every field that makes them one is
+  finding text.
+- **`seed`, a manifest's `capture`, `created_at`, `base_matches_live` and
+  `diff_no_output`, and each run's `sha256`**: the analysis does not use them,
+  and `capture` and the packet digest identify repo content. The rows carry
+  `base_matches_live` and `diff_no_output`.
+- **A driver skip row's `submit_skip`**, and any field R gains later, until
+  someone adds it here on purpose.
+
+**Which records are already pushed.** A manifest is keyed by its
+`grading_id`, and is written once. A row cannot be keyed by its fields: a
+recovery repeats its original's `grading_id`, `packet`, `target` and
+`dispatch_index`, and the run's state is the status of its last row, so order
+matters too. A row is therefore keyed by its `grading_id` and its position
+among that grading's rows in R, appendix rows not counted. R is append-only
+and a recovery is appended after its original, so when the shared file holds
+n rows of a grading, they are R's first n, and the flush appends the rest in
+R's order. Grading ids are UUIDs, so two machines that share a hostname, and
+so a file, do not collide. A torn last line of R is left for the next flush.
+
+**Reading it (#1833).** The union of `trial/*.jsonl` is every host's grades.
+Fold it as `accounting.py` folds R: a run is identified by
+`(grading_id, packet, target, dispatch_index)` and its state is the `status` of
+the last `grade` record with that key, in file order. The `manifest` records
+give each grading's enrolled reviewers, labels and per-run contexts. Two kinds
+of grading have rows but no manifest: one whose manifest failed to write,
+which `grade` records as a note rather than a failure, and the `no-input` rows
+the driver writes for a repo half it never graded, under a `grading_id` of
+their own.
+
 ### The read
 
 `co-review-stats.py` takes `--ledger` more than once, and a directory as a
@@ -345,6 +422,12 @@ does not exist clones with no `HEAD` at all), with
 - Unset remote: `ledger sync: off`, exit 0, no clone made.
 - Stats over two hosts' files plus the local ledger: run counts are the sum of
   distinct runs, and this machine's runs count once.
+- Trial data: a graded row with finding text and a path, a `missing` row whose
+  `reason` names a repo path, an appendix row and a manifest reach
+  `trial/<host>.jsonl` with exactly the allowlisted fields, and no appendix
+  row; a value of the wrong shape under an allowlisted key is written as
+  `null`; a recovered row lands after its original, and a second `--push`
+  adds nothing; `--pull` leaves every host's trial file in the clone.
 
 ## Decisions
 

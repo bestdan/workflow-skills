@@ -5,10 +5,14 @@
 # ///
 """Flush a redacted copy of this machine's co-review ledger to a shared repo.
 
-Each machine writes only its own file, ledgers/<host>.jsonl, in the git repo
-named by CO_REVIEW_LEDGER_REMOTE, and /co-review-stats reads the union. The
-design, and why each rule below exists, is
-dev_docs/designs/2026-10-18-co-review-ledger-sync.md.
+Each machine writes only its own files in the git repo named by
+CO_REVIEW_LEDGER_REMOTE: ledgers/<host>.jsonl, whose union /co-review-stats
+reads, and trial/<host>.jsonl, the repo-access trial's grading rows
+(~/.claude/co-review/trial-repo-access.jsonl) and grading manifests
+(~/.claude/co-review-trial/gradings/*/manifest.json), redacted through their
+own allowlists, for the owner's trial analysis. Nothing in a review reads
+either. The design, why each rule below exists, and the trial file's record
+shapes are in dev_docs/designs/2026-10-18-co-review-ledger-sync.md.
 
 It prints receipt lines and nothing else: never git's output, which can carry
 the remote URL, and never ledger contents. That silence is the firewall.
@@ -29,7 +33,9 @@ Environment:
   CO_REVIEW_HOST           this machine's host name (default: the hostname).
   CO_REVIEW_SYNC_LOCK_TIMEOUT  seconds to wait for another flush (default 30).
 
---dir moves ~/.claude/co-review (the ledger, the clone, and the lock), for tests.
+--dir moves ~/.claude/co-review (the ledger, the trial rows, the clone, and the
+lock), and --trial-dir the trial's home (default: co-review-trial beside --dir),
+for tests.
 """
 
 from __future__ import annotations
@@ -45,7 +51,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 DEFAULT_DIR = Path.home() / ".claude" / "co-review"
 BRANCH = "main"
@@ -62,6 +68,36 @@ RUN_FIELDS = (
 )  # fmt: skip
 REVIEWER_FIELDS = ("name", "disposition", "model", "duration_s")
 FINDING_FIELDS = ("type", "run_id", "host", "sources", "human_corroborated", "verdict")
+
+# The trial's allowlists, for trial/<host>.jsonl. A row's `reason` is left out
+# on purpose: an export failure's reason carries the snapshot exporter's stderr,
+# which can name repo files. Finding text, `file`, `line`, `seed`, a manifest's
+# `capture` and packet digests stay on the host too, and appendix rows are
+# dropped whole. The record shapes are documented in the ledger-sync design.
+TRIAL_ROW_FIELDS = (
+    "schema", "trial_version", "host", "run_id", "grading_id", "packet",
+    "target", "dispatch_index", "status", "pair_keys", "source_contexts",
+    "sources", "verdict", "omitted_path", "base_matches_live",
+    "diff_no_output", "recovered", "graded_at",
+)  # fmt: skip
+TRIAL_MANIFEST_FIELDS = ("schema", "trial_version", "host", "run_id", "grading_id")
+TRIAL_ENROLLED_FIELDS = ("reviewer", "label", "pair_key")
+TRIAL_PAIR_KEY_FIELDS = ("trial_version", "host", "run_id", "reviewer")
+TRIAL_RUN_FIELDS = (
+    "dispatch_index", "packet", "target", "labels", "labels_with_findings",
+    "contexts",
+)  # fmt: skip
+# Fields whose value is a {label: arm} map, a {reviewer: pair_key} map, or a
+# list of labels; every other allowlisted field must hold a JSON scalar.
+TRIAL_CONTEXT_FIELDS = ("source_contexts", "contexts")
+TRIAL_LABEL_LIST_FIELDS = (
+    "sources",
+    "diff_no_output",
+    "labels",
+    "labels_with_findings",
+)
+TRIAL_ARMS = ("diff", "repo", None)
+TRIAL_ROWS = "trial-repo-access.jsonl"
 
 
 # Git's and ssh's stderr when the host answered but turned the credentials
@@ -323,6 +359,179 @@ def keys_of(text: str) -> Set[Key]:
     return keys
 
 
+def select_runs(blocks, pushed: str) -> Tuple[int, List[dict]]:
+    """(runs, redacted records) for the blocks `pushed` does not already hold."""
+    have = keys_of(pushed)
+    runs = 0
+    lines: List[dict] = []
+    for key, recs in blocks:
+        if key in have:
+            continue
+        have.add(key)
+        runs += 1
+        lines.extend(r for r in (redact(x) for x in recs) if r is not None)
+    return runs, lines
+
+
+# --- the trial's grading data ------------------------------------------------------
+
+
+def _scalar(value: object) -> bool:
+    return value is None or isinstance(value, (str, int, float, bool))
+
+
+def _trial_value(key: str, value: object) -> object:
+    """`value` cut to the shape its field allows; None when it has another shape.
+
+    The key allowlist keeps unnamed fields off the shared repo; this keeps a
+    named field from carrying an object or list full of text.
+    """
+    if key in TRIAL_CONTEXT_FIELDS:
+        if not isinstance(value, dict):
+            return None
+        return {
+            k: v for k, v in value.items() if isinstance(k, str) and v in TRIAL_ARMS
+        }
+    if key in TRIAL_LABEL_LIST_FIELDS:
+        if not isinstance(value, list):
+            return None
+        return [v for v in value if isinstance(v, str)]
+    if key == "pair_keys":
+        if not isinstance(value, dict):
+            return None
+        return {k: _pair_key(v) for k, v in value.items() if isinstance(k, str)}
+    if key == "pair_key":
+        return _pair_key(value)
+    return value if _scalar(value) else None
+
+
+def _pick(rec: dict, fields: Tuple[str, ...]) -> dict:
+    return {k: _trial_value(k, rec[k]) for k in fields if k in rec}
+
+
+def _pair_key(value: object) -> Optional[dict]:
+    if not isinstance(value, dict):
+        return None
+    return {
+        k: value[k] for k in TRIAL_PAIR_KEY_FIELDS if k in value and _scalar(value[k])
+    }
+
+
+def redact_trial_row(row: dict) -> Optional[dict]:
+    """A grading row as trial/<host>.jsonl holds it; None for an appendix row."""
+    if row.get("appendix") is True:
+        return None
+    return dict(_pick(row, TRIAL_ROW_FIELDS), type="grade")
+
+
+def redact_manifest(manifest: dict) -> dict:
+    out = dict(_pick(manifest, TRIAL_MANIFEST_FIELDS), type="manifest")
+    for key, fields in (
+        ("enrolled", TRIAL_ENROLLED_FIELDS),
+        ("runs", TRIAL_RUN_FIELDS),
+    ):
+        items = manifest.get(key)
+        if isinstance(items, list):
+            out[key] = [_pick(i, fields) for i in items if isinstance(i, dict)]
+    return out
+
+
+def read_trial_rows(path: Path) -> List[dict]:
+    """Every complete, parseable non-appendix row of R, in R's order, redacted.
+
+    Read under a shared lock: grade.py appends under an exclusive one. A line
+    with no newline is a torn append and is left out, never trimmed.
+    """
+    try:
+        fh = path.open("r", encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise SyncError("ledger unreadable")
+    with fh:
+        fcntl.flock(fh, fcntl.LOCK_SH)
+        text = fh.read()
+    rows: List[dict] = []
+    for raw in text.splitlines(keepends=True):
+        if not raw.endswith("\n") or not raw.strip():
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or not isinstance(row.get("grading_id"), str):
+            continue
+        out = redact_trial_row(row)
+        if out is not None:
+            rows.append(out)
+    return rows
+
+
+def read_trial_manifests(gradings: Path) -> List[dict]:
+    """Every readable grading manifest under `gradings`, oldest first, redacted."""
+    try:
+        dirs = sorted(gradings.iterdir()) if gradings.is_dir() else []
+    except OSError:
+        raise SyncError("ledger unreadable")
+    found: List[Tuple[str, str, dict]] = []
+    for d in dirs:
+        try:
+            data = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            # Absent or half-made: grade.py writes it atomically, so a later
+            # flush sees it whole, and nothing is marked pushed meanwhile.
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("grading_id"), str):
+            continue
+        created = data.get("created_at")
+        found.append(
+            (created if isinstance(created, str) else "", data["grading_id"], data)
+        )
+    found.sort(key=lambda t: (t[0], t[1]))
+    return [redact_manifest(m) for _, _, m in found]
+
+
+def select_trial(
+    rows: List[dict], manifests: List[dict], pushed: str
+) -> Tuple[int, List[dict]]:
+    """(records, records) that `pushed` does not already hold, in order.
+
+    A manifest is keyed by its grading_id. A row is keyed by its grading_id and
+    its position among that grading's rows in R: a recovery repeats every other
+    field of the row it recovers, so no field identifies it, but it is always
+    appended after its original. The first n rows of a grading are therefore the
+    n already pushed, and the rest go after them in R's order, which keeps a
+    run's state the status of its last row on the shared copy too.
+    """
+    pushed_rows: Dict[str, int] = {}
+    pushed_manifests: Set[str] = set()
+    for raw in pushed.splitlines():
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or not isinstance(rec.get("grading_id"), str):
+            continue
+        gid = rec["grading_id"]
+        if rec.get("type") == "grade":
+            pushed_rows[gid] = pushed_rows.get(gid, 0) + 1
+        elif rec.get("type") == "manifest":
+            pushed_manifests.add(gid)
+    out: List[dict] = []
+    for m in manifests:
+        if m["grading_id"] not in pushed_manifests:
+            pushed_manifests.add(m["grading_id"])
+            out.append(m)
+    seen: Dict[str, int] = {}
+    for row in rows:
+        gid = row["grading_id"]
+        n = seen.get(gid, 0)
+        seen[gid] = n + 1
+        if n >= pushed_rows.get(gid, 0):
+            out.append(row)
+    return len(out), out
+
+
 # --- the flush ---------------------------------------------------------------------
 
 
@@ -335,67 +544,99 @@ def watermark(clone: Path, path: str) -> str:
     return must(clone, "show", f"@{{u}}:{path}")
 
 
-def attempt(clone: Path, path: str, blocks) -> Tuple[int, str]:
-    """Select the unpushed runs, reset onto @{u}, append, commit, push once.
+# One shared file's share of a flush: its path in the clone, and a function
+# from the pushed copy of that file to (count for the receipt, records to append).
+Part = Tuple[str, Callable[[str], Tuple[int, List[dict]]]]
 
-    Returns (runs pushed, push outcome).
+
+def attempt(clone: Path, host: str, parts: List[Part]) -> Tuple[List[int], str]:
+    """Select each file's unpushed records, reset onto @{u}, append, commit once,
+    push once.
+
+    Returns (each part's count, push outcome).
     """
-    pushed = watermark(clone, path)
-    have = keys_of(pushed)
-    selected: List[List[dict]] = []
-    for key, recs in blocks:
-        if key not in have:
-            have.add(key)
-            selected.append(recs)
-    if not selected:
-        return 0, "up to date"
+    plans = []
+    for path, select in parts:
+        pushed = watermark(clone, path)
+        n, lines = select(pushed)
+        plans.append((path, pushed, n, lines))
+    counts = [n for _, _, n, _ in plans]
+    if not any(lines for _, _, _, lines in plans):
+        return counts, "up to date"
     upstream = rev(clone, "@{u}")
     if upstream:
         must(clone, "reset", "-q", "--hard", "@{u}")
     must(clone, "clean", "-q", "-fdx")
-    lines = [r for recs in selected for r in (redact(x) for x in recs) if r is not None]
-    body = pushed if not pushed or pushed.endswith("\n") else pushed + "\n"
-    body += "".join(json.dumps(r, sort_keys=True) + "\n" for r in lines)
-    target = clone / path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(body, encoding="utf-8")
-    must(clone, "add", "--", path)
-    host = path.rsplit("/", 1)[-1][: -len(".jsonl")]
+    for path, pushed, _, lines in plans:
+        if not lines:
+            continue
+        body = pushed if not pushed or pushed.endswith("\n") else pushed + "\n"
+        body += "".join(json.dumps(r, sort_keys=True) + "\n" for r in lines)
+        target = clone / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf-8")
+        must(clone, "add", "--", path)
     must(
         clone, "-c", "user.name=co-review-ledger-sync",
         "-c", "user.email=co-review-ledger-sync@localhost",
-        "commit", "-q", "--no-verify", "-m", f"ledger: {host} +{len(selected)} runs",
+        "commit", "-q", "--no-verify", "-m", f"ledger: {host} {receipt_counts(counts, '+')}",
     )  # fmt: skip
     args = ["push", "-q", "origin", f"HEAD:{BRANCH}"]
     if not upstream:
         args.insert(2, "-u")
     proc = git(clone, *args, network=True)
     if proc.returncode == 0:
-        return len(selected), "pushed"
+        return counts, "pushed"
     msg = proc.stderr
     if "[rejected]" in msg or "non-fast-forward" in msg or "fetch first" in msg:
-        return len(selected), "rejected"
+        return counts, "rejected"
     raise SyncError("unreachable")
 
 
-def push(base: Path, ledger: Path, remote: str, host: str) -> str:
+def receipt_counts(counts: List[int], sign: str = "") -> str:
+    """`2 runs`, and `, 3 trial records` only when there are any, so a host
+    with no trial data keeps the receipt it always had."""
+    runs, trial = counts
+    text = f"{sign}{runs} runs"
+    if trial:
+        sep = "" if sign else ","
+        text += f"{sep} {sign}{trial} trial records"
+    return text
+
+
+def push(
+    base: Path, ledger: Path, remote: str, host: str, trial: Optional[Path] = None
+) -> str:
+    """Push this host's runs, and with `trial` (the trial's home, holding
+    gradings/) its grading rows from base/TRIAL_ROWS and its manifests."""
     clone, tmp = base / "shared", base / "shared.tmp"
-    path = f"ledgers/{file_name(host)}"
+    name = file_name(host)
     try:
         ensure_clone(clone, tmp, remote)
         blocks = read_blocks(ledger)
-        n, outcome = attempt(clone, path, blocks)
+        rows = read_trial_rows(base / TRIAL_ROWS) if trial is not None else []
+        manifests = (
+            read_trial_manifests(trial / "gradings") if trial is not None else []
+        )
+        parts: List[Part] = [
+            (f"ledgers/{name}", lambda pushed: select_runs(blocks, pushed)),
+            (f"trial/{name}", lambda pushed: select_trial(rows, manifests, pushed)),
+        ]
+        label = name[: -len(".jsonl")]
+        counts, outcome = attempt(clone, label, parts)
         if outcome == "rejected":
             # attempt()'s reset onto @{u} moves the branch onto the other machine's
             # commit; this machine's rows are re-appended from the new watermark.
             fetch(clone, tmp, remote)
-            n, outcome = attempt(clone, path, blocks)
+            counts, outcome = attempt(clone, label, parts)
             if outcome == "rejected":
                 raise SyncError("push rejected twice")
     except SyncError:
         discard(clone)
         raise
-    return "up to date" if outcome == "up to date" else f"pushed {n} runs"
+    return (
+        "up to date" if outcome == "up to date" else f"pushed {receipt_counts(counts)}"
+    )
 
 
 def pull(base: Path, remote: str) -> str:
@@ -410,7 +651,9 @@ def pull(base: Path, remote: str) -> str:
         discard(clone)
         raise
     hosts = sorted((clone / "ledgers").glob("*.jsonl"))
-    return f"pulled {len(hosts)} host files"
+    trial = sorted((clone / "trial").glob("*.jsonl"))
+    line = f"pulled {len(hosts)} host files"
+    return line + (f", {len(trial)} trial files" if trial else "")
 
 
 def locked(lock_path: Path):
@@ -525,6 +768,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     mode.add_argument("--check", action="store_true")
     ap.add_argument("--dir", type=Path, default=DEFAULT_DIR)
     ap.add_argument(
+        "--trial-dir", type=Path, default=None,
+        help="the repo-access trial's home, holding gradings/ "
+        "(default: co-review-trial beside --dir)",
+    )  # fmt: skip
+    ap.add_argument(
         "--detach", action="store_true",
         help="with --push: return at once, finish in the background, print nothing",
     )  # fmt: skip
@@ -532,6 +780,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.detach and not args.push:
         ap.error("--detach needs --push")
     base = args.dir.expanduser()
+    trial = (args.trial_dir or base.parent / "co-review-trial").expanduser()
     remote = os.environ.get("CO_REVIEW_LEDGER_REMOTE") or None
     if args.check:
         return check(base, remote)
@@ -552,7 +801,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     with lock:
         lines: List[str] = []
         try:
-            lines.append(push(base, base / "findings.jsonl", remote, resolve_host()))
+            lines.append(
+                push(base, base / "findings.jsonl", remote, resolve_host(), trial)
+            )
         except SyncError as exc:
             lines.append(f"❌ {exc}")
         except Exception:
