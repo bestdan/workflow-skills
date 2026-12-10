@@ -272,6 +272,12 @@ class Ordering(unittest.TestCase):
         ready = [int(k.rsplit("/", 1)[1]) for k in graph["rows"][0]]
         self.assertEqual(ready[0], 1852)
         self.assertEqual(ready[-2:], [1764, 1765])
+        # The chain runs down the left rail: each task under its heaviest
+        # blocker, not the middle of the eleven that block 1769.
+        x = epic_graph_view.layout(graph).pos
+        spine = [1852, 1853, 1854, 1769, 1770, 1771]
+        self.assertEqual({x[url(k)][0] + x[url(k)][2] // 2 for k in spine},
+                         {x[url(1852)][0] + x[url(1852)][2] // 2})  # fmt: skip
 
     def test_ordering_is_stable_under_input_order(self):
         tasks = [task(k) for k in ("O-1", "O-2", "O-3", "O-4", "O-5")]

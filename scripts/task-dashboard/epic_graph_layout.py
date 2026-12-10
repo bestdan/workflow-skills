@@ -10,7 +10,9 @@ crosses. plan() turns that into positions and edge paths:
   come from Brandes and Köpf's "Fast and Simple Horizontal Coordinate
   Assignment" (GD 2001) in whole-column units: compacted to the left and to
   the right, upward and downward, then each item's median two averaged and
-  rounded down. Rounding down the average of two placements that keep
+  rounded down. An item lines up with its leftmost neighbour, which
+  epic_graph's order makes the heaviest blocker, so the chain that gates the
+  most work runs straight down the left rail. Rounding down the average of two placements that keep
   neighbours a column apart still keeps them a column apart.
 - In each gap between two rows, horizontal runs get tracks. Runs leaving one
   blocker or entering one task share a track as a single bar; any other two
@@ -82,9 +84,10 @@ def plan(
 def _place(lanes: list[list[str]], edges: list[dict[str, Any]]) -> dict[str, int]:
     """Each item's column, by Brandes and Köpf: four placements, aligned
     upward or downward and packed to the left or the right, then each item's
-    median two averaged and rounded down. Each placement lines items up with
-    their median neighbour, a long edge's own segments first, so lanes run
-    straight and parents sit over their children."""
+    median two averaged and rounded down. Each placement lines an item up
+    with its neighbour furthest left in `lanes` (`first`), whichever way the
+    placement walks the rows, so every placement agrees: lanes run straight,
+    and a task sits under its heaviest blocker."""
     up: dict[str, list[str]] = {}
     down: dict[str, list[str]] = {}
     for e in edges:
@@ -95,13 +98,14 @@ def _place(lanes: list[list[str]], edges: list[dict[str, Any]]) -> dict[str, int
             up.setdefault(b, []).append(a)
             down.setdefault(a, []).append(b)
     marked = _conflicts(lanes, down)
+    first = {k: i for row in lanes for i, k in enumerate(row)}
 
     layouts = []
     for upward in (True, False):
         for leftward in (True, False):
             rows = lanes if upward else lanes[::-1]
             rows = [row if leftward else row[::-1] for row in rows]
-            block = _align(rows, up if upward else down, marked, upward)
+            block = _align(rows, up if upward else down, marked, upward, first)
             x = _pack(rows, block)
             layouts.append((leftward, x if leftward else {k: -v for k, v in x.items()}))
 
@@ -145,18 +149,19 @@ def _align(
     nbrs: dict[str, list[str]],
     marked: set[tuple[str, str]],
     upward: bool,
+    first: dict[str, int],
 ) -> dict[str, str]:
-    """Each item's block: walking the rows in order, line an item up with the
-    median of its neighbours in the row before, unless that crosses a line
-    already drawn or a long edge's inner segment."""
+    """Each item's block: walking the rows in order, line an item up with
+    its neighbour in the row before that sits furthest left in `lanes`
+    (`first`, not `rows`, which a placement may have mirrored), unless that
+    crosses a line already drawn or a long edge's inner segment."""
     pos = {k: i for row in rows for i, k in enumerate(row)}
     root = {k: k for row in rows for k in row}
     for row in rows[1:]:
         last = -1
         for v in row:
-            ns = sorted(nbrs.get(v, []), key=pos.__getitem__)
-            m = len(ns) - 1
-            for u in dict.fromkeys((ns[m // 2], ns[(m + 1) // 2])) if ns else ():
+            ns = sorted(nbrs.get(v, []), key=first.__getitem__)
+            for u in ns[:1]:
                 seg = (u, v) if upward else (v, u)
                 if root[v] == v and seg not in marked and pos[u] > last:
                     root[v] = root[u]
