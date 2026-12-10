@@ -161,6 +161,10 @@ anything not known to only read, or interpreter code naming the path — and poi
 at `EnterWorktree` instead. Reads are allowed: a source or `--config` argument, a
 script that lives in that tree run from this one, a heredoc body that is data
 (not fed to a shell or an interpreter) and mentions it, and `cd <path> && git log`.
+Two writes into the main checkout are allowed too, because they move nothing
+tracked: a file git ignores and does not track (outside `.claude/`), such as
+co-review's `.co-review.yml`, and a `git pull --ff-only` from `origin` while main
+is clean and on its default branch.
 It also warns once when write-work starts in a main checkout on its default
 branch. The owner can bypass it for one Bash call with
 `env WORKFLOW_SKILLS_ALLOW_FOREIGN_WRITE=1 <command>`. The refusal does not name
