@@ -94,6 +94,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # the same file, co-review-trial.py, the repo-access trial's entry point, the
 # same way by skills/co-review/SKILL.md once #1768 wires it in (with the
 # launcher, grade.py, arms.py, accounting.py and driver.py it loads),
+# co-review-stats.py loads co-review-trial/analysis.py, the trial's
+# statistics, the same way,
 # co-review-trial-verify.py, its CLI verification harness, which the owner
 # runs as bare python3 on each host, co-review-snapshot.py, the trial's
 # frozen reviewed input, the same way once #1768 wires it in,
@@ -137,6 +139,7 @@ CONSUMER_FILES=(
   scripts/co-review-trial/arms.py
   scripts/co-review-trial/accounting.py
   scripts/co-review-trial/driver.py
+  scripts/co-review-trial/analysis.py
   scripts/co-review-snapshot.py
   scripts/co-review-snapshot-reader.py
   scripts/pr-complexity.py

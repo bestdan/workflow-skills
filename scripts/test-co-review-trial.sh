@@ -14,10 +14,11 @@
 # scripts/test_co_review_trial_verify.py, the CLI verification harness's
 # judges, record and an end-to-end run against fake codex and agy, and
 # scripts/test_co_review_trial_accounting.py, the audit, recover and purge
-# tests built on that fake grader, and
+# tests built on that fake grader,
 # scripts/test_co_review_trial_driver.py, the driver subcommands (candidates,
 # start, wait-diff, submit, appendix) against stubbed children and a fake
-# store.
+# store, and scripts/test_co_review_trial_analysis.py, the trial statistics in
+# co-review-trial/analysis.py.
 #
 # Run directly: bash scripts/test-co-review-trial.sh
 set -uo pipefail
@@ -32,4 +33,5 @@ python3 "$ROOT/scripts/test_co_review_trial_arms.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_verify.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_accounting.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_driver.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_analysis.py" || rc=1
 exit "$rc"
