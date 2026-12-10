@@ -697,6 +697,26 @@ class CostReportTests(Case):
         )
         self.assertIn("grading usage: not recorded", out)
 
+    def test_partial_prep_and_dispatch_coverage_is_labelled(self):
+        """r2's repo child ran with an elapsed_s but no prep_s: prep covers 0
+        of its 1 timed child, dispatch 1 of 1. The diff arm is fully covered,
+        so it gets no line."""
+        two_reviewer_grading(self.fx)
+        self.fx.enroll(
+            "h1", "r2", "codex",
+            diff_data={"elapsed_s": 100.0, "prep_s": 10.0, "dispatch_s": 80.0},
+            repo_data={"elapsed_s": 160.0, "dispatch_s": 130.0},
+        )  # fmt: skip
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "partial coverage, repo: prep over 0 of 1 timed, dispatch over 1 of 1",
+            out,
+        )
+        self.assertNotIn("partial coverage, diff", out)
+
     def test_costs_wait_for_the_target(self):
         self.cost_fixture()
         code, out, _ = self.run_stats(

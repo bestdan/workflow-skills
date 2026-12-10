@@ -773,6 +773,13 @@ def render_costs(reviewer: str, pairs: List[Dict[str, Any]]) -> List[str]:
         lines.append(
             f"  counted apart, {arm}: " + ", ".join(f"{k} {apart[k]}" for k in tc.APART)
         )
+    for arm in tc.ARMS:
+        a = el.arms[arm]
+        if a.prep.n < a.elapsed.n or a.dispatch.n < a.elapsed.n:
+            lines.append(
+                f"  partial coverage, {arm}: prep over {a.prep.n} of {a.elapsed.n} "
+                f"timed, dispatch over {a.dispatch.n} of {a.elapsed.n}"
+            )
     w, ci = el.within_pair, el.within_pair_interval
     lines += [
         f"  within pair, repo − diff: {w.n} of {el.pairs} pairs with both "
