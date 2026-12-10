@@ -407,7 +407,7 @@ The remaining steps depend on disposition.
 
 **Default disposition (your PR):**
 
-10. **Apply high-confidence fixes**, and the medium items step 9's consult decided yes, with Edit. Verify each:
+10. **Apply high-confidence fixes**, and the medium items step 9's consult decided yes, with Edit. **Except on a converged round: apply only the `(blocking)` findings.** A round has converged when step 12 would recommend `no further round` from the yield alone — findings falling round over round, mostly refutations, a reviewer passing clean — so decide that now, before editing. Every other item, high or decided-yes medium, is deferred: count it in the evidence record's `unresolved_findings` and list it in section 3 as deferred, so the user can still pull any of it in. With no `(blocking)` finding nothing is committed, and the reviewed head's stamp and status are already the ones the merge reads; a fix commit here would only be refused a carry and start another round. Verify each applied fix:
     - Shell scripts: `bash -n`
     - Code: lint / type-check / tests if the project has them
     - Don't bundle in unrelated cleanups.
