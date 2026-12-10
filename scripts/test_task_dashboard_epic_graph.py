@@ -258,8 +258,8 @@ class Ordering(unittest.TestCase):
         self.assertEqual(via[("IP-998", "IP-999")], [])
 
     def test_heavy_blockers_go_left_and_free_tasks_right(self):
-        # Milestone 28 of bestdan/workflow-skills, where the chain that gates
-        # the most work sat at the far right of a wide Ready row.
+        # A five-deep chain beside ten single-step blockers of one task: the
+        # chain that gates the most work leads the Ready row, free tasks end it.
         gate = [1778, 1781, 1782, 1792, 1793, 1796, 1803, 1805, 1808, 1824]
         edges = [(1852, 1853), (1853, 1854), (1854, 1769), (1769, 1770),
                  (1770, 1771), (1863, 1770)] + [(g, 1769) for g in gate]  # fmt: skip
@@ -278,6 +278,22 @@ class Ordering(unittest.TestCase):
         spine = [1852, 1853, 1854, 1769, 1770, 1771]
         self.assertEqual({x[url(k)][0] + x[url(k)][2] // 2 for k in spine},
                          {x[url(1852)][0] + x[url(1852)][2] // 2})  # fmt: skip
+
+    def test_equal_unlocks_put_the_wider_blocker_left(self):
+        # W and C each lead to two open items; W blocks both directly, so it
+        # goes left although C sorts first by key.
+        tasks = [task(k) for k in ("W", "Q", "R", "C", "D", "E")]
+        edges = [("W", "Q"), ("W", "R"), ("C", "D"), ("D", "E")]
+        graph = epic_graph.build(tasks, edges)
+        self.assertEqual(graph["rows"][0], ["W", "C"])
+
+    def test_every_placement_lines_up_under_the_leftmost_blocker(self):
+        # Y has two blockers. Every placement aligns on the rows as ordered,
+        # whichever side it packs from, so Y sits under A, the leftmost.
+        edges = [{"from": b, "to": "Y", "broken": False, "via": []} for b in ("A", "B")]
+        widths = dict.fromkeys(("A", "B", "X", "Y"), 100)
+        pos = epic_graph_layout.plan([["A", "B"], ["X", "Y"]], edges, widths).pos
+        self.assertEqual(pos["Y"][0], pos["A"][0])
 
     def test_ordering_is_stable_under_input_order(self):
         tasks = [task(k) for k in ("O-1", "O-2", "O-3", "O-4", "O-5")]

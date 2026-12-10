@@ -215,7 +215,7 @@ def _longest(key: str, preds: dict[str, list[str]], memo: dict[str, int]) -> Non
 def _order_rows(
     row: dict[str, int],
     dag: set[tuple[str, str]],
-    weight: "dict[str, tuple[int, int]] | None" = None,
+    weight: dict[str, tuple[int, int]],
 ) -> tuple[list[list[str]], list[list[str]], dict[tuple[str, str], list[str]]]:
     """Order each row to cross as few edges as the heuristic finds.
 
@@ -251,7 +251,6 @@ def _order_rows(
         unit.add((prev, d))
     up = _adjacency(unit, reverse=True)
     down = _adjacency(unit, reverse=False)
-    weight = weight or {}
     first = _barycenter(level, up, weight)
     best: tuple[int, list[list[str]]] | None = None
     for start in (first, [list(reversed(keys)) for keys in first]):
@@ -342,8 +341,8 @@ def _barycenter(
     weight: dict[str, tuple[int, int]],
 ) -> list[list[str]]:
     """One top-down pass: each row sorted by the mean centred position of a
-    node's blockers in the row above; ties by key, and nodes with none
-    heaviest blocker first (_heavy_first)."""
+    node's blockers in the row above; ties, and nodes with none, heaviest
+    blocker first (_heavy_first), then by key."""
     by_row: dict[int, list[str]] = {}
     for key, r in level.items():
         by_row.setdefault(r, []).append(key)
@@ -354,7 +353,7 @@ def _barycenter(
         def sort_key(k: str) -> tuple[int, float, tuple[int, int, str]]:
             placed = [x[p] for p in up.get(k, []) if p in x]
             if placed:
-                return (0, sum(placed) / len(placed), (0, 0, k))
+                return (0, sum(placed) / len(placed), _heavy_first(k, weight))
             return (1, 0.0, _heavy_first(k, weight))
 
         keys = sorted(by_row.get(r, []), key=sort_key)

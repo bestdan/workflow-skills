@@ -10,10 +10,11 @@ crosses. plan() turns that into positions and edge paths:
   come from Brandes and Köpf's "Fast and Simple Horizontal Coordinate
   Assignment" (GD 2001) in whole-column units: compacted to the left and to
   the right, upward and downward, then each item's median two averaged and
-  rounded down. An item lines up with its leftmost neighbour, which
-  epic_graph's order makes the heaviest blocker, so the chain that gates the
-  most work runs straight down the left rail. Rounding down the average of two placements that keep
-  neighbours a column apart still keeps them a column apart.
+  rounded down. Rounding down the average of two placements that keep
+  neighbours a column apart still keeps them a column apart. An item lines
+  up with its leftmost neighbour; among orderings with equally few
+  crossings, epic_graph puts heavier blockers left, so the chain that gates
+  the most work usually runs straight down the left edge.
 - In each gap between two rows, horizontal runs get tracks. Runs leaving one
   blocker or entering one task share a track as a single bar; any other two
   runs that would meet get different tracks, so each blocker's line can be
@@ -84,10 +85,11 @@ def plan(
 def _place(lanes: list[list[str]], edges: list[dict[str, Any]]) -> dict[str, int]:
     """Each item's column, by Brandes and Köpf: four placements, aligned
     upward or downward and packed to the left or the right, then each item's
-    median two averaged and rounded down. Each placement lines an item up
-    with its neighbour furthest left in `lanes` (`first`), whichever way the
-    placement walks the rows, so every placement agrees: lanes run straight,
-    and a task sits under its heaviest blocker."""
+    median two averaged and rounded down. Alignment is computed once per
+    vertical direction, on the rows as `lanes` orders them, and both packs
+    share it: each item lines up with its neighbour furthest left in
+    `lanes`, so lanes run straight and a task sits under its leftmost
+    blocker, which the row order makes the heaviest it can."""
     up: dict[str, list[str]] = {}
     down: dict[str, list[str]] = {}
     for e in edges:
@@ -98,14 +100,12 @@ def _place(lanes: list[list[str]], edges: list[dict[str, Any]]) -> dict[str, int
             up.setdefault(b, []).append(a)
             down.setdefault(a, []).append(b)
     marked = _conflicts(lanes, down)
-    first = {k: i for row in lanes for i, k in enumerate(row)}
-
     layouts = []
     for upward in (True, False):
+        walk = lanes if upward else lanes[::-1]
+        block = _align(walk, up if upward else down, marked, upward)
         for leftward in (True, False):
-            rows = lanes if upward else lanes[::-1]
-            rows = [row if leftward else row[::-1] for row in rows]
-            block = _align(rows, up if upward else down, marked, upward, first)
+            rows = [row if leftward else row[::-1] for row in walk]
             x = _pack(rows, block)
             layouts.append((leftward, x if leftward else {k: -v for k, v in x.items()}))
 
@@ -149,18 +149,16 @@ def _align(
     nbrs: dict[str, list[str]],
     marked: set[tuple[str, str]],
     upward: bool,
-    first: dict[str, int],
 ) -> dict[str, str]:
-    """Each item's block: walking the rows in order, line an item up with
-    its neighbour in the row before that sits furthest left in `lanes`
-    (`first`, not `rows`, which a placement may have mirrored), unless that
+    """Each item's block: walking the rows in order, left to right, line an
+    item up with its leftmost neighbour in the row before, unless that
     crosses a line already drawn or a long edge's inner segment."""
     pos = {k: i for row in rows for i, k in enumerate(row)}
     root = {k: k for row in rows for k in row}
     for row in rows[1:]:
         last = -1
         for v in row:
-            ns = sorted(nbrs.get(v, []), key=first.__getitem__)
+            ns = sorted(nbrs.get(v, []), key=pos.__getitem__)
             for u in ns[:1]:
                 seg = (u, v) if upward else (v, u)
                 if root[v] == v and seg not in marked and pos[u] > last:
