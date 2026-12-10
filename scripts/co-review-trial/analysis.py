@@ -640,7 +640,9 @@ def safety_look(pairs: Sequence[Pair]) -> SafetyLook:
     terminal. Then "pause" when repo's failure proportion exceeds diff's by
     MORE than 10 percentage points, compared exactly (so exactly 10 points,
     5 more failures in 50, is "continue"); otherwise "continue". Pairs after
-    the 50th are ignored.
+    the 50th do not affect the result, but the whole list is still validated:
+    every pair must share pairs[0]'s reviewer and pair_ids must be unique
+    (ValueError otherwise).
     """
     if pairs:
         _check_one_reviewer(pairs[0].reviewer, pairs)

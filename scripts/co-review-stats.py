@@ -92,15 +92,21 @@ DASH = "—"
 Key = Tuple[str, str]
 
 # Loaded by path: the directory name has a hyphen. Registered in sys.modules
-# because dataclasses resolve a class's module through it.
-_TRIAL_ANALYSIS_SPEC = importlib.util.spec_from_file_location(
-    "co_review_trial_analysis",
-    Path(__file__).resolve().parent / "co-review-trial" / "analysis.py",
-)
-assert _TRIAL_ANALYSIS_SPEC is not None and _TRIAL_ANALYSIS_SPEC.loader is not None
-trial_analysis = importlib.util.module_from_spec(_TRIAL_ANALYSIS_SPEC)
-sys.modules[_TRIAL_ANALYSIS_SPEC.name] = trial_analysis
-_TRIAL_ANALYSIS_SPEC.loader.exec_module(trial_analysis)
+# because dataclasses resolve a class's module through it, and an existing
+# registration is reused so a caller that already loaded the module shares its
+# classes with this one.
+_TRIAL_ANALYSIS_NAME = "co_review_trial_analysis"
+if _TRIAL_ANALYSIS_NAME in sys.modules:
+    trial_analysis = sys.modules[_TRIAL_ANALYSIS_NAME]
+else:
+    _TRIAL_ANALYSIS_SPEC = importlib.util.spec_from_file_location(
+        _TRIAL_ANALYSIS_NAME,
+        Path(__file__).resolve().parent / "co-review-trial" / "analysis.py",
+    )
+    assert _TRIAL_ANALYSIS_SPEC is not None and _TRIAL_ANALYSIS_SPEC.loader is not None
+    trial_analysis = importlib.util.module_from_spec(_TRIAL_ANALYSIS_SPEC)
+    sys.modules[_TRIAL_ANALYSIS_NAME] = trial_analysis
+    _TRIAL_ANALYSIS_SPEC.loader.exec_module(trial_analysis)
 
 
 def pct(num: int, den: int) -> Optional[float]:

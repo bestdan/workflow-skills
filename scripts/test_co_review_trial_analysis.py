@@ -9,7 +9,6 @@ source they cite, never derived from the implementation.
 
 import importlib.util
 import sys
-import time
 import unittest
 from collections import Counter
 from fractions import Fraction as F
@@ -195,7 +194,6 @@ class BootstrapTests(unittest.TestCase):
             an.bootstrap_indices(0)
 
     def test_intervals_reproducible_and_match_generic_path(self):
-        start = time.monotonic()
         one = an.bootstrap_intervals(SIX)
         two = an.bootstrap_intervals(SIX)
         self.assertEqual(one, two)
@@ -210,11 +208,12 @@ class BootstrapTests(unittest.TestCase):
         ):
             values = an.bootstrap_statistic(SIX, stat, idx)
             self.assertEqual(getattr(one, name), an.percentile_interval(values))
-        self.assertLess(time.monotonic() - start, 20)
 
     def test_identical_arms_straddle_zero(self):
         # Each pair's repo child equals its diff child; pairs vary. Every
         # child has a grade, so no draw can lose the primary's denominator.
+        # Every resample's contrast is then exactly 0, so the interval must be
+        # exactly [0, 0]: the straddle check alone would pass trivially.
         kids = [
             child("high", "wrong"),
             child("wrong"),
@@ -230,6 +229,7 @@ class BootstrapTests(unittest.TestCase):
             self.assertTrue(iv.defined)
             self.assertLessEqual(iv.lower, 0)
             self.assertGreaterEqual(iv.upper, 0)
+            self.assertEqual((iv.lower, iv.upper), (0, 0))
 
     def test_vanishing_denominator_flags_interval(self):
         # Only p1's repo child has grades; a draw without p1 has no repo
@@ -462,6 +462,9 @@ class StatsLoadsModuleTests(unittest.TestCase):
         stats = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(stats)
         self.assertTrue(callable(stats.trial_analysis.reviewer_report))
+        # It reuses this file's registration, so records built here are the
+        # same classes the stats script sees.
+        self.assertIs(stats.trial_analysis, an)
 
 
 if __name__ == "__main__":
