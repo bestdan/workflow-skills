@@ -147,6 +147,16 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case allow "$wt" "$(printf 'python3 -I - < script.py && cat <<EOF\nread %s\nEOF\n' "$snap")"
 }
 
+# co-review's reviewer-diff write passes the main checkout's .co-review.yml
+# from a linked worktree. skills/co-review/references/generated-files.md
+# splits it into two calls because the joined form, a file written and then fed
+# to an interpreter on stdin, is denied.
+@test "co-review's reviewer-diff call reads the main checkout's config only when split" {
+  local config="$repo/dev_docs/co-review/.co-review.yml"
+  bash_case allow "$wt" "python3 /p/coreview-reviewer-diff.py --config $config --root $wt --json --out /tmp/claude/r < /tmp/claude/raw"
+  bash_case deny "$wt" "gh pr diff 1 > /tmp/claude/raw && python3 /p/coreview-reviewer-diff.py --config $config --root $wt --json --out /tmp/claude/r < /tmp/claude/raw"
+}
+
 # The narrowing must not open the routes code reaches an interpreter by: code
 # spelled out in the command — piped from a heredoc, or written to a file and
 # then run — is still opaque.
