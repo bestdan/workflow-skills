@@ -1,7 +1,7 @@
 ---
 description: Use when the user asks how useful, accurate or fast each co-review reviewer has been — e.g. "is agy worth running", "which reviewers are wrong most", "show reviewer stats", or /co-review-stats. Prints the per-reviewer quality table from the co-review findings ledger, verbatim. Never invoke it from inside a review, or to inform one; it is the human end of the feedback loop.
 allowed-tools: Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-ledger-sync.py" --pull), Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-stats.py":*)
-argument-hint: "[--since YYYY-MM-DD] [--repo <owner/name>] [--no-by-model] [--sort name] [--min-runs N] [--wrong-weight W] [--wait-cost C]"
+argument-hint: "[--since YYYY-MM-DD] [--repo <owner/name>] [--no-by-model] [--sort name] [--min-runs N] [--wrong-weight W] [--wait-cost C] | --trial repo-access [--reviewer codex|agy] [--safety-look]"
 ---
 
 # Co-review Stats
@@ -30,6 +30,28 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-stats.py" [--since <date>] [--r
 Add no numbers of your own: no summary that restates, computes, or rounds any
 figure. If the output is a "No ... ledger data" or "No reconciled runs match"
 line, show it and stop.
+
+## The repo-access trial report
+
+When the arguments carry `--trial repo-access`, run the trial report instead of
+the table. The owner runs it, by hand: never from inside a review, and never to
+inform one. Run the `--pull` above first, since the report reads every host's
+synced `trial/<host>.jsonl`, and run this **unsandboxed** too, because it
+fetches the trial's reservation store. Pass through only `--reviewer` and
+`--safety-look`, and show stdout verbatim in a code block:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-stats.py" --trial repo-access [--reviewer codex|agy] [--safety-look]
+```
+
+Each reviewer is reported apart: its run accounting (pairs enrolled, analysed,
+and missing by arm and reason), then, once its enrolled pairs reach the
+protocol's target, the arm estimates, the `repo − diff` intervals and the
+decision. A pair whose grades cannot be rebuilt is missing data, and its
+reviewer's decision reads `undefined`. `--safety-look` prints only the one look
+at the first 50 pairs; it exits 1 and refuses while fewer than 50 pairs are
+enrolled or any of their children is non-terminal. On exit 2, show stderr and stop. The definitions are the
+script's docstring and `scripts/co-review-trial/records.py`'s.
 
 ## How to read it
 
