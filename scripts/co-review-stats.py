@@ -67,12 +67,16 @@ The denominator is reconciled runs: invocations that aborted before
 reconciliation never reached the ledger, by design. Runs whose schema is not 1
 are skipped (with their findings) and counted in the footer, as are
 unparseable lines.
+
+The repo-access trial's statistics live in co-review-trial/analysis.py, loaded
+here as `trial_analysis`.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import importlib.util
 import json
 import math
 import os
@@ -86,6 +90,17 @@ SCHEMA = 1
 BASE = "claude"
 DASH = "—"
 Key = Tuple[str, str]
+
+# Loaded by path: the directory name has a hyphen. Registered in sys.modules
+# because dataclasses resolve a class's module through it.
+_TRIAL_ANALYSIS_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_analysis",
+    Path(__file__).resolve().parent / "co-review-trial" / "analysis.py",
+)
+assert _TRIAL_ANALYSIS_SPEC is not None and _TRIAL_ANALYSIS_SPEC.loader is not None
+trial_analysis = importlib.util.module_from_spec(_TRIAL_ANALYSIS_SPEC)
+sys.modules[_TRIAL_ANALYSIS_SPEC.name] = trial_analysis
+_TRIAL_ANALYSIS_SPEC.loader.exec_module(trial_analysis)
 
 
 def pct(num: int, den: int) -> Optional[float]:
