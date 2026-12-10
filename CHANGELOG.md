@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.281.2] - 2026-12-10
+
+### Fixes
+
+- stop a converged review from cycling through rounds [N/A] (#1862) (1cca1f17)
+
 ## [2.281.1] - 2026-12-10
 
 ### Fixes
