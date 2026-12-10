@@ -173,6 +173,7 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case allow "$wt" "uv run --with pkg $repo/script.py"
   bash_case allow "$wt" "$repo/scripts/run_with_timeout.py 60 -- echo hi"
   bash_case deny "$repo" "$(printf 'cat > s.py <<%s\nopen("%s/file.txt", "w")\nPY\npython3 -W ignore s.py\n' "'PY'" "$wt")"
+  bash_case deny "$repo" "echo \"open('$wt/f','w')\" > /tmp/claude/s.py && python3 -W ignore /tmp/claude/s.py"
 }
 
 # Stdin reaches an interpreter by more spellings than `-`: a device path as the
@@ -301,13 +302,12 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
 }
 
 # `cd <tree> && <read>` is how a sibling checkout is inspected. Only what runs
-# there decides: a known read, git's read verbs, or a script run by path pass;
-# a write, or any other program, is still refused.
+# there decides: a known read or git's read verbs pass; a write, or any other
+# program, is still refused. A script run there is refused too: its working
+# directory is the foreign tree, so its relative writes land there.
 @test "a read after a cd into a foreign worktree is a read" {
   bash_case allow "$repo" "cd $wt && git log --oneline -3 && git diff"
   bash_case allow "$repo" "cd $wt && git status; rg pattern . | head"
-  bash_case allow "$repo" "cd $wt && ./scripts/run-tests.sh --quick"
-  bash_case allow "$repo" "cd $wt && bash scripts/run-tests.sh"
   bash_case allow "$repo" "cd $wt && git diff > /tmp/claude/d.diff"
   bash_case allow "$wt" "cd $repo; git log; cd $wt && touch a"
   bash_case allow "$repo" "cd $wt"
@@ -329,6 +329,10 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$repo" "cd $wt && uv sync"
   bash_case deny "$repo" "cd $wt && python3 -m pytest"
   bash_case deny "$repo" "cd $wt && /usr/bin/make"
+  bash_case deny "$repo" "cd $wt && ./scripts/run-tests.sh --quick"
+  bash_case deny "$repo" "cd $wt && bash scripts/run-tests.sh"
+  bash_case deny "$repo" "cd $wt && python3 scripts/x.py"
+  bash_case deny "$repo" "cd $wt && uv run scripts/x.py"
   bash_case deny "$repo" "$(printf 'cd %s && python3 - <<%s\nopen(\"f\",\"w\")\nPY\n' "$wt" "'PY'")"
 }
 

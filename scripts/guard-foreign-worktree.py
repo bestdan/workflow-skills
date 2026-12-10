@@ -303,10 +303,6 @@ _READ_TURNS_WRITE = {
     "gawk": ("-i",),
 }
 
-# A program named by a path under these is a system tool, not a script run by
-# path, so it gets no pass from `_reads_only`: `/usr/bin/make` is `make`.
-_SYSTEM_BIN = ("/bin/", "/sbin/", "/usr/", "/opt/homebrew/", "/nix/")
-
 # Shells. Running one on a script file is a program run like any other; fed a
 # heredoc or `-c`, it runs commands this guard has to read as commands.
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
@@ -475,30 +471,20 @@ def _reads_only(head: str | None, tokens: list[str], head_at: int) -> bool:
     """Whether a segment run in a foreign directory is known not to write there.
 
     True for an empty segment, a git call (whose writes `_git_writes` grades
-    precisely), a command in `_READS` without a flag that makes it write, a
-    program run by path (`./scripts/run-tests.sh`), an interpreter running a
-    script file, and a shell running one. Anything else run after a `cd` into
-    a foreign worktree — `make`, `just`, `npm`, `bash -c` — is graded as
-    reaching in, as every `cd` into one was before.
+    precisely), and a command in `_READS` without a flag that makes it write.
+    Anything else run after a `cd` into a foreign worktree is graded as
+    reaching in, as every `cd` into one was before. That includes a script,
+    run by path or through an interpreter or shell: it runs with the foreign
+    tree as its working directory, so any relative write it makes lands
+    there, the same risk as `make` or `just check`. A script run from this
+    tree is a read (see `_INTERPRETERS`); its working directory is this tree.
     """
     if head is None or head == "git":
         return True
-    args = tokens[head_at + 1 :]
     if head in _READS:
+        args = tokens[head_at + 1 :]
         bad = _READ_TURNS_WRITE.get(head, ())
         return not any(a.startswith(bad) for a in args) if bad else True
-    if "/" in tokens[head_at] and not tokens[head_at].startswith(_SYSTEM_BIN):
-        return True
-    if head in _INTERPRETERS:
-        # Only a run of a named script file: `uv sync`, `python3 -m <mod>` and
-        # code on stdin are not known to read.
-        program, certain = _program(head, args)
-        return certain and program is not None and not _is_stdin(program)
-    if head in _SHELLS:
-        operands = [a for a in args if not a.startswith("-")]
-        return bool(operands) and not any(
-            re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a) for a in args
-        )
     return False
 
 
@@ -597,7 +583,15 @@ def _code_in_command(cmd: str, cwd: str) -> bool:
             # and a named script's stdin is not treated as data (#998).
             if "<<" in piece or (heredoc and on_stdin and not stdin):
                 return True
-            sources = stdin + ([] if on_stdin else [program])
+            args = tokens[head_index(tokens) + 1 :]
+            if program and not _is_stdin(program):
+                sources = stdin + [program]
+            elif not certain:
+                # The program is somewhere among the operands (`python3 -W
+                # ignore s.py`): any one of them this command wrote counts.
+                sources = stdin + [a for a in args if not a.startswith("-")]
+            else:
+                sources = stdin
             for path in sources:
                 resolved = expand(path, cwd)
                 if resolved and os.path.normpath(resolved) in written:
