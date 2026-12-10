@@ -55,6 +55,8 @@ class Fixture:
         self.trial.mkdir()
         self.events: Dict[str, List[Dict[str, Any]]] = {}
         self.lines: Dict[str, List[Dict[str, Any]]] = {}
+        self.ledger = root / "ledger.jsonl"
+        self.runs: List[Dict[str, Any]] = []
 
     # the reservation store -------------------------------------------------
 
@@ -67,6 +69,8 @@ class Fixture:
         repo: str = "ran",
         diff_reason: Optional[str] = None,
         repo_reason: Optional[str] = None,
+        diff_end: Optional[float] = None,
+        repo_end: Optional[float] = None,
     ) -> Dict[str, str]:
         key = pk(host, run_id, reviewer)
         events = self.events.setdefault(reviewer, [])
@@ -86,9 +90,9 @@ class Fixture:
                 },
             }
         )  # fmt: skip
-        for child, disposition, reason in (
-            ("diff", diff, diff_reason),
-            ("repo", repo, repo_reason),
+        for child, disposition, reason, end in (
+            ("diff", diff, diff_reason, diff_end),
+            ("repo", repo, repo_reason, repo_end),
         ):
             steps = ["launched"] + ([disposition] if disposition != "launched" else [])
             for step in steps:
@@ -99,8 +103,13 @@ class Fixture:
                     "disposition": step,
                     "at": "2026-12-10T00:05:00Z",
                 }
+                data: Dict[str, Any] = {}
                 if step != "launched" and reason:
-                    event["data"] = {"reason": reason}
+                    data["reason"] = reason
+                if step != "launched" and end is not None:
+                    data["ended_at"] = end
+                if data:
+                    event["data"] = data
                 events.append(event)
         return key
 
@@ -154,6 +163,25 @@ class Fixture:
             row["recovered"] = True
         self.lines.setdefault(host, []).append(row)
 
+    # the live run rows, as co-review-record.py writes them ----------------
+
+    def run(self, host: str, run_id: str, prereqs: float,
+            ready: Dict[str, Any]) -> None:  # fmt: skip
+        """One ledger run row; `ready` maps a reviewer to its ready_at, or to
+        (ready_at, ready_disposition), or to None for a skipped reviewer."""
+        reviewers: List[Dict[str, Any]] = []
+        for name, value in ready.items():
+            if value is None:
+                reviewers.append({"name": name, "disposition": "skipped",
+                                  "duration_s": None})  # fmt: skip
+                continue
+            at, disp = value if isinstance(value, tuple) else (value, "ran")
+            reviewers.append({"name": name, "disposition": "ran", "duration_s": 1,
+                              "ready_at": at, "ready_disposition": disp})  # fmt: skip
+        self.runs.append({"type": "run", "schema": 1, "run_id": run_id,
+                          "host": host, "prereqs_ready_at": prereqs,
+                          "reviewers": reviewers})  # fmt: skip
+
     def write(self) -> None:
         for reviewer, events in self.events.items():
             path = self.store / "pairs" / TV / f"{reviewer}.jsonl"
@@ -163,6 +191,7 @@ class Fixture:
             (self.trial / f"{host}.jsonl").write_text(
                 "".join(json.dumps(line) + "\n" for line in lines)
             )
+        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in self.runs))
 
     def records(self, reviewers=("codex", "agy")) -> Dict[str, Any]:
         self.write()
@@ -232,7 +261,7 @@ class Case(unittest.TestCase):
             code = stats.main([
                 "--trial", "repo-access", "--protocol", str(path),
                 "--store-dir", str(self.fx.store), "--trial-dir", str(self.fx.trial),
-                *args,
+                "--ledger", str(self.fx.ledger), *args,
             ])  # fmt: skip
         return code, out.getvalue(), err.getvalue()
 
@@ -499,6 +528,102 @@ class ReportTests(Case):
             with self.assertRaises(SystemExit) as cm:
                 stats.main(["--reviewer", "codex"])
         self.assertEqual(cm.exception.code, 2)
+
+
+class WaitReplayReportTests(Case):
+    def test_replay_section_at_target(self):
+        """r1 (two_reviewer_grading) has no child end times, so it is not
+        analysed. r2, by hand: observed claude 100, agy 130, codex 160,
+        prereqs 90 -> codex last, gap 30, exclusive 30. codex's repo child
+        ended 50 s before its diff child, so it replays at 110 -> agy last,
+        gap 20, exclusive 20; reconciliation 160 -> 130, shift -30."""
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex", diff_end=1000.0, repo_end=950.0)
+        self.fx.run("h1", "r1", 90, {"claude": 100, "codex": 160, "agy": 130})
+        self.fx.run("h1", "r2", 90, {"claude": 100, "codex": 160, "agy": 130,
+                                     "copilot": None})  # fmt: skip
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("wait replay (codex): 1 of 2 pairs analysed", out)
+        self.assertIn("not analysed: diff finish not recorded 1", out)
+        self.assertIn(
+            "last finisher changed in 1 of 1; reconciliation start, replayed − "
+            "observed: mean -30.0 s, median -30.0 s",
+            out,
+        )
+        observed = out.split("  observed")[1].split("  replayed")[0]
+        replayed = out.split("  replayed")[1].split("timeout waits")[0]
+        self.assertRegex(
+            observed, r"codex\s+1\s+1\s+100\.0%\s+1\s+30\.0\s+30\.0\s+30\.0"
+        )
+        self.assertRegex(observed, r"agy\s+1\s+0\s+0\.0%\s+0\s+—\s+—\s+0\.0")
+        self.assertRegex(replayed, r"agy\s+1\s+1\s+100\.0%\s+1\s+20\.0\s+20\.0\s+20\.0")
+        self.assertRegex(replayed, r"codex\s+1\s+0\s+0\.0%\s+0\s+—\s+—\s+0\.0")
+        self.assertNotIn("copilot", observed)
+        self.assertIn("runs in the observed table: 1 of 1;", out)
+        self.assertIn("timeout waits, observed: none", out)
+        self.assertIn("run rows: 2 from 1 ledger file(s)", out)
+
+    def test_replay_waits_for_the_target(self):
+        two_reviewer_grading(self.fx)
+        self.fx.run("h1", "r1", 90, {"claude": 100, "codex": 160})
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 5, "agy": 5}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("wait replay", out)
+
+    def test_unreadable_ledger_fails_only_once_the_replay_is_due(self):
+        two_reviewer_grading(self.fx)
+        self.fx.run("h1", "r1", 90, {"claude": 100, "codex": 160})
+        bad = self.root / "bad.jsonl"
+        bad.write_bytes(b"\xff\xfe not utf-8\n")
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", "--ledger", str(bad), targets={"codex": 5, "agy": 5}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("run rows:", out)
+        code, _, err = self.run_stats(
+            "--reviewer", "codex", "--ledger", str(bad), targets={"codex": 1, "agy": 1}
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("ledger:", err)
+
+    def test_timeout_wait_is_counted_apart_from_the_table(self):
+        """r2, by hand: claude 100, codex timed out at 1000, prereqs 90 ->
+        an observed timeout wait, exclusive 1000 - max(90, 100) = 900. codex's
+        repo child ran and ended with its diff child, so codex replays at 1000
+        as `ran`: replayed codex last, gap 900, in the table."""
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex", diff_end=1000.0, repo_end=1000.0)
+        self.fx.run("h1", "r1", 90, {"claude": 100, "codex": 160})
+        self.fx.run("h1", "r2", 90, {"claude": 100, "codex": (1000, "timed-out")})
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("runs in the observed table: 0 of 1;", out)
+        self.assertIn("runs in the replayed table: 1 of 1;", out)
+        self.assertIn(
+            "timeout waits, observed: 1 (codex 1), mean exclusive 900.0 s; "
+            "left out of the table",
+            out,
+        )
+        self.assertIn("timeout waits, replayed: none", out)
+
+    def test_synced_row_without_readiness_is_named(self):
+        two_reviewer_grading(self.fx)
+        self.fx.runs.append({"type": "run", "schema": 1, "run_id": "r1",
+                             "host": "h1", "reviewers": []})  # fmt: skip
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 1, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("wait replay (codex): 0 of 1 pairs analysed", out)
+        self.assertIn("not analysed: no readiness fields 1", out)
+        self.assertIn("the ledger sync does not carry it", out)
 
 
 class SafetyLookTests(Case):

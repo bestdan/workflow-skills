@@ -70,7 +70,8 @@ unparseable lines.
 
 The repo-access trial's statistics live in co-review-trial/analysis.py, loaded
 here as `trial_analysis`, and its per-pair records are built by
-co-review-trial/records.py, loaded as `trial_records`.
+co-review-trial/records.py, loaded as `trial_records`; the wait replay is
+co-review-trial/waits.py, loaded as `trial_waits`.
 
 The trial report (owner-run; never from inside a review):
   uv run scripts/co-review-stats.py --trial repo-access [--reviewer codex|agy]
@@ -92,11 +93,22 @@ reviewer is reported separately, over every enrolled pair:
                rate; repo − diff with the pair bootstrap's 95% intervals
                (and Newcombe's paired score interval for failures); the
                failure table and reasons; and the decision.
+  wait replay  shown with the estimates. Per input, observed and with the
+               reviewer's diff-only finish replayed at its repo-access
+               finish: how often it was last, median and p90 gap when
+               uniquely last, and mean exclusive wait; timeout waits apart;
+               and the shift in when reconciliation could start.
+               co-review-trial/waits.py's docstring has the definitions. It
+               reads the readiness stamps from the ledger run rows (--ledger,
+               default the local ledger then the synced ledgers); the sync
+               does not carry them, so another host's runs need that host's
+               own ledger.
 
 --safety-look prints only the one safety look at the first 50 enrolled
 pairs, and refuses (exit 1) for a reviewer while fewer than 50 pairs are
-enrolled or any of their children is non-terminal. Exit 2 when the store or
-a trial file cannot be read. --trial-dir, --store-dir (a local copy of the
+enrolled or any of their children is non-terminal. Exit 2 when the store or a
+trial file cannot be read, or a ledger cannot be read once a replay is due:
+the ledgers are read only then. --trial-dir, --store-dir (a local copy of the
 store, pairs/<trial_version>/<reviewer>.jsonl) and --protocol override the
 inputs, for tests.
 """
@@ -140,6 +152,7 @@ def _trial_module(name: str, filename: str) -> Any:
 
 trial_analysis = _trial_module("co_review_trial_analysis", "analysis.py")
 trial_records = _trial_module("co_review_trial_records", "records.py")
+trial_waits = _trial_module("co_review_trial_waits", "waits.py")
 TRIAL_PROTOCOLS = {
     "repo-access": Path(__file__).resolve().parent
     / "co-review-trial"
@@ -499,8 +512,9 @@ def table_lines(table: List[List[str]]) -> List[str]:
 
 def load_trial(
     protocol: Path, trial_dir: Path, store_dir: Optional[Path], reviewers: List[str]
-) -> Tuple[Dict[str, Any], Dict[str, Any], Any]:
-    """(protocol, {reviewer: ReviewerRecords}, TrialFiles)."""
+) -> Tuple[Dict[str, Any], Dict[str, Any], Any, Dict[str, List[Dict[str, Any]]]]:
+    """(protocol, {reviewer: ReviewerRecords}, TrialFiles, {reviewer: folded
+    store pairs})."""
     try:
         proto = json.loads(protocol.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -527,7 +541,7 @@ def load_trial(
         records = tr.build(pairs, folded, manifests, tr.terminal_dispositions())
     except tr.RecordsError as exc:
         raise TrialInputError(str(exc))
-    return proto, records, files
+    return proto, records, files, pairs
 
 
 def missing_line(rec: Any, nonterminal: int) -> str:
@@ -622,6 +636,83 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
     return lines
 
 
+def seconds(value: Optional[float]) -> str:
+    return DASH if value is None else f"{float(value):.1f}"
+
+
+def render_waits(reviewer: str, summary: Any) -> List[str]:
+    """The wait replay for one reviewer's enrolled pairs (co-review-trial/
+    waits.py's docstring has the definitions)."""
+    tw = trial_waits
+    lines = [
+        "",
+        f"wait replay ({reviewer}): {summary.analysed} of {summary.pairs} pairs "
+        f"analysed; replayed with {reviewer}'s repo-access finish, a replay "
+        "under the trial's load",
+    ]
+    if summary.not_analysed:
+        lines.append(
+            "  not analysed: "
+            + ", ".join(
+                f"{r} {summary.not_analysed[r]}"
+                for r in tw.REASONS
+                if summary.not_analysed[r]
+            )
+        )
+    if summary.not_analysed[tw.NO_READINESS]:
+        lines.append(
+            "  readiness is stamped only in each host's own ledger; the ledger "
+            "sync does not carry it"
+        )
+    if not summary.analysed:
+        return lines
+    shift = summary.reconcile_shift
+    lines.append(
+        f"  last finisher changed in {summary.changed_last} of {summary.analysed}; "
+        "reconciliation start, replayed − observed: mean "
+        f"{sum(shift) / len(shift):+.1f} s, median "
+        f"{nearest_rank([float(v) for v in shift], 0.5):+.1f} s"
+    )
+    for name, side in (("observed", summary.observed), ("replayed", summary.replayed)):
+        table = [
+            [name, "runs", "last", "share last", "uniquely last", "median gap s",
+             "p90 gap s", "mean exclusive s"],
+        ]  # fmt: skip
+        for reviewer_name in sorted(side.inputs):
+            iw = side.inputs[reviewer_name]
+            gaps = [float(g) for g in iw.gaps]
+            table.append([
+                reviewer_name, str(iw.runs), str(iw.last),
+                share(iw.last / iw.runs if iw.runs else None), str(iw.unique_last),
+                seconds(nearest_rank(gaps, 0.5)), seconds(nearest_rank(gaps, 0.9)),
+                seconds(sum(iw.exclusive) / len(iw.exclusive) if iw.exclusive else None),
+            ])  # fmt: skip
+        covered = summary.analysed - len(side.timeout_exclusive)
+        lines += [
+            "",
+            f"  runs in the {name} table: {covered} of {summary.analysed}; "
+            "timeout waits are counted apart, below",
+        ]
+        lines += ["  " + line for line in table_lines(table)]
+    lines.append("")
+    for name, side in (("observed", summary.observed), ("replayed", summary.replayed)):
+        n = len(side.timeout_exclusive)
+        if not n:
+            lines.append(f"  timeout waits, {name}: none")
+            continue
+        who = ", ".join(f"{k} {v}" for k, v in sorted(side.timeouts.items()))
+        lines.append(
+            f"  timeout waits, {name}: {n} ({who}), mean exclusive "
+            f"{seconds(sum(side.timeout_exclusive) / n)} s; left out of the table"
+        )
+    lines.append(
+        "  gaps: last minus runner-up when uniquely last; exclusive: from the later "
+        "of prerequisites and the runner-up to the last finish, 0 unless uniquely "
+        "last; nearest-rank percentiles"
+    )
+    return lines
+
+
 def render_safety(rec: Any, tv: str) -> Tuple[List[str], bool]:
     """(lines, refused)."""
     an = trial_analysis
@@ -676,14 +767,27 @@ def trial_main(args: argparse.Namespace) -> int:
             raise TrialInputError(f"{args.reviewer} is not enrolled in this trial")
         reviewers = [args.reviewer] if args.reviewer else proto_reviewers
         trial_dir = args.trial_dir or trial_records.TRIAL_DIR
-        proto, records, files = load_trial(
+        proto, records, files, store_pairs = load_trial(
             protocol, trial_dir, args.store_dir, reviewers
         )
+        ledgers = args.ledger or [str(DEFAULT_LEDGER), str(SHARED_LEDGERS)]
+        where = ", ".join(str(Path(v).expanduser()) for v in ledgers)
+        targets = (proto.get("allocation") or {}).get("target_pairs") or {}
+        due = {
+            r for r in reviewers
+            if type(targets.get(r)) is int and records[r].enrolled >= targets[r]
+        }  # fmt: skip
+        # The ledgers feed only the replay, so they are read only when it shows.
+        run_rows = None
+        if due and not args.safety_look:
+            try:
+                run_rows = trial_waits.read_run_rows(expand(ledgers))
+            except (OSError, UnicodeDecodeError) as exc:
+                raise TrialInputError(f"ledger: {exc}")
     except TrialInputError as exc:
         print(f"co-review-stats --trial: {exc}", file=sys.stderr)
         return 2
     tv = proto["trial_version"]
-    targets = (proto.get("allocation") or {}).get("target_pairs") or {}
     out: List[str] = []
     refused = False
     for reviewer in reviewers:
@@ -695,13 +799,27 @@ def trial_main(args: argparse.Namespace) -> int:
             refused = refused or waiting
         else:
             target = targets.get(reviewer)
-            lines = render_trial(rec, target if type(target) is int else None, tv)
+            target = target if type(target) is int else None
+            lines = render_trial(rec, target, tv)
+            # The replay is an outcome like the estimates, so it waits for the
+            # target too: the protocol allows no interim look.
+            if run_rows is not None and reviewer in due:
+                waits = [
+                    trial_waits.pair_wait(p, reviewer, run_rows.rows)
+                    for p in store_pairs.get(reviewer, [])
+                ]
+                lines += render_waits(reviewer, trial_waits.summarize(waits))
         out.extend(lines)
     out += [
         "",
         f"trial files: {files.files} read from {trial_dir}, {files.skipped} "
         "record(s) skipped. Run co-review-ledger-sync.py --pull first.",
     ]
+    if run_rows is not None:
+        out.append(
+            f"run rows: {len(run_rows.rows)} from {run_rows.files} ledger file(s) "
+            f"in {where}, {run_rows.skipped} line(s) skipped."
+        )
     print("\n".join(out))
     return 1 if refused else 0
 
