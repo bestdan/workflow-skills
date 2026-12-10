@@ -71,6 +71,8 @@ class Fixture:
         repo_reason: Optional[str] = None,
         diff_end: Optional[float] = None,
         repo_end: Optional[float] = None,
+        diff_data: Optional[Dict[str, Any]] = None,
+        repo_data: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, str]:
         key = pk(host, run_id, reviewer)
         events = self.events.setdefault(reviewer, [])
@@ -90,9 +92,9 @@ class Fixture:
                 },
             }
         )  # fmt: skip
-        for child, disposition, reason, end in (
-            ("diff", diff, diff_reason, diff_end),
-            ("repo", repo, repo_reason, repo_end),
+        for child, disposition, reason, end, extra in (
+            ("diff", diff, diff_reason, diff_end, diff_data),
+            ("repo", repo, repo_reason, repo_end, repo_data),
         ):
             steps = ["launched"] + ([disposition] if disposition != "launched" else [])
             for step in steps:
@@ -108,6 +110,8 @@ class Fixture:
                     data["reason"] = reason
                 if step != "launched" and end is not None:
                     data["ended_at"] = end
+                if step != "launched" and extra:
+                    data.update(extra)
                 if data:
                     event["data"] = data
                 events.append(event)
@@ -624,6 +628,83 @@ class WaitReplayReportTests(Case):
         self.assertIn("wait replay (codex): 0 of 1 pairs analysed", out)
         self.assertIn("not analysed: no readiness fields 1", out)
         self.assertIn("the ledger sync does not carry it", out)
+
+
+class CostReportTests(Case):
+    def cost_fixture(self) -> None:
+        """r1 (two_reviewer_grading) carries no timings or usage. r2: both
+        codex children ran, diff 100 s (prep 10, dispatch 80) with usage
+        1000/400/200, repo 160 s (prep 20, dispatch 130) with 3000/1000/300.
+        r3: diff ran with no timing and verified zero usage; repo timed out.
+        By hand, codex: diff timed [100], repo timed [160]; within pair
+        +60 over 1 of 3 pairs. Tokens, diff: 3 terminal, input known 1000
+        and 0 -> 500.0 (partial: 2 of 3); repo: input known 3000 -> 3000.0
+        (partial: 1 of 3). Paired input: r2 only, +2000, total 4000."""
+        two_reviewer_grading(self.fx)
+
+        def usage(i: int, c: int, o: int) -> Dict[str, Any]:
+            return {"usage": "reported", "input_tokens": i,
+                    "cached_input_tokens": c, "output_tokens": o}  # fmt: skip
+
+        self.fx.enroll(
+            "h1", "r2", "codex",
+            diff_data={"elapsed_s": 100.0, "prep_s": 10.0, "dispatch_s": 80.0,
+                       **usage(1000, 400, 200)},
+            repo_data={"elapsed_s": 160.0, "prep_s": 20.0, "dispatch_s": 130.0,
+                       **usage(3000, 1000, 300)},
+        )  # fmt: skip
+        self.fx.enroll(
+            "h1", "r3", "codex", repo="timed-out",
+            diff_data={"usage": "zero", "input_tokens": 0,
+                       "cached_input_tokens": 0, "output_tokens": 0},
+            repo_data={"elapsed_s": 900.0},
+        )  # fmt: skip
+
+    def test_cost_section_at_target(self):
+        self.cost_fixture()
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 3, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("elapsed (codex):", out)
+        self.assertRegex(
+            out, r"diff\s+1\s+100\.0\s+100\.0\s+10\.0\s+10\.0\s+80\.0\s+80\.0"
+        )
+        self.assertRegex(
+            out, r"repo\s+1\s+160\.0\s+160\.0\s+20\.0\s+20\.0\s+130\.0\s+130\.0"
+        )
+        self.assertIn(
+            "counted apart, diff: timed out 0, no report 0, missing 2, not terminal 0",
+            out,
+        )
+        self.assertIn(
+            "counted apart, repo: timed out 1, no report 0, missing 1, not terminal 0",
+            out,
+        )
+        self.assertIn(
+            "within pair, repo − diff: 1 of 3 pairs with both children timed; "
+            "median +60.0 s [+60.0, +60.0], p90 +60.0 s",
+            out,
+        )
+        self.assertIn("live co-review, invocation to first reconciled report: "
+                      "not recorded", out)  # fmt: skip
+        self.assertIn("500.0 (partial: 2 of 3)", out)
+        self.assertIn("3000.0 (partial: 1 of 3)", out)
+        self.assertIn(
+            "input, 1 of 3 pairs with both counts known: repo − diff +2000.0 "
+            "[+2000.0, +2000.0]; reviewer total per pair 4000.0",
+            out,
+        )
+        self.assertIn("grading usage: not recorded", out)
+
+    def test_costs_wait_for_the_target(self):
+        self.cost_fixture()
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 5, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("elapsed (codex)", out)
+        self.assertNotIn("tokens (codex)", out)
 
 
 class SafetyLookTests(Case):

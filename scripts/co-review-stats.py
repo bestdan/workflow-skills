@@ -71,7 +71,8 @@ unparseable lines.
 The repo-access trial's statistics live in co-review-trial/analysis.py, loaded
 here as `trial_analysis`, and its per-pair records are built by
 co-review-trial/records.py, loaded as `trial_records`; the wait replay is
-co-review-trial/waits.py, loaded as `trial_waits`.
+co-review-trial/waits.py, loaded as `trial_waits`, and the cost outcomes are
+co-review-trial/costs.py, loaded as `trial_costs`.
 
 The trial report (owner-run; never from inside a review):
   uv run scripts/co-review-stats.py --trial repo-access [--reviewer codex|agy]
@@ -103,6 +104,17 @@ reviewer is reported separately, over every enrolled pair:
                default the local ledger then the synced ledgers); the sync
                does not carry them, so another host's runs need that host's
                own ledger.
+  costs        shown with the estimates, from the store's child timings and
+               usage. Elapsed seconds per arm (median and p90, with
+               preparation and dispatch apart) over the children that ran
+               with a timing; timeouts, no-report runs, missing timings and
+               non-terminal children counted apart; the within-pair repo −
+               diff median with its interval. Token means per assignment
+               (input, cached input, output), each labelled with its
+               coverage when some usage is unknown; the within-pair
+               difference with its interval and the per-pair reviewer total.
+               Live co-review time and grading usage are not recorded yet.
+               co-review-trial/costs.py's docstring has the definitions.
 
 --safety-look prints only the one safety look at the first 50 enrolled
 pairs, and refuses (exit 1) for a reviewer while fewer than 50 pairs are
@@ -153,6 +165,7 @@ def _trial_module(name: str, filename: str) -> Any:
 trial_analysis = _trial_module("co_review_trial_analysis", "analysis.py")
 trial_records = _trial_module("co_review_trial_records", "records.py")
 trial_waits = _trial_module("co_review_trial_waits", "waits.py")
+trial_costs = _trial_module("co_review_trial_costs", "costs.py")
 TRIAL_PROTOCOLS = {
     "repo-access": Path(__file__).resolve().parent
     / "co-review-trial"
@@ -713,6 +726,99 @@ def render_waits(reviewer: str, summary: Any) -> List[str]:
     return lines
 
 
+def tokens(value: Any) -> str:
+    return DASH if value is None else f"{float(value):.1f}"
+
+
+def signed_tokens(value: Any) -> str:
+    return DASH if value is None else f"{float(value):+.1f}"
+
+
+def signed_seconds(value: Any) -> str:
+    return DASH if value is None else f"{float(value):+.1f}"
+
+
+def coverage(mean: Any) -> str:
+    """A token mean, labelled with its coverage when it is partial."""
+    if not mean.partial:
+        return tokens(mean.value)
+    return f"{tokens(mean.value)} (partial: {mean.known} of {mean.assignments})"
+
+
+def render_costs(reviewer: str, pairs: List[Dict[str, Any]]) -> List[str]:
+    """Elapsed time and tokens for one reviewer's enrolled pairs
+    (co-review-trial/costs.py's docstring has the definitions)."""
+    tc, an = trial_costs, trial_analysis
+    draws, seed = an.BOOTSTRAP_DRAWS, an.BOOTSTRAP_SEED
+    el = tc.elapsed_summary(pairs, draws, seed)
+    lines = [
+        "",
+        f"elapsed ({reviewer}): seconds from assignment to result, over the "
+        f"children that ran with a timing; {el.pairs} pairs enrolled",
+    ]
+    table = [
+        ["arm", "timed", "median", "p90", "prep median", "prep p90",
+         "dispatch median", "dispatch p90"],
+    ]  # fmt: skip
+    for arm in tc.ARMS:
+        a = el.arms[arm]
+        table.append([
+            arm, str(a.elapsed.n), seconds(a.elapsed.median), seconds(a.elapsed.p90),
+            seconds(a.prep.median), seconds(a.prep.p90),
+            seconds(a.dispatch.median), seconds(a.dispatch.p90),
+        ])  # fmt: skip
+    lines += ["  " + line for line in table_lines(table)]
+    for arm in tc.ARMS:
+        apart = el.arms[arm].apart
+        lines.append(
+            f"  counted apart, {arm}: " + ", ".join(f"{k} {apart[k]}" for k in tc.APART)
+        )
+    w, ci = el.within_pair, el.within_pair_interval
+    lines += [
+        f"  within pair, repo − diff: {w.n} of {el.pairs} pairs with both "
+        f"children timed; median {signed_seconds(w.median)} s "
+        f"{interval(ci.lower, ci.upper, signed_seconds)}, p90 "
+        f"{signed_seconds(w.p90)} s",
+        "  live co-review, invocation to first reconciled report: not recorded; "
+        "the ledger stamps neither end",
+    ]
+    tk = tc.token_summary(pairs, draws, seed)
+    lines += [
+        "",
+        f"tokens ({reviewer}): mean per assignment, CLI-reported, retries "
+        "included; input counts cached input",
+    ]
+    table = [
+        ["arm", "assignments", "reported", "zero", "unknown", "input",
+         "cached input", "output"],
+    ]  # fmt: skip
+    for arm in tc.ARMS:
+        a = tk.arms[arm]
+        table.append([
+            arm, str(a.assignments), str(a.reported), str(a.zero), str(a.unknown),
+            coverage(a.means["input_tokens"]),
+            coverage(a.means["cached_input_tokens"]),
+            coverage(a.means["output_tokens"]),
+        ])  # fmt: skip
+    lines += ["  " + line for line in table_lines(table)]
+    for name, label_ in (("input_tokens", "input"), ("output_tokens", "output")):
+        p = tk.paired[name]
+        lines.append(
+            f"  {label_}, {p.pairs} of {tk.pairs} pairs with both counts known: "
+            f"repo − diff {signed_tokens(p.difference)} "
+            f"{interval(p.interval.lower, p.interval.upper, signed_tokens)}; "
+            f"reviewer total per pair {tokens(p.total)}"
+        )
+    lines += [
+        "  zero: a verified pre-model failure; unknown: no usage recorded. A "
+        "partial mean is over the assignments whose count is known.",
+        "  grading usage: not recorded; the grader's usage is not kept",
+        f"  intervals: pair bootstrap, {draws} draws, seed {seed}, nearest-rank "
+        "percentiles",
+    ]
+    return lines
+
+
 def render_safety(rec: Any, tv: str) -> Tuple[List[str], bool]:
     """(lines, refused)."""
     an = trial_analysis
@@ -809,6 +915,8 @@ def trial_main(args: argparse.Namespace) -> int:
                     for p in store_pairs.get(reviewer, [])
                 ]
                 lines += render_waits(reviewer, trial_waits.summarize(waits))
+            if reviewer in due:
+                lines += render_costs(reviewer, store_pairs.get(reviewer, []))
         out.extend(lines)
     out += [
         "",
