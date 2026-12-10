@@ -106,8 +106,9 @@ reviewer is reported separately, over every enrolled pair:
 
 --safety-look prints only the one safety look at the first 50 enrolled
 pairs, and refuses (exit 1) for a reviewer while fewer than 50 pairs are
-enrolled or any of their children is non-terminal. Exit 2 when the store, a
-trial file or a ledger cannot be read. --trial-dir, --store-dir (a local copy of the
+enrolled or any of their children is non-terminal. Exit 2 when the store or a
+trial file cannot be read, or a ledger cannot be read once a replay is due:
+the ledgers are read only then. --trial-dir, --store-dir (a local copy of the
 store, pairs/<trial_version>/<reviewer>.jsonl) and --protocol override the
 inputs, for tests.
 """
@@ -686,7 +687,13 @@ def render_waits(reviewer: str, summary: Any) -> List[str]:
                 seconds(nearest_rank(gaps, 0.5)), seconds(nearest_rank(gaps, 0.9)),
                 seconds(sum(iw.exclusive) / len(iw.exclusive) if iw.exclusive else None),
             ])  # fmt: skip
-        lines += [""] + ["  " + line for line in table_lines(table)]
+        covered = summary.analysed - len(side.timeout_exclusive)
+        lines += [
+            "",
+            f"  runs in the {name} table: {covered} of {summary.analysed}; "
+            "timeout waits are counted apart, below",
+        ]
+        lines += ["  " + line for line in table_lines(table)]
     lines.append("")
     for name, side in (("observed", summary.observed), ("replayed", summary.replayed)):
         n = len(side.timeout_exclusive)
@@ -765,8 +772,14 @@ def trial_main(args: argparse.Namespace) -> int:
         )
         ledgers = args.ledger or [str(DEFAULT_LEDGER), str(SHARED_LEDGERS)]
         where = ", ".join(str(Path(v).expanduser()) for v in ledgers)
+        targets = (proto.get("allocation") or {}).get("target_pairs") or {}
+        due = {
+            r for r in reviewers
+            if type(targets.get(r)) is int and records[r].enrolled >= targets[r]
+        }  # fmt: skip
+        # The ledgers feed only the replay, so they are read only when it shows.
         run_rows = None
-        if not args.safety_look:
+        if due and not args.safety_look:
             try:
                 run_rows = trial_waits.read_run_rows(expand(ledgers))
             except (OSError, UnicodeDecodeError) as exc:
@@ -775,7 +788,6 @@ def trial_main(args: argparse.Namespace) -> int:
         print(f"co-review-stats --trial: {exc}", file=sys.stderr)
         return 2
     tv = proto["trial_version"]
-    targets = (proto.get("allocation") or {}).get("target_pairs") or {}
     out: List[str] = []
     refused = False
     for reviewer in reviewers:
@@ -791,7 +803,7 @@ def trial_main(args: argparse.Namespace) -> int:
             lines = render_trial(rec, target, tv)
             # The replay is an outcome like the estimates, so it waits for the
             # target too: the protocol allows no interim look.
-            if run_rows is not None and target is not None and rec.enrolled >= target:
+            if run_rows is not None and reviewer in due:
                 waits = [
                     trial_waits.pair_wait(p, reviewer, run_rows.rows)
                     for p in store_pairs.get(reviewer, [])

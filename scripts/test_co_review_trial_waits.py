@@ -184,6 +184,15 @@ class PairWaitTests(unittest.TestCase):
         self.assertTrue(w.replayed.timeout)
         self.assertEqual((w.replayed.gap, w.replayed.exclusive), (860, 860))
 
+    def test_replay_clears_an_observed_timeout_when_the_repo_child_ran(self):
+        # codex timed out at 1000; its repo child ran and ended 900 s before
+        # its diff child: 1000 - 900 = 100, tied with claude -> joint last.
+        row = run_row(90, reviewer("claude", 100), reviewer("codex", 1000, "timed-out"))
+        w = tw.pair_wait(pair(diff_end=1000.0, repo_end=100.0), "codex", self.rows(row))
+        self.assertTrue(w.observed.timeout)
+        self.assertFalse(w.replayed.timeout)
+        self.assertEqual(w.replayed.last, ("claude", "codex"))
+
     def test_reasons_a_pair_is_not_analysed(self):
         row = run_row(90, reviewer("claude", 100), reviewer("codex", 160))
         rows = self.rows(row)

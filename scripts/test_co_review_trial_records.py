@@ -562,6 +562,7 @@ class WaitReplayReportTests(Case):
         self.assertRegex(replayed, r"agy\s+1\s+1\s+100\.0%\s+1\s+20\.0\s+20\.0\s+20\.0")
         self.assertRegex(replayed, r"codex\s+1\s+0\s+0\.0%\s+0\s+—\s+—\s+0\.0")
         self.assertNotIn("copilot", observed)
+        self.assertIn("runs in the observed table: 1 of 1;", out)
         self.assertIn("timeout waits, observed: none", out)
         self.assertIn("run rows: 2 from 1 ledger file(s)", out)
 
@@ -573,6 +574,44 @@ class WaitReplayReportTests(Case):
         )
         self.assertEqual(code, 0, out)
         self.assertNotIn("wait replay", out)
+
+    def test_unreadable_ledger_fails_only_once_the_replay_is_due(self):
+        two_reviewer_grading(self.fx)
+        self.fx.run("h1", "r1", 90, {"claude": 100, "codex": 160})
+        bad = self.root / "bad.jsonl"
+        bad.write_bytes(b"\xff\xfe not utf-8\n")
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", "--ledger", str(bad), targets={"codex": 5, "agy": 5}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("run rows:", out)
+        code, _, err = self.run_stats(
+            "--reviewer", "codex", "--ledger", str(bad), targets={"codex": 1, "agy": 1}
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("ledger:", err)
+
+    def test_timeout_wait_is_counted_apart_from_the_table(self):
+        """r2, by hand: claude 100, codex timed out at 1000, prereqs 90 ->
+        an observed timeout wait, exclusive 1000 - max(90, 100) = 900. codex's
+        repo child ran and ended with its diff child, so codex replays at 1000
+        as `ran`: replayed codex last, gap 900, in the table."""
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex", diff_end=1000.0, repo_end=1000.0)
+        self.fx.run("h1", "r1", 90, {"claude": 100, "codex": 160})
+        self.fx.run("h1", "r2", 90, {"claude": 100, "codex": (1000, "timed-out")})
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("runs in the observed table: 0 of 1;", out)
+        self.assertIn("runs in the replayed table: 1 of 1;", out)
+        self.assertIn(
+            "timeout waits, observed: 1 (codex 1), mean exclusive 900.0 s; "
+            "left out of the table",
+            out,
+        )
+        self.assertIn("timeout waits, replayed: none", out)
 
     def test_synced_row_without_readiness_is_named(self):
         two_reviewer_grading(self.fx)
