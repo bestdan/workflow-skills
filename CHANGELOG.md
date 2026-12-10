@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.278.0] - 2026-12-10
+
+### Features
+
+- add repo-access trial statistics [#1832] (#1842) (99c02c2c)
+
 ## [2.277.0] - 2026-12-10
 
 ### Features
