@@ -197,7 +197,7 @@ BODY_WARN_LINES = 450
 # has lines thousands of bytes long, so 500 lines could carry any number of
 # bytes. Counted over the whole file as UTF-8, frontmatter included; the line
 # cap stays on for it as a warning only. Set to the file's size on main when
-# the budget landed (#944): lower it in the PR that shrinks the file, and raise
+# the budget landed: lower it in the PR that shrinks the file, and raise
 # it only in a PR that says why the growth is worth every run's context.
 CO_REVIEW_MAX_BYTES = 108305
 SKILL_BYTE_BUDGETS = {"co-review": CO_REVIEW_MAX_BYTES}

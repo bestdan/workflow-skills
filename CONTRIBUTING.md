@@ -100,8 +100,8 @@ Five deterministic, blocking checks, plus the shell lint and Bats suites:
      ≤1024 chars; SKILL.md body ≤500 lines (warn above 450), except where a
      skill has a byte budget instead: `co-review`'s whole `SKILL.md`,
      frontmatter included, must fit `CO_REVIEW_MAX_BYTES` UTF-8 bytes, and its
-     line count only warns. Its lines run to thousands of bytes, so lines do
-     not measure what a run pays in context;
+     line count only warns, above 500 lines. Its lines run to thousands of
+     bytes, so lines do not measure what a run pays in context;
    - `plugin.json` and `marketplace.json` versions are present and **equal**;
    - the README "N skills, M commands, K subagent" sentence matches reality;
    - no fenced shell block in a runtime `.md` carries more than one control-flow
