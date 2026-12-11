@@ -141,15 +141,23 @@ EDIT_STATUSES = ("modified", "changed")
 ARRAY_OPEN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=\($")
 ARRAY_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=\((.*)\)$")
 # A literal path or glob. No `$`, quote, backtick, paren, `;`, `|`, `&`,
-# redirect, backslash or brace, and no leading `-`, so it can be neither code
-# nor a flag handed to the checker: `{--flag,a.py}` brace-expands to a flag.
-ENTRY_RE = re.compile(r"^[A-Za-z0-9_.*?\[][A-Za-z0-9_./*?\[\]+@%:=-]*$")
+# redirect, backslash, brace or `=`, and no leading `-`, so it can be neither
+# code nor a flag handed to the checker: `{--flag,a.py}` brace-expands to a
+# flag, and `[0]=a.py` overwrites an existing member.
+ENTRY_RE = re.compile(r"^[A-Za-z0-9_.*?\[][A-Za-z0-9_./*?\[\]-]*$")
 RUN_RE = re.compile(r'^(?:python3|bash|bats) "\$ROOT/([A-Za-z0-9_./-]+)" \|\| rc=1$')
 RUNS = "test invocations"
 # One skeleton line per run of consecutive test invocations, so moving one past
 # an `exit` changes the code even though no entry changed.
 RUN_BLOCK = "<test invocations>"
-EXEMPTION_LIST_RE = re.compile(r"EXCLUD|SKIP|IGNOR|DISABL|ALLOW", re.IGNORECASE)
+# Best effort: a list is read as an exemption list only by its name, so a new
+# one must be named to match, or its growth would keep the tier. A new list is
+# a code change, so adding one is human and gets that look.
+EXEMPTION_LIST_RE = re.compile(
+    r"EXCLUD|SKIP|IGNOR|DISABL|ALLOW|EXEMPT|OMIT|EXCEPT|WAIVE|SUPPRESS|BYPASS"
+    r"|KNOWN_FAIL",
+    re.IGNORECASE,
+)
 SAMPLE = 3
 
 
@@ -388,17 +396,25 @@ def registry(text):
     moved between two of them counts as removed from one; a new array or block
     changes the code, so the numbering of the others never shifts on an
     additive change. A `#!` first line is code: it chooses the interpreter.
+    Whitespace is collapsed everywhere, inside quotes too.
     """
     code: list = []
     entries: dict = {}
     seen: Counter = Counter()
     array = None
     runs = RUNS
+    continued = False
     for lineno, raw in enumerate(text.splitlines()):
         line = " ".join(raw.split())
-        if lineno == 0 and line.startswith("#!"):
-            code.append(line)
+        # A blank or `#` line after a trailing backslash ends the command it
+        # continued, so there it is code; so is a `#!` first line.
+        if (lineno == 0 and line.startswith("#!")) or (
+            continued and (not line or line.startswith("#"))
+        ):
+            continued = False
+            code.append(line or "<blank>")
             continue
+        continued = raw.rstrip().endswith("\\")
         if not line or line.startswith("#"):
             continue
         if array is not None:

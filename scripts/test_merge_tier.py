@@ -788,10 +788,14 @@ class AdditiveOnlyTests(TierHarness):
             "  scripts/co-review-snapshot.py\n",
             "",
         ).replace("STRICT_FILES=(scripts/research-spike.py)", "STRICT_FILES=()")
-        result = self.run_registry(head)
+        base = TYPECHECK_BASE.replace(
+            "  scripts/co-review-snapshot.py\n",
+            "  scripts/co-review-snapshot.py\n  scripts/a.py\n",
+        )
+        result = self.run_registry(head, base=base)
         self.assertIn(
-            f"{TYPECHECK}: 3 entries (scripts/co-review-snapshot.py,"
-            " scripts/co-review-trial/costs.py, scripts/co-review-trial/sensitivity.py)"
+            f"{TYPECHECK}: 4 entries (scripts/a.py, scripts/co-review-snapshot.py,"
+            " scripts/co-review-trial/costs.py, +1 more)"
             " removed from CONSUMER_FILES",
             result["reasons"],
         )
@@ -914,6 +918,24 @@ class AdditiveOnlyTests(TierHarness):
         self.assert_human(
             self.run_registry(head), "1 line of code outside its entry lists changed"
         )
+
+    def test_an_indexed_member_is_code_not_an_entry(self):
+        # `[0]=x` replaces the first member, so it removes one, not adds one.
+        head = TYPECHECK_BASE.replace(
+            "  scripts/co-review-snapshot.py\n",
+            "  scripts/co-review-snapshot.py\n  [0]=scripts/x.py\n",
+        )
+        self.assert_human(
+            self.run_registry(head), "1 line of code outside its entry lists changed"
+        )
+
+    def test_a_comment_that_splits_a_continued_command_is_code(self):
+        base = TYPECHECK_BASE.replace(
+            'uvx mypy --strict "${STRICT_FILES[@]}" || rc=1',
+            'uvx mypy --strict \\\n  "${STRICT_FILES[@]}" || rc=1',
+        )
+        head = base.replace("--strict \\\n", "--strict \\\n# split\n")
+        self.assert_human(self.run_registry(head, base=base), "`+ # split`")
 
     def test_a_changed_shebang_is_code(self):
         head = TYPECHECK_1888.replace("#!/usr/bin/env bash", "#!/bin/true", 1)
