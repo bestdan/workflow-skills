@@ -113,8 +113,13 @@ reviewer is reported separately, over every enrolled pair:
                (input, cached input, output), each labelled with its
                coverage when some usage is unknown; the within-pair
                difference with its interval and the per-pair reviewer total.
-               Live co-review time and grading usage are not recorded yet.
-               co-review-trial/costs.py's docstring has the definitions.
+               Live co-review time, invocation to first reconciled report,
+               median and p90 over the runs whose ledger row stamps both
+               ends (read as the wait replay reads them). Grading usage,
+               grader plus matcher tokens per pair, apart from the
+               reviewer's, from the synced trial files. Each figure says how
+               many runs or pairs it covers. co-review-trial/costs.py's
+               docstring has the definitions.
 
 --safety-look prints only the one safety look at the first 50 enrolled
 pairs, and refuses (exit 1) for a reviewer while fewer than 50 pairs are
@@ -525,9 +530,15 @@ def table_lines(table: List[List[str]]) -> List[str]:
 
 def load_trial(
     protocol: Path, trial_dir: Path, store_dir: Optional[Path], reviewers: List[str]
-) -> Tuple[Dict[str, Any], Dict[str, Any], Any, Dict[str, List[Dict[str, Any]]]]:
+) -> Tuple[
+    Dict[str, Any],
+    Dict[str, Any],
+    Any,
+    Dict[str, List[Dict[str, Any]]],
+    Dict[Any, Dict[str, Any]],
+]:
     """(protocol, {reviewer: ReviewerRecords}, TrialFiles, {reviewer: folded
-    store pairs})."""
+    store pairs}, {grading: usage})."""
     try:
         proto = json.loads(protocol.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -552,9 +563,10 @@ def load_trial(
         manifests, bad = tr.index_manifests(files.manifests, tv)
         files.skipped += folded.skipped + bad
         records = tr.build(pairs, folded, manifests, tr.terminal_dispositions())
+        usage = tr.grading_usage(files.grades, manifests, tv)
     except tr.RecordsError as exc:
         raise TrialInputError(str(exc))
-    return proto, records, files, pairs
+    return proto, records, files, pairs, usage
 
 
 def missing_line(rec: Any, nonterminal: int) -> str:
@@ -745,9 +757,27 @@ def coverage(mean: Any) -> str:
     return f"{tokens(mean.value)} (partial: {mean.known} of {mean.assignments})"
 
 
-def render_costs(reviewer: str, pairs: List[Dict[str, Any]]) -> List[str]:
-    """Elapsed time and tokens for one reviewer's enrolled pairs
-    (co-review-trial/costs.py's docstring has the definitions)."""
+def grading_line(g: Any) -> str:
+    m = g.means
+    return (
+        f"  grading usage per pair, apart from the reviewer's: {g.known} of "
+        f"{g.pairs} pairs known; input {tokens(g.input)}, output "
+        f"{tokens(g.output)} (grader {tokens(m['grader_input_tokens'])}/"
+        f"{tokens(m['grader_output_tokens'])}, matcher "
+        f"{tokens(m['matcher_input_tokens'])}/{tokens(m['matcher_output_tokens'])})"
+    )
+
+
+def render_costs(
+    reviewer: str,
+    pairs: List[Dict[str, Any]],
+    run_rows: Dict[Any, Dict[str, Any]],
+    grading_usage: List[Optional[Dict[str, Any]]],
+) -> List[str]:
+    """Elapsed time and tokens for one reviewer's enrolled pairs: `run_rows`
+    are the ledger's run rows by (host, run_id), `grading_usage` each pair's
+    grading usage (co-review-trial/costs.py's docstring has the
+    definitions)."""
     tc, an = trial_costs, trial_analysis
     draws, seed = an.BOOTSTRAP_DRAWS, an.BOOTSTRAP_SEED
     el = tc.elapsed_summary(pairs, draws, seed)
@@ -786,9 +816,14 @@ def render_costs(reviewer: str, pairs: List[Dict[str, Any]]) -> List[str]:
         f"children timed; median {signed_seconds(w.median)} s "
         f"{interval(ci.lower, ci.upper, signed_seconds)}, p90 "
         f"{signed_seconds(w.p90)} s",
-        "  live co-review, invocation to first reconciled report: not recorded; "
-        "the ledger stamps neither end",
     ]
+    live = tc.live_time(pairs, run_rows)
+    apart = ", ".join(f"{k} {live.apart[k]}" for k in tc.LIVE_APART)
+    lines.append(
+        f"  live co-review, invocation to first reconciled report: {live.spread.n} "
+        f"of {live.pairs} runs stamped; median {seconds(live.spread.median)} s, "
+        f"p90 {seconds(live.spread.p90)} s; counted apart: {apart}"
+    )
     tk = tc.token_summary(pairs, draws, seed)
     lines += [
         "",
@@ -819,7 +854,7 @@ def render_costs(reviewer: str, pairs: List[Dict[str, Any]]) -> List[str]:
     lines += [
         "  zero: a verified pre-model failure; unknown: no usage recorded. A "
         "partial mean is over the assignments whose count is known.",
-        "  grading usage: not recorded; the grader's usage is not kept",
+        grading_line(tc.grading_cost(grading_usage)),
         f"  intervals: pair bootstrap, {draws} draws, seed {seed}, nearest-rank "
         "percentiles",
     ]
@@ -880,7 +915,7 @@ def trial_main(args: argparse.Namespace) -> int:
             raise TrialInputError(f"{args.reviewer} is not enrolled in this trial")
         reviewers = [args.reviewer] if args.reviewer else proto_reviewers
         trial_dir = args.trial_dir or trial_records.TRIAL_DIR
-        proto, records, files, store_pairs = load_trial(
+        proto, records, files, store_pairs, usage = load_trial(
             protocol, trial_dir, args.store_dir, reviewers
         )
         ledgers = args.ledger or [str(DEFAULT_LEDGER), str(SHARED_LEDGERS)]
@@ -922,8 +957,13 @@ def trial_main(args: argparse.Namespace) -> int:
                     for p in store_pairs.get(reviewer, [])
                 ]
                 lines += render_waits(reviewer, trial_waits.summarize(waits))
-            if reviewer in due:
-                lines += render_costs(reviewer, store_pairs.get(reviewer, []))
+            if run_rows is not None and reviewer in due:
+                lines += render_costs(
+                    reviewer,
+                    store_pairs.get(reviewer, []),
+                    run_rows.rows,
+                    [usage.get(g) if g else None for g in rec.gradings],
+                )
         out.extend(lines)
     out += [
         "",

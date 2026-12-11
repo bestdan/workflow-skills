@@ -170,9 +170,10 @@ class Fixture:
     # the live run rows, as co-review-record.py writes them ----------------
 
     def run(self, host: str, run_id: str, prereqs: float,
-            ready: Dict[str, Any]) -> None:  # fmt: skip
+            ready: Dict[str, Any], **timing: float) -> None:  # fmt: skip
         """One ledger run row; `ready` maps a reviewer to its ready_at, or to
-        (ready_at, ready_disposition), or to None for a skipped reviewer."""
+        (ready_at, ready_disposition), or to None for a skipped reviewer;
+        `timing` adds invoked_at and reconciled_at."""
         reviewers: List[Dict[str, Any]] = []
         for name, value in ready.items():
             if value is None:
@@ -184,7 +185,7 @@ class Fixture:
                               "ready_at": at, "ready_disposition": disp})  # fmt: skip
         self.runs.append({"type": "run", "schema": 1, "run_id": run_id,
                           "host": host, "prereqs_ready_at": prereqs,
-                          "reviewers": reviewers})  # fmt: skip
+                          "reviewers": reviewers, **timing})  # fmt: skip
 
     def write(self) -> None:
         for reviewer, events in self.events.items():
@@ -630,6 +631,60 @@ class WaitReplayReportTests(Case):
         self.assertIn("the ledger sync does not carry it", out)
 
 
+def stamp_usage(fx: Fixture, gid: str, attempt: str, *counts: Any,
+                recovered: Optional[bool] = None) -> None:  # fmt: skip
+    """Give every grade row of `gid` (only its recovery rows, or only its
+    originals, when `recovered` says) one attempt's usage fields."""
+    for lines in fx.lines.values():
+        for row in lines:
+            if row["type"] != "grade" or row["grading_id"] != gid:
+                continue
+            if recovered is not None and row.get("recovered", False) != recovered:
+                continue
+            row.update(dict(zip(rec.USAGE_FIELDS, counts), usage_attempt=attempt))
+
+
+class GradingUsageTests(Case):
+    def usage(self) -> Dict[Any, Any]:
+        self.fx.write()
+        files = rec.read_trial_files(self.fx.trial)
+        manifests, _ = rec.index_manifests(files.manifests, TV)
+        return rec.grading_usage(files.grades, manifests, TV)
+
+    def test_a_recovery_adds_its_attempt_to_the_original(self):
+        """g1's original rows: grader 9000/1000, matcher 2000/400. A recovery
+        of its base run: grader 500/50, matcher 0/0. Sum 9500/1050, 2000/400;
+        g1 enrolled codex and agy."""
+        two_reviewer_grading(self.fx)
+        stamp_usage(self.fx, "g1", "a1", 9000, 1000, 2000, 400)
+        self.fx.row("h1", "g1", "r1", ["codex", "agy"], "base", None, 1,
+                    status="missing", recovered=True)  # fmt: skip
+        stamp_usage(self.fx, "g1", "a2", 500, 50, 0, 0, recovered=True)
+        self.assertEqual(
+            self.usage()[("h1", "g1")],
+            {"grader_input_tokens": 9500, "grader_output_tokens": 1050,
+             "matcher_input_tokens": 2000, "matcher_output_tokens": 400,
+             "enrolled": 2},
+        )  # fmt: skip
+
+    def test_an_unknown_count_or_a_row_without_the_fields_is_unknown(self):
+        """An attempt whose grader count is null leaves the grader unknown
+        and the matcher known; rows that predate the fields leave every
+        count unknown, never zero."""
+        two_reviewer_grading(self.fx)
+        stamp_usage(self.fx, "g1", "a1", None, None, 2000, 400)
+        got = self.usage()[("h1", "g1")]
+        self.assertIsNone(got["grader_input_tokens"])
+        self.assertEqual(got["matcher_input_tokens"], 2000)
+
+        self.fx.lines["h1"].clear()
+        two_reviewer_grading(self.fx, run_id="r2", gid="g2")
+        self.assertEqual(
+            [k for k, v in self.usage()[("h1", "g2")].items() if v is not None],
+            ["enrolled"],
+        )
+
+
 class CostReportTests(Case):
     def cost_fixture(self) -> None:
         """r1 (two_reviewer_grading) carries no timings or usage. r2: both
@@ -661,7 +716,15 @@ class CostReportTests(Case):
         )  # fmt: skip
 
     def test_cost_section_at_target(self):
+        """Live time, by hand: r1 300 s, r2 120 s, r3 unstamped; over [120,
+        300] the median is the 1st, p90 the ceil(1.8) = 2nd. Grading usage:
+        g1 (codex and agy enrolled) grader 9000/1000, matcher 2000/400, so
+        r1's codex pair is charged half of each; r2 and r3 have no grading."""
         self.cost_fixture()
+        self.fx.run("h1", "r1", 0, {}, invoked_at=1000, reconciled_at=1300)
+        self.fx.run("h1", "r2", 0, {}, invoked_at=0, reconciled_at=120)
+        self.fx.run("h1", "r3", 0, {})
+        stamp_usage(self.fx, "g1", "a1", 9000, 1000, 2000, 400)
         code, out, _ = self.run_stats(
             "--reviewer", "codex", targets={"codex": 3, "agy": 1}
         )
@@ -686,8 +749,12 @@ class CostReportTests(Case):
             "median +60.0 s [+60.0, +60.0], p90 +60.0 s",
             out,
         )
-        self.assertIn("live co-review, invocation to first reconciled report: "
-                      "not recorded", out)  # fmt: skip
+        self.assertIn(
+            "live co-review, invocation to first reconciled report: 2 of 3 runs "
+            "stamped; median 120.0 s, p90 300.0 s; counted apart: run row not "
+            "found 0, not stamped 1",
+            out,
+        )
         self.assertIn("500.0 (partial: 2 of 3)", out)
         self.assertIn("3000.0 (partial: 1 of 3)", out)
         self.assertIn(
@@ -695,7 +762,12 @@ class CostReportTests(Case):
             "[+2000.0, +2000.0]; reviewer total per pair 4000.0",
             out,
         )
-        self.assertIn("grading usage: not recorded", out)
+        self.assertIn(
+            "grading usage per pair, apart from the reviewer's: 1 of 3 pairs "
+            "known; input 5500.0, output 700.0 (grader 4500.0/500.0, matcher "
+            "1000.0/200.0)",
+            out,
+        )
 
     def test_partial_prep_and_dispatch_coverage_is_labelled(self):
         """r2's repo child ran with an elapsed_s but no prep_s: prep covers 0

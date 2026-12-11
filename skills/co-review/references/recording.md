@@ -267,6 +267,10 @@ script: a rejected finding stays unrecorded, and the warning says why.
   `ran`, `failed` or `timed-out`. A skipped reviewer has neither. The run-level
   `prereqs_ready_at` is one `date +%s` when the non-review inputs to
   reconciliation were ready.
+- Run timing, both optional and `null` when unstamped, epoch seconds on the
+  same clock: `invoked_at` is the `date +%s` taken as step 1 began, and
+  `reconciled_at` the one taken as the reconciler first returned. The trial
+  report reads their difference as the live co-review time.
 
 Leave out anything about scores or past runs. The metadata describes this run
 only.

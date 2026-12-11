@@ -44,7 +44,7 @@ review and blinded grading"; the issue is #1761.
    candidate, all inside the grading deadline. Any skip or failure skips the
    whole appendix. `appendix.json` is written to run_dir on every path.
 9. Every row of the grading, appendix rows included, is appended under one
-   lock. The rows file is only ever appended to: nothing here reads it, or
+   lock, each stamped with this attempt's grading usage (attempt_usage()). The rows file is only ever appended to: nothing here reads it, or
    anything else under $HOME/.claude/co-review/.
 10. When every dispatched run graded (exit 0), the packets are deleted, and
    the capture too unless another grading's manifest names it.
@@ -436,6 +436,65 @@ def parse_grader_output(
     return arr, None
 
 
+# Input counts cached input, as the reviewers' own usage does.
+_INPUT_PARTS = (
+    ("input_tokens", None),
+    ("cache_read_input_tokens", 0),
+    ("cache_creation_input_tokens", 0),
+)
+ZERO_USAGE = {"input_tokens": 0, "output_tokens": 0}
+
+
+def envelope_usage(stdout: Optional[str]) -> Optional[Dict[str, int]]:
+    """{"input_tokens", "output_tokens"} from a `claude -p --output-format
+    json` envelope's `usage`, input counting cache reads and writes; None
+    when it is not there or not whole: unknown, never zero. A cache count the
+    envelope leaves out is 0."""
+    try:
+        envelope = json.loads(stdout) if isinstance(stdout, str) else None
+    except ValueError:
+        return None
+    usage = envelope.get("usage") if isinstance(envelope, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    raw = [usage.get(k, default) for k, default in _INPUT_PARTS]
+    raw.append(usage.get("output_tokens"))
+    counts = [v for v in raw if type(v) is int and v >= 0]
+    if len(counts) != len(raw):
+        return None
+    return {"input_tokens": sum(counts[:-1]), "output_tokens": counts[-1]}
+
+
+def attempt_usage(
+    graders: List[Tuple[bool, Optional[Dict[str, int]]]],
+    matcher_calls: int,
+    matcher: List[Optional[Dict[str, int]]],
+) -> Dict[str, Optional[int]]:
+    """One grading attempt's usage, as its rows carry it. `graders` is
+    (started, usage) per run: a run never started spent nothing, and a
+    started one without usage leaves the grader counts unknown (None).
+    The matcher's are unknown unless each of its `matcher_calls` reported."""
+
+    def total(
+        items: List[Optional[Dict[str, int]]],
+    ) -> Tuple[Optional[int], Optional[int]]:
+        if any(u is None for u in items):
+            return None, None
+        return (
+            sum(u["input_tokens"] for u in items if u is not None),
+            sum(u["output_tokens"] for u in items if u is not None),
+        )
+
+    g_in, g_out = total([u for started, u in graders if started])
+    m_in, m_out = total(matcher) if len(matcher) == matcher_calls else (None, None)
+    return {
+        "grader_input_tokens": g_in,
+        "grader_output_tokens": g_out,
+        "matcher_input_tokens": m_in,
+        "matcher_output_tokens": m_out,
+    }
+
+
 # --- the appendix matcher ----------------------------------------------------
 
 
@@ -634,16 +693,33 @@ def default_matcher_backend(
     prompt_sha256: str,
     prompt_path: Path = MATCHER_PROMPT,
     runner: Callable[..., Any] = subprocess.run,
+    on_usage: Optional[Callable[[Optional[Dict[str, int]]], None]] = None,
 ) -> MatcherBackend:
     """The real matcher: `claude -p` with the frozen prompt, refused before
-    any spawn when the prompt's digest is not the protocol's."""
+    any spawn when the prompt's digest is not the protocol's. `on_usage` gets
+    each call's envelope_usage() once: zero when it was refused before any
+    spawn, None when its usage is unknown."""
 
     def backend(input_obj: Dict[str, Any], timeout_s: float) -> str:
+        reported: List[Optional[Dict[str, int]]] = [None]
+        try:
+            return call(input_obj, timeout_s, reported)
+        finally:
+            if on_usage is not None:
+                on_usage(reported[0])
+
+    def call(
+        input_obj: Dict[str, Any],
+        timeout_s: float,
+        reported: List[Optional[Dict[str, int]]],
+    ) -> str:
         try:
             data = prompt_path.read_bytes()
         except OSError as exc:
+            reported[0] = dict(ZERO_USAGE)
             raise MatcherError(f"prompt unreadable: {exc}")
         if hashlib.sha256(data).hexdigest() != prompt_sha256:
+            reported[0] = dict(ZERO_USAGE)
             raise MatcherError("prompt digest mismatch")
         cwd = tempfile.mkdtemp(prefix="co-review-match-")
         try:
@@ -659,6 +735,7 @@ def default_matcher_backend(
             raise MatcherTimeout()
         finally:
             shutil.rmtree(cwd, ignore_errors=True)
+        reported[0] = envelope_usage(proc.stdout)
         if proc.returncode != 0:
             raise MatcherError(f"exit {proc.returncode}")
         try:
@@ -905,6 +982,7 @@ class _GradeRun:
     out_path: Optional[Path] = None
     files: List[Any] = field(default_factory=list)
     graded_at: Optional[str] = None
+    usage: Optional[Dict[str, int]] = None  # envelope_usage() of its output
 
 
 def _launcher() -> Any:
@@ -996,6 +1074,9 @@ class Grading:
         self.base_matches_live = True
         # A recovery re-runs an earlier grading's runs; its rows say so.
         self.recovered = False
+        # This attempt's matcher calls, and the usage each reported.
+        self.matcher_calls = 0
+        self.matcher_usage: List[Optional[Dict[str, int]]] = []
 
     def _deadline_s(self, key: str) -> float:
         value = (self.proto.get("deadlines") or {}).get(key)
@@ -1241,6 +1322,15 @@ class Grading:
                 _write_json_atomic(self.run_dir / APPENDIX, appendix)
             except OSError as exc:
                 errors.append(_clip(f"{APPENDIX}: cannot write: {exc}"))
+        usage = dict(
+            attempt_usage(
+                [(r.proc is not None, r.usage) for r in runs],
+                self.matcher_calls,
+                self.matcher_usage,
+            ),
+            usage_attempt=uuid.uuid4().hex,
+        )
+        rows = [dict(row, **usage) for row in rows]
         result: Dict[str, Any] = {
             "grading_id": self.grading_id,
             "seed": self.seed,
@@ -1339,13 +1429,19 @@ class Grading:
         for fh in r.files:
             fh.close()
         r.files = []
+        try:
+            stdout: Optional[str] = r.out_path.read_text(
+                encoding="utf-8", errors="replace"
+            )
+            unreadable = ""
+        except OSError as exc:
+            stdout, unreadable = None, _clip(f"output unreadable: {exc}")
+        r.usage = envelope_usage(stdout)
         if r.proc.returncode != 0:
             r.status, r.reason = "invalid", f"exit {r.proc.returncode}"
             return
-        try:
-            stdout = r.out_path.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            r.status, r.reason = "invalid", _clip(f"output unreadable: {exc}")
+        if stdout is None:
+            r.status, r.reason = "invalid", unreadable
             return
         arr, why = parse_grader_output(stdout, r.packet.labels, verdicts)
         if arr is None:
@@ -1521,7 +1617,15 @@ class Grading:
             raise AppendixSkip("matcher not frozen")
         if not isinstance(digest, str) or not _HEX64_RE.match(digest):
             raise AppendixSkip("matcher not frozen")
-        backend = self.matcher_backend or default_matcher_backend(model, digest)
+        inner = self.matcher_backend or default_matcher_backend(
+            model, digest, on_usage=self.matcher_usage.append
+        )
+
+        def backend(input_obj: Dict[str, Any], timeout_s: float) -> str:
+            # Counted, so a call that reported no usage reads as unknown.
+            self.matcher_calls += 1
+            return inner(input_obj, timeout_s)
+
         record = self._recorder(model, digest)
 
         def compare(

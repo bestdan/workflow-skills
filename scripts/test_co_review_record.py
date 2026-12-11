@@ -93,6 +93,7 @@ class NewFields(RecorderCase):
     def new_run(self):
         run = fixture("run.json")
         run["prereqs_ready_at"] = 1796558400
+        run.update(invoked_at=1796558390, reconciled_at=1796558700.25)
         run["reviewers"][0].update(ready_at=1796558460.5, ready_disposition="ran")
         run["reviewers"][1].update(ready_at=1796558520, ready_disposition="timed-out")
         return run
@@ -108,6 +109,9 @@ class NewFields(RecorderCase):
         self.assertEqual(code, 0)
         run, first, second = self.rows()
         self.assertEqual(run["prereqs_ready_at"], 1796558400)
+        self.assertEqual(
+            (run["invoked_at"], run["reconciled_at"]), (1796558390, 1796558700.25)
+        )
         self.assertEqual(run["reviewers"][0]["ready_at"], 1796558460.5)
         self.assertEqual(run["reviewers"][1]["ready_disposition"], "timed-out")
         self.assertEqual(first["source_contexts"], {"claude": None, "codex": "diff"})
@@ -180,6 +184,14 @@ class Rejections(RecorderCase):
         run = fixture("run.json")
         run["prereqs_ready_at"] = "soon"
         self.assert_rejected(run, fixture("mapping.json"), "prereqs_ready_at")
+
+    def test_bad_run_timing(self):
+        for key in ("invoked_at", "reconciled_at"):
+            for bad in (-1, "1796558400", True, float("nan")):
+                with self.subTest(key=key, bad=bad):
+                    run = fixture("run.json")
+                    run[key] = bad
+                    self.assert_rejected(run, fixture("mapping.json"), key)
 
 
 class StatsOnMixedLedger(RecorderCase):
