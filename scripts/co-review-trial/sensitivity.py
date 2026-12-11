@@ -77,11 +77,13 @@ makes the interval undefined.
 
 A pair is PR-identifiable when its run row gives both a repo and an integer
 `pr`. A host's own ledger has the `pr`; the synced copy drops it, so another
-host's runs may be unidentifiable. Walking the pairs in the order given
-(enrollment order), the first pair of each identifiable (repo, pr) is kept
-and the rest are dropped; unidentifiable pairs are all kept. "First" is among
-the pairs given, so a PR's earliest enrolled review that is missing data is
-not a candidate: the check re-runs the primary on the analysed pairs only.
+host's runs may be unidentifiable. "First" is in enrollment order over every
+enrolled pair, missing-data pairs included, as the design says ("the first
+enrolled review of each identifiable PR"): an analysed pair is kept only when
+it is its PR's first enrolled review, so when that review is missing data the
+PR's later reviews are dropped too, never promoted into its place.
+Unidentifiable pairs are all kept. The check re-runs the primary on the
+analysed pairs kept.
 """
 
 from __future__ import annotations
@@ -464,12 +466,20 @@ class FirstReviews:
 
 
 def first_review_per_pr(
-    pairs: Sequence[Pair], identity: Mapping[str, Identity]
+    pairs: Sequence[Pair],
+    identity: Mapping[str, Identity],
+    enrolled: Optional[Sequence[str]] = None,
 ) -> FirstReviews:
-    """Keep the first of each identifiable (repo, pr) in the order given, drop
-    its repeats, and keep every unidentifiable pair (module docstring, "First
-    review per PR")."""
-    seen = set()
+    """Keep each identifiable (repo, pr)'s first enrolled review, drop its
+    repeats, and keep every unidentifiable pair (module docstring, "First
+    review per PR"). `enrolled` is every enrolled pair_id in enrollment order,
+    missing-data pairs included; omitted, it is the order of `pairs`."""
+    order = [p.pair_id for p in pairs] if enrolled is None else enrolled
+    first: Dict[Tuple[str, int], str] = {}
+    for pair_id in order:
+        who = identity.get(pair_id)
+        if who is not None:
+            first.setdefault(who, pair_id)
     kept: List[Pair] = []
     dropped = unidentifiable = 0
     for pair in pairs:
@@ -477,9 +487,8 @@ def first_review_per_pr(
         if who is None:
             unidentifiable += 1
             kept.append(pair)
-        elif who in seen:
-            dropped += 1
-        else:
-            seen.add(who)
+        elif first.get(who, pair.pair_id) == pair.pair_id:
             kept.append(pair)
+        else:
+            dropped += 1
     return FirstReviews(kept, len(kept), dropped, unidentifiable)

@@ -260,6 +260,18 @@ class FirstReviewTests(unittest.TestCase):
         self.assertEqual(an.contrasts(got.pairs).primary, F(0))
         self.assertEqual(an.contrasts(pairs).primary, F(-1, 4))
 
+    def test_a_repeat_is_dropped_when_the_first_enrolled_review_is_missing(self):
+        """p0 is (A, 1)'s first enrolled review but has missing data, so it is
+        not among the analysed pairs; p1 repeats (A, 1) and is dropped rather
+        than promoted. p2 is (A, 2)'s first and is kept. Kept 1, dropped 1."""
+        pairs = [pair("p1", child(W), child(H)), pair("p2", child(H), child(H))]
+        who: Dict[str, Optional[Any]] = {
+            "p0": ("A", 1), "p1": ("A", 1), "p2": ("A", 2),
+        }  # fmt: skip
+        got = ts.first_review_per_pr(pairs, who, ["p0", "p1", "p2"])
+        self.assertEqual([p.pair_id for p in got.pairs], ["p2"])
+        self.assertEqual((got.kept, got.dropped, got.unidentifiable), (1, 1, 0))
+
     def test_a_pair_the_map_does_not_name_is_unidentifiable(self):
         got = ts.first_review_per_pr([pair("p1", child(W), child(H))], {})
         self.assertEqual((got.kept, got.dropped, got.unidentifiable), (1, 0, 1))

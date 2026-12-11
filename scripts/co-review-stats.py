@@ -960,7 +960,7 @@ def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[st
         "pair(s) with an unknown repo left out",
     ]
 
-    first = ts.first_review_per_pr(pairs, pr_of)
+    first = ts.first_review_per_pr(pairs, pr_of, [p["pair_id"] for p in rec.all_pairs])
     boot = an.bootstrap_intervals(first.pairs, draws, seed)
     point = an.contrasts(first.pairs).primary
     lines += [
