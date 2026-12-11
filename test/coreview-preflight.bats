@@ -210,6 +210,28 @@ STUB
   assert_line 'PREFLIGHT: action=proceed mode=default'
 }
 
+@test "no handoff attended: an unknown tree reviews read-only" {
+  sib preflight-cwd 3 "CWD: unknown ref=feat cwd=/w"
+  default --no-handoff
+  assert_success
+  assert_line 'PREFLIGHT: action=review-read-only mode=default reason=no-handoff'
+}
+
+@test "no handoff after a route: a non-ok tree reviews read-only without routing again" {
+  sib preflight-cwd 1 "CWD: foreign ref=feat worktree=/wt cwd=/w"
+  default --after-route --no-handoff
+  assert_success
+  assert_line 'PREFLIGHT: action=review-read-only mode=default reason=no-handoff'
+  run cat "$CALLS"
+  refute_line --partial 'reach-pr-branch'
+}
+
+@test "--no-handoff with --mode local is a usage error" {
+  preflight --mode local --base main --no-handoff
+  assert_failure 2
+  assert_output --partial '--no-handoff is for --mode default only'
+}
+
 @test "default absent unattended: needs-path is a hard error naming the path" {
   sib preflight-cwd 1 "CWD: absent ref=feat cwd=/w head=main"
   sib reach-pr-branch 1 'ROUTE: none reason=needs-path path="/wt/feat" ref=feat'

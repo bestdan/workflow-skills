@@ -25,6 +25,7 @@ allowed-tools:
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-diff.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-snapshot.py":*)
+  - Bash(GIT_NO_REPLACE_OBJECTS=1 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-snapshot.py":*)
 ---
 
 # co-review — collaborative PR review
@@ -350,7 +351,7 @@ label is the only signal of how hard each finding is meant to land.
 7. **Review the change yourself.** Form an independent review focused on:
    - Correctness and obvious bugs
    - Contradictions — a claim in the diff that conflicts with another claim in the diff, or with text it quotes or cites, including in documentation and instruction files
-   - Project conventions (use the pinned files in read-only mode)
+   - Project conventions (CLAUDE.md / AGENTS.md already in context; the pinned `files/` copies in read-only mode)
    - Security and perf where relevant
    - Test coverage gaps that matter
      Skip nitpicks, formatting, and pre-existing issues. Produce a list of findings with `file:line`, the issue, and your suggested fix. Run a bare `date +%s` immediately before you start and again when the list is complete: the difference is your own `duration_s` for the run record.
@@ -396,7 +397,7 @@ label is the only signal of how hard each finding is meant to land.
    **The template's last two sections, Next round and Repo-access appendix, are not this step's.** Next round judges the fix commit, which does not exist until step 12 — step 12 prints it with the fix commit summary, and step 13 under `--post` prints it as not applicable. The appendix is printed after both, by the paragraph after step 13. Everything else in the template is filled here.
 
    The disposition can reshape the sections without reordering them:
-   - **`review-read-only`:** present every high and medium finding with its suggested fix and list deferred checks as described in the [chat hand-off](references/reaching-the-prs-branch.md#reviewing-without-a-handoff).
+   - **`review-read-only`:** present every high and medium finding with its suggested fix and list deferred checks as described in the [chat hand-off](references/reaching-the-prs-branch.md#reviewing-without-a-handoff). The run ends here, so print the last two sections now: **Next round** as `Fix commit: not applicable — read-only review` and `Recommendation: not applicable — fixes deferred to a session in the PR checkout`, and the **Repo-access appendix** as `➖ skipped — read-only review`.
    - **`--post` mode (someone else's PR):** section 2 keeps only the skip list (wrong / not-applicable / out-of-scope) and the verification list, and the **post-candidate list moves to section 3**, because vetting it (step 10) is the call the user makes — **high + medium** findings as a single numbered list, each with `file:line`, the issue, the suggested fix, and its tier. That list is the one place the one-at-a-time rule doesn't apply: step 10 vets it as a set. The verification list is presented to the user only and is **never posted to the PR** — you cannot know the author's environment, and a verification list is not a review finding.
    - **`--non-interactive`, default disposition:** there is no one to answer, so **section 3 becomes the deferred log** — every medium finding recorded as a deferred judgment call and every verification item recorded as a deferred entry, so the `/deliver-task` caller can carry them into the PR body and the hand-off.
    - **`--post --non-interactive`:** the `--post` shape wins — **section 3 stays the post-candidate list**, because step 10 skips the vetting gate and step 11 posts that high+medium set. The verification list stays in section 2, user-facing only, and is still never posted.
