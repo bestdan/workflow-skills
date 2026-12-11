@@ -311,7 +311,7 @@ reasons each shadow "would land: no" comment lists. In order of cost:
    adds an entry. `land-pr.py` fetches each at the merge base and the head, and
    `merge-tier.py` compares the two and keeps the tier when the change only adds entries; a removed entry, a grown
    exemption list or any change to the code around the lists is human, and the
-   hold reason names the entries. The additions it allows are listed in the
+   hold reason names the entry or the first changed code line. The additions it allows are listed in the
    lander's comment, so a shadow reader can see what the rule let through.
 
 These three properties hold however the policy is tuned:
