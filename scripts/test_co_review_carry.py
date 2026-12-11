@@ -88,11 +88,15 @@ class FakeGh(ThreadFake):
         if "/compare/" in path:
             self.calls.append(args)
             ahead, behind = self.ahead_behind
+            # A bare string is shorthand for an entry with only `filename`.
+            files = self.files
+            if isinstance(files, list):
+                files = [{"filename": f} if isinstance(f, str) else f for f in files]
             body = {
                 "status": "ahead",
                 "ahead_by": ahead,
                 "behind_by": behind,
-                "files": self.files,
+                "files": files,
             }
             return 0, json.dumps(body), ""
         return super().run_gh(args, stdin)
@@ -222,11 +226,42 @@ class CarryTests(unittest.TestCase):
             "writing_about_code.md",
             "sub/README.md",
             "docs/skills/x.md",
+            "docs/Skills/x.md",
+            "dev_docs/.Claude/rules.md",
         ):
             self.fake.files = ["dev_docs/plan.md", path]
             self.assert_refused(
                 "changed behaviour", **self.suggestions(behavioural="1")
             )
+
+    def test_a_rename_out_of_loaded_text_keeps_the_count(self):
+        self.fake.files = [
+            {"filename": "dev_docs/x.md", "previous_filename": "skills/x/notes.md"}
+        ]
+        self.assert_refused("changed behaviour", **self.suggestions(behavioural="1"))
+
+    def test_changed_paths_reads_renames_and_refuses_odd_entries(self):
+        entries = [
+            {"filename": "a.md", "patch": "@@"},
+            {"filename": "b.md", "previous_filename": "skills/b.md"},
+        ]
+        self.assertEqual(carry.changed_paths(entries), ["a.md", "b.md", "skills/b.md"])
+        bad_inputs: list[Any] = [
+            None,
+            ["a.md"],
+            [{}],
+            [{"filename": "a", "previous_filename": 1}],
+        ]
+        for bad in bad_inputs:
+            self.assertIsNone(carry.changed_paths(bad))
+
+    def test_the_compare_call_keeps_the_rename_field(self):
+        self.run_main()
+        compares = [c for c in self.fake.calls if "/compare/" in " ".join(c)]
+        (jq,) = [c[c.index("--jq") + 1] for c in compares]
+        # The fake ignores the jq, so pin it: each file entry passes through
+        # whole bar its patch, and previous_filename reaches changed_paths.
+        self.assertIn("[(.files // [])[] | del(.patch)]", jq)
 
     def test_the_paths_never_lower_a_count_they_cannot_vouch_for(self):
         for files in ([], None, ["dev_docs/x.md"] * carry.COMPARE_FILE_CAP):

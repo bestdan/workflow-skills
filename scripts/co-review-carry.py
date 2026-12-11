@@ -143,8 +143,9 @@ def compare(repo, base, head):
             "api",
             f"repos/{repo}/compare/{base}...{head}",
             "--jq",
-            "{status, ahead_by, behind_by,"
-            " files: [(.files // [])[] | .filename, (.previous_filename // empty)]}",
+            # Drop only the patch text; changed_paths picks the fields, where a
+            # test can reach it.
+            "{status, ahead_by, behind_by, files: [(.files // [])[] | del(.patch)]}",
         ]
     )
     try:
@@ -179,11 +180,32 @@ def inert_prose(path):
     name = parts[-1].lower()
     if not name.endswith(".md") or name in LOADED_NAMES:
         return False
-    if LOADED_DIRS.intersection(parts[:-1]):
+    if LOADED_DIRS.intersection(p.lower() for p in parts[:-1]):
         return False
     if len(parts) == 1:
         return name in INERT_ROOT_FILES
     return parts[0] in INERT_DIRS
+
+
+def changed_paths(files):
+    """Every path the compare's file entries touch, or None when unreadable.
+
+    A rename lists its old path too, so moving a file out of `skills/` still
+    counts as touching `skills/`.
+    """
+    if not isinstance(files, list):
+        return None
+    paths = []
+    for entry in files:
+        if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str):
+            return None
+        paths.append(entry["filename"])
+        old = entry.get("previous_filename")
+        if old is not None:
+            if not isinstance(old, str):
+                return None
+            paths.append(old)
+    return paths
 
 
 def prose_only(files):
@@ -194,7 +216,8 @@ def prose_only(files):
     """
     if not isinstance(files, list) or not files or len(files) >= COMPARE_FILE_CAP:
         return False
-    return all(isinstance(f, str) and inert_prose(f) for f in files)
+    paths = changed_paths(files)
+    return paths is not None and all(inert_prose(p) for p in paths)
 
 
 def check(args, record):
