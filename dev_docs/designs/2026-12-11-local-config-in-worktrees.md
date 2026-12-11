@@ -71,18 +71,31 @@ would need three implementations and would still miss worktrees made by hand.
 "This checkout, then the main checkout" is `_task_config.checkout_roots`'s
 existing order. A worktree-local file still wins, so a deliberate per-worktree
 override keeps working. For the two files read from the main checkout only
-today, this adds the worktree as a first stop and changes nothing else: no
-worktree holds those files now.
+today, this adds the worktree as a first stop. No worktree the plugin creates
+holds those files, so nothing changes unless someone puts a copy in a worktree
+by hand; that copy then wins, which is the override this order exists for.
+
+Resolution is whole-file, not a key merge: the first root holding the file is
+the file. A partial copy in a worktree hides the main checkout's keys, as
+`.task-config.local.yml` does today.
 
 Writes go to the main checkout so the next worktree sees them. `.co-review.yml`
-setup already does this.
+setup already does this. Exclusion goes to the common dir's `info/exclude`:
+the prose writers that use `$(git rev-parse --git-dir)/info/exclude`
+(`skills/orchestrate-coders/SKILL.md:65`, `commands/task-config.md:94` and `:166`) write
+a file git never reads from a linked worktree, and moving them onto the module
+fixes that.
 
 ### 2. One resolver for repo choices
 
 Lift `checkout_roots` out of `_task_config.py` into
-`commands/handlers/assets/_local_config.py`, and add a CLI,
-`local-config-path.py <rel> [--write]`, that prints the path to read (the first
-root holding the file) or to write (the main checkout's). Prose and bash
+`commands/handlers/assets/_local_config.py`, and add a CLI, `local-config.py`,
+with two subcommands. `path <rel>` prints the path to read: the first root
+holding the file. `write <rel> --from <file>` writes the main checkout's copy
+atomically, adds the exclude entry, and on a refused write prints one error
+line naming the path and exits non-zero; it never falls back to the worktree.
+The write lives in the module because three callers would otherwise each
+re-implement it, and two already get the exclude step wrong. Prose and bash
 callers use the CLI; Python callers import the module.
 
 - `skills/co-review/SKILL.md`: replace the `CO_REVIEW_DIR` bash with the CLI.
@@ -91,6 +104,12 @@ callers use the CLI; Python callers import the module.
 - `_task_config.py`: imports `checkout_roots` from the new module; behaviour
   unchanged.
 - orchestrate-coders: reads `.coders.yml` through the CLI.
+
+**Part 2 depends on Part 3.** Under whole-file resolution, a worktree
+`.coders.yml` that holds only `availability:`, which #1891 writes into every
+worktree, would hide the main checkout's `default_coder` and `coders`. So
+availability leaves `.coders.yml` before orchestrate-coders reads through the
+resolver.
 
 ### 3. Coder availability moves to a per-user file
 
@@ -106,9 +125,17 @@ sandbox write-allowlist entry: on lindev the allowlist names
 `~/.claude/co-review` but not `~/.claude/workflow-skills`. Until it does, the
 script runs unsandboxed, which a probe with agy or devin installed needs anyway.
 
-An `availability:` block left in an existing `.coders.yml` is ignored. `/doctor`
-reports it as stale so the user can delete it; nothing deletes it
-automatically.
+Part 3 is independent of Parts 1–2 and changes:
+
+- `coder-availability.py`: the new path; `ensure_excluded` goes, since the file
+  is no longer in a repo.
+- `skills/select-coder/SKILL.md`: the cache location, and the paragraph saying a
+  missing cache is normal in a worktree.
+- `skills/deliver-task/SKILL.md` step 3.1: the sentence about the worktree
+  starting with no `.coders.yml`.
+- `commands/doctor.md`: a new check that reports an `availability:` block left
+  in a `.coders.yml`, which nothing reads any more, so the user can delete it.
+  Nothing deletes it automatically.
 
 ### 4. `.worktreeinclude`: deferred
 
@@ -126,7 +153,9 @@ the copy would still miss T3 and `task-worktree.sh` worktrees.
   from the file it names.
 - **Store everything in `$GIT_COMMON_DIR` (`.git/workflow-skills/…`).** Shared
   by construction, but it hides user-edited config inside `.git`, where users
-  don't look, and the Claude Code sandbox treats `.git` paths specially.
+  don't look, and the Claude Code sandbox makes the repo's `.git/worktrees`
+  read-only apart from the session's own worktree, so writes there need the
+  sandbox escape.
 - **Keep availability per worktree and probe each time** (#1891 as written).
   Correct, but it pays a probe of a few seconds, unsandboxed when agy or devin is
   installed, on every `/deliver-task` run.
@@ -137,11 +166,15 @@ the copy would still miss T3 and `task-worktree.sh` worktrees.
    Code sandbox allows writes to the session's working directory; the main
    checkout may be outside it. co-review setup already writes there, so either
    it works on these machines because `~/src` is allowlisted, or that path is
-   unexercised elsewhere. The resolver should report a refused write with the
-   path, not fall back to the worktree silently.
+   unexercised elsewhere. Part 2's `write` subcommand reports a refusal; what is
+   unverified is whether it passes the plugin's `guard-foreign-worktree.py` hook
+   from a linked-worktree session, which already counts main-checkout paths as
+   writes in some command shapes
+   (`skills/co-review/references/generated-files.md`).
 2. **Is a per-user file right for a remote or cloud session?** A `claude-web`
    session has no coder CLIs, so availability there is constant; a fresh
    container probes once. Probably fine, unverified.
-3. **Order of work.** Part 3 is the smallest and fixes the lindev symptom
-   without the probe-per-worktree cost; it could ship in #1891. Parts 1–2 are a
-   refactor of three working readers and can follow.
+3. **Order of work.** #1891 ships the per-worktree cache as an interim fix.
+   Part 3 is the smallest next step and removes the probe-per-worktree cost;
+   it is undecided whether it follows #1891 directly or waits for Parts 1–2,
+   which refactor three working readers.

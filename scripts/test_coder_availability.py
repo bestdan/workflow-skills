@@ -215,6 +215,57 @@ class ExistingCache(Fixture):
         self.assertIn("error reason=probe-failed", line)
         self.assertEqual(path.read_text(), LEGACY_BLOCK)
 
+    def test_incomplete_probe_output_is_rejected(self) -> None:
+        path = self.write(GOOD_OLD_BLOCK)
+        self.set_probe(f"availability:\n  probed_at: {TODAY}\n  codex:\n")
+        code, line = self.run_cli(self.wt, "--refresh")
+        self.assertEqual(code, 1)
+        self.assertIn("error reason=probe-failed", line)
+        self.assertEqual(path.read_text(), GOOD_OLD_BLOCK)
+
+    def test_inline_availability_is_replaced_not_duplicated(self) -> None:
+        path = self.write("default_coder: opus:x\navailability: {}\n")
+        code, line = self.run_cli(self.wt)
+        self.assertIn("reason=malformed", line)
+        text = path.read_text()
+        self.assertEqual(text.count("availability:"), 1)
+        self.assertEqual(text, "default_coder: opus:x\n" + PROBE_BLOCK)
+
+    def test_comment_heading_next_key_survives_rewrite(self) -> None:
+        tail = "\n# my coders\ncoders:\n  a:\n    command: x {SPEC}\n"
+        path = self.write(GOOD_OLD_BLOCK + tail)
+        self.run_cli(self.wt, "--refresh")
+        self.assertEqual(path.read_text(), PROBE_BLOCK + tail)
+
+    def test_unreadable_cache_reports_read_failed(self) -> None:
+        path = self.cache(self.wt)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"availability:\n  probed_at: \xff\xfe\n")
+        code, line = self.run_cli(self.wt)
+        self.assertEqual(code, 1)
+        self.assertIn("error reason=read-failed", line)
+        self.assertEqual(self.probes(), 0)
+
+
+class Plumbing(Fixture):
+    def test_exclude_without_trailing_newline_keeps_last_pattern(self) -> None:
+        exclude = self.main / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text("*.log")
+        self.run_cli(self.wt)
+        self.assertEqual(
+            exclude.read_text().splitlines()[-2:],
+            ["*.log", "dev_docs/orchestrate-coders/"],
+        )
+
+    def test_non_git_root_exits_2(self) -> None:
+        outside = Path(self._tmp.name) / "plain"
+        outside.mkdir()
+        os.environ["GIT_CEILING_DIRECTORIES"] = self._tmp.name
+        code, _ = self.run_cli(outside)
+        self.assertEqual(code, 2)
+        self.assertEqual(self.probes(), 0)
+
 
 class Decide(unittest.TestCase):
     today = datetime.date.fromisoformat(TODAY)

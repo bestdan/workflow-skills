@@ -54,7 +54,9 @@ BACKENDS = ("opus", "codex", "agy", "devin")
 DEFAULT_MAX_AGE_DAYS = 30
 DEFAULT_PROBE = Path(__file__).resolve().parents[3] / "scripts" / "probe-coders.sh"
 
-_TOP_KEY = re.compile(r"^availability:\s*(#.*)?$")
+# Any top-level `availability:` line, inline value or not: an inline value
+# (`availability: {}`) has no children, so it is classed malformed and replaced.
+_TOP_KEY = re.compile(r"^availability:(.*)$")
 _PROBED_AT = re.compile(r"^\s+probed_at:\s*(\d{4}-\d{2}-\d{2})\s*(#.*)?$")
 
 
@@ -70,6 +72,12 @@ def find_block(lines: list[str]) -> tuple[int, int] | None:
             end = i + 1
             while end < len(lines) and not _is_top_level(lines[end]):
                 end += 1
+            # Blank lines and column-0 comments before the next key belong to
+            # that key, not to this block, so a rewrite keeps them.
+            while end > i + 1 and (
+                not lines[end - 1].strip() or lines[end - 1].startswith("#")
+            ):
+                end -= 1
             return i, end
     return None
 
@@ -137,13 +145,7 @@ def merge(text: str | None, new_block: str) -> str:
             lines.pop()
         merged = lines + [""] + new_lines if lines else new_lines
     else:
-        # Keep the blank lines that separated the old block from the next key.
-        tail_blank = []
-        j = span[1]
-        while j > span[0] + 1 and not lines[j - 1].strip():
-            j -= 1
-            tail_blank.append("")
-        merged = lines[: span[0]] + new_lines + tail_blank + lines[span[1] :]
+        merged = lines[: span[0]] + new_lines + lines[span[1] :]
     return "\n".join(merged) + "\n"
 
 
@@ -162,6 +164,9 @@ def run_probe(probe: Path) -> str | None:
     out = proc.stdout
     if proc.returncode != 0 or not out.startswith("availability:"):
         return None
+    # A truncated block must not replace a good one: validate before writing.
+    if block_state(out.splitlines()[1:])[0] != "ok":
+        return None
     return out
 
 
@@ -169,7 +174,7 @@ def write_atomic(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".coders.yml.")
     try:
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
         os.replace(tmp, path)
     except BaseException:
@@ -199,8 +204,11 @@ def ensure_excluded(root: Path) -> None:
     exclude = Path(common.stdout.strip()) / "info" / "exclude"
     try:
         exclude.parent.mkdir(parents=True, exist_ok=True)
-        with exclude.open("a") as fh:
-            fh.write("dev_docs/orchestrate-coders/\n")
+        existing = exclude.read_bytes() if exclude.is_file() else b""
+        # Appending onto a last line with no newline would corrupt both patterns.
+        lead = "\n" if existing and not existing.endswith(b"\n") else ""
+        with exclude.open("a", encoding="utf-8") as fh:
+            fh.write(f"{lead}dev_docs/orchestrate-coders/\n")
     except OSError as exc:
         print(f"coder-availability: could not write {exclude}: {exc}", file=sys.stderr)
 
@@ -230,7 +238,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     path = root / CACHE_REL
     today = args.today or datetime.date.today()
-    text = path.read_text() if path.is_file() else None
+    try:
+        text = path.read_text(encoding="utf-8") if path.is_file() else None
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"coder-availability: {exc}", file=sys.stderr)
+        print(f'CODER_AVAILABILITY: error reason=read-failed path="{path}"')
+        return 1
 
     reason, probed_at = decide(
         text,
