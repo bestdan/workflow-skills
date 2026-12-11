@@ -192,6 +192,15 @@ SHELL_LOGIC_ALLOWLIST = {"skills/local-review/SKILL.md": 2}
 DESC_MAX = 1024
 BODY_MAX_LINES = 500
 BODY_WARN_LINES = 450
+# A byte budget replaces the line cap for skills whose line count stops
+# tracking context cost. co-review's SKILL.md loads on every co-review run and
+# has lines thousands of bytes long, so 500 lines could carry any number of
+# bytes. Counted over the whole file as UTF-8, frontmatter included; the line
+# cap stays on for it as a warning only. Set to the file's size on main when
+# the budget landed: lower it in the PR that shrinks the file, and raise
+# it only in a PR that says why the growth is worth every run's context.
+CO_REVIEW_MAX_BYTES = 108432
+SKILL_BYTE_BUDGETS = {"co-review": CO_REVIEW_MAX_BYTES}
 FIBONACCI = {1, 2, 3, 5}
 TASK_PRIORITIES = {"low", "medium", "high", "urgent"}
 EPIC_STATUSES = {"active", "done", "abandoned"}
@@ -330,7 +339,27 @@ for d in skill_dirs:
         if data["name"] != d.name:
             err(rel(sk), f"name '{data['name']}' != directory '{d.name}'")
     n_lines = body.count("\n") + 1
-    if n_lines > BODY_MAX_LINES:
+    byte_budget = SKILL_BYTE_BUDGETS.get(d.name)
+    if byte_budget is not None:
+        n_bytes = len(sk.read_bytes())
+        if n_bytes > byte_budget:
+            err(
+                rel(sk),
+                f"is {n_bytes} bytes, over its budget of {byte_budget} "
+                "(whole file, UTF-8, frontmatter included). Delete text that "
+                "restates a rule stated elsewhere first, and record the ablation "
+                "that shows the deletion changes no behavior (evals/ablation/). "
+                "Move content to references/ only when a run reaches it on one "
+                "branch. Raise the budget only in a PR that says why the growth "
+                "is worth its cost on every run",
+            )
+        if n_lines > BODY_MAX_LINES:
+            warn(
+                rel(sk),
+                f"body is {n_lines} lines (over {BODY_MAX_LINES}; advisory "
+                "here — the byte budget is this skill's cap)",
+            )
+    elif n_lines > BODY_MAX_LINES:
         err(rel(sk), f"body is {n_lines} lines (max {BODY_MAX_LINES})")
     elif n_lines > BODY_WARN_LINES:
         warn(
