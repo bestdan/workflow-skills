@@ -44,7 +44,8 @@ review and blinded grading"; the issue is #1761.
    candidate, all inside the grading deadline. Any skip or failure skips the
    whole appendix. `appendix.json` is written to run_dir on every path.
 9. Every row of the grading, appendix rows included, is appended under one
-   lock, each stamped with this attempt's grading usage (attempt_usage()). The rows file is only ever appended to: nothing here reads it, or
+   lock, each stamped with this attempt's grading usage (attempt_usage()).
+   The rows file is only ever appended to: nothing here reads it, or
    anything else under $HOME/.claude/co-review/.
 10. When every dispatched run graded (exit 0), the packets are deleted, and
    the capture too unless another grading's manifest names it.
