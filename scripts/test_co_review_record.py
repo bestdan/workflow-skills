@@ -141,21 +141,25 @@ class Canonical(RecorderCase):
             {"name": "bot:Copilot", "disposition": "ran"},
             {"name": "copilot-bot", "disposition": "ran"},
             {"name": "copilot", "disposition": "ran"},
+            {"name": "bot:Copilot[bot]", "disposition": "ran"},
+            {"name": "bot:Devin[bot]", "disposition": "ran"},
         ]
         mapping = {
             "A": {"name": "bot:Copilot", "kind": "agent"},
             "B": {"name": "copilot-bot", "kind": "agent"},
             "C": {"name": "copilot", "kind": "agent"},
+            "D": {"name": "bot:Copilot[bot]", "kind": "agent"},
+            "E": {"name": "bot:Devin[bot]", "kind": "agent"},
         }
-        findings = [{"verdict": "high", "sources": ["A", "B", "C"]}]
+        findings = [{"verdict": "high", "sources": ["A", "B", "C", "D", "E"]}]
         code, _, _ = self.run_recorder(run, mapping, findings)
         self.assertEqual(code, 0)
         written_run, finding = self.rows()
         self.assertEqual(
             [r["name"] for r in written_run["reviewers"]],
-            [self.BOT, self.BOT, "copilot"],
+            [self.BOT, self.BOT, "copilot", self.BOT, "bot:devin"],
         )
-        self.assertEqual(finding["sources"], [self.BOT, "copilot"])
+        self.assertEqual(finding["sources"], [self.BOT, "copilot", "bot:devin"])
 
     def test_context_conflict_is_checked_on_canonical_names(self):
         mapping = {

@@ -96,7 +96,7 @@ paired_fixture() {
   stats
   assert_success
   assert_equal "$(printf '%s\n' "${lines[@]}" | grep -c '^bot:copilot-pull-request-reviewer ')" 1
-  refute_output --regexp '(^|\n)(bot:copilot|bot:Copilot|copilot-bot) '
+  refute_line --regexp '^(bot:copilot|bot:Copilot|copilot-bot) '
   # 4 dispatches, 4 findings (the two-name finding counts once), 3 high, 1 wrong.
   assert_line --regexp '^bot:copilot-pull-request-reviewer +4 +4 +25\.0 '
   assert_line --regexp '^copilot +1 +1 +0\.0 '
