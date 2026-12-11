@@ -84,7 +84,8 @@ SHOW_IGNORED = "ignored"
 # far from the box's bottom-right corner.
 IGN_SIZE = 18
 IGN_INSET = 4
-# About how wide one character of the graph's 12px type draws.
+# About how wide one character of the graph's 12px type draws, on average,
+# in the inherited sans font: a run of wide glyphs can draw a little wider.
 CHAR_W = 7
 # The corner badge: what joins its parts, and how far in from the box's
 # right edge it ends.
@@ -126,7 +127,7 @@ def _width(points: Any) -> int:
 
 
 def _clip(text: str, width: int) -> str:
-    room = max(4, (width - 20) // 7)
+    room = max(4, (width - 20) // CHAR_W)
     return text if len(text) <= room else text[: room - 1] + "…"
 
 
@@ -163,9 +164,18 @@ def box_labels(nodes: list[dict[str, Any]]) -> dict[str, str]:
 
 
 def _fit(text: str, px: int) -> str:
-    """`text` cut to about `px` pixels of 12px type, ending in … when cut."""
+    """`text` cut to about `px` pixels of 12px type. A ref ending in `#N` is
+    cut in the middle, keeping `…#N`, since the number is what tells two
+    tasks of one repo apart; anything else, or a ref with no room for two
+    characters before the `…`, is cut at the end."""
     room = max(2, px // CHAR_W)
-    return text if len(text) <= room else text[: room - 1] + "…"
+    if len(text) <= room:
+        return text
+    head, sep, tail = text.rpartition("#")
+    keep = room - len(tail) - 2
+    if sep and keep >= 2:
+        return f"{head[:keep]}…#{tail}"
+    return text[: room - 1] + "…"
 
 
 def _plural(label: str) -> str:
