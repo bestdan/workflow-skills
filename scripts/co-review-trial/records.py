@@ -57,6 +57,17 @@ under a grading of its own, with no manifest) through that row's
 - A child that is not yet terminal is a record with `terminal: false` and
   outcome "ok"; the analysis treats it as missing data on its own.
 
+## Unique high and run identity
+
+Beside each pair dict, the records carry two sidecars keyed by `pair_id`, so
+the pair dicts keep the exact form `pair_from_dict` takes. `unique_high` is
+`{arm: count}`: the verdict records of the run the arm's findings come from
+whose verdict is `high` and whose `sources` is exactly the reviewer's label
+alone, the rule of co-review-stats.py's ledger table. A child with no graded
+run, or one whose findings are missing, counts 0. `pair_runs` is
+`(host, run_id)`, the live run the pair was enrolled from, which keys the
+ledger's run rows (repo and PR identity). Both cover every store pair.
+
 ## Grading usage
 
 Every row one grading attempt (a `grade` or a `recover`) appends carries the
@@ -401,6 +412,9 @@ class ReviewerRecords:
     missing_pairs pairs with at least one missing arm.
     gradings      per store pair, in order, the grading it joins to, or None
                   when it names none or two.
+    unique_high   {pair_id: {arm: unique-high count}} for every store pair
+                  (module docstring, "Unique high and run identity").
+    pair_runs     {pair_id: (host, run_id)} for every store pair.
     """
 
     reviewer: str
@@ -410,6 +424,8 @@ class ReviewerRecords:
     missing: "Counter[Tuple[str, str]]"
     missing_pairs: int
     gradings: List[Optional[Grading]] = field(default_factory=list)
+    unique_high: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    pair_runs: Dict[str, Tuple[str, str]] = field(default_factory=dict)
 
 
 def _pair_id(pk: PairKey) -> str:
@@ -455,6 +471,12 @@ def _credited(state: RunState, label: str) -> List[str]:
     return [verdict for sources, verdict in state.verdicts if label in sources]
 
 
+def _unique_high(state: RunState, label: str) -> int:
+    """Verdicts `high` credited to `label` alone (no other source)."""
+    return sum(1 for sources, verdict in state.verdicts
+               if verdict == "high" and sources == [label])  # fmt: skip
+
+
 def _graded_child(
     manifest: Manifest,
     run: Tuple[str, Optional[str], int],
@@ -463,13 +485,18 @@ def _graded_child(
     outcome: Optional[str],
     reason: Optional[str],
     terminal: bool,
-) -> Tuple[Dict[str, Any], Optional[str]]:
-    """The child a graded run credits to `label`. A label the grader saw
-    findings for that no verdict names lost its grades: missing data."""
+) -> Tuple[Dict[str, Any], Optional[str], int]:
+    """(child, missing reason, unique-high count) for a graded run credited to
+    `label`. A label the grader saw findings for that no verdict names lost its
+    grades: missing data."""
     grades = _credited(st, label)
     if not grades and label in manifest.findings.get(run, frozenset()):
-        return _child([], outcome, reason, terminal), UNGRADED
-    return _child(grades, outcome, reason, terminal), None
+        return _child([], outcome, reason, terminal), UNGRADED, 0
+    return (
+        _child(grades, outcome, reason, terminal),
+        None,
+        _unique_high(st, label),
+    )
 
 
 def _state_name(state: Optional[RunState]) -> str:
@@ -505,8 +532,9 @@ class _Builder:
 
     def pair(
         self, pair: Dict[str, Any], reviewer: str
-    ) -> Tuple[Dict[str, Any], Dict[str, str]]:
-        """(best-known pair dict, {arm: missing reason})."""
+    ) -> Tuple[Dict[str, Any], Dict[str, str], Dict[str, int]]:
+        """(best-known pair dict, {arm: missing reason}, {arm: unique-high
+        count})."""
         raw_pk = pair.get("pair_key") or {}
         pk = _pair_key(raw_pk)
         children = pair.get("children")
@@ -524,22 +552,26 @@ class _Builder:
         gradings = self.gradings.get(pk, set())
         if len(gradings) > 1:
             missing = {"diff": "two gradings", "repo": "two gradings"}
-        diff, why = self.diff_child(diff_state, reviewer, grading)
+        diff, why, diff_unique = self.diff_child(diff_state, reviewer, grading)
         if why and "diff" not in missing:
             missing["diff"] = why
-        repo, why = self.repo_child(repo_state, reviewer, grading)
+        repo, why, repo_unique = self.repo_child(repo_state, reviewer, grading)
         if why and "repo" not in missing:
             missing["repo"] = why
-        return {
-            "pair_id": _pair_id(pk),
-            "reviewer": reviewer,
-            "diff": diff,
-            "repo": repo,
-        }, missing
+        return (
+            {
+                "pair_id": _pair_id(pk),
+                "reviewer": reviewer,
+                "diff": diff,
+                "repo": repo,
+            },
+            missing,
+            {"diff": diff_unique, "repo": repo_unique},
+        )
 
     def diff_child(
         self, state: Dict[str, Any], reviewer: str, grading: Optional[Grading]
-    ) -> Tuple[Dict[str, Any], Optional[str]]:
+    ) -> Tuple[Dict[str, Any], Optional[str], int]:
         terminal = state.get("disposition") in self.terminal
         outcome, reason = _store_failure(state)
         manifest = self.manifests.get(grading) if grading else None
@@ -548,25 +580,35 @@ class _Builder:
             if outcome is not None or not terminal:
                 # A known failure with no output (the driver grades only a
                 # reviewer whose diff child ran), or not finished yet.
-                return _child([], outcome, reason, terminal), None
-            return _child([], None, None, terminal), "no synced manifest"
+                return _child([], outcome, reason, terminal), None, 0
+            return _child([], None, None, terminal), "no synced manifest", 0
         assert grading is not None
         if label in self.folded.diff_no_output.get(grading, set()):
-            return _child(
-                [], outcome or "no_result", reason or DIFF_NO_OUTPUT, terminal
-            ), None
+            return (
+                _child([], outcome or "no_result", reason or DIFF_NO_OUTPUT, terminal),
+                None,
+                0,
+            )
         base = [(p, t, i) for p, t, i in manifest.runs if p == "base"]
         if len(base) != 1:
-            return _child([], outcome, reason, terminal), "base run not in the manifest"
+            return (
+                _child([], outcome, reason, terminal),
+                "base run not in the manifest",
+                0,
+            )
         p, t, i = base[0]
         st = self.folded.states.get((grading[0], grading[1], p, t, i))
         if st is None or st.status != "graded":
-            return _child([], outcome, reason, terminal), f"base run {_state_name(st)}"
+            return (
+                _child([], outcome, reason, terminal),
+                f"base run {_state_name(st)}",
+                0,
+            )
         return _graded_child(manifest, base[0], st, label, outcome, reason, terminal)
 
     def repo_child(
         self, state: Dict[str, Any], reviewer: str, grading: Optional[Grading]
-    ) -> Tuple[Dict[str, Any], Optional[str]]:
+    ) -> Tuple[Dict[str, Any], Optional[str], int]:
         terminal = state.get("disposition") in self.terminal
         outcome, reason = _store_failure(state)
         manifest = self.manifests.get(grading) if grading else None
@@ -579,25 +621,30 @@ class _Builder:
         if swaps and label is not None:
             assert grading is not None and manifest is not None
             if len(swaps) != 1:
-                return _child([], outcome, reason, terminal), "two swap runs"
+                return _child([], outcome, reason, terminal), "two swap runs", 0
             p, t, i = swaps[0]
             st = self.folded.states.get((grading[0], grading[1], p, t, i))
             if st is None or st.status != "graded":
-                return _child(
-                    [], outcome, reason, terminal
-                ), f"swap run {_state_name(st)}"
+                return (
+                    _child([], outcome, reason, terminal),
+                    f"swap run {_state_name(st)}",
+                    0,
+                )
             return _graded_child(
                 manifest, swaps[0], st, label, outcome, reason, terminal
             )
         if grading is not None and (grading, reviewer) in self.no_input:
-            return _child(
-                [], outcome or "no_result", reason or NO_INPUT, terminal
-            ), None
+            return (
+                _child([], outcome or "no_result", reason or NO_INPUT, terminal),
+                None,
+                0,
+            )
         if outcome is not None or not terminal:
-            return _child([], outcome, reason, terminal), None
+            return _child([], outcome, reason, terminal), None, 0
         return (
             _child([], None, None, terminal),
             "no swap run" if manifest is not None else "no synced manifest",
+            0,
         )
 
 
@@ -616,9 +663,15 @@ def build(
         missing: "Counter[Tuple[str, str]]" = Counter()
         missing_pairs = 0
         gradings: List[Optional[Grading]] = []
+        unique_high: Dict[str, Dict[str, int]] = {}
+        pair_runs: Dict[str, Tuple[str, str]] = {}
         for pair in pairs:
-            record, gaps = builder.pair(pair, reviewer)
-            gradings.append(builder.grading_of(_pair_key(pair.get("pair_key"))))
+            record, gaps, unique = builder.pair(pair, reviewer)
+            key = _pair_key(pair.get("pair_key"))
+            assert key is not None  # builder.pair raised otherwise
+            gradings.append(builder.grading_of(key))
+            unique_high[record["pair_id"]] = unique
+            pair_runs[record["pair_id"]] = (key[1], key[2])
             all_pairs.append(record)
             if gaps:
                 missing_pairs += 1
@@ -626,7 +679,15 @@ def build(
             else:
                 analysed.append(record)
         out[reviewer] = ReviewerRecords(
-            reviewer, len(pairs), analysed, all_pairs, missing, missing_pairs, gradings
+            reviewer,
+            len(pairs),
+            analysed,
+            all_pairs,
+            missing,
+            missing_pairs,
+            gradings,
+            unique_high,
+            pair_runs,
         )
     return out
 
