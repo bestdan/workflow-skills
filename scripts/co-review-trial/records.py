@@ -57,6 +57,15 @@ under a grading of its own, with no manifest) through that row's
 - A child that is not yet terminal is a record with `terminal: false` and
   outcome "ok"; the analysis treats it as missing data on its own.
 
+## Grading usage
+
+Every row one grading attempt (a `grade` or a `recover`) appends carries the
+same `usage_attempt` id and its grader and matcher token counts
+(co-review-trial.py, "State records"). A grading's usage is the sum over its
+attempts, a count unknown (None) when any attempt's is, or when any of its
+rows predates the fields. A grading with no rows has unknown usage. An attempt
+that died before its append left no rows, so its usage is not seen.
+
 ## Missing data
 
 An arm whose findings cannot be reconstructed is missing, with a reason:
@@ -390,6 +399,8 @@ class ReviewerRecords:
                   look (module docstring, "Missing data").
     missing       Counter of (arm, reason) over the missing arms.
     missing_pairs pairs with at least one missing arm.
+    gradings      per store pair, in order, the grading it joins to, or None
+                  when it names none or two.
     """
 
     reviewer: str
@@ -398,6 +409,7 @@ class ReviewerRecords:
     all_pairs: List[Dict[str, Any]]
     missing: "Counter[Tuple[str, str]]"
     missing_pairs: int
+    gradings: List[Optional[Grading]] = field(default_factory=list)
 
 
 def _pair_id(pk: PairKey) -> str:
@@ -486,6 +498,11 @@ class _Builder:
             if named is not None:
                 self.gradings.setdefault(named, set()).add((host, gid))
 
+    def grading_of(self, pk: Optional[PairKey]) -> Optional[Grading]:
+        """The one grading that names `pk`, or None for none or two."""
+        gradings = self.gradings.get(pk, set()) if pk is not None else set()
+        return next(iter(gradings)) if len(gradings) == 1 else None
+
     def pair(
         self, pair: Dict[str, Any], reviewer: str
     ) -> Tuple[Dict[str, Any], Dict[str, str]]:
@@ -503,12 +520,10 @@ class _Builder:
         missing: Dict[str, str] = {}
         if pk is None:
             raise RecordsError(f"store pair with a malformed pair_key: {raw_pk!r}")
+        grading = self.grading_of(pk)
         gradings = self.gradings.get(pk, set())
-        grading: Optional[Grading] = None
         if len(gradings) > 1:
             missing = {"diff": "two gradings", "repo": "two gradings"}
-        elif gradings:
-            grading = next(iter(gradings))
         diff, why = self.diff_child(diff_state, reviewer, grading)
         if why and "diff" not in missing:
             missing["diff"] = why
@@ -600,8 +615,10 @@ def build(
         all_pairs: List[Dict[str, Any]] = []
         missing: "Counter[Tuple[str, str]]" = Counter()
         missing_pairs = 0
+        gradings: List[Optional[Grading]] = []
         for pair in pairs:
             record, gaps = builder.pair(pair, reviewer)
+            gradings.append(builder.grading_of(_pair_key(pair.get("pair_key"))))
             all_pairs.append(record)
             if gaps:
                 missing_pairs += 1
@@ -609,6 +626,52 @@ def build(
             else:
                 analysed.append(record)
         out[reviewer] = ReviewerRecords(
-            reviewer, len(pairs), analysed, all_pairs, missing, missing_pairs
+            reviewer, len(pairs), analysed, all_pairs, missing, missing_pairs, gradings
         )
+    return out
+
+
+USAGE_FIELDS = (
+    "grader_input_tokens",
+    "grader_output_tokens",
+    "matcher_input_tokens",
+    "matcher_output_tokens",
+)
+
+
+def _tokens(value: Any) -> Optional[int]:
+    return value if type(value) is int and value >= 0 else None
+
+
+def grading_usage(
+    rows: List[Dict[str, Any]], manifests: Dict[Grading, Manifest], trial_version: str
+) -> Dict[Grading, Dict[str, Any]]:
+    """Per manifest's grading, {USAGE_FIELDS: total or None, "enrolled": the
+    pairs it enrolled} (module docstring, "Grading usage"). costs.py's
+    `grading_cost` reads these."""
+    attempts: Dict[Grading, Dict[str, Dict[str, Optional[int]]]] = {}
+    predates: Set[Grading] = set()
+    for row in rows:
+        if row.get("trial_version") != trial_version:
+            continue
+        host, gid = row.get("host"), row.get("grading_id")
+        if not (isinstance(host, str) and isinstance(gid, str)):
+            continue
+        attempt = row.get("usage_attempt")
+        if not isinstance(attempt, str) or not attempt:
+            predates.add((host, gid))
+            continue
+        attempts.setdefault((host, gid), {}).setdefault(
+            attempt, {k: _tokens(row.get(k)) for k in USAGE_FIELDS}
+        )
+    out: Dict[Grading, Dict[str, Any]] = {}
+    for grading, manifest in manifests.items():
+        seen = list(attempts.get(grading, {}).values())
+        totals: Dict[str, Any] = {}
+        for k in USAGE_FIELDS:
+            values = [a[k] for a in seen]
+            unknown = not seen or grading in predates or None in values
+            totals[k] = None if unknown else sum(v for v in values if v is not None)
+        totals["enrolled"] = len(manifest.pair_keys)
+        out[grading] = totals
     return out

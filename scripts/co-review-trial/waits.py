@@ -341,9 +341,13 @@ class RunRows:
     skipped: int
 
 
+# Run-level stamps only a host's own ledger row carries; the sync drops them.
+LOCAL_RUN_FIELDS = ("prereqs_ready_at", "invoked_at", "reconciled_at")
+
+
 def _has_readiness(row: Dict[str, Any]) -> bool:
     reviewers = row.get("reviewers")
-    return "prereqs_ready_at" in row or (
+    return any(k in row for k in LOCAL_RUN_FIELDS) or (
         isinstance(reviewers, list)
         and any(isinstance(r, dict) and "ready_at" in r for r in reviewers)
     )
@@ -352,8 +356,8 @@ def _has_readiness(row: Dict[str, Any]) -> bool:
 def read_run_rows(paths: List[Path]) -> RunRows:
     """Schema-1 run rows by (host, run_id), from ledger files in the order
     given. A run in several files keeps its first row that carries readiness
-    fields, else its first row: a host's own ledger has them, and a synced
-    copy of it does not. An unparseable line is skipped and counted; an
+    or run timing fields, else its first row: a host's own ledger has them,
+    and a synced copy of it does not. An unparseable line is skipped and counted; an
     unreadable file raises OSError."""
     rows: Dict[RunKey, Dict[str, Any]] = {}
     skipped = 0

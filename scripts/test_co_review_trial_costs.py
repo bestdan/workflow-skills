@@ -220,5 +220,51 @@ class TokenTests(unittest.TestCase):
         self.assertEqual(tc.token_count(c, "output_tokens"), 3)
 
 
+class LiveTimeTests(unittest.TestCase):
+    def test_spread_over_stamped_runs_with_the_rest_counted_apart(self):
+        """p1 300 s, p2 120 s, p3 60 s; p4 has no row; p5 lacks
+        reconciled_at; p6 reconciled before it was invoked. Over [60, 120,
+        300]: median the ceil(1.5) = 2nd, 120; p90 the ceil(2.7) = 3rd, 300."""
+        rows = {
+            ("h", "p1"): {"invoked_at": 1000, "reconciled_at": 1300},
+            ("h", "p2"): {"invoked_at": 0, "reconciled_at": 120.0},
+            ("h", "p3"): {"invoked_at": 40, "reconciled_at": 100},
+            ("h", "p5"): {"invoked_at": 40},
+            ("h", "p6"): {"invoked_at": 100, "reconciled_at": 40},
+        }
+        pairs = [pair(child(), child(), f"p{i}") for i in range(1, 7)]
+        got = tc.live_time(pairs, rows)
+        self.assertEqual((got.pairs, got.spread.n), (6, 3))
+        self.assertEqual((got.spread.median, got.spread.p90), (120.0, 300.0))
+        self.assertEqual(got.apart, {"run row not found": 1, "not stamped": 2})
+
+
+class GradingCostTests(unittest.TestCase):
+    @staticmethod
+    def usage(enrolled: int, *counts: Optional[int]) -> Dict[str, Any]:
+        return dict(zip(tc.GRADING_FIELDS, counts), enrolled=enrolled)
+
+    def test_each_pair_takes_an_equal_share_of_its_grading(self):
+        """g1 (2 enrolled): grader 9000/1000, matcher 2000/400 -> a share of
+        4500/500 and 1000/200 for each of its two pairs. g2 (1 enrolled):
+        grader 3000/300, matcher 0/0. Over the three known pairs: grader
+        input (4500 + 4500 + 3000) / 3 = 4000; input in total (5500 + 5500 +
+        3000) / 3 = 14000/3; output (700 + 700 + 300) / 3 = 1700/3. A pair
+        with no grading, and one whose grader count is unknown, are not
+        known."""
+        g1 = self.usage(2, 9000, 1000, 2000, 400)
+        g2 = self.usage(1, 3000, 300, 0, 0)
+        unknown = self.usage(1, None, 300, 0, 0)
+        got = tc.grading_cost([g1, g1, g2, None, unknown])
+        self.assertEqual((got.pairs, got.known), (5, 3))
+        self.assertEqual(got.means["grader_input_tokens"], 4000)
+        self.assertEqual(got.input, Fraction(14000, 3))
+        self.assertEqual(got.output, Fraction(1700, 3))
+
+    def test_no_known_pair_leaves_the_means_undefined(self):
+        got = tc.grading_cost([None, self.usage(0, 1, 1, 1, 1)])
+        self.assertEqual((got.pairs, got.known, got.input), (2, 0, None))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -109,7 +109,9 @@ working directory, an environment or a remote URL from its caller.
        "pair_keys": {reviewer: pair_key}, "source_contexts": {label:
        "diff"|"repo"|null}, "sources", "file", "line", "verdict", "issue",
        "recommended_fix", "rationale", "omitted_path", "base_matches_live",
-       "diff_no_output": [label], "graded_at": <iso>|null}
+       "diff_no_output": [label], "graded_at": <iso>|null,
+       "usage_attempt", "grader_input_tokens", "grader_output_tokens",
+       "matcher_input_tokens", "matcher_output_tokens"}
 
   A graded run whose grader returned no verdict objects gets one row with
   every verdict field null, so every dispatched run leaves at least one row.
@@ -131,8 +133,13 @@ working directory, an environment or a remote URL from its caller.
   packet; a label not listed carried its real `diff.out`, even when that
   holds no findings. The list is the same on every row of a grading and
   empty when every diff child left output. `graded_at` is when the grader
-  exited, and null on a missing or no-input row. Nothing inside a co-review
-  run reads R, `grade` included: it is the trial's half of the ledger
+  exited, and null on a missing or no-input row. The usage fields are the
+  same on every row one `grade` or `recover` appends: `usage_attempt` is a
+  fresh hex id per append, and each count is that attempt's total over its
+  started graders, or its matcher calls, input counting cached input, or
+  null when any of them reported no usage (grade.py's attempt_usage). A row
+  without them predates the fields, its usage unknown. Nothing inside a
+  co-review run reads R, `grade` included: it is the trial's half of the ledger
   firewall. Only the owner-run `audit`, `recover` and `purge` read it, and
   co-review-ledger-sync.py, which pushes it and the grading manifests,
   redacted through an allowlist (no `reason`, finding text, `file`, `line`

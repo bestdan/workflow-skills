@@ -4,9 +4,10 @@ functions over the reservation store's pairs.
 scripts/co-review-stats.py loads this file by path (its directory has a
 hyphen) as `trial_costs`, for its owner-run `--trial repo-access` report.
 Nothing inside a co-review run imports it, and nothing here reads a file, the
-network or the clock. The design is
+network or the clock: the caller passes in whatever was read. The design is
 dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md, "Outcomes" (elapsed
-time, token consumption) and "Analysis and safety look"; the issue is #1852.
+time, token consumption) and "Analysis and safety look"; the issues are #1852
+and #1877.
 
 ## Inputs
 
@@ -50,6 +51,25 @@ over partial coverage, and a report must say so. The within-pair difference
 (repo minus diff) and the per-pair reviewer total (diff plus repo) are over
 the pairs where both children's count is known; the difference's mean gets
 a pair-bootstrap interval.
+
+## Live co-review time
+
+The live run a pair was enrolled from is its ledger run row, keyed by the
+pair's (host, run_id) as waits.py's `read_run_rows` returns them. Its live
+time is `reconciled_at` minus `invoked_at`, co-review-record.py's run timing
+stamps. A pair whose row is not found, lacks either stamp, or has
+`reconciled_at` before `invoked_at` is counted apart; the median and p90 are
+over the rest.
+
+## Grading usage
+
+records.py's `grading_usage` gives, per grading, the grader's and the
+matcher's input (cached input included) and output tokens, each None when
+unknown, and the number of pairs the grading enrolled. A pair is charged an
+equal share of its grading's usage: the base run and the cross-reviewer
+matching serve every enrolled pair at once. Each mean is over the pairs whose
+grading's four counts are all known, out of the pairs given; it is kept apart
+from the reviewer's own tokens above.
 
 ## Intervals and percentiles
 
@@ -384,3 +404,96 @@ def token_summary(
             total=mean([d + r for d, r in both]),
         )
     return TokenSummary(len(pairs), arms, paired)
+
+
+# --- live co-review time ------------------------------------------------------
+
+RunKey = Tuple[str, str]  # host, run_id
+LIVE_APART = ("run row not found", "not stamped")
+
+
+@dataclass
+class LiveTime:
+    """Live co-review seconds, invocation to first reconciled report, over
+    `spread.n` of `pairs` enrolled pairs; `apart` counts the rest by reason
+    (module docstring, "Live co-review time")."""
+
+    pairs: int
+    spread: Spread
+    apart: Dict[str, int] = field(default_factory=dict)
+
+
+def live_time(
+    pairs: Sequence[Dict[str, Any]], rows: Dict[RunKey, Dict[str, Any]]
+) -> LiveTime:
+    apart = {k: 0 for k in LIVE_APART}
+    values: List[float] = []
+    for pair in pairs:
+        pk = pair.get("pair_key")
+        pk = pk if isinstance(pk, dict) else {}
+        host, run_id = pk.get("host"), pk.get("run_id")
+        row = (
+            rows.get((host, run_id))
+            if isinstance(host, str) and isinstance(run_id, str)
+            else None
+        )
+        if not isinstance(row, dict):
+            apart["run row not found"] += 1
+            continue
+        start, end = _seconds(row.get("invoked_at")), _seconds(row.get("reconciled_at"))
+        if start is None or end is None or end < start:
+            apart["not stamped"] += 1
+            continue
+        values.append(end - start)
+    return LiveTime(len(pairs), spread(values), apart)
+
+
+# --- grading usage ------------------------------------------------------------
+
+GRADING_FIELDS = (
+    "grader_input_tokens",
+    "grader_output_tokens",
+    "matcher_input_tokens",
+    "matcher_output_tokens",
+)
+
+
+@dataclass
+class GradingCost:
+    """Mean grading tokens per pair over `known` of `pairs` pairs: `input`
+    and `output` are grader plus matcher, `means` each of GRADING_FIELDS."""
+
+    pairs: int
+    known: int
+    input: Optional[Fraction]
+    output: Optional[Fraction]
+    means: Dict[str, Optional[Fraction]] = field(default_factory=dict)
+
+
+def grading_cost(usage: Sequence[Optional[Dict[str, Any]]]) -> GradingCost:
+    """`usage` holds, per enrolled pair, its grading's usage as records.py's
+    `grading_usage` gives it, or None when the pair has no single grading
+    (module docstring, "Grading usage")."""
+    shares: List[Dict[str, Fraction]] = []
+    for u in usage:
+        if not isinstance(u, dict):
+            continue
+        enrolled = _count(u.get("enrolled"))
+        counts = {name: _count(u.get(name)) for name in GRADING_FIELDS}
+        if not enrolled or any(v is None for v in counts.values()):
+            continue
+        shares.append(
+            {k: Fraction(v, enrolled) for k, v in counts.items() if v is not None}
+        )
+    means = {name: mean([s[name] for s in shares]) for name in GRADING_FIELDS}
+    return GradingCost(
+        pairs=len(usage),
+        known=len(shares),
+        input=mean(
+            [s["grader_input_tokens"] + s["matcher_input_tokens"] for s in shares]
+        ),
+        output=mean(
+            [s["grader_output_tokens"] + s["matcher_output_tokens"] for s in shares]
+        ),
+        means=means,
+    )

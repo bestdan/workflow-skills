@@ -26,13 +26,16 @@ such label of each rejected finding is reported on stderr as
 "findings[<i>]: source <label> is not in the mapping, finding not recorded".
 Every other validation failure stays all-or-nothing, including a mapping
 `context` outside "diff", "repo" or null and a malformed readiness field
-(`ready_at`, `ready_disposition`, `prereqs_ready_at`). The caller treats failure
+(`ready_at`, `ready_disposition`, `prereqs_ready_at`) or timing field
+(`invoked_at`, `reconciled_at`). The caller treats failure
 as non-fatal, so a torn write is worse than no write.
 
-Both additions are optional. A finding row gains `source_contexts` (agent name
+Every addition is optional. A finding row gains `source_contexts` (agent name
 -> context) only when a mapping entry for one of its sources carries `context`,
-and the readiness fields pass through on the run row as given, so a run without
-them writes exactly the rows it always did.
+and the readiness fields and the run's timing fields pass through on the run
+row as given, so a run without them writes exactly the rows it always did. The
+timing fields are epoch seconds on the coordinator's clock: `invoked_at` when
+the co-review run began, `reconciled_at` when its reconciler first returned.
 """
 
 from __future__ import annotations
@@ -118,7 +121,8 @@ def validate_run(run) -> dict:
     run.setdefault("host", os.environ.get("CO_REVIEW_HOST") or socket.gethostname())
     if not isinstance(run["host"], str) or not run["host"]:
         raise InputError("run: host must be a non-empty string")
-    check_timestamp(run.get("prereqs_ready_at"), "prereqs_ready_at")
+    for key in ("prereqs_ready_at", "invoked_at", "reconciled_at"):
+        check_timestamp(run.get(key), key)
     reviewers = run.get("reviewers", [])
     if not isinstance(reviewers, list):
         raise InputError("run: reviewers must be a list")
