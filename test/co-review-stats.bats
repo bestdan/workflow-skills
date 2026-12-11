@@ -80,7 +80,26 @@ paired_fixture() {
   # devin: 3 highs, only the first is unique. Claude has no findings, so the paired delta is undefined.
   assert_line --regexp '^devin +1 +3 +0\.0 +— \(n=1\) +0\.0 +0\.0 +3 +1 +3\.00 '
   # The two-source finding is a high for the bot too, but never unique.
-  assert_line --regexp '^bot:copilot +1 +1 +0\.0 +— \(n=1\) +0\.0 +0\.0 +1 +0 +1\.00 '
+  assert_line --regexp '^bot:copilot-pull-request-reviewer +1 +1 +0\.0 +— \(n=1\) +0\.0 +0\.0 +1 +0 +1\.00 '
+}
+
+@test "one GitHub bot recorded under several names is one row; the copilot CLI stays apart" {
+  rec_run h b1 $TS org/a 1 "[$(rev bot:copilot ran 1), $(rev copilot ran 1)]"
+  rec_run h b2 $TS org/a 1 "[$(rev bot:Copilot ran 1)]"
+  rec_run h b3 $TS org/a 1 "[$(rev copilot-bot ran 1)]"
+  rec_run h b4 $TS org/a 1 "[$(rev bot:copilot-pull-request-reviewer ran 1)]"
+  rec_finding h b1 '["bot:copilot"]' high
+  rec_finding h b2 '["bot:Copilot"]' high
+  rec_finding h b3 '["copilot-bot"]' wrong
+  rec_finding h b4 '["bot:copilot-pull-request-reviewer", "bot:Copilot"]' high
+  rec_finding h b1 '["copilot"]' high
+  stats
+  assert_success
+  assert_equal "$(printf '%s\n' "${lines[@]}" | grep -c '^bot:copilot-pull-request-reviewer ')" 1
+  refute_output --regexp '(^|\n)(bot:copilot|bot:Copilot|copilot-bot) '
+  # 4 dispatches, 4 findings (the two-name finding counts once), 3 high, 1 wrong.
+  assert_line --regexp '^bot:copilot-pull-request-reviewer +4 +4 +25\.0 '
+  assert_line --regexp '^copilot +1 +1 +0\.0 '
 }
 
 @test "an empty paired cohort prints a dash, not zero" {

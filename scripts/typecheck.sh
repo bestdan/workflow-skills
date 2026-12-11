@@ -131,6 +131,7 @@ CONSUMER_FILES=(
   scripts/grok-telemetry-gate.py
   scripts/coreview-reviewer-gate.py
   scripts/co-review-record.py
+  scripts/co-review-names.py
   scripts/co-review-stamp.py
   scripts/co-review-evidence.py
   scripts/co-review-status.py

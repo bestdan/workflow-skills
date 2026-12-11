@@ -42,12 +42,22 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import importlib.util
 import json
 import math
 import os
 import socket
 import sys
 from pathlib import Path
+
+# Loaded by path: the filename has a hyphen.
+_NAMES_SPEC = importlib.util.spec_from_file_location(
+    "co_review_names", Path(__file__).resolve().parent / "co-review-names.py"
+)
+assert _NAMES_SPEC is not None and _NAMES_SPEC.loader is not None
+_names = importlib.util.module_from_spec(_NAMES_SPEC)
+_NAMES_SPEC.loader.exec_module(_names)
+canonical_reviewer = _names.canonical_reviewer
 
 VERDICTS = {"high", "medium", "wrong", "not-applicable", "out-of-scope"}
 KINDS = {"agent", "human"}
@@ -82,6 +92,10 @@ def validate_mapping(mapping) -> dict:
             raise InputError(f"mapping: {label!r} needs kind 'agent' or 'human'")
         if ident["kind"] == "agent" and not ident.get("name"):
             raise InputError(f"mapping: agent {label!r} has no name")
+        # Written canonical, so a bot's aliases are one reviewer in the row and
+        # in the context-conflict check below.
+        if ident["kind"] == "agent":
+            ident["name"] = canonical_reviewer(ident["name"])
         if "context" not in ident:
             continue
         if ident["context"] not in CONTEXTS:
@@ -129,6 +143,8 @@ def validate_run(run) -> dict:
     for i, reviewer in enumerate(reviewers):
         if not isinstance(reviewer, dict):
             raise InputError(f"run: reviewers[{i}] must be an object")
+        if "name" in reviewer:
+            reviewer["name"] = canonical_reviewer(reviewer["name"])
         # Wall-clock seconds from dispatch to result; null when never dispatched.
         duration = reviewer.get("duration_s")
         if duration is not None and (
