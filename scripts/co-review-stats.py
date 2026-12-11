@@ -72,9 +72,10 @@ The repo-access trial's statistics live in co-review-trial/analysis.py, loaded
 here as `trial_analysis`, and its per-pair records are built by
 co-review-trial/records.py, loaded as `trial_records`; the wait replay is
 co-review-trial/waits.py, loaded as `trial_waits`, the cost outcomes are
-co-review-trial/costs.py, loaded as `trial_costs`, and the secondary outcomes
+co-review-trial/costs.py, loaded as `trial_costs`, the secondary outcomes
 and robustness checks are co-review-trial/sensitivity.py, loaded as
-`trial_sensitivity`.
+`trial_sensitivity`, and grader noise and the overlap of high findings are
+co-review-trial/descriptive.py, loaded as `trial_descriptive`.
 
 The trial report (owner-run; never from inside a review):
   uv run scripts/co-review-stats.py --trial repo-access [--reviewer codex|agy]
@@ -139,14 +140,31 @@ reviewer is reported separately, over every enrolled pair:
                them, and the sync drops the PR, so another host's runs need
                that host's own ledger. co-review-trial/sensitivity.py's
                docstring has the definitions.
+  descriptive  shown with the estimates; it never changes a grade. Grader
+               noise, labelled harness difference plus noise: over the
+               gradings of the reviewer's enrolled pairs, how often the base
+               run gave a finding the grade the live reconciler gave it, a
+               finding being its sources and location. Findings citing an
+               omitted path are left out and counted, as are human-only,
+               unmapped, ambiguous and unpartnered ones, and a grading whose
+               base packet was not the live input. Overlap: over the analysed
+               pairs, the high findings both instances found, and those only
+               the diff or only the repo instance found, matched by replaying
+               the matcher calls the grading recorded (no model call). Both
+               need file and line, which only the grading host keeps: its
+               rows file, its ledger, the live run's label mapping and the
+               grading's run dir. Gradings and pairs this host does not cover
+               are counted by reason. co-review-trial/descriptive.py's
+               docstring has the definitions.
 
 --safety-look prints only the one safety look at the first 50 enrolled
 pairs, and refuses (exit 1) for a reviewer while fewer than 50 pairs are
 enrolled or any of their children is non-terminal. Exit 2 when the store or a
-trial file cannot be read, or a ledger cannot be read once a replay is due:
-the ledgers are read only then. --trial-dir, --store-dir (a local copy of the
-store, pairs/<trial_version>/<reviewer>.jsonl) and --protocol override the
-inputs, for tests.
+trial file cannot be read, or a ledger or a host file the descriptive
+section reads cannot be read once a replay is due: those are read only then.
+--trial-dir, --store-dir (a local copy of the store,
+pairs/<trial_version>/<reviewer>.jsonl), --protocol, --rows-file,
+--record-dir and --runs-dir override the inputs, for tests.
 """
 
 from __future__ import annotations
@@ -191,6 +209,7 @@ trial_records = _trial_module("co_review_trial_records", "records.py")
 trial_waits = _trial_module("co_review_trial_waits", "waits.py")
 trial_costs = _trial_module("co_review_trial_costs", "costs.py")
 trial_sensitivity = _trial_module("co_review_trial_sensitivity", "sensitivity.py")
+trial_descriptive = _trial_module("co_review_trial_descriptive", "descriptive.py")
 TRIAL_PROTOCOLS = {
     "repo-access": Path(__file__).resolve().parent
     / "co-review-trial"
@@ -981,6 +1000,53 @@ def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[st
     return lines
 
 
+def _reasons(counts: Any) -> str:
+    return ", ".join(f"{why} {n}" for why, n in sorted(counts.items())) or "none"
+
+
+def render_descriptive(rec: Any, manifests: Dict[Any, Any], local: Any) -> List[str]:
+    """Grader noise and the overlap of high findings for one reviewer
+    (co-review-trial/descriptive.py's docstring has the definitions)."""
+    td = trial_descriptive
+    inputs, missed = td.noise_inputs(rec, manifests, local)
+    noise = td.grader_noise(inputs)
+    lines = [
+        "",
+        f"descriptive ({rec.reviewer}): grader noise and high-finding overlap; "
+        "neither changes a grade",
+        "  grader noise (harness difference plus noise): live grade versus "
+        "base-run grade of the same finding (sources and location)",
+        f"    gradings: {noise.gradings} covered on this host; not covered: "
+        f"{_reasons(missed)}; base packet not the live input: "
+        f"{noise.base_differs}, left out",
+        f"    same grade: {noise.agree} of {noise.compared} matched findings "
+        f"({share(noise.agreement)})",
+        f"    left out: {noise.omitted} citing an omitted path, "
+        f"{noise.human_only} human-only, {noise.unmapped} with an unmapped "
+        f"label, {noise.ambiguous} sharing an identity; unpartnered: "
+        f"{noise.base_only} base-only, {noise.live_only} live-only",
+    ]
+    if noise.disagreements:
+        lines.append(
+            "    different grade (live -> base): "
+            + ", ".join(
+                f"{a} -> {b} {n}" for (a, b), n in sorted(noise.disagreements.items())
+            )
+        )
+    items, left, missed = td.overlap_inputs(rec, manifests, local)
+    ov = td.overlap(items, left, missed)
+    lines += [
+        f"  overlap of high findings over the {ov.pairs} analysed pairs "
+        "(the grading's recorded matcher calls, replayed):",
+        f"    compared: {ov.compared} pair(s) ({ov.diff_highs} diff highs, "
+        f"{ov.repo_highs} repo highs); not compared: {_reasons(ov.not_compared)}; "
+        f"not covered: {_reasons(ov.not_covered)}",
+        f"    issues found by both instances: {ov.both}; by the diff instance "
+        f"only: {ov.diff_only}; by the repo instance only: {ov.repo_only}",
+    ]
+    return lines
+
+
 def render_safety(rec: Any, tv: str) -> Tuple[List[str], bool]:
     """(lines, refused)."""
     an = trial_analysis
@@ -1045,13 +1111,30 @@ def trial_main(args: argparse.Namespace) -> int:
             r for r in reviewers
             if type(targets.get(r)) is int and records[r].enrolled >= targets[r]
         }  # fmt: skip
-        # The ledgers feed only the replay, so they are read only when it shows.
-        run_rows = None
+        # The ledgers and this host's trial files feed only the sections shown
+        # with the estimates, so they are read only when those show.
+        run_rows = local = None
+        local_skipped = 0
         if due and not args.safety_look:
             try:
                 run_rows = trial_waits.read_run_rows(expand(ledgers))
             except (OSError, UnicodeDecodeError) as exc:
                 raise TrialInputError(f"ledger: {exc}")
+            td = trial_descriptive
+            rows_file = args.rows_file or td.rows_path()
+            try:
+                local, local_skipped = td.read_local(
+                    rows_file,
+                    expand(ledgers),
+                    args.record_dir or td.RECORD_DIR,
+                    args.runs_dir or td.runs_root(),
+                    proto["trial_version"],
+                )
+            except (OSError, UnicodeDecodeError) as exc:
+                raise TrialInputError(f"host files: {exc}")
+            manifests, _ = trial_records.index_manifests(
+                files.manifests, proto["trial_version"]
+            )
     except TrialInputError as exc:
         print(f"co-review-stats --trial: {exc}", file=sys.stderr)
         return 2
@@ -1085,6 +1168,8 @@ def trial_main(args: argparse.Namespace) -> int:
                     [usage.get(g) if g else None for g in rec.gradings],
                 )
                 lines += render_sensitivity(rec, run_rows.rows)
+                if local is not None:
+                    lines += render_descriptive(rec, manifests, local)
         out.extend(lines)
     out += [
         "",
@@ -1095,6 +1180,11 @@ def trial_main(args: argparse.Namespace) -> int:
         out.append(
             f"run rows: {len(run_rows.rows)} from {run_rows.files} ledger file(s) "
             f"in {where}, {run_rows.skipped} line(s) skipped."
+        )
+    if local is not None:
+        out.append(
+            f"rows file: {rows_file}, {local_skipped} line(s) skipped; the "
+            "descriptive section reads this host's files only."
         )
     print("\n".join(out))
     return 1 if refused else 0
@@ -1159,6 +1249,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--trial-dir", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--store-dir", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--protocol", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--rows-file", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--record-dir", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--runs-dir", type=Path, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.trial:
         return trial_main(args)
