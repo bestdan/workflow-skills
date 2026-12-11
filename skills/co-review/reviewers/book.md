@@ -15,8 +15,9 @@ apply to it.
 - **Not under** `--remote` (no local reviewers) or `--reviewer-set cheap-single` (exactly one CLI
   reviewer).
 - **Gate.** `coreview-reviewer-gate.py pre book` passes only when `the-book --version` exits 0.
-  A mise shim with no version set fails here, and the skip reason names it. It needs no network,
-  so run it sandboxed.
+  A mise shim with no version set fails here, and the skip reason names it. Unlike the CLI gates,
+  run it sandboxed: it needs no network, and a sandboxed probe tests the same environment the
+  subagent's own `the-book` calls run in.
 
 ## Dispatch
 
@@ -35,7 +36,9 @@ If the harness has no such agent type (a claude.ai zip ships no `agents/`), skip
 Time it as a host-managed child per
 [recording.md](../references/recording.md#timing-every-reviewer): write
 `date +%s > "$HOME/.claude/co-review-input/book.<run_id>.time"` before the launch and append a
-second stamp when it returns. Save its final message to
+second stamp when it returns. Under `--non-interactive`, stop waiting at the 15-minute bound,
+stop the background agent task if the harness allows it, and record `book` as timed-out. Save its
+final message to
 `$HOME/.claude/co-review-input/book.<run_id>.out` with the Write tool, then classify:
 
 ```bash
