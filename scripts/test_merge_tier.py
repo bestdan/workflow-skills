@@ -961,10 +961,55 @@ class AdditiveOnlyTests(TierHarness):
 
     def test_a_carriage_return_does_not_hide_a_removal(self):
         run = 'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1'
-        for sep in ("\r", "\v", "\f", "\x85", " "):
+        for sep in ("\r", "\v", "\f", "\x85", "\u2028"):
             with self.subTest(sep=repr(sep)):
                 head = RUNNER_BASE.replace(run, f"# {sep}{run}")
                 self.assert_human(self.run_registry(head, path=RUNNER), "of code")
+
+    def test_a_test_put_in_front_of_a_run_is_code(self):
+        # Each line before the run passes something on to the run's first
+        # test: a gate, a prefix, a pipe. A new first test would take it over.
+        first = 'python3 "$ROOT/scripts/test_co_review_trial_records.py" || rc=1'
+        new = 'python3 "$ROOT/scripts/test_new.py" || rc=1\n'
+        for before in ("true &&", "printf x |", "X=\x01 \\", "FOO=1\\\n# x \\"):
+            with self.subTest(before=before):
+                base = RUNNER_BASE.replace(first, f"{before}\n{first}")
+                head = base.replace(f"{before}\n", f"{before}\n{new}")
+                self.assert_human(
+                    self.run_registry(head, path=RUNNER, base=base), "of code"
+                )
+
+    def test_appending_to_a_run_after_a_gate_stays_additive(self):
+        last = 'python3 "$ROOT/scripts/test_co_review_trial_sensitivity.py" || rc=1'
+        base = RUNNER_BASE.replace("rc=0\n", "rc=0\ntrue &&\n")
+        head = base.replace(
+            last, last + '\npython3 "$ROOT/scripts/test_new.py" || rc=1'
+        )
+        self.assertEqual(
+            self.run_registry(head, path=RUNNER, base=base)["tier"], "auto"
+        )
+
+    def test_an_array_ends_its_entries_at_any_other_line(self):
+        for closing in ("  scripts/a.py \\\n)", "  scripts/a.py)"):
+            with self.subTest(closing=closing):
+                base = TYPECHECK_BASE.replace(
+                    "  scripts/co-review-snapshot.py\n)",
+                    "  scripts/co-review-snapshot.py\n" + closing,
+                )
+                head = base.replace(closing, closing + "\nexit 0")
+                self.assert_human(self.run_registry(head, base=base), "of code")
+
+    def test_whitespace_inside_a_code_line_counts(self):
+        base = TYPECHECK_BASE.replace("rc=0\n", 'rc=0\ngrep -q "a  b" x\n')
+        head = base.replace('"a  b"', '"a b"')
+        self.assert_human(self.run_registry(head, base=base), "became")
+
+    def test_a_file_with_a_heredoc_is_all_code(self):
+        base = RUNNER_BASE.replace("rc=0\n", "rc=0\ncat <<EOF\n# not a comment\nEOF\n")
+        head = base.replace(
+            'exit "$rc"', 'python3 "$ROOT/scripts/test_new.py" || rc=1\nexit "$rc"'
+        )
+        self.assert_human(self.run_registry(head, path=RUNNER, base=base), "of code")
 
     def test_every_exemption_word_marks_a_list(self):
         for word in (

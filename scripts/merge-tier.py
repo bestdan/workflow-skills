@@ -148,10 +148,9 @@ ARRAY_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=\((.*)\)$")
 # flag, and `[0]=a.py` overwrites an existing member.
 ENTRY_RE = re.compile(r"^[A-Za-z0-9_.*?\[][A-Za-z0-9_./*?\[\]-]*$")
 RUN_RE = re.compile(r'^(?:python3|bash|bats) "\$ROOT/([A-Za-z0-9_./-]+)" \|\| rc=1$')
+# Entries key for test invocations. Each run of consecutive ones is also one
+# code line, so moving one past an `exit` changes the code.
 RUNS = "test invocations"
-# One skeleton line per run of consecutive test invocations, so moving one past
-# an `exit` changes the code even though no entry changed.
-RUN_BLOCK = "<test invocations>"
 # Control characters and the non-ASCII characters str.split() takes for
 # whitespace; tab is the one control bash treats as a blank.
 ODD_CHAR_RE = re.compile(
@@ -397,37 +396,47 @@ def registry(text):
     """(code, entries) of a registry file read as shell.
 
     code is every line that is neither blank, a comment nor an entry, in order,
-    with whitespace collapsed; each array keeps its opening and closing lines
-    there, and a run of test invocations is one RUN_BLOCK line. entries maps a
-    list's name to a Counter of its entries. A second array of the same name,
-    and each run block after the first, gets its own `#N` key, so an entry
-    moved between two of them counts as removed from one; a new array or block
-    changes the code, so the numbering of the others never shifts on an
-    additive change. A `#!` first line is code: it chooses the interpreter.
-    Whitespace is collapsed everywhere, inside quotes too.
+    with only its leading and trailing blanks removed; each array keeps its
+    opening and closing lines there, and a run of test invocations is one line
+    naming the run's first file, so a test put in front of a run, where it could
+    take over what the line before passed on (`x &&`, `FOO=1 \\`), changes the
+    code. entries maps a list's name to a Counter of its entries. A second
+    array of the same name, and each run block after the first, gets its own
+    `#N` key, so an entry moved between two of them counts as removed from one;
+    a new array or block changes the code, so the numbering of the others never
+    shifts on an additive change. A `#!` first line is code: it chooses the
+    interpreter. Anything inside an array that is not a plain entry line ends
+    the entries of that array, and a file with a heredoc is all code: neither
+    is read the way bash reads it, so both fail closed. A string spanning lines
+    is not tracked.
     """
+    lines = text.split("\n")
+    # A heredoc body is not shell, and this reader cannot tell where one ends.
+    if any("<<" in raw and not raw.lstrip(" \t").startswith("#") for raw in lines):
+        return [raw for raw in lines], {}
     code: list = []
     entries: dict = {}
     seen: Counter = Counter()
     array = None
-    runs = RUNS
+    runs, block = RUNS, None
     continued = False
     # Lines end only at `\n`, as in bash: Python's splitlines() also breaks on
     # `\r`, `\v`, `\f` and others, so `# \r<run line>` would read as a comment
     # and an unchanged run line where bash sees a single comment.
-    for lineno, raw in enumerate(text.split("\n")):
+    for lineno, raw in enumerate(lines):
         # A line holding any other control or non-ASCII character is code, raw:
         # str.split() treats some of them as blanks, bash does not.
         if ODD_CHAR_RE.search(raw):
-            continued = False
+            continued, array = raw.endswith("\\"), None
             code.append(raw)
             continue
-        line = " ".join(raw.split())
+        line = raw.strip(" \t")
         # A line after a trailing backslash is part of the command it
-        # continues, so it is code, whatever it looks like on its own; so is a
-        # `#!` first line.
+        # continues, so it is code, whatever it looks like on its own, and it
+        # may continue in turn even when it starts with `#`; so is a `#!` first
+        # line.
         if (lineno == 0 and line.startswith("#!")) or continued:
-            continued = line.endswith("\\") and not line.startswith("#")
+            continued, array = line.endswith("\\"), None
             code.append(line or "<blank>")
             continue
         if not line or line.startswith("#"):
@@ -435,12 +444,10 @@ def registry(text):
         continued = line.endswith("\\")
         if array is not None:
             words = line.split()
-            if line == ")":
-                array = None
-                code.append(line)
-            elif all(ENTRY_RE.match(w) for w in words):
+            if all(ENTRY_RE.match(w) for w in words):
                 entries.setdefault(array, Counter()).update(words)
             else:
+                array = None
                 code.append(line)
             continue
         opened = ARRAY_OPEN_RE.match(line)
@@ -457,9 +464,10 @@ def registry(text):
             continue
         run = RUN_RE.match(line)
         if run:
-            if not code or code[-1] != RUN_BLOCK:
+            if not code or code[-1] is not block:
                 runs = _occurrence(RUNS, seen)
-                code.append(RUN_BLOCK)
+                block = f"<test invocations from {run.group(1)}>"
+                code.append(block)
             entries.setdefault(runs, Counter())[run.group(1)] += 1
             continue
         code.append(line)
