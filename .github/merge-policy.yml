@@ -54,9 +54,9 @@ always_human:
 # new module or test only adds an entry, which makes a check cover more, so it
 # keeps the PR's tier. Removing or moving an entry, growing an exemption list
 # (EXCLUDED_FROM_TYPECHECK), or changing any line of code outside the lists is
-# human: that is how a check quietly stops covering something. merge-tier.py
-# reads each file at the merge base and the head to tell which it is. A file
-# listed here must not also be in always_human, which would win.
+# human: that is how a check quietly stops covering something. land-pr.py
+# fetches each file at the merge base and the head, and merge-tier.py compares
+# them. A file listed here must not also be in always_human, which would win.
 additive_only:
   - scripts/typecheck.sh
   - scripts/test-co-review-trial.sh

@@ -276,6 +276,13 @@ def add_registry_texts(repo, base, head, files, policy_text):
     ).strip()
     if not evidence_mod.stamp.SHA_RE.match(merge_base):
         raise ReadError(f"compare {base}...{head[:7]}: no merge base")
+    # Once a PR is merged with a merge commit, its head is in the base, so the
+    # merge base is the head and every registry would compare equal to itself.
+    if merge_base == head:
+        raise ReadError(
+            f"compare {base}...{head[:7]}: the head is already in {base},"
+            " so its registry change cannot be read"
+        )
     for f in wanted:
         f["base_text"] = read_text_at(repo, f["path"], merge_base)
         f["head_text"] = read_text_at(repo, f["path"], head)

@@ -892,11 +892,64 @@ class AdditiveOnlyTests(TierHarness):
         self.assertEqual(result["notes"], [])
 
     def test_a_registry_outside_auto_still_needs_an_auto_glob(self):
-        policy = ADDITIVE_POLICY + "  - tools/registry.sh\n"
-        result = self.run_registry(
-            TYPECHECK_1888, path="tools/registry.sh", policy=policy
+        policy = ADDITIVE_POLICY.replace(
+            "  - scripts/test-co-review-trial.sh\n",
+            "  - scripts/test-co-review-trial.sh\n  - tools/registry.sh\n",
         )
-        self.assert_human(result, "tools/registry.sh matches no auto glob")
+        result = self.run_registry(
+            TYPECHECK_1888,
+            path="tools/registry.sh",
+            base=TYPECHECK_BASE,
+            policy=policy,
+        )
+        self.assertEqual(result["reasons"], ["tools/registry.sh matches no auto glob"])
+        # The registry itself was read and judged additive; only the path holds.
+        self.assertEqual(len(result["notes"]), 1, result)
+
+    def test_a_brace_expansion_is_code_not_an_entry(self):
+        head = TYPECHECK_BASE.replace(
+            "  scripts/co-review-snapshot.py\n",
+            "  scripts/co-review-snapshot.py\n  {--ignore-missing-imports,scripts/a.py}\n",
+        )
+        self.assert_human(
+            self.run_registry(head), "1 line of code outside its entry lists changed"
+        )
+
+    def test_a_changed_shebang_is_code(self):
+        head = TYPECHECK_1888.replace("#!/usr/bin/env bash", "#!/bin/true", 1)
+        self.assert_human(
+            self.run_registry(head),
+            "`#!/usr/bin/env bash` became `#!/bin/true`",
+        )
+
+    def test_a_lower_case_exemption_list_is_still_one(self):
+        base = TYPECHECK_BASE.replace("EXCLUDED_FROM_TYPECHECK", "excluded_files")
+        head = base.replace(
+            "  skills/analysis-pipeline/example/*.py\n",
+            "  skills/analysis-pipeline/example/*.py\n  scripts/x.py\n",
+        )
+        self.assert_human(
+            self.run_registry(head, base=base),
+            "added to excluded_files, a list that exempts",
+        )
+
+    def test_moving_a_test_between_run_blocks_is_human(self):
+        base = RUNNER_BASE.replace(
+            'exit "$rc"',
+            'exit "$rc"\npython3 "$ROOT/scripts/test_never_run.py" || rc=1',
+        )
+        head = base.replace(
+            'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1\n', ""
+        ).replace(
+            'python3 "$ROOT/scripts/test_never_run.py" || rc=1',
+            'python3 "$ROOT/scripts/test_never_run.py" || rc=1\n'
+            'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1',
+        )
+        self.assert_human(
+            self.run_registry(head, path=RUNNER, base=base),
+            f"{RUNNER}: 1 entry (scripts/test_co_review_trial_waits.py) removed"
+            " from test invocations",
+        )
 
     def test_texts_must_be_strings(self):
         facts = pr(files=[])
@@ -939,6 +992,15 @@ class RepoPolicyTests(unittest.TestCase):
         self.assertEqual(tier, "auto", reasons)
         self.assertEqual(len(notes), 1)
         facts["files"] = [registry_file(TYPECHECK, TYPECHECK_1888, TYPECHECK_BASE)]
+        self.assertEqual(tier_mod.classify(facts, self.policy, "on")[0], "human")
+
+    def test_the_test_runner_registers_additively(self):
+        facts = pr([], title="feat(scripts): add a test")
+        facts["files"] = [registry_file(RUNNER, RUNNER_BASE, RUNNER_1888)]
+        tier, reasons, notes = tier_mod.classify(facts, self.policy, "on")
+        self.assertEqual(tier, "auto", reasons)
+        self.assertEqual(len(notes), 1)
+        facts["files"] = [registry_file(RUNNER, RUNNER_1888, RUNNER_BASE)]
         self.assertEqual(tier_mod.classify(facts, self.policy, "on")[0], "human")
 
     def test_dated_records_are_auto_and_live_docs_human(self):

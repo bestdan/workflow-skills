@@ -308,8 +308,8 @@ reasons each shadow "would land: no" comment lists. In order of cost:
    `_validate`. An unknown key fails the parse, so a misspelt key cannot widen
    a tier by accident. `additive_only` (2026-12-11) is one: it lists registry
    files such as `scripts/typecheck.sh`, where registering a module or test only
-   adds an entry. `merge-tier.py` reads each at the merge base and the head and
-   keeps the tier when the change only adds entries; a removed entry, a grown
+   adds an entry. `land-pr.py` fetches each at the merge base and the head, and
+   `merge-tier.py` compares the two and keeps the tier when the change only adds entries; a removed entry, a grown
    exemption list or any change to the code around the lists is human, and the
    hold reason names the entries. The additions it allows are listed in the
    lander's comment, so a shadow reader can see what the rule let through.

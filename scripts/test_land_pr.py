@@ -97,6 +97,7 @@ class FakeGh:
         self.policies = {"main": POLICY, "feature": PERMISSIVE}
         # Other files' text by (path, ref), for additive_only registries.
         self.texts: dict = {}
+        self.merge_base = MERGE_BASE
         self.agent_land: Optional[str] = "on"
         self.statuses = {"co-review": "success"}
         self.status_page_2: List[dict] = []
@@ -210,7 +211,7 @@ class FakeGh:
             return 0, json.dumps([self.files]), ""
         if path.startswith(f"{base}/compare/"):
             assert path.endswith(f"main...{HEAD}"), path
-            return 0, MERGE_BASE + "\n", ""
+            return 0, self.merge_base + "\n", ""
         if path.startswith(f"{base}/contents/") and "merge-policy.yml" not in path:
             name, ref = path[len(f"{base}/contents/") :].split("?ref=", 1)
             if (name, ref) not in self.texts:
@@ -530,6 +531,13 @@ class LandTests(unittest.TestCase):
         self.assert_hold(
             f"tier not computed: gh repos/{REPO}/contents/{self.REGISTRY}?ref={HEAD} failed"
         )
+
+    def test_a_head_already_in_the_base_holds(self):
+        # After a merge-commit merge the merge base is the head itself, so the
+        # two texts would always compare equal.
+        self.use_registry(self.REGISTRY_BASE)
+        self.fake.merge_base = HEAD
+        self.assert_hold("the head is already in main")
 
     def test_a_file_outside_additive_only_reads_no_text(self):
         self.run_land()

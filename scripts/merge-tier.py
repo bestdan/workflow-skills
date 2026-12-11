@@ -141,15 +141,15 @@ EDIT_STATUSES = ("modified", "changed")
 ARRAY_OPEN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=\($")
 ARRAY_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=\((.*)\)$")
 # A literal path or glob. No `$`, quote, backtick, paren, `;`, `|`, `&`,
-# redirect or backslash, and no leading `-`, so it can be neither code nor a
-# flag handed to the checker.
-ENTRY_RE = re.compile(r"^[A-Za-z0-9_.*?\[{][A-Za-z0-9_./*?\[\]{},+@%:=-]*$")
+# redirect, backslash or brace, and no leading `-`, so it can be neither code
+# nor a flag handed to the checker: `{--flag,a.py}` brace-expands to a flag.
+ENTRY_RE = re.compile(r"^[A-Za-z0-9_.*?\[][A-Za-z0-9_./*?\[\]+@%:=-]*$")
 RUN_RE = re.compile(r'^(?:python3|bash|bats) "\$ROOT/([A-Za-z0-9_./-]+)" \|\| rc=1$')
 RUNS = "test invocations"
 # One skeleton line per run of consecutive test invocations, so moving one past
 # an `exit` changes the code even though no entry changed.
 RUN_BLOCK = "<test invocations>"
-EXEMPTION_LIST_RE = re.compile(r"EXCLUD|SKIP|IGNOR|DISABL|ALLOW")
+EXEMPTION_LIST_RE = re.compile(r"EXCLUD|SKIP|IGNOR|DISABL|ALLOW", re.IGNORECASE)
 SAMPLE = 3
 
 
@@ -383,13 +383,22 @@ def registry(text):
     code is every line that is neither blank, a comment nor an entry, in order,
     with whitespace collapsed; each array keeps its opening and closing lines
     there, and a run of test invocations is one RUN_BLOCK line. entries maps a
-    list's name to a Counter of its entries.
+    list's name to a Counter of its entries. A second array of the same name,
+    and each run block after the first, gets its own `#N` key, so an entry
+    moved between two of them counts as removed from one; a new array or block
+    changes the code, so the numbering of the others never shifts on an
+    additive change. A `#!` first line is code: it chooses the interpreter.
     """
     code: list = []
     entries: dict = {}
+    seen: Counter = Counter()
     array = None
-    for raw in text.splitlines():
+    runs = RUNS
+    for lineno, raw in enumerate(text.splitlines()):
         line = " ".join(raw.split())
+        if lineno == 0 and line.startswith("#!"):
+            code.append(line)
+            continue
         if not line or line.startswith("#"):
             continue
         if array is not None:
@@ -404,23 +413,31 @@ def registry(text):
             continue
         opened = ARRAY_OPEN_RE.match(line)
         if opened:
-            array = opened.group(1)
+            array = _occurrence(opened.group(1), seen)
             code.append(line)
             continue
         one_line = ARRAY_LINE_RE.match(line)
         if one_line and all(ENTRY_RE.match(w) for w in one_line.group(2).split()):
             name = one_line.group(1)
-            entries.setdefault(name, Counter()).update(one_line.group(2).split())
+            key = _occurrence(name, seen)
+            entries.setdefault(key, Counter()).update(one_line.group(2).split())
             code.append(f"{name}=(...)")
             continue
         run = RUN_RE.match(line)
         if run:
-            entries.setdefault(RUNS, Counter())[run.group(1)] += 1
             if not code or code[-1] != RUN_BLOCK:
+                runs = _occurrence(RUNS, seen)
                 code.append(RUN_BLOCK)
+            entries.setdefault(runs, Counter())[run.group(1)] += 1
             continue
         code.append(line)
     return code, entries
+
+
+def _occurrence(name, seen):
+    """`name` the first time it is seen, then `name #2`, `name #3`, ..."""
+    seen[name] += 1
+    return name if seen[name] == 1 else f"{name} #{seen[name]}"
 
 
 def _entries(items):
