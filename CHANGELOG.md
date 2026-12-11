@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.284.2] - 2026-12-11
+
+### Fixes
+
+- accept default-port Serve origins (#1830) (9d1d7887)
+
 ## [2.284.1] - 2026-12-11
 
 ### Fixes
