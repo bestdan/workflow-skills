@@ -820,10 +820,12 @@ def hover_card(
         _row(facts),
         _row(extra),
     ]
+    names = refs or {}
     if n["blockers"]:
-        names = [(refs or {}).get(b, b) for b in n["blockers"]]
-        rows.append(_row(["Blocked by: " + ", ".join(names)]))
-    rows.append(_row([f"Unlocks {n['unlocks']}"]))
+        blockers = ", ".join(names.get(b, b) for b in n["blockers"])
+        rows.append(_row([f"Blocked by: {blockers}"]))
+    rows.append(_row([_unlocks(n, names)]))
+    rows.append(_row([_place(n)]))
     rows += [_pr_row(pr) for pr in n.get("prs") or []]
     rows.append(_row(dates))
     if n["stub"]:
@@ -834,6 +836,33 @@ def hover_card(
         f'<div class="eg-hc" id="{_e(_card_id(key))}" data-for="{_e(key)}"'
         f' role="tooltip" hidden>{"".join(rows)}</div>'
     )
+
+
+def _unlocks(n: dict[str, Any], refs: dict[str, str]) -> str:
+    """The tasks this one directly unblocks, named as "Blocked by" names
+    them, and how many open tasks wait on it in all when the chain runs on."""
+    direct = n.get("unblocks") or []
+    if not direct:
+        return "Unlocks nothing"
+    text = "Unlocks: " + ", ".join(refs.get(k, k) for k in direct)
+    if n["unlocks"] > len(direct):
+        text += f" ({n['unlocks']} in all)"
+    return text
+
+
+def _row_label(r: int) -> str:
+    """What the graph calls row `r`, on its row headers and hover cards."""
+    return "Ready" if r == 0 else f"Depth {r}"
+
+
+def _place(n: dict[str, Any]) -> str:
+    """The row the task sits in, labelled as the graph labels it, and the
+    longest chain of tasks still below it."""
+    row = _row_label(n["row"])
+    below = n.get("below") or 0
+    if not below:
+        return f"Row: {row} · nothing below"
+    return f"Row: {row} · chain below: {below} deep"
 
 
 def _pr_row(pr: dict[str, Any]) -> str:
@@ -868,7 +897,7 @@ def svg(g: dict[str, Any], source: str) -> str:
     ]
     for r, row in enumerate(g["rows"]):
         y = plan.row_y[r] + NODE_H // 2
-        label = "Ready" if r == 0 else f"Depth {r}"
+        label = _row_label(r)
         parts.append(
             f'<text class="eg-row" x="8" y="{y}">{label}</text>'
             f'<text class="eg-row eg-n" x="8" y="{y + 14}">{len(row)}'

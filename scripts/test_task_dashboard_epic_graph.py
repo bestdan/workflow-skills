@@ -100,6 +100,35 @@ class Layering(unittest.TestCase):
         self.assertEqual(graph["chain_depth"], 4)
         self.assertEqual(nodes["E-1"]["unlocks"], 3)
 
+    def test_each_node_names_what_it_unblocks_and_the_chain_below(self):
+        keys = ["E-1", "E-2", "E-3", "E-4"]
+        edges = [*zip(keys, keys[1:]), ("E-1", "E-4"), ("X-1", "E-3")]
+        nodes = by_key(epic_graph.build([task(k) for k in keys], edges))
+        self.assertEqual(nodes["E-1"]["unblocks"], ["E-2", "E-4"])
+        self.assertEqual(nodes["X-1"]["unblocks"], ["E-3"])
+        self.assertEqual(nodes["E-4"]["unblocks"], [])
+        got = {k: nodes[k]["below"] for k in (*keys, "X-1")}
+        self.assertEqual(got, {"E-1": 3, "E-2": 2, "E-3": 1, "E-4": 0, "X-1": 2})
+
+    def test_hover_card_lists_unlocked_refs_and_the_tasks_row(self):
+        tasks = [task("J-1", ref="o/r#1"), task("J-2", ref="o/r#2"),
+                 task("J-3", ref="o/r#3"), task("J-4", ref="o/r#<4>")]  # fmt: skip
+        edges = [("J-1", "J-2"), ("J-1", "J-4"), ("J-2", "J-3")]
+        g = epic_graph.build(tasks, edges)
+        refs = {n["key"]: epic_graph_view._ref(n) for n in g["nodes"]}
+        nodes = by_key(g)
+
+        def card(key):
+            return epic_graph_view.hover_card(nodes[key], "epic", refs)
+
+        self.assertIn("Unlocks: o/r#2, o/r#&lt;4&gt; (3 in all)", card("J-1"))
+        self.assertIn("Row: Ready · chain below: 2 deep", card("J-1"))
+        self.assertIn("Unlocks: o/r#3<", card("J-2"))
+        self.assertIn("Row: Depth 1 · chain below: 1 deep", card("J-2"))
+        self.assertIn("Unlocks nothing", card("J-3"))
+        self.assertIn("Row: Depth 2 · nothing below", card("J-3"))
+        self.assertNotIn("<4>", card("J-1"))
+
     def test_corner_shows_unlocks_only_where_a_task_fans_out(self):
         tasks = [task("F-1", points=3), task("F-2", points=2), task("F-3"),
                  task("F-4")]  # fmt: skip
@@ -922,15 +951,19 @@ class Page(unittest.TestCase):
         card = page.split('id="eg-hc-T-2"')[1].split('<div class="eg-hc" ')[0]
         for want in ("T-2 · Task", "t2", "Pat &lt;Ex&gt;", "Medium", "3 points",
                      "Labels: x&amp;y", "Due 2026-12-10", "Blocked by: OUT-1, T-1",
-                     "Unlocks 0", "Created 2026-11-01 · Updated 2026-11-28",
+                     "Unlocks nothing", "Row: Depth 1 · nothing below",
+                     "Created 2026-11-01 · Updated 2026-11-28",
                      "Fix &lt;b&gt;this&lt;/b&gt; &amp; that"):  # fmt: skip
             self.assertIn(want, card)
         self.assertNotIn("<b>this", page)
         self.assertIn('aria-describedby="eg-hc-T-2"', page)
-        self.assertIn("Unlocks 1", page.split('id="eg-hc-T-1"')[1])
+        t1 = page.split('id="eg-hc-T-1"')[1].split('<div class="eg-hc" ')[0]
+        self.assertIn("Unlocks: T-2<", t1)
+        self.assertIn("Row: Ready · chain below: 1 deep", t1)
         stub = page.split('id="eg-hc-OUT-1"')[1].split('<div class="eg-hc" ')[0]
         self.assertIn("Outside this epic", stub)
         self.assertIn("Unassigned", stub)
+        self.assertIn("Unlocks: T-2<", stub)
         self.assertNotIn("<title>", page)
 
     def test_hover_card_is_wide_with_a_clipped_description(self):
