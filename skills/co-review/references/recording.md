@@ -171,7 +171,7 @@ files between the write and the call.
 
 - Your own review is `claude`.
 - A local CLI reviewer is its config name (`codex`, `agy`, `devin`, `copilot`,
-  `crush`, `grok`, or a custom agent's `name:`).
+  `crush`, `grok`, or a custom agent's `name:`). The `book` subagent is `book`.
 - A GitHub bot is `bot:<login>`, with any `[bot]` suffix dropped, so the review
   read and the inline-comment read give one name. A bot is a login ending
   `[bot]`, or `user.type` `Bot` in the API. The GitHub Copilot bot and the local

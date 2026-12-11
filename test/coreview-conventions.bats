@@ -217,6 +217,8 @@ dispatch() { run bash -c "cd \"$FIX\" && $1"; }
 
 @test "every reviewer's assembling cat carries <CONVENTIONS>" {
   for f in "$SKILL"/reviewers/*.md; do
+    # book is a bundled subagent with its own output contract; it assembles no <INPUT>.
+    [ "$(basename "$f")" = book.md ] && continue
     assert_doc_contains "$f" 'cat "<this skill dir>/review_prompt.md" <CONVENTIONS>'
   done
   assert_doc_contains "$SKILL/SKILL.md" 'scripts/coreview-conventions.sh'

@@ -82,6 +82,22 @@ class Gate(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("reason=agy is not on PATH", out)
 
+    def test_book_needs_a_working_the_book_cli(self) -> None:
+        rc, out = self.run_gate("pre", "book")
+        self.assertEqual(rc, 1)
+        self.assertIn("gate=cli-probe reason=the-book is not on PATH", out)
+
+        self.stub("the-book", "mise ERROR No version is set for shim: the-book", rc=1)
+        rc, out = self.run_gate("pre", "book")
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "reason=the-book --version exited 1: mise ERROR No version is set", out
+        )
+
+        self.stub("the-book", "2026.12.8")
+        rc, out = self.run_gate("pre", "book")
+        self.assertEqual((rc, out), (0, "GATE: pass agent=book gate=cli-probe"))
+
     def test_crush_version_must_match_the_whole_line(self) -> None:
         self.stub("crush", "crush version v0.105.0")
         self.assertEqual(self.run_gate("pre", "crush")[0], 0)
