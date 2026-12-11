@@ -121,13 +121,21 @@ class Layering(unittest.TestCase):
             {"a": "#1", "b": "#2", "c": "other#3", "d": "x/y#4", "e": "OUT-1"},
         )
 
+    def test_outside_blockers_do_not_choose_the_home_repo(self):
+        g = epic_graph.build([task("o/a#1", ref="o/a#1")],
+                             [("o/b#2", "o/a#1"), ("o/b#3", "o/a#1")])  # fmt: skip
+        self.assertEqual(
+            epic_graph_view.box_labels(g["nodes"]),
+            {"o/a#1": "#1", "o/b#2": "b#2", "o/b#3": "b#3"},
+        )
+
     def test_box_label_stays_clear_of_the_corner_badge(self):
         long = "owner/a-very-long-repository-name#700"
         tasks = [task("G-1", ref=long, points=3), task("G-2", ref="o/r#2"),
                  task("G-3", ref="o/r#3")]  # fmt: skip
         g = epic_graph.build(tasks, [("G-1", "G-2"), ("G-1", "G-3")])
         out = epic_graph_view.svg(g, "github")
-        found = re.search(r'class="eg-key"[^>]*>([^<]*)<', out)
+        found = re.search(r'data-key="G-1".*?class="eg-key"[^>]*>([^<]*)<', out)
         assert found is not None
         label = found.group(1)
         self.assertTrue(label.endswith("…"), label)
@@ -136,6 +144,19 @@ class Layering(unittest.TestCase):
         self.assertLessEqual(12 + len(label) * epic_graph_view.CHAR_W, w - 8 - badge)
         card = epic_graph_view.hover_card(by_key(g)["G-1"], "epic")
         self.assertIn(f'<div class="eg-hc-head">{long}', card)
+
+    def test_box_label_without_a_badge_fits_the_box(self):
+        outside = "someone/a-very-long-repository-name#5123"
+        g = epic_graph.build([task("H-2", ref="o/r#2")], [(outside, "H-2")])
+        self.assertEqual(epic_graph_view.corner(by_key(g)[outside]), [])
+        out = epic_graph_view.svg(g, "github")
+        key = re.escape(outside)
+        found = re.search(rf'data-key="{key}".*?class="eg-key"[^>]*>([^<]*)<', out)
+        assert found is not None
+        label = found.group(1)
+        self.assertTrue(label.endswith("…"), label)
+        w = epic_graph_view.layout(g).pos[outside][2]
+        self.assertLessEqual(12 + len(label) * epic_graph_view.CHAR_W, w - 8)
 
     def test_fan_in_sits_below_its_deepest_blocker(self):
         tasks = [task(k) for k in ("A-1", "A-2", "A-3", "A-4")]
