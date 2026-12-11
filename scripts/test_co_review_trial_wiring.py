@@ -9,12 +9,9 @@ is loaded on every co-review run, by every installed user, and nearly none of
 them are enrolled, so each hook only names the driver subcommand its step
 calls and links the reference. This test holds that wiring: each hook names
 its subcommand, neither the hooks nor the reference spell out a primitive the
-driver now runs, the appendix template matches what `appendix` renders, and
-SKILL.md stays under a line ceiling.
-
-MAX_SKILL_LINES counts the whole file, frontmatter included. To raise it,
-edit the constant in the same PR as the growth and give the reason in the PR
-body.
+driver now runs, and the appendix template matches what `appendix` renders.
+SKILL.md's size is held by its byte budget in scripts/validate.py
+(CO_REVIEW_MAX_BYTES), tested in scripts/test-validate.sh.
 """
 
 import importlib.util
@@ -30,8 +27,6 @@ REFERENCE = SKILL_DIR / "references" / "repo-access-trial.md"
 TEMPLATE = SKILL_DIR / "references" / "output-template.md"
 DRIVER = ROOT / "scripts" / "co-review-trial" / "driver.py"
 LINK = "](references/repo-access-trial.md)"
-
-MAX_SKILL_LINES = 486
 
 # What the driver runs itself. Naming any of these as a step to take puts the
 # deterministic sequence back in prose.
@@ -162,15 +157,6 @@ class TrialWiringTests(unittest.TestCase):
             self.assertIn(piece, body)
         extra = rendered["extra_time"]
         self.assertIn(extra.replace("3s", "<N>s"), body)
-
-    def test_skill_md_is_under_its_line_ceiling(self):
-        count = len(skill_lines())
-        self.assertLessEqual(
-            count,
-            MAX_SKILL_LINES,
-            f"SKILL.md is {count} lines, over {MAX_SKILL_LINES}; move detail to "
-            "a reference, or raise MAX_SKILL_LINES in this PR and say why",
-        )
 
 
 if __name__ == "__main__":
