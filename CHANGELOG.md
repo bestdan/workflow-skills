@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.283.0] - 2026-12-11
+
+### Features
+
+- put heavy blockers on the left of the blocking graph [N/A] (#1879) (34d77ac3)
+
 ## [2.282.0] - 2026-12-10
 
 ### Features
