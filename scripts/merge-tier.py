@@ -62,8 +62,10 @@ or glob that does not start with `-`, so a flag or a `$(...)` is code. Every
 other line that is not blank or a comment is code. The change is additive when
 the code is the same at both ends, in the same order, and each list only
 gains entries. Comment-only changes are allowed. A list whose name says it
-exempts (EXCLUD, SKIP, IGNOR, DISABL, ALLOW) weakens a check when it grows, so
-an entry added to one is human. Each allowed file is reported in `notes`, so
+exempts (see EXEMPTION_LIST_RE) weakens a check when it grows, so an entry
+added to one is human. Lines end only at a newline, as in bash; a line after a
+trailing backslash, or one holding a control or non-ASCII blank character, is
+code. Each allowed file is reported in `notes`, so
 the log shows what the rule let through.
 
 `--forecast` tiers a task before any PR exists, from `{"paths": ["..."]}`: the
@@ -150,6 +152,12 @@ RUNS = "test invocations"
 # One skeleton line per run of consecutive test invocations, so moving one past
 # an `exit` changes the code even though no entry changed.
 RUN_BLOCK = "<test invocations>"
+# Control characters and the non-ASCII characters str.split() takes for
+# whitespace; tab is the one control bash treats as a blank.
+ODD_CHAR_RE = re.compile(
+    "[\\x00-\\x08\\x0b-\\x1f\\x7f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029"
+    "\\u202f\\u205f\\u3000\\ufeff]"
+)
 # Best effort: a list is read as an exemption list only by its name, so a new
 # one must be named to match, or its growth would keep the tier. A new list is
 # a code change, so adding one is human and gets that look.
@@ -404,19 +412,27 @@ def registry(text):
     array = None
     runs = RUNS
     continued = False
-    for lineno, raw in enumerate(text.splitlines()):
-        line = " ".join(raw.split())
-        # A blank or `#` line after a trailing backslash ends the command it
-        # continued, so there it is code; so is a `#!` first line.
-        if (lineno == 0 and line.startswith("#!")) or (
-            continued and (not line or line.startswith("#"))
-        ):
+    # Lines end only at `\n`, as in bash: Python's splitlines() also breaks on
+    # `\r`, `\v`, `\f` and others, so `# \r<run line>` would read as a comment
+    # and an unchanged run line where bash sees a single comment.
+    for lineno, raw in enumerate(text.split("\n")):
+        # A line holding any other control or non-ASCII character is code, raw:
+        # str.split() treats some of them as blanks, bash does not.
+        if ODD_CHAR_RE.search(raw):
             continued = False
+            code.append(raw)
+            continue
+        line = " ".join(raw.split())
+        # A line after a trailing backslash is part of the command it
+        # continues, so it is code, whatever it looks like on its own; so is a
+        # `#!` first line.
+        if (lineno == 0 and line.startswith("#!")) or continued:
+            continued = line.endswith("\\") and not line.startswith("#")
             code.append(line or "<blank>")
             continue
-        continued = raw.rstrip().endswith("\\")
         if not line or line.startswith("#"):
             continue
+        continued = line.endswith("\\")
         if array is not None:
             words = line.split()
             if line == ")":

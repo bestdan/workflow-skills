@@ -936,6 +936,66 @@ class AdditiveOnlyTests(TierHarness):
         )
         head = base.replace("--strict \\\n", "--strict \\\n# split\n")
         self.assert_human(self.run_registry(head, base=base), "`+ # split`")
+        head = base.replace("--strict \\\n", "--strict \\\n\n")
+        self.assert_human(self.run_registry(head, base=base), "`+ <blank>`")
+
+    def test_a_line_continued_from_a_prefix_is_code(self):
+        # `FOO=1 \` applies to the line after it, so a test inserted there
+        # takes the prefix from the test that had it.
+        prefixed = (
+            'FOO=1 \\\npython3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1'
+        )
+        base = RUNNER_BASE.replace(
+            'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1', prefixed
+        )
+        head = base.replace(
+            "FOO=1 \\\n", 'FOO=1 \\\npython3 "$ROOT/scripts/test_new.py" || rc=1\n'
+        )
+        self.assert_human(self.run_registry(head, path=RUNNER, base=base), "of code")
+        array_base = TYPECHECK_BASE.replace(
+            "STRICT_FILES=(scripts/research-spike.py)",
+            "X=1 \\\nSTRICT_FILES=(scripts/research-spike.py)",
+        )
+        array_head = array_base.replace("research-spike.py)", "research-spike.py b.py)")
+        self.assert_human(self.run_registry(array_head, base=array_base), "of code")
+
+    def test_a_carriage_return_does_not_hide_a_removal(self):
+        run = 'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1'
+        for sep in ("\r", "\v", "\f", "\x85", " "):
+            with self.subTest(sep=repr(sep)):
+                head = RUNNER_BASE.replace(run, f"# {sep}{run}")
+                self.assert_human(self.run_registry(head, path=RUNNER), "of code")
+
+    def test_every_exemption_word_marks_a_list(self):
+        for word in (
+            "EXEMPT",
+            "OMIT",
+            "EXCEPT",
+            "WAIVE",
+            "SUPPRESS",
+            "BYPASS",
+            "KNOWN_FAIL",
+        ):
+            with self.subTest(word=word):
+                name = f"{word}_FILES"
+                base = TYPECHECK_BASE.replace("EXCLUDED_FROM_TYPECHECK", name)
+                head = base.replace(
+                    "  skills/analysis-pipeline/example/*.py\n",
+                    "  skills/analysis-pipeline/example/*.py\n  scripts/x.py\n",
+                )
+                self.assert_human(
+                    self.run_registry(head, base=base),
+                    f"added to {name}, a list that exempts",
+                )
+
+    def test_a_comment_ending_in_a_backslash_continues_nothing(self):
+        base = TYPECHECK_1888.replace(
+            "# co-review-trial/waits.py", "# note \\\n# co-review-trial/waits.py"
+        )
+        head = base.replace(
+            "# co-review-trial/waits.py", "# co-review-trial/waits.py, reworded"
+        )
+        self.assertEqual(self.run_registry(head, base=base)["tier"], "auto")
 
     def test_a_changed_shebang_is_code(self):
         head = TYPECHECK_1888.replace("#!/usr/bin/env bash", "#!/bin/true", 1)
