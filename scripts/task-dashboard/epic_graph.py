@@ -93,6 +93,9 @@ def build(
     for s in stubs:
         row[s] = max(0, min(depth[d] for d in succs[s]) - 1)
     unlocks = {k: _descendants(k, all_succs, open_tasks) for k in row}
+    below: dict[str, int] = {}
+    for key in sorted(row):
+        _longest(key, succs, below)
     weight = {k: (unlocks[k], len(all_succs.get(k, []))) for k in row}
     rows, lanes, via = _order_rows(row, dag, weight)
 
@@ -119,6 +122,8 @@ def build(
                     "unlocks": unlocks[key],
                     "blocks": len(all_succs.get(key, [])),
                     "blockers": blockers_of.get(key, []),
+                    "unblocks": all_succs.get(key, []),
+                    "below": below[key],
                     **{f: src.get(f) for f in CARD_FIELDS},
                 }
             )
