@@ -1004,6 +1004,26 @@ class AdditiveOnlyTests(TierHarness):
         head = base.replace('"a  b"', '"a b"')
         self.assert_human(self.run_registry(head, base=base), "became")
 
+    def test_whitespace_that_changes_a_continuation_counts(self):
+        cont = 'uvx mypy --strict \\\n  "${STRICT_FILES[@]}" || rc=1'
+        base = TYPECHECK_BASE.replace(
+            'uvx mypy --strict "${STRICT_FILES[@]}" || rc=1', cont
+        )
+        # `\ ` with a space after it continues nothing in bash.
+        head = base.replace("--strict \\\n", "--strict \\ \n")
+        self.assert_human(self.run_registry(head, base=base), "whitespace in")
+        # The indent of a continued line is inside the joined command.
+        joined = base.replace("--strict \\\n", "--strict\\\n")
+        unindented = joined.replace('\n  "${STRICT', '\n"${STRICT')
+        self.assert_human(self.run_registry(unindented, base=joined), "whitespace in")
+
+    def test_a_heredoc_split_by_a_continuation_is_still_one(self):
+        base = RUNNER_BASE.replace("rc=0\n", "rc=0\ncat <\\\n<EOF\nx\nEOF\n")
+        head = base.replace(
+            'exit "$rc"', 'python3 "$ROOT/scripts/test_new.py" || rc=1\nexit "$rc"'
+        )
+        self.assert_human(self.run_registry(head, path=RUNNER, base=base), "of code")
+
     def test_a_file_with_a_heredoc_is_all_code(self):
         base = RUNNER_BASE.replace("rc=0\n", "rc=0\ncat <<EOF\n# not a comment\nEOF\n")
         head = base.replace(

@@ -395,8 +395,8 @@ def is_additive(path, policy):
 def registry(text):
     """(code, entries) of a registry file read as shell.
 
-    code is every line that is neither blank, a comment nor an entry, in order,
-    with only its leading and trailing blanks removed; each array keeps its
+    code is every line that is neither blank, a comment nor an entry, in order
+    and exactly as written, so a whitespace change to code counts; each array keeps its
     opening and closing lines there, and a run of test invocations is one line
     naming the run's first file, so a test put in front of a run, where it could
     take over what the line before passed on (`x &&`, `FOO=1 \\`), changes the
@@ -406,14 +406,16 @@ def registry(text):
     a new array or block changes the code, so the numbering of the others never
     shifts on an additive change. A `#!` first line is code: it chooses the
     interpreter. Anything inside an array that is not a plain entry line ends
-    the entries of that array, and a file with a heredoc is all code: neither
-    is read the way bash reads it, so both fail closed. A string spanning lines
-    is not tracked.
+    the entries of that array, and a file with `<<` anywhere, comments too, is
+    all code: neither is read the way bash reads it, so both fail closed. A
+    string spanning lines is not tracked. A test added in front of a run's
+    first test is held for the same reason, so a new test goes after one.
     """
     lines = text.split("\n")
     # A heredoc body is not shell, and this reader cannot tell where one ends.
-    if any("<<" in raw and not raw.lstrip(" \t").startswith("#") for raw in lines):
-        return [raw for raw in lines], {}
+    # Bash joins a backslash-newline first, so `<\` then `<EOF` is one too.
+    if "<<" in text.replace("\\\n", ""):
+        return list(lines), {}
     code: list = []
     entries: dict = {}
     seen: Counter = Counter()
@@ -436,24 +438,25 @@ def registry(text):
         # may continue in turn even when it starts with `#`; so is a `#!` first
         # line.
         if (lineno == 0 and line.startswith("#!")) or continued:
-            continued, array = line.endswith("\\"), None
-            code.append(line or "<blank>")
+            continued, array = raw.endswith("\\"), None
+            code.append(raw or "<blank>")
             continue
         if not line or line.startswith("#"):
             continue
-        continued = line.endswith("\\")
+        # Only a backslash that is the last byte continues: `\\ ` does not.
+        continued = raw.endswith("\\")
         if array is not None:
             words = line.split()
             if all(ENTRY_RE.match(w) for w in words):
                 entries.setdefault(array, Counter()).update(words)
             else:
                 array = None
-                code.append(line)
+                code.append(raw)
             continue
         opened = ARRAY_OPEN_RE.match(line)
         if opened:
             array = _occurrence(opened.group(1), seen)
-            code.append(line)
+            code.append(raw)
             continue
         one_line = ARRAY_LINE_RE.match(line)
         if one_line and all(ENTRY_RE.match(w) for w in one_line.group(2).split()):
@@ -470,7 +473,7 @@ def registry(text):
                 code.append(block)
             entries.setdefault(runs, Counter())[run.group(1)] += 1
             continue
-        code.append(line)
+        code.append(raw)
     return code, entries
 
 
@@ -494,10 +497,18 @@ def _code_change(before, after):
         if op == "equal":
             continue
         changed += max(a2 - a1, b2 - b1)
+        # Lines compare as written; they are shown without their indent.
         if first is None and op == "replace":
-            first = f"`{before[a1]}` became `{after[b1]}`"
+            old, new = before[a1].strip(), after[b1].strip()
+            first = (
+                f"`{old}` became `{new}`" if old != new else f"whitespace in `{new}`"
+            )
         elif first is None:
-            first = f"`+ {after[b1]}`" if op == "insert" else f"`- {before[a1]}`"
+            first = (
+                f"`+ {after[b1].strip()}`"
+                if op == "insert"
+                else f"`- {before[a1].strip()}`"
+            )
     lines = "line" if changed == 1 else "lines"
     return f"{changed} {lines} of code outside its entry lists changed (first: {first})"
 

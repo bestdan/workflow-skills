@@ -52,7 +52,8 @@ always_human:
 
 # Registries: files whose job is to list what a check covers. Registering a
 # new module or test only adds an entry, which makes a check cover more, so it
-# keeps the PR's tier. Removing or moving an entry, growing an exemption list
+# keeps the PR's tier. A new test goes after an existing one in its run: one
+# put first could take over what the line before passes on, so that is human. Removing or moving an entry, growing an exemption list
 # (EXCLUDED_FROM_TYPECHECK), or changing any line of code outside the lists is
 # human: that is how a check quietly stops covering something. land-pr.py
 # fetches each file at the merge base and the head, and merge-tier.py compares
