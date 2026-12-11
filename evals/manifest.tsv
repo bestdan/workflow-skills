@@ -24,3 +24,4 @@ task-dashboard	prompts/task-dashboard.txt	6
 task-dashboard	prompts/task-dashboard-clean.txt	6
 task-dashboard	prompts/task-dashboard-items.txt	6
 task-dashboard	prompts/task-dashboard-prioritize.txt	6
+vet-new-work	prompts/vet-new-work.txt	6
