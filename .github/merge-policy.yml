@@ -43,12 +43,23 @@ always_human:
   - scripts/co-review-stamp.py
   # The gate scripts/** relies on: a PR that edits them could make "checks
   # green" vacuous, so they are human even though they sit under scripts/**.
+  # scripts/typecheck.sh is gate too, but under additive_only below.
   - scripts/check.sh
   - scripts/ci-docs-only.sh
-  - scripts/typecheck.sh
   - scripts/lint-*.sh
   - scripts/validate.py
   - scripts/validate.py.lock
+
+# Registries: files whose job is to list what a check covers. Registering a
+# new module or test only adds an entry, which makes a check cover more, so it
+# keeps the PR's tier. Removing or moving an entry, growing an exemption list
+# (EXCLUDED_FROM_TYPECHECK), or changing any line of code outside the lists is
+# human: that is how a check quietly stops covering something. merge-tier.py
+# reads each file at the merge base and the head to tell which it is. A file
+# listed here must not also be in always_human, which would win.
+additive_only:
+  - scripts/typecheck.sh
+  - scripts/test-co-review-trial.sh
 
 size_cap: 300
 

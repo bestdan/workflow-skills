@@ -20,7 +20,9 @@ Usage:
                "status": "...", "previous_path": "..."}, ...],
    "title": "...", "body": "...", "labels": ["...", ...]}
 `status` is required and `previous_path` optional; they are GitHub REST's
-`status` and `previous_filename` from `pulls/<n>/files`. A missing or unknown
+`status` and `previous_filename` from `pulls/<n>/files`. A file matching
+`additive_only` also needs `base_text` and `head_text`, its contents at the
+merge base and at the head; without them it is human. A missing or unknown
 `status` makes the input invalid, because a file the caller did not describe
 could be a rename. The path rules check a renamed or copied file under both its
 paths, so a move out of an always-human path stays human, and a `renamed` or
@@ -31,6 +33,14 @@ the PR's base branch, never from its head. It must use the YAML subset
 `load_policy` accepts; anything outside it fails closed. Keys:
   auto:          path globs a PR may touch and stay `auto`
   always_human:  path globs that force `human`, whatever `auto` says
+  additive_only: path globs of registry files, such as the list of files a
+                 check covers, where adding an entry is safe and removing one
+                 is not. A modified file here keeps its tier when the change
+                 only adds entries; removing an entry, adding one to an
+                 exemption list, or changing any line outside its entry lists
+                 is `human`, as is adding, deleting or moving the file itself.
+                 `always_human` wins over it. The caller supplies the file's
+                 text at the merge base and the head; see ADDITIVE ONLY below
   size_cap:      most changed lines (additions + deletions) for `auto`; default 300
   uncapped_additions:
                  path globs whose added lines do not count toward size_cap,
@@ -44,6 +54,18 @@ the PR's base branch, never from its head. It must use the YAML subset
 
 Globs: `**` matches across directories, `*` and `?` within one path segment.
 
+ADDITIVE ONLY. A registry file is read as shell. Its entries are the members of
+its arrays (`NAME=(a b)`, or `NAME=(` with one member per line up to `)`) and
+its test invocations (`python3 "$ROOT/scripts/test_x.py" || rc=1`, also with
+`bash` or `bats`). A member counts as an entry only when it is a literal path
+or glob that does not start with `-`, so a flag or a `$(...)` is code. Every
+other line that is not blank or a comment is code. The change is additive when
+the code is the same at both ends, in the same order, and each list only
+gains entries. Comment-only changes are allowed. A list whose name says it
+exempts (EXCLUD, SKIP, IGNOR, DISABL, ALLOW) weakens a check when it grows, so
+an entry added to one is human. Each allowed file is reported in `notes`, so
+the log shows what the rule let through.
+
 `--forecast` tiers a task before any PR exists, from `{"paths": ["..."]}`: the
 paths the task is expected to change. A task has no line counts, no Conventional
 Commit title and no labels, so only the path rules run: SELF_PATHS,
@@ -53,7 +75,8 @@ AGENT_LAND and `repo_rules` are skipped. Each path is normalized first
 empty path list is `human`. The lander re-tiers the real PR at merge, so a
 forecast only says where the owner's review would be needed.
 
-Output: one JSON object `{"tier": ..., "reasons": [...]}` on stdout, then a
+Output: one JSON object `{"tier": ..., "reasons": [...], "notes": [...]}`
+on stdout, where `notes` lists the additive_only changes allowed, then a
 final `TIER: auto|human` line. Exit 0 for any verdict, `human` included. Any
 input or policy error is a `human` verdict, never a crash: a missing,
 unreadable or malformed policy gives the reason `policy invalid: <detail>`.
@@ -63,10 +86,12 @@ A usage error exits 2.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import posixpath
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 DEFAULT_SIZE_CAP = 300
@@ -88,6 +113,7 @@ RELEASING_TYPES = ("feat", "fix", "perf")
 POLICY_KEYS = (
     "auto",
     "always_human",
+    "additive_only",
     "size_cap",
     "uncapped_additions",
     "allowed_types",
@@ -97,6 +123,7 @@ POLICY_KEYS = (
 LIST_KEYS = (
     "auto",
     "always_human",
+    "additive_only",
     "uncapped_additions",
     "allowed_types",
     "repo_rules",
@@ -108,6 +135,22 @@ FORECAST = "forecast:"
 MOVE_STATUSES = ("renamed", "copied")
 # GitHub's file statuses, REST spelling; GraphQL's upper-case ones are accepted.
 FILE_STATUSES = ("added", "removed", "modified", "changed", "unchanged", *MOVE_STATUSES)
+# The statuses an additive_only file may have and keep its tier.
+EDIT_STATUSES = ("modified", "changed")
+# Registry parsing, for additive_only files.
+ARRAY_OPEN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=\($")
+ARRAY_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=\((.*)\)$")
+# A literal path or glob. No `$`, quote, backtick, paren, `;`, `|`, `&`,
+# redirect or backslash, and no leading `-`, so it can be neither code nor a
+# flag handed to the checker.
+ENTRY_RE = re.compile(r"^[A-Za-z0-9_.*?\[{][A-Za-z0-9_./*?\[\]{},+@%:=-]*$")
+RUN_RE = re.compile(r'^(?:python3|bash|bats) "\$ROOT/([A-Za-z0-9_./-]+)" \|\| rc=1$')
+RUNS = "test invocations"
+# One skeleton line per run of consecutive test invocations, so moving one past
+# an `exit` changes the code even though no entry changed.
+RUN_BLOCK = "<test invocations>"
+EXEMPTION_LIST_RE = re.compile(r"EXCLUD|SKIP|IGNOR|DISABL|ALLOW")
+SAMPLE = 3
 
 
 class PolicyError(Exception):
@@ -133,15 +176,19 @@ def _strip_comment(line):
 
 
 def load_policy(path):
-    """Parse the policy subset: `key: scalar`, `key: [a, b]`, and `key:`
-    followed by `  - item` lines. Anything else raises PolicyError."""
+    """Parse the policy file at `path`; see parse_policy."""
     try:
         text = Path(path).read_text()
     except OSError as exc:
         raise PolicyError(f"cannot read {path}: {exc.strerror or exc}") from exc
     except UnicodeDecodeError as exc:
         raise PolicyError(f"cannot decode {path}: {exc}") from exc
+    return parse_policy(text)
 
+
+def parse_policy(text):
+    """Parse the policy subset: `key: scalar`, `key: [a, b]`, and `key:`
+    followed by `  - item` lines. Anything else raises PolicyError."""
     raw: dict = {}
     current = None
     for lineno, line in enumerate(text.splitlines(), start=1):
@@ -282,9 +329,13 @@ def load_pr(source):
             and _count(f.get("additions"))
             and _count(f.get("deletions"))
             and isinstance(f.get("previous_path", ""), str)
+            and isinstance(f.get("base_text", ""), str)
+            and isinstance(f.get("head_text", ""), str)
         ):
             raise ValueError(
-                "each file needs a string `path` and non-negative integer `additions`/`deletions`"
+                "each file needs a string `path` and non-negative integer"
+                " `additions`/`deletions`; `previous_path`, `base_text` and"
+                " `head_text` are strings when given"
             )
         status = f.get("status")
         if not (isinstance(status, str) and status.lower() in FILE_STATUSES):
@@ -315,6 +366,127 @@ def _path_reason(path, policy):
     if not matches(path, policy["auto"]):
         return f"{path} matches no auto glob"
     return None
+
+
+def is_additive(path, policy):
+    """Whether a path is judged by its diff rather than by its path alone."""
+    return (
+        path not in SELF_PATHS
+        and matches(path, policy["additive_only"])
+        and not matches(path, policy["always_human"])
+    )
+
+
+def registry(text):
+    """(code, entries) of a registry file read as shell.
+
+    code is every line that is neither blank, a comment nor an entry, in order,
+    with whitespace collapsed; each array keeps its opening and closing lines
+    there, and a run of test invocations is one RUN_BLOCK line. entries maps a
+    list's name to a Counter of its entries.
+    """
+    code: list = []
+    entries: dict = {}
+    array = None
+    for raw in text.splitlines():
+        line = " ".join(raw.split())
+        if not line or line.startswith("#"):
+            continue
+        if array is not None:
+            words = line.split()
+            if line == ")":
+                array = None
+                code.append(line)
+            elif all(ENTRY_RE.match(w) for w in words):
+                entries.setdefault(array, Counter()).update(words)
+            else:
+                code.append(line)
+            continue
+        opened = ARRAY_OPEN_RE.match(line)
+        if opened:
+            array = opened.group(1)
+            code.append(line)
+            continue
+        one_line = ARRAY_LINE_RE.match(line)
+        if one_line and all(ENTRY_RE.match(w) for w in one_line.group(2).split()):
+            name = one_line.group(1)
+            entries.setdefault(name, Counter()).update(one_line.group(2).split())
+            code.append(f"{name}=(...)")
+            continue
+        run = RUN_RE.match(line)
+        if run:
+            entries.setdefault(RUNS, Counter())[run.group(1)] += 1
+            if not code or code[-1] != RUN_BLOCK:
+                code.append(RUN_BLOCK)
+            continue
+        code.append(line)
+    return code, entries
+
+
+def _entries(items):
+    n = len(items)
+    shown = ", ".join(items[:SAMPLE]) + (f", +{n - SAMPLE} more" if n > SAMPLE else "")
+    return f"{n} {'entry' if n == 1 else 'entries'} ({shown})"
+
+
+def _code_change(before, after):
+    """How the code lines differ: a count and the first changed line."""
+    changed, first = 0, None
+    matcher = difflib.SequenceMatcher(a=before, b=after, autojunk=False)
+    for op, a1, a2, b1, b2 in matcher.get_opcodes():
+        if op == "equal":
+            continue
+        changed += max(a2 - a1, b2 - b1)
+        if first is None and op == "replace":
+            first = f"`{before[a1]}` became `{after[b1]}`"
+        elif first is None:
+            first = f"`+ {after[b1]}`" if op == "insert" else f"`- {before[a1]}`"
+    lines = "line" if changed == 1 else "lines"
+    return f"{changed} {lines} of code outside its entry lists changed (first: {first})"
+
+
+def registry_change(path, base_text, head_text):
+    """(hold reasons, allowance notes) for one additive_only file's change."""
+    base_code, base_entries = registry(base_text)
+    head_code, head_entries = registry(head_text)
+    holds, added_to = [], []
+    for name in sorted(set(base_entries) | set(head_entries)):
+        before = base_entries.get(name, Counter())
+        after = head_entries.get(name, Counter())
+        removed = sorted((before - after).elements())
+        added = sorted((after - before).elements())
+        if removed:
+            holds.append(f"{path}: {_entries(removed)} removed from {name}")
+        if added and EXEMPTION_LIST_RE.search(name):
+            holds.append(
+                f"{path}: {_entries(added)} added to {name}, a list that exempts"
+                " paths from a check"
+            )
+        elif added:
+            added_to.append(f"{_entries(added)} added to {name}")
+    if base_code != head_code:
+        holds.append(f"{path}: {_code_change(base_code, head_code)}")
+    if holds:
+        return holds, []
+    if added_to:
+        return [], [f"{path} only adds entries: {'; '.join(added_to)}"]
+    return [], [f"{path} changes only comments or blank lines"]
+
+
+def additive_reasons(f):
+    """(hold reasons, allowance notes) for a file with an additive_only path."""
+    path = f["path"]
+    if f["status"] not in EDIT_STATUSES:
+        return [
+            f"{path} is {f['status']}; an additive_only file may only be modified"
+        ], []
+    base, head = f.get("base_text"), f.get("head_text")
+    if base is None or head is None:
+        return [
+            f"{path} is additive_only, but its text at the merge base and head"
+            " was not supplied, so its entries could not be compared"
+        ], []
+    return registry_change(path, base, head)
 
 
 def load_forecast(source):
@@ -374,6 +546,7 @@ def classify(pr, policy, agent_land):
     if BREAKING_RE.search(pr["body"]):
         reasons.append("breaking change: BREAKING CHANGE footer")
 
+    notes = []
     if not pr["files"]:
         reasons.append("no changed files")
     for f in pr["files"]:
@@ -383,45 +556,60 @@ def classify(pr, policy, agent_land):
             reason = _path_reason(path, policy)
             if reason:
                 reasons.append(reason)
+        if any(is_additive(p, policy) for p in file_paths(f)):
+            holds, allowed = additive_reasons(f)
+            reasons.extend(holds)
+            notes.extend(allowed)
 
-    uncapped = sum(
-        f["additions"]
-        for f in pr["files"]
-        if matches(f["path"], policy["uncapped_additions"])
-    )
-    size = sum(f["additions"] + f["deletions"] for f in pr["files"]) - uncapped
-    if size > policy["size_cap"]:
-        note = (
-            f" ({uncapped} added lines in uncapped_additions not counted)"
-            if uncapped
-            else ""
+    counted: dict = {}
+    uncapped = 0
+    for f in pr["files"]:
+        free = f["additions"] if matches(f["path"], policy["uncapped_additions"]) else 0
+        uncapped += free
+        counted[f["path"]] = (
+            counted.get(f["path"], 0) + f["additions"] + f["deletions"] - free
         )
+    size = sum(counted.values())
+    if size > policy["size_cap"]:
+        largest = sorted(
+            (item for item in counted.items() if item[1]),
+            key=lambda kv: (-kv[1], kv[0]),
+        )[:2]
+        parts = ["largest: " + ", ".join(f"{p} {n}" for p, n in largest)]
+        if uncapped:
+            parts.append(f"{uncapped} added lines in uncapped_additions not counted")
         reasons.append(
-            f"size {size} changed lines over size_cap {policy['size_cap']}{note}"
+            f"size {size} changed lines over size_cap {policy['size_cap']}"
+            f" ({'; '.join(parts)})"
         )
 
     for rule in policy["repo_rules"]:
         reasons.extend(REPO_RULES[rule](pr, title_type))
 
     if reasons:
-        return "human", reasons
-    return "auto", [
-        f"all {len(pr['files'])} paths match auto, size {size} within cap, type `{title_type}` allowed"
-    ]
+        return "human", reasons, notes
+    return (
+        "auto",
+        [
+            f"all {len(pr['files'])} paths match auto, size {size} within cap, type `{title_type}` allowed"
+        ],
+        notes,
+    )
 
 
 def evaluate(pr_source, policy_path, agent_land):
-    """(tier, reasons, policy) for one PR; policy is None when it is invalid."""
+    """(tier, reasons, policy, notes) for one PR; policy is None when it is
+    invalid, and notes lists the additive_only changes allowed."""
     try:
         pr = load_pr(pr_source)
     except ValueError as exc:
-        return "human", [f"input invalid: {exc}"], None
+        return "human", [f"input invalid: {exc}"], None, []
     try:
         policy = load_policy(policy_path)
     except PolicyError as exc:
-        return "human", [f"policy invalid: {exc}"], None
-    tier, reasons = classify(pr, policy, agent_land)
-    return tier, reasons, policy
+        return "human", [f"policy invalid: {exc}"], None, []
+    tier, reasons, notes = classify(pr, policy, agent_land)
+    return tier, reasons, policy, notes
 
 
 def evaluate_forecast(source, policy_path):
@@ -453,11 +641,12 @@ def main(argv=None):
     )
     args = p.parse_args(argv)
 
+    notes: list = []
     if args.forecast is not None:
         tier, reasons = evaluate_forecast(args.forecast, args.policy)
     else:
-        tier, reasons, _ = evaluate(args.pr_json, args.policy, args.agent_land)
-    print(json.dumps({"tier": tier, "reasons": reasons}))
+        tier, reasons, _, notes = evaluate(args.pr_json, args.policy, args.agent_land)
+    print(json.dumps({"tier": tier, "reasons": reasons, "notes": notes}))
     print(f"TIER: {tier}")
     return 0
 
