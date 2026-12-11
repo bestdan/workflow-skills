@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.284.1] - 2026-12-11
+
+### Fixes
+
+- short graph box labels that stay inside the box (#1883) (7e9ecf95)
+
 ## [2.284.0] - 2026-12-11
 
 ### Features
