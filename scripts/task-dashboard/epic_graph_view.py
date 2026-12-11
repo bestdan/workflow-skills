@@ -7,7 +7,9 @@ dev_docs/designs/2026-11-30-epic-blocking-graph.md is the spec, except that
 each level is its own page. The facts come from the tracker-neutral model
 themes.py describes, which the caller's adapter builds; this module only
 draws it, and reads no tracker's names: every link is a node's, work's or
-theme's own `url`, every key it prints is that item's `ref`, and every word
+theme's own `url`, every key it prints is that item's `ref` (a graph box drops
+the owner and repo most of its work's tasks share, as box_labels says; the hover
+card keeps the whole `ref`), and every word
 naming a theme is the model's `theme_label`.
 
 With no parameters the page shows the theme cards, grouped under the model's
@@ -38,6 +40,8 @@ box has an ignore (or unignore) control, which the overlay's script posts.
 """
 
 import html
+import re
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
@@ -80,6 +84,13 @@ SHOW_IGNORED = "ignored"
 # far from the box's bottom-right corner.
 IGN_SIZE = 18
 IGN_INSET = 4
+# About how wide one character of the graph's 12px type draws, on average,
+# in the inherited sans font: a run of wide glyphs can draw a little wider.
+CHAR_W = 7
+# The corner badge: what joins its parts, and how far in from the box's
+# right edge it ends.
+CORNER_SEP = " · "
+CORNER_INSET = 8
 PIN_TIP = "Pin: mark it pinned"
 
 _PRIORITY_CLASS = {"urgent": "p-urgent", "high": "p-high", "medium": "p-medium"}
@@ -116,8 +127,55 @@ def _width(points: Any) -> int:
 
 
 def _clip(text: str, width: int) -> str:
-    room = max(4, (width - 20) // 7)
+    room = max(4, (width - 20) // CHAR_W)
     return text if len(text) <= room else text[: room - 1] + "…"
+
+
+_OWNER_REPO = re.compile(r"^([^/\s#]+)/([^/\s#]+)#(\S+)$")
+
+
+def box_labels(nodes: list[dict[str, Any]]) -> dict[str, str]:
+    """What each box calls its task: its ref with the owner and repo most of
+    the work's own tasks share taken off (`#N`), the owner alone taken off
+    for another repo of that owner (`repo#N`), and any other ref whole.
+    Outside blockers are left out of that count, so blockers in a sibling
+    repo cannot take the home from the work's own; they count only when the
+    graph has nothing else. Hover cards keep the full ref."""
+    refs = {n["key"]: _ref(n) for n in nodes}
+    found = {k: _OWNER_REPO.match(r) for k, r in refs.items()}
+    members = {n["key"] for n in nodes if not n.get("stub")} or set(refs)
+    homes = Counter(
+        f"{m.group(1)}/{m.group(2)}" for k, m in found.items() if m and k in members
+    )
+    if not homes:
+        return refs
+    home = min(homes, key=lambda h: (-homes[h], h))
+    owner = home.split("/")[0]
+    labels = {}
+    for k, ref in refs.items():
+        m = found[k]
+        if m and f"{m.group(1)}/{m.group(2)}" == home:
+            labels[k] = f"#{m.group(3)}"
+        elif m and m.group(1) == owner:
+            labels[k] = f"{m.group(2)}#{m.group(3)}"
+        else:
+            labels[k] = ref
+    return labels
+
+
+def _fit(text: str, px: int) -> str:
+    """`text` cut to about `px` pixels of 12px type. A ref ending in `#N` is
+    cut in the middle, keeping `…#N`, since the number is what tells two
+    tasks of one repo apart; anything else, or a ref with no room for two
+    characters before the `…`, is cut at the end."""
+    room = max(2, px // CHAR_W)
+    if len(text) <= room:
+        return text
+    head, sep, tail = text.rpartition("#")
+    keep = room - len(tail) - 2
+    if sep and keep >= 2:
+        return f"{head[:keep]}…#{tail}"
+    return text[: room - 1] + "…"
 
 
 def _plural(label: str) -> str:
@@ -826,8 +884,9 @@ def svg(g: dict[str, Any], source: str) -> str:
             f'<path d="{d}"/>'
             f'<circle cx="{tx}" cy="{ty - 3}" r="3"/></g>'
         )
+    labels = box_labels(g["nodes"])
     for n in g["nodes"]:
-        parts.append(_node(n, pos[n["key"]], source))
+        parts.append(_node(n, pos[n["key"]], source, labels[n["key"]]))
     parts.append("</svg>")
     return "".join(parts)
 
@@ -849,7 +908,7 @@ def corner(n: dict[str, Any]) -> list[tuple[str, str]]:
     return parts
 
 
-def _node(n: dict[str, Any], at: tuple[int, int, int], source: str) -> str:
+def _node(n: dict[str, Any], at: tuple[int, int, int], source: str, label: str) -> str:
     x, y, w = at
     key = n["key"]
     classes = ["eg-node", f"eg-{n['state'].replace('_', '-')}"]
@@ -864,12 +923,19 @@ def _node(n: dict[str, Any], at: tuple[int, int, int], source: str) -> str:
     summary = n["summary"] or ""
     badge = ""
     parts = corner(n)
+    # The label runs from x+12 to a one-character gap before the badge.
+    room_px = w - 12 - CORNER_INSET
     if parts:
-        spans = '<tspan class="eg-sep"> · </tspan>'.join(
+        badge_chars = sum(len(t) for t, _ in parts)
+        badge_chars += len(CORNER_SEP) * (len(parts) - 1)
+        room_px -= (badge_chars + 1) * CHAR_W
+    label = _fit(label, room_px)
+    if parts:
+        spans = f'<tspan class="eg-sep">{CORNER_SEP}</tspan>'.join(
             f'<tspan class="{cls}">{_e(text)}</tspan>' for text, cls in parts
         )
         badge = (
-            f'<text class="eg-corner" x="{x + w - 8}" y="{y + 18}"'
+            f'<text class="eg-corner" x="{x + w - CORNER_INSET}" y="{y + 18}"'
             f' text-anchor="end">{spans}</text>'
         )
     described = f' aria-describedby="{_e(_card_id(key))}"'
@@ -878,7 +944,7 @@ def _node(n: dict[str, Any], at: tuple[int, int, int], source: str) -> str:
         f'<rect class="eg-box" x="{x}" y="{y}" width="{w}" height="{NODE_H}" rx="6"/>'
         f'<rect class="eg-prio {_priority_class(n["priority"])}" x="{x}" y="{y}"'
         f' width="4" height="{NODE_H}" rx="2"/>'
-        f'<text class="eg-key" x="{x + 12}" y="{y + 18}">{_e(_ref(n))}</text>'
+        f'<text class="eg-key" x="{x + 12}" y="{y + 18}">{_e(label)}</text>'
         f"{badge}"
         f'<text class="eg-sum" x="{x + 12}" y="{y + 38}">{_e(_clip(summary, w if n["stub"] else w - IGN_SIZE - IGN_INSET))}</text>'
     )

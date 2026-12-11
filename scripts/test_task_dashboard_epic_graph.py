@@ -112,6 +112,65 @@ class Layering(unittest.TestCase):
         )
         self.assertEqual(corner(nodes["F-3"]), [("– pt", "eg-points eg-unpointed")])
 
+    def test_box_labels_drop_the_shared_owner_and_repo(self):
+        refs = {"a": "o/r#1", "b": "o/r#2", "c": "o/other#3", "d": "x/y#4",
+                "e": "OUT-1"}  # fmt: skip
+        nodes = [{"key": k, "ref": r} for k, r in refs.items()]
+        self.assertEqual(
+            epic_graph_view.box_labels(nodes),
+            {"a": "#1", "b": "#2", "c": "other#3", "d": "x/y#4", "e": "OUT-1"},
+        )
+
+    def test_a_cut_ref_keeps_its_number(self):
+        fit = epic_graph_view._fit
+        a = fit("someone/a-long-repository#51234", 150)
+        b = fit("someone/a-long-repository#51299", 150)
+        self.assertNotEqual(a, b)
+        self.assertTrue(a.endswith("…#51234"), a)
+        self.assertEqual(fit("KEY-12345678901234567890", 100), "KEY-123456789…")
+        self.assertEqual(fit("o/r#123456789", 49), "o/r#12…")
+
+    def test_a_tie_between_repos_picks_the_first_by_name(self):
+        nodes = [{"key": "b", "ref": "o/b#1"}, {"key": "a", "ref": "o/a#2"}]
+        self.assertEqual(epic_graph_view.box_labels(nodes), {"b": "b#1", "a": "#2"})
+
+    def test_outside_blockers_do_not_choose_the_home_repo(self):
+        g = epic_graph.build([task("o/a#1", ref="o/a#1")],
+                             [("o/b#2", "o/a#1"), ("o/b#3", "o/a#1")])  # fmt: skip
+        self.assertEqual(
+            epic_graph_view.box_labels(g["nodes"]),
+            {"o/a#1": "#1", "o/b#2": "b#2", "o/b#3": "b#3"},
+        )
+
+    def test_box_label_stays_clear_of_the_corner_badge(self):
+        long = "owner/a-very-long-repository-name#700"
+        tasks = [task("G-1", ref=long, points=3), task("G-2", ref="o/r#2"),
+                 task("G-3", ref="o/r#3")]  # fmt: skip
+        g = epic_graph.build(tasks, [("G-1", "G-2"), ("G-1", "G-3")])
+        out = epic_graph_view.svg(g, "github")
+        found = re.search(r'data-key="G-1".*?class="eg-key"[^>]*>([^<]*)<', out)
+        assert found is not None
+        label = found.group(1)
+        self.assertTrue(label.endswith("…#700"), label)
+        w = epic_graph_view.layout(g).pos["G-1"][2]
+        badge = len("↓2 · 3 pt") * epic_graph_view.CHAR_W
+        self.assertLessEqual(12 + len(label) * epic_graph_view.CHAR_W, w - 8 - badge)
+        card = epic_graph_view.hover_card(by_key(g)["G-1"], "epic")
+        self.assertIn(f'<div class="eg-hc-head">{long}', card)
+
+    def test_box_label_without_a_badge_fits_the_box(self):
+        outside = "someone/a-very-long-repository-name#5123"
+        g = epic_graph.build([task("H-2", ref="o/r#2")], [(outside, "H-2")])
+        self.assertEqual(epic_graph_view.corner(by_key(g)[outside]), [])
+        out = epic_graph_view.svg(g, "github")
+        key = re.escape(outside)
+        found = re.search(rf'data-key="{key}".*?class="eg-key"[^>]*>([^<]*)<', out)
+        assert found is not None
+        label = found.group(1)
+        self.assertTrue(label.endswith("…#5123"), label)
+        w = epic_graph_view.layout(g).pos[outside][2]
+        self.assertLessEqual(12 + len(label) * epic_graph_view.CHAR_W, w - 8)
+
     def test_fan_in_sits_below_its_deepest_blocker(self):
         tasks = [task(k) for k in ("A-1", "A-2", "A-3", "A-4")]
         edges = [("A-1", "A-2"), ("A-2", "A-3"), ("A-1", "A-4"), ("A-3", "A-4")]
@@ -1099,7 +1158,7 @@ class NeutralModel(unittest.TestCase):
 
         graph_page = page(theme=theme["key"], work=work["key"])
         self.assertIn('<text class="eg-key"', graph_page)
-        self.assertIn(">o/r#7</text>", graph_page)
+        self.assertIn(">#7</text>", graph_page)
         self.assertIn(f'<a href="{url}" target="_blank"', graph_page)
         self.assertIn('data-source="github"', graph_page)
         self.assertNotIn(f">{key}</text>", graph_page)
