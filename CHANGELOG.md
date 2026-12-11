@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.284.0] - 2026-12-11
+
+### Features
+
+- record live co-review time and grading usage [#1877] (#1881) (0d5abda6)
+
 ## [2.283.1] - 2026-12-11
 
 ### Fixes

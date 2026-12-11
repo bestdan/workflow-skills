@@ -288,6 +288,18 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual((got.files, got.skipped), (2, 1))
         self.assertIn("prereqs_ready_at", got.rows[("h1", "r1")])
 
+    def test_a_row_with_only_run_timing_wins_over_a_synced_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            synced = Path(tmp) / "synced.jsonl"
+            local = Path(tmp) / "local.jsonl"
+            bare = {"type": "run", "schema": 1, "run_id": "r1", "host": "h1",
+                    "reviewers": [{"name": "claude", "disposition": "ran"}]}  # fmt: skip
+            timed = dict(bare, invoked_at=100, reconciled_at=400)
+            synced.write_text(json.dumps(bare) + "\n")
+            local.write_text(json.dumps(timed) + "\n")
+            got = tw.read_run_rows([synced, local])
+        self.assertEqual(got.rows[("h1", "r1")].get("invoked_at"), 100)
+
 
 if __name__ == "__main__":
     unittest.main()
