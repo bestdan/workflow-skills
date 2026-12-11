@@ -170,10 +170,10 @@ class Fixture:
     # the live run rows, as co-review-record.py writes them ----------------
 
     def run(self, host: str, run_id: str, prereqs: float,
-            ready: Dict[str, Any], **timing: float) -> None:  # fmt: skip
+            ready: Dict[str, Any], **timing: Any) -> None:  # fmt: skip
         """One ledger run row; `ready` maps a reviewer to its ready_at, or to
         (ready_at, ready_disposition), or to None for a skipped reviewer;
-        `timing` adds invoked_at and reconciled_at."""
+        `timing` adds invoked_at and reconciled_at, or the repo and pr."""
         reviewers: List[Dict[str, Any]] = []
         for name, value in ready.items():
             if value is None:
@@ -797,6 +797,122 @@ class CostReportTests(Case):
         self.assertEqual(code, 0, out)
         self.assertNotIn("elapsed (codex)", out)
         self.assertNotIn("tokens (codex)", out)
+
+
+class UniqueHighTests(Case):
+    def test_unique_high_counts_the_reviewers_own_high_findings(self):
+        """In two_reviewer_grading, base: C high alone, A wrong alone, C+A
+        high together; swap agy: A high alone, C high alone (C is the diff
+        label there); swap codex: C wrong alone, A high alone. codex diff
+        credits C: one high alone (the C+A one is shared) -> 1; codex repo:
+        C wrong -> 0. agy diff: A wrong, C+A shared -> 0; agy repo: A high
+        alone -> 1. The sidecar covers every store pair, with its run."""
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex")
+        got = self.fx.records()
+        self.assertEqual(got["codex"].unique_high["h1/r1/codex"],
+                         {"diff": 1, "repo": 0})  # fmt: skip
+        self.assertEqual(got["agy"].unique_high["h1/r1/agy"],
+                         {"diff": 0, "repo": 1})  # fmt: skip
+        self.assertEqual(got["codex"].unique_high["h1/r2/codex"],
+                         {"diff": 0, "repo": 0})  # fmt: skip
+        self.assertEqual(got["codex"].pair_runs["h1/r2/codex"], ("h1", "r2"))
+        self.assertEqual(set(got["codex"].pair_runs), set(got["codex"].unique_high))
+        for pair in got["codex"].all_pairs:  # the pair dicts keep their form
+            an.pair_from_dict(pair)
+
+
+class SensitivityReportTests(Case):
+    def sensitivity_fixture(self, **second: Any) -> None:
+        """r1 and r2 are two_reviewer_grading reviews of the same PR, repo A:
+        in each codex's diff child holds [high, high] and its repo child
+        [wrong]."""
+        two_reviewer_grading(self.fx)
+        two_reviewer_grading(self.fx, run_id="r2", gid="g2")
+        self.fx.run("h1", "r1", 0, {}, repo="A", pr=5)
+        self.fx.run("h1", "r2", 0, {}, repo="A", **{"pr": 5, **second})
+
+    def test_sensitivity_section_at_target(self):
+        """Both pairs are analysed. diff: 2 assignments, 4 grades (all high),
+        no not-applicable or out-of-scope, 2 per assignment, unique-high 1 + 1
+        = 2 (1 per assignment); repo: 2 grades (2 wrong), unique-high 0. Both
+        pairs are repo A (enrolled mix A 2): diff wrong 0/4, repo wrong 2/2,
+        standardized +100 pp. The PR repeats, so the first-review check keeps
+        r1 alone: diff 0/2, repo 1/1, +100 pp."""
+        self.sensitivity_fixture()
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "sensitivity (codex): secondary outcomes and robustness checks over the "
+            "2 analysed pairs",
+            out,
+        )
+        self.assertRegex(
+            out, r"diff\s+2\s+4\s+0 \(0\.0%\)\s+0 \(0\.0%\)\s+2\.000\s+2\s+1\.000"
+        )
+        self.assertRegex(
+            out, r"repo\s+2\s+2\s+0 \(0\.0%\)\s+0 \(0\.0%\)\s+1\.000\s+0\s+0\.000"
+        )
+        self.assertIn(
+            "findings on stubbed generated paths: not recorded (the grade rows "
+            "carry no generated-path field)",
+            out,
+        )
+        self.assertRegex(out, r"A\s+2\s+4\s+0\s+4\s+0\s+2\s+2\s+0\s+0")
+        self.assertIn("diff 0.0%, repo 100.0%, +100.0 pp [+100.0, +100.0]", out)
+        self.assertIn(
+            "eligible repos (grades in both arms): A; excluded: none; covers 100.0% "
+            "of the enrolled mix; 0 analysed pair(s) with an unknown repo left out",
+            out,
+        )
+        self.assertIn(
+            "first review per PR: kept 1 of 2 analysed pairs; dropped 1 repeat "
+            "review(s); 0 not identifiable by repo and PR, all kept",
+            out,
+        )
+        self.assertIn(
+            "primary, repo − diff, wrong share: +100.0 pp [+100.0, +100.0]", out
+        )
+
+    def test_a_synced_row_without_a_pr_is_not_identifiable(self):
+        """r2's row has no pr (the sync drops it), so neither pair is
+        identifiable and both stay."""
+        two_reviewer_grading(self.fx)
+        two_reviewer_grading(self.fx, run_id="r2", gid="g2")
+        self.fx.run("h1", "r1", 0, {}, repo="A")
+        self.fx.run("h1", "r2", 0, {}, repo="A")
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "kept 2 of 2 analysed pairs; dropped 0 repeat review(s); 2 not "
+            "identifiable by repo and PR, all kept",
+            out,
+        )
+
+    def test_a_run_with_no_row_is_counted_unknown(self):
+        two_reviewer_grading(self.fx)
+        two_reviewer_grading(self.fx, run_id="r2", gid="g2")
+        self.fx.run("h1", "r1", 0, {}, repo="A", pr=5)
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"unknown\s+1\s+2\s+0\s+2\s+0\s+1\s+1\s+0\s+0")
+        self.assertIn("1 analysed pair(s) with an unknown repo left out", out)
+        # A resample of the unknown pair alone has no eligible repo.
+        self.assertIn("+100.0 pp undefined", out)
+
+    def test_sensitivity_waits_for_the_target(self):
+        self.sensitivity_fixture()
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 5, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("sensitivity (codex)", out)
 
 
 class SafetyLookTests(Case):

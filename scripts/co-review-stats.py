@@ -71,8 +71,10 @@ unparseable lines.
 The repo-access trial's statistics live in co-review-trial/analysis.py, loaded
 here as `trial_analysis`, and its per-pair records are built by
 co-review-trial/records.py, loaded as `trial_records`; the wait replay is
-co-review-trial/waits.py, loaded as `trial_waits`, and the cost outcomes are
-co-review-trial/costs.py, loaded as `trial_costs`.
+co-review-trial/waits.py, loaded as `trial_waits`, the cost outcomes are
+co-review-trial/costs.py, loaded as `trial_costs`, and the secondary outcomes
+and robustness checks are co-review-trial/sensitivity.py, loaded as
+`trial_sensitivity`.
 
 The trial report (owner-run; never from inside a review):
   uv run scripts/co-review-stats.py --trial repo-access [--reviewer codex|agy]
@@ -119,6 +121,23 @@ reviewer is reported separately, over every enrolled pair:
                grader plus matcher tokens per pair, apart from the
                reviewer's, from the synced trial files. Each figure says how
                many runs or pairs it covers. co-review-trial/costs.py's
+               docstring has the definitions.
+  sensitivity  shown with the estimates, over the analysed pairs. Secondary
+               outcomes per arm: not-applicable and out-of-scope shares,
+               findings and unique-high per assignment (a high finding the
+               reviewer alone reported; the trial ledger has no
+               human_corroborated), with repo − diff and its interval.
+               Findings on generated paths stubbed in the reviewer diff are
+               not recorded, and the report says so. Robustness: counts per
+               repo (an unknown bucket for runs the ledger does not name);
+               the primary standardized to the enrolled repo mix over the
+               repos where both arms have grades, with its interval and the
+               share of the mix covered; and the primary on the first review
+               of each PR the ledger identifies (repo and PR), with the
+               pairs dropped and the pairs it cannot identify. Repo and PR
+               come from the ledger run rows, read as the wait replay reads
+               them, and the sync drops the PR, so another host's runs need
+               that host's own ledger. co-review-trial/sensitivity.py's
                docstring has the definitions.
 
 --safety-look prints only the one safety look at the first 50 enrolled
@@ -171,6 +190,7 @@ trial_analysis = _trial_module("co_review_trial_analysis", "analysis.py")
 trial_records = _trial_module("co_review_trial_records", "records.py")
 trial_waits = _trial_module("co_review_trial_waits", "waits.py")
 trial_costs = _trial_module("co_review_trial_costs", "costs.py")
+trial_sensitivity = _trial_module("co_review_trial_sensitivity", "sensitivity.py")
 TRIAL_PROTOCOLS = {
     "repo-access": Path(__file__).resolve().parent
     / "co-review-trial"
@@ -861,6 +881,99 @@ def render_costs(
     return lines
 
 
+def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[str]:
+    """Secondary outcomes and robustness checks over one reviewer's analysed
+    pairs: `rec` is its ReviewerRecords, `run_rows` the ledger's run rows by
+    (host, run_id) (co-review-trial/sensitivity.py's docstring has the
+    definitions)."""
+    ts, an = trial_sensitivity, trial_analysis
+    draws, seed = an.BOOTSTRAP_DRAWS, an.BOOTSTRAP_SEED
+    pairs = [an.pair_from_dict(p) for p in rec.analysed]
+    repo_of, pr_of = ts.identities(rec.pair_runs, run_rows)
+    indices = ts.draw_indices(len(pairs), draws, seed)
+    sec = ts.secondary_summary(pairs, rec.unique_high, indices)
+    lines = [
+        "",
+        f"sensitivity ({rec.reviewer}): secondary outcomes and robustness checks "
+        f"over the {len(pairs)} analysed pairs",
+    ]
+    table = [
+        ["arm", "assignments", "grades", "not-applicable", "out-of-scope",
+         "findings/assignment", "unique-high", "unique-high/assignment"],
+    ]  # fmt: skip
+    for arm in ts.ARMS:
+        a = sec.arms[arm]
+        table.append([
+            arm, str(a.assignments), str(a.grades),
+            f"{a.not_applicable} ({share(a.not_applicable_share)})",
+            f"{a.out_of_scope} ({share(a.out_of_scope_share)})",
+            per(a.findings), str(a.unique_high), per(a.unique_high_per_assignment),
+        ])  # fmt: skip
+    lines += ["  " + line for line in table_lines(table)]
+    contrast = [["repo − diff", "point", "95% interval"]]
+    for name, label_, fmt in (
+        ("not_applicable_share", "not-applicable share (pp)", pp),
+        ("out_of_scope_share", "out-of-scope share (pp)", pp),
+        ("findings", "findings/assignment", signed),
+        ("unique_high", "unique-high/assignment", signed),
+    ):
+        c = sec.contrasts[name]
+        contrast.append(
+            [label_, fmt(c.point), interval(c.interval.lower, c.interval.upper, fmt)]
+        )
+    lines += [""] + ["  " + line for line in table_lines(contrast)]
+    lines += [
+        "  unique-high: verdict high with the reviewer as the only source; the "
+        "trial ledger has no human_corroborated.",
+        "  findings on stubbed generated paths: not recorded (the grade rows "
+        "carry no generated-path field)",
+        f"  intervals: pair bootstrap, {draws} draws, seed {seed}, nearest-rank "
+        "percentiles",
+    ]
+
+    rows = ts.repo_counts(pairs, repo_of)
+    lines += ["", "  counts by repo (from the ledger run rows):"]
+    table = [
+        ["repo", "pairs", "diff grades", "diff wrong", "diff high", "diff fail",
+         "repo grades", "repo wrong", "repo high", "repo fail"],
+    ]  # fmt: skip
+    for row in rows:
+        d, r = row.arms["diff"], row.arms["repo"]
+        table.append([
+            row.repo, str(row.pairs),
+            str(d.grades), str(d.wrong), str(d.high), str(d.failures),
+            str(r.grades), str(r.wrong), str(r.high), str(r.failures),
+        ])  # fmt: skip
+    lines += ["    " + line for line in table_lines(table)]
+
+    weights = ts.repo_mix((p["pair_id"] for p in rec.all_pairs), repo_of)
+    std = ts.standardized_primary(pairs, repo_of, weights, indices)
+    ci = std.interval
+    lines += [
+        "",
+        "  primary standardized to the enrolled repo mix (wrong share, repo − "
+        f"diff): diff {share(std.diff)}, repo {share(std.repo)}, "
+        f"{pp(std.contrast)} pp {interval(ci.lower, ci.upper, pp)}",
+        f"    eligible repos (grades in both arms): {', '.join(std.eligible) or 'none'}"
+        f"; excluded: {', '.join(std.excluded) or 'none'}; covers "
+        f"{share(std.coverage)} of the enrolled mix; {std.unknown_pairs} analysed "
+        "pair(s) with an unknown repo left out",
+    ]
+
+    first = ts.first_review_per_pr(pairs, pr_of)
+    boot = an.bootstrap_intervals(first.pairs, draws, seed)
+    point = an.contrasts(first.pairs).primary
+    lines += [
+        "",
+        f"  first review per PR: kept {first.kept} of {len(pairs)} analysed pairs; "
+        f"dropped {first.dropped} repeat review(s); {first.unidentifiable} not "
+        "identifiable by repo and PR, all kept",
+        f"    primary, repo − diff, wrong share: {pp(point)} pp "
+        f"{interval(boot.primary.lower, boot.primary.upper, pp)}",
+    ]
+    return lines
+
+
 def render_safety(rec: Any, tv: str) -> Tuple[List[str], bool]:
     """(lines, refused)."""
     an = trial_analysis
@@ -964,6 +1077,7 @@ def trial_main(args: argparse.Namespace) -> int:
                     run_rows.rows,
                     [usage.get(g) if g else None for g in rec.gradings],
                 )
+                lines += render_sensitivity(rec, run_rows.rows)
         out.extend(lines)
     out += [
         "",

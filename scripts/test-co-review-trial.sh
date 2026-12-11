@@ -22,7 +22,9 @@
 # the per-pair records co-review-trial/records.py builds from the store and
 # the synced trial files, and co-review-stats.py --trial's report, and
 # scripts/test_co_review_trial_waits.py, the wait replay in
-# co-review-trial/waits.py.
+# co-review-trial/waits.py, and scripts/test_co_review_trial_sensitivity.py,
+# the secondary outcomes and robustness checks in
+# co-review-trial/sensitivity.py.
 #
 # Run directly: bash scripts/test-co-review-trial.sh
 set -uo pipefail
@@ -40,4 +42,5 @@ python3 "$ROOT/scripts/test_co_review_trial_driver.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_analysis.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_records.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_sensitivity.py" || rc=1
 exit "$rc"
