@@ -1032,7 +1032,9 @@ class DescriptiveReportTests(Case):
             "rows file 1; base packet not the live input: 0, left out",
             "same grade: 2 of 3 matched findings (66.7%)",
             "left out: 1 citing an omitted path, 0 human-only, 0 with an unmapped "
-            "label, 0 sharing an identity; unpartnered: 0 base-only, 0 live-only",
+            "label, 0 sharing an identity; live findings left out: 0 with an "
+            "unmapped source, 0 sharing an identity; unpartnered: 0 base-only, "
+            "0 live-only",
             "different grade (live -> base): medium -> high 1",
             "overlap of high findings over the 2 analysed pairs (the grading's "
             "recorded matcher calls, replayed):",
@@ -1052,6 +1054,58 @@ class DescriptiveReportTests(Case):
         self.assertEqual(code, 0, out)
         self.assertIn("same grade: 1 of 2 matched findings (50.0%)", out)
         self.assertIn("0 human-only, 1 with an unmapped label", out)
+        # The live claude finding at f.py:1 has no mapped source left.
+        self.assertIn("live findings left out: 1 with an unmapped source", out)
+        self.assertIn("unpartnered: 0 base-only, 0 live-only", out)
+
+    def test_base_packet_not_the_live_input_is_left_out(self):
+        """r1's rows say its base packet was not the live input: the one
+        covered grading is left out whole, so nothing is compared."""
+        self.descriptive_fixture()
+        for row in self.fx.local:
+            row["base_matches_live"] = False
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn("base packet not the live input: 1, left out", out)
+        self.assertIn("same grade: 0 of 0 matched findings", out)
+
+    def test_live_run_absent_or_synced_is_not_covered(self):
+        """r1's ledger rows without a file (a synced copy), then with no run
+        row at all: r1 joins r2 as not covered, under its own reason."""
+        self.descriptive_fixture()
+        for row in self.fx.runs:
+            if row.get("type") == "finding":
+                row.pop("file")
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "gradings: 0 covered on this host; not covered: ledger rows carry no "
+            "location (a synced copy) 1, not in this host's rows file 1",
+            out,
+        )
+        self.fx.runs[:] = [r for r in self.fx.runs
+                           if (r.get("host"), r.get("run_id")) != ("h1", "r1")]  # fmt: skip
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "not covered: live run not in the ledger 1, not in this host's rows file 1",
+            out,
+        )
+
+    def test_a_diff_arm_without_output_is_not_compared(self):
+        """r1's rows list codex's label in diff_no_output: its pair has no
+        diff instance to compare, so overlap compares nothing."""
+        self.descriptive_fixture()
+        for row in self.fx.local:
+            row["diff_no_output"] = [LABEL["codex"]]
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "compared: 0 pair(s) (0 diff highs, 0 repo highs); not compared: an "
+            "arm has no graded output 1; not covered: not in this host's rows "
+            "file 1",
+            out,
+        )
 
     def test_descriptive_waits_for_the_target(self):
         self.descriptive_fixture()

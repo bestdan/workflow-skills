@@ -52,11 +52,15 @@ identity. Left out of the agreement, and counted:
 
   omitted path   the base row's `omitted_path`: the grader could not read
                  the file the finding cites, while the live reconciler could.
+                 Counted whether or not the finding has a live partner.
   human-only     every label is a human's; the ledger does not hold it.
-  unmapped       a label the mapping does not name.
-  ambiguous      an identity held by two findings on either side.
+  unmapped       a label the mapping does not name; on the live side, a
+                 source no mapped label names, counted apart.
+  ambiguous      an identity held by two findings on either side; the base
+                 and live findings under it are counted apart.
   base-only and live-only  findings with no partner: the two reconcilers
-                 merged or placed them differently.
+                 merged or placed them differently. A base run graded with
+                 no verdicts sends every live finding of its grading here.
 
 A grading whose `base_matches_live` is false is left out whole: an enrolled
 label's diff.out differed from its live text, so the base packet was not the
@@ -172,6 +176,10 @@ class NoiseSummary:
     ambiguous: int = 0
     base_only: int = 0
     live_only: int = 0
+    # Live findings left out: a source no mapped label names, or an identity
+    # held by two findings on either side.
+    live_unmapped: int = 0
+    live_ambiguous: int = 0
     # (live verdict, base verdict) -> count, over the compared pairs that differ
     disagreements: "Counter[Tuple[str, str]]" = field(default_factory=Counter)
 
@@ -210,22 +218,31 @@ def grader_noise(inputs: Sequence[NoiseInput]) -> NoiseSummary:
             base.setdefault(
                 _identity([a for a in agents if a is not None], row), []
             ).append(row)
+        known = {n for n in g.names.values() if n is not None}
         live: Dict[Identity, List[Dict[str, Any]]] = {}
         for row in g.live:
             names = [s for s in row.get("sources") or [] if isinstance(s, str)]
+            if any(n not in known for n in names):
+                # No base row can carry this identity: its partner, if any,
+                # was left out above as unmapped.
+                out.live_unmapped += 1
+                continue
             live.setdefault(_identity(names, row), []).append(row)
         for key, rows in base.items():
             partners = live.get(key, [])
+            # The flag is a function of the file, so a group is all flagged
+            # or none; its key stays in `base`, so a partner is not live-only.
+            if any(r.get("omitted_path") is True for r in rows):
+                out.omitted += len(rows)
+                continue
             if len(rows) > 1 or len(partners) > 1:
                 out.ambiguous += len(rows)
+                out.live_ambiguous += len(partners)
                 continue
             if not partners:
                 out.base_only += 1
                 continue
             row, partner = rows[0], partners[0]
-            if row.get("omitted_path") is True:
-                out.omitted += 1
-                continue
             out.compared += 1
             if row.get("verdict") == partner.get("verdict"):
                 out.agree += 1
@@ -621,10 +638,13 @@ def read_ledger_findings(
 
 def read_mapping(path: Path) -> Optional[Dict[str, Optional[str]]]:
     """label -> agent name, None for a human; None when the file is absent
-    or not a mapping."""
+    or not a mapping. Any other read failure raises OSError, as the other
+    readers here do."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except FileNotFoundError:
+        return None
+    except (ValueError, UnicodeDecodeError):
         return None
     if not isinstance(data, dict):
         return None

@@ -109,6 +109,40 @@ class GraderNoiseTests(unittest.TestCase):
             (1, 1, 2, 1, 1),
         )
         self.assertEqual(dict(got.disagreements), {("wrong", "medium"): 1})
+        # n.py:5 has one live finding under the ambiguous identity.
+        self.assertEqual((got.live_unmapped, got.live_ambiguous), (0, 1))
+
+    def test_an_omitted_path_finding_counts_with_or_without_a_partner(self):
+        """b1 [A] o.py:1 omitted, no live partner; b2, b3 [A] o.py:2 omitted,
+        one identity twice, with one live partner. All three are omitted, none
+        base-only or ambiguous, and the o.py:2 live finding is not live-only."""
+        g = td.NoiseInput(
+            ("h1", "g1"),
+            [base([A], "o.py", 1, "high", omitted=True),
+             base([A], "o.py", 2, "high", omitted=True),
+             base([A], "o.py", 2, "wrong", omitted=True)],
+            [live(["claude"], "o.py", 2, "high")],
+            NAMES,
+        )  # fmt: skip
+        got = td.grader_noise([g])
+        self.assertEqual(got.omitted, 3)
+        self.assertEqual(
+            (got.compared, got.base_only, got.ambiguous, got.live_only), (0, 0, 0, 0)
+        )
+
+    def test_a_live_finding_from_an_unmapped_source_is_not_live_only(self):
+        """Only A is mapped. b1 [A] f.py:1 pairs with live [claude] f.py:1;
+        b2 [C] g.py:2 is unmapped, so live [codex] g.py:2 cannot be matched
+        and is counted as a live finding with an unmapped source."""
+        g = td.NoiseInput(
+            ("h1", "g1"),
+            [base([A], "f.py", 1, "high"), base([C], "g.py", 2, "high")],
+            [live(["claude"], "f.py", 1, "high"), live(["codex"], "g.py", 2, "high")],
+            {A: "claude"},
+        )
+        got = td.grader_noise([g])
+        self.assertEqual((got.compared, got.agree, got.unmapped), (1, 1, 1))
+        self.assertEqual((got.live_unmapped, got.live_only), (1, 0))
 
     def test_the_same_finding_off_an_omitted_path_is_compared(self):
         """b3 unflagged joins the comparison: compared 4, same grade still 2,
@@ -253,6 +287,27 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual(sorted(got), [("h1", "r1"), ("h2", "r9")])
             self.assertEqual([r["verdict"] for r in got[("h1", "r1")]], ["high"])
             self.assertEqual(got[("h2", "r9")], [])
+
+    def test_unreadable_mapping_raises_and_bad_ones_are_none(self):
+        """Absent or malformed: None, so the manifest's labels stand in. Any
+        other read failure (here a directory) raises, for exit 2."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bad.json").write_text("{not json")
+            self.assertIsNone(td.read_mapping(root / "bad.json"))
+            (root / "dir.json").mkdir()
+            with self.assertRaises(OSError):
+                td.read_mapping(root / "dir.json")
+
+    def test_live_report_absent_or_corrupt_is_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            grade_dir = Path(tmp)
+            self.assertIsNone(td.read_live_report(grade_dir))
+            (grade_dir / "live-findings.json").write_text('{"not": "a list"}')
+            self.assertIsNone(td.read_live_report(grade_dir))
+            report = [{"file": "f.py", "line": 1, "issue": "x", "severity": "high"}]
+            (grade_dir / "live-findings.json").write_text(json.dumps(report))
+            self.assertEqual(td.read_live_report(grade_dir), report)
 
 
 if __name__ == "__main__":

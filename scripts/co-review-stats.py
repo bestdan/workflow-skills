@@ -1023,7 +1023,9 @@ def render_descriptive(rec: Any, manifests: Dict[Any, Any], local: Any) -> List[
         f"({share(noise.agreement)})",
         f"    left out: {noise.omitted} citing an omitted path, "
         f"{noise.human_only} human-only, {noise.unmapped} with an unmapped "
-        f"label, {noise.ambiguous} sharing an identity; unpartnered: "
+        f"label, {noise.ambiguous} sharing an identity; live findings left "
+        f"out: {noise.live_unmapped} with an unmapped source, "
+        f"{noise.live_ambiguous} sharing an identity; unpartnered: "
         f"{noise.base_only} base-only, {noise.live_only} live-only",
     ]
     if noise.disagreements:
