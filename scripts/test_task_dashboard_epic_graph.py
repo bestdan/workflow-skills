@@ -246,15 +246,65 @@ class Ordering(unittest.TestCase):
         self.assertEqual(crossings(graph), 0)
         row2 = graph["rows"][2]
         self.assertEqual(sorted(row2), ["IP-1000", "IP-628", "IP-999"])
-        self.assertEqual(row2[-1], "IP-1000")
+        self.assertEqual(row2[0], "IP-1000")
         # The stub links only to the task below it; between the two siblings
         # it would sit under their parent's bar, beside them under no one's.
-        self.assertLess(row2.index("IP-628"), row2.index("IP-999"))
-        self.assertEqual(graph["rows"][0], ["IP-996", "IP-997"])
+        self.assertGreater(row2.index("IP-628"), row2.index("IP-999"))
+        # IP-997 leads to six open items, IP-996 to three: heavier goes left.
+        self.assertEqual(graph["rows"][0], ["IP-997", "IP-996"])
         via = {(e["from"], e["to"]): e["via"] for e in graph["edges"]}
         self.assertEqual(len(via[("IP-996", "IP-1001")]), 2)
         self.assertEqual(len(via[("IP-1000", "IP-1003")]), 2)
         self.assertEqual(via[("IP-998", "IP-999")], [])
+
+    def test_heavy_blockers_go_left_and_free_tasks_right(self):
+        # A five-deep chain beside ten single-step blockers of one task: the
+        # chain that gates the most work leads the Ready row, free tasks end it.
+        gate = [1778, 1781, 1782, 1792, 1793, 1796, 1803, 1805, 1808, 1824]
+        edges = [(1852, 1853), (1853, 1854), (1854, 1769), (1769, 1770),
+                 (1770, 1771), (1863, 1770)] + [(g, 1769) for g in gate]  # fmt: skip
+        keys = [1764, 1765, 1863, 1852, 1853, 1854, 1769, 1770, 1771, *gate]
+        url = "https://github.com/bestdan/workflow-skills/issues/{}".format
+        graph = epic_graph.build(
+            [task(url(k)) for k in keys], [(url(b), url(d)) for b, d in edges]
+        )
+        self.assertEqual(crossings(graph), 0)
+        ready = [int(k.rsplit("/", 1)[1]) for k in graph["rows"][0]]
+        self.assertEqual(ready[0], 1852)
+        self.assertEqual(ready[-2:], [1764, 1765])
+        # The chain runs down the left rail: each task under its heaviest
+        # blocker, not the middle of the eleven that block 1769.
+        x = epic_graph_view.layout(graph).pos
+        spine = [1852, 1853, 1854, 1769, 1770, 1771]
+        self.assertEqual({x[url(k)][0] + x[url(k)][2] // 2 for k in spine},
+                         {x[url(1852)][0] + x[url(1852)][2] // 2})  # fmt: skip
+
+    def test_equal_unlocks_put_the_wider_blocker_left(self):
+        # W and C each lead to two open items; W blocks both directly, so it
+        # goes left although C sorts first by key.
+        tasks = [task(k) for k in ("W", "Q", "R", "C", "D", "E")]
+        edges = [("W", "Q"), ("W", "R"), ("C", "D"), ("D", "E")]
+        graph = epic_graph.build(tasks, edges)
+        self.assertEqual(graph["rows"][0], ["W", "C"])
+
+    def test_every_placement_lines_up_under_the_leftmost_blocker(self):
+        # Y has two blockers. Every placement aligns on the rows as ordered,
+        # whichever side it packs from, so Y sits under A, the leftmost.
+        edges = [{"from": b, "to": "Y", "broken": False, "via": []} for b in ("A", "B")]
+        widths = dict.fromkeys(("A", "B", "X", "Y"), 100)
+        pos = epic_graph_layout.plan([["A", "B"], ["X", "Y"]], edges, widths).pos
+        self.assertEqual(pos["Y"][0], pos["A"][0])
+
+    def test_a_blocker_does_not_pull_in_a_task_another_blocks_first(self):
+        # B blocks X and Y, but X's leftmost blocker is A, so walking down
+        # B lines up with Y, not X, and Y stays under B rather than C.
+        pairs = [("A", "W"), ("A", "X"), ("B", "X"), ("B", "Y"), ("C", "Y")]
+        edges = [{"from": a, "to": b, "broken": False, "via": []} for a, b in pairs]
+        widths = dict.fromkeys("ABCWXY", 100)
+        pos = epic_graph_layout.plan(
+            [["A", "B", "C"], ["W", "X", "Y"]], edges, widths
+        ).pos
+        self.assertEqual(pos["Y"][0], pos["B"][0])
 
     def test_ordering_is_stable_under_input_order(self):
         tasks = [task(k) for k in ("O-1", "O-2", "O-3", "O-4", "O-5")]
