@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.286.0] - 2026-12-11
+
+### Features
+
+- epic hover card lists unlocks and row [#1884] (#1886) (06ae2d36)
+
 ## [2.285.0] - 2026-12-11
 
 ### Features
