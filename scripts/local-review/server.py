@@ -2691,12 +2691,11 @@ class Handler(BaseHTTPRequestHandler):
             f"http://review.localhost:{Handler.port}",
         }
         allowed.update(f"http://{h}:{Handler.port}" for h in Handler.tailnet_hosts)
-        # `tailscale serve --http(s)=<port> http://127.0.0.1:<port>` proxies
-        # this host's tailnet name to the loopback listener, and the browser
-        # then sends that name as its Origin. Only this host can answer on its
-        # own tailnet name and port, so these stay first-party origins.
-        allowed.update(f"{scheme}://{h}:{Handler.port}"
-                       for h in Handler.serve_hosts for scheme in ("http", "https"))
+        # Tailscale Serve proxies requests to loopback, but the browser sends
+        # the tailnet name as its Origin and omits the scheme's default port.
+        for scheme, default_port in (("http", 80), ("https", 443)):
+            port_suffix = "" if Handler.port == default_port else f":{Handler.port}"
+            allowed.update(f"{scheme}://{h}{port_suffix}" for h in Handler.serve_hosts)
         return origin in allowed
 
     def do_GET(self):

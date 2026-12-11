@@ -1098,9 +1098,10 @@ check("serve_hosts: MagicDNS name, short name, then each address",
 check("serve_hosts: none without Tailscale", server.serve_hosts(None) == ())
 check("tailscale_state: asks Tailscale when the tailnet is allowed",
       server.tailscale_state(False, probe=lambda: _ts_st) == _ts_st)
+_probe_calls = []
 check("tailscale_state: --no-tailnet never asks, so no serve origins",
-      server.tailscale_state(True, probe=lambda: _ts_st) is None
-      and server.serve_hosts(server.tailscale_state(True, probe=lambda: _ts_st)) == ())
+      server.tailscale_state(True, probe=lambda: _probe_calls.append("status")) is None
+      and not _probe_calls, _probe_calls)
 _saved_serve = server.Handler.serve_hosts
 try:
     server.Handler.port = 50250
@@ -1114,12 +1115,59 @@ try:
               "https://box.tail1.ts.net:9000", "https://box.tail1.ts.net"):
         check(f"origin: foreign origin still rejected under serve ({o})",
               not server.Handler._origin_ok(_OriginProbe(o)))
+    # Browsers omit the scheme's default port from Origin.
+    for port, scheme, other_scheme in ((80, "http", "https"), (443, "https", "http")):
+        server.Handler.port = port
+        check(f"origin: accepts implicit {scheme} port {port}",
+              server.Handler._origin_ok(_OriginProbe(f"{scheme}://box.tail1.ts.net")))
+        check(f"origin: rejects the implicit {other_scheme} port when bound to {port}",
+              not server.Handler._origin_ok(_OriginProbe(f"{other_scheme}://box.tail1.ts.net")))
     server.Handler.serve_hosts = ()
+    server.Handler.port = 50250
     check("origin: serve origin rejected when Tailscale is not running (or --no-tailnet)",
           not server.Handler._origin_ok(_OriginProbe("https://box.tail1.ts.net:50250")))
 finally:
     server.Handler.port, server.Handler.tailnet_hosts = _saved_port, _saved_hosts
     server.Handler.serve_hosts = _saved_serve
+
+# Exercise CLI startup and submit together with a known Tailscale identity.
+with _tempfile.TemporaryDirectory(prefix="fake-tailscale-") as ts_dir:
+    tailscale = os.path.join(ts_dir, "tailscale")
+    with open(tailscale, "w") as f:
+        f.write(f"#!/bin/sh\nprintf '%s' '{_ts_json}'\n")
+    os.chmod(tailscale, 0o755)
+    ts_env = dict(base_env, PATH=ts_dir + os.pathsep + base_env.get("PATH", os.defpath))
+    for args, expected in (([], 200), (["--no-tailnet"], 403)):
+        mode = "default" if not args else "--no-tailnet"
+        out_path = os.path.join(ts_dir, f"submit-{expected}.json")
+        proc, patch_path = start_server(["--out", out_path, "--port", "0", *args], env=ts_env)
+        try:
+            url = read_url(proc)
+            check(f"serve startup: {mode} is ready", bool(url), url)
+            if url:
+                _, port, _, _ = url_parts(url)
+                req = _urlrequest.Request(
+                    f"{url}submit", data=b'{"summary":"serve","comments":[]}',
+                    headers={"Content-Type": "application/json",
+                             "Origin": f"https://box.tail1.ts.net:{port}"},
+                )
+                try:
+                    with _urlrequest.urlopen(req, timeout=5) as resp:
+                        status = resp.status
+                except _urlerror.HTTPError as exc:
+                    with exc:
+                        status = exc.code
+                check(f"serve submit: {mode} returns {expected}", status == expected, status)
+                check(f"serve submit: {mode} writes output only on success",
+                      os.path.exists(out_path) == (expected == 200), out_path)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except _subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            os.unlink(patch_path)
 
 # -- full round trip: GET /, POST /submit, atomic $OUT, --once exits --------
 # (--out with --once: one-shot mode)
