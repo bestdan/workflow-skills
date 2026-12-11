@@ -112,6 +112,31 @@ class Layering(unittest.TestCase):
         )
         self.assertEqual(corner(nodes["F-3"]), [("– pt", "eg-points eg-unpointed")])
 
+    def test_box_labels_drop_the_shared_owner_and_repo(self):
+        refs = {"a": "o/r#1", "b": "o/r#2", "c": "o/other#3", "d": "x/y#4",
+                "e": "OUT-1"}  # fmt: skip
+        nodes = [{"key": k, "ref": r} for k, r in refs.items()]
+        self.assertEqual(
+            epic_graph_view.box_labels(nodes),
+            {"a": "#1", "b": "#2", "c": "other#3", "d": "x/y#4", "e": "OUT-1"},
+        )
+
+    def test_box_label_stays_clear_of_the_corner_badge(self):
+        long = "owner/a-very-long-repository-name#700"
+        tasks = [task("G-1", ref=long, points=3), task("G-2", ref="o/r#2"),
+                 task("G-3", ref="o/r#3")]  # fmt: skip
+        g = epic_graph.build(tasks, [("G-1", "G-2"), ("G-1", "G-3")])
+        out = epic_graph_view.svg(g, "github")
+        found = re.search(r'class="eg-key"[^>]*>([^<]*)<', out)
+        assert found is not None
+        label = found.group(1)
+        self.assertTrue(label.endswith("…"), label)
+        w = epic_graph_view.layout(g).pos["G-1"][2]
+        badge = len("↓2 · 3 pt") * epic_graph_view.CHAR_W
+        self.assertLessEqual(12 + len(label) * epic_graph_view.CHAR_W, w - 8 - badge)
+        card = epic_graph_view.hover_card(by_key(g)["G-1"], "epic")
+        self.assertIn(f'<div class="eg-hc-head">{long}', card)
+
     def test_fan_in_sits_below_its_deepest_blocker(self):
         tasks = [task(k) for k in ("A-1", "A-2", "A-3", "A-4")]
         edges = [("A-1", "A-2"), ("A-2", "A-3"), ("A-1", "A-4"), ("A-3", "A-4")]
@@ -1099,7 +1124,7 @@ class NeutralModel(unittest.TestCase):
 
         graph_page = page(theme=theme["key"], work=work["key"])
         self.assertIn('<text class="eg-key"', graph_page)
-        self.assertIn(">o/r#7</text>", graph_page)
+        self.assertIn(">#7</text>", graph_page)
         self.assertIn(f'<a href="{url}" target="_blank"', graph_page)
         self.assertIn('data-source="github"', graph_page)
         self.assertNotIn(f">{key}</text>", graph_page)
