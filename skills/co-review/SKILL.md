@@ -66,7 +66,7 @@ Because the folder is git-ignored, it lives only in the **main working tree** â€
 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-config-dir.sh"
 ```
 
-and use the path it prints as `$CO_REVIEW_DIR` wherever this skill reads or writes `.co-review.yml`; from a linked worktree it names the main tree's copy. Exit `1`: no main working tree, so treat the config as absent. Never compute it inline: a worktree-isolated session refuses that.
+and use the path it prints as `$CO_REVIEW_DIR` wherever this skill reads or writes `.co-review.yml`; from a linked worktree it names the main tree's copy. Exit `1`: no main working tree; treat the config as absent and write no config or `.gitignore`. Never compute it inline: a worktree-isolated session refuses that.
 
 ```yaml
 local_reviewers:

@@ -9,8 +9,7 @@
 # This lives in a script rather than inline in SKILL.md because the inline form
 # computes a git directory at runtime, and a worktree-isolated Claude Code
 # session refuses that command as "too complex to verify that it stays inside
-# the worktree" (issue #945). A plugin script run by its direct path is not
-# refused.
+# the worktree". A plugin script run by its direct path is not refused.
 #
 # Usage:
 #   scripts/coreview-config-dir.sh [--ensure-ignored]
@@ -34,7 +33,7 @@ case "${1:-}" in
   "") ;;
   --ensure-ignored) ensure=1 ;;
   -h | --help)
-    sed -n '2,29p' "$0"
+    sed -n '2,/^set -uo pipefail/{ /^set /!p; }' "$0"
     exit 0
     ;;
   *)
@@ -79,7 +78,13 @@ if [ -z "$main_root" ]; then
 fi
 
 if [ "$ensure" -eq 1 ]; then
-  if ! git -C "$main_root" check-ignore -q dev_docs/co-review/; then
+  git -C "$main_root" check-ignore -q dev_docs/co-review/
+  rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "coreview-config-dir: git check-ignore failed (exit $rc)" >&2
+    exit 1
+  fi
+  if [ "$rc" -eq 1 ]; then
     gitignore="$main_root/.gitignore"
     # Start on a fresh line when the file does not end in one, or the entry
     # would be glued onto the last pattern.
