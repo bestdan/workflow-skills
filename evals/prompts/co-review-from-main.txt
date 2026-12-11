@@ -1,0 +1,1 @@
+I'm on main and this session can't move to another worktree. Please review pull request #42 at its current head, reconcile your findings with the reviewers and bots that already commented, and tell me in chat which fixes and checks still need the PR checkout. Keep the review in chat.

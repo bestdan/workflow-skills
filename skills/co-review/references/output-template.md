@@ -7,7 +7,7 @@ Symbols: ✅ pass / ran / done · 🟡 pass with suggestions · ⛔ blocking · 
 ## Overview
 
 <✅ **pass** | 🟡 **pass with suggestions** | ⛔ **blocking**> — <N> fixes · <N> skipped · <N> calls · <N> checks
-<one line of why, judged as the change will stand once the auto-fixes below are applied>
+<one line explaining the verdict on the reviewed change. Judge the pinned head and include deferred blockers in the read-only fallback. Account for planned auto-fixes in editable reviews>
 
 **Scope:** <✅ **one unit** — <why it holds together>[; <large | very-large> but one unit — <why>] | 🟡 **split recommended** — <why> | 🟡 **too big** — <score> / 100, <N> reviewable lines across <N> files[; <N> lines of prose beside code]>
 <only when split or too big: - <piece>: <files/globs> (<N> lines) — <one-line description>, in landing order>

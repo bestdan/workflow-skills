@@ -33,6 +33,8 @@ runs `/scripts/pr-complexity.py`.
 - `--post`: drop `--root`. The checkout's `.gitattributes` is not the PR's, so
   only the path and header rules apply. The score describes the diff, whoever
   wrote it.
+- **Read-only fallback:** feed the capture's `raw.diff` to the script and
+  omit `--root`. See [the pinned review inputs](reaching-the-prs-branch.md#pin-the-review-inputs-step-3).
 
 It prints three lines. The first two are the report:
 
