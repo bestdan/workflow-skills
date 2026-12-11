@@ -489,6 +489,10 @@ class ReportTests(Case):
         )
         self.assertNotIn("missing data: none\n", out)
         self.assertIn("decision: undefined", out)
+        # The sensitivity section repeats the caveat over its own pairs.
+        self.assertIn(
+            "  2 non-terminal child(ren) among them count as assignments", out
+        )
 
     def test_estimates_wait_for_the_target(self):
         two_reviewer_grading(self.fx)
@@ -903,6 +907,7 @@ class SensitivityReportTests(Case):
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r"unknown\s+1\s+2\s+0\s+2\s+0\s+1\s+1\s+0\s+0")
         self.assertIn("1 analysed pair(s) with an unknown repo left out", out)
+        self.assertNotIn("non-terminal child(ren) among them", out)
         # A resample of the unknown pair alone has no eligible repo.
         self.assertIn("+100.0 pp undefined", out)
 

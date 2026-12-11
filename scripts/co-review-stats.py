@@ -897,6 +897,13 @@ def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[st
         f"sensitivity ({rec.reviewer}): secondary outcomes and robustness checks "
         f"over the {len(pairs)} analysed pairs",
     ]
+    nonterminal = sum(1 for p in pairs for arm in an.ARMS if not p.child(arm).terminal)
+    if nonterminal:
+        lines.append(
+            f"  {nonterminal} non-terminal child(ren) among them count as "
+            "assignments with what they hold, so the per-assignment figures "
+            "may read low"
+        )
     table = [
         ["arm", "assignments", "grades", "not-applicable", "out-of-scope",
          "findings/assignment", "unique-high", "unique-high/assignment"],
