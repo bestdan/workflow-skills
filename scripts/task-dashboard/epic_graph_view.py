@@ -850,10 +850,15 @@ def _unlocks(n: dict[str, Any], refs: dict[str, str]) -> str:
     return text
 
 
+def _row_label(r: int) -> str:
+    """What the graph calls row `r`, on its row headers and hover cards."""
+    return "Ready" if r == 0 else f"Depth {r}"
+
+
 def _place(n: dict[str, Any]) -> str:
     """The row the task sits in, labelled as the graph labels it, and the
     longest chain of tasks still below it."""
-    row = "Ready" if n["row"] == 0 else f"Depth {n['row']}"
+    row = _row_label(n["row"])
     below = n.get("below") or 0
     if not below:
         return f"Row: {row} · nothing below"
@@ -892,7 +897,7 @@ def svg(g: dict[str, Any], source: str) -> str:
     ]
     for r, row in enumerate(g["rows"]):
         y = plan.row_y[r] + NODE_H // 2
-        label = "Ready" if r == 0 else f"Depth {r}"
+        label = _row_label(r)
         parts.append(
             f'<text class="eg-row" x="8" y="{y}">{label}</text>'
             f'<text class="eg-row eg-n" x="8" y="{y + 14}">{len(row)}'
