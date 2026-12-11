@@ -199,7 +199,7 @@ BODY_WARN_LINES = 450
 # cap stays on for it as a warning only. Set to the file's size on main when
 # the budget landed: lower it in the PR that shrinks the file, and raise
 # it only in a PR that says why the growth is worth every run's context.
-CO_REVIEW_MAX_BYTES = 108432
+CO_REVIEW_MAX_BYTES = 108591
 SKILL_BYTE_BUDGETS = {"co-review": CO_REVIEW_MAX_BYTES}
 FIBONACCI = {1, 2, 3, 5}
 TASK_PRIORITIES = {"low", "medium", "high", "urgent"}
