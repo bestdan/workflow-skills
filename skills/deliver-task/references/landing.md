@@ -93,7 +93,9 @@ pinned to that head. Its last line decides what follows:
 
 The `LAND:` line, with any `MERGE:`, `LABEL: error` or `COMMENT: error` line
 before it, goes verbatim into "Review and evidence", followed by the
-`dependents re-checked` report when the re-check ran. A stacked task's PR is
+tracker re-check's report (the `dependents re-checked (N) after <id>` block
+`/promote-tasks` prints) when that re-check ran; on repo-pr the outcome is in
+the PR body instead. A stacked task's PR is
 based on its parent's branch, so the lander always holds it, and the parent
 itself is not landed mid-run (`--no-land` above); a stack lands bottom-up, by a
 human.

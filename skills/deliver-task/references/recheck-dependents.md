@@ -6,8 +6,10 @@ run itself, narrowed to the task's own dependents: `/promote-tasks after=<id>`.
 It runs at one of two points, depending on where the handler records a
 completion.
 
-Both follow `commands/promote-tasks.md` with `after=<id>` inline; if the relative
-path doesn't resolve, find it with **Glob** (`**/commands/promote-tasks.md`). That
+Both run `commands/promote-tasks.md` with `after=<id>`: `repo-pr` follows it
+inline, and the tracker handlers reach it through step 2 of
+`commands/complete-task.md`. If a relative path doesn't resolve, find it with
+**Glob** (`**/commands/promote-tasks.md`, `**/commands/complete-task.md`). That
 file decides which handlers support the mode and what the run may write. The
 run asks nothing, and every gate of a full promote run still applies: a
 dependent with another open blocker stays held, and a `human`-tier dependent's
@@ -31,16 +33,20 @@ it reviews is the head that is handed off:
 1. If `dev_docs/tasks/<slug>.md` still exists on the task branch, remove it
    first, as the handler's delete step does (`git rm`, commit, push). While the
    file is present and not `done` it counts as an open blocker, so the run
-   would hold every dependent and write nothing.
+   would hold every dependent and write nothing. The delete in
+   `repo-pr-execute.md`'s Finishing step at hand-off is then already done: skip
+   it when the file is gone, and run it as usual when this removal did not
+   happen.
 2. Follow `commands/promote-tasks.md` with `after=<slug>`, in the checkout that
    has the task branch checked out. The scan reads the checkout it runs in, and
    only there is the task file already gone.
 3. If it wrote nothing (no dependents, all held, or it stopped on the legacy
-   preflight), commit nothing and move on.
+   preflight), commit nothing and skip step 4.
 4. Otherwise stage only the task files its report names, commit them as
    `chore(tasks): promote dependents of <slug>`, and push.
 5. Name the re-checked slugs and their outcomes in the PR body, under a
-   `Dependents re-checked` heading.
+   `Dependents re-checked` heading, whenever the run found dependents (held
+   ones with their hold reasons). Omit the heading when there were none.
 
 A bail after this point finds the task file gone, and the handler's bail path
 edits that file. Restore it first (`git checkout <base> -- dev_docs/tasks/<slug>.md`),

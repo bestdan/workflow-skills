@@ -500,3 +500,5 @@ remaining findings and proceed — don't loop.
 If the work can't be completed at any step, use the handler's own **bail** path
 (repo-pr: relabel the claim PR `task-blocked`; linear/gh-issue/jira: the
 release/bail in their claim files) rather than leaving a half-claim behind.
+On repo-pr, if step 4's re-check removed the task file, restore it first
+([`references/recheck-dependents.md`](references/recheck-dependents.md)).
