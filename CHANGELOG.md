@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.290.0] - 2026-12-12
+
+### Features
+
+- add vet-new-work to decide spotted follow-up work [#1078] (#1850) (e6334479)
+
 ## [2.289.0] - 2026-12-12
 
 ### Features
