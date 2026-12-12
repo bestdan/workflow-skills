@@ -145,6 +145,12 @@ class Flags(unittest.TestCase):
             self.assertEqual(rc, 1, argv)
             self.assertTrue(r["action"].startswith("error "), argv)
 
+    def test_empty_base_is_an_error(self) -> None:
+        for argv in (["--base="], ["--base", ""]):
+            rc, r = run(argv)
+            self.assertEqual(rc, 1, argv)
+            self.assertEqual(r["action"], "error --base needs a value", argv)
+
 
 class Config(unittest.TestCase):
     def test_absent_asks_when_interactive(self) -> None:
@@ -318,6 +324,18 @@ class Config(unittest.TestCase):
         config = 'local_reviewers:\n  - name: x\n    command: "a \\"b\\" # c"\n'
         _, r = run([], config=config)
         self.assertEqual(r["reviewers"][0]["command"], 'a "b" # c')
+
+    def test_unterminated_quote_is_malformed(self) -> None:
+        for config in (
+            'local_reviewers:\n  - name: x\n    command: "abc\n',
+            "local_reviewers: [{name: x, command: 'abc}]\n",
+            'local_reviewers:\n  - "codex\n',
+            'local_reviewers:\n  - name: x\n    command: "abc\\"\n',
+        ):
+            rc, r = run([], config=config)
+            self.assertEqual(rc, 1, config)
+            self.assertTrue(r["action"].startswith("error cannot read"), config)
+            self.assertIn("unterminated", r["action"], config)
 
 
 if __name__ == "__main__":

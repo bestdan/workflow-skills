@@ -84,6 +84,8 @@ def parse_argv(argv: List[str]) -> Dict[str, Any]:
                 value = argv[i]
             else:
                 raise Refusal(f"{name} needs a value")
+            if not value:
+                raise Refusal(f"{name} needs a value")
             if name == "--reviewer-set":
                 flags["reviewer_set"] = value
             elif name == "--base":
@@ -192,8 +194,12 @@ def _strip_comment(raw: str) -> str:
     return raw.rstrip()
 
 
-def _scalar(text: str) -> str:
+def _scalar(text: str, where: str) -> str:
     text = text.strip()
+    # The sentinel space is never a quote, so a scan that runs past the text's
+    # own end found no closing quote.
+    if text[:1] in ("'", '"') and _close_quote(text + " ", 0) > len(text):
+        raise ValueError(f"{where}: unterminated quoted value {text!r}")
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
         body = text[1:-1]
         if text[0] == "'":
@@ -220,7 +226,7 @@ def _pair(text: str, where: str) -> Tuple[str, str]:
     key, sep, value = text.partition(":")
     if not sep or not key.strip():
         raise ValueError(f"{where}: expected key: value, got {text!r}")
-    return key.strip(), _scalar(value)
+    return key.strip(), _scalar(value, where)
 
 
 def _item(text: str, where: str) -> Any:
@@ -229,7 +235,7 @@ def _item(text: str, where: str) -> Any:
     if re.match(r"^[A-Za-z_][\w-]*:(\s|$)", text):
         key, value = _pair(text, where)
         return {key: value}
-    return _scalar(text)
+    return _scalar(text, where)
 
 
 def read_reviewers(path: Path) -> Optional[List[Any]]:
