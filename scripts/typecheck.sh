@@ -84,8 +84,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # invoked the same way by skills/co-review/SKILL.md step 12,
 # coreview-reviewer-gate.py the same way by skills/co-review/SKILL.md step 5,
 # and grok-telemetry-gate.py, which that script runs for the grok gate,
-# co-review-record.py is the reviewer-ledger write /co-review will invoke the
-# same way once #709 wires it in, coreview-input-lock.py the same way by
+# co-review-record.py is the reviewer-ledger write /co-review invokes the
+# same way, coreview-input-lock.py the same way by
 # skills/co-review/SKILL.md and its agy/devin/grok reviewer files,
 # co-review-ledger-sync.py the same way by commands/co-review-stats.md and
 # commands/doctor.md, co-review-stamp.py the same way by
@@ -95,7 +95,7 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/references/routes.md, co-review-args.py the same way by
 # skills/co-review/SKILL.md steps 1 and 4, co-review-trial.py, the
 # repo-access trial's entry point, the same way by
-# skills/co-review/SKILL.md once #1768 wires it in (with the
+# skills/co-review/SKILL.md and its references/repo-access-trial.md (with the
 # launcher, grade.py, arms.py, accounting.py and driver.py it loads),
 # co-review-stats.py loads co-review-trial/analysis.py, the trial's
 # statistics, co-review-trial/records.py, its per-pair records, and
