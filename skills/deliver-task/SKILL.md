@@ -349,6 +349,8 @@ PR ready. If the read fails, treat it as no write access.
   `bot review skipped (draft)` rather than waiting — step 5 falls back to the
   reviewers that can run. Do not request that bot after marking the PR ready
   unless the repository requires the bot's approval.
+- On **repo-pr**, re-check the task's dependents before step 5:
+  [`references/recheck-dependents.md`](references/recheck-dependents.md).
 
 ## 5. Co-review
 
@@ -498,3 +500,5 @@ remaining findings and proceed — don't loop.
 If the work can't be completed at any step, use the handler's own **bail** path
 (repo-pr: relabel the claim PR `task-blocked`; linear/gh-issue/jira: the
 release/bail in their claim files) rather than leaving a half-claim behind.
+On repo-pr, if step 4's re-check removed the task file, restore it first
+([`references/recheck-dependents.md`](references/recheck-dependents.md)).
