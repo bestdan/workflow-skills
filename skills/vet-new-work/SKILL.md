@@ -1,6 +1,6 @@
 ---
 name: vet-new-work
-description: Use when you, the agent, spot extra work mid-task that nobody asked for — adjacent cleanup, a follow-up fix, a gap or bug outside the current task's scope, something you were about to file as an issue or list under "Not done" / "Follow-ups" in a PR body. Also use before opening a PR and before asking to merge, to reconcile what was filed and dropped. Vets each item (worth doing, already tracked, worth more than it costs), has a second agent confirm survivors, files them via /add-task, and reports every drop as a visible line. Not for work the user asks to capture (that is /add-task directly) or the owner's own new ideas.
+description: Use when you, the agent, spot extra work mid-task that nobody asked for — adjacent cleanup, a follow-up fix, a gap or bug outside the current task's scope, something you were about to file as an issue or list under "Not done" / "Follow-ups" in a PR body, or the minor findings a code review left unfixed (deferred, skipped, leftover nits). Also use before opening a PR and before asking to merge, to reconcile what was filed and dropped. Vets each item (worth doing, already tracked, worth more than it costs), has a second agent confirm survivors, files them via /add-task, and reports every drop as a visible line. Not for work the user asks to capture (that is /add-task directly) or the owner's own new ideas.
 ---
 
 # vet-new-work — decide spotted work when it is spotted
