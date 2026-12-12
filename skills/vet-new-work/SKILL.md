@@ -37,13 +37,14 @@ Run them in order; the first failure drops the item.
    fail it.
 2. **Already tracked?** Search the active tracker and open PRs (step 3). A
    match fails the item as a duplicate; if the match lacks something you saw,
-   add one comment to it instead of filing.
+   add one comment to it instead of filing, and list it as a `Commented:` line
+   in step 5.
 3. **Worth more than it costs?** Count the cost of vetting, filing, triaging,
    doing and reviewing it, not just the benefit. A small benefit that costs an
    owner review round fails.
 
 **A failure is a decision, not a burial.** Record it as one line for the step-5
-list: `Considered <item>; dropped because <reason>.` The owner can overturn it.
+list: `Dropped: <item> — <reason>`. The owner can overturn it.
 
 ## 3. Search the tracker the handler names
 
@@ -82,11 +83,12 @@ Then, per item:
 
 - **Consultant says file, at 70% confidence or higher** → file it with
   `/add-task`, without asking the owner. Its agreement stands in for
-  `/add-task`'s draft review; file at `status: new`, priority `low` unless the
-  justification says otherwise, and put the test-1 justification in the task's
-  Context. Any
-  prompt the handler itself requires (for example a Jira epic with no default)
-  still goes to the owner.
+  `/add-task`'s confirmations: show the step-5 draft without waiting, and take
+  your own step-4 size estimate (1, 2, 3 or 5) without asking. File at
+  `status: new`, priority `low` unless the justification says otherwise, and
+  put the test-1 justification in the task's Context. An estimate above 5, a
+  failed dependency check, and any prompt the handler itself requires (for
+  example a Jira epic with no default) still go to the owner.
 - **Consultant says drop, or is below 70%** → drop it, with the
   consultant's crux as the reason line.
 
@@ -98,15 +100,18 @@ as `held for your call: <item> — <justification>` in step 5 instead.
 "End of session" never comes — sessions rarely end on purpose. Reconcile at
 these instead:
 
-- **When you open a PR**, and
-- **When you ask to merge** (or report a PR ready for review).
+- **When you open a PR**,
+- **When you ask to merge** (or report a PR ready for review), and
+- **When you report a task complete without opening a PR**, if any item is
+  still unreported.
 
 Vet anything still pending, then put this block in your reply to the owner, not
 in the PR body:
 
 ```
 New work vetted this session:
-- Filed: <link> — <title> (<justification>)
+- Filed: <link, or the staged task path for repo-pr local staging> — <title> (<justification>)
+- Commented: <link> — <what was added>
 - Dropped: <item> — <reason>
 - Held for your call: <item> — <why>
 ```
