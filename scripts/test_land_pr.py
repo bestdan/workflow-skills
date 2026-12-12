@@ -36,6 +36,7 @@ REPO, PR = "acme/widgets", 7
 HEAD = "a" * 40
 OTHER_HEAD = "b" * 40
 MERGE_SHA = "c" * 40
+MERGE_BASE = "d" * 40
 ME = "lander-bot"
 POLICY = """\
 auto:
@@ -94,6 +95,9 @@ class FakeGh:
             }
         ]
         self.policies = {"main": POLICY, "feature": PERMISSIVE}
+        # Other files' text by (path, ref), for additive_only registries.
+        self.texts: dict = {}
+        self.merge_base = MERGE_BASE
         self.agent_land: Optional[str] = "on"
         self.statuses = {"co-review": "success"}
         self.status_page_2: List[dict] = []
@@ -205,6 +209,15 @@ class FakeGh:
             return 0, message + "\n", ""
         if path == f"{base}/pulls/{PR}/files":
             return 0, json.dumps([self.files]), ""
+        if path.startswith(f"{base}/compare/"):
+            assert path.endswith(f"main...{HEAD}"), path
+            return 0, self.merge_base + "\n", ""
+        if path.startswith(f"{base}/contents/") and "merge-policy.yml" not in path:
+            name, ref = path[len(f"{base}/contents/") :].split("?ref=", 1)
+            if (name, ref) not in self.texts:
+                return not_found()
+            content = base64.b64encode(self.texts[name, ref].encode()).decode()
+            return 0, json.dumps({"encoding": "base64", "content": content}), ""
         if path.startswith(f"{base}/contents/.github/merge-policy.yml?ref="):
             ref = path.split("?ref=", 1)[1]
             if ref not in self.policies:
@@ -432,6 +445,103 @@ class LandTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as caught:
             self.run_land("--if-policy", dry_run=False)
         self.assertEqual(caught.exception.code, 2)
+
+    # --- additive_only registries ----------------------------------------
+
+    REGISTRY = "scripts/typecheck.sh"
+    REGISTRY_BASE = 'rc=0\nFILES=(\n  scripts/a.py\n)\nmypy "${FILES[@]}" || rc=1\n'
+
+    def use_registry(self, head_text):
+        self.fake.policies["main"] = (
+            POLICY + "additive_only:\n  - scripts/typecheck.sh\n"
+        )
+        self.fake.files[0]["filename"] = self.REGISTRY
+        self.fake.texts[self.REGISTRY, MERGE_BASE] = self.REGISTRY_BASE
+        self.fake.texts[self.REGISTRY, HEAD] = head_text
+
+    def test_a_registry_that_only_adds_would_land_and_says_so(self):
+        self.use_registry(
+            self.REGISTRY_BASE.replace(
+                "  scripts/a.py\n", "  scripts/a.py\n  scripts/b.py\n"
+            )
+        )
+        code, out, _ = self.run_land()
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        self.assertEqual(lines[-1], "LAND: would-land")
+        note = (
+            f"{self.REGISTRY} only adds entries: 1 entry (scripts/b.py) added to FILES"
+        )
+        self.assertIn(f"ALLOWED: {note}", lines)
+        self.assertLess(lines.index(f"ALLOWED: {note}"), lines.index("TIER: auto"))
+        body = self.fake.lander_comments()[0]["body"]
+        self.assertIn(f"Allowed (additive_only):\n\n* {note}", body)
+        # merge-audit.py reads every `- ` line as a reason: the note is not one.
+        self.assertNotIn(f"- {note}", body)
+
+    def test_the_allowance_shows_while_another_hold_stands(self):
+        self.use_registry(
+            self.REGISTRY_BASE.replace(
+                "  scripts/a.py\n", "  scripts/a.py\n  scripts/b.py\n"
+            )
+        )
+        self.fake.agent_land = "off"
+        self.assert_hold("tier human: AGENT_LAND=off")
+        line = self.land_line()
+        self.assertNotIn("only adds entries", line)
+        self.assertIn(
+            "* scripts/typecheck.sh only adds entries",
+            self.fake.lander_comments()[0]["body"],
+        )
+
+    def test_a_landing_records_the_allowance_in_the_squash_body(self):
+        self.use_registry(
+            self.REGISTRY_BASE.replace(
+                "  scripts/a.py\n", "  scripts/a.py\n  scripts/b.py\n"
+            )
+        )
+        code, out, _ = self.run_land(dry_run=False)
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            f"- allowed (additive_only): {self.REGISTRY} only adds entries",
+            self.fake.merges[-1]["body"],
+        )
+
+    def test_a_registry_that_removes_an_entry_holds_naming_it(self):
+        self.use_registry(self.REGISTRY_BASE.replace("  scripts/a.py\n", ""))
+        self.assert_hold(
+            f"tier human: {self.REGISTRY}: 1 entry (scripts/a.py) removed from FILES"
+        )
+
+    def test_registries_are_read_at_the_merge_base_and_head(self):
+        self.use_registry(self.REGISTRY_BASE)
+        self.run_land()
+        refs = [a for call in self.fake.calls for a in call if "typecheck.sh?ref=" in a]
+        self.assertEqual(
+            refs,
+            [
+                f"repos/{REPO}/contents/{self.REGISTRY}?ref={MERGE_BASE}",
+                f"repos/{REPO}/contents/{self.REGISTRY}?ref={HEAD}",
+            ],
+        )
+
+    def test_an_unreadable_registry_holds(self):
+        self.use_registry(self.REGISTRY_BASE)
+        del self.fake.texts[self.REGISTRY, HEAD]
+        self.assert_hold(
+            f"tier not computed: gh repos/{REPO}/contents/{self.REGISTRY}?ref={HEAD} failed"
+        )
+
+    def test_a_head_already_in_the_base_holds(self):
+        # After a merge-commit merge the merge base is the head itself, so the
+        # two texts would always compare equal.
+        self.use_registry(self.REGISTRY_BASE)
+        self.fake.merge_base = HEAD
+        self.assert_hold("the head is already in main")
+
+    def test_a_file_outside_additive_only_reads_no_text(self):
+        self.run_land()
+        self.assertFalse(any("compare/" in a for call in self.fake.calls for a in call))
 
     def test_an_invalid_policy_holds(self):
         self.fake.policies["main"] = "auto: scripts/**\n"
