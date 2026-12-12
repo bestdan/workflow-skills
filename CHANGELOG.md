@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.289.0] - 2026-12-12
+
+### Features
+
+- re-check a delivered task's dependents [N/A] (#1500) (4417837a)
+
 ## [2.288.2] - 2026-12-12
 
 ### Fixes
