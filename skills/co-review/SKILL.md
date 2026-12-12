@@ -15,6 +15,7 @@ allowed-tools:
   - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/await-pr-review.sh":*)
   - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/land-pr-shadow.sh":*)
   - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/coreview-conventions.sh":*)
+  - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/coreview-config-dir.sh":*)
   - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/pr-fix-guard.sh":*)
   - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/coreview-preflight.sh":*)
   - Bash("${CLAUDE_PLUGIN_ROOT}/scripts/preflight-conflict.sh":*)
@@ -59,13 +60,13 @@ Other local agents can act as extra reviewers. Resolution mirrors the task syste
 
 **Config file (local):** `dev_docs/co-review/.co-review.yml`. Treat this as **local** config — the setup step below adds the entire `dev_docs/co-review/` folder to the repo's `.gitignore` so it stays out of `git status` and never lands in an accidental commit. (If someone _has_ committed a `.co-review.yml` to a repo you're reviewing, the untrusted-config rules below still apply.)
 
-Because the folder is git-ignored, it lives only in the **main working tree** — a linked git worktree checks out tracked files only, so it never receives the config. Always resolve the config dir against the main working tree, not the current worktree, so every worktree shares one copy:
+Because the folder is git-ignored, it lives only in the **main working tree** — a linked git worktree checks out tracked files only, so it never receives the config. Always resolve the config dir against the main working tree, not the current worktree, so every worktree shares one copy. Run
 
 ```bash
-CO_REVIEW_DIR="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/dev_docs/co-review"
+"${CLAUDE_PLUGIN_ROOT}/scripts/coreview-config-dir.sh"
 ```
 
-In the main worktree this is just `<root>/dev_docs/co-review`; in a linked worktree it points back to the main tree's copy. Use `$CO_REVIEW_DIR` wherever this skill reads or writes `.co-review.yml` (and the same main-tree root for the `.gitignore` guard).
+and use the path it prints as `$CO_REVIEW_DIR` wherever this skill reads or writes `.co-review.yml`; from a linked worktree it names the main tree's copy. Exit `1`: no main working tree; treat the config as absent. Never compute it inline: a worktree-isolated session refuses that.
 
 ```yaml
 local_reviewers:
@@ -326,12 +327,11 @@ label is the only signal of how hard each finding is meant to land.
      - **After the wait:** `gh api repos/<owner>/<name>/pulls/<n>/comments` for inline review comments (top-level `comments` from `gh pr view` does not include inline diff comments). `<owner>/<name>` here and above is the same resolved repo from step 2 — never re-derive it from `cwd`.
    - **Local mode** (`--local`): `git diff <base>` (default `base = main`) for tracked changes, **plus** untracked files via `git ls-files --others --exclude-standard` so new files aren't missed (mind the merge-base caveat in the Flags section if `<base>` has advanced). No `gh` calls. There are no GitHub comments to reconcile.
 
-4. **Resolve local reviewers.** If `--remote` was passed, skip this step entirely — no probe, no prompt, no config write — and continue with no local agents. With `--reviewer-set cheap-single`, do not read or write config: use [active-route detection](#local-reviewers) for `codex`, then `agy`, select the first available one, and skip all others. On a host-managed route a reviewer is available once the resolve loop in [`references/routes.md`](references/routes.md) ends in `ok` or `replaced`, including after a replacement approved by the caller's `--reviewer-model`; a terminal `provider_unavailable`, `model_unconfirmed` with a null `search`, `model_unavailable` (no `--reviewer-model` approval for that reviewer, or an approved replacement that is also unserved), `model_refused` or `replacement_refused` falls through to the next, and so does a launcher rejection of the pin that leaves no eligible approved retry. Otherwise read `$CO_REVIEW_DIR/.co-review.yml` (resolve `CO_REVIEW_DIR` against the main working tree as shown under **Local reviewers → Config file** — do **not** use `git rev-parse --show-toplevel`, which points at the current worktree and misses the git-ignored config). **If config is absent in the read-only fallback or under `--non-interactive`, do not prompt or write** — use the same active-route detection and run the available built-in reviewers that pass their gates (Claude-only if none), logging which were used (see **Non-interactive mode**). Skip the setup prompt and any config or `.gitignore` writes. The bullets below are the ordinary interactive behavior:
-   - Absent → check the active route for known agents and ask the user which to use, then write the choice (including an empty list if they decline all) to the config. Since this is local config, also keep it out of git by adding the entire `dev_docs/co-review/` folder to the main tree's `.gitignore` (the `git check-ignore` guard keeps it idempotent):
+4. **Resolve local reviewers.** If `--remote` was passed, skip this step entirely — no probe, no prompt, no config write — and continue with no local agents. With `--reviewer-set cheap-single`, do not read or write config: use [active-route detection](#local-reviewers) for `codex`, then `agy`, select the first available one, and skip all others. On a host-managed route a reviewer is available once the resolve loop in [`references/routes.md`](references/routes.md) ends in `ok` or `replaced`, including after a replacement approved by the caller's `--reviewer-model`; a terminal `provider_unavailable`, `model_unconfirmed` with a null `search`, `model_unavailable` (no `--reviewer-model` approval for that reviewer, or an approved replacement that is also unserved), `model_refused` or `replacement_refused` falls through to the next, and so does a launcher rejection of the pin that leaves no eligible approved retry. Otherwise read `$CO_REVIEW_DIR/.co-review.yml` (resolve `CO_REVIEW_DIR` with `coreview-config-dir.sh` as shown under **Local reviewers → Config file** — do **not** use `git rev-parse --show-toplevel`, which points at the current worktree and misses the git-ignored config). **If config is absent in the read-only fallback, under `--non-interactive`, or because the script exited `1`, do not prompt or write** — use the same active-route detection and run the available built-in reviewers that pass their gates (Claude-only if none), logging which were used (see **Non-interactive mode**). Skip the setup prompt and any config or `.gitignore` writes. The bullets below are the ordinary interactive behavior:
+   - Absent → check the active route for known agents and ask the user which to use, then write the choice (including an empty list if they decline all) to the config. Since this is local config, also keep it out of git by adding the entire `dev_docs/co-review/` folder to the main tree's `.gitignore` (idempotent — it writes only when git does not already ignore the folder):
 
      ```bash
-     MAIN_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
-     git -C "$MAIN_ROOT" check-ignore -q dev_docs/co-review/ || echo 'dev_docs/co-review/' >> "$MAIN_ROOT/.gitignore"
+     "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-config-dir.sh" --ensure-ignored
      ```
    - Empty list → no local reviewers; continue Claude-only.
    - Entries present → the built-in agents (`codex`, `agy`, `devin`, `copilot`, `crush`, `grok`, `book`) are used; for any custom `command:` or unknown agent, show it and get explicit confirmation first (see the untrusted-config note). Skip any `gemini` entry (retired — note it was ignored and offer to drop it from the config). Note which will run.
