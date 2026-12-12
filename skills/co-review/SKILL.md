@@ -298,7 +298,7 @@ label is the only signal of how hard each finding is meant to land.
 
 ## Steps
 
-1. **Parse invocation.** First run `date +%s` and keep it as the run record's `invoked_at`. Then resolve `CO_REVIEW_DIR` (**Local reviewers → Config file**) and run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-args.py" --config "<CO_REVIEW_DIR>/.co-review.yml" -- <each invocation argument, quoted>`, without `--config` when that script exited `1`. Its `mode` and `flags` are this run's. Exit `1` (`action: error <reason>`) → stop with that reason. `ask-user` with `mode` null → ask that question, then rerun it without the unwanted flag and keep that argv. An `ask-user` with `config: absent` waits for step 4.
+1. **Parse invocation.** First save `date +%s` as the run record's `invoked_at`. Then resolve `CO_REVIEW_DIR` (**Local reviewers → Config file**) and run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-args.py" --config "<CO_REVIEW_DIR>/.co-review.yml" -- <each invocation argument, quoted>`, without `--config` when `coreview-config-dir.sh` exited `1`. Its `mode` and `flags` are this run's. Exit `1` (`action: error <reason>`) → stop with that reason. `ask-user` with `mode` null → ask that question, then rerun it without the unwanted flag; keep that argv. An `ask-user` with `config: absent` waits for step 4.
 
 2. **Identify the PR** (skip entirely in `--local` mode).
    - If the user passed a full PR URL (`https://github.com/<owner>/<name>/pull/<n>`), parse `<owner>/<name>` and `<n>` out of it directly — don't discard the repo half and keep only the number.
