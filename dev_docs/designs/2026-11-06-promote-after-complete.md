@@ -47,11 +47,12 @@ does nothing until #1060 lands. On `jira` it does nothing at all.
 > co-review evidence stays on the head that is handed off; the step removes
 > the task file itself when it is still present, and a later bail restores it
 > before marking it blocked. On the tracker
-> handlers the lander PR had already added the completion write, as the
+> handlers the lander PR (#1425) had already added the completion write, as the
 > handler's completion phase rather than the `/complete-task` command, so step 3
 > added only the re-check after it, which is skipped when that write fails.
 > `/deliver-task`'s command frontmatter already allowed bare `Bash`, `Agent`,
-> `Skill`, `Edit` and both MCP servers, a superset of the union, so it did not
+> `Skill`, `Edit` and both MCP servers, a superset of the union of
+> `/promote-tasks`' and `/complete-task`'s `allowed-tools`, so it did not
 > change. The path that writes a completion owns its re-check: a task
 > `/deliver-task` completed has left the started state, so `/sweep-for-complete`
 > never selects it.
