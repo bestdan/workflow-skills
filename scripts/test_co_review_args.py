@@ -253,6 +253,8 @@ class Config(unittest.TestCase):
             self.assertEqual(names(r) == ["mine"], approved, repr(allowed))
             if approved:
                 self.assertTrue(r["reviewers"][0]["approved"])
+            _, r = run(["--allow-command", allowed], config=self.CUSTOM)
+            self.assertEqual(r["reviewers"][0]["approved"], approved, repr(allowed))
 
     def test_duplicate_entry_keeps_the_first(self) -> None:
         _, r = run([], config="local_reviewers: [devin, {name: devin, model: x}]\n")
@@ -276,10 +278,28 @@ class Config(unittest.TestCase):
             r["reviewers"], [{"name": "devin", "kind": "builtin", "model": "m"}]
         )
 
+    def test_bare_dash_item_at_the_keys_own_indent(self) -> None:
+        for config in (
+            "local_reviewers:\n-\n  name: devin\n",
+            "local_reviewers:\n- codex\n-\n  name: devin\n",
+        ):
+            _, r = run([], config=config)
+            self.assertEqual(names(r)[-1], "devin", config)
+
     def test_quotes_open_only_at_the_start_of_a_value(self) -> None:
-        _, r = run([], config="local_reviewers:\n  - codex # it's fast\n  - it's\n")
+        config = "local_reviewers:\n  - codex # it's fast\n  - it's\n  - it-'s # x\n"
+        _, r = run([], config=config)
         self.assertEqual(names(r), ["codex"])
-        self.assertEqual(r["ignored"][0]["name"], "it's")
+        self.assertEqual([i["name"] for i in r["ignored"]], ["it's", "it-'s"])
+
+    def test_doubled_single_quote_stays_inside_the_string(self) -> None:
+        config = (
+            "local_reviewers:\n  - name: x\n    command: 'echo ''hi'' # msg'\n"
+            "  - {name: y, command: 'a''b, c'}\n"
+        )
+        _, r = run([], config=config)
+        commands = [rv["command"] for rv in r["reviewers"]]
+        self.assertEqual(commands, ["echo 'hi' # msg", "a'b, c"])
 
     def test_escaped_quote_keeps_the_command_whole(self) -> None:
         config = 'local_reviewers:\n  - name: x\n    command: "a \\"b\\" # c"\n'

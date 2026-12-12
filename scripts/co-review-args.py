@@ -134,13 +134,17 @@ def check_reviewer_set(flags: Dict[str, Any]) -> None:
 # A deliberately small reader: only `local_reviewers`, as the skill documents
 # it. Consumers run this as bare python3, with no PyYAML to lean on. As in
 # YAML, a quote opens a string only at the start of a value, and ` #` in an
-# unquoted value starts a comment. In double quotes only \" and \\ are
-# unescaped; any other backslash sequence is kept as written.
+# unquoted value starts a comment. In single quotes '' is a quote; in double
+# quotes only \" and \\ are unescaped, and other backslashes are kept.
 
 
 def _opens_quote(text: str, i: int) -> bool:
-    before = text[:i].rstrip(" \t")
-    return not before or before[-1] in "-:[{,"
+    before = text[:i]
+    stripped = before.rstrip(" \t")
+    if not stripped or stripped[-1] in "[{,":
+        return True
+    # `-` and `:` open a value only when followed by whitespace: `- 'x'`.
+    return stripped[-1] in "-:" and len(stripped) < len(before)
 
 
 def _scan(text: str):
@@ -153,7 +157,10 @@ def _scan(text: str):
             if quote == '"' and ch == "\\":
                 escaped = True
             elif ch == quote:
-                quote = None
+                if quote == "'" and text[i + 1 : i + 2] == "'":
+                    escaped = True
+                else:
+                    quote = None
         elif ch in "'\"" and _opens_quote(text, i):
             quote = ch
         else:
@@ -220,7 +227,7 @@ def read_reviewers(path: Path) -> Optional[List[Any]]:
         where = f"{path}:{n}"
         indent = len(line) - len(line.lstrip())
         text = line.strip()
-        if indent == 0 and not text.startswith("- "):
+        if indent == 0 and text != "-" and not text.startswith("- "):
             in_key = False
             key, _, value = text.partition(":")
             if key.strip() != "local_reviewers":
