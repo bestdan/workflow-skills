@@ -7,7 +7,8 @@ Usage:
   python3 server.py --git uncommitted|<ref>|<A>...<B> [--port 8765] [--out PATH]
 
 Launched over SSH that arrived via Tailscale, it also listens on the tailnet
-address (opt out with --no-tailnet).
+address. Published with `tailscale serve` on the same port, it accepts submits
+from this host's tailnet name over http or https. --no-tailnet opts out of both.
 
 On Submit the page POSTs all comments to /submit; the server writes them to
 --out (JSON) and prints them to stdout. Watch that file to collect the review.
@@ -612,7 +613,7 @@ main{max-width:1180px;margin:0 auto;padding:18px}
 .grid{display:grid;grid-template-columns:46px minmax(0,1fr) 46px minmax(0,1fr);min-width:760px}
 .grid.single{grid-template-columns:46px minmax(0,1fr);min-width:380px}
 /* preview: rendered markdown. Visually bounded so attacker prose does not
-   inherit the page's own authority — see the design doc. */
+   inherit the page's own authority. */
 .md-wrap{padding:14px 18px 20px}
 .md-warn{font-size:11.5px;color:var(--dim);border:1px dashed var(--border);
   border-radius:6px;padding:5px 9px;margin-bottom:14px}
@@ -646,6 +647,12 @@ main{max-width:1180px;margin:0 auto;padding:18px}
 .md-target{cursor:pointer;border-radius:3px}
 .md-target:hover{background:var(--accent-bg);box-shadow:0 0 0 3px var(--accent-bg)}
 .md-cmt{margin:.5em 0;border-radius:6px}
+.md-diagram{margin:.7em 0;border:1px solid var(--border);border-radius:6px;padding:8px 10px;
+  background:var(--surface)}
+.md-diagram-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;
+  font-size:11.5px;color:var(--dim);margin-bottom:6px}
+.md-diagram-frame{display:block;width:100%;border:0}
+.md-diagram .md-code{margin:8px 0 0}
 .num{font-family:var(--mono);font-size:12px;color:var(--dim);text-align:right;padding:1px 8px;
   user-select:none;border-right:1px solid var(--border);white-space:nowrap}
 .code{font-family:var(--mono);font-size:12.5px;padding:1px 10px;white-space:pre-wrap;word-break:break-word;
@@ -779,6 +786,7 @@ main{max-width:1180px;margin:0 auto;padding:18px}
 <script src="vendor/highlight.min.js"></script>
 <script src="vendor/dart.min.js"></script>
 <script src="vendor/marked.umd.js"></script>
+<script src="vendor/pele.global.js"></script>
 <script>
 const DIFF = /*__DIFF_JSON__*/[];
 const META = /*__META_JSON__*/{};
@@ -990,8 +998,9 @@ function hlIsComment(tree){
 // time. `--git uncommitted` re-runs the diff on every check and `/refresh`
 // ends in a reload, so the row a thread named can move or vanish under it.
 // placeThreads() answers, for every thread, where it renders now -- per the
-// design doc's "Comment identity", in order: the same row wins (exact); else
-// a uniquely-identical row elsewhere in the file wins (moved) -- two or more
+// rules in skills/local-review/references/threads.md, in order: the same row
+// wins (exact); else a uniquely-identical row elsewhere in the file wins
+// (moved) -- two or more
 // candidates is NOT a signal, and falls through rather than guessing; else
 // the thread is never dropped, it goes to that file's Outdated strip
 // (outdated). `files` is parse_diff's output (mirrored in the harness
@@ -1063,7 +1072,7 @@ function placeThreads(files, threads){
 // emits HTML, are never called. describe() turns tokens into a plain tree and
 // is a pure function (no DOM), so the security-critical half is testable under
 // bare node; materialize() turns that tree into elements and has no logic.
-// Full rationale: dev_docs/designs/2026-08-20-local-review-markdown-preview.md
+// Rationale: dev_docs/decisions/2026-08-20-local-review-preview-builds-dom-from-tokens.md
 const PREVIEW_MAX_BYTES = 512 * 1024;
 const PREVIEW_MAX_DEPTH = 24;
 
@@ -1225,7 +1234,11 @@ function describeBlock(t, ln, depth){
       const known = typeof hljs !== 'undefined' && hint && hljs.getLanguage(hint);
       const tree = known ? hlTree(src, hint) : null;
       const kids = tree ? hlNodes(tree) : null;
-      return node('pre', Object.assign({attrs:{class:'md-block md-code'},
+      // A mermaid fence keeps its full source description and is only MARKED
+      // as a diagram; materialize() draws it, and falls back to this same
+      // <pre> when it cannot.
+      const diagram = hint.toLowerCase() === 'mermaid' ? src : null;
+      return node('pre', Object.assign({attrs:{class:'md-block md-code'}, diagram,
         kids:[kids && kids.length ? node('code', {kids}) : node('code', {text: src})]}, span));
     }
     case 'blockquote':
@@ -1299,7 +1312,8 @@ function describeBlock(t, ln, depth){
     default:
       // An UNKNOWN token stays inert: its raw source as text, no element
       // derived from the token type and no walk of its fields. That is one of
-      // the three bullets under "The invariant" in the design doc, and the
+      // the closed-sink rules in dev_docs/decisions/
+      // 2026-08-20-local-review-preview-builds-dom-from-tokens.md, and the
       // security corpus asserts it directly — which is why the `text` token
       // above is handled by name rather than by widening this branch.
       return node('div', Object.assign({attrs:{class:'md-plain'},
@@ -1347,11 +1361,140 @@ function describe(src){
   return node('div', {attrs:{class:'md-doc'}, kids});
 }
 
+// ---- preview: mermaid fences as diagrams ---------------------------------
+// pele renders mermaid to an SVG *string*, and this page's invariant is that
+// no attacker-derived string reaches an HTML parser in this document. So the
+// string is parsed only inside an <iframe sandbox="">: no scripts, an opaque
+// origin that cannot read this page, its URL or the token, no forms, popups or
+// top navigation, and a CSP that refuses every fetch. Everything else in the
+// frame document is this page's own constant text and theme colors.
+//
+// Mermaid comments and accessibility text are in the file but not in the
+// drawing, so a fence carrying them opens with its source shown.
+const DIAGRAM_HIDDEN_TEXT = /^\s*(%%|accTitle|accDescr)/m;
+
+// Pele caps each fence (50k source chars, 5k edges, 4 MB of SVG), but the cost
+// adds up across fences, the same shape that keeps highlightAuto out: a
+// 512 KiB document holds ~10 maximal fences (~2.5s of synchronous layout) or
+// thousands of tiny ones, each a frame document. Past this budget a fence
+// stays plain code, labelled. A fence that reaches Pele spends its share even
+// when the render throws or is refused: the work was done either way, and
+// refunding it would let fences that throw buy the stall back.
+const DIAGRAM_MAX_COUNT = 50;
+const DIAGRAM_MAX_CHARS = 200 * 1024;
+function newDiagramBudget(){ return {count: 0, chars: 0}; }
+function spendDiagramBudget(budget, src){
+  if(budget.count + 1 > DIAGRAM_MAX_COUNT || budget.chars + src.length > DIAGRAM_MAX_CHARS) return false;
+  budget.count += 1; budget.chars += src.length;
+  return true;
+}
+
+// With links:false Pele emits no link, refresh or base element. One appearing
+// means a Pele bug, and the frame could then navigate itself — an empty
+// sandbox does not stop that and no CSP directive does — so such output is
+// treated as a failed render rather than drawn.
+const DIAGRAM_UNSAFE_SVG = /<(a|meta|base)[\s>\/]/i;
+
+function diagramDoc(svg, colors){
+  const vars = Object.keys(colors).map(k => '--pele-' + k + ':' + colors[k]).join(';');
+  return '<!doctype html><meta charset="utf-8">'
+    + '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
+    + '<meta name="referrer" content="no-referrer">'
+    + '<style>:root{' + vars + '}'
+    + 'html,body{margin:0;height:100%;overflow:hidden;background:var(--pele-bg)}'
+    + 'body>svg{display:block;width:100%!important;height:100%!important;max-width:none!important}</style>'
+    + svg;
+}
+
 // <<< PURE-PREVIEW-END
+
+function diagramAvailable(){
+  return typeof pele !== 'undefined' && typeof pele.render === 'function';
+}
+
+// The page's own theme tokens, read at draw time so the frame matches
+// whichever of light, dark or the OS preference is in force.
+function diagramColors(){
+  const cs = getComputedStyle(document.documentElement);
+  const v = n => cs.getPropertyValue(n).trim();
+  return {bg: v('--surface'), fg: v('--text'), muted: v('--dim'), line: v('--dim'),
+          surface: v('--surface2'), 'surface-alt': v('--bg'), border: v('--border'),
+          accent: v('--accent'), font: v('--ui')};
+}
+
+function refreshDiagramThemes(){
+  const colors = diagramColors();
+  document.querySelectorAll('.md-diagram-frame').forEach(f => {
+    if(f.__svg) f.srcdoc = diagramDoc(f.__svg, colors);
+  });
+}
+
+// One comment target for the whole fence, as a plain fence is. A click inside
+// the frame never reaches this document, so the bar and the source are what
+// open the composer.
+function materializeDiagram(desc, ctx){
+  if(!diagramAvailable()) return null;
+  const src = desc.diagram;
+  const colors = diagramColors();
+  let r = null, err = null;
+  const budget = (ctx && ctx.diagrams) || newDiagramBudget();
+  if(!spendDiagramBudget(budget, src)){
+    err = {message: 'this document has more diagrams than the preview draws'};
+  }else{
+    try{ r = pele.render(src, {links: false, images: false, fontFamily: colors.font}); }
+    catch(e){ err = e; }
+    if(r && typeof r.svg === 'string' && DIAGRAM_UNSAFE_SVG.test(r.svg)){
+      r = null; err = {message: 'the output contained a link or redirect'};
+    }
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'md-block md-diagram';
+  const bar = document.createElement('div');
+  bar.className = 'md-diagram-bar';
+  const label = document.createElement('span');
+  bar.appendChild(label);
+  wrap.appendChild(bar);
+  const source = materialize(Object.assign({}, desc, {diagram: null, attrs: {class: 'md-code'}}), null);
+  if(r && typeof r.svg === 'string' && r.width > 0 && r.height > 0){
+    const frame = document.createElement('iframe');
+    frame.className = 'md-diagram-frame';
+    // Set before the frame is attached, so its first document already loads
+    // under every restriction.
+    frame.setAttribute('sandbox', '');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.title = 'Rendered mermaid diagram';
+    frame.style.maxWidth = r.width + 'px';
+    frame.style.aspectRatio = r.width + ' / ' + r.height;
+    frame.__svg = r.svg;
+    frame.srcdoc = diagramDoc(r.svg, colors);
+    wrap.appendChild(frame);
+    const hidden = DIAGRAM_HIDDEN_TEXT.test(src);
+    label.textContent = hidden
+      ? 'Mermaid diagram — its source has comments or accessibility text the drawing does not show'
+      : 'Mermaid diagram';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn md-diagram-toggle';
+    const show = on => { source.hidden = !on; btn.textContent = on ? 'Hide source' : 'Show source'; };
+    btn.onclick = e => { e.stopPropagation(); show(source.hidden); };
+    bar.appendChild(btn);
+    show(hidden);
+  }else{
+    label.textContent = 'Mermaid diagram not rendered: '
+      + String(err && err.message ? err.message : 'no output');
+  }
+  wrap.appendChild(source);
+  if(ctx && desc.line != null) attachBlockComment(wrap, desc, ctx);
+  return wrap;
+}
 
 // No logic here on purpose: everything security-relevant is decided in
 // describe() and is testable without a DOM.
 function materialize(desc, ctx){
+  if(desc.diagram != null){
+    const d = materializeDiagram(desc, ctx);
+    if(d) return d;
+  }
   const tag = SAFE_TAGS.indexOf(desc.tag) === -1 ? 'span' : desc.tag;
   const el = document.createElement(tag);
   const cls = desc.attrs && desc.attrs.class;
@@ -1490,7 +1633,7 @@ function renderBlockChip(el, desc, ctx){
 // The reconstructed source of a wholly-added file: every right-side row, in
 // order. parse_diff drops the "\ No newline at end of file" marker, so a file
 // without a trailing newline round-trips with one added — immaterial to
-// rendering, and noted in the design doc.
+// rendering.
 function sourceOf(file){
   const out = [];
   for(const h of file.hunks) for(const r of h.rows){
@@ -1530,7 +1673,7 @@ function renderPreview(file, body, built){
   const wrap = document.createElement('div');
   wrap.className = 'md-wrap';
   wrap.innerHTML = '<div class="md-warn">Rendered from the diff. Content is untrusted — links open externally and images are not loaded.</div>';
-  const ctx = {file, lines, root: wrap};
+  const ctx = {file, lines, root: wrap, diagrams: newDiagramBudget()};
   wrap.appendChild(materialize(desc, ctx));
   body.appendChild(wrap);
   // Flush saved comments only now that the tree is attached. Comments outlive
@@ -1651,7 +1794,7 @@ function openThreadReply(chip, thread){
 // `opts.reopen` renders the resolved-strip shape (Reopen only); otherwise the
 // open-thread shape (Reply + Resolve). The Resolve click is the only path
 // that ever posts `resolved: true` — that button exists solely in the page,
-// per the design doc: resolving is the user's decision, not the agent's.
+// because resolving is the user's decision, not the agent's.
 function buildThreadChip(thread, opts){
   opts = opts || {};
   const chip = document.createElement('div');
@@ -1837,9 +1980,10 @@ async function fetchThreads(){
 // Above the file cards, independent of `root`: render() rebuilds root from
 // DIFF on every call and would otherwise wipe these on each poll tick.
 // Resolved summary threads stay visible here too -- unlike a per-line
-// thread they have no file card to collapse into a strip, and "never
-// dropped" (the design doc's own rule for a resolved thread) applies just
-// as much to one with no anchor. Staying visible is not the same as giving
+// thread they have no file card to collapse into a strip, and resolving a
+// thread hides it without deleting it, so it must stay reachable; for a
+// thread with no anchor that means staying in view. Staying visible is not
+// the same as giving
 // no signal, though: the per-file strip's collapse IS a per-line thread's
 // resolved affordance, so a summary chip carries .summary-resolved and is
 // dimmed in place instead.
@@ -1880,7 +2024,7 @@ function fileOutdatedThreads(file){
 // Per-file Outdated strip: threads whose anchor failed placeThreads() rules 1
 // and 2. Collapsed behind a count toggle like the resolved strip -- expanded
 // chips push the diff down without being actionable in place. "Never dropped"
-// (design doc) is carried by the always-visible "N outdated" count, not by
+// is carried by the always-visible "N outdated" count, not by
 // forced expansion. Each chip shows the ORIGINAL anchor (the thread's own
 // file/side/line, untouched by placement) and keeps its normal Reply/Resolve
 // controls -- these are live unresolved threads, just ones whose row is gone.
@@ -2220,7 +2364,11 @@ document.getElementById('theme').onclick = () => {
   const r=document.documentElement;
   const cur=r.getAttribute('data-theme')|| (matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');
   r.setAttribute('data-theme', cur==='dark'?'light':'dark');
+  refreshDiagramThemes();
 };
+// The page follows the OS scheme until the toggle sets data-theme; the frames'
+// colors are baked into srcdoc, so they have to be redrawn when it changes.
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change', refreshDiagramThemes);
 
 // Out-of-sync detection: the server recomputes the diff from the same source it
 // was launched with and reports whether it differs from what this page is showing.
@@ -2312,6 +2460,9 @@ function openFinishDialog(){
   finishBg.classList.add('show'); finishSummary.focus(); updateFinishBtn();
 }
 submitBtn.onclick = () => openFinishDialog();
+// No confirm modal, by user decision (2026-08-26): an accidental Finish costs
+// only a relaunch on this loopback single-user tool, and pending drafts still
+// go out with the final round.
 finishHdr.onclick = () => doSubmit(true);
 finishSummary.addEventListener('input', updateFinishBtn);
 document.getElementById('finishCancel').onclick = () => finishBg.classList.remove('show');
@@ -2431,6 +2582,9 @@ class Handler(BaseHTTPRequestHandler):
     token = ""  # random path segment every route is mounted under
     port = 0  # bound port, needed to validate Origin on POSTs
     tailnet_hosts: "tuple[str, ...]" = ()  # host names the tailnet listener answers on, for _origin_ok
+    # This host's own tailnet names, for a page reached through `tailscale
+    # serve` on the bound port; _origin_ok accepts them over http and https.
+    serve_hosts: "tuple[str, ...]" = ()
     # source the diff was generated from, so the server can recompute it on demand
     pr = None
     repo = None
@@ -2451,9 +2605,10 @@ class Handler(BaseHTTPRequestHandler):
     _submit_lock = threading.Lock()
     _submitted = False
     # Thread store, threads mode only. Server memory, not disk: the store dies
-    # with the server on purpose (see "State ownership" in the threaded-replies
-    # design) — the transcript plus the round payloads the agent already read
-    # are the durable record. Guarded by its own lock; _submit_lock keeps its
+    # with the server on purpose (see dev_docs/decisions/
+    # 2026-08-25-local-review-server-owns-thread-state.md) — the transcript
+    # plus the round payloads the agent already read are the durable record.
+    # Guarded by its own lock; _submit_lock keeps its
     # existing job of serializing /submit itself.
     threads: "list[dict]" = []  # list of thread dicts, insertion order = creation order
     _thread_counter = 0  # per-launch counter minting ids: t1, t2, ...
@@ -2540,6 +2695,11 @@ class Handler(BaseHTTPRequestHandler):
             f"http://review.localhost:{Handler.port}",
         }
         allowed.update(f"http://{h}:{Handler.port}" for h in Handler.tailnet_hosts)
+        # Tailscale Serve proxies requests to loopback, but the browser sends
+        # the tailnet name as its Origin and omits the scheme's default port.
+        for scheme, default_port in (("http", 80), ("https", 443)):
+            port_suffix = "" if Handler.port == default_port else f":{Handler.port}"
+            allowed.update(f"{scheme}://{h}{port_suffix}" for h in Handler.serve_hosts)
         return origin in allowed
 
     def do_GET(self):
@@ -3075,25 +3235,58 @@ def tailnet_ip():
     return str(ip) if any(ip in net for net in TAILNET_NETS) else None
 
 
-def tailnet_self(ip):
-    """Host names the reviewer can type for this machine — the MagicDNS name,
-    its short form, then the bare IP — or None unless `tailscale status`
-    answers and lists ip among this host's own Tailscale addresses. A CGNAT
-    address on some other network must not get a listener."""
+def tailscale_self():
+    """(this host's Tailscale addresses, its MagicDNS name) from `tailscale
+    status`, or None when the CLI is missing, slow, or answers with nothing
+    usable."""
     try:
         st = json.loads(subprocess.run(
             ["tailscale", "status", "--self", "--json"],
             capture_output=True, text=True, timeout=3, check=True,
         ).stdout)
-        own = {ipaddress.ip_address(a) for a in st["Self"]["TailscaleIPs"]}
+        own = [ipaddress.ip_address(a) for a in st["Self"]["TailscaleIPs"]]
         dns = (st["Self"].get("DNSName") or "").rstrip(".")
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         return None
+    return own, dns
+
+
+def _url_host(ip):
+    return f"[{ip}]" if ":" in str(ip) else str(ip)
+
+
+def tailnet_self(ip, st=None):
+    """Host names the reviewer can type for this machine — the MagicDNS name,
+    its short form, then the bare IP — or None unless `tailscale status`
+    answers and lists ip among this host's own Tailscale addresses. A CGNAT
+    address on some other network must not get a listener. st is a
+    tailscale_self() result already in hand, to skip a second CLI call."""
+    st = st or tailscale_self()
+    if not st:
+        return None
+    own, dns = st
     if ipaddress.ip_address(ip) not in own:
         return None
     names = [dns, dns.split(".")[0]] if dns else []
-    names.append(f"[{ip}]" if ":" in ip else ip)
+    names.append(_url_host(ip))
     return names
+
+
+def tailscale_state(no_tailnet, probe=None):
+    """tailscale_self()'s answer, or None under --no-tailnet, which keeps the
+    server off the tailnet entirely: no listener and no serve origins."""
+    return None if no_tailnet else (probe or tailscale_self)()
+
+
+def serve_hosts(st):
+    """Every name this host answers to on the tailnet — MagicDNS name, short
+    name, each Tailscale address — for a page published with `tailscale
+    serve`. Empty when Tailscale is not running here."""
+    if not st:
+        return ()
+    own, dns = st
+    names = [dns, dns.split(".")[0]] if dns else []
+    return tuple(names + [_url_host(a) for a in own])
 
 
 class _V6Server(ThreadingHTTPServer):
@@ -3146,7 +3339,8 @@ def main():
     ap.add_argument("--title", help="human title for the header (else the --diff-file path is shown)")
     ap.add_argument("--once", action="store_true", help="shut down after a successful /submit")
     ap.add_argument("--no-tailnet", action="store_true",
-                    help="stay loopback-only even when SSH arrived over Tailscale")
+                    help="stay loopback-only even when SSH arrived over Tailscale, and refuse "
+                         "submits through `tailscale serve`")
     args = ap.parse_args()
 
     if sum(bool(x) for x in (args.pr, args.diff_file, args.git)) != 1:
@@ -3210,8 +3404,10 @@ def main():
     Handler.port = port
     if fell_back:
         print(f"port 8765 busy; using {port}", file=sys.stderr)
+    ts_st = tailscale_state(args.no_tailnet)
+    Handler.serve_hosts = serve_hosts(ts_st)
     ts_ip = None if args.no_tailnet else tailnet_ip()
-    ts_hosts = tailnet_self(ts_ip) if ts_ip else None
+    ts_hosts = tailnet_self(ts_ip, ts_st) if ts_ip and ts_st else None
     if ts_ip and not ts_hosts:
         print(f"tailnet: {ts_ip} is not this host's Tailscale address (or tailscale did not "
               "answer); use the SSH tunnel", file=sys.stderr)

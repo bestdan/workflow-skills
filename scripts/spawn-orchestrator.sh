@@ -2289,8 +2289,16 @@ write_launch() {
         "$self" "$workdir" "$label" "$report_secs")"
       [ -n "$report_gh" ] && tick_line="$tick_line $(printf -- '--gh %q' "$report_gh")"
       [ -n "$report_usage_bin" ] && tick_line="$tick_line $(printf -- '--usage-bin %q' "$report_usage_bin")"
+      # `kill -0 $$` before every tick: the trap below cannot run on a SIGKILL,
+      # and a group kill aimed at the wrapper misses this loop's own group, so
+      # without the check a killed wrapper leaves the loop running forever
+      # (seen as a `bash …/launch.sh` orphan under PID 1 after a killed gate
+      # run). `$$` is the wrapper's pid even inside the subshell. The loop now
+      # outlives a killed wrapper by at most one interval plus any tick already
+      # in flight (bounded by the report timeout), and starts no new tick.
       printf 'set -m\n'
-      printf '( while :; do sleep %q; %s >>%q 2>&1 || true; done ) &\n' "$report_secs" "$tick_line" "$log"
+      printf '( while :; do sleep %q; kill -0 $$ 2>/dev/null || exit 0; %s >>%q 2>&1 || true; done ) &\n' \
+        "$report_secs" "$tick_line" "$log"
       printf 'rpt=$!\n'
       printf 'set +m\n'
       # Reap it on EVERY exit path, not just the one below. `set -m` put the
@@ -6984,6 +6992,11 @@ verify_await() {
 # the broker never runs anything a request or an agent supplies. The broker job runs
 # `/bin/bash <script>` directly — NO sandbox-exec — which is exactly how it escapes
 # the orchestrator's jail to reach a working execve.
+#
+# The script also exports a UTF-8 LANG/LC_ALL: launchd and systemd-run
+# start the job with no locale, and in the C locale a byte-wise sed in the gate
+# splits a multibyte glyph, failing a commit that passes in a UTF-8 shell.
+# en_US.UTF-8 on macOS; C.UTF-8 on Linux, where en_US is often not generated.
 write_verify_broker() {
   local sentinel="" verify_cmd="" root="" label="" workdir="" log="" path="" \
     self="$ROOT/scripts/spawn-orchestrator.sh" interval="10" throttle="10" \
@@ -7090,6 +7103,8 @@ write_verify_broker() {
 
   local pin
   pin="$(verify_hash "$verify_cmd")"
+  local locale=en_US.UTF-8
+  if _is_linux; then locale=C.UTF-8; fi
   local tmp
   tmp="$(mktemp "${TMPDIR:-/tmp}/verify-broker-launch.XXXXXX")" || die "mktemp failed"
   {
@@ -7100,6 +7115,7 @@ write_verify_broker() {
     printf '# command supplied by a request or an agent.\n'
     printf 'set -uo pipefail\n'
     printf 'export PATH=%q\n' "$path"
+    printf 'export LANG=%s LC_ALL=%s\n' "$locale" "$locale"
     printf 'cd %q\n' "$workdir"
     printf 'exec /bin/bash %q verify-broker \\\n' "$self"
     printf '  --sentinel-dir %q \\\n' "$sentinel"

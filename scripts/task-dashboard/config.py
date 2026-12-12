@@ -8,7 +8,7 @@ is the reason the whole program carries a 3.11 floor.
 Defaults live here rather than in the file so a sparse config is valid: a user
 who sets one score weight keeps the other five. Required keys are the ones with
 no sane default, the per-site Jira custom-field ids and the board ids, because
-acli cannot list them. Failing with the dotted key name beats a KeyError three
+Jira cannot list them. Failing with the dotted key name beats a KeyError three
 frames into a sync. `jira.enabled = false` waives all of them, for an instance
 with no Jira at all.
 """
@@ -27,14 +27,25 @@ import score
 ENV_VAR = "TASK_DASHBOARD_CONFIG"
 DEFAULT_PATH = Path("~/.config/task-dashboard/config.toml")
 GITHUB_SCOPES = ("owner", "me")
+JIRA_BACKENDS = ("auto", "acli", "twg")
 
 DEFAULTS: dict[str, Any] = {
     # `me` is my Jira display name, which the mirror stores people by. Empty
     # means "not set": the views then treat every in-scope issue as mine.
-    # enabled: false runs the instance with no Jira: no acli call, no required
+    # enabled: false runs the instance with no Jira: no Jira call, no required
     # jira.* key, and no Epics or Board tab (nor the Waiting tabs off a fleet
     # instance).
-    "jira": {"enabled": True, "blocked_statuses": [], "acli_path": "acli", "me": ""},
+    # backend: "auto" reads Jira through twg when `twg whoami` succeeds and
+    # through acli otherwise; "acli" or "twg" pins one. acli_path and twg_path
+    # name the binaries.
+    "jira": {
+        "enabled": True,
+        "blocked_statuses": [],
+        "backend": "auto",
+        "acli_path": "acli",
+        "twg_path": "twg",
+        "me": "",
+    },
     # design_repos: `owner/name` repos whose dev_docs/designs/ the fleet view
     # reads for `status: proposed` (github_fleet.py). Empty reads none.
     # scope: how wide github_fleet's fetch reads. "owner" is every open issue
@@ -59,7 +70,14 @@ DEFAULTS: dict[str, Any] = {
         "done_window_days": 14,
         "view_concurrency": 8,
     },
-    "server": {"port": 8765, "extra_allowed_hosts": []},
+    # hostname: the name the dashboard's link uses. A *.localhost name always
+    # resolves to loopback and can never be registered, so letting it through
+    # the Host check keeps the DNS-rebinding guarantee.
+    "server": {
+        "port": 8765,
+        "hostname": "workstreams.localhost",
+        "extra_allowed_hosts": [],
+    },
     # Host name -> "sha256:<hex>" of that machine's ingest token. Empty means
     # the server has no /ingest route at all (the work-laptop instance).
     "ingest": {"machines": {}},
@@ -102,6 +120,12 @@ DEFAULTS: dict[str, Any] = {
             "est:2": 45,
         }
     },
+    # The Initiatives overview (epic_graph_view.py) groups initiatives by Jira
+    # space: `spaces` lists the project keys shown first, in order, and every
+    # other space follows under "Other spaces". `space_names` labels a key's
+    # heading; the mirror holds no space names, so an unlabelled key shows
+    # bare.
+    "initiatives": {"spaces": [], "space_names": {}},
     # View name -> {"include": [group, ...]}: what a view shows when neither its
     # URL nor a remembered switch choice says (include.py has the names).
     "views": {},
@@ -227,6 +251,19 @@ def load(path: "str | os.PathLike[str] | None" = None) -> dict[str, Any]:
         if old in cfg["score"]:
             # Refused, not aliased, as github.fleet is.
             raise ConfigError(f"score.{old} is renamed: use [score.{new}]")
+    if "epic_graph" in cfg:
+        # Refused, not aliased, as github.fleet is.
+        raise ConfigError("epic_graph is renamed: use [initiatives]")
+    if not isinstance(cfg["initiatives"], dict):
+        raise ConfigError("initiatives must be a table")
+    spaces = cfg["initiatives"]["spaces"]
+    if not isinstance(spaces, list) or not all(isinstance(s, str) for s in spaces):
+        raise ConfigError("initiatives.spaces must be a list of Jira project keys")
+    names = cfg["initiatives"]["space_names"]
+    if not isinstance(names, dict) or not all(
+        isinstance(v, str) for v in names.values()
+    ):
+        raise ConfigError("initiatives.space_names must be a table of key = name")
     if cfg["github"]["scope"] not in GITHUB_SCOPES:
         raise ConfigError('github.scope must be "owner" or "me"')
     floor = cfg["github"]["min_remaining"]
@@ -235,6 +272,11 @@ def load(path: "str | os.PathLike[str] | None" = None) -> dict[str, Any]:
     port = cfg["server"]["port"]
     if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
         raise ConfigError("server.port must be an integer port (1-65535)")
+    hostname = cfg["server"]["hostname"]
+    if not isinstance(hostname, str) or not _valid_local_name(hostname):
+        raise ConfigError(
+            'server.hostname must be "localhost" or a name ending in ".localhost"'
+        )
     cr = cfg["claude_remote"]
     if not isinstance(cr, dict) or not isinstance(cr.get("enabled"), bool):
         raise ConfigError("claude_remote.enabled must be true or false")
@@ -328,7 +370,13 @@ def _validate_jira(cfg: dict[str, Any]) -> None:
         _lookup(cfg, dotted)
     for dotted in ("jira.site", "jira.fields.sprint", "jira.fields.flagged"):
         _non_empty_str(cfg, dotted)
-    _non_empty_str(cfg, "jira.acli_path")
+    backend = cfg["jira"]["backend"]
+    if not isinstance(backend, str) or backend not in JIRA_BACKENDS:
+        raise ConfigError(f"jira.backend must be one of {', '.join(JIRA_BACKENDS)}")
+    if backend in ("auto", "acli"):
+        _non_empty_str(cfg, "jira.acli_path")
+    if backend in ("auto", "twg"):
+        _non_empty_str(cfg, "jira.twg_path")
     # An empty list is valid and means "no sprint scope": the assigned and
     # reported/watched scopes still work for someone who is on no board.
     ids = cfg["jira"]["board_ids"]
@@ -479,6 +527,13 @@ def load_remote(
             " printed on the server for this machine"
         )
     return {"url": url, "token": token, "config_path": p}
+
+
+def _valid_local_name(name: str) -> bool:
+    labels = name.lower().split(".")
+    if labels[-1] != "localhost":
+        return False
+    return all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", x) for x in labels)
 
 
 def _valid_url(url: str) -> bool:

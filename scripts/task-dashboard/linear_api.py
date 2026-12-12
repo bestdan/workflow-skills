@@ -206,6 +206,9 @@ def _pages(
 
 # --- projects ----------------------------------------------------------------
 
+# A project's initiatives are capped at 10, which keeps the page inside
+# Linear's complexity limit (see _ISSUE_NODES); a project in more loses the
+# rest, which only shortens its card's "also in N other".
 PROJECTS_QUERY = """
 query($after: String) {
   projects(first: 50, after: $after) {
@@ -214,6 +217,7 @@ query($after: String) {
       id name url progress targetDate updatedAt
       status { name type }
       teams { nodes { key } }
+      initiatives(first: 10) { nodes { id name url status } }
     }
   }
 }
@@ -224,7 +228,8 @@ def projects(
     key: str, runner: Runner = post, timeout: float = DEFAULT_TIMEOUT
 ) -> list[dict]:
     """The open projects: {id, name, url, status, status_type, progress
-    (0..1), target, updated, teams}."""
+    (0..1), target, updated, teams, initiatives}, `initiatives` each {id,
+    name, url, status} sorted by name (status Planned, Active or Completed)."""
     out = []
     for node in _pages(runner, key, timeout, PROJECTS_QUERY, {}, "projects"):
         status = node.get("status") or {}
@@ -248,9 +253,25 @@ def projects(
                         if t and t.get("key")
                     }
                 ),
+                "initiatives": _initiatives(node),
             }
         )
     return out
+
+
+def _initiatives(node: dict) -> list[dict]:
+    """A project node's initiatives, by name (case-blind), then id."""
+    found = [
+        {
+            "id": str(i["id"]),
+            "name": i.get("name") or str(i["id"]),
+            "url": i.get("url"),
+            "status": i.get("status"),
+        }
+        for i in (node.get("initiatives") or {}).get("nodes") or []
+        if i and i.get("id")
+    ]
+    return sorted(found, key=lambda i: (i["name"].casefold(), i["id"]))
 
 
 # --- keys --------------------------------------------------------------------

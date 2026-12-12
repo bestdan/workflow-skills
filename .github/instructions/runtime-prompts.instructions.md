@@ -7,15 +7,12 @@ applyTo: "skills/**,commands/**,agents/**"
 
 # Runtime prompt text (skills, commands, handlers, subagents)
 
-- A top-level file states the rule and links to the detail. It does not inline
-  the detail.
-- A SKILL.md body carries the judgment; procedures, tables, and worked examples
-  go in `references/` and are loaded only when needed. The loading mechanics —
-  and the rule they impose on where a fix lands — are in
-  CONTRIBUTING.md.
-- One fact, one home. If something is already true in `commands/task-config.md`,
-  `dev_docs/releasing.md`, or a skill's own reference file, **link to it** — a
-  second copy rots silently and there is no invalidation.
+- A top-level file states the rule and links to the detail. A SKILL.md body
+  carries the judgment; procedures, tables and worked examples go in
+  `references/`, loaded only when needed
+  (what loads when).
+- One fact, one home. If something is already true elsewhere, link to it — a
+  second copy rots silently.
 
 Skill files split into two tiers with different audiences, and confusing them
 silently drops behavior:

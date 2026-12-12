@@ -31,10 +31,10 @@ things, neither of which changes completion state:
 
 ## Steps
 
-1. **Resolve config.** Read the `gh-issue:` block from
-   `dev_docs/tasks/.task-config.yml` for `repo` (default: current repo via
-   `gh repo view --json nameWithOwner --jq .nameWithOwner`) and `labels` (the
-   task-loop labels, e.g. `[follow-up]`).
+1. **Resolve config.** `<repo>` is what
+   `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo`
+   prints (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop). Read `labels` (the task-loop labels, e.g.
+   `[follow-up]`) from the `gh-issue:` block of the task config.
 
 2. **Find candidates — scope to task-loop issues.** List closed issues older than
    the threshold, **filtered to the configured `gh-issue.labels`** so the sweep

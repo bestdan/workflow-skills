@@ -13,6 +13,42 @@
 # default stub fails, which is the keep-the-branch path; the branch cases set the
 # verdict they need.
 
+# The fixture repos are built once per file and copied into each test with one
+# `cp -R`, which starts far fewer processes than rebuilding them with git.
+setup_file() {
+  pin_git_env "$BATS_FILE_TMPDIR"
+  local fx="$BATS_FILE_TMPDIR/fixtures"
+  mkdir -p "$fx"
+
+  # A fixture repo that versions its own agent config, which is what makes the
+  # sandbox refuse part of a removal on the real thing.
+  git init -q -b main "$fx/repo"
+  mkdir -p "$fx/repo/.claude" "$fx/repo/sub"
+  echo '{}' >"$fx/repo/.claude/settings.json"
+  echo committed >"$fx/repo/file.txt"
+  echo committed >"$fx/repo/sub/a.txt"
+  git -C "$fx/repo" add -A
+  git -C "$fx/repo" commit -qm fixture
+  # The branch gate resolves the default branch from origin/HEAD, so the fixture
+  # needs one even though it has no remote — symbolic-ref writes the ref without
+  # checking that either half exists. test/branch-remove.bats owns the cases
+  # where it is missing.
+  git -C "$fx/repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+
+  # The submodule fixture. Its submodule URL names $fx/upstream, which every
+  # test's copy clones from and none writes to.
+  git init -q -b main "$fx/upstream"
+  echo up >"$fx/upstream/s.txt"
+  git -C "$fx/upstream" add -A
+  git -C "$fx/upstream" commit -qm upstream
+  git init -q -b main "$fx/sup"
+  echo top >"$fx/sup/file.txt"
+  git -C "$fx/sup" add -A
+  git -C "$fx/sup" commit -qm fixture
+  git -C "$fx/sup" -c protocol.file.allow=always submodule add -q "$fx/upstream" vendor/s
+  git -C "$fx/sup" commit -qm addsub
+}
+
 setup() {
   setup_test
   SCRIPT="$REPO_ROOT/scripts/worktree-remove.sh"
@@ -20,21 +56,8 @@ setup() {
   mkdir -p "$HOME"
   export HOME
 
-  # A fixture repo that versions its own agent config, which is what makes the
-  # sandbox refuse part of a removal on the real thing.
   REPO="$TEST_TMPDIR/repo"
-  git init -q -b main "$REPO"
-  mkdir -p "$REPO/.claude" "$REPO/sub"
-  echo '{}' >"$REPO/.claude/settings.json"
-  echo committed >"$REPO/file.txt"
-  echo committed >"$REPO/sub/a.txt"
-  git -C "$REPO" add -A
-  git -C "$REPO" commit -qm fixture
-  # The branch gate resolves the default branch from origin/HEAD, so the fixture
-  # needs one even though it has no remote — symbolic-ref writes the ref without
-  # checking that either half exists. test/branch-remove.bats owns the cases
-  # where it is missing.
-  git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  cp -R "$BATS_FILE_TMPDIR/fixtures/repo" "$REPO"
   # git reports worktree paths resolved, and on macOS $TMPDIR sits under a
   # /tmp -> /private/tmp symlink — so a message naming a checkout is compared
   # against the resolved spelling, not the one mktemp handed back.
@@ -84,6 +107,135 @@ run_wr() {
   assert_output --partial "Re-run unsandboxed"
   assert [ -f "$target/file.txt" ]
   assert [ -f "$target/.claude/settings.json" ]
+}
+
+@test "a protected path the fixed list never named is still probed" {
+  target=$(wt derived)
+  echo '{}' >"$target/.claude/brand-new.json"
+  git -C "$target" add .claude/brand-new.json
+  git -C "$target" commit -qm "add brand-new"
+  printf '#!/bin/sh\ncase "$*" in *brand-new.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/derived/.claude/brand-new.json"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test "a gitignored file under a protected prefix is probed, since git deletes it silently" {
+  target=$(wt ignored)
+  echo '{}' >"$target/.claude/local-only.json"
+  common=$(git -C "$target" rev-parse --path-format=absolute --git-common-dir)
+  mkdir -p "$common/info"
+  echo '.claude/local-only.json' >>"$common/info/exclude"
+  printf '#!/bin/sh\ncase "$*" in *local-only.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/ignored/.claude/local-only.json"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test "a file inside a wholly ignored directory is probed, not just the directory" {
+  target=$(wt ignoreddir)
+  mkdir -p "$target/.claude/cache/sub"
+  echo '{}' >"$target/.claude/cache/sub/deep.json"
+  common=$(git -C "$target" rev-parse --path-format=absolute --git-common-dir)
+  mkdir -p "$common/info"
+  echo '.claude/cache/' >>"$common/info/exclude"
+  printf '#!/bin/sh\ncase "$*" in *deep.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/ignoreddir/.claude/cache/sub/deep.json"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test "a tracked symlink is probed as itself, never through to its target" {
+  target=$(wt symlinked)
+  outside="$TEST_TMPDIR/outside.json"
+  echo '{}' >"$outside"
+  touch -d '2001-01-01' "$outside" 2>/dev/null || touch -t 200101010000 "$outside"
+  before=$(ls -l "$outside")
+  ln -s "$outside" "$target/.claude/link.json"
+  git -C "$target" add .claude/link.json
+  git -C "$target" commit -qm "add link"
+  run_wr "$REPO" "$target"
+  assert_success
+  assert [ "$(ls -l "$outside")" = "$before" ]
+}
+
+@test "a dangling tracked symlink is still probed" {
+  target=$(wt dangling)
+  ln -s "$TEST_TMPDIR/nowhere.json" "$target/.claude/gone.json"
+  git -C "$target" add .claude/gone.json
+  git -C "$target" commit -qm "add dangling link"
+  printf '#!/bin/sh\ncase "$*" in *gone.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/dangling/.claude/gone.json"
+  assert [ ! -e "$TEST_TMPDIR/nowhere.json" ]
+}
+
+@test "a subdirectory under a protected prefix is probed, not only files inside it" {
+  target=$(wt subdir)
+  mkdir -p "$target/.claude/custom-dir"
+  echo '{}' >"$target/.claude/custom-dir/item.json"
+  git -C "$target" add .claude/custom-dir/item.json
+  git -C "$target" commit -qm "add custom-dir"
+  printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */custom-dir) exit 1;; esac; done\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/subdir/.claude/custom-dir"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test "a symlinked directory under a protected prefix is never descended into" {
+  target=$(wt linkdir)
+  outside_dir="$TEST_TMPDIR/outside-dir"
+  mkdir -p "$outside_dir"
+  echo '{}' >"$outside_dir/secret.json"
+  touch -d '2001-01-01' "$outside_dir/secret.json" 2>/dev/null || touch -t 200101010000 "$outside_dir/secret.json"
+  before=$(ls -l "$outside_dir/secret.json")
+  ln -s "$outside_dir" "$target/.claude/ext"
+  git -C "$target" add .claude/ext
+  git -C "$target" commit -qm "add dir symlink"
+  run_wr "$REPO" "$target"
+  assert_success
+  assert [ "$(ls -l "$outside_dir/secret.json")" = "$before" ]
+}
+
+@test "a non-ASCII file under a protected prefix is probed" {
+  target=$(wt unicode)
+  echo '{}' >"$target/.claude/café.json"
+  git -C "$target" add "$target/.claude/café.json"
+  git -C "$target" commit -qm "add unicode"
+  printf '#!/bin/sh\ncase "$*" in *café.json*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/unicode/.claude/café.json"
+  assert [ -f "$target/file.txt" ]
+}
+
+@test ".claude/.cc-writes is probed even though it is untracked" {
+  target=$(wt ccwrites)
+  : >"$target/.claude/.cc-writes"
+  printf '#!/bin/sh\ncase "$*" in *.cc-writes*) exit 1;; esac\nexec /usr/bin/touch "$@"\n' >"$BIN_DIR/touch"
+  chmod +x "$BIN_DIR/touch"
+  run_wr "$REPO" "$target"
+  rm -f "$BIN_DIR/touch"
+  assert_failure
+  assert_output --partial "/ccwrites/.claude/.cc-writes"
+  assert [ -f "$target/file.txt" ]
 }
 
 @test "an unwritable admin dir is refused before the checkout is deleted" {
@@ -190,6 +342,7 @@ run_wr() {
   assert_failure
   assert_output --partial "could not remove"
   assert_output --partial "not your work"
+  assert_output --partial "finish it unsandboxed"
 }
 
 @test "a locked worktree fails intact, so the guidance must not fire" {
@@ -302,17 +455,8 @@ run_wr() {
 # Every claim here was verified against real git before the cases were written.
 
 mk_sub_fixture() { # sets SUBROOT
-  git init -q -b main "$TEST_TMPDIR/upstream"
-  echo up >"$TEST_TMPDIR/upstream/s.txt"
-  git -C "$TEST_TMPDIR/upstream" add -A
-  git -C "$TEST_TMPDIR/upstream" commit -qm upstream
   SUBROOT="$TEST_TMPDIR/sup"
-  git init -q -b main "$SUBROOT"
-  echo top >"$SUBROOT/file.txt"
-  git -C "$SUBROOT" add -A
-  git -C "$SUBROOT" commit -qm fixture
-  git -C "$SUBROOT" -c protocol.file.allow=always submodule add -q "$TEST_TMPDIR/upstream" vendor/s
-  git -C "$SUBROOT" commit -qm addsub
+  cp -R "$BATS_FILE_TMPDIR/fixtures/sup" "$SUBROOT"
 }
 
 # swt <name> <populate|nopopulate> — linked worktree on the submodule fixture
@@ -322,6 +466,15 @@ swt() {
     git -C "$TEST_TMPDIR/$1" -c protocol.file.allow=always submodule update --init -q
   fi
   echo "$TEST_TMPDIR/$1"
+}
+
+@test "a forced removal prints one success line, not a warning ahead of the work" {
+  mk_sub_fixture
+  target=$(swt oneline populate)
+  run_wr "$SUBROOT" "$target"
+  assert_success
+  refute_output --partial "block a plain remove"
+  assert_output --partial "removed $target (forced past"
 }
 
 @test "an unpopulated submodule is removed normally" {
@@ -340,7 +493,7 @@ swt() {
   run_wr "$SUBROOT" "$target"
   assert_success
   assert [ ! -e "$target" ]
-  assert_output --partial "forcing is safe"
+  assert_output --partial "forced past populated submodules: tree clean, no submodule stash"
   run git -C "$SUBROOT" worktree list --porcelain
   refute_output --partial "sub-clean"
 }
@@ -354,7 +507,7 @@ swt() {
   run_wr "$TEST_TMPDIR" "$target"
   assert_success
   assert [ ! -e "$target" ]
-  assert_output --partial "forcing is safe"
+  assert_output --partial "forced past populated submodules: tree clean, no submodule stash"
   run git -C "$SUBROOT" worktree list --porcelain
   refute_output --partial "sub-outsideforce"
 }
@@ -435,7 +588,8 @@ swt() {
 # but only on PR-state evidence, and never at the cost of the removal itself.
 # Every case here asserts exit 0: the checkout is already gone by the time that
 # code runs, and a nonzero status would report a finished teardown as one to
-# retry.
+# retry. The gate's verdicts are test/branch-remove.bats's; here one deleted and
+# one kept case check the wiring, plus the two paths only this script takes.
 
 @test "a branch whose PR merged this tip is deleted along with its stanza" {
   target=$(wt merged)
@@ -448,32 +602,6 @@ swt() {
   assert_output --partial "deleted branch branch-merged"
   run git -C "$REPO" config --get branch.branch-merged.remote
   assert_failure
-}
-
-@test "a branch whose tip is not its merged PR's head is kept, and the removal still succeeds" {
-  # A merged PR under this name is not proof about the commit the name points at
-  # NOW. Reuse the name, or push past the merge, and a count-based gate would
-  # still say "merged" while -D threw the new commits away.
-  target=$(wt tipmoved)
-  gh_says 0 "0000000000000000000000000000000000000000 main"
-  run_wr "$REPO" "$target"
-  assert_success
-  assert [ ! -e "$target" ]
-  assert has_branch branch-tipmoved
-  assert_output --partial "different commit than this tip"
-  refute_output --partial "deleted branch"
-}
-
-@test "no merged PR keeps the branch and names that gate" {
-  # Empty output is the legitimate "none" answer, NOT a failure to reach gh —
-  # conflating the two would report a definite verdict as an unreachable one.
-  target=$(wt unmerged)
-  gh_says 0 ""
-  run_wr "$REPO" "$target"
-  assert_success
-  assert has_branch branch-unmerged
-  assert_output --partial "no merged PR"
-  refute_output --partial "could not reach gh"
 }
 
 @test "an unreachable gh keeps the branch and still exits 0 with the worktree gone" {
@@ -516,21 +644,6 @@ swt() {
   assert_output --partial "deleted branch branch-stalewt"
   run git -C "$REPO" worktree list --porcelain
   refute_output --partial "branch-stalewt"
-}
-
-@test "a branch delete that did not take is reported as kept, and still exits 0" {
-  # The delete is trusted by whether the ref went away, not by git's exit status:
-  # a sandboxed delete returns 0 having failed to lock .git/config, so only the
-  # ref says what really happened. An unwritable refs/heads is the inverse.
-  target=$(wt stuckref)
-  gh_says 0 "$(tip_of branch-stuckref) main"
-  chmod 500 "$REPO/.git/refs/heads"
-  run_wr "$REPO" "$target"
-  chmod 700 "$REPO/.git/refs/heads"
-  assert_success
-  assert has_branch branch-stuckref
-  assert_output --partial "did not take"
-  refute_output --partial "deleted branch"
 }
 
 # ------------------------------------------------------------ argument handling

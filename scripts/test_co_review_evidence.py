@@ -36,6 +36,15 @@ REPO, PR = stamp_tests.REPO, stamp_tests.PR
 HEAD_A, HEAD_B = stamp_tests.HEAD_A, stamp_tests.HEAD_B
 
 
+OMITTED = {
+    "path": "uv.lock",
+    "additions": 956,
+    "deletions": 887,
+    "sha256": "9" * 64,
+    "blob": "401ae6794",
+}
+
+
 def record(head=HEAD_A, **overrides):
     rec = {
         "head": head,
@@ -120,6 +129,39 @@ class EvidenceTests(unittest.TestCase):
         self.fake.comments.append({"id": 7, "login": "someone", "body": body})
         self.assertEqual(self.read()[0], 3)
 
+    def test_the_repo_owners_record_is_read(self):
+        # The owner ran the round; a bot account is landing it.
+        body = stamp_mod.stamp_body(HEAD_A, "x", record())
+        self.fake.comments.append({"id": 7, "login": REPO.split("/")[0], "body": body})
+        code, out, _ = self.read()
+        self.assertEqual((code, json.loads(out)), (0, record()))
+
+    def test_own_record_for_the_head_wins_over_the_owners(self):
+        owner = REPO.split("/")[0]
+        theirs = stamp_mod.stamp_body(HEAD_A, "x", record(unresolved_findings=3))
+        self.fake.comments.append({"id": 5, "login": owner, "body": theirs})
+        self.write(record(unresolved_findings=0))
+        code, out, _ = self.read()
+        self.assertEqual((code, json.loads(out)), (0, record(unresolved_findings=0)))
+
+    def test_the_owners_login_matches_whatever_case_the_repo_is_typed_in(self):
+        owner, name = REPO.split("/")
+        body = stamp_mod.stamp_body(HEAD_A, "x", record())
+        self.fake.comments.append({"id": 7, "login": owner, "body": body})
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["--repo", f"{owner.upper()}/{name}", "--pr", str(PR), "--head", HEAD_A]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = reader_mod.main(argv)
+        self.assertEqual((code, json.loads(out.getvalue())), (0, record()))
+
+    def test_the_owners_record_counts_when_own_stamp_is_for_another_head(self):
+        self.write(record(head=HEAD_B), head=HEAD_B)
+        owner = REPO.split("/")[0]
+        body = stamp_mod.stamp_body(HEAD_A, "x", record())
+        self.fake.comments.append({"id": 9999, "login": owner, "body": body})
+        code, out, _ = self.read()
+        self.assertEqual((code, json.loads(out)), (0, record()))
+
     def test_an_unreadable_record_is_exit_1(self):
         body = (
             stamp_mod.stamp_body(HEAD_A, "x")
@@ -137,6 +179,7 @@ class EvidenceTests(unittest.TestCase):
             ("extra key", record(extra=1)),
             ("negative count", record(unresolved_findings=-1)),
             ("bool count", record(verification_open=True)),
+            ("negative post_release", record(post_release=-1)),
             ("bad kind", record(consult_calls=[{"confidence": 90, "kind": "vibes"}])),
             (
                 "confidence over 100",
@@ -145,6 +188,19 @@ class EvidenceTests(unittest.TestCase):
             ("bad next_round", record(next_round="maybe")),
             ("carried from itself", record(carried_from=HEAD_A)),
             ("carried from a short sha", record(carried_from="abc1234")),
+            ("generated_omitted not a list", record(generated_omitted={})),
+            (
+                "generated_omitted short sha256",
+                record(generated_omitted=[dict(OMITTED, sha256="abc")]),
+            ),
+            (
+                "generated_omitted missing key",
+                record(
+                    generated_omitted=[
+                        {k: v for k, v in OMITTED.items() if k != "blob"}
+                    ]
+                ),
+            ),
         ]
         for name, rec in cases:
             with self.subTest(name=name):
@@ -154,7 +210,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(self.fake.calls, [])
 
     def test_a_carried_record_round_trips(self):
-        rec = record(carried_from=HEAD_B)
+        rec = record(carried_from=HEAD_B, post_release=1, generated_omitted=[OMITTED])
         self.assertEqual(self.write(rec)[0], 0)
         self.assertEqual(reader_mod.read_evidence(REPO, PR, HEAD_A), rec)
 

@@ -16,16 +16,7 @@ load test_helper
   assert_output '43'
 }
 
-@test "reports session status as '<percent> <epoch>'" {
-  reset=$(($(date +%s) + 3600))
-  resets_at="$(python3 -c 'import datetime,sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$reset")"
-  write_fixture "$TEST_TMPDIR/usage.json" "{\"limits\":[{\"kind\":\"session\",\"percent\":42.6,\"resets_at\":\"$resets_at\"}],\"spend\":{\"used\":{\"amount_minor\":32261}}}"
-  CLAUDE_USAGE_RESET_STATE_FILE="$TEST_TMPDIR/reset-state.json" run bash "$REPO_ROOT/scripts/claude-usage.sh" --from-file "$TEST_TMPDIR/usage.json" --session-status
-  assert_success
-  assert_output "42 $reset"
-}
-
-@test "session status floors the percent so near-cap does not read as 100" {
+@test "reports session status as '<percent> <epoch>', flooring so near-cap does not read as 100" {
   reset=$(($(date +%s) + 3600))
   resets_at="$(python3 -c 'import datetime,sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$reset")"
   write_fixture "$TEST_TMPDIR/usage.json" "{\"limits\":[{\"kind\":\"session\",\"percent\":99.6,\"resets_at\":\"$resets_at\"}]}"

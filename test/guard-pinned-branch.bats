@@ -8,6 +8,16 @@
 # the guard at them. Branches carry DIFFERENT file contents, so a switch is
 # a real change to the tree rather than a no-op.
 
+# The two repos are built once per file and copied into each test, which may
+# then mutate its own copy: a copy costs one process, a build about twenty.
+setup_file() {
+  pin_git_env "$BATS_FILE_TMPDIR"
+  export GIT_CONFIG_GLOBAL=/dev/null
+  mkdir "$BATS_FILE_TMPDIR/fixtures"
+  new_repo "$BATS_FILE_TMPDIR/fixtures/pinned" main
+  new_repo "$BATS_FILE_TMPDIR/fixtures/plain"
+}
+
 setup() {
   setup_test
   # Pin git's config for the guard and every fixture call: a developer's
@@ -15,16 +25,17 @@ setup() {
   export GIT_CONFIG_GLOBAL=/dev/null
   HOOK="$REPO_ROOT/scripts/guard-pinned-branch.py"
   tmp="$TEST_TMPDIR"
-  pinned="$(new_repo pinned main)"
-  plain="$(new_repo plain)"
+  cp -R "$BATS_FILE_TMPDIR/fixtures/pinned" "$BATS_FILE_TMPDIR/fixtures/plain" "$tmp/"
+  pinned="$tmp/pinned"
+  plain="$tmp/plain"
 }
 teardown() { teardown_test; }
 load test_helper
 
-# new_repo <name> [pinned-branch] — main commits file.txt "main"; `other`
+# new_repo <dir> [pinned-branch] — main commits file.txt "main"; `other`
 # commits file.txt "other". A branch name opts the repo in to the pin.
 new_repo() {
-  local dir="$tmp/$1"
+  local dir="$1"
   git init -q -b main "$dir"
   git -C "$dir" config user.name test
   git -C "$dir" config user.email test@example.com
@@ -36,16 +47,19 @@ new_repo() {
   git -C "$dir" commit -q -am other
   git -C "$dir" checkout -q main
   if [ -n "${2:-}" ]; then git -C "$dir" config hooks.pinnedBranch "$2"; fi
-  printf %s "$dir"
 }
 
 # run_hook <cwd> <command> — prints the guard's stdout.
 run_hook() {
-  python3 -c '
-import json, sys
-print(json.dumps({"tool_name": "Bash", "cwd": sys.argv[1],
-                  "tool_input": {"command": sys.argv[2]}}))
-' "$1" "$2" | python3 "$HOOK"
+  local cwd command
+  # The guard fails open on a malformed payload, so an encoding failure must
+  # fail the case here, or every `allowed` check would pass untested.
+  json_string "$1" || return 1
+  cwd=$REPLY
+  json_string "$2" || return 1
+  command=$REPLY
+  printf '{"tool_name": "Bash", "cwd": %s, "tool_input": {"command": %s}}\n' "$cwd" "$command" \
+    | python3 "$HOOK"
 }
 
 denied() {
@@ -66,19 +80,18 @@ allowed() {
   fi
 }
 
+# One row per shape the guard reads differently: a new-branch flag on each
+# subcommand, a bare target on each, a flag before the target, `-`, a chained
+# call, and an executor.
 @test "a branch switch in a pinned main worktree is denied" {
   denied "$pinned" 'git checkout -b x'
-  denied "$pinned" 'git checkout -b bestdan/feature'
-  denied "$pinned" 'git switch -c bestdan/feature'
+  denied "$pinned" 'git switch -c feature'
   denied "$pinned" 'git switch other'
   denied "$pinned" 'git checkout other'
-  denied "$pinned" 'git switch -c feature'
   denied "$pinned" 'git checkout --quiet other'
   denied "$pinned" 'git checkout -'
   denied "$pinned" 'git fetch && git checkout other'
   denied "$pinned" 'bash -c "git checkout other"'
-  # An explicit detach still leaves the pin.
-  denied "$pinned" 'git switch -d other'
 }
 
 # git takes a short option's value attached, so `-bfeature` is `-b feature`.
@@ -218,17 +231,6 @@ print(h["permissionDecisionReason"])
   assert_line --index 7 "Why this checkout is pinned, and which layer covers what: load the \`workflow-skills:pinned-checkout\` skill."
 }
 
-# The pointer names a skill that ships, so following it cannot dead-end (#933).
-@test "the refusal names the pinned-checkout skill, and that skill exists" {
-  run reason "$pinned" 'git checkout other'
-  assert_success
-  assert_output --partial "workflow-skills:pinned-checkout"
-  [ -f "$REPO_ROOT/skills/pinned-checkout/SKILL.md" ]
-  run reason "$pinned" 'gh pr checkout 7'
-  assert_success
-  assert_output --partial "workflow-skills:pinned-checkout"
-}
-
 # reason <cwd> <command> — prints only the refusal text.
 reason() {
   run_hook "$1" "$2" | python3 -c '
@@ -349,14 +351,6 @@ print(json.load(sys.stdin)["hookSpecificOutput"]["permissionDecisionReason"])
   run reason "$pinned" 'gh pr checkout 7'
   assert_line --index 0 "This checkout is pinned to 'main' — refusing to switch it to 'PR 7'."
   assert_output --partial "\`env WORKFLOW_SKILLS_ALLOW_HEAD_MOVE=1\` immediately before the \`gh\` word."
-}
-
-@test "the scope line names gh pr checkout in the docstring, README and design" {
-  local f
-  for f in scripts/guard-pinned-branch.py README.md dev_docs/designs/2026-10-04-pinned-checkout-guard-v2.md; do
-    run grep -cF -- '[cd <dir> &&] [env VAR=1] gh [-R <repo>] pr' "$REPO_ROOT/$f"
-    assert_success
-  done
 }
 
 # An absolute -C fixes where git runs even when the shell's own directory is

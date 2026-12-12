@@ -1,5 +1,5 @@
 ---
-description: Re-optimize an existing tracker backlog — across a project, initiative, or team — by reconciling prose dependencies against native relations, surfacing hidden cross-project blockers, detecting cycles/stale links/priority inversions and overlap, then applying the approved fixes. v1 supports the linear and gh-issue (report-only) handlers; jira is planned; repo-pr is unsupported (re-optimize the plan files directly).
+description: Re-optimize an existing tracker backlog — across a project, initiative, or team — by reconciling prose dependencies against native relations, surfacing hidden cross-project blockers, detecting cycles/stale links/priority inversions and overlap, then applying the approved fixes. Supports the linear and gh-issue handlers; jira is planned; repo-pr is unsupported (re-optimize the plan files directly).
 allowed-tools: Bash(git *), Bash(cat *), Bash(python3 *), Bash(gh *), Glob, Read, AskUserQuestion, mcp__linear__list_teams, mcp__linear__list_projects, mcp__linear__list_initiatives, mcp__linear__list_issues, mcp__linear__get_issue, mcp__linear__list_workflow_states, mcp__linear__save_issue, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_projects, mcp__claude_ai_Linear__list_initiatives, mcp__claude_ai_Linear__list_issues, mcp__claude_ai_Linear__get_issue, mcp__claude_ai_Linear__list_workflow_states, mcp__claude_ai_Linear__save_issue
 argument-hint: "[project|initiative|team] [name]"
 ---
@@ -17,48 +17,35 @@ rather than native relations.
 It is **propose-then-apply**: every analysis is read-only, the findings are
 presented for review, and nothing is mutated until you approve it per group.
 
-This command is a thin dispatcher. **v1 implements the `linear` handler only** —
-its analysis + apply logic lives in `commands/handlers/linear-reoptimize.md`.
-`jira` and `gh-issue` re-optimize are planned follow-ups (see the capability
-matrix in `commands/task-config.md`); until they land, those handlers stop with
-a "planned" message rather than running a half-wired flow.
+This command is a thin dispatcher. It implements the `linear` and `gh-issue`
+handlers; each one's analysis + apply logic lives in its handler file under
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/` (`linear-reoptimize.md`,
+`gh-issue-reoptimize.md`). `jira` re-optimize is a planned follow-up (see the
+capability matrix in `commands/task-config.md`); until it lands, that handler
+stops with a "planned" message rather than running a half-wired flow.
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb reoptimize
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
+Exit `3` or `4` → relay its stderr and stop.
 
-Dispatch on the `handler:` key (same resolution as `/push-plan` §1):
-
-- `handler: linear` → follow `commands/handlers/linear-reoptimize.md` (§Linear
-  below names the steps; that file has the detail). If the relative path doesn't
-  resolve, find it with **Glob** (`**/commands/handlers/linear-reoptimize.md`).
-- `handler: gh-issue` → follow `commands/handlers/gh-issue-reoptimize.md`.
-  Dimensions 1–2 read and write the **native `blocked_by` edge** — the same one
-  `/push-plan` draws and `/do-tasks` reads — creating, removing and cycle-checking
-  it directly; the `Blocked by:` body footer is a human-readable echo of an edge
-  that exists, never a substitute for one. Priority fixes apply through
-  `gh-issue-state.py`. Two things have no native counterpart and stay prose:
-  `Related:` (a cross-reference, not a blocking relation) and `duplicateOf`. If
-  the relative path doesn't resolve, find it with **Glob**
-  (`**/commands/handlers/gh-issue-reoptimize.md`).
+- `handler: linear` → follow the `read:` file (§Linear below names the steps;
+  that file has the detail).
+- `handler: gh-issue` → follow the `read:` file. Dimensions 1–2 read and write
+  the **native `blocked_by` edge** — the same one `/push-plan` draws and
+  `/do-tasks` reads; the `Blocked by:` body footer is a human-readable echo of
+  an edge that exists, never a substitute for one.
 - `handler: jira` → **planned, not yet implemented.** **stop** with:
   "`/reoptimize-tasks` supports the `linear` and `gh-issue` handlers today;
   `jira` re-optimize is a planned follow-up. For now, re-order in your tracker
-  directly." (When it lands it'll get a `commands/handlers/jira-reoptimize.md`
-  reference and the Atlassian MCP tool surface in this command's
-  `allowed-tools`, mirroring `push-plan.md`.)
-- `handler: repo-pr`, no `handler:` key, or file absent → **stop** with:
+  directly."
+- `handler: repo-pr` → **stop** with:
   `repo-pr handler: tasks live as local plan files, not a tracker graph — re-optimize the plan directly, or /push-plan first to get a tracker to re-optimize.`
-- Any other value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
 
 ## 2. Resolve the scope
 

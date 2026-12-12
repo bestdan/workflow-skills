@@ -1,6 +1,6 @@
 ---
 description: Push a vetted local plan to the configured tracker — repo-pr is a no-op; Linear creates one issue per task under a project, gh-issue under a milestone, and jira under an Epic, in dependency order, with native blocker links on all three
-allowed-tools: Bash(git *), Bash(find *), Bash(grep *), Bash(cat *), Bash(gh *), Bash(python3 *), Glob, Grep, Read, Write, Edit, AskUserQuestion, mcp__linear__list_teams, mcp__linear__list_projects, mcp__linear__save_project, mcp__linear__list_workflow_states, mcp__linear__save_issue, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_projects, mcp__claude_ai_Linear__save_project, mcp__claude_ai_Linear__list_workflow_states, mcp__claude_ai_Linear__save_issue, mcp__claude_ai_Atlassian__getAccessibleAtlassianResources, mcp__claude_ai_Atlassian__getJiraProjectIssueTypesMetadata, mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql, mcp__claude_ai_Atlassian__createJiraIssue, mcp__claude_ai_Atlassian__editJiraIssue, mcp__claude_ai_Atlassian__getIssueLinkTypes, mcp__claude_ai_Atlassian__createIssueLink, mcp__claude_ai_Atlassian__getJiraIssue, mcp__claude_ai_Atlassian__getTransitionsForJiraIssue, mcp__claude_ai_Atlassian__transitionJiraIssue, mcp__atlassian__getAccessibleAtlassianResources, mcp__atlassian__getJiraProjectIssueTypesMetadata, mcp__atlassian__searchJiraIssuesUsingJql, mcp__atlassian__createJiraIssue, mcp__atlassian__editJiraIssue, mcp__atlassian__getIssueLinkTypes, mcp__atlassian__createIssueLink, mcp__atlassian__getJiraIssue, mcp__atlassian__getTransitionsForJiraIssue, mcp__atlassian__transitionJiraIssue
+allowed-tools: Bash(git *), Bash(find *), Bash(grep *), Bash(cat *), Bash(gh *), Bash(python3 *), Glob, Grep, Read, Write, Edit, AskUserQuestion, mcp__linear__list_teams, mcp__linear__list_projects, mcp__linear__save_project, mcp__linear__list_workflow_states, mcp__linear__save_issue, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_projects, mcp__claude_ai_Linear__save_project, mcp__claude_ai_Linear__list_workflow_states, mcp__claude_ai_Linear__save_issue, mcp__claude_ai_Atlassian__getAccessibleAtlassianResources, mcp__claude_ai_Atlassian__getJiraProjectIssueTypesMetadata, mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql, mcp__claude_ai_Atlassian__createJiraIssue, mcp__claude_ai_Atlassian__editJiraIssue, mcp__claude_ai_Atlassian__getIssueLinkTypes, mcp__claude_ai_Atlassian__createIssueLink, mcp__claude_ai_Atlassian__getJiraIssue, mcp__claude_ai_Atlassian__getTransitionsForJiraIssue, mcp__claude_ai_Atlassian__transitionJiraIssue, mcp__atlassian__getAccessibleAtlassianResources, mcp__atlassian__getJiraProjectIssueTypesMetadata, mcp__atlassian__searchJiraIssuesUsingJql, mcp__atlassian__createJiraIssue, mcp__atlassian__editJiraIssue, mcp__atlassian__getIssueLinkTypes, mcp__atlassian__createIssueLink, mcp__atlassian__getJiraIssue, mcp__atlassian__getTransitionsForJiraIssue, mcp__atlassian__transitionJiraIssue, Bash(twg *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh")
 argument-hint: "<plan-name> [--ready-only]"
 ---
 
@@ -25,26 +25,21 @@ record the created ids back into the files (idempotency).
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
+Exit `3` or `4` → relay its stderr and stop. Then dispatch on the printed `handler:`:
 
-- File absent, no `handler:` key, or `handler: repo-pr` → **no-op** (same default
-  resolution as `/add-task`). Print exactly this one line and **stop**:
+- `handler: repo-pr` → **no-op**. Print exactly this one line and **stop**:
   `repo-pr handler: plans already live as task files — no external tracker to push to`.
   For this handler the task files _are_ the destination (they land via the user's
   normal commit/PR), so there is nothing to sync.
 - `handler: linear` → run the Linear push flow (§4).
 - `handler: gh-issue` → run the gh-issue push flow (§5).
 - `handler: jira` → run the jira push flow (§5b).
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
 
 ## 2. Resolve and read the plan
 
@@ -102,9 +97,9 @@ still appear in the summary as `already pushed (<tracker_id>)`.
 
 Run the `linear-common.md` preflight (call `<linear-mcp>__list_teams`, match
 `<linear.team>`, capture the team `id`; reuse its failure messages). Read
-`commands/handlers/linear-common.md` for the MCP namespace note (`<linear-mcp>__`
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-common.md` for the MCP namespace note (`<linear-mcp>__`
 is `mcp__linear__` or `mcp__claude_ai_Linear__` depending on the install) and the
-config schema. If the relative path doesn't resolve, find it with **Glob**
+config schema. If that path does not exist (the plugin root was not substituted), find it with **Glob**
 (`**/commands/handlers/linear-common.md`).
 
 ### 4.2 Resolve the container (epic → Linear project)
@@ -114,7 +109,7 @@ order, and **reuse before create** so re-push never duplicates the container:
 
 1. If the **epic file** already records a `tracker_id`, reuse that project id.
 2. Else call the **"Resolve configured projects"** step in
-   `commands/handlers/linear-common.md` (do **not** read the scalar
+   `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-common.md` (do **not** read the scalar
    `default_project`). A plan goes to **one** project — no per-task routing:
    - **Exactly one** configured project (the list has a single entry with a
      non-null `id`) → use it directly, no prompt.
@@ -169,7 +164,7 @@ Push in dependency order so every blocker is created before its dependents (spik
 a hand-executed Kahn's algorithm:
 
 ```bash
-scripts/plan-graph.py "<plan dir>" --id-shape linear
+"${CLAUDE_PLUGIN_ROOT}/scripts/plan-graph.py" "<plan dir>" --id-shape linear
 ```
 
 It scans the plan dir's task files (a string or list `is_blocked_by` — it honors
@@ -210,7 +205,7 @@ Walk the tasks in topological order. For each:
    fail on those. A single-value `is_blocked_by` stays a single value; a list
    stays a list (each entry translated independently), so a task with **multiple**
    blockers hands off a list of resolved ids.
-4. **Create the issue** by following `commands/handlers/linear-add.md` steps 3–5
+4. **Create the issue** by following `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-add.md` steps 3–5
    (compose description, `save_issue`, return the url) with the resolved team and
    the **container project id from §4.2**. Because the container is already
    resolved here, **skip `linear-add.md` step 2's project prompt** — pass the
@@ -303,21 +298,15 @@ only be recorded as prose.
 > "2026-09-16: the same read, from a routine".
 >
 > **The footer is still written, and writing both forms is the settled design** —
-> not an oversight this note exposes. §5.5 has drawn the native edge since
-> v2.17.0 ([#444](https://github.com/bestdan/workflow-skills/pull/444), merged
-> 2026-09-02) and the footer has been kept beside it deliberately, as the
-> human-readable echo. What this note changes is only what you may say **for**
-> the footer: the remaining reasons are that it is visible in the body where the
-> dependency panel is easy to miss, and that a `--ready-only` blocker has no
-> issue to link to. Do not re-derive the unattended-reader argument; it has been
-> measured false.
+> not an oversight this note exposes. §5.5 draws the native edge, and the
+> footer is kept beside it deliberately, as the human-readable echo. What this
+> note changes is only what you may say **for** the footer: the remaining
+> reasons are that it is visible in the body where the dependency panel is easy
+> to miss, and that a `--ready-only` blocker has no issue to link to. Do not
+> re-derive the unattended-reader argument; it has been measured false.
 >
-> **No open issue owns removing the footer.** An earlier draft of this note
-> pointed at [#500](https://github.com/bestdan/workflow-skills/issues/500) as
-> its owner. #500 is **CLOSED/COMPLETED** and never owned that: it was already
-> delivered by #444 five days before it was filed, and its closing note records
-> keeping the footer as that issue's own option 1. Anyone who wants the footer
-> gone is reopening a settled call and should say so rather than citing a ticket.
+> **No open issue owns removing the footer.** Keeping it is a settled call, so
+> anyone who wants the footer gone is reopening that call and should say so.
 
 Read the footer as a hint, never as the graph: nothing keeps the
 footer and the edge in sync between writes, so a hand-edited body can claim a
@@ -341,7 +330,7 @@ dependency the graph does not have.
 > `gh-issue-deps.py` reports each edge created or existing, and echoing only
 > those. Unowned; it is push-plan's ordering to change, not reoptimize's. Keeping it stays the right call for the reason above, and the
 > decision holds whether or not a GitHub Actions runner turns out to reach the
-> dependency endpoints (PRE-823): the deciding argument is that `/push-plan` and
+> dependency endpoints: the deciding argument is that `/push-plan` and
 > `/reoptimize-tasks` must not disagree about what a footer means.
 
 > **Value note.** `/do-tasks` reads this board — on `gh-issue` it can batch like
@@ -356,10 +345,10 @@ dependency the graph does not have.
 Run the `gh-issue` create-flow preflight: `gh auth status 2>&1`. On failure use
 the create-flow's handling (TLS/x509 → sandbox keychain hint; otherwise report
 the auth failure) and **stop** — do not fall back to another handler. Read
-`commands/handlers/gh-issue.md` for the auth and create steps reused below; if
-the relative path doesn't resolve, find it with **Glob**
-(`**/commands/handlers/gh-issue.md`). Resolve `<repo>` from `gh-issue.repo`
-(omit `--repo` to use the current repo, matching the create flow).
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue.md` for the auth and create steps reused below; if that path does not exist (the plugin root was not substituted), find it with **Glob**
+(`**/commands/handlers/gh-issue.md`). `<repo>` is what
+`python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo`
+prints (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop).
 
 ### 5.2 Resolve the container (epic → milestone)
 
@@ -391,11 +380,9 @@ The overview epic maps to a GitHub **milestone** (spike §3.1). Resolve it
    files and pass them as `-F title=@<file> -F description=@<file>`, so a line
    that wraps in their terminal cannot put a newline into the milestone title.
    Do not take the `plan:<name>` label fallback for this: that fallback is for a
-   token without milestone write, not for a hook (#540).
+   token without milestone write, not for a hook.
 
-   (Use the resolved `<repo>`, or the current repo's `OWNER/NAME` from
-   `gh repo view --json nameWithOwner -q .nameWithOwner` when `gh-issue.repo` is
-   unset — the `gh api` path needs an explicit repo.) `<overview body>` is the
+   (`<repo>` is §5.1's — the `gh api` path needs an explicit repo.) `<overview body>` is the
    epic file's markdown below its frontmatter. On **create**, the milestone owns
    the overview — set `overview_written` (§4.2). On **reuse-by-title**, the
    milestone is plan-dedicated by construction (its title equals the epic title),
@@ -424,7 +411,7 @@ slugs — **stop** and report it; an unresolvable bare slug is `unknown-slug` �
 edge:
 
 ```bash
-scripts/plan-graph.py "<plan dir>" --id-shape gh
+"${CLAUDE_PLUGIN_ROOT}/scripts/plan-graph.py" "<plan dir>" --id-shape gh
 ```
 
 ### 5.4 Create issues (reuse `gh-issue.md` create-flow, create-missing-only)
@@ -496,9 +483,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/gh-issue-deps.py" \
 ```
 
 If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob
-`**/handlers/assets/gh-issue-deps.py`. `--repo` is required: resolve it with
-`gh repo view --json nameWithOwner -q .nameWithOwner` when `gh-issue.repo` is
-unset, matching §5.2.
+`**/handlers/assets/gh-issue-deps.py`. `<repo>` is §5.1's.
 
 Four things the helper settles, so don't re-derive them here:
 
@@ -541,17 +526,18 @@ files and the in-memory map must still be intact when it runs.
 ## 5b. jira path
 
 The jira path mirrors the Linear path (§4) — same topological order, same live
-slug→id map, same create-missing-only idempotency (§6). It uses the Atlassian MCP
-(`<atlassian-mcp>__*`, **not** a CLI), so it needs that MCP connected rather than
-any local tooling. Two things differ from Linear: the container is a Jira **Epic**
+slug→id map, same create-missing-only idempotency (§6). It reaches Jira through
+`twg` or the Atlassian MCP, whichever the jira preflight resolves. Two things differ from Linear: the container is a Jira **Epic**
 (children set their `parent` to its key), and blockers become native issue links
 created in a **second pass** — because `createJiraIssue` has no link parameter,
 every issue must exist before its `is_blocked_by` edges can be drawn.
 
 > **MCP namespace.** `<atlassian-mcp>__` is `mcp__claude_ai_Atlassian__` or
-> `mcp__atlassian__` depending on the install (see `commands/handlers/jira-config.md`),
+> `mcp__atlassian__` depending on the install (see `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-config.md`),
 > parallel to `<linear-mcp>__` in §4 — substitute the prefix loaded in your session.
-> The `allowed-tools` front-matter names both concrete prefixes.
+> The `allowed-tools` front-matter names both concrete prefixes. On the `twg`
+> backend, make each call with the command `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-twg.md` maps
+> it to.
 
 > **Value note (spike §3 / O1).** `/do-tasks` execution is Linear-only, so — like
 > the gh-issue push — a jira push produces a board you then work **manually**. The
@@ -559,13 +545,11 @@ every issue must exist before its `is_blocked_by` edges can be drawn.
 
 ### 5b.1 Preflight
 
-Run the `jira` create-flow preflight (`commands/handlers/jira.md` step 1): call
-`<atlassian-mcp>__getAccessibleAtlassianResources` and confirm a resource
-whose `url` matches `https://<jira.site>`. On failure, reuse the create-flow's
-messages and **stop** — do not fall back to another handler. Read
-`commands/handlers/jira.md` for the config block (`jira.site`, `jira.project`,
-`jira.issue_type`, `jira.labels`) and the create/link steps reused below; if the
-relative path doesn't resolve, find it with **Glob** (`**/commands/handlers/jira.md`).
+Run the `jira` create-flow preflight (`${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira.md` step 1),
+which resolves the backend (`twg` or the Atlassian MCP). On failure, reuse the
+create-flow's messages and **stop** — do not fall back to another handler. Read
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira.md` for the config block (`jira.site`, `jira.project`,
+`jira.issue_type`, `jira.labels`) and the create/link steps reused below; if that path does not exist (the plugin root was not substituted), find it with **Glob** (`**/commands/handlers/jira.md`).
 Confirm the project has an `Epic` issue type (and the configured `jira.issue_type`)
 via `<atlassian-mcp>__getJiraProjectIssueTypesMetadata`
 (`cloudId: <jira.site>`, `projectIdOrKey: <jira.project>`); if `Epic` is absent, **stop** and report it (no
@@ -615,7 +599,7 @@ slugs — **stop** and report it; an unresolvable bare slug is `unknown-slug` �
 ordering edge:
 
 ```bash
-scripts/plan-graph.py "<plan dir>" --id-shape jira
+"${CLAUDE_PLUGIN_ROOT}/scripts/plan-graph.py" "<plan dir>" --id-shape jira
 ```
 
 ### 5b.4 Create issues (reuse `jira.md` create-flow, create-missing-only)

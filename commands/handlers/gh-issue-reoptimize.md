@@ -70,9 +70,9 @@ gh-issue.
    otherwise report the auth failure) and **stop** — do not fall back to
    another handler.
 
-2. **Resolve the repo.** `gh-issue.repo` from `dev_docs/tasks/.task-config.yml`
-   if set, else the current repo (`gh repo view --json nameWithOwner --jq
-   .nameWithOwner`). Pass it as `--repo <repo>` on every call below.
+2. **Resolve the repo.** `<repo>` is what
+   `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo`
+   prints (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop). Pass it as `--repo <repo>` on every call below.
 
 3. **Resolve scope** (from `/reoptimize-tasks`'s generic `[project|initiative|
    team] [name]` argument, mapped onto gh-issue's own grouping):

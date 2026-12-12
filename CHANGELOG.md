@@ -4,6 +4,804 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.288.2] - 2026-12-12
+
+### Fixes
+
+- normalize GitHub bot reviewer names in the ledger [#1249] (#1890) (58581648)
+
+## [2.288.1] - 2026-12-12
+
+### Fixes
+
+- resolve the config dir with a script, not an inline command [#945] (#1913) (1e7d1a85)
+
+## [2.288.0] - 2026-12-12
+
+### Features
+
+- let registry changes that only add entries keep their tier [N/A] (#1892) (0209e29a)
+
+## [2.287.0] - 2026-12-11
+
+### Features
+
+- add a book reviewer that checks the-book standards [N/A] (#1902) (86485b2f)
+
+## [2.286.1] - 2026-12-11
+
+### Fixes
+
+- review PRs without changing worktrees [#1827] (#1829) (72606317)
+
+## [2.286.0] - 2026-12-11
+
+### Features
+
+- epic hover card lists unlocks and row [#1884] (#1886) (06ae2d36)
+
+## [2.285.0] - 2026-12-11
+
+### Features
+
+- report trial secondary outcomes and robustness [#1853] (#1885) (b97b45ef)
+
+## [2.284.2] - 2026-12-11
+
+### Fixes
+
+- accept default-port Serve origins (#1830) (9d1d7887)
+
+## [2.284.1] - 2026-12-11
+
+### Fixes
+
+- short graph box labels that stay inside the box (#1883) (7e9ecf95)
+
+## [2.284.0] - 2026-12-11
+
+### Features
+
+- record live co-review time and grading usage [#1877] (#1881) (0d5abda6)
+
+## [2.283.1] - 2026-12-11
+
+### Fixes
+
+- settle the converged-round findings deferred from #1862 [N/A] (#1880) (9fd7b2df)
+
+## [2.283.0] - 2026-12-11
+
+### Features
+
+- put heavy blockers on the left of the blocking graph [N/A] (#1879) (34d77ac3)
+
+## [2.282.0] - 2026-12-10
+
+### Features
+
+- report trial elapsed time and token cost [#1852] (#1878) (1ca46008)
+
+## [2.281.3] - 2026-12-10
+
+### Fixes
+
+- write the reviewer diff in two calls [N/A] (#1866) (a2785fbb)
+
+## [2.281.2] - 2026-12-10
+
+### Fixes
+
+- stop a converged review from cycling through rounds [N/A] (#1862) (1cca1f17)
+
+## [2.281.1] - 2026-12-10
+
+### Fixes
+
+- stop refusing reads of a foreign worktree [N/A] (#1849) (d39dcb7b)
+
+## [2.281.0] - 2026-12-10
+
+### Features
+
+- report the trial wait replay [#1851] (#1860) (b65d5f58)
+
+## [2.280.0] - 2026-12-10
+
+### Features
+
+- split gh-issue issues into sub-issues [N/A] (#1855) (aadb8c05)
+
+## [2.279.1] - 2026-12-10
+
+### Fixes
+
+- report kept worktrees as kept and stop misdirecting teardown [N/A] (#1825) (84e52a9e)
+
+## [2.279.0] - 2026-12-10
+
+### Features
+
+- add the --trial repo-access report [#1833] (#1847) (1af7c47a)
+
+## [2.278.3] - 2026-12-10
+
+### Fixes
+
+- fall through cheap-single on every terminal resolve miss (#1846) (e55d78c4)
+
+## [2.278.2] - 2026-12-10
+
+### Fixes
+
+- count bash_command.py as guard code [#1843] (#1844) (2243a90b)
+
+## [2.278.1] - 2026-12-10
+
+### Fixes
+
+- resolve model pins on the dispatch route [#1752] (#1773) (69275144)
+
+## [2.278.0] - 2026-12-10
+
+### Features
+
+- add repo-access trial statistics [#1832] (#1842) (99c02c2c)
+
+## [2.277.0] - 2026-12-10
+
+### Features
+
+- sync redacted trial grading rows to the ledger repo [#1831] (#1841) (bf29e987)
+
+## [2.276.0] - 2026-12-10
+
+### Features
+
+- flag an unreviewed final head as a blocker [#1012] (#1786) (d61adb34)
+
+## [2.275.3] - 2026-12-10
+
+### Fixes
+
+- stop the in-wake reporter outliving a killed wrapper [N/A] (#1839) (19f8e6e4)
+
+## [2.275.2] - 2026-12-10
+
+### Fixes
+
+- trial driver write errors and purge safety [#1809] (#1828) (fd76f502)
+
+## [2.275.1] - 2026-12-10
+
+### Fixes
+
+- accept submits through tailscale serve [N/A] (#1822) (17084769)
+
+## [2.275.0] - 2026-12-09
+
+### Features
+
+- wire the repo-access trial into co-review [#1768] (#1811) (0b571990)
+
+## [2.274.0] - 2026-12-09
+
+### Features
+
+- add trial driver subcommands that print JSON [#1817] (#1818) (6fc49b4e)
+
+## [2.273.0] - 2026-12-09
+
+### Features
+
+- switch in place from a clean detached worktree at the PR head [#1076] (#1810) (67c0ae86)
+
+## [2.272.1] - 2026-12-08
+
+### Fixes
+
+- reject stale or in-flight reviewer output [N/A] (#1813) (f187f1b2)
+
+## [2.272.0] - 2026-12-08
+
+### Features
+
+- fail on PR and issue references in convention prose [N/A] (#1800) (aceddc0b)
+
+## [2.271.0] - 2026-12-08
+
+### Features
+
+- audit trial runs and recover missing grades [#1763] (#1799) (bb44c9c5)
+
+## [2.270.0] - 2026-12-08
+
+### Features
+
+- verify trial arms against the live CLIs [#1767] (#1806) (7666d052)
+
+## [2.269.2] - 2026-12-08
+
+### Fixes
+
+- move PR and issue history out of dev_docs convention files [N/A] (#1801) (2f37db60)
+
+## [2.269.1] - 2026-12-08
+
+### Fixes
+
+- strip PR and issue citations from shipped skill and command prose [N/A] (#1802) (9f15fb3d)
+
+## [2.269.0] - 2026-12-08
+
+### Features
+
+- build the repo-only high appendix [#1762] (#1804) (dfde793f)
+
+## [2.268.0] - 2026-12-08
+
+### Features
+
+- build codex and agy trial arms and grant the launcher [#1766] (#1798) (913bc0f4)
+
+## [2.267.0] - 2026-12-07
+
+### Features
+
+- grade trial packets with off-path Opus reconcilers [#1761] (#1794) (c86bb28a)
+
+## [2.266.0] - 2026-12-07
+
+### Features
+
+- launch both children of a trial pair from one barrier [#1760] (#1789) (40dd20ef)
+
+## [2.265.0] - 2026-12-07
+
+### Features
+
+- confine codex file reads to one export via an MCP reader [#1756] (#1791) (5a525aa5)
+
+## [2.264.0] - 2026-12-07
+
+### Features
+
+- build snapshot exports under the exposure policy [#1755] (#1787) (f6d1b330)
+
+## [2.263.0] - 2026-12-07
+
+### Features
+
+- freeze the reviewed input as a capture [#1754] (#1779) (a4efefa6)
+
+## [2.262.0] - 2026-12-07
+
+### Features
+
+- add the trial-store outbox and store-check [#1759] (#1785) (fb2f98af)
+
+## [2.261.0] - 2026-12-07
+
+### Features
+
+- check a PR's closing issues after every body write [#1011] (#1728) (ca7ba4e6)
+
+## [2.260.1] - 2026-12-07
+
+### Fixes
+
+- run the codex reviewer from a neutral cwd [#1618] (#1783) (2a9a4d87)
+
+## [2.260.0] - 2026-12-07
+
+### Features
+
+- reserve trial pairs in a git-backed store [#1758] (#1780) (ada9fdab)
+
+## [2.259.0] - 2026-12-07
+
+### Features
+
+- add repo-access trial protocol and gate [#1757] (#1777) (d9e2444e)
+
+## [2.258.0] - 2026-12-07
+
+### Features
+
+- record reviewer context and readiness times [#1753] (#1775) (904b874d)
+
+## [2.257.0] - 2026-12-07
+
+### Features
+
+- one call for the pre-flight decision table [#1724] (#1738) (5c17b0e9)
+
+## [2.256.0] - 2026-12-07
+
+### Features
+
+- script the reviewer gates and output classification [#1724] (#1733) (03fb6d4c)
+
+## [2.255.2] - 2026-12-07
+
+### Fixes
+
+- pr-complexity exits 3 on empty input [#1724] (#1730) (28f9760d)
+
+## [2.255.1] - 2026-12-06
+
+### Fixes
+
+- stop the epic graph scale test flaking on slow runners [N/A] (#1748) (ebd0f1b3)
+
+## [2.255.0] - 2026-12-06
+
+### Features
+
+- group Linear projects by initiative [#1680] (#1747) (a7ac7634)
+
+## [2.254.0] - 2026-12-06
+
+### Features
+
+- Linear projects on the Workstreams graph [#1678] (#1746) (8375e92c)
+
+## [2.253.0] - 2026-12-06
+
+### Features
+
+- mark workstream graph nodes with their PRs [#1677] (#1745) (89c05c4c)
+
+## [2.252.0] - 2026-12-06
+
+### Features
+
+- draw Workstreams with the epic graph renderer [#1675] (#1744) (e7b4a106)
+
+## [2.251.2] - 2026-12-06
+
+### Fixes
+
+- resolve the gh-issue repo with one helper [#1726] (#1740) (cced5530)
+
+## [2.251.1] - 2026-12-06
+
+### Fixes
+
+- resolve the task handler with one helper [#1726] (#1739) (7548528c)
+
+## [2.251.0] - 2026-12-06
+
+### Features
+
+- GitHub adapter for the workstream graph model [#1674] (#1743) (3fa0d646)
+
+## [2.250.3] - 2026-12-06
+
+### Fixes
+
+- resolve jira-claim's last two transitions by helper [#1726] (#1732) (da14aaa1)
+
+## [2.250.2] - 2026-12-06
+
+### Fixes
+
+- one title-prs check for the claim pre-flight [#1726] (#1731) (d513cd7f)
+
+## [2.250.1] - 2026-12-06
+
+### Fixes
+
+- stop stating a stale eval manifest row count [#1723] (#1737) (84d094bf)
+
+## [2.250.0] - 2026-12-06
+
+### Features
+
+- fetch the keys of an issue's native blockers [#1672] (#1698) (f84225bf)
+
+## [2.249.2] - 2026-12-05
+
+### Fixes
+
+- resolve the prose contradictions the audit found [#1723] (#1727) (fdf62fdc)
+
+## [2.249.1] - 2026-12-05
+
+### Fixes
+
+- plugin-root asset calls; move prose rules into checks [N/A] (#1721) (d63accf6)
+
+## [2.249.0] - 2026-12-05
+
+### Features
+
+- stub generated files out of reviewer input [#1714] (#1715) (5d67545e)
+
+## [2.248.6] - 2026-12-05
+
+### Fixes
+
+- trust the repo owner's evidence stamp [#1664] (#1713) (24f1e4c8)
+
+## [2.248.5] - 2026-12-05
+
+### Fixes
+
+- count a follow-up only when it says it fixes the PR [#1667] (#1711) (a0deb362)
+
+## [2.248.4] - 2026-12-05
+
+### Fixes
+
+- validate crush v0.105.0 for the crush reviewer [N/A] (#1709) (12c278ea)
+
+## [2.248.3] - 2026-12-05
+
+### Fixes
+
+- hold a shadow PR on a check created after its comment [#1662] (#1708) (17ceb100)
+
+## [2.248.2] - 2026-12-05
+
+### Fixes
+
+- pass agy its packet spec as a file path [#1705] (#1706) (6877255a)
+
+## [2.248.1] - 2026-12-04
+
+### Fixes
+
+- move model pins to Gemini 4 after the 3.x retirement [N/A] (#1704) (cd8eb996)
+
+## [2.248.0] - 2026-12-04
+
+### Features
+
+- carry a suggestions-only pass to its fix commit [#1546] (#1665) (24242ca0)
+
+## [2.247.5] - 2026-12-04
+
+### Fixes
+
+- stop post-release checks from holding the lander [#1700] (#1701) (3df022be)
+
+## [2.247.4] - 2026-12-04
+
+### Fixes
+
+- return 404 for a tab the instance hides [#1673] (#1697) (f2b8d60e)
+
+## [2.247.3] - 2026-12-04
+
+### Fixes
+
+- record the rest of a run when one finding's source is unmapped [#1604] (#1699) (a925698f)
+
+## [2.247.2] - 2026-12-04
+
+### Fixes
+
+- run the gate at lower CPU priority [N/A] (#1696) (a9fbba86)
+
+## [2.247.1] - 2026-12-04
+
+### Fixes
+
+- stop forcing co-review --non-interactive on attended runs [#948] (#1471) (8d79da96)
+
+## [2.247.0] - 2026-12-03
+
+### Features
+
+- ignore from the Initiatives tab and hide ignored items [N/A] (#1668) (935f9124)
+
+## [2.246.0] - 2026-12-02
+
+### Features
+
+- leave added test lines out of size_cap; records auto [N/A] (#1659) (96d2f43c)
+
+## [2.245.0] - 2026-12-02
+
+### Features
+
+- add a backfill mode that judges merged PRs after the fact [N/A] (#1660) (dd8b82e0)
+
+## [2.244.2] - 2026-12-02
+
+### Fixes
+
+- count shadow PRs held only by AGENT_LAND or pending CI [N/A] (#1656) (36c6a715)
+
+## [2.244.1] - 2026-12-02
+
+### Fixes
+
+- run the verify broker under a UTF-8 locale [#1397] (#1427) (d6eaa49b)
+
+## [2.244.0] - 2026-12-02
+
+### Features
+
+- shadow-land every co-reviewed PR [#1443] (#1544) (9e578ed2)
+
+## [2.243.0] - 2026-12-02
+
+### Features
+
+- rename the [epic_graph] config table to [initiatives] [N/A] (#1631) (a0cfd8fe)
+
+## [2.242.0] - 2026-12-02
+
+### Features
+
+- rename the Epic graph tab to Initiatives [N/A] (#1626) (76fe42b6)
+
+## [2.241.1] - 2026-12-02
+
+### Fixes
+
+- date the test fixture relative to today [N/A] (#1627) (693b6b23)
+
+## [2.241.0] - 2026-12-01
+
+### Features
+
+- open the Epic graph on initiative cards grouped by space [N/A] (#1625) (e22c07fd)
+
+## [2.240.0] - 2026-12-01
+
+### Features
+
+- lay Epic graph out on a column grid with routed edges [#1621] (#1624) (26930287)
+
+## [2.239.0] - 2026-12-01
+
+### Features
+
+- show points on Epic graph boxes, ↓N at fan-outs [N/A] (#1623) (0d983b65)
+
+## [2.238.0] - 2026-12-01
+
+### Features
+
+- make the Filter box work on the Epic graph pages [#1615] (#1622) (094ae51a)
+
+## [2.237.1] - 2026-12-01
+
+### Fixes
+
+- order Epic graph rows to minimise edge crossings [N/A] (#1619) (e01b02d1)
+
+## [2.237.0] - 2026-12-01
+
+### Features
+
+- serve at http://workstreams.localhost:8765/ [N/A] (#1620) (22e7826f)
+
+## [2.236.0] - 2026-12-01
+
+### Features
+
+- widen the Epic graph hover card for descriptions [#1616] (#1617) (7841bf79)
+
+## [2.235.0] - 2026-12-01
+
+### Features
+
+- fetch parent epics and initiatives in sync [#1611] (#1614) (286b6e2b)
+
+## [2.234.0] - 2026-12-01
+
+### Features
+
+- Epic graph hover card with metadata and description [#1612] (#1613) (c08af929)
+
+## [2.233.0] - 2026-12-01
+
+### Features
+
+- split Epic graph into cards and a per-epic graph page [#1607] (#1610) (86cedb7a)
+
+## [2.232.2] - 2026-12-01
+
+### Fixes
+
+- retry transient GitHub 5xx and shrink the search page [#1606] (#1608) (36b9e1fd)
+
+## [2.232.1] - 2026-12-01
+
+### Fixes
+
+- document twg as a Jira backend [#1582] (#1603) (812feb0c)
+
+## [2.232.0] - 2026-12-01
+
+### Features
+
+- render the epic graph tab [#1592] (#1601) (f8ba6d8f)
+
+## [2.231.0] - 2026-12-01
+
+### Features
+
+- expose the epic graph to agents via view --json [#1593] (#1600) (f269de8a)
+
+## [2.230.0] - 2026-12-01
+
+### Features
+
+- install resolves twg, and fake-twg drives an end-to-end sync [#1581] (#1598) (7027d2fa)
+
+## [2.229.0] - 2026-12-01
+
+### Features
+
+- epic graph initiative model and epic summaries [#1591] (#1599) (d38fe614)
+
+## [2.228.0] - 2026-12-01
+
+### Features
+
+- epic graph core model [#1590] (#1597) (ff35df2e)
+
+## [2.227.0] - 2026-12-01
+
+### Features
+
+- request issuetype and story points from Jira [#1589] (#1596) (0a2b7ccd)
+
+## [2.226.0] - 2026-11-30
+
+### Features
+
+- choose the Jira backend with jira.backend [#1580] (#1586) (561aa017)
+
+## [2.225.0] - 2026-11-30
+
+### Features
+
+- add jira_twg.py, a twg-backed Jira adapter [#1579] (#1585) (3646ce18)
+
+## [2.224.6] - 2026-11-25
+
+### Fixes
+
+- importance rubric calls and supersession lead [#1576] (#1577) (4d741b52)
+
+## [2.224.5] - 2026-11-18
+
+### Fixes
+
+- pick the LOW reason in a helper, not the model [#1571] (#1573) (69d26316)
+
+## [2.224.4] - 2026-11-18
+
+### Fixes
+
+- correct rung 6, doc the rows file, twg doctor check, one priority map [#1571] (#1572) (f5d5909f)
+
+## [2.224.3] - 2026-11-17
+
+### Fixes
+
+- keep ADF heading levels so an empty AC heading fails [#1567] (#1568) (a41bd787)
+
+## [2.224.2] - 2026-11-17
+
+### Fixes
+
+- unattended status default, overlay paths [#1563] (#1566) (56f1517c)
+
+## [2.224.1] - 2026-11-17
+
+### Fixes
+
+- blockers, deterministic AC check, validity rungs 1-2, kind hold [#1562] (#1565) (cbc03eb8)
+
+## [2.224.0] - 2026-11-17
+
+### Features
+
+- require an epic scope and group the report by outcome [#1561] (#1564) (d5b4b308)
+
+## [2.223.0] - 2026-11-17
+
+### Features
+
+- write a ticket's kind through the gated apply [#1558] (#1559) (cc919974)
+
+## [2.222.0] - 2026-11-17
+
+### Features
+
+- split the importance rubric into a generic core and a repo overlay [#1555] (#1557) (5e12b5eb)
+
+## [2.221.0] - 2026-11-17
+
+### Features
+
+- add the jira /garden-backlog handler [#1521] (#1556) (e2c945b0)
+
+## [2.220.0] - 2026-11-17
+
+### Features
+
+- add the /garden-backlog command core [#1520] (#1554) (52fd2db4)
+
+## [2.219.0] - 2026-11-17
+
+### Features
+
+- add a cheapest-first ticket validity ladder [#1519] (#1552) (608a5a82)
+
+## [2.218.3] - 2026-11-17
+
+### Fixes
+
+- cite the shared confidence check from promote handlers [#1516] (#1551) (51eddf7b)
+
+## [2.218.2] - 2026-11-16
+
+### Fixes
+
+- open a posted review with the summary, not the score (#1548) (718cbc2a)
+
+## [2.218.1] - 2026-11-15
+
+### Fixes
+
+- resolve handler paths through the plugin root [#1542] (#1543) (966db2b5)
+
+## [2.218.0] - 2026-11-15
+
+### Features
+
+- scope temp files to a per-branch directory [#1539] (#1541) (b779c927)
+
+## [2.217.0] - 2026-11-14
+
+### Features
+
+- prefer twg over the Atlassian MCP when it is available [N/A] (#1537) (bc67c564)
+
+## [2.216.1] - 2026-11-14
+
+### Fixes
+
+- page Check 11's branch-rules read to 100 [#1429] (#1535) (1505d35f)
+
+## [2.216.0] - 2026-11-14
+
+### Features
+
+- complete issues over GraphQL when no Linear MCP [N/A] (#1534) (00552d5d)
+
+## [2.215.0] - 2026-11-12
+
+### Features
+
+- render mermaid fences in preview [N/A] (#1511) (6383a42a)
+
+## [2.214.0] - 2026-11-12
+
+### Features
+
+- add just check --changed to run only the tests a diff can reach [#1495] (#1503) (43f46533)
+
+## [2.213.0] - 2026-11-12
+
+### Features
+
+- post the co-review status only on listed owners' repos [N/A] (#1489) (fd840122)
+
+## [2.212.2] - 2026-11-12
+
+### Fixes
+
+- match triage emoji by alternation so the C locale works [#937] (#1499) (f0064414)
+
 ## [2.212.1] - 2026-11-12
 
 ### Fixes

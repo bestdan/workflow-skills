@@ -1,6 +1,6 @@
 ---
-description: Diagnose and optionally fix the plugin setup — config validity, handler prerequisites, legacy dirs, schema drift, hygiene, co-review and teardown allow-rule drift, the worktree root and branch prefix, co-review ledger sync, the task-dashboard agent, and an admin gh account on a personal repo
-allowed-tools: Bash(git *), Bash(gh *), Bash(cat *), Bash(find *), Bash(grep *), Bash(uv *), Bash(python3 *), Bash(mkdir *), Bash(rmdir *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/worktree-config.sh":*), Glob, Grep, Read, Edit, Write, AskUserQuestion, mcp__claude_ai_Linear__list_teams, mcp__linear__list_teams, mcp__claude_ai_Atlassian__getAccessibleAtlassianResources, mcp__atlassian__getAccessibleAtlassianResources
+description: Diagnose and optionally fix the plugin setup — config validity, handler prerequisites, legacy dirs, schema drift, hygiene, co-review and teardown allow-rule drift, the worktree root and branch prefix, co-review ledger sync, the task-dashboard agent, an admin gh account on a personal repo, and the co-review trial store
+allowed-tools: Bash(git *), Bash(gh *), Bash(cat *), Bash(find *), Bash(grep *), Bash(uv *), Bash(python3 *), Bash(mkdir *), Bash(rmdir *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/worktree-config.sh":*), Glob, Grep, Read, Edit, Write, AskUserQuestion, mcp__claude_ai_Linear__list_teams, mcp__linear__list_teams, mcp__claude_ai_Atlassian__getAccessibleAtlassianResources, mcp__atlassian__getAccessibleAtlassianResources, mcp__claude_ai_Atlassian__getJiraIssueTypeMetaWithFields, mcp__atlassian__getJiraIssueTypeMetaWithFields, mcp__claude_ai_Atlassian__getJiraProjectIssueTypesMetadata, mcp__atlassian__getJiraProjectIssueTypesMetadata, Bash(twg *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh")
 argument-hint: "[--fix]"
 ---
 
@@ -8,10 +8,10 @@ argument-hint: "[--fix]"
 
 One explicit "diagnose and fix my setup" entry point. It runs a set of checks
 against `dev_docs/tasks/` and the configured handler — plus one over co-review's and the teardown scripts'
-allow-rules, Check 7, one over the worktree root and branch prefix, Check 8, one over co-review ledger sync, Check 9, one over the task-dashboard agent, Check 10, and one over the active `gh` account's role, Check 11 — prints a `PASS` / `WARN` / `FAIL` line per check with a
+allow-rules, Check 7, one over the worktree root and branch prefix, Check 8, one over co-review ledger sync, Check 9, one over the task-dashboard agent, Check 10, one over the active `gh` account's role, Check 11, and one over the co-review trial store, Check 12 — prints a `PASS` / `WARN` / `FAIL` line per check with a
 remediation hint, and changes **nothing** unless invoked with `--fix`.
 
-Most of what it checks is the task loop. Checks 7 to 11 are not, and that is deliberate:
+Most of what it checks is the task loop. Checks 7 to 12 are not, and that is deliberate:
 each covers a failure that is **silent by construction**, so the only way anyone
 learns of it is by asking, and this is the one place people already come to ask.
 A check nobody runs does not fix a problem nobody notices. Read that as the bar
@@ -119,13 +119,15 @@ check whether the repo's own branches say it should be set. Its own status line,
 separate from Check 1.
 
 The key is not cosmetic: `<branch_prefix>task-<n>` is the claim **lock ref**
-(`commands/handlers/claim-lock.md`), so two callers that disagree about the prefix
+(`${CLAUDE_PLUGIN_ROOT}/commands/handlers/claim-lock.md`), so two callers that disagree about the prefix
 acquire different refs, neither sees the other, and both believe they hold the
 claim. Unset means empty, and empty is only correct for a repo that really does
 push bare `task-<n>` branches.
 
-Read what the repo pushes rather than guessing. `<repo>` is `gh-issue.repo` if set,
-else `gh repo view --json nameWithOwner --jq .nameWithOwner`:
+Read what the repo pushes rather than guessing. `<repo>` is what
+`python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo` prints (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob
+`**/handlers/assets/task-config-resolve.py`; exit `4` → `WARN`: "`branch_prefix`
+check skipped — repo unresolved (`<its stderr>`)."):
 
 ```bash
 gh pr list --repo "<repo>" --state merged --limit 20 --json headRefName,isCrossRepository \
@@ -153,6 +155,29 @@ about someone else's naming and would pin a prefix this repo never pushes.
   gives an unavailable `validate.py`: a check that could not run is reported, not
   folded into `PASS`, because the vocabulary has no third state to hide it in.
 
+**Check 1d — importance overlay exists.** Any handler. When the merged view sets
+`garden.importance_overlay` (`commands/task-config.md`), `/garden-backlog` stops
+when it names no file. Its own status line, separate from Check 1. Resolve a
+string value with the same helper `/garden-backlog` §1 uses, so both read one
+path:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/garden-overlay.py" --value '<value>' --root "$ROOT"
+```
+
+- Check 1 found the YAML unparseable → skip and report `WARN` ("overlay
+  unchecked — fix Check 1 first").
+- Key unset → `PASS`.
+- The helper exits `0` → `PASS`, naming the path it printed:
+  "`garden.importance_overlay` resolves to `<printed path>`."
+- Anything else → `WARN`, never auto-fixed: which file the repo meant is a
+  judgment. On helper exit `3`: "`garden.importance_overlay` (`<value>`)
+  resolves to `<printed path>`, which is not a file — fix the path or unset the
+  key in `.task-config.yml`." On exit `2` the helper prints no path, so report
+  its stderr line instead: "`garden.importance_overlay` (`<value>`): `<stderr>`
+  — fix or unset the key in `.task-config.yml`." For a non-string value, say
+  that instead of naming a path.
+
 **Check 2 — Handler prerequisites.** If Check 1 did **not** resolve a known handler
 (invalid YAML or an unknown value), **skip this check and report `WARN`** ("handler
 unresolved — fix Check 1 first") rather than defaulting to `repo-pr` prerequisites,
@@ -162,17 +187,47 @@ the auth flows):
 
 - `repo-pr` / `gh-issue` → `gh auth status 2>&1` must succeed (PR/issue creation
   needs it). On a TLS/x509/certificate error, note it's likely the sandbox blocking
-  keychain access (see `commands/handlers/gh-issue-config.md` step 1).
+  keychain access (see `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-config.md` step 1).
 - `linear` → the Linear MCP is reachable: call `<linear-mcp>__list_teams` and
-  confirm it returns teams (see `commands/handlers/linear-common.md` → "Preflight
+  confirm it returns teams (see `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-common.md` → "Preflight
   pattern"). Also confirm the reconciler handler files
-  `commands/handlers/linear-complete.md`,
-  `commands/handlers/linear-sweep-complete.md`, and
-  `commands/handlers/linear-reconcile.md` resolve; if any are missing, report
+  `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-complete.md`,
+  `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-sweep-complete.md`, and
+  `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-reconcile.md` resolve; if any are missing, report
   `WARN` with the missing path.
-- `jira` → the Atlassian MCP is reachable: call
-  `<atlassian-mcp>__getAccessibleAtlassianResources` and confirm it returns sites
-  (see `commands/handlers/jira-config.md` step 1).
+- `jira` → a backend is reachable: resolve the backend for `jira.site` per
+  `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-config.md` → "Backend" (unsandboxed), running that
+  backend's check, and name the backend that passed. On failure, `WARN` with
+  that section's message, or with `jira.md` step 1's when the MCP was the
+  backend tried.
+
+  When `jira.estimate_field` or `jira.priority_map` is set, also read the issue
+  type's create metadata; see `jira-config.md` → "Estimate and priority
+  encoding". Read it through the backend that passed above:
+  - **`twg`** → `jira workitem field create-metadata` per
+    `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-twg.md` (its frame, its
+    **Create metadata** shape). It takes `jira.issue_type` by name, so no id
+    lookup is needed. A failed call → `WARN: could not confirm` the set keys.
+  - **otherwise** → the Atlassian MCP. Its metadata tool takes an issue-type
+    **id**, and `jira.issue_type` is a name, so first call
+    `<atlassian-mcp>__getJiraProjectIssueTypesMetadata`
+    (`cloudId: <jira.site>`, `projectIdOrKey: <jira.project>`) and take the
+    `id` of the type whose `name` is `jira.issue_type` (no match →
+    `WARN: could not confirm` the set keys). Then call
+    `<atlassian-mcp>__getJiraIssueTypeMetaWithFields` (`cloudId: <jira.site>`,
+    `projectIdOrKey: <jira.project>`, `issueTypeId: <that id>`,
+    `requiredFieldsOnly: false` — the default returns required fields only,
+    which hides an optional Story Points field). With no Atlassian MCP
+    reachable (an `acli`-only machine), `WARN: could not confirm` the set keys.
+
+  Create-screen metadata can omit a field the site has, so neither
+  result is ever "does not exist":
+  - `estimate_field` → `PASS` when the id is among the returned fields, else
+    `WARN: could not confirm <id> on <project>/<issue_type>`.
+  - `priority_map` → `PASS` when every value is one of the returned
+    `priority.allowedValues[].name`; `WARN` naming each value that is not. No
+    `priority` field, or one without `allowedValues`, in the metadata →
+    `WARN: could not confirm`.
 
 Met → `PASS`. Unmet → `WARN` (auth/MCP is a human action, never auto-fixed) with
 the handler doc's own remediation.
@@ -307,7 +362,7 @@ auto-archive, store an API key). Report against the resolved handler:
   dry-run-only until you pass `--older-than <N>d` or set it." (Not a failure — a
   bare `/archive-tasks` safely refuses to mutate; this just flags that scheduled
   archiving won't run.)
-- **Handler has an archive file.** Confirm `commands/handlers/<handler>-archive.md`
+- **Handler has an archive file.** Confirm `${CLAUDE_PLUGIN_ROOT}/commands/handlers/<handler>-archive.md`
   resolves for the resolved handler (Glob fallback as elsewhere). Missing → `WARN`
   pointing at the gap.
 - **`linear` specifics** — assume **native team auto-archive** is the primary
@@ -528,7 +583,7 @@ config's `branch_prefix`), or `default (<what it was derived from>)`.
 only its owner knows, so there is no mechanical value to write. And this check
 never writes a permission rule either: a settings rule can match a plugin script
 only by its full installed path, which carries the version and stops matching at
-the next release (#816). This command's own `allowed-tools` grant covers the
+the next release. This command's own `allowed-tools` grant covers the
 resolver call.
 
 **Check 9 — co-review ledger sync.** Whether this machine's co-review rows can
@@ -561,7 +616,7 @@ It prints one line, already in this report's shape; quote it as is. Exit `0`
 is a `PASS`: the agent is loaded and the last successful sync is newer than
 three sync intervals. Exit `1` is a `WARN` naming each problem, and its fix where one is known — not
 loaded, a stale sync (with the last run's error, which names the login command,
-`acli jira auth login` or `gh auth login`, when it was an auth failure), or a launchd state, config or DB it could not read. Exit `3` (no plist)
+`twg login --force`, `acli jira auth login` or `gh auth login`, when it was an auth failure), or a launchd state, config or DB it could not read. Exit `3` (no plist)
 prints nothing, so it is skipped too. **Never touched by `--fix`**: reloading an
 agent or logging in to Jira is the user's call, and `/task-dashboard` owns both.
 
@@ -579,7 +634,7 @@ and its default branch from the first call before running the rest:
 gh repo view --json nameWithOwner,defaultBranchRef --jq '[.nameWithOwner, .defaultBranchRef.name] | @tsv'
 gh api user --jq .login
 gh api repos/<owner/name> --jq '[.owner.type, .permissions.admin] | @tsv'
-gh api repos/<owner/name>/rules/branches/<default> --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | index("co-review") != null'
+gh api 'repos/<owner/name>/rules/branches/<default>?per_page=100' --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | index("co-review") != null'
 gh api repos/<owner/name>/branches/<default> --jq '(.protection.required_status_checks.contexts // []) | index("co-review") != null'
 ```
 
@@ -607,6 +662,23 @@ protection. Neither needs admin. `co-review` is required when either prints
 
 **Never touched by `--fix`.** Switching accounts is the user's call, and an
 agent switching `gh` to another account is exactly what this check guards.
+
+**Check 12 — co-review trial store.** Whether this machine can reach the
+repo-access trial's reservation store, so the `store` gate record holds. Run it
+**unsandboxed**, since it calls `git ls-remote`:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py" store-check
+```
+
+It prints exactly one line, already in this report's shape, and never prints
+the remote URL; quote it as is. Exit `0` is a `PASS`, including the trial being
+off because `reservation_store.remote` is unset. Exit `1` is a `WARN`: the
+remote is unreachable, `reservation_store.remote` is the co-review ledger
+remote, the store clone pushes elsewhere, the launch-slot key is absent or does
+not match its commitment, or updates are queued or rejected in the outbox. The
+line suggests `co-review-trial.py flush` when updates are queued and the remote
+is reachable. **Never touched by `--fix`.**
 
 ### 3. Report (and fix under `--fix`)
 

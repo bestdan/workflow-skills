@@ -1,6 +1,6 @@
 ---
 name: deliver-task
-description: Take ONE identified task through its full per-task delivery lifecycle — claim, implement via a routed coder worker, verify, open a PR, run non-interactive co-review, iterate on the findings, and hand off at needs_review — then land the PR when its merge tier is auto and the repo's AGENT_LAND is on, completing the task; anything unmerged is never completed, and stays for /sweep-for-complete. Handler-dispatched (repo-pr / linear / gh-issue / jira) like the other task skills, and the per-task unit the /auto-pilot orchestrator calls. Use when the user wants one specific task driven all the way to a reviewed, hand-off-ready PR (e.g. /deliver-task <slug>), not a batch.
+description: Take ONE identified task through its full per-task delivery lifecycle — claim, implement via a routed coder worker, verify, open a PR, run co-review (non-interactive only when the run is unattended), iterate on the findings, and hand off at needs_review — then land the PR when its merge tier is auto and the repo's AGENT_LAND is on, completing the task; anything unmerged is never completed, and stays for /sweep-for-complete. Handler-dispatched (repo-pr / linear / gh-issue / jira) like the other task skills, and the per-task unit the /auto-pilot orchestrator calls. Use when the user wants one specific task driven all the way to a reviewed, hand-off-ready PR (e.g. /deliver-task <slug>), not a batch.
 ---
 
 # deliver-task — one task, claimed, implemented, reviewed, handed off
@@ -28,7 +28,7 @@ copied.
 | Run the worker in isolation, integrate the diff | the worktree + integrate rules in `orchestrate-coders` (`skills/orchestrate-coders/SKILL.md`)   |
 | Base-freshness                                  | `"${CLAUDE_PLUGIN_ROOT}/scripts/preflight-freshness.sh"`                                        |
 | Exercise the feature                            | driving the changed behavior end-to-end, inline (see step 3)                                    |
-| Review the PR                                   | `/co-review --non-interactive` (`skills/co-review/SKILL.md`)                                    |
+| Review the PR                                   | `/co-review`, `--non-interactive` only when unattended (`skills/co-review/SKILL.md`)            |
 | Open the PR + hand off                          | the handler's own PR-link + review-state sections (see steps 4, 7) — never a bespoke transition |
 
 ## Arguments
@@ -41,8 +41,10 @@ copied.
   for a **stacked** (dependency-chained) task, so the child builds on the parent.
 - `--questions <path>` — a `QUESTIONS.md` decision log to append deferred
   judgment calls to (step 6). The `/auto-pilot` orchestrator passes its run's
-  log; standalone, omit it and the calls ride out in the hand-off summary
-  instead (this skill never writes run-state files itself).
+  log; standalone, omit it — the calls are asked, or under `--non-interactive`
+  ride out in the hand-off summary (this skill never writes run-state files).
+- `--non-interactive` — no human is present: steps 5–6 run co-review that way
+  and defer judgment calls. `--run-state` implies it.
 - `--run-state <RUN.md>` — the auto-pilot run's durable state, passed only by
   `/auto-pilot` (standalone behavior is unchanged without it). It enables the
   reserve gate below and the less-claude profile reads at their named steps; it
@@ -100,27 +102,15 @@ remains authoritatively classified by auto-pilot's `supervisor-check` /
 
 ## 0. Resolve the handler
 
-If `--handler <h>` was given, it is authoritative — skip the config read and
-map `<h>` directly (below). Otherwise resolve `handler:` from the **merged
-view** (absent → `repo-pr`), exactly as `/do-tasks` does (see
-`commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes,
+adding `--handler <h>` when `--handler <h>` was given (it is authoritative and
+skips the config):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb execute [--handler <h>]
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
-
-- absent / `handler: repo-pr` → `commands/handlers/repo-pr-execute.md`
-- `handler: linear` → `commands/handlers/linear-claim.md` (+ `linear-common.md`)
-- `handler: gh-issue` → `commands/handlers/gh-issue-claim.md`
-- `handler: jira` → `commands/handlers/jira-claim.md`
-- any other value → **stop**: "Unknown task handler `<value>` … Run /task-config."
-
-If a relative path doesn't resolve, find it with **Glob**
-(`**/commands/handlers/<name>.md`) and Read it.
+Read the `read:` files. Exit `3` or `4` → relay its stderr and stop.
 
 **This read is provisional.** Where `.task-config.yml` is tracked, step 1's fetch
 can move it — so resolve which handler file to read here, but do not carry any
@@ -175,10 +165,13 @@ shared shell state, so step 0's copy is not in scope, and the `2>/dev/null` on
 the override would hide the miss rather than report it. If `$CLAUDE_PLUGIN_ROOT`
 is unset, find the helper with **Glob** (`**/handlers/assets/task-config-resolve.py`).
 
-Overlay them as step 0 does. The helper prints the committed layer on stdout
+Overlay the override on the committed layer (mappings merge recursively, local
+leaf values win). The helper prints the committed layer on stdout
 (possibly empty) and names the source it chose on stderr; **exit `4` means git
 could not answer, so stop rather than overlaying a guessed layer.** The three
-cases it exists to keep apart, any pair of which collapses back into #748:
+cases it exists to keep apart — conflate any two and the claim can lock under a
+stale `branch_prefix`, so two sessions each take a different ref for the same
+issue:
 
 - **Tracked and present in `<base>`** — only the fetched revision sees the new
   value, because a fetch updates a ref and leaves the index and working tree
@@ -212,14 +205,13 @@ can, and only once the other session's ref already exists; `/doctor` Check 1c
 flags the inverse case. Recovery is not free either: renaming the work branch to
 the correct ref **closes** the open PR, because GitHub retargets a pull request
 whose _base_ is renamed, not whose _head_ is — so a replacement PR has to be
-opened. See `gh-issue-claim.md` → "Branch name", and #748 for the delivery where
-both the split and that recovery cost were measured.
+opened. See `gh-issue-claim.md` → "Branch name".
 
 **Known gap:** the claim's step 2 fetches again and cuts the ref at
 `origin/<base>`, so the prefix and the `base_sha` can come from different
 revisions. The cross-prefix probe contains it — the later session stops and
 reports rather than double-claiming — and closing it properly means pinning one
-SHA through the `claim-lock.md` contract (#818).
+SHA through the `claim-lock.md` contract, which is open as [#818](https://github.com/bestdan/workflow-skills/issues/818).
 
 ## 2. Claim (the handler's protocol, verbatim)
 
@@ -235,7 +227,7 @@ version has hard-won race handling that must not be forked:
   `linear-claim.md` (the token-comment election with the live-window + state-backed
   eligibility filters).
 - **gh-issue** → "Claim the issue" in `gh-issue-claim.md` (acquire the atomic
-  `<branch_prefix>task-<n>` ref lock per `commands/handlers/claim-lock.md`, then write
+  `<branch_prefix>task-<n>` ref lock per `${CLAUDE_PLUGIN_ROOT}/commands/handlers/claim-lock.md`, then write
   the assignee + label board marker). The lock is the ref **creation**, not the
   assignee; a 422 is a lost race, and a create blocked by a branch-pinned environment
   degrades to the comment-token election with an explicit note.
@@ -350,6 +342,9 @@ PR ready. If the read fails, treat it as no write access.
 - **PR body:** step 3's evidence (check output, screenshots, artifact paths),
   **how-to-evaluate steps** for any human-judgment item, and, where a merge
   policy exists, the **decision brief** ([`references/decision-brief.md`](references/decision-brief.md)).
+- **Temp files** (the PR body, review inputs, payloads) go in the task-scoped directory `"${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh"` prints, never a bare name in `/tmp/claude/` or `$TMPDIR`.
+- **After every PR body write** (`gh pr create`, `gh pr edit --body-file`, in any step), run `"${CLAUDE_PLUGIN_ROOT}/scripts/pr-closing-check.sh" --pr <n> --repo <owner/name>`, with `--expect <n>` (the issue number) on gh-issue; other handlers pass no `--expect`, so the PR must close nothing. A pass takes about 25s, while GitHub's closing set settles.
+  Exit 1 means the body is crossed or closes a stray issue: fix the body and re-run before going on. Exit 4 (PR unreadable) is no verdict, never a pass: re-run, and report it if it persists. Exit 2 is a bad call: fix the arguments.
 - If the repo's review bots won't run on a **draft** PR, record
   `bot review skipped (draft)` rather than waiting — step 5 falls back to the
   reviewers that can run. Do not request that bot after marking the PR ready
@@ -362,9 +357,7 @@ PR ready. If the read fails, treat it as no write access.
 For an auto-pilot invocation, run the one `reserve-gate` call immediately
 before this co-review boundary. Read `co_review_mode` from the same `--run-state` at this
 step. `off` means **skip `/co-review` entirely** and record `co-review skipped (profile)` in the hand-off summary. `cheap-single` means run `/co-review
---non-interactive --reviewer-set cheap-single`; `default` (or no `--run-state`)
-runs `/co-review --non-interactive` exactly as before. Its never-prompt guarantee and bounded per-class timeouts are what make it safe in an
-unattended run. **Record which reviewer classes ran / timed-out / skipped** — that
+--non-interactive --reviewer-set cheap-single`; `default` runs `/co-review --non-interactive`. With no `--run-state`, the flag follows **Pass `--non-interactive` only when unattended** below. Its never-prompt guarantee and bounded per-class timeouts make it safe in an unattended run. **Record which reviewer classes ran / timed-out / skipped** — that
 line goes into the hand-off summary (step 7). If `/co-review` can't run **at all**
 (every reviewer unavailable, MCP/auth failure, or a pre-flight hard error that
 ends the run before any reviewer is dispatched), don't **Bail** (don't release
@@ -372,7 +365,7 @@ the task back to the backlog): the work stays in flight. What happens next
 depends on who is waiting:
 
 - **Under `--run-state`: park, don't hand off.** Zero reviewer classes ran, so
-  `needs_review` would tell the morning reader the PR was reviewed when it
+  `needs_review` would tell the reader the PR was reviewed when it
   wasn't. Set the task's phase to `parked` and flag it for a human through the
   adapter's `flag_for_human` contract
   ([`../auto-pilot/references/adapters.md`](../auto-pilot/references/adapters.md)
@@ -384,6 +377,13 @@ depends on who is waiting:
 - **Otherwise** (standalone, with no `--run-state`): the work is already
   verified, so note `co-review unavailable` and proceed to hand-off.
 
+**Pass `--non-interactive` only when unattended** (`--run-state`, or the caller
+passed `--non-interactive`); otherwise call plain `/co-review`, so medium findings
+and the Next round recommendation reach the user as questions. An answered
+`AskUserQuestion` (e.g. the held-issue override) makes the run attended, per
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md`. The choice holds for
+this delivery only; it records nothing about whether the user is present later.
+
 This plugin grants co-review's own scripts when run as the `/deliver-task` command;
 `bypassPermissions` skips the check. Via the Skill tool in `default` mode, with no allow rule or sandbox
 auto-allow, each script is denied silently under `claude -p` (measured) and should
@@ -394,29 +394,30 @@ prompt interactively (not measured). Why: [`../co-review/references/permissions.
 Each iteration is a full round: apply co-review's **high-confidence** fixes,
 then, for an auto-pilot invocation, run the one `reserve-gate` call
 immediately before the **re-verify** (step 3's check), re-push, and run it
-again immediately before every repeated **co-review** when re-running `/co-review --non-interactive`
-on the updated PR to gather fresh findings. **Judgment calls** (medium findings)
+again immediately before every repeated **co-review** when re-running `/co-review` (with
+`--non-interactive` on the step 5 rule) on the updated PR to gather fresh findings. **Judgment calls** (medium findings)
 are never applied silently:
 
-- append each to the **caller-provided** `--questions <path>` decision log when
-  one is passed (the `/auto-pilot` orchestrator's `QUESTIONS.md`);
-- **standalone (no `--questions`)**, carry them in the hand-off summary instead —
-  this skill never writes run-state files itself.
+- **unattended, `--questions` passed**: append each to that caller-provided
+  decision log (the `/auto-pilot` orchestrator's `QUESTIONS.md`);
+- **unattended, no `--questions`**: carry them in the hand-off summary — this
+  skill never writes run-state files itself;
+- **attended**: ask the user (plain `/co-review` already does) — never defer.
 
 **Co-review's Next round recommendation rides the same path.** After the last
-round, append it to `--questions <path>` as one more entry — the question is
+round of an unattended run, append it to `--questions <path>` as one more entry — the question is
 whether to run another co-review round on this PR, the options are
 `another round` | `no further round`, the call is deferred to the human, and
 the reasoning is co-review's stated reason verbatim. The hand-off summary
 (step 7) is never written to run state, and `REPORT.md` is rebuilt from
 `RUN.md` and `QUESTIONS.md` alone, so this entry is what puts the
-recommendation in front of the morning reader; without it the recommendation
-exists only in transient command output. Standalone, it rides in the hand-off
-summary like the judgment calls above.
+recommendation in front of the reader; without it the recommendation
+exists only in transient command output. Unattended without `--questions`, it
+rides in the hand-off summary like the judgment calls above; attended, ask it.
 
 **Verification tests come back with the findings.** Co-review's step 9 hands
 over a list of real-machine checks, each naming the environment it needs and
-who runs it. Run the items marked as yours once, against the final branch tip
+who runs it. Run the `pre-merge` items marked as yours once, against the final branch tip
 — after the last round that changes it, or straight after step 5 when no round
 does — and record what each produced; leave the user's items unrun, since you
 are not the human they need.
@@ -436,15 +437,21 @@ underlying finding/spec) and respect the run's cap on auto-filed follow-ups;
 excess and any `/add-task` failure go to `REPORT.md`'s **Follow-ups** section
 instead — never fatal, the run continues. Full rule and the cap value live in
 [`../auto-pilot/references/run-state.md`](../auto-pilot/references/run-state.md)
-"`REPORT.md`". Standalone (no `--questions`), skip this — findings ride out in
-the hand-off summary as above.
+"`REPORT.md`". Without `--questions`, skip this — findings are asked (attended)
+or ride out in the hand-off summary (unattended), as above.
 
-**Hard bound: 2 rounds** (two review→fix passes total). Stop early when a round
-surfaces no new high-confidence fixes; after the second round, record any
+**Hard bound: 2 rounds** (two review→fix passes total), plus at most one round
+for unreviewed guard or hook code
+([`references/final-head.md`](references/final-head.md)). Stop early when a
+round surfaces no new high-confidence fixes; after the last round, record any
 remaining findings and proceed — don't loop.
 
 ## 7. Hand off (and freeze)
 
+- **Check the final head first** with `scripts/final-head-check.py`: a fix
+  pushed after the last round sits on a head no reviewer saw, and the hand-off
+  leads with `final head not reviewed: <sha>` as a merge blocker
+  ([`references/final-head.md`](references/final-head.md)).
 - **Publish, then write the review signal.** The handler owns this whole
   transition. Run its hand-off section, which marks the reviewed PR ready
   exactly once, then writes its review signal. On gh-issue, the signal is
@@ -463,10 +470,11 @@ remaining findings and proceed — don't loop.
   terminal state unless the PR lands.
 - **Landing**, never fatal: [`references/landing.md`](references/landing.md) — a
   shadow verdict, then the real lander (`auto` tier, `AGENT_LAND` on).
-- **Hand-off summary** (structured — for a human, or the `/auto-pilot` morning
+- **Hand-off summary** (structured — for a human, or the `/auto-pilot`
   report). It ends on what the human must act on, because the end is what a
   terminal leaves on screen. In order:
-  1. **Verdict line** — task id, PR URL, the tracker state set (if any), and how many
+  1. **Verdict line** — task id, PR URL, the tracker state set (if any),
+     `final head not reviewed: <sha>` when the check said so, and how many
      items wait in the closing section (or "nothing needs you").
   2. **What changed** — a few lines, by behavior, not by file.
   3. **Review and evidence** — reviewer classes that ran, what the rounds
@@ -474,12 +482,12 @@ remaining findings and proceed — don't loop.
   4. **Process notes** — deviations from the normal flow, worktree left in
      place. Omit when empty.
   5. **For you**, always last, numbered, highest impact first: outstanding
-     findings (the deferred judgment calls), verification tests left unrun,
-     an acceptance criterion not met, and co-review's **Next round**
-     recommendation from the last round (its verdict and reason, verbatim — the
-     human decides whether to run it). Each item carries its options and what
-     each costs, so the human can answer without scrolling up. Omit the section
-     when it is empty.
+     findings (the deferred judgment calls), `pre-merge` verification tests left
+     unrun, `post-release` checks to run once it ships (these never hold the PR),
+     an acceptance criterion not met, and the last round's **Next round**
+     verdict and reason, verbatim — the human decides whether to run it. Each
+     item carries its options and their cost, so the human can answer in
+     place. Omit the section when it is empty.
 - **Freeze rule:** once a task hands off, its PR is **frozen for the rest of a
   run** — late-arriving findings (e.g. a bot review that lands after co-review's
   timeout) are **logged, never applied**. This keeps a stacked child's base

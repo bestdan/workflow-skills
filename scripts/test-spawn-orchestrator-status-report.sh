@@ -27,6 +27,12 @@ SO_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
 SR="$BASE/status-report"
 mkdir -p "$SR"
 
+# The orphan checks below poll `! pgrep …` for "gone", and pgrep exits 3 when
+# it cannot list processes at all (macOS sandbox: "Cannot get process list"),
+# so they would pass without looking. Probe once; skip them when it can't.
+PGREP_OK=0
+pgrep -f . >/dev/null 2>&1 && PGREP_OK=1
+
 if command -v git >/dev/null 2>&1; then
   SR_REPO="$SR/repo"
   git init -q "$SR_REPO"
@@ -528,7 +534,7 @@ USEOF
   # hand-rolled watchdog (macOS ships no coreutils `timeout`).
   SR_HANG="$SR/hangbin"
   mkdir -p "$SR_HANG"
-  printf '#!/bin/sh\nsleep 120\n' >"$SR_HANG/gh"
+  printf '#!/bin/sh\n: >"%s/hang-started"\nsleep 120\n' "$SR" >"$SR_HANG/gh"
   chmod +x "$SR_HANG/gh"
   # A FRESH run dir, with no prior status-report-state: reusing $SR_RUN let the
   # interval gate SKIP the report entirely, so the hang never happened and the
@@ -540,7 +546,12 @@ USEOF
   cp -R "$SR_RUN" "$SR_HRUN"
   rm -f "$SR_HRUN/.auto-pilot/status-report-state" "$SR_HRUN/.auto-pilot/STATUS.md" 2>/dev/null
   srh_start="$(date +%s)"
-  PATH="$GUARD:$PATH" SPAWN_REPORT_TIMEOUT=2 "$SCRIPT" supervisor-scan --dir "$SR_HRUN" \
+  # 10s, not less: the report does the status render and git reads before its
+  # first gh call, and under the gate's concurrent load (or on CI's macOS
+  # runner, where 5s was observed too short) a shorter watchdog fires before the
+  # stub gh has started, leaving the reap check nothing to check. The wake bound
+  # asserted below is 30s, so 10s still proves it.
+  PATH="$GUARD:$PATH" SPAWN_REPORT_TIMEOUT=10 "$SCRIPT" supervisor-scan --dir "$SR_HRUN" \
     --label com.autopilot.sr.hang --report-every 1 --gh "$SR_HANG/gh" >/dev/null 2>"$SR/hang.err"
   srh_rc=$?
   srh_el=$(($(date +%s) - srh_start))
@@ -551,12 +562,31 @@ USEOF
     || bad "status-report [hung gh]: the wake WEDGED — a hung gh stops every future alarm scan and ledger check" "elapsed=${srh_el}s"
   have "status-report [hung gh]: the kill is announced, not silent" \
     'status-report exceeded' "$(cat "$SR/hang.err" 2>/dev/null)"
-  # and the hung gh must not survive as an orphan, accumulating one per interval
-  sleep 1
-  if pgrep -f "$SR_HANG/gh" >/dev/null 2>&1; then
-    bad "status-report [hung gh]: the killed report left an ORPHANED gh running" "pgrep matched"
+  # and the hung gh must not survive as an orphan, accumulating one per interval.
+  # Polled to a deadline, the same shape as the in-wake reap below: the kill is
+  # a group TERM, so the gh can still be exiting when supervisor-scan returns.
+  # An absence poll passes at once for a gh that never started, so the stub's
+  # marker gates it: no marker means there was nothing to reap.
+  if [ ! -f "$SR/hang-started" ]; then
+    bad "status-report [hung gh]: the whole process group is reaped — no orphaned gh" "the hung gh never started"
+  elif [ "$PGREP_OK" != 1 ]; then
+    echo "skip - status-report [hung gh]: no orphaned gh (pgrep cannot list processes here)"
   else
-    ok "status-report [hung gh]: the whole process group is reaped — no orphaned gh"
+    srh_reaped=0
+    srh_tries=0
+    while [ "$srh_tries" -lt 50 ]; do
+      if ! pgrep -f "$SR_HANG/gh" >/dev/null 2>&1; then
+        srh_reaped=1
+        break
+      fi
+      sleep 0.2
+      srh_tries=$((srh_tries + 1))
+    done
+    if [ "$srh_reaped" = 1 ]; then
+      ok "status-report [hung gh]: the whole process group is reaped — no orphaned gh"
+    else
+      bad "status-report [hung gh]: the killed report left an ORPHANED gh running" "pgrep still matched after 10s"
+    fi
   fi
 
   # --- C: NO MODEL CALL, and still emitted on a GATE-CLOSED wake --------------
@@ -636,20 +666,15 @@ EOF
     --log "$SRL/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.sr.loop \
     --claude-bin "$SRL_CLAUDE" --path "$SRL_PATH" --report-every 1 \
     --out-script "$SRL/launch.sh" --out-plist "$SRL/job.plist" >/dev/null 2>&1
-  # The seam, pinned by position: the reporter starts BELOW the gate (a
-  # gate-closed wake exits in seconds; launchd's own cadence covers it) and
-  # BEFORE the claude invocation; the reap follows the claude invocation.
+  # Text, because a reporter started above the gate is reaped by the EXIT trap
+  # the moment a gate-closed wake exits, so no run observes it there. (That it
+  # starts before claude and is reaped after is the in-wake digest count below.)
   srl_gate_ln="$(grep -n 'supervisor-gate' "$SRL/launch.sh" | head -1 | cut -d: -f1)"
   srl_loop_ln="$(grep -n 'report-tick' "$SRL/launch.sh" | head -1 | cut -d: -f1)"
-  srl_claude_ln="$(grep -n 'sandbox-exec -f' "$SRL/launch.sh" | head -1 | cut -d: -f1)"
-  srl_kill_ln="$(grep -n 'kill -TERM -"$rpt"' "$SRL/launch.sh" | head -1 | cut -d: -f1)"
-  if [ -n "$srl_gate_ln" ] && [ -n "$srl_loop_ln" ] && [ -n "$srl_claude_ln" ] && [ -n "$srl_kill_ln" ] \
-    && [ "$srl_gate_ln" -lt "$srl_loop_ln" ] && [ "$srl_loop_ln" -lt "$srl_claude_ln" ] \
-    && [ "$srl_claude_ln" -lt "$srl_kill_ln" ]; then
-    ok "status-report [in-wake]: reporter sits below the gate, brackets the claude invocation, reap follows it"
+  if [ -n "$srl_gate_ln" ] && [ -n "$srl_loop_ln" ] && [ "$srl_gate_ln" -lt "$srl_loop_ln" ]; then
+    ok "status-report [in-wake]: reporter starts below the gate"
   else
-    bad "status-report [in-wake]: reporter sits below the gate, brackets the claude invocation, reap follows it" \
-      "gate@$srl_gate_ln loop@$srl_loop_ln claude@$srl_claude_ln kill@$srl_kill_ln"
+    bad "status-report [in-wake]: reporter starts below the gate" "gate@$srl_gate_ln loop@$srl_loop_ln"
   fi
   "$SRL/launch.sh" >/dev/null 2>&1
   [ -f "$SRL/claude-called" ] && ok "status-report [in-wake]: gate was OPEN — claude really ran" \
@@ -674,20 +699,78 @@ EOF
   # inherits that argv — so this also covers _run_bounded's job and watchdog and
   # anything its TERM handler does. The 10s is a budget for that teardown as
   # well as for the reap; spend against it knowingly.
-  srl_reaped=0
-  srl_tries=0
-  while [ "$srl_tries" -lt 50 ]; do
-    if ! pgrep -f "report-tick --dir $SRL" >/dev/null 2>&1; then
-      srl_reaped=1
-      break
+  # The second pattern is the loop itself: a forked subshell keeps the
+  # wrapper's argv, so between ticks (asleep) it matches only that, and a
+  # report-tick-only match passed with the loop alive.
+  if [ "$PGREP_OK" = 1 ]; then
+    srl_reaped=0
+    srl_tries=0
+    while [ "$srl_tries" -lt 50 ]; do
+      if ! pgrep -f "report-tick --dir $SRL" >/dev/null 2>&1 \
+        && ! pgrep -f "$SRL/launch.sh" >/dev/null 2>&1; then
+        srl_reaped=1
+        break
+      fi
+      sleep 0.2
+      srl_tries=$((srl_tries + 1))
+    done
+    if [ "$srl_reaped" = 1 ]; then
+      ok "status-report [in-wake]: the reporter loop is reaped when claude exits"
+    else
+      bad "status-report [in-wake]: the reporter loop is reaped when claude exits" "pgrep still matched after 10s"
     fi
-    sleep 0.2
-    srl_tries=$((srl_tries + 1))
-  done
-  if [ "$srl_reaped" = 1 ]; then
-    ok "status-report [in-wake]: the reporter loop is reaped when claude exits"
   else
-    bad "status-report [in-wake]: the reporter loop is reaped when claude exits" "pgrep still matched after 10s"
+    echo "skip - status-report [in-wake]: reporter loop reaped (pgrep cannot list processes here)"
+  fi
+  # A SIGKILLed wrapper runs no trap, and the loop sits in a process group of
+  # its own, so only the loop's own liveness check can end it. Own stub, log
+  # and script name: claude-slow would exit at once on o.log's digests, and the
+  # loop is matched by the script path it inherits.
+  if [ "$PGREP_OK" = 1 ]; then
+    SRK_CLAUDE="$SRL/bin/claude-hang"
+    # Short sleeps, not one `sleep 30`: killing this sh leaves its foreground
+    # sleep reparented, so a long one would outlive the test.
+    printf '#!/bin/sh\n: >"%s/hang-called"\ni=0\nwhile [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done\n' \
+      "$SRL" >"$SRK_CLAUDE"
+    chmod +x "$SRK_CLAUDE"
+    "$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$SRL" \
+      --log "$SRL/kill.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.sr.loopkill \
+      --claude-bin "$SRK_CLAUDE" --path "$SRL_PATH" --report-every 1 \
+      --out-script "$SRL/launch-kill.sh" --out-plist "$SRL/job-kill.plist" >/dev/null 2>&1
+    "$SRL/launch-kill.sh" >/dev/null 2>&1 &
+    srk_wrapper=$!
+    srk_tries=0
+    while [ ! -f "$SRL/hang-called" ] && [ "$srk_tries" -lt 50 ]; do
+      sleep 0.2
+      srk_tries=$((srk_tries + 1))
+    done
+    srk_before="$(pgrep -f "$SRL/launch-kill.sh" 2>/dev/null | wc -l | tr -d ' ')"
+    kill -KILL "$srk_wrapper" 2>/dev/null
+    wait "$srk_wrapper" 2>/dev/null
+    pkill -f "$SRK_CLAUDE" 2>/dev/null
+    srk_gone=0
+    srk_tries=0
+    while [ "$srk_tries" -lt 50 ]; do
+      if ! pgrep -f "$SRL/launch-kill.sh" >/dev/null 2>&1; then
+        srk_gone=1
+        break
+      fi
+      sleep 0.2
+      srk_tries=$((srk_tries + 1))
+    done
+    if [ ! -f "$SRL/hang-called" ]; then
+      bad "status-report [in-wake]: the reporter loop exits when its wrapper is SIGKILLed" \
+        "the stub claude never started (gate closed, or the wrapper failed before it)"
+      pkill -KILL -f "$SRL/launch-kill.sh" 2>/dev/null
+    elif [ "$srk_before" -ge 2 ] && [ "$srk_gone" = 1 ]; then
+      ok "status-report [in-wake]: the reporter loop exits when its wrapper is SIGKILLed"
+    else
+      bad "status-report [in-wake]: the reporter loop exits when its wrapper is SIGKILLed" \
+        "matches before the kill=$srk_before (want wrapper + loop = 2), gone within 10s after=$srk_gone"
+      pkill -KILL -f "$SRL/launch-kill.sh" 2>/dev/null
+    fi
+  else
+    echo "skip - status-report [in-wake]: reporter loop exits with a SIGKILLed wrapper (pgrep cannot list processes here)"
   fi
   # --report-every off must emit NO reporter loop at all.
   "$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$SRL" \

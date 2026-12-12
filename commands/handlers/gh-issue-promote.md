@@ -18,7 +18,7 @@ Scoring writes **both** rungs because they answer different questions: `status:`
 
 ## Steps
 
-> **`backfill-only` short-circuits this flow.** If `$ARGUMENTS` also contains `after=`, refuse the pair by name and stop instead (see the next note). If `$ARGUMENTS` contains `backfill-only`, run step 1 (auth) and step 2 (repo), then go straight to **step 7** and stop. Step 7's helper requires `--repo`, so resolve it even when step 2 would have omitted the flag: `<repo>` is `gh-issue.repo` from `.task-config.yml` if set, else `gh repo view --json nameWithOwner --jq .nameWithOwner`. Steps 2a–6 are the scoring flow, and `backfill-only` does not score: no candidate query, no confidence check, no transition, no report of promotions that did not happen.
+> **`backfill-only` short-circuits this flow.** If `$ARGUMENTS` also contains `after=`, refuse the pair by name and stop instead (see the next note). If `$ARGUMENTS` contains `backfill-only`, run step 1 (auth) and step 2 (repo), then go straight to **step 7** and stop. Steps 2a–6 are the scoring flow, and `backfill-only` does not score: no candidate query, no confidence check, no transition, no report of promotions that did not happen.
 
 > **`after=<n>[,<n>…]` replaces step 3's query and nothing else.** If `$ARGUMENTS` contains `after=`, refuse it alongside `backfill-only` by name, skip step 2a (the ids are the scope; `all` has no effect), and in step 3 read the candidates through **"`after=` candidates"** below instead of `gh issue list`. Step 3's author gate, 3a, 3b, 4, 4b, 5 and 6 then run unchanged on what it returns, so a dependent with a second open blocker is held by 3b like any other.
 
@@ -28,14 +28,14 @@ Run `gh auth status 2>&1`. If it fails, use the same handling as the gh-issue cr
 
 ### 2. Resolve the repo
 
-If `gh-issue.repo` is set in `dev_docs/tasks/.task-config.yml`, pass it as `--repo <repo>` on every `gh` call below. Otherwise omit `--repo` to act on the current repo, matching the create and list flows.
+`<repo>` is what `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo` prints: `gh-issue.repo`, else the current repo (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop). Pass it as `--repo <repo>` on every `gh` call and asset below.
 
 ### 2a. Resolve the milestone scope
 
 By default this flow scores a **single** milestone's issues, not the whole repo backlog (the gh analogue of `linear-promote.md` step 4 scoping to one project). The gh-issue handler has no pin key — scope is always detected, or explicitly widened with `all`. Resolve one milestone title (`<scope-milestone>`) or none, in this order:
 
 1. **`all` override.** If `$ARGUMENTS` contains `all`, set **no** `<scope-milestone>` — score the whole repo backlog. Note `scope: whole backlog (all)` in the step-6 report and skip the rest of this step.
-2. **Detect.** Else enumerate open milestones (`<repo>` is `gh-issue.repo` if set, else `gh repo view --json nameWithOwner --jq .nameWithOwner`):
+2. **Detect.** Else enumerate open milestones:
 
    ```bash
    gh api "repos/<repo>/milestones?state=open" --jq '.[] | {number, title, updated_at}'
@@ -62,7 +62,7 @@ gh issue list --state open --search '-label:"status:1_needs_refinement" -label:"
 
 #### `after=` candidates
 
-Under `after=`, ask for the dependents of exactly the given numbers. `<repo>` is resolved as for the other helpers (`gh-issue.repo`, else `gh repo view --json nameWithOwner --jq .nameWithOwner`):
+Under `after=`, ask for the dependents of exactly the given numbers:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/gh-issue-ready.py" --repo "<repo>" \
@@ -91,7 +91,7 @@ Set aside any candidate that is a **parent rollup** — an issue broken into sub
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/gh-issue-rollups.py" --repo "<repo>"
 ```
 
-If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/gh-issue-rollups.py` (the same fallback step 5 uses for `gh-issue-state.py`). `<repo>` is `gh-issue.repo` from `.task-config.yml` if set (step 2), else `gh repo view --json nameWithOwner --jq .nameWithOwner`.
+If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/gh-issue-rollups.py` (the same fallback step 5 uses for `gh-issue-state.py`).
 
 The helper paginates to exhaustion, validates every page's shape, and fails closed on any doubt. It is a file rather than a fenced block here for a reason: seven defects were found in the block this replaces, every one of them a wrong or empty result that read as a clean run, and none of them reachable by the gate. Its docstring names each one; `scripts/test_gh_issue_rollups.py` pins them.
 
@@ -154,20 +154,26 @@ If a relative path doesn't resolve, find it with **Glob** (`**/commands/handlers
 
 The backfilled `est:` is **recorded for claim-time selection**, not read by any gate in this step. `/do-tasks` is what consumes it (`commands/handlers/gh-issue-claim.md` → "Find candidates", via `gh-issue-ready.py --max-estimate`), which is why filling it here still matters: an issue with no `est:` label is invisible to that bound, so the promoter is the only place the number reliably gets written. Scoring below judges the card's specification, never its size.
 
-**HIGH (→ promote)** requires ALL of:
+**HIGH (→ promote)** requires the named conditions of the **Confidence check** in `skills/task/SKILL.md` — `has_acceptance_criteria`, `no_open_questions_or_tbd` and `scope_fits` — with their reason strings, read against this mapping:
 
-- `title` present and non-empty.
-- `body` contains acceptance-style content — a `## Acceptance Criteria` section (or an equivalent concrete, checkable outcome). A bare title or an "investigate X" body fails with `body missing acceptance criteria`.
-- `body` has no unresolved `## Open Questions` / `## TBD` content (an empty heading is fine) → otherwise `unresolved open questions`.
+- `title` present and non-empty (the `required_fields_present` analogue).
+- The description is the issue `body`, in GitHub markdown: a section is a `##` heading. An equivalent concrete, checkable outcome also satisfies `has_acceptance_criteria`; a bare title or an "investigate X" body does not.
 - **There is no `est:` gate here.** `max_estimate` is a **claim-time** bound on this handler, exactly as on `linear` — see `commands/handlers/task-fill.md` → "Where the estimate gate lives", which both handlers cite and which owns the rule. This step still **records** the estimate (the backfill above); it just does not judge the card on it.
 
-  > **This moved, and the old placement is the bug.** Until v2.59 the gate ran here and scored an oversized card LOW, which conflated two different verdicts: "this card is not well enough specified for automation" and "this card is too big for one unattended session". The first needs a human to clear it, and a demoted card can only be retrieved by one; the second is a routing decision the loop makes every time it selects, and the card should stay `status:2_ready` and visible while it waits. Measured on `bestdan/dotfiles` 2026-09-20: five correctly-specified cards (complete acceptance criteria, no open questions) were demoted to `needs_refinement` on nothing but `max_estimate` defaulting to `3` against an exclusive bound — three of them sized exactly `3`. Re-promoting them was impossible without a config PR, because the promoter only ever scores un-scored issues. See bestdan/workflow-skills#746.
+  > **This moved, and the old placement is the bug.** Until v2.59 the gate ran here and scored an oversized card LOW, which conflated two different verdicts: "this card is not well enough specified for automation" and "this card is too big for one unattended session". The first needs a human to clear it, and a demoted card can only be retrieved by one; the second is a routing decision the loop makes every time it selects, and the card should stay `status:2_ready` and visible while it waits. Measured on `bestdan/dotfiles` 2026-09-20: five correctly-specified cards (complete acceptance criteria, no open questions) were demoted to `needs_refinement` on nothing but `max_estimate` defaulting to `3` against an exclusive bound — three of them sized exactly `3`. Re-promoting them was impossible without a config PR, because the promoter only ever scores un-scored issues.
 
-- **Scope fits one PR (~size 5), judgment not keywords.** This is the same judgment that produced the backfilled `est:` above — weigh the body's breadth against ~300 lines / ~5 files (see **Task size** in `skills/task/SKILL.md`). If the scope clearly exceeds size `5`, the honest `est:8`/`est:13` is recorded and the issue scores LOW with reason `scope exceeds size 5 — split into sub-issues`. The `break-down-task` skill (`skills/break-down-task/SKILL.md`) performs that split.
+- `scope_fits` is the same judgment that produced the backfilled `est:` above, weighed against the body's breadth. When it fails, the honest `est:8`/`est:13` is still recorded, and `break-down-task` (`skills/break-down-task/references/gh-issue.md`) splits the issue into sub-issues under it.
 
-**The size-`5` ceiling is not `max_estimate`, and removing the latter does not soften the former.** The scope check above still scores LOW on a card that cannot fit one PR, at any `max_estimate`. The two were easy to conflate while both lived here, which is what made the old gate look load-bearing: `max_estimate` is a tunable routing bound the loop applies at selection, while size `5` is the fixed ceiling above which a card needs splitting rather than scheduling. A card sized `8` fails the scope check and is demoted, as before; a card sized `3` or `5` is now the loop's problem, not the promoter's.
+**The size-`5` ceiling is not `max_estimate`, and removing the latter does not soften the former.** `scope_fits` still scores LOW on a card that cannot fit one PR, at any `max_estimate`. The two were easy to conflate while both lived here, which is what made the old gate look load-bearing: `max_estimate` is a tunable routing bound the loop applies at selection, while size `5` is the fixed ceiling above which a card needs splitting rather than scheduling. A card sized `8` fails `scope_fits` and is demoted, as before; a card sized `3` or `5` is now the loop's problem, not the promoter's.
 
-**LOW** if any HIGH condition fails. Record the first failed check as the reason (e.g. `body missing acceptance criteria`, `unresolved open questions`).
+**LOW** if any HIGH condition fails. Do not write the reason yourself: pass the failed check names, with the title check as `required_fields_present`, and the estimate from the backfill above, and record what the helper prints, verbatim. It applies `task-fill.md`'s **reason precedence**, so an estimate over `5` records the split reason whatever else failed.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/promote-reason.py" \
+  [--estimate <n>] <failed check> [<failed check> …]
+```
+
+A gloss of your own (which section is missing, what is still unknown) goes in the step 5 comment, never in the reason. Same `$CLAUDE_PLUGIN_ROOT` fallback as the other assets: Glob `**/handlers/assets/promote-reason.py`.
 
 **Forecast the tier, then confirm the Intent,** for each candidate still HIGH, as `skills/task/references/intent-confirmation.md` says. The paths come from the body's `## Task` and `## Context`; an issue has no `related_files`. A `human` issue the confirmer does not confirm at or above `consult_bar` turns LOW, with reason `intent not confirmed: <crux>`. What the step 5 comment records is the reference's "Where things are recorded". If a relative path doesn't resolve, Glob `**/skills/task/references/intent-confirmation.md`.
 
@@ -239,7 +245,7 @@ Then, for each scored candidate (`<managed>` is the set just assembled):
 
 - **Forecast** — a candidate that reached step 4's forecast always gets the comment, HIGH with no backfill included, and the comment also carries the forecast and, for `human`, the Intent block and verdict (see the reference). Still one comment per issue.
 
-If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/gh-issue-state.py`. `--repo` is required by the helper, so resolve the current repo with `gh repo view --json nameWithOwner --jq .nameWithOwner` when `gh-issue.repo` is unset; drop `--apply` to see the resulting set without writing it. No `gh label create` step is needed here — the raw PATCH creates a missing label rather than rejecting it, and `/task-config` provisions the vocabulary with its intended colors (`commands/handlers/gh-issue-config.md` step 3).
+If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/gh-issue-state.py`. Drop `--apply` to see the resulting set without writing it. No `gh label create` step is needed here — the raw PATCH creates a missing label rather than rejecting it, and `/task-config` provisions the vocabulary with its intended colors (`commands/handlers/gh-issue-config.md` step 3).
 
 **Never close an issue here**, and never reach for `--done`/`--reopen`: promotion only moves an open issue between rungs.
 
@@ -257,8 +263,8 @@ Promoted 5 of 9 candidates:
     - #145  Bump eslint config  (backfilled: prio, est)
     - #148  Remove stale alias
   needs_refinement (2):
-    - #151  Restructure auth module  (scope exceeds size 5 — split into sub-issues)  (backfilled: est 8)
-    - #152  Rewrite the config loader  (body missing acceptance criteria)
+    - #151  Restructure auth module  (scope exceeds size 5 — split into sub-tasks)  (backfilled: est 8)
+    - #152  Rewrite the config loader  (description missing acceptance criteria)
   held (2, blocked):
     - #111  (blocked by #112, #115)
     - #113  (blocked label)

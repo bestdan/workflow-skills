@@ -6,10 +6,13 @@
 #
 # Usage:
 #   scripts/reach-pr-branch.sh --ref <branch> [--remote <name>] [--no-add]
+#       [--commit <sha>]
 #
 #   --ref     the branch to reach. Required.
 #   --remote  remote to fetch from if the branch is not local anywhere.
 #             Default: origin.
+#   --commit  the PR's head commit. Lets the script report `switch-here` (below)
+#             for a clean detached linked worktree already sitting on it.
 #   --no-add  never create a worktree (the `absent` + unprefixed/invalid-name
 #             case, step 5 below). Unattended callers need this: EnterWorktree
 #             with a model-supplied path outside .claude/worktrees/ raises an
@@ -38,6 +41,12 @@
 #     name) — nothing was created, <p> is just named; or the ref was absent
 #     everywhere and this script created a worktree itself at <p>. Call
 #     EnterWorktree with path=<p>.
+#   ROUTE: switch-here ref=<ref>                        exit 0
+#     Only with --commit, and only when no worktree holds <ref>: this is a
+#     linked worktree (never the main checkout), clean, on a detached HEAD at
+#     the commit, and the local <ref> points at that same commit. The caller
+#     runs `git switch <ref>` in the current tree, then re-checks the working
+#     directory. The switch changes no file.
 #   ROUTE: none reason=fetch-failed ref=<ref>           exit 1
 #   ROUTE: none reason=path-exists path=<p>             exit 1
 #   ROUTE: none reason=worktree-add-failed path=<p>     exit 1
@@ -60,6 +69,7 @@ set -uo pipefail
 ref=""
 remote="origin"
 no_add=0
+commit=""
 
 die() {
   echo "reach-pr-branch: $*" >&2
@@ -76,6 +86,11 @@ while [ $# -gt 0 ]; do
     --remote)
       [ $# -ge 2 ] || die "missing value for --remote"
       remote="$2"
+      shift 2
+      ;;
+    --commit)
+      [ $# -ge 2 ] || die "missing value for --commit"
+      commit="$2"
       shift 2
       ;;
     --no-add)
@@ -174,6 +189,19 @@ if ! git show-ref -q --verify "refs/heads/$ref"; then
   if ! git fetch "$remote" "refs/heads/$ref:refs/heads/$ref"; then
     echo "ROUTE: none reason=fetch-failed ref=$ref"
     exit 1
+  fi
+fi
+
+if [ -n "$commit" ]; then
+  want=$(git rev-parse --verify --quiet "$commit^{commit}" 2>/dev/null) || want=""
+  gd=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null) || gd=""
+  if [ -n "$want" ] && [ -n "$gd" ] && [ "$gd" != "$common" ] \
+    && ! git symbolic-ref -q HEAD >/dev/null 2>&1 \
+    && [ "$(git rev-parse HEAD 2>/dev/null)" = "$want" ] \
+    && [ "$(git rev-parse --verify --quiet "refs/heads/$ref^{commit}" 2>/dev/null)" = "$want" ] \
+    && [ -z "$(git status --porcelain 2>/dev/null)" ]; then
+    echo "ROUTE: switch-here ref=$ref"
+    exit 0
   fi
 fi
 

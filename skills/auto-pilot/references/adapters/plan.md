@@ -28,7 +28,7 @@ run only ever sees ready tasks.
 **Task-file status transitions live on the run-state branch, not the code PR.**
 `repo-pr-execute.md` was written for `/do-tasks`, where the task file lives on
 `main` and the **code PR deletes it** as the merged-PR "done" signal
-(`repo-pr-execute.md:277,322` — "the merged PR is the 'done' signal … the task
+(`repo-pr-execute.md` **Instructions** step 4 and **After opening the PR** — "the merged PR is the 'done' signal … the task
 file has been deleted in this PR"). An auto-pilot plan source has a different
 branch layout: the `/plan-with-docs` files are committed on a **working branch**,
 the **run-state branch** (`auto-pilot/<run_id>`, [`run-state.md`](../run-state.md)

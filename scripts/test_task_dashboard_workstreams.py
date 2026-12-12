@@ -31,10 +31,17 @@ import fleet_now  # type: ignore[import-not-found]  # noqa: E402
 import github_fleet  # type: ignore[import-not-found]  # noqa: E402
 import lane_tabs  # type: ignore[import-not-found]  # noqa: E402
 import linear_api  # type: ignore[import-not-found]  # noqa: E402
+import linear_issues  # type: ignore[import-not-found]  # noqa: E402
 import sync  # type: ignore[import-not-found]  # noqa: E402
+import themes  # type: ignore[import-not-found]  # noqa: E402
 import views  # type: ignore[import-not-found]  # noqa: E402
 import whynot  # type: ignore[import-not-found]  # noqa: E402
+import workstream_github  # type: ignore[import-not-found]  # noqa: E402
+import workstream_linear  # type: ignore[import-not-found]  # noqa: E402
+import workstream_model  # type: ignore[import-not-found]  # noqa: E402
+import workstream_prs  # type: ignore[import-not-found]  # noqa: E402
 import workstreams  # type: ignore[import-not-found]  # noqa: E402
+import overlay  # type: ignore[import-not-found]  # noqa: E402
 import test_task_dashboard_server as server_harness  # noqa: E402
 
 NOW = datetime(2026, 10, 25, 12, 0, tzinfo=timezone.utc)
@@ -53,12 +60,13 @@ def issue_url(n):
     return f"https://github.com/{REPO}/issues/{n}"
 
 
-def issue(n, *labels, milestone=None, title=None, updated=1):
+def issue(n, *labels, milestone=None, title=None, updated=1, blocked_by=()):
     return {
         "kind": "issue", "key": issue_url(n), "url": issue_url(n), "repo": REPO,
         "number": n, "title": title or f"issue {n}", "labels": list(labels),
         "milestone": {"number": milestone, "title": f"m{milestone}"} if milestone else None,
         "created": ts(30), "updated": ts(updated),
+        "blocked_by_keys": list(blocked_by) or None,
     }  # fmt: skip
 
 
@@ -149,10 +157,11 @@ class FakeGh:
 class FakeLinear:
     """Answers linear_api's two queries; records each request body and key."""
 
-    def __init__(self, fail=None, projects=None):
+    def __init__(self, fail=None, projects=None, issues=None):
         self.calls = []
         self.fail = fail
         self.projects: list = PROJECTS if projects is None else projects
+        self.issues: dict = ISSUES if issues is None else issues
 
     def __call__(self, body, key, timeout):
         self.calls.append((body, key))
@@ -168,6 +177,7 @@ class FakeLinear:
                     "updatedAt": ts(1),
                     "status": {"name": p["status"].title(), "type": p["status"]},
                     "teams": {"nodes": [{"key": "WID"}]},
+                    "initiatives": {"nodes": p.get("initiatives", [])},
                 }
                 for p in self.projects
             ]  # fmt: skip
@@ -175,7 +185,7 @@ class FakeLinear:
         assert "issues(" in body["query"], body
         nodes = [
             {"identifier": k, "project": {"id": p} if p else None}
-            for k, p in ISSUES.items()
+            for k, p in self.issues.items()
         ]
         return {"data": {"issues": {"pageInfo": page, "nodes": nodes}}}
 
@@ -216,9 +226,21 @@ def keys(text):
     return re.findall(r'data-key="([^"]+)"', text)
 
 
+def card(page, key):
+    """The work card for `key` on a theme page, up to the next card."""
+    assert f'data-epic="{key}"' in page, f"no card {key}"
+    return page.split(f'data-epic="{key}"')[1].split('<div class="eg-card ')[0]
+
+
+def work_keys(page):
+    """The work cards on a theme page, in order."""
+    return re.findall(r'<div class="eg-card [^"]*" data-epic="([^"]+)"', page)
+
+
 MS3, MS4, MS5 = (workstreams.ms_id(REPO, n) for n in (3, 4, 5))
 P1, P2, P4 = (workstreams.linear_id(p) for p in ("p-1", "p-2", "p-4"))
 DOC = workstreams.design_id(REPO, DESIGN["path"])
+THEME = workstream_github.theme_key(REPO)
 
 
 class Case(unittest.TestCase):
@@ -252,22 +274,25 @@ class Case(unittest.TestCase):
     def by_id(self, cfg):
         return {c.id: c for c in workstreams.cards(self.conn, cfg, NOW)}
 
+    def theme_page(self, cfg, theme=THEME):
+        return self.page(cfg, query={"theme": [theme]})
+
 
 class SourcesTests(Case):
     def test_each_source_lands_in_its_lane_with_progress_and_members(self):
         cfg = fleet_cfg(enabled=True)
         run = self.step(cfg)
         self.assertEqual((run["kind"], run["outcome"]), ("workstreams", "ok"))
-        tab = workstreams.lanes(self.conn, cfg, NOW)
-        lanes = {lane.id: sorted(c.id for c in lane.items) for lane in tab.lanes}
+        lanes: dict = {}
+        for c in workstreams.cards(self.conn, cfg, NOW):
+            lanes.setdefault(c.lane, []).append(c.id)
         self.assertEqual(
-            lanes,
+            {lane: sorted(ids) for lane, ids in lanes.items()},
             {
                 "in-progress": sorted([MS3, P1]),
                 "planned": sorted([MS4, P2]),
                 "design": sorted([P4, DOC]),
                 "stalled": [MS5],
-                "complete": [],
             },
         )
         cards = self.by_id(cfg)
@@ -317,9 +342,8 @@ class SourcesTests(Case):
         self.assertEqual(run["outcome"], "ok")
         self.assertEqual(self.linear.calls, [])
         self.assertEqual(json.loads(run["counts"])["linear"], "off")
-        page = self.page(cfg)
-        self.assertIn(MS3, keys(page))
-        self.assertFalse([k for k in keys(page) if k.startswith("linear:")])
+        self.assertIn(MS3, work_keys(self.theme_page(cfg)))
+        self.assertFalse([k for k in keys(self.page(cfg)) if k.startswith("linear:")])
 
     def test_no_key_makes_no_call_and_says_so(self):
         cfg = fleet_cfg(enabled=True)
@@ -327,9 +351,8 @@ class SourcesTests(Case):
         self.assertEqual(self.linear.calls, [])
         self.assertEqual(run["outcome"], "ok")
         self.assertEqual(json.loads(run["counts"])["linear"], "no key")
-        page = self.page(cfg)
-        self.assertIn('data-linear="no key"', page)
-        self.assertIn(MS3, keys(page))
+        self.assertIn('data-linear="no key"', self.page(cfg))
+        self.assertIn(MS3, work_keys(self.theme_page(cfg)))
 
     def test_a_failed_linear_read_keeps_the_last_good_projects(self):
         cfg = fleet_cfg(enabled=True)
@@ -405,8 +428,12 @@ class SourcesTests(Case):
         )  # fmt: skip
         self.assertNotIn("workstreams", [r["kind"] for r in rows])
         self.assertIn(
-            'github.scope is not "owner"', workstreams.render(self.conn, cfg, NOW)
+            'github.scope is not "owner"',
+            workstreams.notes(cfg, workstreams.status(self.conn, cfg)),
         )
+        # The page says so even with the Tasks switch off.
+        page = self.page(cfg, query={"include": ["prs"]})
+        self.assertIn('github.scope is not "owner"', page)
 
 
 class StalledTests(Case):
@@ -415,8 +442,14 @@ class StalledTests(Case):
         self.step(cfg)
         c = self.by_id(cfg)[MS5]
         self.assertEqual((c.lane, c.next), ("stalled", "no activity for 20d"))
-        stalled = section(self.page(cfg), "stalled")
+        stalled = card(self.theme_page(cfg), MS5)
         self.assertIn("no activity for 20d", stalled)
+        # The lane is a pill beside the status, Stalled in the warning style.
+        self.assertIn(
+            '<span class="eg-pill eg-lane eg-warn" data-lane="stalled">Stalled</span>',
+            stalled,
+        )
+        self.assertNotIn("eg-warn", card(self.theme_page(cfg), MS4).split("eg-bar")[0])
 
     def test_the_window_is_configurable(self):
         cfg = fleet_cfg()
@@ -449,17 +482,19 @@ class LaneRuleTests(Case):
             (c.lane, c.next, c.todo), ("complete", "close the milestone", True)
         )
         self.assertEqual(workstreams.progress_text(c), "all 5 issues closed")
-        lane = section(self.page(cfg), "complete")
-        self.assertEqual(keys(lane), [done])
-        self.assertIn("all 5 issues closed", lane)
-        self.assertIn("close the milestone", lane)
+        page = self.theme_page(cfg)
+        # Complete sorts last within its theme, and its next action shows.
+        self.assertEqual(work_keys(page)[-1], done)
+        self.assertIn('data-lane="complete">Complete</span>', card(page, done))
+        self.assertIn("close the milestone", card(page, done))
         doc = agent_view.build(self.conn, cfg, "workstreams", NOW)
-        self.assertEqual([lane["id"] for lane in doc["lanes"]][-1], "complete")
         item = next(
             i for lane in doc["lanes"] for i in lane["items"] if i["key"] == done
         )
-        self.assertEqual((item["lane"], item["action"]),
-                         ("complete", {"review": "close the milestone"}))  # fmt: skip
+        self.assertEqual(
+            (item["lane"], item["workstream_lane"], item["action"]),
+            (THEME, "complete", {"review": "close the milestone"}),
+        )
 
     def test_a_closed_milestone_with_an_open_pr_is_still_in_progress(self):
         cfg = fleet_cfg()
@@ -487,7 +522,7 @@ class LaneRuleTests(Case):
                          ("stalled", approve + ", or close it", True))  # fmt: skip
         self.assertEqual((cards[fresh].lane, cards[fresh].next), ("planned", approve))
         self.assertIn("not approved", workstreams.meta_parts(cards[fresh], NOW))
-        self.assertIn("not approved", section(self.page(cfg), "planned"))
+        self.assertIn("not approved", card(self.theme_page(cfg), fresh))
         self.assertEqual(cards[empty].lane, "design")
 
 
@@ -510,8 +545,8 @@ class FoldTests(Case):
         self.assertNotIn(folded, cards)
         self.assertEqual([d["name"] for d in cards[MS3].ws["designs"]],
                          ["2026-09-01-export.md"])  # fmt: skip
-        card = section(self.page(cfg), "in-progress")
-        self.assertIn(">design: 2026-09-01-export.md</a>", card)
+        ms3 = card(self.theme_page(cfg), MS3)
+        self.assertIn(">design: 2026-09-01-export.md</a>", ms3)
         doc = agent_view.build(self.conn, cfg, "workstreams", NOW)
         ms3 = next(i for lane in doc["lanes"] for i in lane["items"] if i["key"] == MS3)
         self.assertEqual(ms3["designs"][0]["name"], "2026-09-01-export.md")
@@ -544,10 +579,22 @@ class FoldTests(Case):
         cfg = self.fold(
             design("acme/tools", path, "Later"), design(REPO, path, "Later")
         )
-        design_lane = section(self.page(cfg), "design")
-        self.assertEqual([k for k in keys(design_lane) if k.endswith(path)],
-                         [workstreams.design_id("acme/tools", path)])  # fmt: skip
-        self.assertIn("no members yet", design_lane)
+        model = workstream_model.build(self.conn, cfg, NOW)
+        works = [w["key"] for t in model["themes"] for w in t["works"]]
+        tools = workstreams.design_id("acme/tools", path)
+        self.assertEqual([k for k in works if k.endswith(path)], [tools])
+        # A design doc with no milestone and no member has no graph: an
+        # empty bar, "no tasks yet", and its title links to the doc.
+        doc = card(
+            self.theme_page(cfg, workstream_github.theme_key("acme/tools")), tools
+        )
+        self.assertIn('<div class="eg-bar eg-empty"></div>', doc)
+        self.assertIn("no tasks yet", doc)
+        self.assertIn(
+            f'<a href="https://github.com/acme/tools/blob/main/{path}" target="_blank"'
+            ' rel="noopener" class="eg-title">Later</a>',
+            doc,
+        )
 
     def test_the_milestone_with_the_most_refs_wins(self):
         path = "dev_docs/designs/split.md"
@@ -625,9 +672,15 @@ class FilterTests(Case):
     def test_cards_link_to_the_filtered_pages(self):
         cfg = fleet_cfg()
         self.step(cfg)
-        card = section(self.page(cfg), "in-progress")
-        self.assertIn('href="/prs?ws=ms%3Aacme%2Fwidgets%233">Pull requests (1)', card)
-        self.assertIn('href="/issues?ws=ms%3Aacme%2Fwidgets%233">Issues (1)', card)
+        ms3 = card(self.theme_page(cfg), MS3)
+        self.assertIn('href="/prs?ws=ms%3Aacme%2Fwidgets%233">Pull requests (1)', ms3)
+        self.assertIn('href="/issues?ws=ms%3Aacme%2Fwidgets%233">Issues (1)', ms3)
+        # The shared card's pin and snooze, and the page's own ignore, all
+        # acting on the workstream's own overlay item.
+        self.assertIn('data-source="workstream" data-key="ms:acme/widgets#3"', ms3)
+        for act in ('data-ov="pin"', 'data-ov="snooze"', 'data-ov="ignore"'):
+            self.assertIn(act, ms3)
+        self.assertIn("last activity 24h", ms3)
 
 
 class AgentViewTests(Case):
@@ -637,11 +690,16 @@ class AgentViewTests(Case):
         self.assertIn("workstreams", agent_view.available(cfg))
         doc = agent_view.build(self.conn, cfg, "workstreams", NOW)
         page = self.page(cfg)
-        tabs = {lane.id: lane.count for lane in lane_tabs.lanes(page)}
-        self.assertEqual({lane["id"]: lane["count"] for lane in doc["lanes"]}, tabs)
+        # A lane per theme, in the overview's order, each listing the works
+        # its theme page shows.
+        self.assertEqual(
+            [lane["id"] for lane in doc["lanes"]],
+            re.findall(r'eg-ini-card[^"]*" data-initiative="([^"]+)"', page),
+        )
         for lane in doc["lanes"]:
             self.assertEqual(
-                [i["key"] for i in lane["items"]], keys(section(page, lane["id"]))
+                [i["key"] for i in lane["items"]],
+                work_keys(self.theme_page(cfg, lane["id"])),
             )
         ms3 = next(i for lane in doc["lanes"] for i in lane["items"] if i["key"] == MS3)
         self.assertEqual(ms3["progress"], {"done": 3, "total": 5, "percent": None})
@@ -655,7 +713,7 @@ class AgentViewTests(Case):
         ms5 = next(i for lane in doc["lanes"] for i in lane["items"] if i["key"] == MS5)
         self.assertIsNone(ms5["action"])
         self.assertEqual(ms5["evidence"], "no activity for 20d")
-        self.assertNotIn("→ no activity", section(page, "stalled"))
+        self.assertNotIn("→", card(self.theme_page(cfg), MS5).split("eg-next")[1])
         self.assertEqual(doc["notes"]["linear"], "ok")
 
     def test_the_nav_names_workstreams_after_issues(self):
@@ -664,6 +722,630 @@ class AgentViewTests(Case):
         names = re.findall(r'<a href="(/[a-z-]+)"', nav)
         self.assertEqual(names[names.index("/issues") + 1], "/workstreams")
         self.assertNotIn("/workstreams", views.nav("/board", config.DEFAULTS))
+
+
+# Milestone 7: issue 30 blocks 31 blocks 32, all open; 32 is also blocked by
+# 33 in milestone 8, and by an issue in a repo the mirror does not hold. The
+# milestone counts 4 open issues, so one is not in the mirror.
+OUTSIDE = "https://github.com/other/repo/issues/5"
+CHAIN_ROWS = ROWS + [
+    issue(30, "prio:1", "est:3", milestone=7),
+    issue(31, "status:3_started", milestone=7, blocked_by=[issue_url(30)]),
+    issue(
+        32, "blocked", milestone=7, blocked_by=[issue_url(31), issue_url(33), OUTSIDE]
+    ),
+    issue(33, milestone=8, title="the other milestone's issue"),
+]
+CHAIN_MILESTONES = MILESTONES + [
+    (7, "Chain", "approved: yes", 4, 2, 1),
+    (8, "Other", "approved: yes", 1, 0, 1),
+]
+MS7, MS8 = (workstreams.ms_id(REPO, n) for n in (7, 8))
+
+
+class GithubAdapterTests(Case):
+    """workstream_github.build: repos as themes, workstreams as works, open
+    issue members as the graph's nodes."""
+
+    def setUp(self):
+        super().setUp()
+        github_fleet.write(self.conn, CHAIN_ROWS, NOW)
+        self.cfg = fleet_cfg(enabled=True)
+        self.step(self.cfg, gh=FakeGh(CHAIN_MILESTONES))
+        self.model = workstream_github.build(self.conn, self.cfg, NOW)
+
+    def work(self, key):
+        found = workstream_github.find_work(self.model, key)
+        assert found, key
+        return found[1]
+
+    def test_a_theme_per_repo_holding_its_milestones_and_design_docs(self):
+        [theme] = self.model["themes"]
+        self.assertEqual(
+            {k: theme[k] for k in ("key", "ref", "url", "tracker", "section",
+                                   "theme_label", "work_label")},
+            {"key": "repo:acme/widgets", "ref": REPO,
+             "url": f"https://github.com/{REPO}", "tracker": "github",
+             "section": "GitHub", "theme_label": "repo",
+             "work_label": "workstream"},
+        )  # fmt: skip
+        self.assertEqual(self.model["sections"], ["GitHub"])
+        self.assertEqual(self.model["theme_label"], "repo")
+        kinds = {w["key"]: w["kind_label"] for w in theme["works"]}
+        self.assertEqual(kinds[MS7], "milestone")
+        # The design doc that folds into no milestone is a work of its own;
+        # Linear projects are not this adapter's.
+        self.assertEqual(kinds[DOC], "design doc")
+        self.assertFalse([k for k in kinds if k.startswith("linear:")])
+
+    def test_a_three_issue_chain_is_three_levels(self):
+        ms7 = self.work(MS7)
+        graph = ms7["graph"]
+        a, b, c = issue_url(30), issue_url(31), issue_url(32)
+        nodes = {n["key"]: n for n in graph["nodes"]}
+        self.assertEqual(len(graph["rows"]), 3)
+        self.assertEqual([nodes[k]["row"] for k in (a, b, c)], [0, 1, 2])
+        self.assertEqual([nodes[k]["internal_depth"] for k in (a, b, c)], [0, 1, 2])
+        # chain_depth counts the chain's levels, as a Jira epic's does.
+        self.assertEqual(ms7["chain_depth"], 3)
+        self.assertEqual(
+            (nodes[a]["state"], nodes[b]["state"], nodes[c]["state"]),
+            ("ready", "blocked", "blocked"),
+        )
+        self.assertEqual(
+            (
+                nodes[a]["ref"],
+                nodes[a]["url"],
+                nodes[a]["points"],
+                nodes[a]["priority"],
+            ),
+            (f"{REPO}#30", a, 3, "High"),
+        )
+        self.assertEqual(nodes[b]["status_category"], "indeterminate")
+
+    def test_blockers_outside_the_work_are_stubs_named_by_ref(self):
+        nodes = {n["key"]: n for n in self.work(MS7)["graph"]["nodes"]}
+        self.assertTrue(nodes[issue_url(33)]["stub"])
+        self.assertEqual(nodes[issue_url(33)]["summary"], "the other milestone's issue")
+        self.assertEqual(nodes[issue_url(33)]["ref"], f"{REPO}#33")
+        self.assertTrue(nodes[OUTSIDE]["stub"])
+        self.assertEqual((nodes[OUTSIDE]["ref"], nodes[OUTSIDE]["url"]),
+                         ("other/repo#5", OUTSIDE))  # fmt: skip
+
+    def test_counts_come_from_the_row_and_say_what_the_graph_could_not_place(self):
+        ms7 = self.work(MS7)
+        self.assertEqual(
+            {k: ms7[k] for k in ("total", "done", "doing", "to_do", "open", "unplaced",
+                                 "ready", "in_progress", "blocked")},
+            {"total": 6, "done": 2, "doing": 1, "to_do": 3, "open": 3, "unplaced": 1,
+             "ready": 1, "in_progress": 0, "blocked": 2},
+        )  # fmt: skip
+        self.assertEqual(ms7["graph"]["counts"]["done"], 0)
+
+    def test_waits_on_names_the_other_work_and_its_blockers_by_ref(self):
+        self.assertEqual(
+            self.work(MS7)["waits_on"],
+            [{"epic": MS8, "items": [issue_url(33)], "epic_ref": "Other",
+              "item_refs": [f"{REPO}#33"]}],
+        )  # fmt: skip
+        self.assertEqual(self.work(MS8)["waits_on"], [])
+
+    def test_lane_and_next_are_the_workstream_cards(self):
+        ms5 = self.work(MS5)
+        self.assertEqual((ms5["lane"], ms5["next"], ms5["todo"]),
+                         ("stalled", "no activity for 20d", False))  # fmt: skip
+        ms4 = self.work(MS4)
+        self.assertEqual(ms4["lane"], "planned")
+        self.assertTrue(ms4["todo"])
+        self.assertIn("approve the milestone", ms4["next"])
+
+    def test_ignores_hold_under_the_tracker_and_the_lane_cards_item(self):
+        overlay.apply(self.conn, "ignore", {"source": [workstreams.KIND], "key": [MS4]})
+        overlay.apply(
+            self.conn, "ignore", {"source": ["github"], "key": [issue_url(30)]}
+        )
+        self.model = workstream_github.build(self.conn, self.cfg, NOW)
+        self.assertTrue(self.work(MS4)["ignored"])
+        nodes = {n["key"]: n for n in self.work(MS7)["graph"]["nodes"]}
+        self.assertTrue(nodes[issue_url(30)]["ignored"])
+
+    def test_empty_until_the_step_has_run(self):
+        conn = db.connect(Path(self.tmp.name) / "fresh.db")
+        self.addCleanup(conn.close)
+        model = workstream_github.build(conn, self.cfg, NOW)
+        self.assertEqual((model["themes"], model["sections"]), ([], []))
+
+    def test_view_workstreams_theme_and_work_levels(self):
+        doc = agent_view.build(self.conn, self.cfg, "workstreams", NOW, work=MS7)
+        [lane] = doc["lanes"]
+        self.assertEqual((lane["id"], lane["work"]["chain_depth"]), (MS7, 3))
+        self.assertNotIn("graph", lane["work"])
+        self.assertEqual(len(lane["levels"]), 3)
+        self.assertEqual(lane["levels"][2], [issue_url(32)])
+        a = next(i for i in lane["items"] if i["key"] == issue_url(30))
+        self.assertEqual(
+            (a["source"], a["kind"], a["ref"], a["url"], a["state"], a["level"]),
+            ("github", "issue", f"{REPO}#30", issue_url(30), "ready", 0),
+        )
+        self.assertEqual(doc["notes"]["theme"]["key"], "repo:acme/widgets")
+        self.assertEqual(doc["notes"]["work"]["key"], MS7)
+        doc = agent_view.build(
+            self.conn, self.cfg, "workstreams", NOW, theme="repo:acme/widgets"
+        )
+        self.assertIn(MS7, [lane["id"] for lane in doc["lanes"]])
+        self.assertNotIn("work", doc["notes"])
+        for bad in ({"work": "ms:acme/widgets#99"}, {"theme": "repo:nope/nope"},
+                    {"theme": "repo:nope/nope", "work": MS7}):  # fmt: skip
+            with self.assertRaises(agent_view.ViewError):
+                agent_view.build(self.conn, self.cfg, "workstreams", NOW, **bad)
+
+    def test_view_workstreams_default_lists_each_theme_with_its_works(self):
+        doc = agent_view.build(self.conn, self.cfg, "workstreams", NOW)
+        self.assertEqual(
+            [lane["id"] for lane in doc["lanes"]],
+            ["repo:acme/widgets", workstream_linear.THEME_KEY],
+        )
+        by_key = {i["key"]: i for lane in doc["lanes"] for i in lane["items"]}
+        self.assertEqual(by_key[MS5]["workstream_lane"], "stalled")
+        # Linear projects are works of the Linear theme.
+        self.assertEqual(by_key[P1]["lane"], workstream_linear.THEME_KEY)
+        # An ignored work leaves the list, as it leaves the page.
+        overlay.apply(self.conn, "ignore", {"source": [workstreams.KIND], "key": [MS4]})
+        doc = agent_view.build(self.conn, self.cfg, "workstreams", NOW)
+        self.assertNotIn(
+            MS4, [i["key"] for lane in doc["lanes"] for i in lane["items"]]
+        )
+        theme = doc["notes"]["themes"][0]
+        self.assertEqual(theme["key"], "repo:acme/widgets")
+        ms7 = next(w for w in theme["works"] if w["key"] == MS7)
+        self.assertNotIn("graph", ms7)
+        # Issue 31 is started, so the milestone is in progress.
+        self.assertEqual((ms7["lane"], ms7["unplaced"]), ("in-progress", 1))
+
+    def test_themes_come_in_the_pages_order(self):
+        def theme(key, section, n):
+            return {"key": key, "section": section, "works": [{"open": n}]}
+
+        model = {
+            "sections": ["GitHub", "Linear"],
+            "themes": [
+                theme("linear:none", "Linear", 9),
+                theme("repo:a/one", "GitHub", 1),
+                theme("loose", None, 5),
+                theme("repo:a/two", "GitHub", 3),
+            ],
+        }
+        self.assertEqual(
+            [t["key"] for t in themes.in_page_order(model)],
+            ["repo:a/two", "repo:a/one", "linear:none", "loose"],
+        )
+
+
+class PullRequestNodeTests(Case):
+    """Pull requests on the graph (workstream_prs.py): a PR closing a node
+    issue marks that node; one closing no node issue is a node of its own."""
+
+    def setUp(self):
+        super().setUp()
+        rows = CHAIN_ROWS + [
+            awaiting(60, "feat: the first link", closes=[(30, 7)]),
+            # Issue 99 is in milestone 7 but outside the mirror.
+            awaiting(61, "fix: a lost issue", closes=[(99, 7)]),
+        ]
+        github_fleet.write(self.conn, rows, NOW)
+        self.cfg = fleet_cfg()
+        self.step(self.cfg, gh=FakeGh(CHAIN_MILESTONES))
+        model = workstream_github.build(self.conn, self.cfg, NOW)
+        found = workstream_github.find_work(model, MS7)
+        assert found
+        self.ms7 = found[1]
+        self.nodes = {n["key"]: n for n in self.ms7["graph"]["nodes"]}
+
+    def test_a_pr_closing_a_node_issue_marks_it_and_adds_no_node(self):
+        self.assertNotIn(pr_url(60), self.nodes)
+        first = self.nodes[issue_url(30)]
+        self.assertEqual(
+            first["prs"],
+            [{"url": pr_url(60), "ref": f"{REPO}#60", "title": "feat: the first link",
+              "readiness": "open", "updated": ts(1)}],
+        )  # fmt: skip
+        # Ready until a PR closed it; now in progress, and tinted so.
+        self.assertEqual((first["status_category"], first["state"]),
+                         ("indeterminate", "in_progress"))  # fmt: skip
+        self.assertIsNone(self.nodes[issue_url(32)]["prs"])
+
+    def test_a_pr_closing_no_member_issue_is_a_node(self):
+        lost = self.nodes[pr_url(61)]
+        self.assertEqual(
+            (lost["ref"], lost["url"], lost["summary"], lost["issue_type"],
+             lost["status"], lost["state"], lost["stub"]),
+            (f"{REPO}#61", pr_url(61), "fix: a lost issue", "pull request",
+             "open", "in_progress", False),
+        )  # fmt: skip
+        # It stands in for no placed issue, so the issue it closes is still
+        # counted as unplaced.
+        self.assertEqual(self.ms7["unplaced"], 1)
+
+    def test_the_hover_card_names_the_pr_and_its_readiness(self):
+        page = self.page(self.cfg, query={"theme": [THEME], "work": [MS7]})
+        nodes = re.findall(r'<g class="eg-node[^"]*" data-key="([^"]+)"', page)
+        self.assertNotIn(pr_url(60), nodes)
+        self.assertIn(pr_url(61), nodes)
+        hc = page.split(f'data-for="{issue_url(30)}"')[1].split("</div></div>")[0]
+        self.assertIn(
+            f'Pull request <a href="{pr_url(60)}" target="_blank" rel="noopener">'
+            f"{REPO}#60</a> · open",
+            hc,
+        )
+        started = re.search(
+            rf'<g class="([^"]*)" data-key="{re.escape(issue_url(30))}"', page
+        )
+        assert started
+        self.assertIn("eg-started", started.group(1))
+
+    def test_view_workstreams_names_a_pr_node_and_the_prs_marking_a_node(self):
+        doc = agent_view.build(self.conn, self.cfg, "workstreams", NOW, work=MS7)
+        by_key = {i["key"]: i for i in doc["lanes"][0]["items"]}
+        self.assertEqual((by_key[pr_url(61)]["source"], by_key[pr_url(61)]["kind"]),
+                         ("github", "pr"))  # fmt: skip
+        self.assertEqual(
+            [p["ref"] for p in by_key[issue_url(30)]["prs"]], [f"{REPO}#60"]
+        )
+
+    def test_mark_is_tracker_neutral(self):
+        pr = {"url": "u2", "ref": "o/r#2", "title": "t", "readiness": "draft",
+              "updated": None}  # fmt: skip
+        tasks = [
+            {"key": "WID-1", "status_category": "new"},
+            {"key": "WID-2", "status_category": "done"},
+            {"key": "WID-3", "status_category": "new"},
+        ]
+        marked = workstream_prs.mark(tasks, {"WID-1": [pr, pr], "WID-2": [pr]})
+        self.assertEqual(marked, {"WID-1", "WID-2"})
+        self.assertEqual(
+            [(t["status_category"], t.get("prs")) for t in tasks],
+            [("indeterminate", [pr]), ("done", [pr]), ("new", None)],
+        )
+
+
+def linear(key, project="p-1", state_type="unstarted", state="Todo", **kw):
+    """A linear_api issue dict, as linear_issues.write takes it."""
+    out = {
+        "key": key, "title": f"title {key}",
+        "url": f"https://linear.app/acme/issue/{key.lower()}", "state": state,
+        "state_type": state_type, "priority": 0, "priority_label": "No priority",
+        "due": None, "estimate": None, "created": ts(10), "updated": ts(1),
+        "started": None, "team": "WID", "labels": [], "cycle": None,
+        "cycle_end": None, "cycle_active": False, "project": None,
+        "project_id": project, "assignee": None, "assignee_email": None,
+        "assignee_is_me": False, "blocked_by": [], "blocks": [],
+        "truncated": False,
+    }  # fmt: skip
+    out.update(kw)
+    return out
+
+
+# Project p-1: WID-1 blocks WID-2 blocks WID-3. Project p-2: WID-6 waits on
+# WID-3 and on WID-40, which the mirror does not hold. PR 62 names WID-2;
+# PR 20 names WID-7, in p-1 but not in the mirror.
+LINEAR_CHAIN = [
+    linear("WID-1", estimate=3, priority_label="Urgent", state_type="started",
+           state="In Progress", assignee="Ana"),
+    linear("WID-2", blocked_by=["WID-1"]),
+    linear("WID-3", blocked_by=["WID-2"]),
+    linear("WID-6", project="p-2", state_type="backlog", state="Backlog",
+           blocked_by=["WID-3", "WID-40"]),
+]  # fmt: skip
+LINEAR_KEYS = {**ISSUES, "WID-2": "p-1", "WID-6": "p-2"}
+
+
+class LinearAdapterTests(Case):
+    """workstream_linear.build: each open project a work, its mirrored
+    issues the graph's nodes, and a PR naming a node's key marking it."""
+
+    def setUp(self):
+        super().setUp()
+        github_fleet.write(
+            self.conn, ROWS + [awaiting(62, "feat: the middle link [WID-2]")], NOW
+        )
+        linear_issues.write(self.conn, LINEAR_CHAIN, NOW)
+        self.cfg = fleet_cfg(enabled=True)
+        self.step(self.cfg, linear=FakeLinear(issues=LINEAR_KEYS))
+        self.model = workstream_linear.build(self.conn, self.cfg, NOW)
+
+    def work(self, key):
+        found = workstream_github.find_work(self.model, key)
+        assert found, key
+        return found[1]
+
+    def nodes(self, key):
+        return {n["key"]: n for n in self.work(key)["graph"]["nodes"]}
+
+    def test_a_three_issue_chain_is_three_rows_and_a_pr_marks_the_middle(self):
+        p1 = self.work(P1)
+        nodes = self.nodes(P1)
+        self.assertEqual(len(p1["graph"]["rows"]), 3)
+        self.assertEqual([nodes[k]["row"] for k in ("WID-1", "WID-2", "WID-3")],
+                         [0, 1, 2])  # fmt: skip
+        self.assertEqual(p1["chain_depth"], 3)
+        middle = nodes["WID-2"]
+        self.assertEqual(
+            [(p["ref"], p["url"]) for p in middle["prs"]],
+            [(f"{REPO}#62", pr_url(62))],
+        )
+        self.assertEqual(middle["status_category"], "indeterminate")
+        self.assertNotIn(pr_url(62), nodes)
+        self.assertIsNone(nodes["WID-1"]["prs"])
+        self.assertIsNone(nodes["WID-3"]["prs"])
+
+    def test_the_graph_page_draws_three_rows_and_the_hover_card_names_the_pr(self):
+        page = self.page(
+            self.cfg, query={"theme": [workstream_linear.THEME_KEY], "work": [P1]}
+        )
+        self.assertEqual(page.count('<section class="eg-graph"'), 1)
+        self.assertEqual(
+            len(re.findall(r'<text class="eg-row" x="8" y="\d+">', page)), 3
+        )
+        hc = page.split('data-for="WID-2"')[1].split("</div></div>")[0]
+        self.assertIn(f'<a href="{pr_url(62)}" target="_blank" rel="noopener">', hc)
+        self.assertIn("The graph shows open issues from the mirror", page)
+
+    def test_a_node_is_the_linear_issue_its_width_the_estimate(self):
+        nodes = self.nodes(P1)
+        first = nodes["WID-1"]
+        self.assertEqual(
+            (first["ref"], first["url"], first["points"], first["priority"],
+             first["status"], first["assignee"], first["state"]),
+            ("WID-1", "https://linear.app/acme/issue/wid-1", 3, "Highest",
+             "In Progress", "Ana", "in_progress"),
+        )  # fmt: skip
+        self.assertIsNone(nodes["WID-3"]["points"])
+        self.assertEqual(nodes["WID-3"]["state"], "blocked")
+
+    def test_a_pr_naming_no_node_is_a_node_of_its_own(self):
+        lost = self.nodes(P1)[pr_url(20)]
+        self.assertEqual(
+            (lost["ref"], lost["issue_type"], lost["state"], lost["stub"]),
+            (f"{REPO}#20", "pull request", "in_progress", False),
+        )
+
+    def test_the_bar_comes_from_progress_and_the_counts_from_the_nodes(self):
+        p1 = self.work(P1)
+        self.assertEqual(
+            {k: p1[k] for k in ("total", "done", "doing", "to_do", "open",
+                                "unplaced", "ready", "in_progress", "blocked")},
+            # 3 open issues at 40% done is a bar of 5, 2 of it done; the open
+            # count adds PR 20's node.
+            {"total": 5, "done": 2, "doing": 2, "to_do": 1, "open": 4,
+             "unplaced": 0, "ready": 0, "in_progress": 2, "blocked": 2},
+        )  # fmt: skip
+        self.assertEqual((p1["progress"], p1["note"]),
+                         ("40% done", workstream_linear.NOTE))  # fmt: skip
+        # p-2 is 0% done: its bar is its one open issue.
+        p2 = self.work(P2)
+        self.assertEqual((p2["total"], p2["done"]), (1, 0))
+
+    def test_blockers_elsewhere_are_stubs_and_another_project_is_waited_on(self):
+        nodes = self.nodes(P2)
+        self.assertTrue(nodes["WID-3"]["stub"])
+        self.assertEqual(nodes["WID-3"]["summary"], "title WID-3")
+        self.assertTrue(nodes["WID-40"]["stub"])
+        self.assertEqual((nodes["WID-40"]["ref"], nodes["WID-40"]["url"]),
+                         ("WID-40", None))  # fmt: skip
+        self.assertEqual(
+            self.work(P2)["waits_on"],
+            [{"epic": P1, "items": ["WID-3"], "epic_ref": "Widget export API",
+              "item_refs": ["WID-3"]}],
+        )  # fmt: skip
+        self.assertEqual(self.work(P1)["waits_on"], [])
+
+    def test_ignores_hold_under_the_lane_cards_item_and_the_ticket(self):
+        overlay.apply(self.conn, "ignore", {"source": [workstreams.KIND], "key": [P2]})
+        overlay.apply(self.conn, "ignore", {"source": ["linear"], "key": ["WID-3"]})
+        self.model = workstream_linear.build(self.conn, self.cfg, NOW)
+        self.assertTrue(self.work(P2)["ignored"])
+        self.assertTrue(self.nodes(P1)["WID-3"]["ignored"])
+
+    def test_view_workstreams_json_holds_the_linear_graph(self):
+        doc = agent_view.build(self.conn, self.cfg, "workstreams", NOW, work=P1)
+        [lane] = doc["lanes"]
+        self.assertEqual((lane["id"], lane["work"]["chain_depth"]), (P1, 3))
+        self.assertEqual(lane["work"]["note"], workstream_linear.NOTE)
+        self.assertEqual(len(lane["levels"]), 3)
+        middle = next(i for i in lane["items"] if i["key"] == "WID-2")
+        self.assertEqual((middle["source"], middle["ref"]), ("linear", "WID-2"))
+        self.assertEqual([p["ref"] for p in middle["prs"]], [f"{REPO}#62"])
+
+
+def initiative(iid, name, status="Active"):
+    """A Linear initiative node, as the projects query returns it."""
+    url = f"https://linear.app/acme/initiative/{iid}"
+    return {"id": iid, "name": name, "url": url, "status": status}
+
+
+ALPHA = initiative("i-a", "Alpha")
+BETA = initiative("i-b", "beta")
+DONE = initiative("i-d", "Done work", "Completed")
+ZETA = initiative("i-z", "Zeta", "Planned")
+# p-1 and p-2 share Alpha; p-4 is in Alpha and beta, so it goes under Alpha
+# (first by name) and says "also in 1 other"; p-5 is only in a Completed
+# initiative; p-6 is in a Completed one and Zeta, so it goes under Zeta;
+# p-7 is in none.
+INITIATIVE_PROJECTS = [
+    {**PROJECTS[0], "initiatives": [ALPHA]},
+    {**PROJECTS[1], "initiatives": [ALPHA]},
+    {**PROJECTS[3], "initiatives": [BETA, ALPHA]},
+    {"id": "p-5", "name": "Legacy", "status": "started", "progress": 0.5,
+     "initiatives": [DONE]},
+    {"id": "p-6", "name": "Revival", "status": "planned", "progress": 0.0,
+     "initiatives": [DONE, ZETA]},
+    {"id": "p-7", "name": "Loose", "status": "planned", "progress": 0.0},
+]  # fmt: skip
+P5, P6, P7 = (workstreams.linear_id(p) for p in ("p-5", "p-6", "p-7"))
+
+
+class LinearInitiativeTests(Case):
+    """Linear projects grouped by Linear initiative (workstream_linear.py,
+    design "Data gaps" item 3)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = fleet_cfg(enabled=True)
+        self.step(self.cfg, linear=FakeLinear(projects=INITIATIVE_PROJECTS))
+        self.model = workstream_linear.build(self.conn, self.cfg, NOW)
+        self.themes = {t["key"]: t for t in self.model["themes"]}
+
+    def works(self, theme):
+        return sorted(w["key"] for w in self.themes[theme]["works"])
+
+    def test_the_projects_query_asks_for_initiatives_and_sorts_them_by_name(self):
+        [body, _] = self.linear.calls[0]
+        self.assertIn("initiatives(first: 10) { nodes { id name url status } }",
+                      body["query"])  # fmt: skip
+        got = linear_api.projects("k", FakeLinear(projects=INITIATIVE_PROJECTS))
+        p4 = next(p for p in got if p["id"] == "p-4")
+        self.assertEqual([i["name"] for i in p4["initiatives"]], ["Alpha", "beta"])
+        self.assertEqual(next(p for p in got if p["id"] == "p-7")["initiatives"], [])
+
+    def test_two_projects_in_one_initiative_share_one_theme(self):
+        alpha = self.themes[workstream_linear.initiative_key("i-a")]
+        self.assertEqual(self.works(alpha["key"]), sorted([P1, P2, P4]))
+        self.assertEqual(
+            (alpha["summary"], alpha["url"], alpha["status"], alpha["section"]),
+            ("Alpha", ALPHA["url"], "Active", "Linear"),
+        )
+        self.assertFalse(alpha["complete"])
+        self.assertEqual(self.works(workstream_linear.THEME_KEY), [P7])
+
+    def test_a_project_in_two_initiatives_is_drawn_once_saying_also_in_one(self):
+        every = [w["key"] for t in self.model["themes"] for w in t["works"]]
+        self.assertEqual(every.count(P4), 1)
+        self.assertNotIn(workstream_linear.initiative_key("i-b"), self.themes)
+        p4 = workstream_github.find_work(self.model, P4)[1]
+        self.assertEqual(p4["also_in"], "also in 1 other initiative: beta")
+        self.assertNotIn("also_in", workstream_github.find_work(self.model, P1)[1])
+        page = self.theme_page(self.cfg, workstream_linear.initiative_key("i-a"))
+        self.assertIn("also in 1 other initiative: beta", card(page, P4))
+        self.assertNotIn("also in", card(page, P1))
+
+    def test_a_completed_initiative_shows_but_sorts_last(self):
+        done = workstream_linear.initiative_key("i-d")
+        zeta = workstream_linear.initiative_key("i-z")
+        self.assertEqual(self.works(done), [P5])
+        self.assertTrue(self.themes[done]["complete"])
+        # A project also in an open initiative goes under that one.
+        self.assertEqual(self.works(zeta), [P6])
+        order = [t["key"] for t in themes.in_page_order(self.model)]
+        self.assertEqual(order[-1], done)
+        overview = self.page(self.cfg)
+        cards = re.findall(r'eg-ini-card[^"]*" data-initiative="([^"]+)"', overview)
+        linear_cards = [k for k in cards if k.startswith("linear:")]
+        self.assertEqual(linear_cards[-1], done)
+        self.assertEqual(
+            sorted(linear_cards),
+            sorted([workstream_linear.initiative_key("i-a"), zeta, done,
+                    workstream_linear.THEME_KEY]),
+        )  # fmt: skip
+        self.assertIn("Linear (4)", overview)
+
+    def test_a_row_synced_before_initiatives_stays_under_no_initiative(self):
+        self.conn.execute(
+            "UPDATE workstreams SET raw_json = json_remove(raw_json, '$.initiatives')"
+            " WHERE source = 'linear'"
+        )
+        self.conn.commit()
+        model = workstream_linear.build(self.conn, self.cfg, NOW)
+        self.assertEqual([t["key"] for t in model["themes"]],
+                         [workstream_linear.THEME_KEY])  # fmt: skip
+
+
+class GraphPageTests(Case):
+    """/workstreams drawn by the epic graph renderer (epic_graph_view.py)."""
+
+    def test_a_milestone_with_one_issue_blocking_another_is_a_two_row_graph(self):
+        rows = ROWS + [
+            issue(40, milestone=9, title="first"),
+            issue(41, milestone=9, title="second", blocked_by=[issue_url(40)]),
+        ]
+        github_fleet.write(self.conn, rows, NOW)
+        cfg = fleet_cfg()
+        self.step(cfg, gh=FakeGh(MILESTONES + [(9, "Pair", "approved: yes", 2, 0, 1)]))
+        ms9 = workstreams.ms_id(REPO, 9)
+        page = self.page(cfg, query={"theme": [THEME], "work": [ms9]})
+        self.assertEqual(page.count('<section class="eg-graph"'), 1)
+        self.assertEqual(
+            re.findall(r'<text class="eg-row" x="8" y="\d+">([^<]+)</text>', page),
+            ["Ready", "Depth 1"],
+        )
+        self.assertEqual(
+            re.findall(r'<g class="eg-node[^"]*" data-key="([^"]+)"', page),
+            [issue_url(40), issue_url(41)],
+        )
+        # The theme page's card links down to that graph.
+        self.assertIn(
+            'href="?theme=repo%3Aacme%2Fwidgets&amp;work=ms%3Aacme%2Fwidgets%239"',
+            card(self.theme_page(cfg), ms9),
+        )
+
+    def test_linear_projects_are_works_under_a_linear_section(self):
+        cfg = fleet_cfg(enabled=True)
+        self.step(cfg)
+        overview = self.page(cfg)
+        self.assertEqual(
+            re.findall(r'<h2 class="eg-group">([^<]+)</h2>', overview),
+            ["GitHub (1)", "Linear (1)"],
+        )
+        page = self.theme_page(cfg, workstream_linear.THEME_KEY)
+        self.assertEqual(sorted(work_keys(page)), sorted([P1, P2, P4]))
+        p1 = card(page, P1)
+        self.assertIn("40% done", p1)
+        self.assertIn("The graph shows open issues from the mirror", p1)
+        self.assertIn('data-lane="in-progress">In progress</span>', p1)
+        # PR 20 names WID-7, which the mirror does not hold, so it is p-1's
+        # one node, and the card's title opens p-1's graph.
+        self.assertIn(
+            '<a class="eg-title" href="?theme=linear%3Anone&amp;work=linear%3Ap-1">'
+            "Widget export API</a>",
+            p1,
+        )
+        self.assertIn('href="/prs?ws=linear%3Ap-1">Pull requests (1)', p1)
+        # A project with no node still links out to Linear.
+        p4 = card(page, P4)
+        self.assertIn("no tasks yet", p4)
+        self.assertIn(
+            '<a href="https://linear.app/acme/project/p-4" target="_blank"'
+            ' rel="noopener" class="eg-title">Ideas</a>',
+            p4,
+        )
+
+    def test_page_parameters_are_theme_and_work_and_name_the_work_word(self):
+        cfg = fleet_cfg()
+        self.step(cfg)
+        page = self.page(cfg, query={"work": ["ms:nope#1"]})
+        self.assertIn("No workstream ms:nope#1 in the mirror.", page)
+        self.assertNotIn("No epic", page)
+        self.assertIn('href="/workstreams"', self.theme_page(cfg))
+
+    def test_two_design_docs_sharing_a_blocker_are_each_waited_on(self):
+        a = design(REPO, "dev_docs/designs/a.md", "Plan A", [(REPO, 50)])
+        b = design(REPO, "dev_docs/designs/b.md", "Plan B", [(REPO, 50)])
+        rows = ROWS + [
+            issue(50, title="shared"),
+            issue(51, milestone=3, blocked_by=[issue_url(50)]),
+            a,
+            b,
+        ]
+        github_fleet.write(self.conn, rows, NOW)
+        cfg = fleet_cfg()
+        self.step(cfg)
+        model = workstream_github.build(self.conn, cfg, NOW)
+        ms3 = workstream_github.find_work(model, MS3)
+        assert ms3 is not None
+        self.assertEqual(
+            [w["epic"] for w in ms3[1]["waits_on"]],
+            [workstreams.design_id(REPO, "dev_docs/designs/a.md"),
+             workstreams.design_id(REPO, "dev_docs/designs/b.md")],
+        )  # fmt: skip
 
 
 class ServerTests(server_harness.ServerCase):
@@ -685,8 +1367,11 @@ class ServerTests(server_harness.ServerCase):
         status, page = self.request("GET", "/workstreams")
         self.assertEqual(status, 200)
         self.assertIn('href="/workstreams" aria-current=page>Workstreams', page)
-        self.assertIn('class="lane-tabs"', page)
-        self.assertIn(MS3, keys(page))
+        self.assertIn('id="epic-graph"', page)
+        self.assertIn(f'data-initiative="{THEME}"', page)
+        status, works = self.request("GET", "/workstreams?theme=repo%3Aacme%2Fwidgets")
+        self.assertEqual(status, 200)
+        self.assertIn(MS3, work_keys(works))
         status, prs = self.request("GET", "/prs?ws=" + MS3.replace("#", "%23"))
         self.assertEqual(status, 200)
         self.assertIn(pr_url(20), keys(prs))

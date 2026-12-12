@@ -166,9 +166,10 @@ CREATE TABLE IF NOT EXISTS notes (
 # any item. A v1 overlay key was an issue key or a PR URL; the URL is GitHub's.
 #
 # `scope` is the Jira sync's own bookkeeping: `search` for a key a scope query
-# returned, `linked` for one fetched only as a blocker/blocked neighbour. The
-# incremental linked pass needs it to walk one hop from the in-scope set and no
-# further. NULL for non-Jira rows.
+# returned, `linked` for one fetched only as a blocker/blocked neighbour,
+# `parent` for an epic or initiative fetched only as an ancestor (never counted
+# as the user's work). The incremental linked pass needs it to walk one hop
+# from the in-scope set and no further. NULL for non-Jira rows.
 #
 # `jira_issues` is what Jira-only readers (the Board view, the PR join) select
 # from, so a non-Jira row never reaches them.

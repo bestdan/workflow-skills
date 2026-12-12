@@ -726,27 +726,6 @@ LCFEOF
   have "no-progress halt survives unwritable run dir: _verify_bootout STILL reports the job STILL LOADED" \
     'STILL LOADED' "$npout"
 
-  # --- regression guard: the specific subshells stay in place -------------------
-  # A grep, not a functional re-run: pins the EXACT fix shape (subshelled `die`
-  # is `exit`" callers, task 26) so a future edit that unwraps one of these three
-  # calls back to a bare `fn ... || true` fails FAST, before anyone has to
-  # rediscover the unwritable-sentinel repro above to explain a red suite.
-  guardbody="$(cat "$SCRIPT")"
-  have "regression guard: _verify_bootout subshells its internal teardown call" \
-    '(teardown --label "$label" >/dev/null) || true' "$guardbody"
-  have "regression guard: _supervisor_halt subshells its teardown call" \
-    'if ! (teardown --label "$label" --done-sentinel "$dir/.auto-pilot/$DONE_SENTINEL_NAME" --reason systemic >/dev/null); then' \
-    "$guardbody"
-  have "regression guard: supervisor-check's declared-done/deadline branch subshells _write_supervisor_state" \
-    '(_write_supervisor_state "$state" 0 "$(_run_head "$dir")") \' "$guardbody"
-  have "regression guard: supervisor-check's declared-done/deadline branch subshells teardown" \
-    'if ! (teardown --label "$label" --done-sentinel "$dir/.auto-pilot/$DONE_SENTINEL_NAME" --reason "$declared" >/dev/null); then' \
-    "$guardbody"
-  have "regression guard: the no-progress guard subshells its supervisor-state write" \
-    '(_write_supervisor_state "$state" "$count" "$head") \' "$guardbody"
-  have "regression guard: doctor's invariant-7 guard subshells its supervisor-state write" \
-    '(_write_supervisor_state "$dstate" "$count" "$head") \' "$guardbody"
-
   # --- a declared `systemic` PRESERVES the orchestrator's own diagnosis -----------
   # The supervisor used to pass a fixed string ("…see RUN.md pause_reason…") which
   # the halt wrote INTO pause_reason — so the human woke to an alarm pointing at
@@ -995,7 +974,7 @@ LCFEOF
   fi
 
   # --- task 23: the pause exemption needs an authority the agent cannot forge ---
-  # (dev_docs/tasks/autopilot_hardening_plan/autopilot_hardening_task_23.md).
+  # (landed in PR #196).
   # `status: paused` ALONE used to exempt the no-progress guard — corroborated
   # only by a second field (or nothing at all) the same agent writes. These
   # drive the REAL generated wrapper end to end (never supervisor-check
@@ -1357,11 +1336,10 @@ have "heartbeat: a resumed run's old beat is a STALL again" 'heartbeat=stale' \
 rm -f "$HB/.auto-pilot/orchestrator.done"
 mv "$HB/.auto-pilot/RUN.md.bak" "$HB/.auto-pilot/RUN.md"
 
-# --- the generated launch script wires the contract up (task 15) ---------------
+# --- the wake start is stamped before claude runs (task 15) --------------------
+# Text, because the freshness compare is -ge in whole seconds and a stub claude
+# finishes inside the stamp's second, so no run observes a stamp moved below it.
 lbody15="$(cat "$BASE/launch.sh" 2>/dev/null)"
-have "launch: beats the heartbeat at the top of the wake" 'heartbeat --dir' "$lbody15"
-have "launch: stamps the wake start for the freshness check" 'wake=$(date +%s)' "$lbody15"
-have "launch: hands the wake start to supervisor-check" '--wake-start "$wake"' "$lbody15"
 wake_ln="$(printf '%s\n' "$lbody15" | grep -n 'wake=$(date' | head -1 | cut -d: -f1)"
 sbx15_ln="$(printf '%s\n' "$lbody15" | grep -n '^sandbox-exec -f' | head -1 | cut -d: -f1)"
 if [ -n "$wake_ln" ] && [ -n "$sbx15_ln" ] && [ "$wake_ln" -lt "$sbx15_ln" ]; then

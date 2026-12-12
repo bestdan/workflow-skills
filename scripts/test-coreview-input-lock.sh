@@ -97,6 +97,12 @@ case "$err" in
   *) bad "the refusal does not say the input is in use: '$err'" ;;
 esac
 
+# The delay is coverage, not correctness: both assertions below hold however
+# the release and the waiter's start interleave. It is there so the waiter is
+# almost always already inside its poll loop when the lock frees, which is the
+# path under test. Nothing the waiter does while blocked is observable from
+# here (it writes nothing until it holds the lock, and the sandbox refuses
+# `ps`), so there is no event to poll for instead.
 (
   sleep 1
   touch "$D/release"

@@ -33,7 +33,8 @@ sessions could each interpret slightly differently:
   remaining batch ceiling as `slack`, so a caller cannot under-count by
   missing a label spelling, over-cost by issuing two calls, or hand a batch
   dispatch a negative ceiling by doing the subtraction in prose.
-- `release` deletes a lock ref this session created, on bail.
+- `release` deletes a lock ref this session created, on bail. `release-ref`
+  takes the branch name directly, the tracker-neutral twin `claim-lock.md` uses.
 - `elect` decides the comment-token election (`claim-lock.md` "Fallback"), and
   `title-prs` is pre-flight's open-PR-by-title check. Both read text anyone can
   write on a public repo — comment bodies and PR titles — so they do the reading
@@ -50,6 +51,7 @@ Usage:
   python3 gh-issue-claim.py acquire --repo owner/name --issue 142 --base-sha <sha>
   python3 gh-issue-claim.py acquire-ref --repo owner/name --branch task/PLAT-142 --base-sha <sha>
   python3 gh-issue-claim.py release --repo owner/name --issue 142
+  python3 gh-issue-claim.py release-ref --repo owner/name --branch task/PLAT-142
   python3 gh-issue-claim.py elect --repo owner/name --issue 142 \\
       --since 2026-11-01T12:00:00Z --comment-id 123456789
   python3 gh-issue-claim.py title-prs --issue 142 [--repo owner/name]
@@ -395,8 +397,15 @@ def delete_ref(repo, branch):
 
 
 def cmd_release(args):
-    branch = branch_name(args.issue, args.prefix)
-    ok, message = delete_ref(args.repo, branch)
+    return _release(args.repo, branch_name(args.issue, args.prefix))
+
+
+def cmd_release_ref(args):
+    return _release(args.repo, args.branch)
+
+
+def _release(repo, branch):
+    ok, message = delete_ref(repo, branch)
     if not ok:
         print(message, file=sys.stderr)
         return 1
@@ -860,6 +869,14 @@ def main(argv=None):
     p.add_argument("--issue", required=True, type=int)
     p.add_argument("--prefix", default="")
     p.set_defaults(func=cmd_release)
+
+    p = subparsers.add_parser(
+        "release-ref",
+        help="delete a claim-lock ref this session created, by tracker-neutral branch name",
+    )
+    p.add_argument("--repo", required=True, help="owner/name")
+    p.add_argument("--branch", required=True)
+    p.set_defaults(func=cmd_release_ref)
 
     p = subparsers.add_parser(
         "elect",

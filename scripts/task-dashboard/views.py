@@ -62,11 +62,12 @@ TABS = (
     ("/board", "Board"),
     ("/stale", "Stale"),
     ("/epics", "Epics"),
+    ("/initiatives", "Initiatives"),
     ("/health", "Health"),
 )
 
 # Tabs left out with `jira.enabled` false.
-JIRA_ONLY = {"/epics", "/board", "/waiting-on-me", "/waiting-on"}
+JIRA_ONLY = {"/epics", "/initiatives", "/board", "/waiting-on-me", "/waiting-on"}
 # Jira tabs a fleet instance leaves out: its Pull requests and Issues tabs
 # (fleet_views.ONLY) replace them.
 NOT_ON_FLEET = {"/waiting-on-me", "/waiting-on"}
@@ -239,6 +240,9 @@ class Mirror:
             self.scores[key] = score.score(issue, ctx, weights)
 
     def is_mine(self, issue: dict[str, Any]) -> bool:
+        """Never a `parent` row: the sync fetched it only to place an epic."""
+        if issue.get("scope") == "parent":
+            return False
         if not self.me:
             return issue.get("scope") == "search"
         return (issue.get("assignee") or "").casefold() == self.me.casefold()
@@ -355,9 +359,10 @@ def epics(m: Mirror) -> list[dict[str, Any]]:
     """Per parent: child counts and how the user relates to the epic.
 
     Every mirrored child that is not ignored counts, including one mirrored
-    only because it is linked to an in-scope issue. The mirror never fetches a
-    whole epic, so the totals are of the children it holds, not of the epic's
-    full child set.
+    only because it is linked to an in-scope issue, but not a `parent` row: an
+    epic fetched to place it under its initiative is not an initiative's
+    child. The mirror never fetches a whole epic, so the totals are of the
+    children it holds, not of the epic's full child set.
 
     `role` is `mine` (the epic is assigned to the user), `involved` (the user
     reported it, or is assigned to or reported one of its children), `pinned`,
@@ -367,7 +372,7 @@ def epics(m: Mirror) -> list[dict[str, Any]]:
     groups: dict[str, dict[str, Any]] = {}
     for issue in m.issues.values():
         parent = issue.get("parent_key")
-        if not parent or m.is_ignored(issue):
+        if not parent or issue.get("scope") == "parent" or m.is_ignored(issue):
             continue
         g = groups.setdefault(
             parent,
@@ -449,17 +454,44 @@ def card_title(href: str, title: "str | None", ref: str) -> str:
     return cards.title_ref(href, title, ref)
 
 
+def _raw_fields(issue: dict[str, Any]) -> dict[str, Any]:
+    try:
+        raw = json.loads(issue.get("raw_json") or "{}")
+    except ValueError:
+        return {}
+    fields = raw.get("fields") if isinstance(raw, dict) else None
+    return fields if isinstance(fields, dict) else {}
+
+
+def issue_type(issue: dict[str, Any]) -> "str | None":
+    """The issue's own type name ("Epic", "Initiative", "Task"), from raw_json."""
+    kind = _raw_fields(issue).get("issuetype")
+    name = kind.get("name") if isinstance(kind, dict) else None
+    return name if isinstance(name, str) and name else None
+
+
+def story_points(issue: dict[str, Any]) -> "float | int | None":
+    """Story Points (`customfield_10300` on this Jira site), from raw_json."""
+    points = _raw_fields(issue).get("customfield_10300")
+    if isinstance(points, bool) or not isinstance(points, (int, float)):
+        return None
+    return points
+
+
+def description(issue: dict[str, Any]) -> "str | None":
+    """The plain-text description excerpt jira_acli.parse_issue stores in
+    raw_json; None before a full sync has fetched descriptions."""
+    text = _raw_fields(issue).get("description")
+    return text if isinstance(text, str) and text else None
+
+
 def epic_name(issue: dict[str, Any]) -> "str | None":
     """The parent's summary, which every `view` response carries.
 
     Read from raw_json, not the mirror: the mirror holds the parent issue
     itself for only some children.
     """
-    try:
-        raw = json.loads(issue.get("raw_json") or "{}")
-    except ValueError:
-        return None
-    parent = (raw.get("fields") or {}).get("parent") or {}
+    parent = _raw_fields(issue).get("parent") or {}
     name = (parent.get("fields") or {}).get("summary")
     return name if isinstance(name, str) and name else None
 
@@ -707,7 +739,19 @@ def render_issues(m: Mirror, inc: include.Include) -> str:
 
 
 def render_workstreams(m: Mirror, inc: include.Include) -> str:
-    return workstreams.render(m.conn, m.cfg, m.now, inc)
+    # Imported here: epic_graph_view imports this module and reads
+    # views.Mirror while it loads.
+    import epic_graph_view
+    import workstream_model
+
+    notes = workstreams.notes(m.cfg, workstreams.status(m.conn, m.cfg))
+    return epic_graph_view.render(
+        m,
+        inc,
+        lambda mm: workstream_model.build(mm.conn, mm.cfg, mm.now),
+        "/workstreams",
+        notes,
+    )
 
 
 EPIC_LANES = (
@@ -794,6 +838,15 @@ def render_epics(m: Mirror, inc: include.Include) -> str:
     return out
 
 
+def render_epic_graph(m: Mirror, inc: include.Include) -> str:
+    # Imported here: each imports this module and reads views.Mirror while
+    # it loads.
+    import epic_graph_view
+    import jira_themes
+
+    return epic_graph_view.render(m, inc, jira_themes.build)
+
+
 ROUTES = {
     "/needs": ("Needs you", render_needs),
     "/now": ("Now", render_now),
@@ -801,6 +854,7 @@ ROUTES = {
     "/waiting-on": ("I'm waiting on", render_waiting_on),
     "/stale": ("Stale", render_stale),
     "/epics": ("Epics", render_epics),
+    "/initiatives": ("Initiatives", render_epic_graph),
     "/prs": ("Pull requests", render_prs),
     "/issues": ("Issues", render_issues),
     "/workstreams": ("Workstreams", render_workstreams),

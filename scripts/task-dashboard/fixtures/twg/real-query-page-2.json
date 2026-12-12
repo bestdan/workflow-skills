@@ -1,0 +1,314 @@
+{
+  "apiVersion": "v2",
+  "command": "jira.workitem.query",
+  "request": {
+    "jql": "project = DEMO AND sprint in openSprints() ORDER BY key",
+    "site": "jira.example.invalid",
+    "maxResults": 2,
+    "fields": [
+      "summary",
+      "status",
+      "assignee",
+      "reporter",
+      "priority",
+      "duedate",
+      "parent",
+      "labels",
+      "issuelinks",
+      "created",
+      "updated",
+      "resolutiondate",
+      "statuscategorychangedate",
+      "customfield_10303",
+      "customfield_10007"
+    ]
+  },
+  "data": {
+    "issues": [
+      {
+        "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+        "id": "90010",
+        "self": "https://jira.example.invalid/redacted",
+        "key": "DEMO-107",
+        "summary": "Redacted summary",
+        "statuscategorychangedate": "2026-01-23T11:51:44.869-0500",
+        "parent": {
+          "id": "90000",
+          "key": "DEMO-101",
+          "self": "https://jira.example.invalid/redacted",
+          "fields": {
+            "summary": "Redacted summary",
+            "status": {
+              "self": "https://jira.example.invalid/redacted",
+              "description": "Redacted description",
+              "name": "Planning",
+              "id": "11792",
+              "statusCategory": {
+                "self": "https://jira.example.invalid/redacted",
+                "id": 2,
+                "key": "new",
+                "colorName": "blue-gray",
+                "name": "To Do"
+              }
+            },
+            "priority": {
+              "self": "https://jira.example.invalid/redacted",
+              "name": "P3-Minor",
+              "id": "4"
+            },
+            "issuetype": {
+              "self": "https://jira.example.invalid/redacted",
+              "id": "3",
+              "description": "Redacted description",
+              "name": "Task",
+              "subtask": false,
+              "avatarId": 10918,
+              "hierarchyLevel": 0
+            }
+          }
+        },
+        "created": "2025-11-02T15:22:35.755-0400",
+        "reporter": {
+          "self": "https://jira.example.invalid/redacted",
+          "displayName": "Person A",
+          "active": true,
+          "timeZone": "Etc/UTC",
+          "accountType": "atlassian"
+        },
+        "priority": {
+          "self": "https://jira.example.invalid/redacted",
+          "name": "P3-Minor",
+          "id": "4"
+        },
+        "labels": [],
+        "customfield_10303": [
+          {
+            "id": 500,
+            "name": "Sprint 500",
+            "state": "closed",
+            "boardId": 40,
+            "goal": "Redacted sprint goal",
+            "startDate": "2026-01-09T13:00:08.336Z",
+            "endDate": "2026-01-23T13:00:00.000Z",
+            "completeDate": "2026-01-23T16:46:15.942Z"
+          },
+          {
+            "id": 501,
+            "name": "Sprint 501",
+            "state": "closed",
+            "boardId": 40,
+            "goal": "",
+            "startDate": "2025-11-30T15:35:00.836Z",
+            "endDate": "2025-12-12T15:35:00.000Z",
+            "completeDate": "2025-12-12T15:36:13.498Z"
+          },
+          {
+            "id": 502,
+            "name": "Sprint 502",
+            "state": "closed",
+            "boardId": 40,
+            "goal": "Redacted sprint goal",
+            "startDate": "2025-12-12T15:36:07.944Z",
+            "endDate": "2026-01-02T15:36:35.000Z",
+            "completeDate": "2026-01-09T16:56:18.445Z"
+          },
+          {
+            "id": 503,
+            "name": "Sprint 503",
+            "state": "closed",
+            "boardId": 40,
+            "goal": "",
+            "startDate": "2025-11-14T20:40:02.818Z",
+            "endDate": "2025-11-28T14:00:00.000Z",
+            "completeDate": "2025-11-30T15:35:41.007Z"
+          },
+          {
+            "id": 504,
+            "name": "Sprint 504",
+            "state": "active",
+            "boardId": 40,
+            "goal": "Redacted sprint goal",
+            "startDate": "2026-01-23T13:00:00.700Z",
+            "endDate": "2026-02-06T13:00:00.000Z"
+          }
+        ],
+        "customfield_10007": null,
+        "duedate": null,
+        "resolutiondate": "2026-01-23T11:51:44.841-0500",
+        "issuelinks": [],
+        "assignee": {
+          "self": "https://jira.example.invalid/redacted",
+          "displayName": "Person A",
+          "active": true,
+          "timeZone": "Etc/UTC",
+          "accountType": "atlassian"
+        },
+        "updated": "2026-01-23T11:59:10.544-0500",
+        "status": {
+          "self": "https://jira.example.invalid/redacted",
+          "description": "Redacted description",
+          "name": "Done",
+          "id": "10002",
+          "statusCategory": {
+            "self": "https://jira.example.invalid/redacted",
+            "id": 3,
+            "key": "done",
+            "colorName": "green",
+            "name": "Done"
+          }
+        },
+        "url": "https://jira.example.invalid/redacted"
+      },
+      {
+        "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+        "id": "90011",
+        "self": "https://jira.example.invalid/redacted",
+        "key": "DEMO-108",
+        "summary": "Redacted summary",
+        "statuscategorychangedate": "2026-01-23T11:51:51.063-0500",
+        "parent": {
+          "id": "90000",
+          "key": "DEMO-101",
+          "self": "https://jira.example.invalid/redacted",
+          "fields": {
+            "summary": "Redacted summary",
+            "status": {
+              "self": "https://jira.example.invalid/redacted",
+              "description": "Redacted description",
+              "name": "Planning",
+              "id": "11792",
+              "statusCategory": {
+                "self": "https://jira.example.invalid/redacted",
+                "id": 2,
+                "key": "new",
+                "colorName": "blue-gray",
+                "name": "To Do"
+              }
+            },
+            "priority": {
+              "self": "https://jira.example.invalid/redacted",
+              "name": "P3-Minor",
+              "id": "4"
+            },
+            "issuetype": {
+              "self": "https://jira.example.invalid/redacted",
+              "id": "3",
+              "description": "Redacted description",
+              "name": "Task",
+              "subtask": false,
+              "avatarId": 10918,
+              "hierarchyLevel": 0
+            }
+          }
+        },
+        "created": "2025-11-02T15:22:36.390-0400",
+        "reporter": {
+          "self": "https://jira.example.invalid/redacted",
+          "displayName": "Person A",
+          "active": true,
+          "timeZone": "Etc/UTC",
+          "accountType": "atlassian"
+        },
+        "priority": {
+          "self": "https://jira.example.invalid/redacted",
+          "name": "P3-Minor",
+          "id": "4"
+        },
+        "labels": [],
+        "customfield_10303": [
+          {
+            "id": 500,
+            "name": "Sprint 500",
+            "state": "closed",
+            "boardId": 40,
+            "goal": "Redacted sprint goal",
+            "startDate": "2026-01-09T13:00:08.336Z",
+            "endDate": "2026-01-23T13:00:00.000Z",
+            "completeDate": "2026-01-23T16:46:15.942Z"
+          },
+          {
+            "id": 501,
+            "name": "Sprint 501",
+            "state": "closed",
+            "boardId": 40,
+            "goal": "",
+            "startDate": "2025-11-30T15:35:00.836Z",
+            "endDate": "2025-12-12T15:35:00.000Z",
+            "completeDate": "2025-12-12T15:36:13.498Z"
+          },
+          {
+            "id": 502,
+            "name": "Sprint 502",
+            "state": "closed",
+            "boardId": 40,
+            "goal": "Redacted sprint goal",
+            "startDate": "2025-12-12T15:36:07.944Z",
+            "endDate": "2026-01-02T15:36:35.000Z",
+            "completeDate": "2026-01-09T16:56:18.445Z"
+          },
+          {
+            "id": 503,
+            "name": "Sprint 503",
+            "state": "closed",
+            "boardId": 40,
+            "goal": "",
+            "startDate": "2025-11-14T20:40:02.818Z",
+            "endDate": "2025-11-28T14:00:00.000Z",
+            "completeDate": "2025-11-30T15:35:41.007Z"
+          },
+          {
+            "id": 504,
+            "name": "Sprint 504",
+            "state": "active",
+            "boardId": 40,
+            "goal": "Redacted sprint goal",
+            "startDate": "2026-01-23T13:00:00.700Z",
+            "endDate": "2026-02-06T13:00:00.000Z"
+          }
+        ],
+        "customfield_10007": null,
+        "duedate": null,
+        "resolutiondate": "2026-01-23T11:51:51.042-0500",
+        "issuelinks": [],
+        "assignee": {
+          "self": "https://jira.example.invalid/redacted",
+          "displayName": "Person A",
+          "active": true,
+          "timeZone": "Etc/UTC",
+          "accountType": "atlassian"
+        },
+        "updated": "2026-01-23T11:51:51.063-0500",
+        "status": {
+          "self": "https://jira.example.invalid/redacted",
+          "description": "Redacted description",
+          "name": "Done",
+          "id": "10002",
+          "statusCategory": {
+            "self": "https://jira.example.invalid/redacted",
+            "id": 3,
+            "key": "done",
+            "colorName": "green",
+            "name": "Done"
+          }
+        },
+        "url": "https://jira.example.invalid/redacted"
+      }
+    ]
+  },
+  "pageInfo": {
+    "hasNextPage": true,
+    "nextCursor": "cursor-2"
+  },
+  "meta": {
+    "resourceClass": "entity",
+    "sourceMode": "native",
+    "resourceType": "jira.workitem",
+    "backend": "agg",
+    "meta": {
+      "resourceClass": "entity",
+      "sourceMode": "rest",
+      "apiVersion": "rest-v3",
+      "resourceType": "jira.workitem"
+    }
+  }
+}

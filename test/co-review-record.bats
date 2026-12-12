@@ -190,15 +190,22 @@ print(len(recs), len(set(runs)), all(len(set(b)) == 1 for b in blocks))'
   assert_equal "$(shasum "$LEDGER")" "$before"
 }
 
-@test "a source missing from the mapping, or malformed JSON, writes nothing" {
-  printf '[{"sources": ["Reviewer Z"], "verdict": "high"}]' >"$TEST_TMPDIR/unmapped.json"
-  record run-1 "$TEST_TMPDIR/unmapped.json"
-  assert_failure
-  assert_output --partial "'Reviewer Z' is not in the mapping"
-  printf '[{"sources": [["Reviewer A"]], "verdict": "high"}]' >"$TEST_TMPDIR/nested.json"
-  record run-1 "$TEST_TMPDIR/nested.json"
-  assert_failure
-  assert_output "co-review-record: findings[0]: source ['Reviewer A'] is not in the mapping"
+@test "a finding with an unmapped source is rejected alone, the rest recorded, exit 3" {
+  printf '%s' '[{"file": "a.py", "line": 3, "issue": "ok", "sources": ["Reviewer A"], "verdict": "high"},
+ {"file": "z.py", "line": 1, "issue": "ghost", "sources": ["Reviewer A", "Reconciler"], "verdict": "high"},
+ {"file": "b.py", "line": 9, "issue": "ok too", "sources": ["Reviewer B"], "verdict": "medium"},
+ {"file": "n.py", "line": 2, "issue": "nested", "sources": [["Reviewer A"]], "verdict": "high"}]' \
+    >"$TEST_TMPDIR/partial.json"
+  record run-1 "$TEST_TMPDIR/partial.json"
+  assert_equal "$status" 3
+  assert_line 'RECORDED: 2 findings, 2 reviewers'
+  assert_line "co-review-record: findings[1]: source 'Reconciler' is not in the mapping, finding not recorded"
+  assert_line "co-review-record: findings[3]: source ['Reviewer A'] is not in the mapping, finding not recorded"
+  run ledger_py 'print([r.get("file") for r in recs])'
+  assert_output "[None, 'a.py', 'b.py']"
+}
+
+@test "a finding with no sources, or malformed JSON, writes nothing" {
   printf '[{"sources": [], "verdict": "high"}]' >"$TEST_TMPDIR/nosources.json"
   record run-1 "$TEST_TMPDIR/nosources.json"
   assert_failure
@@ -207,4 +214,26 @@ print(len(recs), len(set(runs)), all(len(set(b)) == 1 for b in blocks))'
   record run-1 "$TEST_TMPDIR/torn.json"
   assert_failure
   assert_file_not_exists "$LEDGER"
+}
+
+@test "a reviewer's route, requested model and actual model are kept on the run record" {
+  printf '{"run_id": "run-r", "reviewers": [{"name": "codex", "disposition": "ran", "route": "t3", "requested_model": "gpt-5.6-terra", "model": "gpt-6.1-terra", "duration_s": 60}]}\n' >"$TEST_TMPDIR/run-run-r.json"
+  record run-r
+  assert_success
+  run ledger_py 'r = recs[0]["reviewers"][0]; print(r["route"], r["requested_model"], r["model"])'
+  assert_output "t3 gpt-5.6-terra gpt-6.1-terra"
+}
+
+@test "a skipped reviewer on a route cannot carry an actual model" {
+  printf '{"run_id": "run-s", "reviewers": [{"name": "codex", "disposition": "skipped", "reason": "model_unavailable", "route": "t3", "requested_model": "gpt-5.6-terra", "model": "gpt-6.1-terra"}]}\n' >"$TEST_TMPDIR/run-run-s.json"
+  record run-s
+  assert_failure 1
+  assert_output --partial "did not return a review"
+  [ ! -e "$LEDGER" ]
+}
+
+@test "a skipped reviewer on a route records the request and no model" {
+  printf '{"run_id": "run-n", "reviewers": [{"name": "agy", "disposition": "skipped", "reason": "provider_unavailable", "route": "t3", "requested_model": "gemini-4-hydrogen", "model": null}]}\n' >"$TEST_TMPDIR/run-run-n.json"
+  record run-n
+  assert_success
 }

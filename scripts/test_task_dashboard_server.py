@@ -131,12 +131,15 @@ def add_run(conn, outcome, finished, error=None, kind="incremental", counts=None
 
 class ServerCase(unittest.TestCase):
     extra_hosts: list = []
+    hostname = ""
     fleet = False  # github.enabled on and github.scope "owner" when True
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "dashboard.db"
         self.cfg = make_config(extra_allowed_hosts=list(self.extra_hosts))
+        if self.hostname:
+            self.cfg["server"]["hostname"] = self.hostname
         if self.fleet:
             self.cfg["github"].update(enabled=True, scope="owner")
         self.fake = FakeSync()
@@ -193,12 +196,24 @@ class HostGuardTest(ServerCase):
         self.assertEqual(status, 403)
 
     def test_loopback_hosts_are_served(self):
-        for host in (f"127.0.0.1:{self.port}", f"localhost:{self.port}"):
+        for host in (
+            f"127.0.0.1:{self.port}",
+            f"localhost:{self.port}",
+            f"workstreams.localhost:{self.port}",
+            f"Workstreams.Localhost:{self.port}",
+        ):
             status, _ = self.request("GET", "/", host=host)
             self.assertEqual(status, 200, host)
 
     def test_wrong_port_and_bare_host_are_refused(self):
-        for host in (f"127.0.0.1:{self.port + 1}", "127.0.0.1", "localhost", ""):
+        for host in (
+            f"127.0.0.1:{self.port + 1}",
+            "127.0.0.1",
+            "localhost",
+            "workstreams.localhost",
+            f"workstreams.localhost:{self.port + 1}",
+            "",
+        ):
             status, _ = self.request("GET", "/", host=host)
             self.assertEqual(status, 403, host)
 
@@ -210,6 +225,16 @@ class HostGuardTest(ServerCase):
         status, _ = self.post_sync(host=f"evil.example:{self.port}")
         self.assertEqual(status, 403)
         self.assertEqual(self.fake.modes, [])
+
+
+class CustomHostnameTest(ServerCase):
+    hostname = "tasks.localhost"
+
+    def test_the_configured_hostname_replaces_the_default(self):
+        status, _ = self.request("GET", "/", host=f"tasks.localhost:{self.port}")
+        self.assertEqual(status, 200)
+        status, _ = self.request("GET", "/", host=f"workstreams.localhost:{self.port}")
+        self.assertEqual(status, 403)
 
 
 class ExtraHostTest(ServerCase):
@@ -402,6 +427,19 @@ class HeaderTest(HeaderCase):
         )
         conn.close()
         self.assertIn("acli jira auth login", self.header())
+
+    def test_twg_auth_failed_names_twg_login(self):
+        conn = self.conn()
+        add_run(
+            conn,
+            "auth_failed",
+            self.now(),
+            "twg: AUTH_REQUIRED (fix: run `twg login --force`)",
+        )
+        conn.close()
+        header = self.header()
+        self.assertIn("twg login --force", header)
+        self.assertNotIn("acli jira auth login", header)
 
     def test_gh_auth_failed_names_gh_login(self):
         conn = self.conn()
@@ -1130,8 +1168,8 @@ class BoardTest(ServerCase):
 class JiraDisabledTest(ServerCase):
     """`jira.enabled = false`: no Jira-only tab and no `jira.me` note."""
 
-    JIRA_TABS = ('href="/epics"', 'href="/board"', 'href="/waiting-on-me"',
-                 'href="/waiting-on"')  # fmt: skip
+    JIRA_TABS = ('href="/epics"', 'href="/board"', 'href="/initiatives"',
+                 'href="/waiting-on-me"', 'href="/waiting-on"')  # fmt: skip
 
     def setUp(self):
         super().setUp()
@@ -1140,9 +1178,12 @@ class JiraDisabledTest(ServerCase):
         self.httpd.app.cfg = config.load(p)
 
     def pages(self):
+        hidden = server.views.hidden_tabs(self.httpd.app.cfg)
         paths = [*server.views.ROUTES, "/board", "/health"]
         out = {}
         for path in paths:
+            if path in hidden:
+                continue
             status, page = self.request("GET", path)
             self.assertEqual(status, 200, path)
             out[path] = page
@@ -1157,6 +1198,15 @@ class JiraDisabledTest(ServerCase):
             self.assertIn('href="/stale"', nav, path)
             self.assertNotIn("jira.me is not set", page, path)
 
+    def test_a_hidden_tab_is_a_404_not_an_empty_page(self):
+        for path in ("/initiatives", "/epics", "/board", "/needs"):
+            self.assertEqual(self.request("GET", path)[0], 404, path)
+        self.assertEqual(self.request("GET", "/now")[0], 200)
+
+    def test_jira_enabled_serves_epics(self):
+        self.httpd.app.cfg = self.cfg
+        self.assertEqual(self.request("GET", "/epics")[0], 200)
+
     FLEET_TABS = ('href="/prs"', 'href="/issues"')
 
     def test_a_fleet_instance_drops_every_jira_tab_for_its_own(self):
@@ -1167,13 +1217,13 @@ class JiraDisabledTest(ServerCase):
         for tab in self.FLEET_TABS:
             self.assertIn(tab, nav)
 
-    def test_a_fleet_instance_with_jira_keeps_epics_and_board_only(self):
+    def test_a_fleet_instance_with_jira_keeps_epics_board_and_graph_only(self):
         cfg = copy.deepcopy(self.cfg)
         cfg["github"].update(enabled=True, scope="owner")
         nav = server.views.nav("/now", cfg)
-        for tab in self.JIRA_TABS[:2] + self.FLEET_TABS:
+        for tab in self.JIRA_TABS[:3] + self.FLEET_TABS:
             self.assertIn(tab, nav)
-        for tab in self.JIRA_TABS[2:]:
+        for tab in self.JIRA_TABS[3:]:
             self.assertNotIn(tab, nav)
 
     def test_jira_enabled_keeps_every_tab_and_the_note(self):
@@ -1184,6 +1234,20 @@ class JiraDisabledTest(ServerCase):
             self.assertNotIn(tab, nav)
         self.httpd.app.cfg = self.cfg
         self.assertIn("jira.me is not set", self.request("GET", "/now")[1])
+
+    def test_the_initiatives_tab_renders_on_a_jira_instance(self):
+        self.httpd.app.cfg = self.cfg
+        status, page = self.request("GET", "/initiatives")
+        self.assertEqual(status, 200)
+        self.assertIn('href="/initiatives" aria-current=page', page)
+        self.assertIn('<div id="epic-graph">', page)
+
+    def test_the_initiatives_tab_reads_work_from_the_url(self):
+        self.httpd.app.cfg = self.cfg
+        status, page = self.request("GET", "/initiatives?work=NOPE-1")
+        self.assertEqual(status, 200)
+        self.assertIn("No epic NOPE-1 in the mirror.", page)
+        self.assertNotIn('<svg class="eg-svg"', page)
 
 
 class ConfigTest(unittest.TestCase):
@@ -1207,6 +1271,27 @@ class ConfigTest(unittest.TestCase):
                 self.assertIn("server.port", str(ctx.exception))
             p.write_text(base + "[server]\nport = 9000\n")
             self.assertEqual(config.load(p)["server"]["port"], 9000)
+
+    def test_server_hostname_must_be_a_localhost_name(self):
+        base = (
+            '[jira]\nsite = "x"\nboard_ids = []\n'
+            '[jira.fields]\nsprint = "s"\nflagged = "f"\n'
+        )
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.toml"
+            for bad in (
+                '"evil.example"',
+                '"localhost.evil.example"',
+                '"a b.localhost"',
+                '""',
+                "1",
+            ):
+                p.write_text(base + f"[server]\nhostname = {bad}\n")
+                with self.assertRaises(config.ConfigError, msg=bad) as ctx:
+                    config.load(p)
+                self.assertIn("server.hostname", str(ctx.exception))
+            p.write_text(base + '[server]\nhostname = "tasks.localhost"\n')
+            self.assertEqual(config.load(p)["server"]["hostname"], "tasks.localhost")
 
     def test_missing_config_keeps_its_message(self):
         with tempfile.TemporaryDirectory() as d:

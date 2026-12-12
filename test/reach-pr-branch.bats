@@ -152,3 +152,73 @@ reach() {
   assert_failure 2
   assert_output --partial "not inside a git repository"
 }
+
+# A linked worktree detached at <branch>'s commit, for the switch-here cases.
+detached_linked() { # <branch>; sets SHA and DET
+  git -C "$TEST_TMPDIR/main" branch "$1" main
+  SHA=$(git -C "$TEST_TMPDIR/main" rev-parse main)
+  DET="$TEST_TMPDIR/det"
+  git -C "$TEST_TMPDIR/main" worktree add -q --detach "$DET" "$SHA"
+}
+
+@test "a clean detached linked worktree at the head commit is switch-here, creating nothing" {
+  detached_linked "tester/feat-s"
+  reach "$DET" --ref "tester/feat-s" --commit "$SHA"
+  assert_success
+  assert_output "ROUTE: switch-here ref=tester/feat-s"
+  assert [ ! -e "$WT_ROOT" ]
+}
+
+@test "switch-here is refused when the tree has an untracked file" {
+  detached_linked "tester/feat-s"
+  : >"$DET/stray"
+  reach "$DET" --ref "tester/feat-s" --commit "$SHA"
+  assert_success
+  assert_output "ROUTE: enter-name name=feat-s ref=tester/feat-s"
+}
+
+@test "switch-here is refused when a tracked file is modified" {
+  echo a >"$TEST_TMPDIR/main/f"
+  git -C "$TEST_TMPDIR/main" add f
+  git -C "$TEST_TMPDIR/main" commit -qm two
+  detached_linked "plainbranch"
+  echo b >>"$DET/f"
+  reach "$DET" --ref plainbranch --commit "$SHA"
+  assert_success
+  assert_output --partial "ROUTE: enter-path path="
+  assert_output --partial "ref=plainbranch"
+}
+
+@test "switch-here is refused when HEAD is at a different commit" {
+  detached_linked "tester/feat-s"
+  git -C "$TEST_TMPDIR/main" commit --allow-empty -qm two
+  other=$(git -C "$TEST_TMPDIR/main" rev-parse HEAD)
+  reach "$DET" --ref "tester/feat-s" --commit "$other"
+  assert_success
+  assert_output "ROUTE: enter-name name=feat-s ref=tester/feat-s"
+}
+
+@test "switch-here is refused when the local branch is at another commit" {
+  detached_linked "tester/feat-s"
+  git -C "$TEST_TMPDIR/main" commit --allow-empty -qm two
+  git -C "$TEST_TMPDIR/main" branch -f "tester/feat-s" main
+  reach "$DET" --ref "tester/feat-s" --commit "$SHA"
+  assert_success
+  assert_output "ROUTE: enter-name name=feat-s ref=tester/feat-s"
+}
+
+@test "the main checkout, detached at the commit, is never switch-here" {
+  git -C "$TEST_TMPDIR/main" branch "tester/feat-s" main
+  sha=$(git -C "$TEST_TMPDIR/main" rev-parse main)
+  git -C "$TEST_TMPDIR/main" checkout -q --detach
+  reach "$TEST_TMPDIR/main" --ref "tester/feat-s" --commit "$sha"
+  assert_success
+  assert_output "ROUTE: enter-name name=feat-s ref=tester/feat-s"
+}
+
+@test "without --commit a clean detached worktree at the head keeps today's route" {
+  detached_linked "tester/feat-s"
+  reach "$DET" --ref "tester/feat-s"
+  assert_success
+  assert_output "ROUTE: enter-name name=feat-s ref=tester/feat-s"
+}

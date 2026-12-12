@@ -18,11 +18,16 @@ not is a hold reason of its own:
    plugin, never the PR's working tree), classifies it `auto`. Its inputs are
    the files from REST `pulls/<n>/files`, the title, body and labels, the
    `.github/merge-policy.yml` read from the base branch (never the head), and
-   the `AGENT_LAND` repo variable, where unset means off.
+   the `AGENT_LAND` repo variable, where unset means off. For each modified
+   file the policy lists under `additive_only`, it also gets the file's text at
+   the merge base and at the head, so it can tell a change that only adds
+   entries from one that removes them. The additive changes it allows are
+   listed under "Allowed" in the comment and in an `ALLOWED:` line.
 3. The co-review evidence record for the exact head (co-review-evidence.py)
-   exists and shows no unresolved finding, no open verification item, no
-   consult-decided technical call below the policy's `consult_bar` (default
-   85), no preference call, no stack-reaching call, and no recommendation of
+   exists and shows no unresolved finding, no open pre-merge verification
+   item (a `post_release` check cannot run before the merge, so it never
+   holds), no consult-decided technical call below the policy's `consult_bar`
+   (default 85), no preference call, no stack-reaching call, and no recommendation of
    another round. merge-tier.py reads no evidence, so these demotions live here.
 4. The `co-review` commit status on the head is `success`. A status
    co-review-carry.py carried from the reviewed head to the round's fix commit
@@ -50,12 +55,20 @@ After a landing, the `landed-by-agent` label and a PR comment repeating the
 record are best effort: their failure is reported and does not fail the run.
 
 Usage:
-  python3 scripts/land-pr.py <pr> --repo <owner/name> [--dry-run]
+  python3 scripts/land-pr.py <pr> --repo <owner/name> [--dry-run [--if-policy]]
 
 `--dry-run` prints `COMMENT: <created|updated|unchanged> <url>` (or `COMMENT:
-error reason=...`), then a `TIER:` line, then a final `LAND: would-land` or
+error reason=...`), then `ALLOWED: <n1; n2>` when the tier allowed an
+additive_only change, then a `TIER:` line, then a final `LAND: would-land` or
 `LAND: hold reasons=<r1; r2>` line; exit 0 for either verdict, 1 when the
-comment could not be posted. Without it, a landing prints an optional
+comment could not be posted.
+
+With `--if-policy`, a repo whose default branch has no merge policy takes no
+part in landing: the run reads nothing more, posts no comment, prints only
+`LAND: skipped reason=<why>`, and exits 0. Any other failure to read the
+policy still runs the dry run, which holds on it.
+
+Without `--dry-run`, a landing prints an optional
 `MERGE: recovered after error: <failure>` line, then `LABEL: ...` and
 `COMMENT: ...` lines, then `LAND: landed sha=<merge sha>`, or
 `LAND: landed sha=unknown reason=<why>` when the merge commit cannot be read
@@ -230,13 +243,60 @@ def read_files(repo, pr):
     return files
 
 
+def read_text_at(repo, path, ref):
+    """A file's text at a commit, from the contents API."""
+    quoted = urllib.parse.quote(path)
+    data = gh_json(["api", f"repos/{repo}/contents/{quoted}?ref={ref}"])
+    if not isinstance(data, dict) or data.get("encoding") != "base64":
+        raise ReadError(f"{path} at {ref[:7]}: not a base64 file")
+    try:
+        return base64.b64decode(data.get("content") or "").decode()
+    except (binascii.Error, UnicodeDecodeError) as exc:
+        raise ReadError(f"{path} at {ref[:7]}: cannot decode: {exc}") from exc
+
+
+def add_registry_texts(repo, base, head, files, policy_text):
+    """Give each modified additive_only file its text at the merge base and
+    the head. An unparseable policy fetches nothing: the tier is human on it."""
+    try:
+        policy = tier_mod.parse_policy(policy_text)
+    except tier_mod.PolicyError:
+        return
+    wanted = [
+        f
+        for f in files
+        if f.get("status") in tier_mod.EDIT_STATUSES
+        and tier_mod.is_additive(f.get("path") or "", policy)
+    ]
+    if not wanted:
+        return
+    spec = f"{urllib.parse.quote(base, safe='')}...{head}"
+    merge_base = gh(
+        ["api", f"repos/{repo}/compare/{spec}", "--jq", ".merge_base_commit.sha"]
+    ).strip()
+    if not evidence_mod.stamp.SHA_RE.match(merge_base):
+        raise ReadError(f"compare {base}...{head[:7]}: no merge base")
+    # Once a PR is merged with a merge commit, its head is in the base, so the
+    # merge base is the head and every registry would compare equal to itself.
+    if merge_base == head:
+        raise ReadError(
+            f"compare {base}...{head[:7]}: the head is already in {base},"
+            " so its registry change cannot be read"
+        )
+    for f in wanted:
+        f["base_text"] = read_text_at(repo, f["path"], merge_base)
+        f["head_text"] = read_text_at(repo, f["path"], head)
+
+
 def read_policy(repo, base):
     ref = urllib.parse.quote(base, safe="")
     try:
         data = gh_json(["api", f"repos/{repo}/contents/{POLICY_PATH}?ref={ref}"])
     except ReadError as exc:
         if exc.not_found:
-            raise ReadError(f"no {POLICY_PATH} on base `{base}`") from exc
+            raise ReadError(
+                f"no {POLICY_PATH} on base `{base}`", not_found=True
+            ) from exc
         raise
     if not isinstance(data, dict) or data.get("encoding") != "base64":
         raise ReadError(f"{POLICY_PATH} on `{base}`: not a base64 file")
@@ -382,16 +442,17 @@ def check_holds(statuses, runs, required):
 
 
 def judge(repo, pr):
-    """(would_land, reasons, head, tier_line) for one PR.
+    """(would_land, reasons, head, tier_line, notes) for one PR.
 
     reasons explain either verdict; tier_line is the `TIER:` line, the tier
-    with AGENT_LAND taken as on.
+    with AGENT_LAND taken as on; notes are the additive_only changes the tier
+    allowed, which are never reasons to hold.
     """
     try:
         data = read_pr(repo, pr)
     except ReadError as exc:
         reason = f"cannot read the PR: {exc}"
-        return False, [reason], None, tier_line("unknown", [reason])
+        return False, [reason], None, tier_line("unknown", [reason]), []
     head, base = data["headRefOid"], data.get("baseRefName") or ""
     holds = []
     if data.get("state") != "OPEN":
@@ -408,9 +469,11 @@ def judge(repo, pr):
 
     consult_bar = tier_mod.DEFAULT_CONSULT_BAR
     tier_reasons = []
+    notes = []
     try:
         files = read_files(repo, pr)
         policy_text = read_policy(repo, base)
+        add_registry_texts(repo, base, head, files, policy_text)
     except ReadError as exc:
         holds.append(f"tier not computed: {exc}")
         line = tier_line("unknown", [f"tier not computed: {exc}"])
@@ -418,7 +481,9 @@ def judge(repo, pr):
         line = tier_line(*tier(data, files, policy_text, "on")[:2])
         agent_land, land_holds = read_agent_land(repo)
         holds.extend(land_holds)
-        verdict, tier_reasons, policy = tier(data, files, policy_text, agent_land)
+        verdict, tier_reasons, policy, notes = tier(
+            data, files, policy_text, agent_land
+        )
         if verdict != "auto":
             holds.extend(f"tier human: {r}" for r in tier_reasons)
         if policy is not None:
@@ -440,6 +505,11 @@ def judge(repo, pr):
                 f" verification item, {len(record['consult_calls'])} consult call(s),"
                 f" none below the {consult_bar}% bar"
             )
+            if record.get("post_release"):
+                evidence_note += (
+                    f"; {record['post_release']} post-release check(s) to run"
+                    " after landing"
+                )
 
     try:
         statuses = read_statuses(repo, head)
@@ -461,7 +531,7 @@ def judge(repo, pr):
             holds.extend(check_holds(statuses, runs, required))
 
     if holds:
-        return False, holds, head, line
+        return False, holds, head, line, notes
     # A carried record names the head the round actually read, so the comment
     # can say the success on this head is the round's verdict moved one fix
     # commit forward rather than a review of it.
@@ -477,6 +547,7 @@ def judge(repo, pr):
         ],
         head,
         line,
+        notes,
     )
 
 
@@ -492,7 +563,7 @@ def tier_line(verdict, reasons):
 # --- the comment ------------------------------------------------------------
 
 
-def comment_body(would_land, reasons, head):
+def comment_body(would_land, reasons, head, notes=()):
     at = f" on `{head[:7]}`" if head else ""
     lines = [
         MARKER,
@@ -500,7 +571,15 @@ def comment_body(would_land, reasons, head):
         "",
     ]
     lines += [f"- {r}" for r in reasons]
+    if notes:
+        # `*`, not `-`: merge-audit.py reads every `- ` line as a hold reason.
+        lines += ["", "Allowed (additive_only):", ""]
+        lines += [f"* {n}" for n in notes]
     return "\n".join(lines)
+
+
+def allowed_line(notes):
+    return "ALLOWED: " + "; ".join(" ".join(n.split()) for n in notes)
 
 
 def post_comment(repo, pr, body):
@@ -553,10 +632,11 @@ def post_comment(repo, pr, body):
 # --- the landing ------------------------------------------------------------
 
 
-def audit_body(pr, reasons, head):
+def audit_body(pr, reasons, head, notes=()):
     """The squash commit's body: the record, then the two trailers last."""
     lines = [f"Landed by land-pr.sh: #{pr} judged on head {head}.", ""]
     lines += [f"- {r}" for r in reasons]
+    lines += [f"- allowed (additive_only): {n}" for n in notes]
     lines += [
         "",
         f"Evidence: the co-review stamp comment on #{pr} and the `co-review`"
@@ -764,11 +844,11 @@ def land_pr(repo, pr):
     if agent_land != "on":
         print(hold_line(land_holds or ["AGENT_LAND is off or unset"]))
         return 0
-    would_land, reasons, head, _ = judge(repo, pr)
+    would_land, reasons, head, _, notes = judge(repo, pr)
     if not would_land or head is None:
         print(hold_line(reasons))
         return 0
-    body = audit_body(pr, reasons, head)
+    body = audit_body(pr, reasons, head, notes)
     failure, head_moved = merge(repo, pr, head, body)
     record = ""
     sha_reason = None
@@ -797,6 +877,23 @@ def land_pr(repo, pr):
     return 0
 
 
+def no_policy_reason(repo):
+    """Why the repo takes no part in landing, or None when it does or may.
+
+    Only a policy file that is plainly absent from the default branch skips the
+    run. Any other read failure returns None, so the dry run goes ahead and
+    records the failure as a hold.
+    """
+    try:
+        default = read_default_branch(repo)
+        read_policy(repo, default)
+    except ReadError as exc:
+        if exc.not_found:
+            return f"no {POLICY_PATH} on the default branch"
+        return None
+    return None
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("pr", type=int)
@@ -804,23 +901,37 @@ def main(argv=None):
     p.add_argument(
         "--dry-run", action="store_true", help="judge and comment; never merge"
     )
+    p.add_argument(
+        "--if-policy",
+        action="store_true",
+        help="with --dry-run: skip, posting nothing, when the default branch has no merge policy",
+    )
     args = p.parse_args(argv)
     if "/" not in args.repo:
         p.error("--repo must be owner/name")
+    if args.if_policy and not args.dry_run:
+        p.error("--if-policy needs --dry-run")
     if not args.dry_run:
         return land_pr(args.repo, args.pr)
+    if args.if_policy:
+        skip = no_policy_reason(args.repo)
+        if skip:
+            print(f"LAND: skipped reason={skip}")
+            return 0
 
-    would_land, reasons, head, line = judge(args.repo, args.pr)
+    would_land, reasons, head, line, notes = judge(args.repo, args.pr)
     code = 0
     try:
         outcome, url = post_comment(
-            args.repo, args.pr, comment_body(would_land, reasons, head)
+            args.repo, args.pr, comment_body(would_land, reasons, head, notes)
         )
     except (ReadError, evidence_mod.stamp.StampError) as exc:
         print(f"COMMENT: error reason={exc}")
         code = 1
     else:
         print(f"COMMENT: {outcome} {url}".rstrip())
+    if notes:
+        print(allowed_line(notes))
     print(line)
     if would_land:
         print("LAND: would-land")

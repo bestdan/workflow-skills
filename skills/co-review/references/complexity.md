@@ -33,6 +33,8 @@ runs `/scripts/pr-complexity.py`.
 - `--post`: drop `--root`. The checkout's `.gitattributes` is not the PR's, so
   only the path and header rules apply. The score describes the diff, whoever
   wrote it.
+- **Read-only fallback:** feed the capture's `raw.diff` to the script and
+  omit `--root`. See [the pinned review inputs](reaching-the-prs-branch.md#pin-the-review-inputs-step-3).
 
 It prints three lines. The first two are the report:
 
@@ -55,17 +57,18 @@ each category are in the script's header, which is their one home.
 
 - **Summary:** the two report lines open the output template, above
   **Overview**, in every mode.
-- **`--post`:** the posted review's `body` opens with the same two lines.
-- **Under `--non-interactive`:** the same, and the `COMPLEXITY:` line goes on
+- **`--post`:** the posted review's `body` never opens with them. It opens
+  with the summary addressed to the author. The two report lines and the Scope
+  line appear only when Scope is 🟡 split recommended or 🟡 too big, after that summary,
+  where they back the ask. For a change that is ✅ one unit they stay out of
+  the posted body: a score tells the author nothing they can act on.
+- **Under `--non-interactive`:** the same as **Summary** above, and the `COMPLEXITY:` line goes on
   section 1's reviewer line so the caller can read the score without parsing
   markdown.
 
-A pipe reports only the script's exit code, so a failed `gh pr diff` reaches
-the script as an empty diff and scores `0 / 100 (small)` with `f=0`. Treat
-`f=0` with `excluded=0` on a diff you know is non-empty as a failed run; a
-diff of only excluded files, such as a lockfile bump, legitimately prints
-`f=0` with `excluded` above zero. If the script exits
-non-zero, prints nothing, or fails that way, open the summary with
+A failed `gh pr diff`, or a PR with no changes, reaches the script as empty
+input, and the script exits 3 rather than scoring it. If the script exits
+non-zero, open the summary with
 `### Complexity: unavailable — <the stderr line>` and judge scope on the
 qualitative signals alone. Never estimate a score yourself; a guessed number
 is exactly what the script exists to remove. Not fatal.
