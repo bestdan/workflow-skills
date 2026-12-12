@@ -92,7 +92,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/references/stamping.md, co-review-status.py the same way by
 # skills/co-review/references/status.md, co-review-carry.py the same way by
 # the same file, co-review-route.py the same way by
-# skills/co-review/references/routes.md, co-review-trial.py, the
+# skills/co-review/references/routes.md, co-review-args.py the same way by
+# skills/co-review/SKILL.md steps 1 and 4, co-review-trial.py, the
 # repo-access trial's entry point, the same way by
 # skills/co-review/SKILL.md once #1768 wires it in (with the
 # launcher, grade.py, arms.py, accounting.py and driver.py it loads),
@@ -155,6 +156,7 @@ CONSUMER_FILES=(
   scripts/co-review-snapshot.py
   scripts/co-review-snapshot-reader.py
   scripts/co-review-route.py
+  scripts/co-review-args.py
   scripts/agent_host.py
   scripts/agent_host_t3.py
   scripts/pr-complexity.py
