@@ -38,15 +38,16 @@ It does not fit the dashboard, for three reasons:
 
 ## Alternatives surveyed (web search, not tried)
 
-| Option                                                                  | Why it falls short                                                                   |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Excalidraw MCP servers (`yctimlin/mcp_excalidraw`, `excalidraw-boards`) | Browser canvas with REST and MCP, but data arrives only as snapshots an agent pushes |
-| Kanban tools with MCP (Kanzo, agentboard, Kanboard)                     | Each keeps its own task store, duplicating state Jira, GitHub and the dashboard own  |
-| JSON Canvas / Obsidian                                                  | Static files only                                                                    |
+| Option                                                                                   | Why it falls short                                                                   |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Excalidraw MCP servers (`excalidraw-boards`; `yctimlin/mcp_excalidraw` was tried, below) | Browser canvas with REST and MCP, but data arrives only as snapshots an agent pushes |
+| Kanban tools with MCP (Kanzo, agentboard, Kanboard)                                      | Each keeps its own task store, duplicating state Jira, GitHub and the dashboard own  |
+| JSON Canvas / Obsidian                                                                   | Static files only                                                                    |
 
 ## Hands-on trial: Excalidraw
 
-Run on the mac-mini with `mcp-excalidraw-server` 2.2.0 (MIT), installed to a
+Run on the mac-mini with `mcp-excalidraw-server` 2.2.0 (the npm release of
+`yctimlin/mcp_excalidraw`, MIT), installed to a
 scratch directory.
 
 - **The canvas ran on `127.0.0.1:3000`.** The `start` command reads
