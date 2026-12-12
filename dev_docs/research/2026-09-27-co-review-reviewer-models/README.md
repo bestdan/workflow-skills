@@ -95,6 +95,24 @@ that one fixture separates models the same way real PRs would. The models that
 caught both bugs tie on this fixture; the "also found" column is the only thing
 that separates them, and it is one run each.
 
+### Re-run on Gemini 4 (2026-12-04)
+
+Gemini 3.x left the consumer Antigravity plans on 2026-11-30, and agy rejects
+the 3.8 Flash and 3.1 Pro pins. The two Gemini 4 replacements ran against the
+same input with the same `run.sh`, on agy 1.5.24, in parallel, once each:
+
+| Reviewer | Model                    | Bug 1 (`break`) | Bug 2 (counter) | Also found                                         | Wall time |
+| -------- | ------------------------ | --------------- | --------------- | -------------------------------------------------- | --------- |
+| agy      | Gemini 4 Hydrogen (High) | yes             | yes             | both test gaps                                     | 42s       |
+| agy      | Gemini 4 Neon (High)     | yes             | yes             | both test gaps, plus two doc findings (unverified) | 143s      |
+
+Neon's two extra findings are about `skills/` prose in the diff: deliver-task's
+claim-refusal trigger is narrower than the list in `run-state.md`, and a
+"(below)" cross-reference may point the wrong way. Neither was checked against
+the full files. On this fixture Hydrogen matches 3.8 Flash's result in 42s
+against 3.8 Flash's 116s, so it stays the default, with Neon as the deeper option
+(bestdan/workflow-skills#1704).
+
 ### Cost and context, per Hyper's `/api/v1/models` on 2026-09-27
 
 | Model            | Input $/1M | Output $/1M | Context |

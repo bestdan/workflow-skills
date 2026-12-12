@@ -35,6 +35,7 @@ discover a failure only after pushing.
 ```sh
 just check       # the full deterministic gate (what CI runs on every PR)
 just check-fast  # edit loop: skips the long suites, lints only what you touched
+just check-changed  # edit loop: only the tests your diff can reach
 just fmt         # auto-format everything with dprint + shfmt
 just validate    # only the repo-native structural/consistency validator
 just eval        # gate + behavioral skill-triggering evals (opt-in, needs auth)
@@ -44,19 +45,34 @@ just verify-fix "<description>"  # the standard post-fix verification bundle (be
 `just check` is a thin wrapper around `scripts/check.sh` — the script is the
 source of truth, and CI calls it directly.
 
+A repeat `just check` on a tree that already passed it returns at once:
+`check.sh` skips a tree unchanged since its last green full run, and
+`--no-cache` (or `CHECK_NO_CACHE=1`) forces a run. What counts as unchanged is
+in [gate performance](dev_docs/gate-performance.md#skipping-an-unchanged-tree).
+
 Once a fix is ready to verify, use `just verify-fix "<description>"`
 (`scripts/verify-fix.sh`) instead of hand-composing the check sequence —
 it bundles the full run, a multi-round stability check, a process/orphan
 watch, the confinement smoke (macOS-only, skipped elsewhere), and a final
 gate check into one invocation, and always dumps diagnostics on failure.
 
-`just check-fast` is for the edit loop: ~8s against the full gate's ~41s. It
+`just check-fast` is for the edit loop: ~127s against the full gate's ~217s on an
+18-core Mac (see [gate performance](dev_docs/gate-performance.md)). It
 skips the two long test suites and narrows the shell lint to the files your
 branch has touched — that is skipped coverage, not sharded or sampled, so
 `just check` still has to pass before you push. It announces exactly what it
 dropped, on entry and again at the end. (The lint narrowing is per-file, so a
 branch that adds several long shell files pays their lint cost on every
 `--fast` run — that is the narrowing working, not a regression.)
+
+`just check-changed` (`scripts/check.sh --changed`) is the narrower edit loop.
+It runs the cheap checks and only the test files your branch's diff can reach,
+which `scripts/check-select.py` picks by which tests name the files you
+changed. It runs the full gate instead when you change gate infrastructure or
+a file outside `dev_docs/` that no test names, and it lists what it selected. Like `--fast`, it is
+not the gate: `just check` still has to pass before you push. How the
+selection works and what it was measured against is in
+[gate performance](dev_docs/gate-performance.md#choosing-checks-from-the-diff).
 
 `scripts/check.sh --base <ref>` classifies `<ref>..HEAD` with
 `scripts/ci-docs-only.sh` and, only when the diff is confined to `dev_docs/`,
@@ -81,7 +97,11 @@ Five deterministic, blocking checks, plus the shell lint and Bats suites:
 3. **`uv run scripts/validate.py`** — repo-specific rules the above don't cover:
    - skill/command/agent frontmatter shape; skill `name` (if set) matches its
      directory and the `^[a-z0-9-]+$` slug rules; `description` non-empty and
-     ≤1024 chars; SKILL.md body ≤500 lines;
+     ≤1024 chars; SKILL.md body ≤500 lines (warn above 450), except where a
+     skill has a byte budget instead: `co-review`'s whole `SKILL.md`,
+     frontmatter included, must fit `CO_REVIEW_MAX_BYTES` UTF-8 bytes, and its
+     line count only warns, above 500 lines. Its lines run to thousands of
+     bytes, so lines do not measure what a run pays in context;
    - `plugin.json` and `marketplace.json` versions are present and **equal**;
    - the README "N skills, M commands, K subagent" sentence matches reality;
    - no fenced shell block in a runtime `.md` carries more than one control-flow
@@ -114,6 +134,10 @@ Five deterministic, blocking checks, plus the shell lint and Bats suites:
 
 `scripts/validate.py` is dev/CI-only tooling (never shipped to plugin
 consumers); its one dependency is hash-locked in `scripts/validate.py.lock`.
+
+`scripts/check-prose-refs.py` fails on PR, issue and ticket references in
+convention prose (anything that is not a dated record); its failure message
+says how to fix one.
 
 ## Adding a skill
 
@@ -205,7 +229,13 @@ python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/<name>.py" --repo "<repo
 ```
 
 and document the `$CLAUDE_PLUGIN_ROOT`-unset fallback (Glob
-`**/handlers/assets/<name>.py`). Steps run as separate tool calls with no shared
+`**/handlers/assets/<name>.py`). A command or `SKILL.md` body names every
+handler file the same way, prose included: Claude Code substitutes the braced
+root into those bodies (and, by assumption, since the probe did not cover them,
+not into the handler and `references/` files read afterwards), and a bare `commands/handlers/...` sends a `--plugin-dir` session
+to the installed cache copy instead of the checkout
+([measured](dev_docs/research/2026-11-14-plugin-root-substitution.md)).
+`validate.py` rejects the bare form. Steps run as separate tool calls with no shared
 shell state, so **the helper's stdout is the contract** — a shell variable or a
 temp path does not survive the invocation. Say in the prose what the helper
 prints, and keep the two in sync: prose disagreeing with the output channel is

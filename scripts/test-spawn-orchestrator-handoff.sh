@@ -167,10 +167,14 @@ CLEOF
   }
   ho_note() { find "$HO/wake-notes-$1" -name '*-auto-pilot-*.md' 2>/dev/null | head -1; }
 
+  # done and deadline share one supervisor branch; what tells them apart is the
+  # reason it hands on, so each wake asserts its own headline.
   ho_wake done done
-  if [ -n "$(ho_note done)" ]; then ok "supervisor: declared done writes the handoff"; else bad "supervisor: declared done writes the handoff"; fi
+  have "supervisor: declared done writes the handoff, headed finished" \
+    'finished: no ready task remained' "$(cat "$(ho_note done)" 2>/dev/null)"
   ho_wake deadline deadline
-  if [ -n "$(ho_note deadline)" ]; then ok "supervisor: declared deadline writes the handoff"; else bad "supervisor: declared deadline writes the handoff"; fi
+  have "supervisor: declared deadline writes the handoff, headed by the deadline" \
+    'stopped at its --until deadline' "$(cat "$(ho_note deadline)" 2>/dev/null)"
   ho_wake systemic systemic
   sn="$(ho_note systemic)"
   have "supervisor: a halt writes the handoff, flagged HALTED" 'HALTED' "$(cat "$sn" 2>/dev/null)"

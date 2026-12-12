@@ -12,10 +12,12 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,6 +62,7 @@ class FakeGh(ThreadFake):
         super().__init__()
         self.statuses = {REVIEWED: ["success"]}  # newest first
         self.ahead_behind = (1, 0)
+        self.files: Any = ["scripts/thing.py"]  # the compare's file list
         self.posted = []  # (sha, payload)
         self.fail_status_post = False
         # When set, the statuses read returns this text as-is: one line per
@@ -85,13 +88,27 @@ class FakeGh(ThreadFake):
         if "/compare/" in path:
             self.calls.append(args)
             ahead, behind = self.ahead_behind
-            body = {"status": "ahead", "ahead_by": ahead, "behind_by": behind}
+            # A bare string is shorthand for an entry with only `filename`.
+            files = self.files
+            if isinstance(files, list):
+                files = [{"filename": f} if isinstance(f, str) else f for f in files]
+            body = {
+                "status": "ahead",
+                "ahead_by": ahead,
+                "behind_by": behind,
+                "files": files,
+            }
             return 0, json.dumps(body), ""
         return super().run_gh(args, stdin)
 
 
 class CarryTests(unittest.TestCase):
     def setUp(self):
+        owners = carry.status_mod.OWNERS_ENV
+        env = {k: v for k, v in os.environ.items() if k != owners}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.fake = FakeGh()
         for mod in (carry, reader.stamp):
             orig = mod.run_gh
@@ -101,14 +118,16 @@ class CarryTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
 
-    def run_main(self, rec=None, verdict="pass", applied_blocking="0", head=FIX):
+    def run_main(
+        self, rec=None, verdict="pass", applied_blocking="0", head=FIX, extra=()
+    ):
         path = self.tmp / "evidence.json"
         path.write_text(json.dumps(record() if rec is None else rec))
         argv = [
             "--repo", REPO, "--pr", str(PR), "--reviewed", REVIEWED, "--head", head,
             "--verdict", verdict, "--applied-blocking", applied_blocking,
             "--evidence", str(path), "--summary", "claude ✅ · codex ✅ — 4 fixes",
-            "--target-url", f"https://github.com/{REPO}/pull/{PR}",
+            "--target-url", f"https://github.com/{REPO}/pull/{PR}", *extra,
         ]  # fmt: skip
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -151,11 +170,126 @@ class CarryTests(unittest.TestCase):
         self.assertIn("issues", writes[0][3])
         self.assertIn("/statuses/", writes[-1][3])
 
-    def test_pass_with_suggestions_is_refused(self):
-        self.assert_refused("not pass", verdict="pass with suggestions")
+    def suggestions(self, behavioural="0", high="0", **kwargs):
+        extra = ("--applied-behavioural", behavioural, "--unresolved-high", high)
+        kwargs.setdefault("rec", record(unresolved_findings=2))
+        return {"verdict": "pass with suggestions", "extra": extra, **kwargs}
+
+    def test_suggestions_with_wording_fixes_carry_and_keep_the_deferred(self):
+        code, out, _ = self.run_main(**self.suggestions())
+        self.assertEqual(code, 0, out)
+        ((sha, payload),) = self.fake.posted
+        self.assertEqual(sha, FIX)
+        self.assertTrue(
+            payload["description"].startswith(
+                f"carried from {REVIEWED[:7]}, 2 suggestion(s) deferred"
+            ),
+            payload["description"],
+        )
+        got = reader.read_evidence(REPO, PR, FIX)
+        self.assertEqual(got["unresolved_findings"], 2)
+        self.assertEqual(got["carried_from"], REVIEWED)
+
+    def test_suggestions_with_a_behavioural_fix_are_refused(self):
+        self.assert_refused("changed behaviour", **self.suggestions(behavioural="1"))
+
+    def test_a_prose_only_fix_commit_carries_whatever_count_was_passed(self):
+        self.fake.files = [
+            "dev_docs/designs/plan.md",
+            "README.md",
+            "CHANGELOG.md",
+            "docs/guide/x.md",
+        ]
+        code, out, err = self.run_main(**self.suggestions(behavioural="4"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("--applied-behavioural 4 overridden", err)
+        ((sha, _),) = self.fake.posted
+        self.assertEqual(sha, FIX)
+
+    def test_a_fix_commit_touching_loaded_text_or_code_keeps_the_count(self):
+        for path in (
+            "skills/co-review/SKILL.md",
+            "skills/co-review/references/status.md",
+            "commands/co-review.md",
+            "agents/reviewer.md",
+            "plugin/skills/x/notes.md",
+            ".claude/rules.md",
+            ".github/copilot-instructions.md",
+            "AGENTS.md",
+            "sub/CLAUDE.md",
+            "scripts/check.sh",
+            "dev_docs_not/x.py",
+            "dev_docs/research/check.py",
+            "dev_docs/AGENTS.md",
+            "scripts/agent-host-t3.md",
+            "scripts/co-review-trial/matcher-prompt.md",
+            "writing_about_code.md",
+            "sub/README.md",
+            "docs/skills/x.md",
+            "docs/Skills/x.md",
+            "dev_docs/.Claude/rules.md",
+        ):
+            self.fake.files = ["dev_docs/plan.md", path]
+            self.assert_refused(
+                "changed behaviour", **self.suggestions(behavioural="1")
+            )
+
+    def test_a_rename_out_of_loaded_text_keeps_the_count(self):
+        self.fake.files = [
+            {"filename": "dev_docs/x.md", "previous_filename": "skills/x/notes.md"}
+        ]
+        self.assert_refused("changed behaviour", **self.suggestions(behavioural="1"))
+
+    def test_changed_paths_reads_renames_and_refuses_odd_entries(self):
+        entries = [
+            {"filename": "a.md", "patch": "@@"},
+            {"filename": "b.md", "previous_filename": "skills/b.md"},
+        ]
+        self.assertEqual(carry.changed_paths(entries), ["a.md", "b.md", "skills/b.md"])
+        bad_inputs: list[Any] = [
+            None,
+            ["a.md"],
+            [{}],
+            [{"filename": "a", "previous_filename": 1}],
+        ]
+        for bad in bad_inputs:
+            self.assertIsNone(carry.changed_paths(bad))
+
+    def test_the_compare_call_keeps_the_rename_field(self):
+        self.run_main()
+        compares = [c for c in self.fake.calls if "/compare/" in " ".join(c)]
+        (jq,) = [c[c.index("--jq") + 1] for c in compares]
+        # The fake ignores the jq, so pin it: each file entry passes through
+        # whole bar its patch, and previous_filename reaches changed_paths.
+        self.assertIn("[(.files // [])[] | del(.patch)]", jq)
+
+    def test_the_paths_never_lower_a_count_they_cannot_vouch_for(self):
+        for files in ([], None, ["dev_docs/x.md"] * carry.COMPARE_FILE_CAP):
+            self.fake.files = files
+            self.assert_refused(
+                "changed behaviour", **self.suggestions(behavioural="1")
+            )
+
+    def test_a_prose_only_commit_does_not_lift_a_plain_pass_refusal(self):
+        self.fake.files = ["dev_docs/plan.md"]
+        self.assert_refused("blocking", applied_blocking="1")
+
+    def test_suggestions_with_an_unresolved_high_are_refused(self):
+        self.assert_refused("high finding(s) unresolved", **self.suggestions(high="1"))
+
+    def test_suggestions_without_the_counts_are_refused(self):
+        self.assert_refused(
+            "needs --applied-behavioural", verdict="pass with suggestions"
+        )
+
+    def test_suggestions_recommending_another_round_are_refused(self):
+        rec = record(unresolved_findings=1, next_round="another round")
+        self.assert_refused("another round", **self.suggestions(rec=rec))
 
     def test_blocking_is_refused(self):
-        self.assert_refused("not pass", verdict="blocking")
+        self.assert_refused(
+            "verdict is blocking", **self.suggestions(verdict="blocking")
+        )
 
     def test_an_applied_blocking_fix_is_refused(self):
         self.assert_refused("blocking", applied_blocking="1")
@@ -183,6 +317,11 @@ class CarryTests(unittest.TestCase):
         self.fake.statuses[REVIEWED] = []
         self.assert_refused("is missing, not success")
 
+    def test_an_owner_outside_the_status_list_is_refused_before_any_gh_call(self):
+        with mock.patch.dict(os.environ, {carry.status_mod.OWNERS_ENV: "someone"}):
+            self.assert_refused("is not in WORKFLOW_SKILLS_CO_REVIEW_STATUS_OWNERS")
+        self.assertEqual(self.fake.calls, [])
+
     def test_more_than_the_fix_commit_is_refused(self):
         self.fake.ahead_behind = (2, 0)
         self.assert_refused("not one commit on top")
@@ -202,6 +341,8 @@ class CarryTests(unittest.TestCase):
             {"rec": record(head=FIX)},
             {"rec": record(carried_from="c" * 40)},
             {"applied_blocking": "-1"},
+            {"extra": ("--unresolved-high", "-1")},
+            {"extra": ("--applied-behavioural", "-1")},
         ):
             code, _, _ = self.run_main(**kwargs)
             self.assertEqual(code, 2, kwargs)

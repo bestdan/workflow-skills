@@ -1,6 +1,6 @@
 ---
 description: Configure where /add-task delivers tasks (repo PR, GitHub issue, Jira, or Linear)
-allowed-tools: Bash(git *), Bash(gh *), Bash(cat *), Bash(mkdir *), Bash(python3 *), Read, Write, Glob, AskUserQuestion, mcp__claude_ai_Atlassian__getAccessibleAtlassianResources, mcp__claude_ai_Atlassian__getVisibleJiraProjects, mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql, mcp__atlassian__getAccessibleAtlassianResources, mcp__atlassian__getVisibleJiraProjects, mcp__atlassian__searchJiraIssuesUsingJql, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_projects, mcp__linear__list_teams, mcp__linear__list_projects
+allowed-tools: Bash(git *), Bash(gh *), Bash(cat *), Bash(mkdir *), Bash(python3 *), Read, Write, Glob, AskUserQuestion, mcp__claude_ai_Atlassian__getAccessibleAtlassianResources, mcp__claude_ai_Atlassian__getVisibleJiraProjects, mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql, mcp__atlassian__getAccessibleAtlassianResources, mcp__atlassian__getVisibleJiraProjects, mcp__atlassian__searchJiraIssuesUsingJql, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_projects, mcp__linear__list_teams, mcp__linear__list_projects, Bash(twg *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh")
 argument-hint: [repo-pr | gh-issue | jira | linear]
 ---
 
@@ -10,7 +10,7 @@ Set up the destination handler for `/add-task` in this repo. Writes `dev_docs/ta
 
 > **Why `repo-pr` is excepted.** The `repo-pr` handler commits task markdown into `dev_docs/tasks/` (via `git add dev_docs/tasks/<slug>.md`) — that's how the loop shares work. Adding `dev_docs/tasks/` to the local exclude would make `git add` of a new task file fail without `-f`, so the setup step **skips the exclude entirely when the handler is `repo-pr`** and the config is meant to be committed and shared. The exclude applies only to the external-tracker handlers (`gh-issue`, `jira`, `linear`), where nothing under `dev_docs/tasks/` is committed.
 
-This command is a thin dispatcher. The per-handler setup logic (preflight checks, prompts, config block shape) lives in `commands/handlers/<handler>-config.md`. The runtime delivery logic for each handler lives in `commands/handlers/<handler>.md`.
+This command is a thin dispatcher. The per-handler setup logic (preflight checks, prompts, config block shape) lives in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/<handler>-config.md`. The runtime delivery logic for each handler lives in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/<handler>.md`.
 
 ## Handler capability matrix
 
@@ -29,19 +29,22 @@ Handler feature parity is jagged — `linear` supports every verb in the table b
 | archive (`/archive-tasks`)                 | yes       | hygiene    | opt     | yes      |
 | reoptimize (`/reoptimize-tasks`)           | no        | yes        | no      | yes      |
 | reconcile (`/reconcile-tasks`)             | no        | audit      | no      | yes      |
+| garden (`/garden-backlog`)                 | no        | no         | yes     | no       |
 | sweep stale claims (`/sweep-stale-claims`) | no        | yes        | no      | no       |
 | sweep for complete (`/sweep-for-complete`) | n/a       | n/a        | yes     | yes      |
 | auto-pilot (`/auto-pilot`)                 | plan      | yes        | no      | yes      |
 
 `auto-pilot` on `repo-pr` is **`plan`**: its source is a `/plan-with-docs` directory (`dev_docs/tasks/<name>_plan/`) rather than the whole task list.
 
-`linear` is the most complete handler — it supports every verb in the table but the gh-issue-only `/sweep-stale-claims`, including batch process and reoptimize. `repo-pr` supports all but `reoptimize` (its tasks are local plan files — reoptimize those directly). `gh-issue` batch process is **`opt`** — the machinery is there (one dispatched cloud session per dependency-ready issue, blockers read off GitHub's native `blocked_by` graph), but it is **off by default**: this handler's label writes run a plugin script, and a cloud session does **not** install this plugin from a committed `.claude/settings.json` — probed 2026-09-05, `dev_docs/research/2026-09-05-cloud-session-plugin-and-proxy.md`. Installing the plugin is necessary but not sufficient: every phase of this handler shells out to `gh`, and the probed session's `gh` credential failed on reads as well as writes. A repo whose cloud environment installs the plugin some other way **and** whose sessions have a working `gh` credential sets `gh-issue.remote_batch: true`; otherwise `--all` degrades to a single foreground claim. `jira` adds list, promote, and single `do` but **not** batch process. `/sweep-for-complete` is **`n/a`** on `repo-pr` and `gh-issue` rather than `no`: a merged PR already is the done signal there (`repo-pr`), or closes the issue natively through `Closes #<n>` (`gh-issue`), so there is nothing to sweep. On `jira` it runs over `acli` or the Atlassian MCP (`jira.backend`, `commands/handlers/jira-config.md`). The one sub-row is the promoter's priority/estimate **backfill**, defined once in `commands/handlers/task-fill.md`: three handlers fill both fields, and `jira` fills **neither** — it has no estimate field at all, and its priority scheme names are site-configured, so the shared symbolic vocabulary has no encoding for it yet. That gap is the reason the row is here rather than folded into `promote: yes`. The second sub-row is `/promote-tasks backfill-only`, which fills those same two fields on a card the promoter has **already scored** and writes nothing else — no transition, no `auto:` change. Only `gh-issue` implements it: promotion is one-way and one-time, so a card scored before backfill existed is otherwise unreachable, and on `repo-pr` that card is a local file a human can edit directly. The third sub-row is `/promote-tasks after=<ids>`, which scores only the un-scored dependents of the given ids, the re-check a completion runs. `repo-pr`, `gh-issue` and `linear` implement it; `jira` does not, because it holds only on manual flags, which a completion does not clear. `/complete-task` runs that mode after its completion, and `/sweep-for-complete` once per batch (linear), so this row is also where they re-check dependents. All four handlers' promote also forecasts each candidate's merge tier and confirms a `human` one's Intent (`skills/task/references/intent-confirmation.md`), so that step has no row of its own. Unsupported verbs aren't broken — the work just lives in the external tracker (your Jira board, `gh issue list`, Linear) instead of through these commands.
+`linear` is the most complete handler — it supports every verb in the table but the gh-issue-only `/sweep-stale-claims`, including batch process and reoptimize. `repo-pr` supports all but `reoptimize` (its tasks are local plan files — reoptimize those directly). `gh-issue` batch process is **`opt`** — the machinery is there (one dispatched cloud session per dependency-ready issue, blockers read off GitHub's native `blocked_by` graph), but it is **off by default**: this handler's label writes run a plugin script, and a cloud session does **not** install this plugin from a committed `.claude/settings.json` — probed 2026-09-05, `dev_docs/research/2026-09-05-cloud-session-plugin-and-proxy.md`. Installing the plugin is necessary but not sufficient: every phase of this handler shells out to `gh`, and the probed session's `gh` credential failed on reads as well as writes. A repo whose cloud environment installs the plugin some other way **and** whose sessions have a working `gh` credential sets `gh-issue.remote_batch: true`; otherwise `--all` degrades to a single foreground claim. `jira` adds list, promote, and single `do` but **not** batch process. `/sweep-for-complete` is **`n/a`** on `repo-pr` and `gh-issue` rather than `no`: a merged PR already is the done signal there (`repo-pr`), or closes the issue natively through `Closes #<n>` (`gh-issue`), so there is nothing to sweep. On `jira` it runs over `acli` or the Atlassian MCP (`jira.backend`, `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-config.md`). The one sub-row is the promoter's priority/estimate **backfill**, defined once in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/task-fill.md`: three handlers fill both fields, and `jira` fills **neither** — it has no estimate field at all, and its priority scheme names are site-configured, so the shared symbolic vocabulary has no encoding for it yet. That gap is the reason the row is here rather than folded into `promote: yes`. The second sub-row is `/promote-tasks backfill-only`, which fills those same two fields on a card the promoter has **already scored** and writes nothing else — no transition, no `auto:` change. Only `gh-issue` implements it: promotion is one-way and one-time, so a card scored before backfill existed is otherwise unreachable, and on `repo-pr` that card is a local file a human can edit directly. The third sub-row is `/promote-tasks after=<ids>`, which scores only the un-scored dependents of the given ids, the re-check a completion runs. `repo-pr`, `gh-issue` and `linear` implement it; `jira` does not, because it holds only on manual flags, which a completion does not clear. `/complete-task` runs that mode after its completion, and `/sweep-for-complete` once per batch (linear), so this row is also where they re-check dependents. All four handlers' promote also forecasts each candidate's merge tier and confirms a `human` one's Intent (`skills/task/references/intent-confirmation.md`), so that step has no row of its own. Unsupported verbs aren't broken — the work just lives in the external tracker (your Jira board, `gh issue list`, Linear) instead of through these commands.
 
 **Archive** (`/archive-tasks`) retires terminal-state work past an age threshold; support is jagged: `repo-pr` moves stale `done` files to `dev_docs/tasks/_archive/`; `linear` is the load-bearing case (native team auto-archive plus a GraphQL `issueArchive` backstop) because Linear's free plan caps a workspace at **250 non-archived issues of any state** — completing or cancelling one does not free a slot, only archiving does; `gh-issue` is **hygiene only** (GitHub has no cap and no true archive — it just labels long-closed issues `archived`); `jira` transitions terminal issues to a configured `archive_status` where the project has one and is otherwise an **opt-in no-op** (native archival is Jira Premium). See each handler's `*-archive.md`.
 
 `reoptimize` (`/reoptimize-tasks`) is the exception that runs _against_ the tracker graph rather than the local files. **`linear`** applies relation edits, priority, and duplicates natively. **`gh-issue`** applies dependency edits natively too: it reads, creates and removes the same `blocked_by` edge `/push-plan` draws and `/do-tasks` reads, and detects cycles over that real graph. The `Blocked by:` body footer is a human-readable echo of an edge that exists, never a substitute for one. `Related:` and `duplicateOf` have no native counterpart on GitHub and stay prose. `jira` re-optimize is a planned follow-up, and `repo-pr` is `no` because its tasks are local plan files — re-optimize those directly (or `/push-plan` to a tracker first).
 
-`reconcile` (`/reconcile-tasks`) fixes issues sitting in the wrong state against a **closed** rule table, and the two supporting handlers reconcile different things. **`linear`** repairs drift between an issue's column and its PR — the four rows in `commands/handlers/linear-reconcile.md`. **`gh-issue`** is `audit`: on GitHub the open PR **is** the review state and a merge closes the issue natively, so that drift cannot occur; what can drift is the label state model, which the web UI can edit by hand. Its four rows check the `labels.yml` invariants, and two of them write — row 1 and row 4 (see `commands/handlers/gh-issue-reconcile.md`). `repo-pr` is `no` because a merged PR **is** its done signal, and `jira` is `no` because its GitHub integration or smart commits transition the issue natively.
+`garden` (`/garden-backlog`) tends an existing tracker backlog ticket by ticket. Its core is handler-agnostic and needs one `<handler>-garden.md` per tracker; `jira` is the one handler shipped, `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-garden.md`. Every other handler stops as not yet implemented.
+
+`reconcile` (`/reconcile-tasks`) fixes issues sitting in the wrong state against a **closed** rule table, and the two supporting handlers reconcile different things. **`linear`** repairs drift between an issue's column and its PR — the four rows in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-reconcile.md`. **`gh-issue`** is `audit`: on GitHub the open PR **is** the review state and a merge closes the issue natively, so that drift cannot occur; what can drift is the label state model, which the web UI can edit by hand. Its four rows check the `labels.yml` invariants, and two of them write — row 1 and row 4 (see `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-reconcile.md`). `repo-pr` is `no` because a merged PR **is** its done signal, and `jira` is `no` because its GitHub integration or smart commits transition the issue natively.
 
 `/do-tasks` is the single execute verb across handlers: executes a single task by default, `--all` / `-n N` for batch dispatch on `repo-pr` and `linear` (each dispatches one remote session per dependency-ready task or issue, bounded by the WIP limit), and on `gh-issue` **when the repo opts in** (`gh-issue.remote_batch: true`) — absent or `false`, `gh-issue` `--all` degrades to a single foreground claim in the current session. On `jira` it claims and executes one issue in the current session.
 
@@ -66,7 +69,7 @@ If `$ARGUMENTS` names a handler (`repo-pr`, `gh-issue`, `jira`, or `linear`), us
 
 ### 3. Dispatch to the per-handler setup file
 
-Read `commands/handlers/<handler>-config.md` and follow it. The handler-config file:
+Read `${CLAUDE_PLUGIN_ROOT}/commands/handlers/<handler>-config.md` and follow it. The handler-config file:
 
 - Runs all prerequisite checks (auth, MCP connectivity) and stops with guidance on failure — **do not fall back to writing a config that can't deliver**.
 - Prompts for any handler-specific fields, validating values against the source of truth (real projects, real epics, etc.) rather than accepting free-text.
@@ -74,7 +77,7 @@ Read `commands/handlers/<handler>-config.md` and follow it. The handler-config f
 
 If the per-handler file dispatches to `mcp-setup-offer.md` (the shared MCP install subroutine for `jira` and `linear`), follow that and stop — the user needs to restart Claude Code before the new tools are available, and there's nothing to retry inline.
 
-If the relative path doesn't resolve, find the file with **Glob** (`**/commands/handlers/<handler>-config.md`) and Read the result.
+If that path does not exist (the plugin root was not substituted), find the file with **Glob** (`**/commands/handlers/<handler>-config.md`) and Read the result.
 
 ### 4. Write the config
 
@@ -123,7 +126,10 @@ jira:
   # additional_fields: {}    # optional — extra createJiraIssue fields (Team, components, custom fields)
   # ready_status: Selected for Development # optional — where a complete, unblocked issue lands at capture
   # archive_status: Archived # optional — terminal-category status /archive-tasks transitions to
+  # backend: auto           # optional — auto | twg | acli | mcp; auto prefers twg (see jira-config.md → "Backend")
 # archive_after: 30          # optional, top-level — default /archive-tasks age threshold (days)
+# garden:                    # optional, top-level, any handler — read by /garden-backlog
+#   importance_overlay: docs/importance-overlay.md # absolute, $HOME/…, ~/… or repo-relative
 ```
 
 ```yaml
@@ -136,13 +142,15 @@ linear:
   projects: # replaces scalar default_project; absent/empty → whole team
     - id: ebbc284b-0000-0000-0000-000000000000 # required id/UUID; optional per-entry wip_limit/max_estimate
 # Full schema — per-entry overrides, linear.global_wip_limit, linear.api_key_ref —
-# in commands/handlers/linear-common.md ("Config block" + "Resolve configured projects").
+# in linear-common.md ("Config block" + "Resolve configured projects").
 # archive_after: 30          # optional, top-level — default /archive-tasks age threshold (days)
 ```
 
 **`archive_after`** is a top-level key (sibling of `wip_limit`), shared by every handler: the default age threshold `/archive-tasks` uses when `--older-than` is omitted. With neither set, an `/archive-tasks` **sweep** refuses to mutate (dry-run-only) to avoid a surprise bulk archive — `/archive-tasks --issues <refs>` needs no threshold, since the named list is its own bound. The per-handler archive keys (`jira.archive_status`, `linear.api_key_ref`) are documented in each handler's `*-config.md`. (`repo-pr` has no archive key — it parks files in the fixed `dev_docs/tasks/_archive/`.)
 
 **`review_queue_limit`** is a top-level key (default `8`), shared by every handler: how many open, non-draft PRs waiting on the owner (tier `human`, or `unknown` when it could not be computed) the repo may hold before `/do-tasks` and `/auto-pilot` stop claiming. `wip_limit` counts this caller's own in-flight tasks, while this counts the owner's whole review queue, whoever opened each PR. `scripts/review-queue.py --limit` defines the count (the same PRs its review-queue issue lists), and claiming stops when it is over the limit.
+
+**`garden.importance_overlay`** is an optional top-level `garden:` mapping key, shared by every handler and written nested, as in the jira block above (`garden:` with `importance_overlay:` under it): a path to a markdown overlay that names the repo's own critical harms and examples for the importance rubric. `/garden-backlog` reads it after the generic `skills/task/references/importance.md`, whose **Repo overlay** section says what an overlay may hold, and stops if the key is set and does not name a file. The path may be absolute, start with `$HOME` or `~`, or be relative to the repo root; `${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/garden-overlay.py` resolves it for both readers. Unset, the generic rubric is used alone. `/doctor` Check 1d reports the path it resolved, and warns when that is not a file.
 
 Omit optional keys the user didn't set (the per-handler file already handles this in what it returns).
 
@@ -160,15 +168,15 @@ git check-ignore -q dev_docs/tasks/.task-config.local.yml || echo 'dev_docs/task
 
 ### Resolving the handler (merged view)
 
-Every command or skill that dispatches on `handler:` resolves it from the **merged view**, not the committed file alone — otherwise a local override of `handler:` would be silently ignored. The canonical resolution step (pasted identically into each dispatching command's and skill's "Resolve the handler" section, and matching what `doctor.md` does) is:
+Every command or skill that dispatches on `handler:` resolves it with one helper, which reads the **merged view** (so a local override of `handler:` is honored) and looks for each file in the current checkout and then in the main checkout (a linked worktree usually holds neither, since both are untracked):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb <verb>
 ```
 
-Overlay the local override on the committed config (mappings merge recursively, local leaf values win, per "Local override" above), then read `handler:` from the result. A missing or empty value → the default `repo-pr`. Commands and skills must not resolve `handler:` from `.task-config.yml` alone.
+If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob `**/handlers/assets/task-config-resolve.py`. It prints `handler: <name>` (a missing or empty value is the default `repo-pr`), `source: <path or default>`, and one `read: <absolute path>` line per handler file the verb reads for that handler, in order. Read and follow those files. No `read:` line means the command handles that handler itself, as its own dispatch list says. Exit `3` is an unknown `handler:` value: relay the stderr message and stop. Exit `4` is a config file it could not read, or a value in YAML it does not parse: report the stderr and stop. A command with no per-handler files omits `--verb`.
+
+To read one other key from the merged view, use `task-config-resolve.py get --key <key>` or `--key <section>.<key>`: it prints the value and exits `0`, exits `1` when the key is unset, `2` on a malformed `--key`, and `4` as above.
 
 ### Run-scoped overrides
 
@@ -224,7 +232,7 @@ could be re-run.
   (`linear-common.md` → "Config block"; `gh-issue-claim.md` reads it there too) —
   so a token written against the nested path would resolve to nothing. And
   `max-estimate` is **not read by `/promote-tasks`**: since the gate moved to
-  claim time (`commands/handlers/task-fill.md` → "Where the estimate gate
+  claim time (`${CLAUDE_PLUGIN_ROOT}/commands/handlers/task-fill.md` → "Where the estimate gate
   lives"), no promoter path consumes it, so passing it there is refused rather
   than accepted and quietly ignored.
 

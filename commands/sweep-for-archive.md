@@ -50,23 +50,20 @@ completed.
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with
-the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler
 ```
 
+Exit `3` or `4` → relay its stderr and stop.
+
 - `handler: linear` → continue with step 2.
-- File absent, or `handler: repo-pr` / `gh-issue` / `jira` → **UNSUPPORTED.**
-  Print: "unsupported for handler `<handler>` — `/find-false-closures` and
-  `/sweep-for-complete` are both linear-only (each explains why for your
-  handler), so there is no verified set to carry. Run `/archive-tasks` directly
-  if you only want the retire step." Change nothing.
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
+- Any other handler → **UNSUPPORTED.** Print: "unsupported for handler
+  `<handler>` — `/find-false-closures` and `/sweep-for-complete` are both
+  linear-only (each explains why for your handler), so there is no verified
+  set to carry. Run `/archive-tasks` directly if you only want the retire
+  step." Change nothing.
 
 The legs below are **not re-specified here** — read and follow each referenced
 file, exactly as its own command would. This file owns only the order, the id
@@ -75,7 +72,7 @@ report) that are new.
 
 ## 2. Leg 1 — verify the window's closures (always read-only)
 
-Follow **`commands/handlers/linear-false-closures.md`** ("Invoked from
+Follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-false-closures.md`** ("Invoked from
 `/find-false-closures`"), passing `--since <window>` and, if given, `--project`.
 Run it **without `--apply` even when this command was given `--apply`** — this
 leg's mutation is a _restore_, which step 5 gates separately.
@@ -104,7 +101,7 @@ would archive nothing while reporting a clean sweep.
 
 ## 3. Leg 2 — complete what merged
 
-Follow **`commands/handlers/linear-sweep-complete.md`** in full, passing
+Follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-sweep-complete.md`** in full, passing
 `--apply` through only if this command got it, and `--project` if given. Do not
 pass `--since`: that file has no such flag and the sweep is deliberately
 unbounded (see the window note above).
@@ -129,7 +126,7 @@ A promoted dependent is in `unstarted`, not closed, so it never joins `verified`
 If `verified` is empty, skip the leg and report "nothing verified in the window —
 nothing to archive."
 
-Otherwise follow **`commands/handlers/linear-archive.md`** → "`--issues` —
+Otherwise follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-archive.md`** → "`--issues` —
 archive specific issues, no age threshold", passing `verified` as the refs and
 `--apply` only if this command got it:
 

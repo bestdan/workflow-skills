@@ -31,16 +31,41 @@ Three modes, all read-only:
 
 - `shadow` reads the `land-pr.sh --dry-run` comment on each PR merged since
   `--since` and reports the would-land count against the 30 graduation needs.
+  A PR counts when its comment's holds, read with AGENT_LAND taken as on, are
+  empty: the AGENT_LAND hold is dropped, since every shadow comment carries
+  it, and each `check X is pending` hold is replaced by that check's state on
+  the judged head now, because the dry run usually posts before CI finishes.
+  A check the comment did not name (one created after it, or one that was
+  green then and has since failed) holds the PR when it is not green now.
   For each would-land PR it lists the commits pushed after the head that
-  comment judged, and every fix or revert PR merged within 7 days that cites
-  it by number. A follow-up is found by its Conventional Commit title
-  (`fix:` or `revert:`) and a bare `#N`, so a revert made with GitHub's Revert
-  button needs retitling as `revert: ...` to be counted. Whether a later commit was a substantive owner change is the
-  owner's call: the report lists, it does not judge.
+  comment judged, and every fix or revert PR merged within 7 days that says it
+  fixes or reverts it. A follow-up is found by its Conventional Commit title
+  (`fix:` or `revert:`) and a citation that links it: a closing keyword,
+  `revert`, `undo`, `roll back`, `follow-up to` or `regression from` before
+  `#N`, or any `#N` in a `revert:` PR. A revert made with GitHub's Revert button needs retitling as
+  `revert: ...` to be counted. A fix PR that cites `#N` without such a word
+  ("same approach as #N") is listed as a mention and not counted. Whether a
+  later commit was a substantive owner change is the owner's call: the
+  report lists, it does not judge.
   With `--policy <file>`, each shadowed PR is re-tiered by merge-tier.py under
   that candidate policy (with AGENT_LAND on) instead of trusting the posted
   verdict. It counts as would-land when the candidate tiers it `auto` and the
   posted comment had no hold besides the tier's.
+  In both forms a `PR is a draft` hold does not count against a PR. A PR is
+  often still a draft when co-review shadows it, and that says where the PR is
+  in its life, not whether the lander judged it well. Without `--policy`, a
+  `no` whose only hold is the draft counts as would-land.
+
+- `backfill` judges every PR merged since `--since` after the fact, shadowed or
+  not, for the graduation count. A PR is eligible when `--policy` (required)
+  tiers it `auto` with AGENT_LAND on, its merged head carries `co-review`
+  `success`, and every check on that head is green. An eligible PR is `clean`
+  when nothing was pushed after the first head that carried `co-review`
+  success, apart from commits a co-review round made to apply its findings,
+  and no fix or revert PR cites it within 7 days. Otherwise it is
+  `owner-call`, listed with each later commit and follow-up, and counts only
+  once the owner rules them harmless. Only `clean` PRs reach the would-land
+  count. Ineligible PRs are counted by reason, not listed.
 
 - `landed` lists every PR merged since `--since` whose merge commit carries
   the `Landed-by: land-pr.sh` trailer, with each follow-up fix or revert found
@@ -53,12 +78,13 @@ Three modes, all read-only:
 
 Usage:
   python3 scripts/merge-audit.py --repo <owner/name> --since YYYY-MM-DD \
-    --mode review|shadow|landed [--policy <file>] [--owner <login>] \
+    --mode review|shadow|landed|backfill [--policy <file>] [--owner <login>] \
     [--rule-suites <file>]
 
 Ends with one summary line: `AUDIT: review merged=N lacking=M owner=O
-bypass=B ungated=U unknown=K`, `AUDIT: shadow shadowed=S would-land=W/30`, or
-`AUDIT: landed landed=L followed-up=F unlabeled=U unknown=K`.
+bypass=B ungated=U unknown=K`, `AUDIT: shadow shadowed=S would-land=W/30`,
+`AUDIT: landed landed=L followed-up=F unlabeled=U unknown=K`, or
+`AUDIT: backfill clean=C owner-call=O unknown=K would-land=C/30`.
 Exit 0 for any finding, 1 when the merged-PR list cannot be read, 2 for a
 usage error. A read error on one PR is reported against that PR, never a crash.
 
@@ -102,6 +128,14 @@ PR_LIMIT = 1000
 RULE_SUITE_DAYS = 30
 FOLLOW_UP_DAYS = 7
 FOLLOW_UP_TYPES = ("fix", "revert")
+# Words that, right before `#N`, say a PR fixes or reverts N rather than only
+# mentioning it.
+FOLLOW_UP_LINK = (
+    r"\b(?:close[sd]?|fix(?:e[sd]|ing|\s+for)?|resolve[sd]?|revert(?:s|ed|ing)?"
+    r"|und(?:o(?:es|ing)?|id)|roll(?:s|ed|ing)?\s+back"
+    r"|follow[- ]?ups?\s+(?:to|for|on|of)"
+    r"|regression\s+(?:from|in|introduced\s+(?:by|in)))"
+)
 LANDED_TRAILER = "Landed-by: land-pr.sh"
 # Posted hold reasons that come from the tier, which --policy recomputes.
 TIER_HOLDS = (
@@ -110,8 +144,22 @@ TIER_HOLDS = (
     "cannot read AGENT_LAND",
     "AGENT_LAND is ",
 )
+# Holds that say where a PR is in its lifecycle, not whether the lander judged
+# it well. PRs often stay drafts until hand-off, so many shadow runs see one,
+# and counting that hold would keep graduation at zero for no reason.
+LIFECYCLE_HOLDS = ("PR is a draft",)
 VERDICT_RE = re.compile(r"would land: \*\*(yes|no)\*\*")
 HEAD_RE = re.compile(r"dry run on `([0-9a-f]{7,40})`")
+SWITCH_OFF_HOLD = "tier human: AGENT_LAND=off: agent landing is switched off"
+# A commit from a co-review round applying its findings says so ("Apply
+# co-review fixes", "Co-review round 1", or a body line opening "Co-review:").
+# Such a commit is the review loop at work, not a change made after review. A
+# bare mention, such as a `fix(co-review):` scope, is not.
+CO_REVIEW_FIX_RE = re.compile(
+    r"\bco-review (?:fix(?:es)?|round)\b|^co-review:", re.IGNORECASE | re.MULTILINE
+)
+PENDING_RE = re.compile(r"check `([^`]+)` is pending")
+CHECK_RE = re.compile(r"check `([^`]+)` is .+")
 TYPE_RE = re.compile(r"^([a-z]+)(?:\([^)]*\))?!?: ")
 
 
@@ -331,8 +379,56 @@ def retier(repo, p, policy_text):
     """merge-tier.py's verdict for the merged PR under a candidate policy."""
     facts = {"title": p.get("title"), "body": p.get("body"), "labels": p.get("labels")}
     files = land.read_files(repo, p["number"])
-    verdict, reasons, _ = land.tier(facts, files, policy_text, "on")
+    land.add_registry_texts(
+        repo, p.get("baseRefName") or "", p["headRefOid"], files, policy_text
+    )
+    verdict, reasons, _, _ = land.tier(facts, files, policy_text, "on")
     return verdict, reasons
+
+
+def _is_switch(reason):
+    """A hold that exists only because AGENT_LAND is off, which shadow assumes on.
+
+    Matched exactly, not by substring: a check or path named for AGENT_LAND
+    lands in a hold too, and dropping that one would count a real hold away.
+    """
+    return reason == SWITCH_OFF_HOLD or reason.startswith(
+        ("cannot read AGENT_LAND", "AGENT_LAND is ")
+    )
+
+
+def settle_checks(repo, p, judged, holds):
+    """Settle the comment's check holds against the judged head's checks now.
+
+    The dry run posts at hand-off, usually before CI finishes, so the checks a
+    comment names say when it was written, not whether the head was green. A
+    pending check that has since passed drops out; one that failed, or no
+    longer reports at all, stays a hold. A check the comment did not name is
+    read too, whether it was created after the comment or was green then and
+    has since failed: if it is not green now it becomes a hold, so a late
+    failure cannot count a PR as would-land.
+    """
+    if not judged:
+        return holds
+    head = p["headRefOid"] if p["headRefOid"].startswith(judged) else judged
+    statuses = land.read_statuses(repo, head)
+    runs = land.read_check_runs(repo, head)
+    seen = set(statuses) | {r.get("name") or "?" for r in runs}
+    now = {
+        m.group(1): r
+        for r in land.check_holds(statuses, runs, set())
+        if (m := CHECK_RE.fullmatch(r))
+    }
+    pending = {m.group(1) for r in holds if (m := PENDING_RE.fullmatch(r))}
+    out = [r for r in holds if not PENDING_RE.fullmatch(r)]
+    named = {m.group(1) for r in holds if (m := CHECK_RE.fullmatch(r))}
+    for name in sorted(pending):
+        if name not in seen:
+            out.append(f"check `{name}` is pending")
+        elif name in now:
+            out.append(now[name])
+    out.extend(r for name, r in sorted(now.items()) if name not in named)
+    return out
 
 
 def later_commits(commits, judged):
@@ -344,23 +440,46 @@ def later_commits(commits, judged):
     return None
 
 
-def follow_ups(p, prs):
+def follow_ups(p, prs, repo):
+    """(follow-ups, mentions): fix or revert PRs merged within the window that cite P.
+
+    A follow-up says it fixes or reverts P: a closing keyword, `revert`,
+    `undo`, `roll back`, `follow-up to` or `regression from` right before
+    `#P`, or any `#P` in a `revert:` PR. A bare `#P` ("same approach as #P") is only a mention. It is
+    listed so a loosely worded fix still reaches the owner, but it does not
+    make P an owner call. `#P` may be written `<repo>#P` for this repo only,
+    as GitHub's Revert button writes it; another repo's `#P` is not P.
+    """
     merged = _when(p["mergedAt"])
-    cite = re.compile(rf"(?<![\w/])#{p['number']}\b")
-    out = []
+    n = p["number"]
+    ref = rf"(?<![\w/.-])(?:{re.escape(repo)})?#{n}\b"
+    cite = re.compile(ref, re.IGNORECASE)
+    link = re.compile(rf"{FOLLOW_UP_LINK}\s*:?\s+{ref}", re.IGNORECASE)
+    fixes, mentions = [], []
     for q in prs:
         if q is p:
             continue
         gap = _when(q["mergedAt"]) - merged
         kind = TYPE_RE.match(q.get("title") or "")
-        if (
+        if not (
             dt.timedelta(0) < gap <= dt.timedelta(days=FOLLOW_UP_DAYS)
             and kind
             and kind.group(1) in FOLLOW_UP_TYPES
-            and cite.search(f"{q.get('title') or ''}\n{q.get('body') or ''}")
         ):
-            out.append(q)
-    return out
+            continue
+        text = f"{q.get('title') or ''}\n{q.get('body') or ''}"
+        if link.search(text) or (kind.group(1) == "revert" and cite.search(text)):
+            fixes.append(q)
+        elif cite.search(text):
+            mentions.append(q)
+    return fixes, mentions
+
+
+def mention_line(q):
+    return (
+        f"mention #{q['number']} merged {q['mergedAt'][:10]}: {q.get('title', '')}"
+        " (cites it without saying it fixes or reverts it; not counted)"
+    )
 
 
 def shadow(repo, prs, policy_text):
@@ -375,22 +494,37 @@ def shadow(repo, prs, policy_text):
             continue
         shadowed += 1
         verdict, judged, reasons = parse_comment(comment.get("body") or "")
+        holds = (
+            []
+            if verdict == "yes"
+            else [r for r in reasons if not _is_switch(r) and r not in LIFECYCLE_HOLDS]
+        )
+        try:
+            holds = settle_checks(repo, p, judged, holds)
+        except ReadError as exc:
+            print(f"#{p['number']} unknown  cannot re-read checks: {exc}")
+            continue
         if policy_text is None:
-            would = verdict == "yes"
-            why = "posted verdict yes" if would else None
-        else:
-            other_holds = (
-                []
-                if verdict == "yes"
-                else [r for r in reasons if not r.startswith(TIER_HOLDS)]
+            # A `no` with no parsed reasons is a comment this script could not
+            # read, not one with nothing holding it.
+            would = (verdict == "yes" or (verdict == "no" and bool(reasons))) and (
+                not holds
             )
+            if verdict == "yes":
+                why = "posted verdict yes"
+            elif reasons and all(r in LIFECYCLE_HOLDS for r in reasons):
+                why = "held only as a draft"
+            else:
+                why = "no hold besides AGENT_LAND, a draft and settled checks"
+        else:
+            other_holds = [r for r in holds if not r.startswith(TIER_HOLDS)]
             try:
                 tier, tier_reasons = retier(repo, p, policy_text)
             except ReadError as exc:
                 print(f"#{p['number']} unknown  cannot re-tier: {exc}")
                 continue
             would = tier == "auto" and not other_holds and verdict is not None
-            why = f"candidate policy: {tier_reasons[0]}" if would else None
+            why = f"candidate policy: {tier_reasons[0]}"
         if would:
             landing.append((p, judged, why))
 
@@ -415,10 +549,13 @@ def shadow(repo, prs, policy_text):
                 print(
                     f"    later commit {c['sha'][:7]} by {who}: {headline[0] if headline else ''}"
                 )
-        for q in follow_ups(p, prs):
+        fixes, mentions = follow_ups(p, prs, repo)
+        for q in fixes:
             print(
                 f"    follow-up #{q['number']} merged {q['mergedAt'][:10]}: {q.get('title', '')}"
             )
+        for q in mentions:
+            print(f"    {mention_line(q)}")
     print(f"AUDIT: shadow shadowed={shadowed} would-land={len(landing)}/{GRADUATION}")
 
 
@@ -449,15 +586,81 @@ def landed(repo, prs):
         if land.LANDED_LABEL not in labels:
             unlabeled += 1
             print(f"    lacks the `{land.LANDED_LABEL}` label")
-        fixes = follow_ups(p, prs)
+        fixes, mentions = follow_ups(p, prs, repo)
         followed += bool(fixes)
         for q in fixes:
             print(
                 f"    follow-up #{q['number']} merged {q['mergedAt'][:10]}: {q.get('title', '')}"
             )
+        for q in mentions:
+            print(f"    {mention_line(q)}")
     print(
         f"AUDIT: landed landed={count} followed-up={followed} "
         f"unlabeled={unlabeled} unknown={unknown}"
+    )
+
+
+def backfill_verdict(repo, p, prs, policy_text):
+    """(kind, notes) for one merged PR judged after the fact.
+
+    kind is `clean`, `owner-call` (counts only once the owner rules the notes
+    harmless), or `ineligible: <why>`.
+    """
+    tier, _ = retier(repo, p, policy_text)
+    if tier != "auto":
+        return "ineligible: not auto", []
+    head = p["headRefOid"]
+    statuses = land.read_statuses(repo, head)
+    if statuses.get(land.CO_REVIEW) != "success":
+        return "ineligible: no co-review success on the merged head", []
+    if land.check_holds(statuses, land.read_check_runs(repo, head), set()):
+        return "ineligible: checks on the merged head not green", []
+    commits = read_commits(repo, p["number"])
+    first_green = next(
+        (
+            i
+            for i, c in enumerate(commits)
+            if c["sha"] == head
+            or land.read_statuses(repo, c["sha"]).get(land.CO_REVIEW) == "success"
+        ),
+        len(commits) - 1,
+    )
+    notes = []
+    for c in commits[first_green + 1 :]:
+        message = (c.get("commit") or {}).get("message") or ""
+        if not CO_REVIEW_FIX_RE.search(message):
+            headline = message.splitlines()[:1]
+            text = headline[0] if headline else ""
+            notes.append(f"after review passed: {c['sha'][:7]} {text}")
+    fixes, mentions = follow_ups(p, prs, repo)
+    notes += [f"follow-up #{q['number']}: {q.get('title', '')}" for q in fixes]
+    kind = "owner-call" if notes else "clean"
+    return kind, notes + [mention_line(q) for q in mentions]
+
+
+def backfill(repo, prs, policy_text):
+    counts = {"clean": 0, "owner-call": 0, "unknown": 0}
+    ineligible: dict = {}
+    for p in prs:
+        try:
+            kind, notes = backfill_verdict(repo, p, prs, policy_text)
+        except ReadError as exc:
+            print(f"#{p['number']} unknown  {exc}")
+            counts["unknown"] += 1
+            continue
+        if kind.startswith("ineligible"):
+            ineligible[kind] = ineligible.get(kind, 0) + 1
+            continue
+        counts[kind] += 1
+        print(f"#{p['number']} {kind} — {p.get('title', '')}")
+        for note in notes:
+            print(f"    {note}")
+    for why, n in sorted(ineligible.items()):
+        print(f"{n} {why}")
+    print(
+        f"AUDIT: backfill clean={counts['clean']} owner-call={counts['owner-call']} "
+        f"unknown={counts['unknown']} "
+        f"would-land={counts['clean']}/{GRADUATION}"
     )
 
 
@@ -465,8 +668,13 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--repo", required=True, help="owner/name")
     p.add_argument("--since", required=True, help="YYYY-MM-DD, merged on or after")
-    p.add_argument("--mode", required=True, choices=("review", "shadow", "landed"))
-    p.add_argument("--policy", help="shadow only: a candidate merge-policy.yml")
+    p.add_argument(
+        "--mode", required=True, choices=("review", "shadow", "landed", "backfill")
+    )
+    p.add_argument(
+        "--policy",
+        help="shadow and backfill: a candidate merge-policy.yml (backfill requires it)",
+    )
     p.add_argument(
         "--owner",
         help="review only: the login whose bypass is expected (default: the repo owner)",
@@ -482,8 +690,10 @@ def main(argv=None):
         dt.date.fromisoformat(args.since)
     except ValueError:
         p.error("--since must be YYYY-MM-DD")
-    if args.policy and args.mode != "shadow":
-        p.error("--policy applies to --mode shadow only")
+    if args.policy and args.mode not in ("shadow", "backfill"):
+        p.error("--policy applies to --mode shadow and backfill only")
+    if args.mode == "backfill" and not args.policy:
+        p.error("--mode backfill needs --policy")
     if args.owner and args.mode != "review":
         p.error("--owner applies to --mode review only")
     if args.rule_suites and args.mode != "review":
@@ -512,6 +722,8 @@ def main(argv=None):
         )
     elif args.mode == "landed":
         landed(args.repo, prs)
+    elif args.mode == "backfill":
+        backfill(args.repo, prs, policy_text)
     else:
         shadow(args.repo, prs, policy_text)
     return 0

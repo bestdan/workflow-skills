@@ -80,7 +80,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/research-spike.py" \
 ```
 
 If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob
-`**/scripts/research-spike.py` (mirrors `commands/handlers/linear-common.md`'s
+`**/scripts/research-spike.py` (mirrors `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-common.md`'s
 fallback for the same class of script).
 
 The **data root** — where `dev_docs/research/` actually lives — resolves
@@ -90,7 +90,7 @@ on the default root inside a procedure.** `--root` defaults to the current
 working directory, not to the script's own location — but a procedure's
 working directory is not guaranteed to be the repo root, and confusing the two
 paths is not hypothetical: it is the same defect class the script's own
-docstring documents as PRE-611, where an `__file__`-anchored default scanned
+docstring documents, where an `__file__`-anchored default scanned
 the plugin checkout instead of the consumer repo and reported success,
 because the plugin has no `dev_docs/research/` tree to fail on. "No research
 dir is clean" and "wrong tree scanned" produce byte-identical output. Every
@@ -286,7 +286,7 @@ handler, `/add-task` is offered as an alternative to a stub. On acceptance,
 `/add-task` runs and returns the created work item's **URL** — its contract
 does not return a tracker id back to the caller (`commands/add-task.md`
 "The drafted task (handler input)"; a handler such as
-`commands/handlers/linear-add.md` step 5 hands back `issue.url` only). The
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-add.md` step 5 hands back `issue.url` only). The
 procedure writes a `kind: receipt` card carrying that `url:` and points the
 obligation's `destination:` at the card rather than at a stub.
 `validate_cards` requires only `url:` on a receipt — `tracker_id:` is

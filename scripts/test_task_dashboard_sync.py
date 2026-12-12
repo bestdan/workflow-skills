@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "scripts" / "task-dashboard"
 FIXTURES = PKG / "fixtures" / "acli"
 FAKE_ACLI = PKG / "dev" / "fake-acli"
+FAKE_TWG = PKG / "dev" / "fake-twg"
 
 # sync.py imports its siblings as top-level modules, as dashboard.py arranges.
 sys.path.insert(0, str(PKG))
@@ -41,9 +42,16 @@ import fleet_tabs  # type: ignore[import-not-found]  # noqa: E402
 import fleet_views  # type: ignore[import-not-found]  # noqa: E402
 import freshness  # type: ignore[import-not-found]  # noqa: E402
 import gauges  # type: ignore[import-not-found]  # noqa: E402
+import github_gh  # type: ignore[import-not-found]  # noqa: E402
 import jira_acli  # type: ignore[import-not-found]  # noqa: E402
+import jira_twg  # type: ignore[import-not-found]  # noqa: E402
 import server  # type: ignore[import-not-found]  # noqa: E402
 import sync  # type: ignore[import-not-found]  # noqa: E402
+import views  # type: ignore[import-not-found]  # noqa: E402
+
+# A fake gh answering HTTP 502 every time is retried (github_gh._call); without
+# this each such test waits out the real backoff.
+github_gh._sleep = lambda _seconds: None
 
 NOW = datetime(2026, 10, 23, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -431,7 +439,7 @@ class LinkedPassTests(SyncCase):
         raw = json.loads((FIXTURES / "view-links-sprints-flagged.json").read_text())
         acli = FakeAcli(["DEMO-101"], {"DEMO-101": raw})
         self.run_sync("full", acli)
-        self.assertEqual(self.keys(), ["DEMO-101", "DEMO-120", "DEMO-90"])
+        self.assertEqual(self.keys(), ["DEMO-101", "DEMO-120", "DEMO-50", "DEMO-90"])
         row = self.conn.execute(
             "SELECT sprint_id, flagged FROM issues WHERE key = 'DEMO-101'"
         ).fetchone()
@@ -440,6 +448,93 @@ class LinkedPassTests(SyncCase):
             self.conn.execute("SELECT id, board_id FROM sprints").fetchall(),
             [(503, 77)],
         )
+
+
+def child_of(key, parent, assignee=None, sprint=None):
+    """A `view` response for `key` whose `parent` is `parent`."""
+    raw = view_payload(key)
+    f = raw["fields"]
+    f["parent"] = {"key": parent} if parent else None
+    if assignee:
+        f["assignee"] = {"displayName": assignee}
+    if sprint:
+        f["customfield_10303"] = [
+            {"id": sprint, "name": "S42", "state": "active", "boardId": 77}
+        ]
+    return raw
+
+
+class ParentPassTests(SyncCase):
+    """T-1 is on a board; its epic E-1, the initiative I-1 and Z-1 above it are not."""
+
+    def hierarchy(self, scope_keys=("T-1",), **epic):
+        return FakeAcli(
+            list(scope_keys),
+            {
+                "T-1": child_of("T-1", "E-1"),
+                "E-1": child_of("E-1", "I-1", **epic),
+                "I-1": child_of("I-1", "Z-1"),
+            },
+        )
+
+    def scopes(self):
+        return dict(self.conn.execute("SELECT key, scope FROM issues ORDER BY key"))
+
+    def test_fetches_the_epic_then_its_initiative_and_stops(self):
+        acli = self.hierarchy()
+        row = self.run_sync("full", acli)
+        self.assertEqual(acli.viewed(), ["T-1", "E-1", "I-1"])
+        self.assertEqual(
+            self.scopes(), {"E-1": "parent", "I-1": "parent", "T-1": "search"}
+        )
+        self.assertEqual(json.loads(row["counts"])["parents"], 2)
+
+    def test_a_parent_in_scope_keeps_its_search_scope(self):
+        self.run_sync("full", self.hierarchy(scope_keys=("T-1", "E-1")))
+        self.assertEqual(
+            self.scopes(),
+            {"E-1": "search", "I-1": "parent", "T-1": "search", "Z-1": "parent"},
+        )
+
+    def test_a_parent_row_is_not_on_now_or_board(self):
+        self.cfg["jira"]["me"] = "Me"
+        self.run_sync("full", self.hierarchy(assignee="Me", sprint=503))
+        m = views.Mirror(self.conn, self.cfg, NOW)
+        self.assertNotIn("E-1", [i["key"] for i in m.open_mine()])
+        self.assertEqual(
+            [c.key for c in fleet_now._jira_tickets(self.conn, self.cfg, NOW)], []
+        )
+        self.assertNotIn("E-1", [r["id"] for r in server.board_rows(self.conn, "Me")])
+        self.assertEqual([g["key"] for g in views.epics(m)], ["E-1"])
+
+    def test_a_full_run_drops_a_parent_nothing_references(self):
+        self.run_sync("full", self.hierarchy())
+        moved = FakeAcli(["T-1"], {"T-1": child_of("T-1", None)})
+        row = self.run_sync("full", moved, now=NOW + timedelta(hours=1))
+        self.assertEqual(self.keys(), ["T-1"])
+        self.assertEqual(json.loads(row["counts"])["dropped"], 2)
+
+    def test_reconcile_keeps_referenced_parents_without_viewing_them(self):
+        self.run_sync("full", self.hierarchy())
+        acli = FakeAcli(["T-1"])
+        self.run_sync("reconcile", acli, now=NOW + timedelta(hours=1))
+        self.assertEqual(acli.viewed(), [])
+        self.assertEqual(self.keys(), ["E-1", "I-1", "T-1"])
+
+    def test_incremental_refreshes_known_parents_by_cursor(self):
+        self.run_sync("full", self.hierarchy())
+        acli = FakeAcli([])
+        acli.changed = {"I-1"}
+        self.run_sync("incremental", acli, now=NOW + timedelta(minutes=10))
+        key_jqls = [j for j in acli.jqls() if j.startswith("(key in")]
+        self.assertEqual(
+            key_jqls,
+            [
+                '(key in (E-1)) AND updated >= "-15m"',
+                '(key in (I-1)) AND updated >= "-15m"',
+            ],
+        )
+        self.assertEqual(acli.viewed(), ["I-1"])
 
 
 class FailureTests(SyncCase):
@@ -1120,6 +1215,139 @@ class GenericItemTests(SyncCase):
         )
 
 
+TWG_FIXTURES = PKG / "fixtures" / "twg"
+WHOAMI_OK = (0, json.dumps({"ok": True, "data": {"accountId": "x"}}), "")
+
+
+class FakeTwg:
+    """A runner answering twg argv: whoami, sprints, and one page of issues."""
+
+    def __init__(self, whoami=WHOAMI_OK, auth=False):
+        self.whoami = whoami
+        self.auth = auth
+        self.calls = []
+
+    def __call__(self, argv, timeout):
+        self.calls.append(argv)
+        if "whoami" in argv:
+            return self.whoami
+        if self.auth:
+            return 77, (TWG_FIXTURES / "real-error-auth-required.json").read_text(), ""
+        if "sprints" in argv:
+            return 0, (TWG_FIXTURES / "real-sprints-active.json").read_text(), ""
+        page = json.loads((TWG_FIXTURES / "real-query-page-1.json").read_text())
+        page["pageInfo"] = {"hasNextPage": False, "nextCursor": ""}
+        return 0, json.dumps(page), ""
+
+
+class SplitRunner:
+    """Routes twg argv to one fake runner and acli argv to another."""
+
+    def __init__(self, twg, acli):
+        self.twg, self.acli = twg, acli
+
+    def __call__(self, argv, timeout):
+        runner = self.twg if argv[1:2] == ["--mode"] else self.acli
+        return runner(argv, timeout)
+
+
+def backend_config(backend):
+    cfg = make_config()
+    cfg["jira"]["backend"] = backend
+    return cfg
+
+
+class BackendFactoryTests(unittest.TestCase):
+    def test_auto_with_ready_twg_is_twg(self):
+        source, name = sync.make_jira_source(backend_config("auto"), FakeTwg())
+        self.assertIsInstance(source, jira_twg.TwgJiraSource)
+        self.assertEqual(name, "twg")
+
+    def test_auto_falls_back_to_acli(self):
+        both = {"acli": "/bin/sh", "twg": "/bin/sh"}.get
+        for whoami in ((1, "", "not signed in"), (127, "", "twg not found")):
+            with self.subTest(rc=whoami[0]):
+                source, name = sync.make_jira_source(
+                    backend_config("auto"), FakeTwg(whoami=whoami), both
+                )
+                self.assertIsInstance(source, sync.JiraSource)
+                self.assertEqual(name, "acli")
+
+    def test_auto_stays_on_twg_when_acli_is_not_installed(self):
+        logged_out = FakeTwg(whoami=(1, "", "not signed in"))
+        source, name = sync.make_jira_source(
+            backend_config("auto"), logged_out, {"twg": "/bin/sh"}.get
+        )
+        self.assertIsInstance(source, jira_twg.TwgJiraSource)
+        self.assertEqual(name, "twg")
+
+    def test_auto_with_neither_installed_falls_back_to_acli(self):
+        logged_out = FakeTwg(whoami=(127, "", "twg not found"))
+        _, name = sync.make_jira_source(backend_config("auto"), logged_out, {}.get)
+        self.assertEqual(name, "acli")
+
+    def test_pinned_acli_makes_no_twg_call(self):
+        runner = FakeTwg()
+        source, name = sync.make_jira_source(backend_config("acli"), runner)
+        self.assertIsInstance(source, sync.JiraSource)
+        self.assertEqual((name, runner.calls), ("acli", []))
+
+    def test_pinned_twg_makes_no_whoami_call(self):
+        runner = FakeTwg()
+        source, name = sync.make_jira_source(backend_config("twg"), runner)
+        self.assertIsInstance(source, jira_twg.TwgJiraSource)
+        self.assertEqual((name, runner.calls), ("twg", []))
+
+    def test_disabled_jira_wins(self):
+        cfg = backend_config("twg")
+        cfg["jira"]["enabled"] = False
+        source, _ = sync.make_jira_source(cfg, FakeTwg())
+        self.assertIsInstance(source, sync.NoJiraSource)
+
+
+class TwgSyncTests(SyncCase):
+    def run_twg(self, cfg, runner):
+        return sync.run(
+            "full", cfg, self.conn, NOW, jira_runner=runner, clock=lambda: NOW
+        )
+
+    def test_pinned_twg_run_writes_issues(self):
+        row = self.run_twg(backend_config("twg"), FakeTwg())
+        self.assertEqual(row["outcome"], "ok", row["error"])
+        self.assertTrue(self.keys())
+
+    def test_twg_auth_failure_names_twg_login(self):
+        row = self.run_twg(backend_config("twg"), FakeTwg(auth=True))
+        self.assertEqual(row["outcome"], "auth_failed")
+        self.assertIn("twg login --force", row["error"])
+        self.assertNotIn("acli jira auth login", row["error"])
+
+    def test_auto_fallthrough_auth_failure_names_both(self):
+        acli = FakeAcli(["A-1"])
+        acli.auth = True
+        runner = SplitRunner(FakeTwg(whoami=(1, "", "")), acli)
+        row = self.run_twg(backend_config("auto"), runner)
+        self.assertEqual(row["outcome"], "auth_failed")
+        self.assertIn("twg login --force", row["error"])
+        self.assertIn("acli jira auth login", row["error"])
+
+    def test_the_resolved_backend_is_logged(self):
+        cases = (
+            (backend_config("twg"), FakeTwg(), "sync: jira backend twg\n"),
+            (
+                backend_config("auto"),
+                SplitRunner(FakeTwg(whoami=(1, "", "")), FakeAcli(["A-1"])),
+                "sync: jira backend acli (twg not ready)\n",
+            ),
+        )
+        for cfg, runner, want in cases:
+            with self.subTest(backend=cfg["jira"]["backend"]):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.run_twg(cfg, runner)
+                self.assertEqual(err.getvalue(), want)
+
+
 class FakeAcliTests(unittest.TestCase):
     """dashboard.py sync end to end, against dev/fake-acli."""
 
@@ -1132,6 +1360,7 @@ class FakeAcliTests(unittest.TestCase):
             "[jira]\n"
             'site = "example.invalid"\n'
             "board_ids = [77]\n"
+            'backend = "acli"\n'
             f'acli_path = "{FAKE_ACLI}"\n'
             "[jira.fields]\n"
             'sprint = "customfield_10303"\n'
@@ -1164,7 +1393,7 @@ class FakeAcliTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         keys = [k for (k,) in self.query("SELECT key FROM issues ORDER BY key")]
         self.assertEqual(
-            keys, ["DEMO-101", "DEMO-102", "DEMO-120", "DEMO-90", "OTHR-7"]
+            keys, ["DEMO-101", "DEMO-102", "DEMO-120", "DEMO-50", "DEMO-90", "OTHR-7"]
         )
         self.assertEqual(self.query("SELECT COUNT(*) FROM links")[0][0], 3)
         self.assertEqual(self.query("SELECT id FROM sprints"), [(503,)])
@@ -1187,7 +1416,7 @@ class FakeAcliTests(unittest.TestCase):
         self.assertEqual(
             self.query("SELECT outcome, failed_keys FROM sync_runs"), [("ok", "[]")]
         )
-        self.assertEqual(self.query("SELECT COUNT(*) FROM issues")[0][0], 5)
+        self.assertEqual(self.query("SELECT COUNT(*) FROM issues")[0][0], 6)
 
     def test_incremental_after_full(self):
         self.assertEqual(self.sync("full").returncode, 0)
@@ -1213,6 +1442,99 @@ class FakeAcliTests(unittest.TestCase):
         r = self.sync("full")
         self.assertEqual(r.returncode, 2)
         self.assertIn("jira.site", r.stderr)
+
+
+class FakeTwgTests(unittest.TestCase):
+    """dashboard.py sync end to end, against dev/fake-twg."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.tmp = Path(self._td.name)
+        self.cfg = self.tmp / "config.toml"
+        self.db = self.tmp / "d.db"
+        self.write_config('backend = "twg"')
+
+    def write_config(self, backend_line):
+        self.cfg.write_text(
+            "[jira]\n"
+            'site = "example.invalid"\n'
+            "board_ids = [40]\n"
+            f"{backend_line}\n"
+            f'twg_path = "{FAKE_TWG}"\n'
+            f'acli_path = "{self.tmp / "no-such-acli"}"\n'
+            "[jira.fields]\n"
+            'sprint = "customfield_10303"\n'
+            'flagged = "customfield_10007"\n'
+            "[github]\n"
+            "enabled = false\n"
+        )
+
+    def sync(self, mode, **env):
+        full_env = {**os.environ, **env}
+        if "FAKE_TWG_MODE" not in env:
+            full_env.pop("FAKE_TWG_MODE", None)
+        return subprocess.run(
+            [sys.executable, str(PKG / "dashboard.py"), "sync", "--mode", mode,
+             "--db", str(self.db), "--config", str(self.cfg)],
+            capture_output=True, text=True, env=full_env, timeout=120,
+        )  # fmt: skip
+
+    def query(self, sql):
+        conn = sqlite3.connect(self.db)
+        try:
+            return conn.execute(sql).fetchall()
+        finally:
+            conn.close()
+
+    def test_full_pages_and_resolves_linked_blockers(self):
+        r = self.sync("full")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sync: jira backend twg", r.stderr)
+        keys = {k for (k,) in self.query("SELECT key FROM issues")}
+        self.assertLessEqual({"DEMO-107", "DEMO-108"}, keys, "second page")
+        self.assertIn("DEMO-105", keys, "linked pass")
+        self.assertEqual(
+            self.query("SELECT issue_key, linked_key FROM links WHERE link_type = 'Blocks'"
+                       " ORDER BY linked_key"),
+            [("DEMO-107", "DEMO-105"), ("DEMO-107", "DEMO-106")],
+        )  # fmt: skip
+        self.assertEqual(self.query("SELECT id FROM sprints"), [(504,)])
+        self.assertEqual(
+            self.query("SELECT kind, outcome, failed_keys FROM sync_runs"),
+            [("full", "ok", "[]")],
+        )
+
+    def test_incremental_after_full(self):
+        self.assertEqual(self.sync("full").returncode, 0)
+        r = self.sync("incremental")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(
+            self.query("SELECT kind, outcome FROM sync_runs ORDER BY id"),
+            [("full", "ok"), ("incremental", "ok")],
+        )
+
+    def test_auth_fail_records_auth_failed(self):
+        r = self.sync("full", FAKE_TWG_MODE="auth_fail")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("twg login --force", r.stderr)
+        self.assertEqual(
+            self.query("SELECT outcome FROM sync_runs"), [("auth_failed",)]
+        )
+
+    def test_auto_logged_out_without_acli_names_the_twg_login(self):
+        self.write_config('backend = "auto"')
+        r = self.sync("full", FAKE_TWG_MODE="auth_fail")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("twg login --force", r.stderr)
+        self.assertNotIn("acli not found", r.stderr)
+
+    def test_auto_picks_twg_when_it_is_logged_in(self):
+        self.write_config('backend = "auto"')
+        r = self.sync("full")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sync: jira backend twg", r.stderr)
+        self.assertEqual(self.query("SELECT outcome FROM sync_runs"), [("ok",)])
 
 
 class JiraDisabledTests(SyncCase):

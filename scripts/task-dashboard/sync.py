@@ -15,8 +15,11 @@ Modes:
   lacks, and drops the Jira rows no scope returned. Overlay rows are kept.
 - `full` views every key the scopes return, and drops the same way.
 
-Every mode then runs the linked pass (one hop of `Blocks` links) and, when
-enabled, the GitHub adapter, joining PRs to the Jira project keys in the mirror.
+Every mode then runs the linked pass (one hop of `Blocks` links), the parent
+pass (two levels of `parent` above every in-scope or linked row, recorded
+with scope `parent`; views never count those rows as the user's work) and,
+when enabled, the GitHub adapter, joining PRs to the Jira project keys in the
+mirror.
 
 Only rows with `source = 'jira'` are the Jira sync's. Rows from any other
 source (the fleet view's sessions, worktrees, ...) are never read, updated or
@@ -52,7 +55,10 @@ dev_docs/task-dashboard.md ("Sync modes and the cursor rule") says why.
 
 import json
 import math
+import os
+import shutil
 import sqlite3
+import sys
 import traceback
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -61,6 +67,7 @@ import claude_remote
 import github_fleet
 import github_gh
 import jira_acli
+import jira_twg
 import linear_api
 import linear_issues
 import sessions
@@ -85,6 +92,10 @@ REPORTED_OR_WATCHED = "reporter = currentUser() OR watcher = currentUser()"
 
 # Keys per `key in (...)` query in the linked pass, to keep each JQL short.
 KEY_CHUNK = 50
+
+# Levels the parent pass climbs above each in-scope or linked row (for a task:
+# its epic, then the epic's initiative).
+PARENT_HOPS = 2
 
 # Minutes added to the cursor to cover index lag; upserts make the overlap free.
 CURSOR_OVERLAP_MINUTES = 5
@@ -139,6 +150,10 @@ def cursor_minutes(last_start: datetime, now: datetime) -> int:
     return math.ceil(elapsed / 60) + CURSOR_OVERLAP_MINUTES
 
 
+TWG_LOGIN = "twg login --force"
+ACLI_LOGIN = "acli jira auth login"
+
+
 class JiraSource:
     """The Jira adapter as the sync uses it: acli calls through one runner."""
 
@@ -177,10 +192,13 @@ class JiraSource:
         return jira_acli.parse_issue(raw, self.field_ids)
 
 
+TwgJiraSource = jira_twg.TwgJiraSource
+
+
 class NoJiraSource:
     """The Jira adapter for `jira.enabled = false`: every scope is empty.
 
-    It makes no acli call. The run still records its Jira-mode `sync_runs`
+    It makes no Jira call. The run still records its Jira-mode `sync_runs`
     row, and only the GitHub step can make that row's outcome other than ok.
     Rows mirrored while Jira was on are dropped by the next reconcile or full
     run, as intended; overlay rows are kept.
@@ -202,6 +220,51 @@ class NoJiraSource:
 def jira_enabled(config: dict[str, Any]) -> bool:
     """`jira.enabled`, which defaults to true."""
     return bool(config["jira"].get("enabled", True))
+
+
+def executable_path(name: str, which: Callable[[str], "str | None"]) -> str:
+    """`name` as an executable path, or "" when it does not resolve to one."""
+    path = name if os.path.isabs(name) else (which(name) or "")
+    return path if path and os.access(path, os.X_OK) else ""
+
+
+def make_jira_source(
+    config: dict[str, Any],
+    runner: "jira_acli.Runner | None" = None,
+    which: Callable[[str], "str | None"] = shutil.which,
+) -> "tuple[JiraSource | TwgJiraSource | NoJiraSource, str]":
+    """The Jira adapter for this run and the backend it resolved to.
+
+    `auto` asks twg who it is once and falls back to acli when that fails; a
+    pinned backend makes no such call. When acli is not installed but twg is,
+    `auto` stays on twg, so a lapsed twg login fails as auth with twg's login
+    hint rather than as a missing acli. `runner` replaces both binaries' runners.
+    """
+    if not jira_enabled(config):
+        return NoJiraSource(), "none"
+    jira = config["jira"]
+    backend = jira.get("backend", "auto")
+    if backend == "auto":
+        twg = jira.get("twg_path", "twg")
+        ready = jira_twg.twg_ready(
+            twg, jira.get("site") or "", runner or jira_twg.run_twg
+        )
+        acli_ok = bool(executable_path(str(jira["acli_path"]), which))
+        twg_only = not acli_ok and bool(executable_path(twg, which))
+        backend = "twg" if ready or twg_only else "acli"
+    if backend == "twg":
+        return (
+            TwgJiraSource(config, runner or jira_twg.run_twg, key_chunk=KEY_CHUNK),
+            "twg",
+        )
+    return JiraSource(config, runner or jira_acli.run_acli), "acli"
+
+
+def _fallback_note(config: dict[str, Any], backend: str) -> str:
+    """` (twg not ready)` when `auto` fell back to acli, so the log says why."""
+    if backend == "acli" and config["jira"].get("backend", "auto") == "auto":
+        return " (twg not ready)"
+    return ""
 
 
 class GithubSource:
@@ -289,7 +352,9 @@ def _finish_run(
 # --- fetch -------------------------------------------------------------------
 
 
-def _search_union(jira: "JiraSource | NoJiraSource", queries: list[str]) -> list[str]:
+def _search_union(
+    jira: "JiraSource | TwgJiraSource | NoJiraSource", queries: list[str]
+) -> list[str]:
     keys: dict[str, None] = {}
     for jql in queries:
         for k in jira.search(jql):
@@ -311,7 +376,10 @@ def _key_queries(keys: "list[str]", clause: "str | None") -> list[str]:
 
 
 def _view(
-    jira: "JiraSource | NoJiraSource", keys: list[str], fetched: dict, failed: dict
+    jira: "JiraSource | TwgJiraSource | NoJiraSource",
+    keys: list[str],
+    fetched: dict,
+    failed: dict,
 ) -> None:
     """View `keys` not yet fetched this run, parsing into `fetched`."""
     todo = [k for k in dict.fromkeys(keys) if k not in fetched]
@@ -338,13 +406,17 @@ def fetch(
     config: dict[str, Any],
     conn: sqlite3.Connection,
     now: datetime,
-    jira: "JiraSource | NoJiraSource",
+    jira: "JiraSource | TwgJiraSource | NoJiraSource",
     github: "GithubSource | None",
 ) -> dict[str, Any]:
     """Everything the write phase needs. Reads the mirror; writes nothing."""
-    mirror_scope: dict[str, "str | None"] = dict(
-        conn.execute("SELECT key, scope FROM issues WHERE source = ?", (SOURCE,))
-    )
+    mirror_scope: dict[str, "str | None"] = {}
+    mirror_parent: dict[str, "str | None"] = {}
+    for key, scope, parent in conn.execute(
+        "SELECT key, scope, parent_key FROM issues WHERE source = ?", (SOURCE,)
+    ):
+        mirror_scope[key] = scope
+        mirror_parent[key] = parent
     mirror_keys = set(mirror_scope)
     mirror_links: dict[str, list[dict[str, Any]]] = {}
     for issue_key, linked_key, link_type in conn.execute(
@@ -407,7 +479,34 @@ def fetch(
             changed = _search_union(jira, _key_queries(known, cursor))
             _view(jira, changed, fetched, failed)
 
-    scope_of = {k: "linked" for k in linked_keys}
+    # Parent pass: two levels of `parent` above every in-scope or linked row,
+    # and no further, so the Initiatives tab can place an epic under its initiative.
+    def parent_of(key: str) -> "str | None":
+        if key in fetched:
+            return fetched[key]["issue"]["parent_key"]
+        return mirror_parent.get(key)
+
+    seen = set(in_scope) | set(linked_keys)
+    parent_keys: list[str] = []
+    hop = list(seen)
+    for _ in range(PARENT_HOPS):
+        up = [p for p in dict.fromkeys(map(parent_of, hop)) if p and p not in seen]
+        if not up:
+            break
+        seen.update(up)
+        parent_keys += up
+        if mode == "full":
+            _view(jira, up, fetched, failed)
+        else:
+            _view(jira, [k for k in up if k not in mirror_keys], fetched, failed)
+            if cursor is not None:
+                known = [k for k in up if k in mirror_keys]
+                changed = _search_union(jira, _key_queries(known, cursor))
+                _view(jira, changed, fetched, failed)
+        hop = up
+
+    scope_of = {k: "parent" for k in parent_keys}
+    scope_of.update({k: "linked" for k in linked_keys})
     scope_of.update({k: "search" for k in in_scope})
 
     dropped: list[str] = []
@@ -426,6 +525,7 @@ def fetch(
         "sprints": sprints,
         "union": union,
         "linked": linked_keys,
+        "parents": parent_keys,
         "scope": scope_of,
         "fetched": fetched,
         "failed": failed,
@@ -489,7 +589,7 @@ def write(conn: sqlite3.Connection, plan: dict[str, Any], now: datetime) -> None
                     for link in parsed["links"]
                 ],
             )
-        # A key can move between `search` and `linked` without being viewed
+        # A key can move between `search`, `linked` and `parent` without being viewed
         # again; reconcile and full saw every scope, so record where each is.
         if plan["mode"] in ("reconcile", "full"):
             conn.executemany(
@@ -532,23 +632,31 @@ def run(
     db: sqlite3.Connection,
     now: datetime,
     *,
-    jira: "JiraSource | NoJiraSource | None" = None,
+    jira: "JiraSource | TwgJiraSource | NoJiraSource | None" = None,
     github: "GithubSource | None" = None,
     clock: "Callable[[], datetime] | None" = None,
+    jira_runner: "jira_acli.Runner | None" = None,
 ) -> dict[str, Any]:
     """Run one sync and return its `sync_runs` row as a dict.
 
     `jira` and `github` default to the real adapters; tests pass ones built on
     fake runners. With `jira.enabled` false the default is NoJiraSource,
-    which makes no acli call. `github` is used only when `github.enabled` is
-    true. `clock` gives the finish time (default: wall clock).
+    which makes no Jira call; otherwise `make_jira_source` picks acli or twg
+    once for the run, over `jira_runner` when given. `github` is used only
+    when `github.enabled` is true. `clock` gives the finish time (default:
+    wall clock).
     """
     if mode not in MODES:
         raise ValueError(f"unknown sync mode: {mode!r}")
     if mode == "incremental" and last_cursor_run(db) is None:
         mode = "full"
     if jira is None:
-        jira = JiraSource(config) if jira_enabled(config) else NoJiraSource()
+        jira, backend = make_jira_source(config, jira_runner)
+        if backend != "none":
+            print(f"sync: jira backend {backend}{_fallback_note(config, backend)}",
+                  file=sys.stderr)  # fmt: skip
+    else:
+        backend = "twg" if isinstance(jira, TwgJiraSource) else "acli"
     if config["github"]["enabled"]:
         github = github or GithubSource(config)
     else:
@@ -565,6 +673,7 @@ def run(
         counts = {
             "searched": len(plan["union"]),
             "linked": len(plan["linked"]),
+            "parents": len(plan["parents"]),
             "viewed": len(plan["fetched"]),
             "view_failed": len(plan["failed"]),
             "dropped": len(plan["dropped"]),
@@ -575,7 +684,10 @@ def run(
             counts["ci_failed"] = len(plan["pr_failed"])
         write(db, plan, now)
     except jira_acli.AuthError as exc:
-        outcome, error = "auth_failed", f"{exc} (fix: run `acli jira auth login`)"
+        fix = {"twg": TWG_LOGIN, "acli": ACLI_LOGIN}[backend]
+        if backend == "acli" and config["jira"].get("backend", "auto") == "auto":
+            fix = f"{TWG_LOGIN}` or `{ACLI_LOGIN}"
+        outcome, error = "auth_failed", f"{exc} (fix: run `{fix}`)"
     except github_gh.AuthError as exc:
         outcome, error = "auth_failed", f"{exc} (fix: run `gh auth login`)"
     except Exception as exc:  # recorded, not raised: the next run retries
@@ -920,7 +1032,7 @@ def run_all(
     db: sqlite3.Connection,
     now: datetime,
     *,
-    jira: "JiraSource | NoJiraSource | None" = None,
+    jira: "JiraSource | TwgJiraSource | NoJiraSource | None" = None,
     github: "GithubSource | None" = None,
     fleet_runner: github_gh.Runner = github_gh.run,
     claude_runner: claude_remote.Runner = claude_remote.run,

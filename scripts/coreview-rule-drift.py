@@ -27,8 +27,19 @@ which carries the plugin's version directory, so the rule dies at the next
 `claude plugin update` and the denial is invisible at the tool boundary. Only
 `/doctor` asks this question; co-review's pre-flight does not run it.
 
+With `--trial` it checks the reviewer repo-access trial's launcher grant
+instead. The trial dispatches both arms of a reviewer as subprocesses of
+`co-review-trial.py`, so no Bash rule gates them: the grant is co-review's
+SKILL.md `allowed-tools` entry for that script, which is what `--trial`
+looks for first. A co-review the model invokes, with no command whose grant
+covers it, also needs a settings rule naming the installed script's full
+path; each such rule is classified LIVE, DEAD (another version directory)
+or UNVERIFIED, as for the teardown scripts, and a missing one is named.
+`co-review-trial.py permissions-check` runs the same analysis.
+
 Usage:
-  coreview-rule-drift.py [--plugin-root PATH] [--settings PATH]... [--teardown] [--json]
+  coreview-rule-drift.py [--plugin-root PATH] [--settings PATH]...
+                         [--teardown | --trial] [--json]
 
   --plugin-root  the installed plugin to read templates from. Defaults to
                  $CLAUDE_PLUGIN_ROOT. This must be the INSTALLED plugin, not a
@@ -38,9 +49,12 @@ Usage:
                  Defaults to ~/.claude/settings.json plus ./.claude/settings.json
                  and ./.claude/settings.local.json when they exist.
   --teardown     check the teardown-script rules instead of co-review's.
+  --trial        check the repo-access trial's launcher grant instead.
   --json         emit the findings as JSON instead of a report.
 
 Exit codes: 0 no drift, 1 drift found, 2 could not run (bad plugin root, etc).
+Under --trial, drift is a SKILL.md without the grant, or settings that carry
+a trial rule but none that is LIVE.
 Dead rules alone are not drift outside --teardown: they exit 0 with `stale`
 set in the JSON (see `has_drift`).
 """
@@ -229,6 +243,14 @@ def command_word(rule):
         return None
     inner = rule[len("Bash(") : -1].strip()
     return inner.split()[0] if inner else None
+
+
+def default_settings_paths():
+    return [
+        Path.home() / ".claude" / "settings.json",
+        Path(".claude") / "settings.json",
+        Path(".claude") / "settings.local.json",
+    ]
 
 
 def load_allow_rules(paths):
@@ -486,6 +508,110 @@ def analyze_teardown(plugin_root, allow_rules):
     }
 
 
+TRIAL_SCRIPT = "co-review-trial.py"
+SKILL_FILE = Path("skills") / "co-review" / "SKILL.md"
+# The grant exactly as co-review's SKILL.md spells it.
+TRIAL_GRANT = f'Bash(python3 "${{CLAUDE_PLUGIN_ROOT}}/scripts/{TRIAL_SCRIPT}":*)'
+CACHE_VERSION_RE = re.compile(r'/workflow-skills/workflow-skills/([^/"]+)/scripts/')
+
+
+def skill_allowed_tools(plugin_root):
+    """The `allowed-tools` entries in co-review's SKILL.md front matter."""
+    try:
+        text = (Path(plugin_root) / SKILL_FILE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return []
+    tools, inside = [], False
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if line.startswith("allowed-tools:"):
+            inside = True
+            continue
+        if inside and line.startswith("  - "):
+            tools.append(line[len("  - ") :].strip())
+        elif inside and line and not line.startswith(" "):
+            inside = False
+    return tools
+
+
+def trial_template(plugin_root):
+    """The settings rule a model-invoked co-review needs for the launcher:
+    the installed script's full path, in the form python3 runs it."""
+    return f'Bash(python3 "{Path(plugin_root) / "scripts" / TRIAL_SCRIPT}":*)'
+
+
+def analyze_trial(plugin_root, allow_rules):
+    """The trial grant: is it in SKILL.md, and which settings rules name the
+    launcher. `settings_rule` is live, dead or missing."""
+    root = Path(plugin_root)
+    installed = root.name
+    want = trial_template(root)
+    live, dead, unverified = [], [], []
+    for rule in allow_rules:
+        if f"/scripts/{TRIAL_SCRIPT}" not in rule:
+            continue
+        if rule == want:
+            live.append(rule)
+            continue
+        m = CACHE_VERSION_RE.search(rule)
+        if m and "*" not in m.group(1) and m.group(1) != installed:
+            dead.append({"rule": rule, "version": m.group(1)})
+        else:
+            unverified.append(rule)
+    return {
+        "plugin_root": str(root),
+        "grant": TRIAL_GRANT,
+        "skill_grant": TRIAL_GRANT in skill_allowed_tools(root)
+        and (root / "scripts" / TRIAL_SCRIPT).is_file(),
+        "configured": bool(live or dead or unverified),
+        "settings_rule": "live" if live else ("dead" if dead else "missing"),
+        "live": live,
+        "dead": dead,
+        "unverified": unverified,
+        "missing": None if live else want,
+    }
+
+
+def trial_drift(t):
+    """Drift is a SKILL.md without the grant, or configured trial rules of
+    which none is LIVE."""
+    return not t["skill_grant"] or (t["configured"] and not t["live"])
+
+
+def report_trial(t, settings_read, settings_searched):
+    print(f"repo-access trial launcher grant — installed plugin {t['plugin_root']}")
+    for p in settings_read:
+        print(f"  settings: {p}")
+    if not settings_read:
+        print(
+            "  settings: none found — looked in "
+            + ", ".join(str(p) for p in settings_searched)
+        )
+    print()
+    if t["skill_grant"]:
+        print(f"SKILL.md: ok ({t['grant']})")
+    else:
+        print(f"SKILL.md: MISSING {t['grant']}")
+    for rule in t["live"]:
+        print(f"settings: LIVE       {rule}")
+    for d in t["dead"]:
+        print(f"settings: DEAD       {d['rule']} (pinned to {d['version']})")
+    for rule in t["unverified"]:
+        print(f"settings: UNVERIFIED {rule}")
+    if t["missing"]:
+        print(f"settings: MISSING    {t['missing']}")
+        print(
+            "          needed only when the model invokes co-review with no\n"
+            "          command whose grant covers it"
+        )
+    print()
+    print("Drift." if trial_drift(t) else "No drift.")
+
+
 def teardown_drift(t):
     """Drift is a configured teardown setup with a dead rule or an uncovered
     script. An unverified rule is not drift on its own; the script it fails to
@@ -693,7 +819,9 @@ def main():
     ap = argparse.ArgumentParser(add_help=True, description=__doc__)
     ap.add_argument("--plugin-root", default=os.environ.get("CLAUDE_PLUGIN_ROOT"))
     ap.add_argument("--settings", action="append", default=[])
-    ap.add_argument("--teardown", action="store_true")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--teardown", action="store_true")
+    mode.add_argument("--trial", action="store_true")
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args()
 
@@ -707,17 +835,16 @@ def main():
         marker = Path(args.plugin_root) / "scripts" / TEARDOWN_SCRIPTS[0]
         if not marker.is_file():
             die(f"{marker} does not exist — is --plugin-root a plugin root?")
+    elif args.trial:
+        if not Path(args.plugin_root).is_dir():
+            die(f"{args.plugin_root} is not a directory — is it a plugin root?")
     elif not reviewers.is_dir():
         die(f"{reviewers} is not a directory — is --plugin-root a plugin root?")
 
     if args.settings:
         settings_paths = [Path(p) for p in args.settings]
     else:
-        settings_paths = [
-            Path.home() / ".claude" / "settings.json",
-            Path(".claude") / "settings.json",
-            Path(".claude") / "settings.local.json",
-        ]
+        settings_paths = default_settings_paths()
 
     # No settings file at all is not a failure to run: it is a machine with zero
     # allow-rules, which every reviewer already reports as "not configured".
@@ -725,6 +852,20 @@ def main():
     # ran fine and has a more useful answer. A file that EXISTS but is
     # unreadable or invalid stays fatal — load_allow_rules handles that.
     allow_rules, settings_read = load_allow_rules(settings_paths)
+
+    if args.trial:
+        trial = analyze_trial(args.plugin_root, allow_rules)
+        drift = trial_drift(trial)
+        if args.as_json:
+            print(
+                json.dumps(
+                    {"settings": settings_read, "drift": drift, "trial": trial},
+                    indent=2,
+                )
+            )
+        else:
+            report_trial(trial, settings_read, settings_paths)
+        sys.exit(1 if drift else 0)
 
     if args.teardown:
         teardown = analyze_teardown(args.plugin_root, allow_rules)

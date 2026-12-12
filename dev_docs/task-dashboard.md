@@ -1,10 +1,10 @@
 # Task dashboard
 
 A local, read-only mirror of the owner's work, ranked. A background sync
-copies Jira (through `acli`), GitHub (through `gh`) and, on a fleet instance,
-machine snapshots and Claude session state into one SQLite file. A stdlib HTTP
-server renders every page from that file, so a page never waits on the
-network. The dashboard never writes to Jira, GitHub or a session: each card
+copies Jira (through `twg` or `acli`), GitHub (through `gh`) and, on a fleet
+instance, machine snapshots and Claude session state into one SQLite file. A
+stdlib HTTP server renders every page from that file, so a page never waits on
+the network. The dashboard never writes to Jira, GitHub or a session: each card
 links to where the action happens and names the command that does it.
 
 This doc says how the dashboard is built and how to run it. The detail lives in
@@ -28,7 +28,7 @@ enabled (`sync.fleet_enabled()`). Jira can be on or off in either kind
 ## Architecture
 
 ```
-launchd agent ─┬─ Syncer thread ── sync steps ── acli / gh / claude -p ──▶ SQLite mirror
+launchd agent ─┬─ Syncer thread ── sync steps ── twg/acli/gh/claude -p ──▶ SQLite mirror
                │                                                              │
                └─ HTTP server (127.0.0.1) ◀── reads ──────────────────────────┤
                     │   ├─ POST /overlay/*, /sync, /refresh (page token)      │
@@ -64,15 +64,15 @@ Each scheduled cycle runs these steps in order (`sync.run_all`). Each step
 writes its own `sync_runs` row, so one source's failure never touches another
 source's rows or outcome:
 
-| Step                    | Kind in `sync_runs`                  | Module                                                                                                                                                             | Runs when                                            |
-| ----------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
-| Jira and my PRs         | `incremental` / `reconcile` / `full` | [`sync.py`](../scripts/task-dashboard/sync.py), [`jira_acli.py`](../scripts/task-dashboard/jira_acli.py), [`github_gh.py`](../scripts/task-dashboard/github_gh.py) | always (each half when enabled)                      |
-| GitHub fleet read       | `github_fleet`                       | [`github_fleet.py`](../scripts/task-dashboard/github_fleet.py)                                                                                                     | fleet instance                                       |
-| Workstreams             | `workstreams`                        | [`workstreams.py`](../scripts/task-dashboard/workstreams.py), [`linear_api.py`](../scripts/task-dashboard/linear_api.py)                                           | fleet instance                                       |
-| Linear issues           | `linear_issues`                      | [`linear_issues.py`](../scripts/task-dashboard/linear_issues.py), [`linear_api.py`](../scripts/task-dashboard/linear_api.py)                                       | `linear.enabled = true`                              |
-| Hook session rows       | `sessions`                           | [`sessions.py`](../scripts/task-dashboard/sessions.py)                                                                                                             | the instance ingests snapshots                       |
-| Cloud session list      | `claude_remote`                      | [`claude_remote.py`](../scripts/task-dashboard/claude_remote.py)                                                                                                   | `claude_remote.enabled = true`                       |
-| Plan ticks and outcomes | `plans`                              | [`plan_ticks.py`](../scripts/task-dashboard/plan_ticks.py), [`refresh.py`](../scripts/task-dashboard/refresh.py)                                                   | a plan is live, or a session plan expired unrecorded |
+| Step                    | Kind in `sync_runs`                  | Module                                                                                                                                                                                                                     | Runs when                                            |
+| ----------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Jira and my PRs         | `incremental` / `reconcile` / `full` | [`sync.py`](../scripts/task-dashboard/sync.py), [`jira_acli.py`](../scripts/task-dashboard/jira_acli.py), [`jira_twg.py`](../scripts/task-dashboard/jira_twg.py), [`github_gh.py`](../scripts/task-dashboard/github_gh.py) | always (each half when enabled)                      |
+| GitHub fleet read       | `github_fleet`                       | [`github_fleet.py`](../scripts/task-dashboard/github_fleet.py)                                                                                                                                                             | fleet instance                                       |
+| Workstreams             | `workstreams`                        | [`workstreams.py`](../scripts/task-dashboard/workstreams.py), [`linear_api.py`](../scripts/task-dashboard/linear_api.py)                                                                                                   | fleet instance                                       |
+| Linear issues           | `linear_issues`                      | [`linear_issues.py`](../scripts/task-dashboard/linear_issues.py), [`linear_api.py`](../scripts/task-dashboard/linear_api.py)                                                                                               | `linear.enabled = true`                              |
+| Hook session rows       | `sessions`                           | [`sessions.py`](../scripts/task-dashboard/sessions.py)                                                                                                                                                                     | the instance ingests snapshots                       |
+| Cloud session list      | `claude_remote`                      | [`claude_remote.py`](../scripts/task-dashboard/claude_remote.py)                                                                                                                                                           | `claude_remote.enabled = true`                       |
+| Plan ticks and outcomes | `plans`                              | [`plan_ticks.py`](../scripts/task-dashboard/plan_ticks.py), [`refresh.py`](../scripts/task-dashboard/refresh.py)                                                                                                           | a plan is live, or a session plan expired unrecorded |
 
 `sync.py`'s module docstring has the exact gates. Each source writes only its
 own `source` value, so the steps never overwrite each other's rows.
@@ -93,6 +93,7 @@ exactly the lanes the page shows.
 | Workstreams                                | [`workstreams.py`](../scripts/task-dashboard/workstreams.py)                                                                                                                 | fleet                               |
 | Stale                                      | [`views.py`](../scripts/task-dashboard/views.py), [`fleet_views.py`](../scripts/task-dashboard/fleet_views.py)                                                               | every instance                      |
 | Board, Epics                               | [`views.py`](../scripts/task-dashboard/views.py)                                                                                                                             | Jira on                             |
+| Initiatives                                | [`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py), [`jira_themes.py`](../scripts/task-dashboard/jira_themes.py)                                           | Jira on                             |
 | Waiting on me, I'm waiting on              | [`views.py`](../scripts/task-dashboard/views.py)                                                                                                                             | Jira on, not fleet                  |
 | Health                                     | [`health.py`](../scripts/task-dashboard/health.py), [`whynot.py`](../scripts/task-dashboard/whynot.py)                                                                       | every instance                      |
 
@@ -122,13 +123,84 @@ Shared by every page:
   host, each with its last outcome and next run. A host that has been silent
   long enough is shown as asleep and does not raise a warning.
 
+### Initiatives
+
+The Initiatives tab answers "what is the shape of the blocking?" for one Jira
+initiative. It opens on a card per initiative and drills down from there. The
+design is
+[`designs/2026-11-30-epic-blocking-graph.md`](designs/2026-11-30-epic-blocking-graph.md);
+where it and the code differ, the code wins. One epic's graph is built in
+[`epic_graph.py`](../scripts/task-dashboard/epic_graph.py), the model's
+shape and ordering in [`themes.py`](../scripts/task-dashboard/themes.py), its
+Jira adapter (initiatives as themes, epics as works) in
+[`jira_themes.py`](../scripts/task-dashboard/jira_themes.py), and the page in
+[`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py).
+
+- **Three pages.** With no parameters the page shows one card per
+  initiative: its status, a done/doing/to-do bar, its epic count, its open
+  tasks split into ready, in progress and blocked, the tasks done in the
+  window, and its top four epics, each linking to its graph. The cards are
+  grouped by Jira space, in the order `[initiatives] spaces` gives (labelled by
+  `space_names`), then "Other spaces"; with no spaces configured they are one
+  ungrouped list. Within a group, most open tasks come first. The epics no
+  initiative holds are one more card, No initiative, shown last.
+  `?theme=<KEY>` (`none` for that card) shows one card per epic under it,
+  largest open work first, with the same counts plus chain depth, the other
+  epics it waits on, and a warning when its graph had a cycle. A card's title
+  links to `?theme=<KEY>&work=<EPIC>`, keeping the page's other query
+  parameters. That page shows only that epic: a header with its title, Jira
+  key and counts, a breadcrumb back up, and its open tasks as a top-down
+  graph. The top row is ready now, and each row waits on the rows above it.
+  Hovering a task, or tabbing to it, traces what it waits on and what it
+  unlocks; a click opens it in Jira. A `work=` the mirror does not hold falls
+  back to the cards with a note, as an unknown `theme=` does.
+- **Hover card.** Hovering or focusing a task also shows a card beside it,
+  drawn from the page with no extra request: type, status, assignee,
+  priority, points, labels, due date, open blockers, unlocks, created and
+  updated dates, and the first 600 characters of its description as plain
+  text. The card is up to 480px wide and stays on screen, flipping to the
+  box's left or clamping to the window edge; a description taller than the
+  card's limit fades out rather than scrolls. The sync stores that excerpt in
+  the row's `raw_json`, not the full description, so descriptions appear, or
+  grow to 600 characters, only after the next full sync.
+- **Filter box.** The header's Filter box works on both pages through a hook
+  the shared filter script calls (`window.filterHooks`), so lane pages keep
+  their own loop. On a cards page it hides each card whose key, title or
+  "waits on" note misses, and says so when none match; an initiative card
+  also matches its epics' keys and titles, so filtering by an epic key finds
+  its initiative. On an epic page it dims the tasks whose key, summary, status,
+  assignee or labels miss, and never removes a node or edge; hovering a task
+  still traces it in full.
+- **Each task gets one state, by precedence: blocked, then in progress, then
+  ready.** A task with an open Blocks link or another blocked signal (label,
+  Flagged, blocked status) is blocked even when it is in progress.
+- **Ignored items are dimmed, not hidden**, unlike Epics, so the graph keeps
+  its edges.
+- **Done tasks are counted only inside `sync.done_window_days`**, judged by
+  `resolution_date`, else `status_category_changed`. They are never drawn.
+- **Unattached epics.** An epic whose initiative the mirror does not know is
+  listed under the No initiative card, and its card links to its graph page
+  too.
+- **Outside blockers are stubs at depth 0.** A blocker outside the epic is a
+  dashed stub card. It counts as depth 0 when the tasks it blocks are given
+  their depth, and it is drawn in the row just above the shallowest of them.
+  The card's chain depth counts only tasks inside the epic.
+- **Cycles.** One edge per blocking cycle is broken and drawn dashed, so the
+  rest can still be laid out.
+
+`dashboard.py view initiatives --json [--initiative KEY]` gives an agent the same
+model.
+
 ### Agent-facing commands
 
 None of these needs the server running:
 
-- **`view <name> [--json] [--all] [--mode M]`** prints one tab's lanes as the
-  page shows them. `--all` adds the hidden items, each with the reason it was
-  hidden.
+- **`view <name> [--json] [--all] [--mode M] [--initiative KEY]`** prints one
+  tab's lanes as the page shows them. `--all` adds the hidden items, each with
+  the reason it was hidden. `initiatives` reads the same model as its page
+  ([`jira_themes.py`](../scripts/task-dashboard/jira_themes.py)):
+  one lane per epic of the chosen initiative, its items the blocking graph's
+  nodes.
 - **`scopes [query]`** and **`items --scope X`**
   ([`agent_query.py`](../scripts/task-dashboard/agent_query.py)) are the
   query-shaped read from
@@ -184,9 +256,24 @@ None of these needs the server running:
 - **`clean <view>`** is a procedure the skill runs with the owner, in
   [`references/clean.md`](../skills/task-dashboard/references/clean.md).
 
-## Jira: the two-step `acli` fetch
+## Jira: the twg and acli fetches
 
-Every Jira read is two steps ([`jira_acli.py`](../scripts/task-dashboard/jira_acli.py)):
+`jira.backend` picks the CLI once per sync run (`sync.make_jira_source`).
+`twg` and `acli` pin one. `auto`, the default, runs `twg whoami` with a 15 s
+timeout and uses twg when it answers with an account. It uses acli otherwise,
+unless acli is not installed and twg is, in which case it stays on twg so a
+lapsed login fails as auth naming `twg login --force`. Each run logs
+`sync: jira backend <name>` to stderr, with `(twg not ready)` when `auto` fell
+back.
+
+**twg** reads in one call per page
+([`jira_twg.py`](../scripts/task-dashboard/jira_twg.py)):
+`twg jira workitem query --jql … --fields …` returns every field the views
+need, flattened onto each issue, 100 issues a page, with the next page by
+cursor. The linked pass queries `key in (…)` in chunks, and a failed chunk
+fails only its own keys.
+
+**acli** reads in two steps ([`jira_acli.py`](../scripts/task-dashboard/jira_acli.py)):
 
 1. `acli jira workitem search --paginate` returns the keys.
 2. `acli jira workitem view <KEY> --json` runs once per key and returns the
@@ -196,10 +283,9 @@ Every Jira read is two steps ([`jira_acli.py`](../scripts/task-dashboard/jira_ac
 links, parent or custom fields, so `search` cannot supply the fields the views
 need. `view` takes one key per call, so the views fan out over a thread pool
 (`sync.view_concurrency`, default 8). Calls that fail get one serial retry,
-because about 1% fail transiently at that concurrency. The spike that measured
-all of this is
+because about 1% fail transiently at that concurrency. The evidence is in
 [`research/2026-10-23-task-dashboard-acli-spike.md`](research/2026-10-23-task-dashboard-acli-spike.md).
-It also found:
+Other acli constraints:
 
 - `view` output has to go to a pipe. With stdout sent to `/dev/null`, acli
   exits 1.
@@ -217,6 +303,14 @@ The JQL scopes (assigned, the configured boards' active sprints,
 reported-or-watched, and a one-hop linked pass) are built by
 `sync.build_scopes`. Each scope is parenthesized before the done-window clause
 is appended, because JQL binds `AND` tighter than `OR`.
+
+After the linked pass, a parent pass climbs two levels of `parent` above every
+in-scope or linked row: for a task, its epic and then the epic's initiative. A
+full run views every parent it finds; reconcile and incremental view only the
+parents the mirror lacks, and incremental also refreshes known parents through
+the cursor search. Those rows carry scope `parent`, never count as the user's
+work on Now, Board or Epics, and are dropped by a reconcile or full run once
+nothing references them.
 
 GitHub PRs are joined to Jira tickets by a key in the title or branch. The
 match is case-insensitive, and allowlisted to project keys already in the
@@ -261,8 +355,14 @@ The access rules are in `server.py`'s module docstring, and ingest's in
 
 - **Loopback only.** The socket binds to `127.0.0.1`.
 - **Host.** Every request's `Host` must be exactly `127.0.0.1:<port>`,
-  `localhost:<port>`, or an entry of `server.extra_allowed_hosts`. Anything
-  else gets a 403. Loopback binding alone does not stop DNS rebinding, and
+  `localhost:<port>`, `<server.hostname>:<port>`, or an entry of
+  `server.extra_allowed_hosts`. Anything else gets a 403. `server.hostname`
+  (default `workstreams.localhost`) is the name the printed link uses, a
+  readable alternative to the loopback IP. It must be `localhost` or a name
+  ending in `.localhost`: browsers and the macOS resolver send those names only to
+  loopback, and nobody can register one, so allowing it gives a rebinding page
+  nothing. Port 80 is refused to a normal user on macOS, so the link keeps the
+  port. Loopback binding alone does not stop DNS rebinding, and
   without this check any page open in the browser could read the dashboard's
   pages. A refused `Host` is logged to stderr, so the header a proxy actually
   forwards can be copied into config rather than guessed.
@@ -289,8 +389,15 @@ key. The keys with no sane default are the ones that differ by site:
   scope. A board's id is the `boardId` inside the sprint field of an issue
   that is already in the sprint.
 - **`jira.fields.sprint`** and **`jira.fields.flagged`** are the custom-field
-  ids. Read them off `acli jira workitem view <KEY> --json`: the sprint field is
-  the array of objects carrying `boardId` and `endDate`.
+  ids. Read them off one issue, with
+  `twg --mode agent --site <jira.site> jira workitem get <KEY> --full -o json --output-summary none`
+  or `acli jira workitem view <KEY> --json`: the sprint field is the array of
+  objects carrying `boardId` and `endDate`.
+- **`jira.backend`** is `auto` (the default), `twg` or `acli`; how `auto`
+  chooses is under [Jira](#jira-the-twg-and-acli-fetches). **`jira.twg_path`**
+  and **`jira.acli_path`** name each binary, bare or absolute. Install puts
+  the directory of each one the backend can use on the agent's PATH, so a CLI
+  installed later needs a reinstall.
 - **`jira.me`**, optional, is the owner's Jira display name. When it is unset,
   every in-scope issue counts as the owner's.
 - **`jira.enabled = false`** waives all the Jira keys, for an instance with no
@@ -305,8 +412,9 @@ key. The keys with no sane default are the ones that differ by site:
 `/task-dashboard install` seeds `jira.site` and `jira.blocked_statuses` from a
 repo's `.task-config.yml` when there is one, and asks for the rest. Claude reads
 the YAML and writes the TOML, and after that the two files are independent.
-Point `jira.acli_path` at `scripts/task-dashboard/dev/fake-acli` to try the
-Jira views with no Jira.
+Point `jira.twg_path` at `scripts/task-dashboard/dev/fake-twg` with
+`jira.backend = "twg"`, or `jira.acli_path` at `dev/fake-acli`, to try the Jira
+views with no Jira.
 
 ### Linear (Now and Workstreams)
 
@@ -400,16 +508,17 @@ sqlite3 ~/.local/state/task-dashboard/dashboard.db \
 ```
 
 **Expired auth** is its own outcome, `auth_failed`. The header names the fix:
-`acli jira auth login` for Jira, or `gh auth login` for GitHub, run in the
-owner's own terminal and followed by **Sync now**. The spike did not establish
-whether acli's refresh token expires over days.
+`twg login --force` for Jira when twg is the backend, `acli jira auth login`
+when acli is (an `auto` fallback to acli names both), or `gh auth login` for
+GitHub, run in the owner's own terminal and followed by **Sync now**. There is
+no token fallback for twg.
 
-**Plan C.** If the `view` fan-out degrades (too slow, or the failure rate rises
-past what one serial retry covers), the fallback is Jira's REST
-`/rest/api/3/search/jql`. It returns any field in one paginated call, but needs
-its own API token, because acli's OAuth token is stored for acli alone. Nothing
-is built for it. The swap would sit behind `sync.JiraSource`, whose
-`active_sprints`, `search` and `view` are the only Jira calls the sync makes.
+**Plan C (acli only, not built).** If the acli `view` fan-out degrades (too
+slow, or the failure rate rises past what one serial retry covers), the
+fallback is Jira's REST `/rest/api/3/search/jql`, which returns any field in
+one paginated call but needs its own API token. The swap would sit behind
+`sync.JiraSource`, whose `active_sprints`, `search` and `view` are the only
+Jira calls the sync makes.
 
 ## Fleet instance
 
@@ -439,10 +548,9 @@ every five minutes. A gui-domain LaunchAgent runs it on macOS, and a
 collector builds a snapshot of machine-local state, spools it, and POSTs the
 spool oldest first to the aggregator.
 
-The machines push rather than the aggregator pulling, for two reasons. A pull
-over ssh fails while a laptop sleeps, whereas a laptop that wakes posts its
-spool, and each snapshot carries its own `taken_at`. And messages between
-sessions on different machines do not arrive reliably. Delivery is in order
+The machines push because a pull over ssh fails while a laptop sleeps, whereas
+a laptop that wakes posts its spool, each snapshot carrying its own `taken_at`.
+Delivery is in order
 because the server refuses a snapshot older than one it already has (409). How
 the collector handles each answer, and how it prunes, is in `collector.py`'s
 docstring.
@@ -526,8 +634,7 @@ per recent session, for the cards' session context. `snapshot.py`'s
 ### The snapshot schema
 
 The schema is [`snapshot.py`](../scripts/task-dashboard/snapshot.py)'s
-docstring, and `snapshot.validate()` is its executable form. It is now at
-schema 5:
+docstring, and `snapshot.validate()` is its executable form:
 
 | Schema | Adds                                                             |
 | ------ | ---------------------------------------------------------------- |
@@ -563,14 +670,12 @@ The cloud session list ([`claude_remote.py`](../scripts/task-dashboard/claude_re
 is an optional inventory, off by default. It adds cloud-only sessions with a
 coarse status.
 
-**The spike's verdict**
-([`research/2026-10-23-claude-remote-session-read.md`](research/2026-10-23-claude-remote-session-read.md)):
-a background process can read the session list, but only by starting
-`claude -p` and sending the `@internal` `list_cloud_sessions` control request.
-That read returns one page of at most 200 sessions, with no cursor and no
-post-turn status, and its route can change in any CLI release. So the state on
-Needs you comes from the hook. A session on a machine without the plugin is
-invisible unless it is a cloud session and the list is on.
+The state on Needs you comes from the hook, because the cloud list is an
+`@internal` read through `claude -p` that returns one uncursored page, has no
+post-turn status, and can change in any CLI release
+([`research/2026-10-23-claude-remote-session-read.md`](research/2026-10-23-claude-remote-session-read.md)).
+A session on a machine without the plugin is invisible unless it is a cloud
+session and the list is on.
 
 ### Health
 
@@ -630,13 +735,19 @@ Each view's rules are its module's docstring:
   of the Jira waiting tabs.
 - **Workstreams** ([`workstreams.py`](../scripts/task-dashboard/workstreams.py))
   groups the mirror by theme: GitHub milestones, Linear projects, and designs
-  at `proposed`. A design folds into the milestone it describes. The lanes are
-  Complete, In progress, Planned, Design and Stalled, and a Complete
-  milestone becomes a close-out on Now.
-
-## History
-
-This doc replaces the two design proposals the dashboard was built from, one
-for the Jira instance and one for the fleet instance. Both are in git history:
-`git log --diff-filter=D --name-only -- dev_docs/designs/` lists them. Where a
-design and the code differ, the code and this doc are current.
+  at `proposed`. A design folds into the milestone it describes. The page is
+  the Initiatives tab's renderer
+  ([`epic_graph_view.py`](../scripts/task-dashboard/epic_graph_view.py)) over
+  [`workstream_model.py`](../scripts/task-dashboard/workstream_model.py): a
+  card per repo under GitHub, then a card per Linear initiative under Linear
+  (a project in none under No initiative, one in several under the first by
+  name not Completed, else the first by name, with "also in N other", a
+  Completed initiative last), then `?theme=` a repo's milestones and designs
+  and `?work=` one milestone's open issues as a blocking graph. Each
+  work card carries its lane (Complete, In progress, Planned, Design or
+  Stalled) as a pill beside its status, Stalled in the warning style and
+  Complete last; its next action; its last activity; its design docs; its
+  links to Pull requests and Issues filtered to it (`?ws=`); and pin, snooze
+  and ignore. A work with no task shows an empty bar and "no tasks yet", and
+  links to its doc, milestone or project. A Complete milestone becomes a
+  close-out on Now.

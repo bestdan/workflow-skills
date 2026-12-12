@@ -90,7 +90,7 @@ authenticates through CLIs, `claude-web` through **MCP**. Probe whichever applie
   `claude-web` has no `gh` CLI, so a gh-issue source there **BLOCKS LAUNCH**,
   naming the missing `gh`.
 - **Linear** (linear source) — `local-full`: confirm the API key resolves with
-  `python3 commands/handlers/assets/_secret_resolve.py --probe LINEAR_API_KEY`,
+  `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/_secret_resolve.py" --probe LINEAR_API_KEY`,
   which honors the configured resolver and never prints the key (contract:
   `dev_docs/auth_key_access.md`). An auto-pilot run is **unattended**, so the
   resolver must be one that works without a UI — `op` with an authorized session

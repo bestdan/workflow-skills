@@ -9,8 +9,10 @@ PR or issue (refresh.py) on its own request thread and rewrites only its rows.
 Access control (dev_docs/task-dashboard.md, "Security model"):
 
 - The socket binds to 127.0.0.1 only.
-- Every request's `Host` must be exactly `127.0.0.1:<port>`, `localhost:<port>`
-  or an entry of `server.extra_allowed_hosts`, else 403. Loopback binding alone
+- Every request's `Host` must be exactly `127.0.0.1:<port>`, `localhost:<port>`,
+  `<server.hostname>:<port>` or an entry of `server.extra_allowed_hosts`, else
+  403. `server.hostname` must be a `*.localhost` name, which resolves only to
+  loopback and cannot be registered. Loopback binding alone
   does not stop DNS rebinding: a site could point its own name at 127.0.0.1 and
   read pages full of work Jira data. The Host check is what stops that.
 - Every POST also needs an `Origin` naming the same allowed host, and the
@@ -50,6 +52,7 @@ from urllib.parse import parse_qs, urlsplit
 import agent_remote
 import cards
 import db
+import epic_graph_view
 import fleet_now
 import fleet_tabs
 import fleet_views
@@ -65,7 +68,6 @@ import needs
 import overlay
 import plan_ticks
 import refresh
-import score
 import sync
 import view_model
 import views
@@ -100,9 +102,6 @@ SECTION_TITLES = {
     "needs_review": "Needs review",
     "done": "Done",
 }
-
-# Jira priority names onto kanban-classify's jira domain; score.py owns it.
-JIRA_PRIORITY = score.JIRA_PRIORITY
 
 
 # --- sync thread -------------------------------------------------------------
@@ -407,13 +406,15 @@ def board_rows(conn: sqlite3.Connection, me: str = "") -> list[dict[str, Any]]:
 
     Every issue in a configured board's active sprint, plus, from any other
     team's active sprint, only the issues `me` is assigned to or reported.
+    A `parent` row (fetched only to place an epic) is never on it.
     """
     cur = conn.execute(
         "SELECT key, summary, status_name, status_category, assignee, priority,"
         " labels, created, sprint_name, flagged, raw_json, parent_key FROM jira_issues"
         # The sprint field keeps the active sprint of any board; `sprints`
         # holds only the configured boards' active sprints.
-        " WHERE sprint_state = 'active' AND (sprint_id IN (SELECT id FROM sprints)"
+        " WHERE sprint_state = 'active' AND scope IS NOT 'parent'"
+        " AND (sprint_id IN (SELECT id FROM sprints)"
         "  OR (? != '' AND (lower(assignee) = lower(?) OR lower(reporter) = lower(?))))"
         " ORDER BY key",
         (me, me, me),
@@ -432,7 +433,7 @@ def board_rows(conn: sqlite3.Connection, me: str = "") -> list[dict[str, Any]]:
                 "id": key,
                 "category": category,
                 "labels": label_list if isinstance(label_list, list) else [],
-                "priority": JIRA_PRIORITY.get((priority or "").lower()),
+                "priority": kanban().jira_priority(priority),
                 "sort_date": created,
                 "summary": summary,
                 "status_name": status,
@@ -640,6 +641,8 @@ JS = """
       lane.dataset.shown = shown;
       lane.classList.toggle('filtered-empty', !!q && shown === 0);
     });
+    // Pages without lanes (epic_graph_view.py) filter their own markup.
+    (window.filterHooks || []).forEach(function (fn) { fn(q); });
     // The lane tabs (lane_tabs.py) recount from each lane's data-shown.
     if (window.laneTabs) window.laneTabs.refresh(q);
   }
@@ -663,10 +666,9 @@ def _alert(last_run: "dict[str, Any] | None", what: str = "Last sync") -> str:
         if "gh auth login" in error:
             text = "GitHub login expired: run <code>gh auth login</code> in a terminal."
         else:
-            text = (
-                "Jira login expired: run <code>acli jira auth login</code>"
-                " in a terminal, then Sync now."
-            )
+            cmds = [c for c in (sync.TWG_LOGIN, sync.ACLI_LOGIN) if c in error]
+            named = " or ".join(f"<code>{c}</code>" for c in cmds or [sync.ACLI_LOGIN])
+            text = f"Jira login expired: run {named} in a terminal, then Sync now."
         return f'<div class="alert" role="alert">{text}</div>'
     first = error.strip().splitlines()[0] if error.strip() else "unknown error"
     return f'<div class="alert" role="alert">{what} failed: {_e(first)}</div>'
@@ -867,10 +869,10 @@ def render_page(
         f'<meta name="dashboard-token" content="{_e(token)}">'
         f"<title>{_e(title)}</title>"
         f'<link rel="icon" type="image/svg+xml" href="{FAVICON}">'
-        f"<style>{CSS}{cards.CSS}{views.CSS}{fleet_views.CSS}{needs.CSS}{fleet_now.CSS}{overlay.CSS}{gauges.CSS}{freshness.CSS}{include.CSS}{lane_tabs.CSS}{whynot.CSS}{refresh.CSS}</style></head>"
+        f"<style>{CSS}{cards.CSS}{views.CSS}{fleet_views.CSS}{needs.CSS}{fleet_now.CSS}{overlay.CSS}{gauges.CSS}{freshness.CSS}{include.CSS}{lane_tabs.CSS}{whynot.CSS}{refresh.CSS}{epic_graph_view.CSS}</style></head>"
         f'<body data-busy="{1 if busy else 0}" data-synced="{_e(synced)}">'
         f"{header}<main>{body}</main>"
-        f"<script>{JS}{overlay.JS}{include.JS}{lane_tabs.JS}{refresh.JS}</script></body></html>"
+        f"<script>{JS}{overlay.JS}{include.JS}{lane_tabs.JS}{refresh.JS}{epic_graph_view.JS}</script></body></html>"
     )
 
 
@@ -934,7 +936,11 @@ class App:
         )
 
     def allowed_hosts(self) -> set[str]:
-        hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
+        hosts = {
+            f"127.0.0.1:{self.port}",
+            f"localhost:{self.port}",
+            f"{self.cfg['server']['hostname'].lower()}:{self.port}",
+        }
         hosts.update(str(h).lower() for h in self.cfg["server"]["extra_allowed_hosts"])
         return hosts
 
@@ -1172,6 +1178,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path in RETIRED_ROUTES:
                 # Since you were away folded into Needs you, a fleet-only tab.
                 self._redirect("/needs" if fleet_views.fleet_pages(app.cfg) else "/")
+            elif path in views.hidden_tabs(app.cfg):
+                self._text(404, "not found\n")
             elif path in ("/", "/board"):
                 self._send(200, app.board_page(query).encode(), html_type)
             elif path in views.ROUTES:

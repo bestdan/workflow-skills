@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""A stand-in for `twg`, answering from scripts/task-dashboard/fixtures/twg/.
+
+Point the dashboard at it with `jira.twg_path` to run a sync end to end with
+no Jira. Global flags before the product (`--mode`, `--site`) are ignored. It
+answers the calls the dashboard makes:
+
+- `whoami`: a fake account, so `jira.backend = "auto"` picks twg.
+- `jira workitem query --jql <JQL> [--after <cursor>] ...`: a `key in (...)`
+  query returns exactly those keys, each from a query fixture when one carries
+  it, else synthesized from fixtures/acli/view-all-null.json the way fake-acli
+  does, so the linked pass's keys resolve too. Any other query returns
+  real-query-page-1.json, and `--after <cursor>` returns real-query-page-2.json
+  as the last page. The recordings carry no Blocks link, which is all the
+  sync's linked pass follows, so derived-query-links-both-ways.json's DEMO-107
+  (blocked by DEMO-106, blocks DEMO-105) stands in for the recorded one.
+- `jira board sprints query ...`: real-sprints-active.json.
+
+FAKE_TWG_MODE=auth_fail makes every call print real-error-auth-required.json
+and exit 1. FAKE_TWG_FIXTURES overrides the fixture directory. Stdlib only, so
+it runs under any python3.
+"""
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[1] / "fixtures"
+FIXTURES = Path(os.environ.get("FAKE_TWG_FIXTURES") or HERE / "twg")
+ACLI_NULL = HERE / "acli" / "view-all-null.json"
+LAST_PAGE = {"hasNextPage": False, "nextCursor": ""}
+
+
+def load(name):
+    path = FIXTURES / name
+    if not path.is_file():
+        sys.exit(f"fake-twg: no fixture {name} in {FIXTURES}")
+    return json.loads(path.read_text())
+
+
+def flag(args, name):
+    if name in args:
+        i = args.index(name)
+        if i + 1 < len(args):
+            return args[i + 1]
+    return None
+
+
+def emit(payload):
+    print(json.dumps(payload))
+    return 0
+
+
+def known_issues():
+    issues = {}
+    for path in sorted(FIXTURES.glob("real-query*.json")):
+        for issue in json.loads(path.read_text())["data"]["issues"]:
+            issues.setdefault(issue["key"], issue)
+    for issue in load("derived-query-links-both-ways.json")["data"]["issues"]:
+        issues[issue["key"]] = issue
+    return issues
+
+
+def synthesized(key):
+    issue = {"key": key, **json.loads(ACLI_NULL.read_text())["fields"]}
+    issue["summary"] = f"Fake issue {key}"
+    issue["status"] = {"name": "To Do", "statusCategory": {"key": "new", "name": "To Do"}}
+    return issue
+
+
+def query(args):
+    jql = flag(args, "--jql") or ""
+    m = re.search(r"key in \(([^)]*)\)", jql)
+    if m:
+        keys = [k.strip() for k in m.group(1).split(",") if k.strip()]
+        known = known_issues()
+        issues = [known.get(k) or synthesized(k) for k in keys]
+        return emit({"data": {"issues": issues}, "pageInfo": LAST_PAGE})
+    if flag(args, "--after"):
+        page = load("real-query-page-2.json")
+        known = known_issues()
+        page["data"]["issues"] = [known[i["key"]] for i in page["data"]["issues"]]
+        page["pageInfo"] = LAST_PAGE
+        return emit(page)
+    return emit(load("real-query-page-1.json"))
+
+
+def main(argv):
+    if os.environ.get("FAKE_TWG_MODE") == "auth_fail":
+        emit(load("real-error-auth-required.json"))
+        return 1
+    rest = [a for a in argv if a in ("whoami", "jira")]
+    if not rest:
+        sys.stderr.write(f"fake-twg: unsupported command: {' '.join(argv)}\n")
+        return 2
+    args = argv[argv.index(rest[0]) :]
+    if args[0] == "whoami":
+        return emit({"data": {"accountId": "fake-account", "displayName": "Fake"}})
+    if args[1:3] == ["workitem", "query"]:
+        return query(args)
+    if args[1:4] == ["board", "sprints", "query"]:
+        return emit(load("real-sprints-active.json"))
+    sys.stderr.write(f"fake-twg: unsupported command: {' '.join(argv)}\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

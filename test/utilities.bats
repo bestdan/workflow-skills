@@ -1,16 +1,37 @@
 #!/usr/bin/env bats
 
+# The zip cases only read the archives, so the builder runs once per file and
+# each case asserts on its output. ZIPS_RC carries its exit status to the case
+# that asserts it.
+setup_file() {
+  ZIPS="$BATS_FILE_TMPDIR/out"
+  ZIPS_RC=skipped
+  if command -v zip >/dev/null; then
+    ZIPS_RC=0
+    bash "$BATS_TEST_DIRNAME/../scripts/build-claude-ai-zips.sh" "$ZIPS" \
+      >"$BATS_FILE_TMPDIR/zips.log" 2>&1 || ZIPS_RC=$?
+  fi
+  export ZIPS ZIPS_RC
+}
+
 setup() { setup_test; }
 teardown() { teardown_test; }
 load test_helper
 
+# zips_built — fail with the builder's log when setup_file's build failed, so a
+# broken build reads as that and not as a missing archive.
+zips_built() {
+  [ "$ZIPS_RC" = 0 ] && return 0
+  cat "$BATS_FILE_TMPDIR/zips.log" >&2
+  return 1
+}
+
 @test "archive builder creates upload-ready skill zips" {
   command -v zip >/dev/null || skip "zip is not installed"
-  run bash "$REPO_ROOT/scripts/build-claude-ai-zips.sh" "$TEST_TMPDIR/out"
-  assert_success
-  assert_dir_exists "$TEST_TMPDIR/out"
-  assert_file_exists "$TEST_TMPDIR/out/task.zip"
-  assert_file_exists "$TEST_TMPDIR/out/review-facts.zip"
+  zips_built
+  assert_dir_exists "$ZIPS"
+  assert_file_exists "$ZIPS/task.zip"
+  assert_file_exists "$ZIPS/review-facts.zip"
 }
 
 @test "the research-spike zip carries the script its every procedure calls" {
@@ -19,9 +40,8 @@ load test_helper
   # the zip exists and unpacks fine. Assert the contents, not the artifact.
   command -v zip >/dev/null || skip "zip is not installed"
   command -v unzip >/dev/null || skip "unzip is not installed"
-  run bash "$REPO_ROOT/scripts/build-claude-ai-zips.sh" "$TEST_TMPDIR/out"
-  assert_success
-  run unzip -Z1 "$TEST_TMPDIR/out/research-spike.zip"
+  zips_built
+  run unzip -Z1 "$ZIPS/research-spike.zip"
   assert_success
   assert_output --partial 'research-spike/SKILL.md'
   assert_output --partial 'research-spike/references/record-grammar.md'
@@ -35,9 +55,8 @@ load test_helper
   # was never bundled.
   command -v zip >/dev/null || skip "zip is not installed"
   command -v unzip >/dev/null || skip "unzip is not installed"
-  run bash "$REPO_ROOT/scripts/build-claude-ai-zips.sh" "$TEST_TMPDIR/out"
-  assert_success
-  run unzip -Z1 "$TEST_TMPDIR/out/research-spike-tutorial.zip"
+  zips_built
+  run unzip -Z1 "$ZIPS/research-spike-tutorial.zip"
   assert_success
   assert_output --partial 'research-spike-tutorial/SKILL.md'
   assert_output --partial 'research-spike-tutorial/scripts/research-spike.py'

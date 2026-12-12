@@ -221,6 +221,39 @@ class ResolveToolsTest(unittest.TestCase):
         self.assertEqual(looked, ["uv"])
         self.assertEqual(si.search_path(tools).split(":")[0], "/bin")
 
+    def test_a_pinned_twg_needs_only_twg(self):
+        twg = str(PKG / "dev" / "fake-twg")
+        cfg = self.cfg(gh=False)
+        cfg["jira"]["backend"] = "twg"
+        tools = si.resolve_tools(cfg, {"uv": "/bin/sh", "twg": twg}.get)
+        self.assertEqual((tools.twg, tools.acli), (twg, ""))
+        self.assertIn(str(Path(twg).parent), si.search_path(tools).split(":"))
+        with self.assertRaisesRegex(si.InstallError, "jira.twg_path 'twg'"):
+            si.resolve_tools(cfg, {"uv": "/bin/sh", "acli": "/bin/sh"}.get)
+
+    def test_a_pinned_acli_is_not_satisfied_by_twg(self):
+        cfg = self.cfg(gh=False)
+        cfg["jira"]["backend"] = "acli"
+        which = {"uv": "/bin/sh", "twg": str(PKG / "dev" / "fake-twg")}.get
+        with self.assertRaisesRegex(
+            si.InstallError, "jira.acli_path 'acli' does not resolve"
+        ):
+            si.resolve_tools(cfg, which)
+
+    def test_auto_needs_either_jira_tool(self):
+        twg = str(PKG / "dev" / "fake-twg")
+        acli = str(PKG / "dev" / "fake-acli")
+        cfg = self.cfg(gh=False)
+        cfg["jira"]["backend"] = "auto"
+        only_twg = si.resolve_tools(cfg, {"uv": "/bin/sh", "twg": twg}.get)
+        self.assertEqual((only_twg.twg, only_twg.acli), (twg, ""))
+        only_acli = si.resolve_tools(cfg, {"uv": "/bin/sh", "acli": acli}.get)
+        self.assertEqual((only_acli.twg, only_acli.acli), ("", acli))
+        with self.assertRaisesRegex(
+            si.InstallError, "jira.twg_path 'twg' nor jira.acli_path 'acli'"
+        ):
+            si.resolve_tools(cfg, {"uv": "/bin/sh"}.get)
+
     def test_a_versioned_mise_install_becomes_its_shim(self):
         with tempfile.TemporaryDirectory() as d:
             mise = Path(d) / "mise"
@@ -308,6 +341,17 @@ class PlanTest(Home):
         self.assertIn(versioned, warning[0])
         self.assertIn('jira.acli_path = "acli"', warning[0])
 
+    def test_a_versioned_mise_twg_path_warns_only_when_twg_can_run(self):
+        self.cfg["jira"]["twg_path"] = (
+            "/Users/me/.local/share/mise/installs/twg/1.4.4/bin/twg"
+        )
+        for backend, warns in (("auto", True), ("twg", True), ("acli", False)):
+            with self.subTest(backend=backend):
+                self.cfg["jira"]["backend"] = backend
+                p = si.plan(self.cfg, home=self.home, tools=self.tools, uid=501)
+                warning = [n for n in p.notes if n.startswith("WARNING: jira.twg_path")]
+                self.assertEqual(bool(warning), warns)
+
     def test_a_plain_or_shim_acli_path_does_not_warn(self):
         for path in (
             "acli",
@@ -324,12 +368,6 @@ class PlanTest(Home):
         self.tools.uv = "uv"
         with self.assertRaisesRegex(si.InstallError, "absolute"):
             si.plan(self.cfg, home=self.home, tools=self.tools, uid=501)
-
-    def test_notes_say_the_url_is_local_only(self):
-        p = si.plan(self.cfg, home=self.home, tools=self.tools, uid=501)
-        self.assertIn(
-            "http://127.0.0.1:8765/ (localhost: opens only on this machine)", p.notes[0]
-        )
 
 
 class FakeRunner:
@@ -633,7 +671,7 @@ class StatusTest(Home):
         st = self.status(FakeRunner([("print", 0, LOADED, "")]))
         self.assertTrue(st.healthy(), st.problems)
         self.assertEqual((st.state, st.pid), ("running", "4242"))
-        self.assertEqual(st.url, "http://127.0.0.1:8765/")
+        self.assertEqual(st.url, "http://workstreams.localhost:8765/")
         self.assertEqual(
             si.doctor_line(st),
             "PASS  task-dashboard — loaded, pid 4242, last sync 4m ago",
@@ -903,7 +941,10 @@ class CliTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("not allowed with argument", proc.stderr)
 
-    def test_open_is_an_alias_of_url(self):
+    def test_open_prints_the_loopback_url(self):
+        # `open` is an alias of `url`, which
+        # test_status_and_url_use_the_agents_config covers in process; this is
+        # the one spawn, so it takes the alias and the real argv together.
         with tempfile.TemporaryDirectory() as d:
             cfg = Path(d) / "config.toml"
             cfg.write_text(
@@ -911,17 +952,7 @@ class CliTest(unittest.TestCase):
                 '[jira.fields]\nsprint = "a"\nflagged = "b"\n[server]\nport = 9003\n'
             )
             proc = self.run_cli("open", "--config", str(cfg))
-        self.assertEqual(proc.stdout.strip(), "http://127.0.0.1:9003/")
-
-    def test_url_prints_the_loopback_url(self):
-        with tempfile.TemporaryDirectory() as d:
-            cfg = Path(d) / "config.toml"
-            cfg.write_text(
-                '[jira]\nsite = "x.atlassian.net"\nboard_ids = []\n'
-                '[jira.fields]\nsprint = "a"\nflagged = "b"\n[server]\nport = 9001\n'
-            )
-            proc = self.run_cli("url", "--config", str(cfg))
-        self.assertEqual(proc.stdout.strip(), "http://127.0.0.1:9001/")
+        self.assertEqual(proc.stdout.strip(), "http://workstreams.localhost:9003/")
 
 
 class InstalledPathsTest(unittest.TestCase):
@@ -996,7 +1027,7 @@ class InstalledPathsTest(unittest.TestCase):
         ):
             rc = dashboard.main(["install", "--dry-run"])
         self.assertEqual(rc, 0, out)
-        self.assertIn("http://127.0.0.1:9004/", out[0])
+        self.assertIn("http://workstreams.localhost:9004/", out[0])
 
     def test_a_flag_or_env_var_still_wins(self):
         other = str((self.home / "other.toml").resolve())
@@ -1015,7 +1046,7 @@ class InstalledPathsTest(unittest.TestCase):
             "builtins.print", lambda *a, **k: buf.append(" ".join(map(str, a)))
         ):
             self.assertEqual(dashboard.main(["url"]), 0)
-        self.assertEqual(buf, ["http://127.0.0.1:9004/"])
+        self.assertEqual(buf, ["http://workstreams.localhost:9004/"])
         st = si.status(
             home=self.home,
             uid=501,
@@ -1025,7 +1056,7 @@ class InstalledPathsTest(unittest.TestCase):
             now=NOW,
             runner=FakeRunner([("print", 0, LOADED, "")]),
         )
-        self.assertEqual(st.url, "http://127.0.0.1:9004/")
+        self.assertEqual(st.url, "http://workstreams.localhost:9004/")
         self.assertIn(f"no DB at {self.db_file}", si.doctor_line(st))
 
     def install_cli(self, path_dirs, *argv):
@@ -1054,7 +1085,7 @@ class InstalledPathsTest(unittest.TestCase):
         (bindir / "uv").chmod(0o755)
         rc, out = self.install_cli([bindir], "--dry-run")
         self.assertEqual(rc, 0, out)
-        self.assertIn("http://127.0.0.1:9004/", out)
+        self.assertIn("http://workstreams.localhost:9004/", out)
         self.assertNotIn("acli", out)
         self.assertFalse(si.launcher_path(self.home).exists())
 
@@ -1082,14 +1113,14 @@ class InstalledPathsTest(unittest.TestCase):
         self.assertIn("uv is not on PATH", err)
         self.assertFalse(si.launcher_path(self.home).exists())
 
-    def test_install_refuses_without_acli_with_exit_2(self):
+    def test_install_refuses_without_a_jira_tool_with_exit_2(self):
         bindir = self.home / "uv-only"
         bindir.mkdir()
         (bindir / "uv").write_text("#!/bin/sh\n")
         (bindir / "uv").chmod(0o755)
         rc, err = self.install_cli([bindir])
         self.assertEqual(rc, 2)
-        self.assertIn("jira.acli_path 'acli' does not resolve", err)
+        self.assertIn("neither jira.twg_path 'twg' nor jira.acli_path 'acli'", err)
         self.assertFalse(si.launcher_path(self.home).exists())
 
     def test_uninstall_reports_the_agents_paths_and_refuses_off_macos(self):

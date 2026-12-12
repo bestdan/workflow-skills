@@ -6,9 +6,11 @@ real `gh pr list`, commit-status, rule-suite, comment and commit responses.
 """
 
 import contextlib
+import datetime as dt
 import importlib.util
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,7 +26,7 @@ _spec.loader.exec_module(audit)
 land = audit.land
 
 REPO = "acme/widgets"
-SINCE = "2026-11-01"
+SINCE = (dt.date.today() - dt.timedelta(days=7)).isoformat()
 POLICY_300 = """\
 auto:
   - "scripts/**"
@@ -74,6 +76,7 @@ class FakeGh:
     def __init__(self):
         self.prs = []
         self.statuses = {}  # head -> {context: state}
+        self.runs = {}  # head -> [check run]
         self.rules = []  # rule suites
         self.comments = {}  # pr -> [comment]
         self.commits = {}  # pr -> [commit]
@@ -100,6 +103,9 @@ class FakeGh:
                 ),
                 "",
             )
+        if endpoint.endswith("/check-runs"):
+            head = endpoint.split("/commits/")[1].split("/")[0]
+            return 0, json.dumps([{"check_runs": self.runs.get(head, [])}]), ""
         if "rule-suites" in endpoint:
             return 0, json.dumps([self.rules]), ""
         if "/commits/" in endpoint:  # one commit's message, read with --jq
@@ -238,7 +244,7 @@ class ReviewTests(Base):
 
     def write_suites(self, data):
         d = tempfile.mkdtemp()
-        self.addCleanup(__import__("shutil").rmtree, d)
+        self.addCleanup(shutil.rmtree, d)
         path = Path(d) / "suites.json"
         path.write_text(json.dumps(data))
         return str(path)
@@ -368,6 +374,39 @@ class ShadowTests(Base):
         self.assertNotIn("follow-up #14", text)  # cites #100, not #10
         self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=1/30")
 
+    def test_only_a_citation_that_links_the_pr_is_a_follow_up(self):
+        landed = pr(10, "2026-11-02T10:00:00Z")
+        cites = [
+            ("fix(scripts): a", "Fixes #10.", "fix"),
+            ("fix(scripts): b", "Follow-up to #10: the wording.", "fix"),
+            ("fix(scripts): c", "A regression from #10.", "fix"),
+            ("fix(scripts): d", f"Reverts {REPO}#10", "fix"),
+            ("fix(scripts): n", "Undo #10.", "fix"),
+            ("revert: tidy", "See #10.", "fix"),
+            ("fix(scripts): g", "Fixing #10's wording.", "fix"),
+            ("fix(scripts): h", "Rolls back #10.", "fix"),
+            ("fix(scripts): i", "A fix for #10.", "fix"),
+            ("fix(scripts): j", "Undoes #10.", "fix"),
+            ("fix(scripts): e", "Same approach as #10.", "mention"),
+            ("fix(scripts): f", "See #10 for background.", "mention"),
+            ("fix(scripts): k", "Fixes #11. Same approach as #10.", "mention"),
+            ("fix(scripts): l", f"Same approach as {REPO}#10.", "mention"),
+            ("fix(scripts): m", "Fixes other/repo#10.", None),
+            ("fix(scripts): o", "Fixes #9, #10.", "mention"),
+            ("fix(scripts): p", "Revert of #10.", "mention"),
+        ]
+        for title, body, want in cites:
+            with self.subTest(body):
+                self.fake.prs = [
+                    landed,
+                    pr(11, "2026-11-03T10:00:00Z", title=title, body=body),
+                ]
+                self.fake.comments = {10: [lander_comment("yes", sha(10), [])]}
+                _, lines = self.run_audit("--mode", "shadow")
+                text = "\n".join(lines)
+                self.assertEqual("    follow-up #11" in text, want == "fix", text)
+                self.assertEqual("    mention #11" in text, want == "mention", text)
+
     def test_a_judged_head_missing_from_the_commits_is_said_and_still_counted(self):
         self.fake.prs = [pr(40, "2026-11-02T10:00:00Z")]
         self.fake.comments = {40: [lander_comment("yes", "b" * 40, ["checks green"])]}
@@ -386,6 +425,83 @@ class ShadowTests(Base):
             ]
         }
         code, lines = self.run_audit("--mode", "shadow")
+        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+
+    def test_posted_holds_that_shadow_assumes_away_or_ci_has_since_settled(self):
+        off = "tier human: AGENT_LAND=off: agent landing is switched off"
+        pending = "check `gate` is pending"
+        passed = {"name": "gate", "status": "completed", "conclusion": "success"}
+        failed = {"name": "gate", "status": "completed", "conclusion": "failure"}
+        late = {"name": "late", "status": "completed", "conclusion": "failure"}
+        late_ok = {"name": "late", "status": "completed", "conclusion": "success"}
+        rows = [
+            ("only AGENT_LAND", [off], [], {}, 1),
+            ("pending check since passed", [off, pending], [passed], {}, 1),
+            ("pending check since failed", [off, pending], [failed], {}, 0),
+            ("pending check no longer reports", [off, pending], [], {}, 0),
+            (
+                "pending status since passed",
+                [off, pending],
+                [],
+                {"gate": "success"},
+                1,
+            ),
+            ("pending status since failed", [off, pending], [], {"gate": "failure"}, 0),
+            ("a check created after the comment, failing", [off], [late], {}, 0),
+            (
+                "a late check failing beside a settled pending one",
+                [off, pending],
+                [passed, late],
+                {},
+                0,
+            ),
+            ("a late status failing", [off], [], {"late": "failure"}, 0),
+            ("a late check that passed", [off], [late_ok], {}, 1),
+            (
+                "a real tier hold beside AGENT_LAND",
+                [off, "tier human: README.md matches no auto glob"],
+                [],
+                {},
+                0,
+            ),
+            (
+                "a failed check whose name contains AGENT_LAND",
+                [off, "check `AGENT_LAND-lint` is failure"],
+                [],
+                {},
+                0,
+            ),
+            ("a no with no parsed reasons", [], [], {}, 0),
+        ]
+        for label, reasons, runs, statuses, want in rows:
+            with self.subTest(label):
+                self.fake.prs = [pr(60, "2026-11-02T10:00:00Z")]
+                self.fake.comments = {60: [lander_comment("no", sha(60), reasons)]}
+                self.fake.commits = {60: [{"sha": sha(60), "commit": {"message": "x"}}]}
+                self.fake.runs = {sha(60): runs}
+                self.fake.statuses = {sha(60): statuses}
+                _, lines = self.run_audit("--mode", "shadow")
+                self.assertEqual(
+                    lines[-1], f"AUDIT: shadow shadowed=1 would-land={want}/30"
+                )
+
+    def test_a_yes_verdict_is_held_by_a_check_that_failed_after_it(self):
+        self.fake.prs = [pr(61, "2026-11-02T10:00:00Z")]
+        self.fake.comments = {61: [lander_comment("yes", sha(61), [])]}
+        self.fake.runs = {
+            sha(61): [{"name": "late", "status": "completed", "conclusion": "failure"}]
+        }
+        _, lines = self.run_audit("--mode", "shadow")
+        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+
+    def test_unreadable_checks_on_a_pending_hold_are_unknown(self):
+        self.fake.prs = [pr(60, "2026-11-02T10:00:00Z")]
+        self.fake.comments = {
+            60: [lander_comment("no", sha(60), ["check `gate` is pending"])]
+        }
+        self.fake.fail = {"check-runs"}
+        _, lines = self.run_audit("--mode", "shadow")
+        self.assertIn("#60 unknown  cannot re-read checks:", lines[0])
         self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
 
     def _sized_pr(self):
@@ -444,6 +560,51 @@ class ShadowTests(Base):
         _, lines = self.run_with_policy(POLICY_400)
         self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
 
+    def test_policy_does_not_override_a_late_failing_check(self):
+        self._sized_pr()
+        self.fake.runs = {
+            sha(30): [{"name": "late", "status": "completed", "conclusion": "failure"}]
+        }
+        _, lines = self.run_with_policy(POLICY_400)
+        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+
+    def test_a_hold_only_for_being_a_draft_counts(self):
+        self.fake.prs = [pr(60, "2026-11-02T10:00:00Z")]
+        self.fake.comments = {60: [lander_comment("no", sha(60), ["PR is a draft"])]}
+        self.fake.commits = {60: [{"sha": sha(60), "commit": {"message": "x"}}]}
+        _, lines = self.run_audit("--mode", "shadow")
+        self.assertIn("#60 would-land (held only as a draft)", "\n".join(lines))
+        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=1/30")
+
+    def test_a_draft_hold_beside_another_hold_does_not_count(self):
+        self.fake.prs = [pr(61, "2026-11-02T10:00:00Z")]
+        self.fake.comments = {
+            61: [
+                lander_comment(
+                    "no",
+                    sha(61),
+                    ["PR is a draft", "no co-review evidence for head aaaaaaa"],
+                )
+            ]
+        }
+        _, lines = self.run_audit("--mode", "shadow")
+        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+
+    def test_a_draft_hold_is_ignored_under_a_policy(self):
+        self._sized_pr()
+        self.fake.comments[30] = [
+            lander_comment(
+                "no",
+                sha(30),
+                [
+                    "PR is a draft",
+                    "tier human: size 350 changed lines over size_cap 300",
+                ],
+            )
+        ]
+        _, lines = self.run_with_policy(POLICY_400)
+        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=1/30")
+
 
 LANDED_MESSAGE = (
     "fix(scripts): tidy (#50)\n\nLanded-by: land-pr.sh\nCo-review-head: abc\n"
@@ -479,6 +640,23 @@ class LandedTests(Base):
             lines[-1], "AUDIT: landed landed=2 followed-up=1 unlabeled=1 unknown=0"
         )
 
+    def test_a_mention_is_listed_but_not_a_follow_up(self):
+        mention = pr(
+            57,
+            "2026-11-03T10:00:00Z",
+            title="fix(scripts): other",
+            body="Same approach as #50.",
+        )
+        self.fake.prs = [pr(50, "2026-11-02T10:00:00Z"), mention]
+        self.fake.messages = {sha(1050): LANDED_MESSAGE}
+        _, lines = self.run_audit("--mode", "landed")
+        text = "\n".join(lines)
+        self.assertIn("    mention #57", text)
+        self.assertNotIn("follow-up #57", text)
+        self.assertEqual(
+            lines[-1], "AUDIT: landed landed=1 followed-up=0 unlabeled=1 unknown=0"
+        )
+
     def test_a_trailer_quoted_mid_line_is_not_a_landing(self):
         self.fake.prs = [pr(55, "2026-11-02T10:00:00Z")]
         self.fake.messages = {
@@ -496,6 +674,198 @@ class LandedTests(Base):
         self.assertEqual(code, 0)
         self.assertIn("#56 unknown", lines[0])
         self.assertTrue(lines[-1].endswith("unknown=1"))
+
+
+class BackfillTests(Base):
+    def run_backfill(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False) as fh:
+            fh.write(POLICY_300)
+        self.addCleanup(Path(fh.name).unlink)
+        return self.run_audit("--mode", "backfill", "--policy", fh.name)
+
+    def test_each_verdict_after_the_fact(self):
+        green = {"name": "gate", "status": "completed", "conclusion": "success"}
+        red = {"name": "gate", "status": "completed", "conclusion": "failure"}
+        first, head = sha(71), sha(72)
+
+        def commit(s, message):
+            return {"sha": s, "commit": {"message": message}}
+
+        rows = [
+            # (label, path, head co-review, head run, commits, follow-up,
+            #  unreadable endpoint, summary, a line the output must carry)
+            (
+                "clean",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(head, "fix: tidy")],
+                False,
+                None,
+                "clean=1 owner-call=0 unknown=0 would-land=1/30",
+                "#70 clean",
+            ),
+            (
+                "a round's commit with a Co-review: body line is still clean",
+                "scripts/a.py",
+                "success",
+                green,
+                [
+                    commit(first, "fix: tidy"),
+                    commit(head, "fix: keep it a bool\n\nCo-review: it held a path."),
+                ],
+                False,
+                None,
+                "clean=1 owner-call=0 unknown=0 would-land=1/30",
+                "#70 clean",
+            ),
+            (
+                "an Apply co-review fixes commit is still clean",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(first, "fix: tidy"), commit(head, "Apply co-review fixes")],
+                False,
+                None,
+                "clean=1 owner-call=0 unknown=0 would-land=1/30",
+                "#70 clean",
+            ),
+            (
+                "a co-review scope alone is an owner call",
+                "scripts/a.py",
+                "success",
+                green,
+                [
+                    commit(first, "fix: tidy"),
+                    commit(head, "fix(co-review): drop the gate"),
+                ],
+                False,
+                None,
+                "clean=0 owner-call=1 unknown=0 would-land=0/30",
+                f"    after review passed: {head[:7]} fix(co-review): drop the gate",
+            ),
+            (
+                "any other commit after review passed is an owner call",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(first, "fix: tidy"), commit(head, "reword the error")],
+                False,
+                None,
+                "clean=0 owner-call=1 unknown=0 would-land=0/30",
+                f"    after review passed: {head[:7]} reword the error",
+            ),
+            (
+                "a follow-up fix is an owner call",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(head, "fix: tidy")],
+                True,
+                None,
+                "clean=0 owner-call=1 unknown=0 would-land=0/30",
+                "    follow-up #80: fix(scripts): undo",
+            ),
+            (
+                "a fix that only mentions it is clean, and listed",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(head, "fix: tidy")],
+                "Same approach as #70.",
+                None,
+                "clean=1 owner-call=0 unknown=0 would-land=1/30",
+                "    mention #80 merged 2026-11-04: fix(scripts): undo"
+                " (cites it without saying it fixes or reverts it; not counted)",
+            ),
+            (
+                "no co-review success on the merged head",
+                "scripts/a.py",
+                "pending",
+                green,
+                [commit(head, "fix: tidy")],
+                False,
+                None,
+                "clean=0 owner-call=0 unknown=0 would-land=0/30",
+                "1 ineligible: no co-review success on the merged head",
+            ),
+            (
+                "a red check on the merged head",
+                "scripts/a.py",
+                "success",
+                red,
+                [commit(head, "fix: tidy")],
+                False,
+                None,
+                "clean=0 owner-call=0 unknown=0 would-land=0/30",
+                "1 ineligible: checks on the merged head not green",
+            ),
+            (
+                "not auto under the policy",
+                "skills/x/SKILL.md",
+                "success",
+                green,
+                [commit(head, "fix: tidy")],
+                False,
+                None,
+                "clean=0 owner-call=0 unknown=0 would-land=0/30",
+                "1 ineligible: not auto",
+            ),
+            (
+                "an unreadable read is unknown, not a crash",
+                "scripts/a.py",
+                "success",
+                green,
+                [commit(head, "fix: tidy")],
+                False,
+                "/commits",
+                "clean=0 owner-call=0 unknown=1 would-land=0/30",
+                "#70 unknown",
+            ),
+        ]
+        for label, path, review, run, commits, follow, bad, summary, line in rows:
+            with self.subTest(label):
+                self.fake.prs = [pr(70, "2026-11-02T10:00:00Z", head=head)]
+                if follow:
+                    self.fake.prs.append(
+                        pr(
+                            80,
+                            "2026-11-04T10:00:00Z",
+                            title="fix(scripts): undo",
+                            body=follow if isinstance(follow, str) else "Fixes #70.",
+                        )
+                    )
+                self.fake.files = {
+                    70: [
+                        {
+                            "filename": path,
+                            "additions": 5,
+                            "deletions": 0,
+                            "status": "modified",
+                        }
+                    ],
+                    80: [
+                        {
+                            "filename": "scripts/a.py",
+                            "additions": 1,
+                            "deletions": 0,
+                            "status": "modified",
+                        }
+                    ],
+                }
+                self.fake.statuses = {
+                    first: {"co-review": "success"},
+                    head: {"co-review": review},
+                }
+                self.fake.runs = {head: [run]}
+                self.fake.commits = {70: commits}
+                self.fake.fail = {bad} if bad else set()
+                _, lines = self.run_backfill()
+                self.assertEqual(lines[-1], f"AUDIT: backfill {summary}")
+                if line.startswith("#70 "):
+                    self.assertTrue(lines[0].startswith(line), lines)
+                else:
+                    self.assertIn(line, lines)
 
 
 class UsageTests(Base):
@@ -525,6 +895,7 @@ class UsageTests(Base):
                 "/nonexistent/x.json",
             ],
             ["--repo", "widgets", "--since", SINCE, "--mode", "review"],
+            ["--repo", REPO, "--since", SINCE, "--mode", "backfill"],
         ):
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as cm:

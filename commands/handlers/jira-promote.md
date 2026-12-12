@@ -8,9 +8,9 @@ user-invocable: false
 
 Invoked from `/promote-tasks` when `handler: jira` is configured. Scores the project's **new, un-scored** issues against the same confidence check the file path uses, then applies the kanban transitions by **status**: HIGH → transition to `ready_status` (the jira analogue of moving to `Todo`/`auto-eligible`); LOW → transition to `refinement_status` and leave a comment naming the failed check. Both target statuses are taken from config when set, or resolved dynamically and prompted for when unset (step 3a).
 
-**Shared reference:** the Atlassian MCP preflight is `commands/handlers/jira.md` step 1; the `ready_status`/`refinement_status` config keys are defined in `commands/handlers/jira-config.md`; the field-mapped confidence gate is `commands/handlers/linear-promote.md` step 6, read here against the Jira issue rather than Linear fields.
+**Shared reference:** the preflight and backend resolution are `commands/handlers/jira.md` step 1; the `ready_status`/`refinement_status` config keys are defined in `commands/handlers/jira-config.md`; the field-mapped confidence gate is `commands/handlers/linear-promote.md` step 6, read here against the Jira issue rather than Linear fields.
 
-> **MCP namespace.** `<atlassian-mcp>__` is `mcp__claude_ai_Atlassian__` or `mcp__atlassian__` depending on the install (see `jira-config.md`) — substitute the prefix loaded in your session. Tool names after the prefix (`getAccessibleAtlassianResources`, `searchJiraIssuesUsingJql`, `getTransitionsForJiraIssue`, `transitionJiraIssue`, `addCommentToJiraIssue`) are identical across installs.
+> **MCP namespace.** `<atlassian-mcp>__` is `mcp__claude_ai_Atlassian__` or `mcp__atlassian__` depending on the install (see `jira-config.md`) — substitute the prefix loaded in your session. Tool names after the prefix (`getAccessibleAtlassianResources`, `searchJiraIssuesUsingJql`, `getTransitionsForJiraIssue`, `transitionJiraIssue`, `addCommentToJiraIssue`) are identical across installs. On the `twg` backend, make each call with the command `jira-twg.md` maps it to.
 
 > **Target statuses: configured or resolved-and-prompted.** `ready_status` and `refinement_status` are both **target status names**, and both are **optional**. When set in config they are used two ways: as a **status name** in the step-3 candidate query (`status != "<ready_status>"`), and — because `transitionJiraIssue` takes a transition **id**, not a status name — resolved to a transition id at apply time (step 5) by matching the configured name against the issue's available transitions. When **unset**, step 3a resolves the project's reachable statuses **dynamically** (from a candidate's available transitions) and prompts the user to pick via `AskUserQuestion`, so no status id or name is ever hard-coded on either path. The step-3 `status !=` filter matches on status name; if a site's transition name differs from its target status name the step-5 lookup still resolves correctly (it matches the transition's target status `to.name`), and the step-3 dedup backstop covers the query-filter edge regardless.
 
@@ -20,7 +20,7 @@ Invoked from `/promote-tasks` when `handler: jira` is configured. Scores the pro
 
 ### 1. Preflight
 
-Run the Atlassian MCP preflight exactly as `commands/handlers/jira.md` step 1: call `<atlassian-mcp>__getAccessibleAtlassianResources` (no args) and confirm a resource whose `url` matches `https://<jira.site>`. On either failure, **stop** with the same messages ("Jira handler needs the Atlassian MCP. Install/connect it in Claude Code settings, then re-run." / "Configured Jira site `<site>` is not in your accessible Atlassian resources."). Do not fall back to another handler.
+Run the preflight in `commands/handlers/jira.md` step 1, which resolves the backend (`twg` or the Atlassian MCP) per `jira-config.md` → "Backend" and stops with its messages on failure. Do not fall back to another handler.
 
 ### 2. Resolve config (optional keys)
 
@@ -94,14 +94,20 @@ For each candidate, run the **confidence check** from `skills/task/SKILL.md` —
 
 **This path backfills neither field, and that is a declared property, not an omission.** `commands/handlers/task-fill.md` defines the shared backfill and carries a **`jira` adapter** saying why jira opts out of both halves: there is no estimate field to write (story points, when a project exposes them, are a per-project custom field this handler does not resolve), and `priority`, though native and read, has site-configured scheme names that the symbolic vocabulary has no fixed encoding for without a config key this handler does not yet have. Size therefore folds into the scope judgment below, and priority is read as found.
 
-**HIGH (→ promote)** requires ALL of:
+**HIGH (→ promote)** requires the named conditions of the **Confidence check** in `skills/task/SKILL.md` — `has_acceptance_criteria`, `no_open_questions_or_tbd` and `scope_fits` — with their reason strings, read against this mapping:
 
-- `fields.summary` present and non-empty.
-- `fields.description` contains acceptance-style content — a `## Acceptance Criteria` section (or an equivalent concrete, checkable outcome). A bare summary or an "investigate X" description fails with `description missing acceptance criteria`.
-- `fields.description` has no unresolved `## Open Questions` / `## TBD` content (an empty heading is fine) → otherwise `unresolved open questions`.
-- **Scope fits one PR (~size 5), judgment not keywords.** Weigh the description's breadth against ~300 lines / ~5 files (see **Task size** in `skills/task/SKILL.md`); a story-points custom field, if the project exposes one, is a hint. If the scope clearly exceeds size `5`, score LOW with reason `scope exceeds size 5 — split into sub-issues`. The `break-down-task` skill (`skills/break-down-task/SKILL.md`) performs that split.
+- `fields.summary` present and non-empty (the `required_fields_present` analogue).
+- The description is `fields.description`. An equivalent concrete, checkable outcome also satisfies `has_acceptance_criteria`; a bare summary or an "investigate X" description does not.
+- `scope_fits` weighs the description's breadth; a story-points custom field, if the project exposes one, is a hint.
 
-**LOW** if any HIGH condition fails. Record the first failed check as the reason (e.g. `description missing acceptance criteria`, `unresolved open questions`).
+**LOW** if any HIGH condition fails. Do not write the reason yourself: pass the failed check names, with the summary check as `required_fields_present`, to the helper and record what it prints, verbatim. Jira has no estimate field, so precedence keys off your scope judgment: when `scope_fits` failed because the work is larger than size `5`, pass the size that judgment reached as `--estimate` and the split reason wins, as on the other paths. Otherwise omit it and the table's order decides. The flag is the only size the helper can see on this path, so leaving it off an oversized issue that also failed an earlier check records that check's reason instead of the split reason.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/promote-reason.py" \
+  [--estimate <n>] <failed check> [<failed check> …]
+```
+
+A gloss of your own goes in the step 5 comment, never in the reason. Same `$CLAUDE_PLUGIN_ROOT` fallback as the other assets: Glob `**/handlers/assets/promote-reason.py`.
 
 **Forecast the tier, then confirm the Intent,** for each candidate still HIGH, as `skills/task/references/intent-confirmation.md` says. The paths come from the description; an issue has no `related_files`. A `human` issue the confirmer does not confirm at or above `consult_bar` turns LOW, with reason `intent not confirmed: <crux>`. What the step 5 comment records is the reference's "Where things are recorded". If a relative path doesn't resolve, Glob `**/skills/task/references/intent-confirmation.md`.
 
@@ -175,7 +181,7 @@ Promoted 4 of 6 candidates:
     - PLAT-145  Bump eslint config
     - PLAT-148  Remove stale alias
   needs_refinement (1):
-    - PLAT-151  Restructure auth module  (scope exceeds size 5 — split into sub-issues)
+    - PLAT-151  Restructure auth module  (scope exceeds size 5 — split into sub-tasks)
   skipped (2, already scored):
     - PLAT-109
     - PLAT-110

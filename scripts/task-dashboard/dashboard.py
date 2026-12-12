@@ -202,6 +202,24 @@ def build_parser(
         help="now only: the mode, as the page's ?mode= (default: the saved"
         " mode, else ship)",
     )
+    view_p.add_argument(
+        "--initiative",
+        help="initiatives only: the initiative's key, as the page's ?theme="
+        " (default: the one with the most open epic tasks)",
+    )
+    view_p.add_argument(
+        "--theme",
+        help="workstreams only: a theme's key (repo:<owner>/<name>, or"
+        " linear:initiative:<id> for a Linear initiative, linear:none for Linear"
+        " projects in none), as the page's ?theme=; lists its"
+        " works' blocking graphs",
+    )
+    view_p.add_argument(
+        "--work",
+        help="workstreams only: a workstream id (ms:<owner>/<name>#<n>,"
+        " design:<owner>/<name>/<path> or linear:<id>), as the page's ?work=;"
+        " lists its blocking graph",
+    )
     _paths(view_p)
     scopes_p = sub.add_parser(
         "scopes",
@@ -638,7 +656,16 @@ def cmd_view(args: argparse.Namespace) -> int:
     try:
         inc = agent_view.resolve_include(conn, cfg, args.name, args.include)
         doc = agent_view.build(
-            conn, cfg, args.name, _now(), inc, args.all, mode=args.mode
+            conn,
+            cfg,
+            args.name,
+            _now(),
+            inc,
+            args.all,
+            mode=args.mode,
+            initiative=args.initiative,
+            theme=args.theme,
+            work=args.work,
         )
     except (agent_view.ViewError, include.IncludeError, fleet_now.ModeError) as exc:
         print(f"task-dashboard: {exc}", file=sys.stderr)
@@ -1143,7 +1170,7 @@ def cmd_url(args: argparse.Namespace) -> int:
     except config.ConfigError as exc:
         print(f"task-dashboard: {exc}", file=sys.stderr)
         return 2
-    print(server_install.url(cfg["server"]["port"]))
+    print(server_install.link(cfg))
     return 0
 
 

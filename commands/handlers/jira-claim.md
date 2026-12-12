@@ -6,11 +6,11 @@ user-invocable: false
 
 # jira handler — /do-tasks execute flow
 
-Invoked from `/do-tasks` (section 5, "jira path") when `handler: jira` is configured. This file holds the full jira claim/execute flow, run in the current session over the Atlassian MCP: **find candidates** (read-only), **pre-flight in-flight check** (read-only), **judge feasibility** (read-only), **claim the issue** (mutating, before work starts), **branch + execute**, **PR**, and **move to review on PR open** (mutating, after the PR is opened). A separate **bail** phase runs when work proves infeasible mid-execution. It mirrors the tracker flow in `commands/handlers/linear-claim.md`, over the Atlassian MCP instead of the Linear MCP — the same way `gh-issue-claim.md` mirrors it over the `gh` CLI.
+Invoked from `/do-tasks` (section 5, "jira path") when `handler: jira` is configured. This file holds the full jira claim/execute flow, run in the current session over the backend `jira.md` step 1 resolves (`twg` or the Atlassian MCP): **find candidates** (read-only), **pre-flight in-flight check** (read-only), **judge feasibility** (read-only), **claim the issue** (mutating, before work starts), **branch + execute**, **PR**, and **move to review on PR open** (mutating, after the PR is opened). A separate **bail** phase runs when work proves infeasible mid-execution. It mirrors the tracker flow in `commands/handlers/linear-claim.md`, over Jira instead of the Linear MCP — the same way `gh-issue-claim.md` mirrors it over the `gh` CLI.
 
-**Shared reference:** the Atlassian MCP preflight is `commands/handlers/jira.md` step 1; the `ready_status` config key (the jira analogue of the Linear `Todo`/`unstarted` ready lane) is defined in `commands/handlers/jira-config.md`; `commands/handlers/linear-claim.md` is the structural template. The claim is decided by the Jira **assignee** field, not by a GitHub ref: the state of a Jira claim lives in Jira, so a `task/<KEY>` branch that outlived its work cannot hold the ticket. `commands/handlers/claim-lock.md` is the gh-issue handler's ref lock and is **not** used here — "Claim the issue" names the race that costs, and why it is accepted.
+**Shared reference:** the preflight and backend resolution are `commands/handlers/jira.md` step 1; the `ready_status` config key (the jira analogue of the Linear `Todo`/`unstarted` ready lane) is defined in `commands/handlers/jira-config.md`; `commands/handlers/linear-claim.md` is the structural template. The claim is decided by the Jira **assignee** field, not by a GitHub ref: the state of a Jira claim lives in Jira, so a `task/<KEY>` branch that outlived its work cannot hold the ticket. `commands/handlers/claim-lock.md` is the gh-issue handler's ref lock and is **not** used here — "Claim the issue" names the race that costs, and why it is accepted.
 
-> **MCP namespace.** `<atlassian-mcp>__` is `mcp__claude_ai_Atlassian__` or `mcp__atlassian__` depending on the install (see `jira-config.md`) — substitute the prefix loaded in your session. Tool names after the prefix (`getAccessibleAtlassianResources`, `searchJiraIssuesUsingJql`, `getJiraIssue`, `editJiraIssue`, `atlassianUserInfo`, `getTransitionsForJiraIssue`, `transitionJiraIssue`, `addCommentToJiraIssue`) are identical across installs.
+> **MCP namespace.** `<atlassian-mcp>__` is `mcp__claude_ai_Atlassian__` or `mcp__atlassian__` depending on the install (see `jira-config.md`) — substitute the prefix loaded in your session. Tool names after the prefix (`getAccessibleAtlassianResources`, `searchJiraIssuesUsingJql`, `getJiraIssue`, `editJiraIssue`, `atlassianUserInfo`, `getTransitionsForJiraIssue`, `transitionJiraIssue`, `addCommentToJiraIssue`) are identical across installs. On the `twg` backend, make each call with the command `jira-twg.md` maps it to.
 
 > **Scope.** This flow now carries the same `--claim-only`/`--no-claim` split and pre-claim WIP gate that `linear-claim.md` and `gh-issue-claim.md` do — see "Modes: atomic vs. claim/execute split" and "Pre-claim WIP gate" below. `/do-tasks` claims and executes atomically by default; the two flags split that into composable steps.
 
@@ -123,7 +123,7 @@ nothing and report the WIP-limit decline).
 
 ## Find candidates
 
-1. **Preflight.** Run the Atlassian MCP preflight exactly as `commands/handlers/jira.md` step 1: call `<atlassian-mcp>__getAccessibleAtlassianResources` (no args) and confirm a resource whose `url` matches `https://<jira.site>`. On either failure, **stop** with the same messages ("Jira handler needs the Atlassian MCP. Install/connect it in Claude Code settings, then re-run." / "Configured Jira site `<site>` is not in your accessible Atlassian resources."). Do not fall back to another handler. Also confirm `gh auth status`, a clean working tree, and fetch the base branch.
+1. **Preflight.** Run the preflight in `commands/handlers/jira.md` step 1, which resolves the backend (`twg` or the Atlassian MCP) per `jira-config.md` → "Backend" and stops with its messages on failure. Do not fall back to another handler. Also confirm `gh auth status`, a clean working tree, and fetch the base branch.
 
 2. **Query.** Call `<atlassian-mcp>__searchJiraIssuesUsingJql` with:
    - `cloudId`: `<jira.site>`
@@ -145,13 +145,13 @@ The **assignee** gate on a direct key admits two values, not one: empty, or **th
 
 Runs on the candidate **before "Judge feasibility" and "Claim the issue"**, on every claiming path (single, direct `<KEY>`, and `--claim-only`). The same cheap, high-value guard as `linear-claim.md`'s pre-flight: catch an issue whose work is already published, or that cannot be branched cleanly, before spending the full issue-description read and feasibility judgment. If **any** check trips, **do not judge, do not claim, and do not build** — skip and report.
 
-1. **Open PR by key.** The execute path titles PRs `<type>(scope): <description> [<KEY>]`, so an open PR carrying the key is an in-flight build:
+1. **Open PR by key.** An open PR whose title carries the key — the execute path's `… [<KEY>]`, or a hand-opened `… (<KEY>)` — is an in-flight build:
 
    ```bash
-   gh pr list --state open --search "[<KEY>] in:title" --json number,url,title
+   python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-pr-resolve.py" title-prs --identifier "<KEY>"
    ```
 
-   GitHub search tokenizes on punctuation, so `[PROJ-45]` searches the tokens `PROJ` and `45` and can over-match. Before skipping, confirm a returned PR's `title` actually contains the literal `[<KEY>]` token — only then **skip** with `Skipped <KEY>: open PR already exists (<url>)`. (The `task/<KEY>` branch check in step 2 is exact and needs no post-filter.)
+   The helper runs the search and its whole-token title post-filter, the same one `linear-claim.md` uses; do not run the `gh pr list` search yourself. Exit `0` → **skip** with `Skipped <KEY>: open PR already exists (<url>)`, using a printed `<number> <url>`. Exit `1` → no such PR, continue. Exit `4` → the search failed, which is **not** a free issue: stop and report the probe as unusable. Exit `2` → the helper could not run the check (a missing file, a usage error, or an installed helper that predates `title-prs`): stop and report its stderr. (The `task/<KEY>` branch check in step 2 is exact and needs no post-filter.)
 
 2. **Stale work branch.** The work branch is the handler's deterministic `task/<KEY>` (Jira publishes no branch of its own), and "Branch + execute" creates it fresh from base. A branch of that name that already exists — locally or on origin — with no open PR (step 1 caught that case) is **not** a claim: the claim lives in the assignee field, and this issue was admitted as unassigned (or, on a direct key, as this caller's own). It is a leftover from an earlier attempt, typically one whose PR was closed unmerged, and it would make the branch step fail. Find it now rather than after claiming:
 
@@ -297,7 +297,15 @@ If readiness fails, leave the issue In Progress and report a pending human hand-
 Transition the issue to an In-Review status if the workflow has one; otherwise leave
 it In Progress.
 
-1. **Resolve the transition.** Call `getTransitionsForJiraIssue` (`cloudId`, `issueIdOrKey: <KEY>`). Look for a transition whose target status is still in the `indeterminate` category and whose `to.name` (case-insensitive) is `In Review` (or `Review`). If found, capture its id; if none exists, **skip the transition** — the issue stays In Progress, and the open PR plus the PR-URL comment are the review signal. Never pick a `done`-category transition here, regardless of how done the work feels.
+1. **Resolve the transition.** Call `getTransitionsForJiraIssue` (`cloudId`, `issueIdOrKey: <KEY>`), write the response to a file, and let the helper pick an `indeterminate`-category transition named exactly `In Review` or `Review`:
+
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/jira-resolve-transition.py" \
+     --category indeterminate --prefer '^(in review|review)$' --require-prefer \
+     < <transitions-response.json>
+   ```
+
+   On success it prints `<id>\t<to.name>` — capture the id. On exit 2 (`NONE` or `AMBIGUOUS`), **skip the transition**: the issue stays In Progress, and the open PR plus the PR-URL comment are the review signal. The helper never returns a `done`-category transition here.
 
 2. **Transition** (only if step 1 found one):
 
@@ -328,14 +336,14 @@ and name the new branch in the bail comment so a human can find the work. **Rena
 never `git branch -D` it**: the stash holds only uncommitted changes, so a delete loses
 any committed work, and once the remote copy is gone the reflog is the only one left.
 Touch either branch **only** if this session created it; a branch that existed before
-this run is someone else's to clear. Then, over the Atlassian MCP — first re-reading the
+this run is someone else's to clear. Then, over the resolved backend — first re-reading the
 issue (`getJiraIssue`, `fields: ["assignee", "status"]`). If the assignee is no longer your
 `account_id`, or the status has left the `indeterminate` (In Progress) category, someone
 took or moved the issue during the build: skip steps 1 and 2, which would clobber their
 claim, and say so in the step-3 comment.
 
 1. **Unassign** — `editJiraIssue` (`cloudId`, `issueIdOrKey: <KEY>`, `fields: { "assignee": null }`).
-2. **Transition back** to `ready_status` (resolve its transition id via `getTransitionsForJiraIssue`, matching `to.name == <ready_status>`) so the issue returns to the lane it came from. If a `human-approval-requested` label is configured on the board, re-read the issue's current labels (`getJiraIssue`, `fields: ["labels"]`), append `human-approval-requested` to that list, and write the combined list back via `editJiraIssue` (`fields: { "labels": [<existing…>, "human-approval-requested"] }`) so a human knows to look — `editJiraIssue` **replaces** the whole label set, so omitting the existing labels would drop them. Otherwise the comment below carries that signal.
+2. **Transition back** to `ready_status` so the issue returns to the lane it came from: fetch `getTransitionsForJiraIssue`, write the response to a file, and resolve the id with `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/jira-resolve-transition.py" --exact "<ready_status>" < <transitions-response.json>`. On exit 2 (`NONE` or `AMBIGUOUS`), do not guess: leave the status as it is and name the problem in the step-3 comment. If a `human-approval-requested` label is configured on the board, re-read the issue's current labels (`getJiraIssue`, `fields: ["labels"]`), append `human-approval-requested` to that list, and write the combined list back via `editJiraIssue` (`fields: { "labels": [<existing…>, "human-approval-requested"] }`) so a human knows to look — `editJiraIssue` **replaces** the whole label set, so omitting the existing labels would drop them. Otherwise the comment below carries that signal.
 3. **Comment** the bail reason via `addCommentToJiraIssue` (`commentBody: "Bailed by /do-tasks: <what was tried, what tripped the bail>"`).
 
 Stop — do not auto-pick another candidate after a bail; a human should look before more work is auto-claimed.

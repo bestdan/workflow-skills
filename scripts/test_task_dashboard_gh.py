@@ -283,10 +283,11 @@ class ErrorTests(unittest.TestCase):
             gh.ci_state("u", runner)
 
     def test_other_failure_is_not_auth(self):
-        runner = FakeRunner([(1, "", "HTTP 502: Bad Gateway")])
+        runner = FakeRunner([(1, "", "HTTP 404: Not Found")])
         with self.assertRaises(gh.GhError) as cm:
             gh.search_prs("q", runner)
         self.assertNotIsInstance(cm.exception, gh.AuthError)
+        self.assertEqual(len(runner.calls), 1)
 
     def test_non_json(self):
         with self.assertRaises(gh.GhError):
@@ -296,6 +297,82 @@ class ErrorTests(unittest.TestCase):
         rc, _, err = gh.run(["sleep", "5"], timeout=0.1)
         self.assertEqual(rc, 124)
         self.assertIn("timed out", err)
+
+
+BAD_GATEWAY = (1, "", "gh: HTTP 502: Bad Gateway")
+TRUNCATED = (1, "", "unexpected end of JSON input")
+
+
+class RetryTests(unittest.TestCase):
+    """A transient failure of a search page is retried (#1606)."""
+
+    def setUp(self):
+        self.slept: list[float] = []
+        self.now = [0.0]
+        saved = (gh._sleep, gh._clock)
+        gh._sleep = self.slept.append
+        gh._clock = lambda: self.now[0]
+        self.addCleanup(lambda: setattr(gh, "_sleep", saved[0]))
+        self.addCleanup(lambda: setattr(gh, "_clock", saved[1]))
+
+    def page(self):
+        return ok(two_pages()[1])
+
+    def test_502_then_success_returns_the_data(self):
+        runner = FakeRunner([BAD_GATEWAY, self.page()])
+        self.assertEqual(len(gh.search_prs("q", runner)), 2)
+        self.assertEqual(len(runner.calls), 2)
+        self.assertEqual(self.slept, [2.0])
+
+    def test_truncated_body_then_success_returns_the_data(self):
+        runner = FakeRunner([TRUNCATED, self.page()])
+        self.assertEqual(len(gh.search_prs("q", runner)), 2)
+
+    def test_unparseable_stdout_is_retried(self):
+        runner = FakeRunner([(0, "<html>oops</html>", ""), self.page()])
+        self.assertEqual(len(gh.search_prs("q", runner)), 2)
+
+    def test_three_transient_failures_raise(self):
+        runner = FakeRunner([BAD_GATEWAY, TRUNCATED, (1, "", "HTTP 504")])
+        with self.assertRaises(gh.GhError) as cm:
+            gh.search_prs("q", runner)
+        self.assertNotIsInstance(cm.exception, gh.AuthError)
+        self.assertIn("HTTP 504", str(cm.exception))
+        self.assertEqual(self.slept, [2.0, 5.0])
+
+    def test_auth_failure_is_not_retried(self):
+        runner = FakeRunner([(1, "", "HTTP 401: Bad credentials (HTTP 502)")])
+        with self.assertRaises(gh.AuthError):
+            gh.search_prs("q", runner)
+        self.assertEqual((len(runner.calls), self.slept), (1, []))
+
+    def test_timeout_is_not_retried(self):
+        runner = FakeRunner([(124, "", "timed out after 60s: gh api graphql")])
+        with self.assertRaises(gh.GhError):
+            gh.search_prs("q", runner)
+        self.assertEqual(len(runner.calls), 1)
+
+    def test_retries_share_the_callers_timeout(self):
+        timeouts = []
+
+        def runner(argv, timeout):
+            timeouts.append(timeout)
+            self.now[0] += 20.0
+            return BAD_GATEWAY
+
+        with self.assertRaises(gh.GhError):
+            gh.search_prs("q", runner, timeout=30.0)
+        # 20 s spent and a 2 s wait leave 8 s; the 5 s wait would leave none.
+        self.assertEqual((timeouts, self.slept), ([30.0, 8.0], [2.0]))
+
+    def test_search_page_is_20_nodes(self):
+        self.assertIn("first: 20, after: $after", gh.SEARCH_QUERY)
+
+    def test_single_calls_are_not_retried(self):
+        runner = FakeRunner([BAD_GATEWAY])
+        with self.assertRaises(gh.GhError):
+            gh.ci_state("u", runner)
+        self.assertEqual((len(runner.calls), self.slept), (1, []))
 
 
 if __name__ == "__main__":

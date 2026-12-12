@@ -14,6 +14,15 @@ Only in the default disposition, `--non-interactive` included. Never under
 else's and a status from this account would gate their merge. Record it as
 `status ➖ not applicable — --local` or `— --post` on the reviewer line.
 
+**Only on repos whose owner is listed**, when
+`WORKFLOW_SKILLS_CO_REVIEW_STATUS_OWNERS` (comma-separated GitHub owners, case
+ignored) is set; unset or empty, every repo gets it. Outside the list the
+status is a check no lander reads, on someone else's PRs. The scripts apply
+the list themselves, so make the calls below as usual: an unlisted repo comes
+back as exit 3 with nothing posted, and carrying is refused the same way.
+A repo whose ruleset requires the `co-review` check needs its owner on the
+list, or every PR there waits on a check that is never posted.
+
 - **`pending`** once step 3's pre-flights have passed, before the bot wait and
   before any reviewer is dispatched. Posting after the pre-flights rather than
   straight after the metadata read means a run that stops on a stale or
@@ -31,19 +40,17 @@ else's and a status from this account would gate their merge. Record it as
 
 **Skipped by configuration** means the run never meant to use that reviewer
 here: `--remote` (no local agents), `--reviewer-set cheap-single` (the others),
-a reviewer not configured or not installed, a failed auth probe or version
-gate, an auth, policy or entitlement error caught from a reviewer's output
-(copilot's login or `Access denied by policy` line, devin's `/upgrade to
-access this model`), an untrusted custom command, or a bot that was not
+a reviewer not configured or not installed, a `GATE: skip`, a
+`DISPOSITION: failed class=auth` from `coreview-reviewer-gate.py classify`
+(an auth, policy or entitlement error in the output), a host-managed reviewer skipped before launch ([routes.md](routes.md)), an untrusted custom command, or a bot that was not
 requested (`AWAIT_REVIEW: not-requested`). A skip costs nothing by itself, but
 it does not count towards the two. **A failure** is a reviewer that was
-dispatched and did not finish: it crashed, timed out (a CLI reviewer at its
-15-minute bound, a bot at its 20-minute one), or exited with no findings and
-no `REVIEW_COMPLETE` line. A reviewer that emitted findings but no sentinel
-ran. Any failure makes the status `failure`, even when two others ran.
+dispatched and did not finish: it timed out (a CLI or host-managed reviewer at its
+15-minute bound, a bot at its 20-minute one), or `classify` printed
+`DISPOSITION: failed class=error` (except `reason=no output` from a dispatch whose output holds the input lock's `skip this reviewer` line, which is a skip), or `DISPOSITION: stale` once its dispatch had finished. Any failure makes the status `failure`, even when two others ran.
 
-This is a status rule only. The ledger still records an output-caught auth
-error as `failed` ([`recording.md`](recording.md)), because there the question
+This is a status rule only. The ledger still records a `class=auth`
+failure as `failed` ([`recording.md`](recording.md)), because there the question
 is how the reviewer behaved, not whether this head was reviewed enough.
 
 ## Which head
@@ -83,24 +90,41 @@ fix. So at the very end of step 12, after the evidence re-stamp, and
 only when step 12 pushed a fix commit:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py" --repo <owner>/<name> --pr <n> --reviewed <headRefOid> --head <fix sha> --verdict "<pass|pass with suggestions|blocking>" --applied-blocking <n> --evidence <the evidence file> --summary "<the stamp's summary>" --target-url <PR url>
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py" --repo <owner>/<name> --pr <n> --reviewed <headRefOid> --head <fix sha> --verdict "<pass|pass with suggestions|blocking>" --applied-blocking <n> --applied-behavioural <n> --unresolved-high <n> --evidence <the evidence file> --summary "<the stamp's summary>" --target-url <PR url>
 ```
 
 `--verdict` is section 1's verdict word, `--applied-blocking` counts the
-applied fixes decorated `(blocking)`, and `--evidence` is the file step 12
-just stamped with. Pass the verdict as it is: the script decides, so a round
-that did not pass gets a refusal rather than a status. It carries only when
-the verdict is `pass`, no applied fix was blocking, the record says
-`no further round` and counts no unresolved finding, the reviewed head's own `co-review` status is `success`,
-and the fix commit is exactly one commit on top of the reviewed head. Then it
+applied fixes decorated `(blocking)`, `--applied-behavioural` counts the
+applied fixes that change behaviour (anything but a code comment, a
+docstring, test wording, or prose nothing loads at runtime; an edit to prompt
+text such as a skill, command or agent page counts as behavioural),
+`--unresolved-high` counts high findings left unapplied,
+and `--evidence` is the file step 12 just stamped with. Count
+`--applied-behavioural` honestly anyway: the script lowers it to 0 only when
+every path the fix commit changes, a rename's old path included, is known
+documentation: a `.md` under the top-level `dev_docs/` or `docs/`, or a root
+`README.md`, `CHANGELOG.md` or `CONTRIBUTING.md`. An instruction file such as
+`AGENTS.md`, and anything under a directory named `skills`, `commands`,
+`agents`, `.claude`, `.codex` or `.github` in any letter case, never counts.
+Any other `.md` keeps the count, because a prompt can live anywhere. It never raises the count. Pass the verdict as it
+is: the script decides, so a round that is not carryable gets a refusal
+rather than a status. It carries when the verdict is `pass` and the record counts no
+unresolved finding, or when it is `pass with suggestions`, every applied fix
+was wording and no high finding is left, so only deferred mediums remain. In
+both cases no applied fix was blocking, the record says `no further round`,
+the reviewed head's own `co-review` status is `success`, and the fix commit is
+exactly one commit on top of the reviewed head. Then it
 re-stamps the PR for the fix commit, with `carried_from` naming the reviewed
 head in the record, and posts `success` on the fix commit described as
-`carried from <short sha>`. It writes to GitHub, so run it unsandboxed.
+`carried from <short sha>`, with the count of deferred suggestions when
+there are any; the carried record keeps them in `unresolved_findings`. It
+writes to GitHub, so run it unsandboxed.
 
 - **Exit 0** prints `CARRY: carried from=<short> to=<short> …`. Put
   `status ✅ carried to <short>` on the Next round section's fix-commit line.
 - **Exit 3** prints `CARRY: refused reason=<why>` and wrote nothing. Put
-  `status ➖ not carried — <why>` there; the fix commit waits for a round.
+  `status ➖ not carried — <why>` there; the fix commit waits for a round,
+  except on an unlisted owner's repo, where no round posts one.
 - **Exit 1** is a failed GitHub call, a warning like the others:
   `status ❌ not carried — <reason>`. Don't retry in a loop.
 
@@ -117,3 +141,7 @@ comment, so a carried head is never mistaken for a reviewed one.
   and a failed run costs the whole review. Don't retry in a loop.
 - **Exit 2** is a usage error, usually a short sha or an unrendered
   `${CLAUDE_PLUGIN_ROOT}`. Fix the call and run it once more.
+- **Exit 3** prints `STATUS: skipped sha=<short> reason=<reason>`: the repo's
+  owner is not in `WORKFLOW_SKILLS_CO_REVIEW_STATUS_OWNERS`, and nothing was
+  posted. Put `status ➖ not applicable — owner not listed` on the reviewer
+  line. The run's later states skip the same way.

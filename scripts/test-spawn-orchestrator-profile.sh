@@ -809,22 +809,15 @@ fi
 have "settings: --allow-local-binding sets true" '"allowLocalBinding":true' "$(cat "$BASE/lb.json" 2>/dev/null)"
 
 # --- write-launch: launch script + plist generation (task 3) ------------------
-# Pass --claude-bin "$BIN" (a fixture) so the harness needs no real claude on PATH.
-printf 'run the graph\n' >"$BASE/prompt.txt"
-"$SCRIPT" render-settings --source plan --coder codex --out "$BASE/wl.json" >/dev/null 2>&1
-LAUNCH_PATH='/opt/homebrew/bin:/usr/bin:/bin'
-wlout="$("$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
-  --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --until 'T' --label com.autopilot.test --claude-bin "$BIN" \
-  --path "$LAUNCH_PATH" --tmpdir "$BASE/root/wt/tmp" --out-script "$BASE/launch.sh" --out-plist "$BASE/job.plist" 2>&1)"
+# scripts/lib/spawn-orchestrator-test-prelude.sh already rendered
+# $BASE/launch.sh with no --park-limit or --pause-exempt-max, so it shows the
+# defaults; the one explicit-value render is further down.
 lbody="$(cat "$BASE/launch.sh" 2>/dev/null)"
-have "launch: composes sandbox-exec -f" 'sandbox-exec -f' "$lbody"
-have "launch: invokes resolved claude bin" "$BIN" "$lbody"
+# Text, because every wrapper run's stub claude ignores its argv: no run sees
+# the prompt, the permission mode, the settings file or the flag order.
 have "launch: -p reads prompt from file" '-p "$(cat' "$lbody"
 have "launch: bypassPermissions flag" '--permission-mode bypassPermissions' "$lbody"
 have "launch: passes --settings" '--settings' "$lbody"
-have "launch: redirects to log" ">>$BASE/o.log" "$lbody"
-have "launch: emits --verbose" '--verbose' "$lbody"
-have "launch: exports resolved PATH" "export PATH=$LAUNCH_PATH" "$lbody"
 verbose_ln="$(printf '%s\n' "$lbody" | grep -n -- '--verbose' | head -1 | cut -d: -f1)"
 sjson_ln="$(printf '%s\n' "$lbody" | grep -n -- '--output-format stream-json' | head -1 | cut -d: -f1)"
 if [ -n "$verbose_ln" ] && [ -n "$sjson_ln" ] && [ "$verbose_ln" -lt "$sjson_ln" ]; then
@@ -832,50 +825,31 @@ if [ -n "$verbose_ln" ] && [ -n "$sjson_ln" ] && [ "$verbose_ln" -lt "$sjson_ln"
 else
   bad "launch: --verbose precedes --output-format stream-json" "verbose@$verbose_ln sjson@$sjson_ln"
 fi
-# --park-limit defaults to 3 in the generated wrapper when omitted (the flag was
-# parsed by supervisor-check/-scan but never emitted by write-launch, so every
-# production wake silently used the default — asserted against the real wrapper).
-# Asserted PER LINE, never against the whole wrapper body: `--park-limit 7` also
-# appears on the supervisor-CHECK line, so a body-wide substring match cannot tell
-# the two emissions apart — drop the flag from the supervisor-SCAN printf alone and
-# a body-wide assertion still passes, blessing exactly half of the bug this task
-# exists to fix (and the half that matters most: supervisor-scan runs ABOVE the
-# gate, so it is the only park-storm alarm path on a gated wake).
+# Text, because no wrapper run reaches a park storm, so neither line's
+# --park-limit is observed. Asserted PER LINE, never against the whole body:
+# the flag appears on both the supervisor-scan and supervisor-check lines, so a
+# body-wide match passes with it dropped from either one (and supervisor-scan,
+# above the gate, is the only park-storm alarm path on a gated wake).
 lscan="$(printf '%s\n' "$lbody" | grep 'supervisor-scan' || true)"
 lchk="$(printf '%s\n' "$lbody" | grep 'supervisor-check' || true)"
 have "launch: supervisor-scan defaults --park-limit to 3" '--park-limit 3' "$lscan"
 have "launch: supervisor-check defaults --park-limit to 3" '--park-limit 3' "$lchk"
-# an explicit --park-limit is threaded into BOTH the supervisor-scan and
-# supervisor-check invocations in the generated wrapper.
+# Text, because no wrapper run waits out the 6h default pause-exempt cap.
+have "launch: supervisor-scan defaults --pause-exempt-max to 21600" '--pause-exempt-max 21600' "$lscan"
+# One render with both explicit values, asserted per line for the same reason.
+# --park-limit belongs on both lines; --pause-exempt-max only on supervisor-scan,
+# because the cap is enforced above the gate, where supervisor-check never runs.
 "$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
   --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.pl --claude-bin "$BIN" \
-  --path "$LAUNCH_PATH" --tmpdir "$BASE/root/wt/tmp" --park-limit 7 \
+  --path "$LAUNCH_PATH" --tmpdir "$BASE/root/wt/tmp" --park-limit 7 --pause-exempt-max 90 \
   --out-script "$BASE/pl.sh" --out-plist "$BASE/pl.plist" >/dev/null 2>&1
 plbody="$(cat "$BASE/pl.sh" 2>/dev/null)"
 pscan="$(printf '%s\n' "$plbody" | grep 'supervisor-scan' || true)"
 pchk="$(printf '%s\n' "$plbody" | grep 'supervisor-check' || true)"
 have "launch: --park-limit threaded into supervisor-scan" '--park-limit 7' "$pscan"
 have "launch: --park-limit threaded into supervisor-check" '--park-limit 7' "$pchk"
-# --pause-exempt-max defaults to 21600 (6h) in the generated wrapper when
-# omitted. It belongs ONLY on the supervisor-SCAN line — the cap is enforced
-# above the gate (a far-future paused_until means supervisor-check never runs
-# at all), so it must never be threaded onto supervisor-check the way
-# --park-limit/--no-progress-limit are. Asserted per line, same reasoning as
-# the --park-limit assertion above: a body-wide substring match cannot tell
-# "present on scan" from "present on check" apart.
-have "launch: supervisor-scan defaults --pause-exempt-max to 21600" '--pause-exempt-max 21600' "$lscan"
-lack "launch: supervisor-check never receives --pause-exempt-max" '--pause-exempt-max' "$lchk"
-# an explicit --pause-exempt-max is threaded into supervisor-scan, and ONLY
-# supervisor-scan.
-"$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
-  --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.pem --claude-bin "$BIN" \
-  --path "$LAUNCH_PATH" --tmpdir "$BASE/root/wt/tmp" --pause-exempt-max 90 \
-  --out-script "$BASE/pem.sh" --out-plist "$BASE/pem.plist" >/dev/null 2>&1
-pembody="$(cat "$BASE/pem.sh" 2>/dev/null)"
-pemscan="$(printf '%s\n' "$pembody" | grep 'supervisor-scan' || true)"
-pemchk="$(printf '%s\n' "$pembody" | grep 'supervisor-check' || true)"
-have "launch: --pause-exempt-max threaded into supervisor-scan" '--pause-exempt-max 90' "$pemscan"
-lack "launch: --pause-exempt-max never threaded into supervisor-check" '--pause-exempt-max' "$pemchk"
+have "launch: --pause-exempt-max threaded into supervisor-scan" '--pause-exempt-max 90' "$pscan"
+lack "launch: supervisor-check never receives --pause-exempt-max" '--pause-exempt-max' "$pchk"
 # fail-closed: garbage --pause-exempt-max is refused, and nothing is written.
 pembad="$("$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
   --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.pembad --claude-bin "$BIN" \
@@ -1044,19 +1018,6 @@ else
   bad "launch: smoke-test ordered before detach" "smoke@$smoke_ln detach@$detach_ln"
 fi
 
-# --- smoke_test invariant: must use the REAL flag set (--verbose + stream-json) -
-# so it can't green-light an invocation the real launch rejects. Grepped from
-# source since smoke-test execs claude for real and can't run offline here.
-smoke_src="$(sed -n '/^smoke_test()/,/^}/p' "$SCRIPT")"
-have "smoke-test: uses --verbose" '--verbose' "$smoke_src"
-have "smoke-test: uses --output-format stream-json" '--output-format stream-json' "$smoke_src"
-# The stream-json assertion must read $out with a here-string. Piped into a
-# `grep -q`, the early-exiting grep SIGPIPEs the writer once $out outgrows the
-# pipe buffer, and pipefail then fails a healthy smoke test as 141. Comments are
-# stripped first so the prose explaining that rule cannot trip the rule.
-smoke_code="$(grep -v '^[[:space:]]*#' <<<"$smoke_src")"
-lack "smoke-test: stream-json check does not pipe into grep" '| grep' "$smoke_code"
-
 # --- smoke_test: a turn spent on a tool call is not a dead credential ----------
 # `claude -p 'ok' --max-turns 1` exits 1 when the model spends its one turn on a
 # tool call, with a result line of subtype error_max_turns. That run had a live
@@ -1067,7 +1028,7 @@ lack "smoke-test: stream-json check does not pipe into grep" '| grep' "$smoke_co
 # is not a contract, so maxturns uses the real order and maxturns_typefirst the
 # other one, and the smoke must pass both.
 SMK="$BASE/smoke-stubs"
-for case in maxturns maxturns_typefirst maxturns_otherexit noauth crash healthy; do
+for case in maxturns maxturns_typefirst maxturns_otherexit noauth crash healthy argv large; do
   mkdir -p "$SMK/$case"
   printf '#!/bin/sh\nshift 2\nexec "$@"\n' >"$SMK/$case/sandbox-exec"
 done
@@ -1107,6 +1068,29 @@ cat >"$SMK/healthy/claude" <<'EOF'
 #!/bin/sh
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
 EOF
+# Records its argv one bracketed argument after another, so the smoke's flags
+# are read from the call claude actually received. The smoke must pass
+# --verbose and --output-format stream-json, as the real launch does, or it can
+# green-light an invocation the launch rejects.
+cat >"$SMK/argv/claude" <<EOF
+#!/bin/sh
+for a in "\$@"; do printf '[%s]' "\$a"; done >"$SMK/argv/argv.log"
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+EOF
+# Healthy stream-json far larger than a pipe buffer (64 KB on macOS), with the
+# matching line first. A check that pipes this into `grep -q` sees grep exit on
+# line one, the writer die of SIGPIPE, and pipefail fail the smoke as 141.
+cat >"$SMK/large/claude" <<'EOF'
+#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"s"}'
+pad=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+i=0
+while [ "$i" -lt 2560 ]; do
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$pad"
+  i=$((i + 1))
+done
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+EOF
 chmod +x "$SMK"/*/claude "$SMK"/*/sandbox-exec
 smoke_run() { # case — the smoke's output, then its exit code on the last line
   local o c=0
@@ -1131,6 +1115,14 @@ have "smoke-test: the error exit refuses to detach" 'not detaching' "$smk"
 smk="$(smoke_run healthy)"
 have "smoke-test: a healthy exit-0 stream still passes" 'smoke-test OK' "$smk"
 lack "smoke-test: a healthy exit-0 pass carries no max-turns note" 'smoke-test OK (' "$smk"
+smk="$(smoke_run argv)"
+have "smoke-test: the argv-recording stub passes" 'smoke-test OK' "$smk"
+smk_argv="$(cat "$SMK/argv/argv.log" 2>/dev/null)"
+have "smoke-test: claude is called with --verbose" '[--verbose]' "$smk_argv"
+have "smoke-test: claude is called with --output-format stream-json" \
+  '[--output-format][stream-json]' "$smk_argv"
+smk="$(smoke_run large)"
+have "smoke-test: a healthy stream larger than a pipe buffer still passes" 'smoke-test OK' "$smk"
 
 # shellcheck source=scripts/lib/spawn-orchestrator-test-epilogue.sh
 . "$SO_LIB/spawn-orchestrator-test-epilogue.sh"

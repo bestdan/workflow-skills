@@ -11,10 +11,12 @@ Needs Python 3.11: run via scripts/test-task-dashboard-acli.sh.
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "scripts" / "task-dashboard"
@@ -90,11 +92,15 @@ class RunnerSeamTests(unittest.TestCase):
         self.assertIn("not found", err)
 
     def test_timeout_is_data_not_exception(self):
-        rc, _, err = acli.run_acli(
-            [sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.2
-        )
+        # A stand-in that times out at once, and only when handed the timeout
+        # run_acli was given: no child process and no real wait.
+        def expire(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        with mock.patch.object(acli.subprocess, "run", expire):
+            rc, _, err = acli.run_acli(["acli"], timeout=0.2)
         self.assertEqual(rc, 124)
-        self.assertIn("timed out", err)
+        self.assertIn("timed out after 0.2s", err)
 
 
 class SearchTests(unittest.TestCase):
@@ -243,6 +249,66 @@ class ParseTests(unittest.TestCase):
     def test_missing_key_raises(self):
         with self.assertRaises(acli.AcliError):
             acli.parse_issue({"fields": {}}, FIELD_IDS)
+
+
+def text(s):
+    return {"type": "text", "text": s}
+
+
+def para(*inline):
+    return {"type": "paragraph", "content": list(inline)}
+
+
+class DescriptionTests(unittest.TestCase):
+    def test_adf_to_plain_text_drops_mentions_images_and_macros(self):
+        doc = {
+            "type": "doc",
+            "version": 1,
+            "content": [
+                para(text("Ask "), {"type": "mention", "attrs": {"text": "@Pat"}},
+                     text(" about  the queue.")),
+                {"type": "mediaSingle",
+                 "content": [{"type": "media", "attrs": {"id": "x"}}]},
+                {"type": "bulletList", "content": [
+                    {"type": "listItem", "content": [para(text("drain it"))]},
+                    {"type": "listItem", "content": [para(text("then resize"))]},
+                ]},
+                {"type": "extension", "attrs": {"extensionKey": "toc"}},
+                para(text("Done when"), {"type": "hardBreak"}, text("green.")),
+            ],
+        }  # fmt: skip
+        self.assertEqual(
+            acli.adf_text(doc),
+            "Ask about the queue.\n• drain it\n• then resize\nDone when\ngreen.",
+        )
+
+    def test_plain_string_is_accepted(self):
+        self.assertEqual(acli.adf_text("one\n\n two  words "), "one\ntwo words")
+        self.assertEqual(acli.adf_text(None), "")
+
+    def test_excerpt_cuts_at_a_word_boundary(self):
+        self.assertEqual(acli.DESCRIPTION_CHARS, 600)
+        long = " ".join(f"w{i:03d}" for i in range(200))
+        cut = acli.excerpt(long)
+        self.assertTrue(cut.endswith("…"))
+        self.assertLessEqual(len(cut), 601)
+        self.assertGreater(len(cut), 590)
+        self.assertTrue(long.startswith(cut[:-1]))
+        self.assertEqual(long[len(cut) - 1], " ")
+        self.assertEqual(acli.excerpt("short text"), "short text")
+        whole = "x" * 595 + " last next"
+        self.assertEqual(acli.excerpt(whole), "x" * 595 + " last…")
+        self.assertEqual(acli.excerpt("y" * 600), "y" * 600)
+
+    def test_raw_json_keeps_the_excerpt_not_the_adf(self):
+        doc = {"type": "doc", "content": [para(text("x " * 400))]}
+        raw = {"key": "A-1", "fields": {"summary": "s", "description": doc}}
+        stored = json.loads(acli.parse_issue(raw, FIELD_IDS)["issue"]["raw_json"])
+        self.assertIsInstance(stored["fields"]["description"], str)
+        self.assertLessEqual(len(stored["fields"]["description"]), 601)
+        empty = {"key": "A-2", "fields": {"description": None}}
+        stored = json.loads(acli.parse_issue(empty, FIELD_IDS)["issue"]["raw_json"])
+        self.assertNotIn("description", stored["fields"])
 
 
 class SprintTests(unittest.TestCase):

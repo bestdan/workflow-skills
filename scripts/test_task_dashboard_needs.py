@@ -1029,7 +1029,10 @@ class NewTabTests(server_harness.ServerCase):
     def test_external_links_open_in_a_new_tab_and_internal_ones_do_not(self):
         paths = ["/", *views.ROUTES, "/board", "/health"]
         seen = set()
+        hidden = views.hidden_tabs(self.httpd.app.cfg)
         for path in paths:
+            if path in hidden:
+                continue
             status, page = self.request("GET", path)
             self.assertEqual(status, 200, path)
             for href, attrs in links(page):

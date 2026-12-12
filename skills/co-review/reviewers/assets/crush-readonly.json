@@ -3,6 +3,10 @@
   "options": {
     "disabled_tools": [
       "agent",
+      "agent_dispatch",
+      "agent_send",
+      "agent_status",
+      "agent_stop",
       "agentic_fetch",
       "bash",
       "crush_info",
@@ -13,6 +17,7 @@
       "glob",
       "grep",
       "job_kill",
+      "job_list",
       "job_output",
       "list_mcp_resources",
       "ls",

@@ -6,6 +6,11 @@ convention: ../auth_key_access.md
 
 # The TypeSafe key moves out of the repo tree
 
+> [!NOTE] 2026-12-09: The 2026-12 rewrite of the contract dropped the "They do not collide, but they do shadow"
+> section; the links to it below point at the last version that had it. A key file read from a conventional path is
+> replaced by a `file://` pointer: see
+> [`2026-12-01-auth-key-key-file-is-a-file-pointer.md`](2026-12-01-auth-key-key-file-is-a-file-pointer.md).
+
 ## Context
 
 The Jev instrument behind §1 of
@@ -28,7 +33,7 @@ service account as the only 1Password route.
 
 **Move the key to a mode-600 file outside every checkout, and have the instrument read it
 directly.** How to use the shape is the contract's
-[Three shapes](../auth_key_access.md#three-shapes-and-which-to-pick), which carries it as
+[Three shapes](../auth_key_access.md#which-shape-to-pick), which carries it as
 one of three supported plaintext shapes; this record is the reasoning.
 
 ```python
@@ -56,9 +61,9 @@ as the only friction-free option. Reading the file costs one branch in the one s
 ### This adds a shape; it does not remove one
 
 All three plaintext shapes stay supported. The contract's
-[Three shapes](../auth_key_access.md#three-shapes-and-which-to-pick) table is the
+[Three shapes](../auth_key_access.md#which-shape-to-pick) table is the
 comparison, and its
-[They do not collide, but they do shadow](../auth_key_access.md#they-do-not-collide-but-they-do-shadow)
+[They do not collide, but they do shadow](https://github.com/bestdan/workflow-skills/blob/fec464e5c47054855cd8b3bab9b8fe8a0a662b6e/dev_docs/auth_key_access.md#they-do-not-collide-but-they-do-shadow)
 section is the rule that keeps them apart — including what happens when two shapes set
 the same variable, which the ladder does not rank.
 
@@ -165,7 +170,7 @@ the silent-shadow case above:
    read, the local one first, because `local_config_paths` computes the second from
    `git rev-parse --git-common-dir` rather than from the root it is handed.
 4. Verify per the contract's
-   [shadow section](../auth_key_access.md#they-do-not-collide-but-they-do-shadow): with
+   [shadow section](https://github.com/bestdan/workflow-skills/blob/fec464e5c47054855cd8b3bab9b8fe8a0a662b6e/dev_docs/auth_key_access.md#they-do-not-collide-but-they-do-shadow): with
    the operator key file temporarily moved aside **and** the variable unset, the ladder
    must reach its own "no key" error — that is what proves no raw value survives in a
    scanned config. Then put the file back and confirm resolution comes from it.

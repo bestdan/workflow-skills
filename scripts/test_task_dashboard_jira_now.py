@@ -213,8 +213,9 @@ class GithubIssueBlockedTests(unittest.TestCase):
         self.assertFalse(fleet_now._candidate(pr, "own_pr", "x").blocked)
 
     def test_the_issue_query_reads_blocked_by(self):
-        self.assertIn(
-            "blockedBy(first: 50) { nodes { state } }", github_fleet.ISSUE_QUERY
+        self.assertRegex(
+            github_fleet.ISSUE_QUERY,
+            r"blockedBy\(first: 50\) \{\s*nodes \{ url state \}",
         )
         node = {
             "url": "https://github.com/o/r/issues/1", "number": 1, "title": "t",

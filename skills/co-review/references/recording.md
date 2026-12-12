@@ -5,7 +5,7 @@ run appends one run record and its graded findings to the reviewer ledger,
 `~/.claude/co-review/findings.jsonl`, through
 [`scripts/co-review-record.py`](../../../scripts/co-review-record.py). The
 design, and why each rule below exists, is
-[`dev_docs/reviewer-quality-score-design.md`](../../../dev_docs/reviewer-quality-score-design.md).
+[`dev_docs/designs/2026-07-14-reviewer-quality-score.md`](../../../dev_docs/designs/2026-07-14-reviewer-quality-score.md).
 
 Three rules hold throughout:
 
@@ -57,14 +57,24 @@ date +%s > "<INPUT>.<run_id>.time"; <the reviewer's line, byte-for-byte>; date +
   optional: a call is approved only when every segment is, so a denied stamp
   takes the reviewer's dispatch down with it.
 - The trailing stamp makes the call's exit status the stamp's, not the
-  reviewer's. Judge the reviewer from its output and its `REVIEW_COMPLETE` line,
-  as SKILL.md step 5 and each reviewer file already require.
+  reviewer's. Judge the reviewer with `coreview-reviewer-gate.py classify`, as
+  SKILL.md step 5 requires.
 - Read `<INPUT>.<run_id>.time` (`cat "<INPUT>.<run_id>.time"`) once the
   dispatch has finished. `duration_s` is the last line minus the first. A
   killed reviewer can leave a third line (below), and the last one is still the
   moment the wait ended.
 
-**A timed-out reviewer** (the `--non-interactive` 15-minute bound) never
+**For a host-managed child,** record the coordinator time immediately before
+dispatch and when the completed result arrives, the child fails, or the wait
+expires, appending each as `date +%s >> "<INPUT>.<run_id>.time"` (the first
+with `>`) so step 5's `classify` can read it as `--stamps`. For `duration_s` use that interval, or the host's request-to-terminal
+timestamps from one clock. If the interval is unavailable, record null. Save
+the completed review text to the reviewer's own output file and run step 5's
+`classify` on it. A launch rejected before child creation is a skip. A child
+that fails records `failed`. At the unattended deadline, stop waiting, request
+cancellation if supported and record `timed-out`. Both carry a null actual model.
+
+**A timed-out CLI reviewer** (the `--non-interactive` 15-minute bound) never
 reaches its end stamp. When you stop waiting and kill it, append the stamp
 yourself, `date +%s >> "<INPUT>.<run_id>.time"`, so its duration is how long it was
 waited on — a lower bound on how long it would have taken. Killing only the
@@ -89,8 +99,7 @@ transcript; subtract.
 
 A path named only for the agent is the same file for **every** co-review run
 on the machine, in any repo and any session. That is why `<INPUT>` carries the
-run id or is held under a lock (SKILL.md's Built-in invocations,
-[#1071](https://github.com/bestdan/workflow-skills/issues/1071)). A stamp file
+run id or is held under a lock (SKILL.md's Built-in invocations). A stamp file
 named only for the agent would be shared the same way: a second run's start
 stamp truncates it and its end stamp appends to it, while the first run is
 still waiting. The
@@ -99,15 +108,12 @@ count, or reads the file as "the dispatch has returned", it reads its output
 file while its reviewer is still writing, and it records a live reviewer as
 `failed`.
 
-That happened to PR #1050's run on 2026-10-18 ([#1051](https://github.com/bestdan/workflow-skills/issues/1051)).
-A `bestdan/dotfiles` session reviewing PR #902 dispatched its own codex while
-#1050's codex was running. #1050's session read `1792332438` and `1792332447`
-as its stamps, neither of which its dispatch wrote, and recorded codex as
-failed after 9 s. Its real end stamp, `1792332471`, matched the second the
-output file stopped changing, and that file held a complete review ending
-`REVIEW_COMPLETE: FINDINGS`. A solo re-run of the same dispatch showed codex
-and the shell behaving correctly: the call returned when codex exited, and the
-output did not change afterwards.
+Two concurrent sessions dispatching the same agent are enough to cause this.
+The symptom is a reviewer recorded as failed after a few seconds whose output
+file goes on to hold a complete review ending `REVIEW_COMPLETE: FINDINGS`, with
+its real end stamp matching the moment that file stopped changing. A solo
+re-run of the same dispatch behaves correctly, so the fault is the shared stamp
+file, not the agent or the shell.
 
 Two rules follow, and the second holds whatever the file is named:
 
@@ -118,6 +124,24 @@ Two rules follow, and the second holds whatever the file is named:
   Never infer that from a file another process can write. Output that is still
   missing its `REVIEW_COMPLETE` line while the dispatch is running is a
   reviewer still at work, not a failed one.
+
+The output file needs the same care, and `coreview-reviewer-gate.py classify`
+enforces it from the stamp file (`--stamps`). Capture to
+`<INPUT>.<run_id>.out`, never a fixed path: a dispatch's redirect opens the
+file only when the reviewer starts, after the input lock, so until then a
+fixed path holds an earlier run's complete review. The symptom is a reviewer
+whose findings name files the diff never touches, read while its dispatch was
+still waiting, with its real review landing in the same file minutes later.
+`classify` prints `pending` while the stamp file lacks its closing line, and
+`stale` when the output was last written before the opening stamp. The stamps
+are whole seconds, so `stale` catches only output written before the dispatch
+began; output another run wrote to a reused path after that is invisible to
+it. The per-run name is the guard, and the check is the backstop.
+
+A ledger row, once written, is never replaced: the ledger is append-only and
+synced between machines as plain rows, and its dedup on `(host, run_id)` is
+what makes a retried record safe. So classify before recording, and record
+nothing for a reviewer still `pending`.
 
 ## The three input files
 
@@ -147,18 +171,26 @@ files between the write and the call.
 
 - Your own review is `claude`.
 - A local CLI reviewer is its config name (`codex`, `agy`, `devin`, `copilot`,
-  `crush`, `grok`, or a custom agent's `name:`).
+  `crush`, `grok`, or a custom agent's `name:`). The `book` subagent is `book`.
 - A GitHub bot is `bot:<login>`, with any `[bot]` suffix dropped, so the review
   read and the inline-comment read give one name. A bot is a login ending
   `[bot]`, or `user.type` `Bot` in the API. The GitHub Copilot bot and the local
   `copilot` CLI are different reviewers and must never share a name.
+  The record script writes bot names in this form, lowercased and with the
+  aliases `bot:copilot` and `copilot-bot` mapped to
+  `bot:copilot-pull-request-reviewer`; the stats script folds older rows the
+  same way and never rewrites the ledger.
 - Every other GitHub author is a human: `{"kind": "human"}`, with no name. The
   script records only that a human corroborated a finding, and drops a finding
   only humans raised.
+- `context` is optional: the access the reviewer was actually offered, `"diff"`,
+  `"repo"`, or `null` for unknown or never dispatched. Any other value fails
+  the call. Leave it out when you have nothing to say. Finding rows gain a
+  `source_contexts` object only when some source carries it.
 
 **`<run_id>.findings.json`** is the reconciler's JSON array exactly as it
 returned it. Don't edit a verdict or a `sources` list to get it past the
-script: a rejected run stays unrecorded, and the warning says why.
+script: a rejected finding stays unrecorded, and the warning says why.
 
 **`<run_id>.run.json`** is the run metadata:
 
@@ -216,20 +248,33 @@ script: a rejected run stays unrecorded, and the warning says why.
 - `reviewers` lists every reviewer this run resolved, plus each GitHub bot
   whose review reached the reconciler or was waited on, under the same names as
   the mapping. `disposition` is one of:
-  - `ran`: it produced a review, including findings that lacked the
-    `REVIEW_COMPLETE` line;
-  - `skipped`: never dispatched (a failed probe or gate, an unconfirmed custom
+  - `ran`: `coreview-reviewer-gate.py classify` printed `DISPOSITION: ran`;
+  - `skipped`: never dispatched (a `GATE: skip`, an unconfirmed custom
     command, a retired entry, a reviewer `--reviewer-set` left out), with a
     `reason`;
   - `timed-out`: it hit its bound;
-  - `failed`: dispatched, but nothing usable came back (an auth or entitlement
-    error in its output, `NO INPUT`, no findings and no `REVIEW_COMPLETE`
-    line), with a `reason`.
+  - `failed`: `classify` printed `DISPOSITION: failed`, with its `reason`.
 
-  `model` is the model the invocation pins, or `null` where it pins none.
+  `model` is the model the invocation pins, or `null` where it pins none. On a
+  reviewer dispatched over a named route ([`routes.md`](routes.md)) it is the
+  model that returned the review, `null` for any reviewer that did not, and the
+  entry adds `route` (the launcher name, e.g. `cli` or `t3`) and `requested_model`, which differs from
+  `model` after an approved replacement. The record script rejects a `route`
+  entry that is not `ran` but carries a `model`.
   `command` is the reviewer's own dispatch tail as it ran, never the assembly
   segments. The script fills in `host` itself: the hostname, or
   `CO_REVIEW_HOST` when set, for machines that share a hostname.
+- Readiness, all optional and `null` when unstamped. A reviewer's `ready_at` is
+  epoch seconds (a float is allowed) on this session's clock when its result
+  became available or its wait ended in failure or timeout, your own review
+  included: one `date +%s` at that moment. `ready_disposition` says which:
+  `ran`, `failed` or `timed-out`. A skipped reviewer has neither. The run-level
+  `prereqs_ready_at` is one `date +%s` when the non-review inputs to
+  reconciliation were ready.
+- Run timing, both optional and `null` when unstamped, epoch seconds on the
+  same clock: `invoked_at` is the `date +%s` taken as step 1 began, and
+  `reconciled_at` the one taken as the reconciler first returned. The trial
+  report reads their difference as the live co-review time.
 
 Leave out anything about scores or past runs. The metadata describes this run
 only.
@@ -254,6 +299,15 @@ Read its outcome:
 - **Exit 0** prints one receipt line, `RECORDED: <n> findings, <m> reviewers`
   or `RECORDED: duplicate, skipped`. Put it on section 1's reviewer line as
   `ledger ✅ <receipt>`.
+- **Exit 3** means the run and its valid findings were recorded, but one or
+  more findings named a source missing from the mapping and were left out. The
+  receipt is on stdout; stderr has one `co-review-record: findings[<i>]: source
+  <label> is not in the mapping, finding not recorded` line per rejection. Put
+  `ledger ⚠️ <receipt>, <k> rejected — <the label from each rejection line>`
+  on the reviewer line. It is never a stop. The run is already in the ledger,
+  so don't rerun: a rerun with a corrected mapping prints `RECORDED: duplicate,
+  skipped` and adds nothing, and the rejected findings cannot be recorded
+  through this script.
 - **Any other exit** is a warning, never a stop. Put `ledger ❌ not recorded —
   <the script's error line>` on the reviewer line and carry on to step 9. A
   mistake in your own files, the mapping or the metadata, may be corrected and

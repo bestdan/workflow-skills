@@ -1,23 +1,13 @@
 # research-spike — the obligation ledger, engineering record
 
-This is the durable maintainer's doc for `scripts/research-spike.py` and
-`skills/research-spike/`. It graduates the load-bearing decisions and gotchas
-from the thirteen-task plan that built the skill (all delivered) before that
-plan's scaffolding is deleted, per `dev_docs/tasks/`'s convention that a plan
-folder is temporary project-tracker scaffolding, not permanent documentation.
-If you are about to touch the script or the skill and want to know why it
-looks the way it does, this is the doc — not the design doc, and not (any
-longer) the plan.
+The maintainer's doc for `scripts/research-spike.py` and
+`skills/research-spike/`: the load-bearing decisions and the operational
+traps. Read it before touching the script or the skill.
 
-The product design — the problem, the measured evidence, the record formats,
-the full on-disk structure — is settled and lives at
+The product design — the problem, the evidence, the record formats — lives at
 [`dev_docs/designs/2026-08-01-research-spike-skill.md`](designs/2026-08-01-research-spike-skill.md).
-Read it for the "why does this skill exist at all" story (the four-day
-`aiutopilot` incident, the 6-discharged-against-23-open numbers, the
-deferral-visibility table). This doc does not repeat that story; it covers
-what changed or hardened between that design and the shipped code, and the
-operational traps a maintainer will hit that the design doc, written before
-implementation, could not yet know about.
+This doc covers what changed or hardened between that design and the shipped
+code.
 
 ## Architecture
 
@@ -38,15 +28,9 @@ the call on whether a sentence is a deferral at all. It never computes a
 status or a count — every procedure ends by running `validate`, and the
 validator, not the procedure, is what guarantees the result held.
 
-Presenting the two as one flat verb list was reviewed as the most likely way
-to implement the wrong half of this split, which is why both `SKILL.md` and
-this doc state the boundary before listing anything else.
-
 ### The on-disk convention
 
-Fixed by the skill, not configurable per repo — this is what replaces the
-reference implementation's three per-repo config knobs (coverage-file
-location, heading regex, coverage scope):
+Fixed by the skill, not configurable per repo:
 
 ```
 dev_docs/research/<project>/
@@ -102,22 +86,15 @@ Two places, deliberately kept in sync by pointing at the same source:
 
 If the two ever disagree, the script is right and the reference file has
 drifted — fix the doc, not the code, unless the code itself needs to change.
-That is aspirational, not enforced: nothing compares `record-grammar.md`
-against `KNOWN_FIELDS` or the other validator constants, so there is no
-fixture that fails if the two drift apart. The reference is currently kept in
-sync by hand, verified against the code at review time, not by a test pinning
-it — worth knowing precisely because it is the file a maintainer trusts by
-default. Adding that fixture is a known gap, out of scope for this PR.
+Nothing tests that the two agree: the reference is kept in sync by hand, so
+check it against the code whenever you change a field or enum.
 
 ## The script surface
 
-Six subcommands, plus two global options registered on the top-level parser
-(both must precede the subcommand — see the gotcha below): `--root <dir>`,
-defaulting to the current working directory, and `-v`/`--verbose`, which dumps
-every discovered record and its parsed fields. `-v` is accepted before any
-subcommand, but only `validate` reads it (`args.verbose`) — passing it before
-`ledger`, `status`, `write-ledger`, `init`, or `suggest` parses cleanly and
-changes nothing.
+Six subcommands, plus two global options that must precede the subcommand
+(gotcha 6): `--root <dir>` (default: the current directory) and
+`-v`/`--verbose`, which dumps every discovered record. Only `validate` reads
+`-v`; elsewhere it is accepted and ignored.
 
 | Subcommand                                      | Behavior                                                                                                  |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -129,58 +106,35 @@ changes nothing.
 | `suggest`                                       | Advisory lexical scan for unregistered deferral prose. Always exits `0`.                                  |
 
 `--track <name>`, on `validate`/`ledger`/`write-ledger`, never guesses. With a
-`<project>` positional given, the track must exist in that project. Without
-one, the bare track name is looked up across every project's every track: it
-resolves only when exactly one match exists tree-wide. Zero matches or more
-than one are both caller errors (exit `2`) — the ambiguous case lists every
-candidate as `project/track` so the caller can copy the disambiguating form
-straight from the message, rather than the script picking one silently. One
-implementation (`resolve_scope`) backs all three verbs, so this is not
-something that can drift between them.
+`<project>` given, the track must exist in that project. Without one, the bare
+name must match exactly one track tree-wide; zero or several matches exit `2`,
+and the ambiguous case lists every candidate as `project/track`. One
+implementation (`resolve_scope`) backs all three verbs.
 
-Exit codes are not a flat contract shared by every subcommand — each verb's
-own docstring in `scripts/research-spike.py` is the source of truth, and they
-deliberately diverge:
+Exit codes differ by verb on purpose; each verb's docstring in
+`scripts/research-spike.py` is the source of truth:
 
-- `main()`'s dispatcher standardizes only **argument and `--root` errors** as
-  `2` — an unparseable invocation, an unknown subcommand, or a malformed or
-  already-existing project name passed to `init`. Argparse's own usage exit is
-  `2` and always wins; this matters for `suggest`, whose _scan_ is exit-0 by
-  design but which still exits `2` on `suggest --bogus-flag`, because that is
-  the dispatcher rejecting the invocation before the scan ever runs.
-- `validate` is the only real gate: it exits `1` on a tree-content violation
-  (a rule broken by what is actually in the tree) and `0` when clean.
-- `status`, `ledger`, and `suggest` exit `0` even when discovery or the card
-  checks found problems, on purpose — a report that could fail is a report
-  people stop running. What happens to those findings differs by verb:
-  `status` counts them into a completeness footer ("this report may be
-  incomplete") without reprinting them, so a broken tree cannot read as
-  healthier than a correct one, but nothing in the footer can fail the run.
-  `ledger` builds the same discovery/card report and then discards it
-  entirely — it exists only for its side effect of populating stub/receipt
-  tallies — so `ledger` surfaces nothing about tree problems at all. `suggest`
-  never collects discovery's findings in the first place (its own docstring:
-  "discover's findings are validate's, not ours") and prints only its own
-  lexical-scan hits, unconditionally exit `0`.
-- `write-ledger` exits `1` only for a failure of the **requested write itself**
-  (a missing file, missing ledger markers) — never for unrelated tree content.
-  It deliberately discards `discover()`'s and `validate_cards()`'s findings
-  (see gotcha 7): a card violation in a sibling track must not fail a scoped
-  write that did exactly what it was asked. Its exit code answers "did the
-  write happen," not "is the tree otherwise clean" — always follow it with a
-  separate `validate` if you need the latter.
+- **`2`** — argument and `--root` errors from the dispatcher (including
+  `suggest --bogus-flag`, rejected before the scan runs, and a malformed or
+  already-existing project name passed to `init`).
+- **`validate`** is the only gate: `1` on a tree-content violation, `0` when
+  clean.
+- **`status`, `ledger`, `suggest`** exit `0` even when the tree has problems.
+  `status` counts them into a "this report may be incomplete" footer; `ledger`
+  and `suggest` do not surface them at all.
+- **`write-ledger`** exits `1` only when the requested write itself fails (a
+  missing file or missing ledger markers) — see gotcha 7.
 
-The reason for the divergence, not just its shape: a check whose failure
-stops people from running it is worse than no check at all (the same logic
-gotcha 2 states for `suggest`), so only `validate` — the one verb explicitly
-invoked as the gate — is allowed to fail a run over ordinary tree content.
+The reason: a check whose failure stops people from running it is worse than
+no check at all, so only `validate`, the verb invoked as the gate, may fail a
+run over ordinary tree content.
 
 ## Load-bearing decisions and rationale
 
 | Decision                                                                                | Rationale                                                                                                                                                                                                                                               |
 | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Directory convention is skill-owned, not configurable                                   | Replaces the reference implementation's three per-repo config knobs. A mechanical rule can be applied structurally once the skill owns the layout, instead of trusting per-repo config to be right.                                                     |
-| `destination:` must resolve to an **existing regular file**, not a directory            | This is the entire mechanism. In the origin repo, a deferral stayed visible exactly when its destination was a file that already existed; a bare directory can exist while saying nothing about the work.                                               |
+| Directory convention is skill-owned, not configurable                                   | A mechanical rule can be applied structurally once the skill owns the layout, instead of trusting per-repo config to be right.                                                                                                                          |
+| `destination:` must resolve to an **existing regular file**, not a directory            | This is the entire mechanism: a deferral stays visible exactly when its destination is a file that already exists. A bare directory can exist while saying nothing about the work.                                                                      |
 | Coverage rule: every question section declares an `obligation` or a bare `none:` reason | "Did you use a deferral word?" is a heuristic and unanswerable over English prose. "Is the field present?" is mechanical — forgetting stops being available, only deliberate silence remains, and a reviewer can see and challenge silence.             |
 | No `sweep` verb in v1                                                                   | Bridged work (obligations handed to a tracker via a receipt card) is not reconciled — completing the tracker task does not discharge the local obligation. Receipt cards are what would make a later `sweep` possible; building it now is out of scope. |
 | Cross-project destinations are forbidden                                                | A destination pointing into a foreign project's tree would hide that project's inbound dependency from its own ledger. The fix is to file the work in the receiving project and point the local obligation at a receipt card recording the handoff.     |
@@ -191,9 +145,7 @@ invoked as the gate — is allowed to fail a run over ordinary tree content.
 
 ## Gotchas
 
-Seven traps a maintainer will hit. Five are the ones the design and the plan
-paid for; two more surfaced only once the plan was implemented and are worth
-graduating from its history.
+Seven traps a maintainer will hit.
 
 ### 1. Why the ledger is stored, not computed on demand
 
@@ -210,14 +162,12 @@ it is always an explicit, human-triggered act (see gotcha 7).
 
 The lexical scan (`deferred to`, `gated on`, `belongs to`, …) is the tempting
 half — grep for deferral vocabulary and flag anything unregistered. It
-survives only as an advisory mode with a hard-structural exit-0 guarantee,
-and the reason is measured, not fastidious: run against the reference tree
-(`aiutopilot`), `suggest` returned **29 hits**, most of them prose
-_describing_ behaviour rather than deferring work (e.g. "the stop is never
-gated on the lock"). In a repo with no baseline file, no allowlist, and no
-skip flag, a lexical scan as a gate would have been noise with nowhere legal
-to go. The rule that generalizes: **a check whose false positives have
-nowhere to go must not be able to fail the build.** In a repo that _does_
+survives only as an advisory mode with a structural exit-0 guarantee, because
+most hits are prose _describing_ behaviour rather than deferring work ("the
+stop is never gated on the lock"), and with no baseline, allowlist or skip
+flag those false positives have nowhere to go. **A check whose false
+positives have nowhere to go must not be able to fail the build.** This is a
+statement about `suggest` only, never about `validate`. In a repo that _does_
 have an advisory tier, `suggest` may run there as a non-failing report — see
 `skills/research-spike/references/adoption.md` step 5.
 
@@ -229,16 +179,14 @@ A decision (`decisions.md`) stores only `state: pending | decided` (plus
 them, so a hand-typed `ready: true` is an unknown-key error, not a silently
 accepted lie. Readiness (every blocking question answered/retired, every
 blocking obligation discharged) is computed fresh on every `status`/`validate`
-run. Storing both the derived and a hand-edited copy was reviewed as a
-defect, not a convenience, precisely because a stale stored status can
-disagree with the derived one — the record format itself is what makes that
-class of bug impossible, rather than a rule that has to be remembered.
+run. A stored copy could go stale and disagree with the derived one; leaving
+the field out of the record format makes that bug impossible rather than a
+rule to remember.
 
 ### 4. Why both bridges route through receipt cards
 
-`defer` → task loop, and `decided` → plan-with-docs both had their first
-drafts rejected in review, for the same reason: tracker handlers return
-**URLs, not paths** (`/add-task`'s contract hands back `issue.url`, never a
+`defer` → task loop and `decided` → plan-with-docs cannot point at their
+targets directly: tracker handlers return **URLs, not paths** (`/add-task`'s contract hands back `issue.url`, never a
 tracker id or a filesystem location), and `/push-plan` **deletes** plan
 directories once every task in them has migrated. An obligation's
 `destination:` or a decision's `decided_in:` pointing directly at either
@@ -289,15 +237,11 @@ actually reading a generated file would be worse than no assertion.
 arguments: --root`, exit `2`); the working form is
 `research-spike.py --root <dir> validate`.
 
-This is not a hypothetical footgun: an acceptance criterion on this plan
-checked only the flag's _presence_ in documented example commands, never its
-_position_, and a whole PR's worth of documented invocations shipped
-unrunnable as a result before it was caught. Every example command in
-`SKILL.md` and `references/{record-grammar,adoption}.md` now carries `--root`
-in the correct position, and `record-grammar.md`'s own worked-example block
-is explicit about this ordering. If you add a new example command anywhere
-in this skill, put `--root` first and actually run the command once — don't
-trust that it looks right.
+Every example command in `SKILL.md` and
+`references/{record-grammar,adoption}.md` carries `--root` in the correct
+position. If you add one anywhere in this skill, put `--root` first and
+actually run it once — a check on the flag's presence does not catch its
+position.
 
 ### 7. `validate` never auto-repairs; `write-ledger` is a writer, not a gate
 
@@ -308,145 +252,52 @@ same reason described in gotcha 1: fold rewriting into validation and the
 number stops being _checked_ and starts being _generated_, silently, on
 every run.
 
-Second, and easy to get backwards: `write-ledger`'s own exit code answers
-**only** "did the write happen," not "is the tree otherwise clean." Its
-internal `Report` deliberately discards findings from `discover()` and
-`validate_cards()` (needed only as a side effect, to populate stub/receipt
-tallies) rather than surfacing them — a card violation in a sibling track or
-project must not fail a scoped write that did exactly what it was asked, and
-`write-ledger` must not half-gate by inheriting some of `validate`'s checks
-but not others. A writer that inherited the gate's verdict would make "did my
-write succeed?" unanswerable from the exit code alone — you'd have to guess
-whether a non-zero exit meant the write failed or some unrelated tree content
-was invalid. Always follow `write-ledger` with a separate `validate` call if
-you need to know the tree is clean; never read `write-ledger`'s exit code as
-a proxy for it.
+Second, and easy to get backwards: `write-ledger`'s exit code answers
+**only** "did the write happen," not "is the tree otherwise clean." It
+deliberately discards findings from `discover()` and `validate_cards()`
+(needed only to populate stub/receipt tallies), so a card violation in a
+sibling track cannot fail a scoped write that did what it was asked, and a
+non-zero exit always means the write itself failed. Follow `write-ledger`
+with a separate `validate` when you need to know the tree is clean.
 
 ## Testing
 
 `scripts/test-research-spike.sh` is a hermetic bash fixture harness, modeled
 on `scripts/test-validate.sh`: every fixture builds its own tree under
-`mktemp -d` and passes it via `--root`, so no test ever reads the real
-repository — the central assertion throughout is "this path exists," and a
-test scanning the real tree would pass or fail on whatever happened to be
-checked in that day. It is wired into `scripts/check.sh`.
+`mktemp -d` and passes it via `--root`, so no test reads the real repository
+— the central assertion is "this path exists," which would otherwise depend on
+what happens to be checked in. It is wired into `scripts/check.sh`.
 
 This repo does not gate on its own `dev_docs/research/` tree (there isn't
-one yet); `scripts/check.sh`'s header comment explains why and says what to
-add, and when, once a real project is initialized here. See
+one yet); `scripts/check.sh`'s header comment says what to add once a real
+project is initialized here. See
 [`skills/research-spike/references/adoption.md`](../skills/research-spike/references/adoption.md)
 for the full setup sequence.
 
 ## First adoption — `bestdan/aiutopilot`, August 2026
 
-The first repo to run this on live work. Recorded here because the skill was
-built from that repo's bespoke predecessor, and its numbers are quoted
-throughout these docs as "the reference implementation" — so this is the
-instrument turned back on the tree it was derived from, and the places it
-did not fit are worth more than the places it did.
+The first repo to run this on live work, migrating the bespoke predecessor
+the skill was built from. The gaps it found are fixed in
+[`adoption.md`](../skills/research-spike/references/adoption.md) (step 1a,
+the pinned-fetch subsection of step 4, the limit on step 5, and verifying the
+job is a required check). What is still worth knowing here:
 
-### What the adoption exercised — and what it did not
-
-**Not exercised: `backfill` (SKILL.md procedure 4), the playbook's payload
-step.** That repo had already backfilled its free-form doc into the bespoke
-predecessor's record format, so this adoption converted 13 existing
-structured records rather than walking prose and judging what counted as a
-deferral at all. **Nothing here is evidence about the backfill's ergonomics,
-and the "4 of 13 had no destination" figure quoted in `adoption.md` remains
-un-replicated.** The next adopter starting from real prose is still the
-first test of that path.
-
-Exercised, and held: `init`, the record grammar, `validate`/`--strict`,
-`write-ledger`, `status`, stub cards with `superseded_when:`, a two-track
-split, and the gate wiring.
-
-### What held up
-
-- **The record grammar was portable without loss.** The predecessor's
-  `id`/`owes`/`destination`/`status`/`discharged_by` mapped one-to-one; 13
-  records and both count pairs (8 answered / 4 open questions, 3 discharged
-  / 10 open obligations) came across identically.
-- **`init`'s scaffold passes its own `validate` immediately**, and the inert
-  HTML-comment worked example survived a real `dprint fmt` pass untouched.
-- **The `--root`-before-subcommand insistence was warranted.** It is stated
-  in three places and needed to be — the adopter reached for the wrong order.
-- **The `_plan/` warning-not-error distinction was right.** Four
-  destinations pointed into in-flight plan directories. Errors would have
-  forced a pointless repoint; warnings recorded the debt and let the work
-  land.
-- **Generated ledgers were `dprint fmt`-stable and `write-ledger`
-  idempotent** — verified by re-running both over an already-fresh tree.
-- **`validate`'s error messages carried the adoption.** They state the
-  failure, the remedy, and why the rule exists, which is why the eventual CI
-  failure needed no interpretation. Worth protecting in future edits.
-
-### The tool correcting its user — the most valuable behaviour observed
-
-1. **`status`' `blocking:` density warning fired, and was right.** The
-   adopter marked 5 of 10 open obligations `blocking:`; the warning said
-   more than a third means the flag has become emphasis. Three were
-   double-counting a gate the question already carried via `blocks:`.
-   Trimmed to 2.
-2. **Derived readiness could not be faked.** There is no field to type a
-   status into, so the number an adopter would most like to flatter is the
-   one they cannot touch.
-
-The first is the behaviour to generalize: a warning that pushes back on the
-person operating the instrument caught a modelling error no reviewer had.
-
-### The two gaps in `adoption.md`, now fixed there
-
-- **Decisions must be named before the backfill is worth anything.**
-  `blocks:` must resolve to a decision record — promoted in `decisions.md`,
-  or `state: proposed` in the track's own `questions.md`, which validates
-  either way. What an unnamed decision list costs is convergence, not
-  validation: `status` reports a `proposed` decision only as "awaiting
-  promotion" and derives ready/blocked for promoted ones alone. The source
-  repo had one implicit decision encoded as a section heading and three real
-  ones; making them explicit was a prerequisite, not a tidy-up. Now step 1a.
-- **The playbook assumed the script is reachable from the gate.** It is not,
-  on a CI runner with no plugin install — and the naive `if [ -f … ]` guard
-  no-ops green, which is the validator's own fail-open relocated into the
-  wiring. Resolved by fetching at a pinned commit with a `sha256` check; the
-  rejected alternative (fall back to the local plugin) reintroduces version
-  drift between laptop and CI. Now a subsection of step 4.
-
-### Where the adopter deviated from step 4, and was wrong
-
-Step 4 says to add `validate --strict` as the gate. The adopter instead put
-it in an advisory, non-blocking lane, reasoning that `validate` bundles three
-checks of which only destination resolution is a property an unrelated commit
-can break. Two independent consults rejected it: coverage and ledger
-freshness derive from the records, so they already fail only the author who
-caused them; and "authoring lapse" does not distinguish them from a formatter
-check, which blocks everywhere.
-
-**The instructive part is what tempted the deviation.** Step 5's
-advisory-tier generalization — "a check whose false positives have nowhere to
-go must not be able to fail the build" — reads as a principle about checks in
-general. It is a statement about `suggest` only. Having built an advisory lane
-for `suggest`, extending it to `validate` felt like applying the documented
-rule rather than departing from it. §5 now carries an explicit limit: the
-boundary falls between the two subcommands, never inside `validate`.
-
-The demotion also inverted the point. **Coverage is the check that carries
-this instrument's purpose**; destination resolution only protects an
-already-recorded obligation from a later rename. Gating on destinations alone
-enforces the weaker property and waves through the stated one.
-
-### Proving the gate fails
-
-Confirmed by deliberate breakage rather than assumed: a removed coverage
-declaration, a renamed destination, and an unregenerated ledger each produced
-the expected error. The coverage break was then pushed to CI, where the
-repo's own check script **passed** the broken tree and the research-spike job
-failed — while the merge button stayed enabled. Then reverted.
-
-That last step surfaced something no adopter should have to rediscover:
-**adding a blocking job to a workflow does not make it a required check.**
-The repo's branch protection listed only its pre-existing context, so the new
-job showed red while the merge button stayed enabled. `adoption.md` now says
-to verify this.
+- **`backfill` (SKILL.md procedure 4) was not exercised.** The adoption
+  converted 13 existing structured records rather than walking prose, so the
+  backfill path is untested on a real adopter.
+- **Exercised and held:** `init`, the record grammar, `validate`/`--strict`,
+  `write-ledger`, `status`, stub cards with `superseded_when:`, a two-track
+  split, and the gate wiring. Generated ledgers were `dprint fmt`-stable and
+  `write-ledger` idempotent.
+- **`status`' `blocking:` density warning caught a real modelling error** (5
+  of 10 open obligations flagged, three double-counting a `blocks:` gate).
+  Keep warnings that push back on the operator.
+- **`validate`'s error messages state the failure, the remedy, and why the
+  rule exists**, which made a CI failure need no interpretation. Protect that
+  in future edits.
+- **`validate --strict` belongs in the blocking gate, not an advisory lane.**
+  Coverage is the check that carries the instrument's purpose, and it fails
+  only the author who caused it.
 
 ## File map
 

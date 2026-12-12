@@ -18,6 +18,12 @@ Review the change and report findings. Focus only on:
 
 Skip nitpicks, pure formatting, and pre-existing issues outside the diff.
 
+A line starting `[co-review] generated file omitted:` stands in for a
+generated file, such as a lockfile or codegen output, whose changes were left
+out of your input; the dispatcher checks those files itself. Don't report the
+omission. Do report a generated file that changed when nothing else in the
+diff explains why it would.
+
 Some findings rest on facts you cannot verify from the diff alone — whether a
 version is current, a path exists, a tool behaves as described. Never withhold
 such a finding: report it and mark it UNVERIFIED instead of asserting or

@@ -75,6 +75,7 @@ stub_reviewers() {
     'echo "REVIEW_COMPLETE: PASS"'
   make_stub codex \
     "cat >\"$SAW/codex\"" \
+    "pwd >\"$SAW/codex.cwd\"" \
     'echo "REVIEW_COMPLETE: PASS"'
 }
 
@@ -97,7 +98,7 @@ assert_assembled() {
 # substituted. CONV is the <CONVENTIONS> argument string (possibly empty).
 agy_line() {
   local in="$INPUT_DIR/co-review-input.agy"
-  printf '%s' "cat \"$SKILL/review_prompt.md\"$CONV > \"$in\" && git diff HEAD >> \"$in\" && agy --sandbox --add-dir \"$INPUT_DIR\" -p \"Your entire input is the file at $in (a review rubric followed by a diff). Read that file and review ONLY it. Do NOT explore any other file, run commands, or retrieve any prior conversation or memory. If that file is missing or empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\" --model \"Gemini 3.8 Flash (High)\""
+  printf '%s' "cat \"$SKILL/review_prompt.md\"$CONV > \"$in\" && git diff HEAD >> \"$in\" && agy --sandbox --add-dir \"$INPUT_DIR\" -p \"Your entire input is the file at $in (a review rubric followed by a diff). Read that file and review ONLY it. Do NOT explore any other file, run commands, or retrieve any prior conversation or memory. If that file is missing or empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\" --model \"Gemini 4 Hydrogen (High)\""
 }
 devin_line() {
   local in="$INPUT_DIR/co-review-input.devin"
@@ -105,7 +106,7 @@ devin_line() {
 }
 codex_line() {
   local in="$INPUT_DIR/co-review-input.codex"
-  printf '%s' "cat \"$SKILL/review_prompt.md\"$CONV > \"$in\"; git diff HEAD >> \"$in\"; cat \"$in\" | codex exec --sandbox read-only --model \"gpt-5.6-terra\" \"Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\""
+  printf '%s' "cat \"$SKILL/review_prompt.md\"$CONV > \"$in\"; git diff HEAD >> \"$in\"; mkdir -p \"$NEUTRAL\" && cd \"$NEUTRAL\" && cat \"$in\" | codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-5.6-terra\" \"Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\""
 }
 
 dispatch() { run bash -c "cd \"$FIX\" && $1"; }
@@ -141,13 +142,12 @@ dispatch() { run bash -c "cd \"$FIX\" && $1"; }
   assert_output --partial 'nothing to attach'
 }
 
-@test "no plugin anywhere exits 3 with an empty stdout" {
+@test "the resolver's exit codes pass through: 3 for no plugin, 1 for a bad override" {
+  # Which case gets which code is test/agent-guidance-dir.bats's; this checks
+  # that the wrapper hands both through rather than flattening them to one.
   run env HOME="$H" bash -c "'$SCRIPT' 2>/dev/null"
   assert_failure 3
   assert_output ""
-}
-
-@test "a set-but-invalid AGENT_GUIDANCE_DIR exits 1, not 3" {
   conventions AGENT_GUIDANCE_DIR="$TEST_TMPDIR/nonexistent"
   assert_failure 1
   assert_output --partial 'AGENT_GUIDANCE_DIR is set but is not a plugin root'
@@ -191,6 +191,8 @@ dispatch() { run bash -c "cd \"$FIX\" && $1"; }
   dispatch "$(codex_line)"
   assert_success
   assert_assembled "$SAW/codex"
+  # codex runs from <NEUTRAL>, after the diff was read in the repo (#1618).
+  [ "$(cat "$SAW/codex.cwd")" = "$(cd "$NEUTRAL" && pwd)" ]
 }
 
 @test "an unresolvable plugin still yields a valid <INPUT> and a dispatch" {
@@ -215,6 +217,8 @@ dispatch() { run bash -c "cd \"$FIX\" && $1"; }
 
 @test "every reviewer's assembling cat carries <CONVENTIONS>" {
   for f in "$SKILL"/reviewers/*.md; do
+    # book is a bundled subagent with its own output contract; it assembles no <INPUT>.
+    [ "$(basename "$f")" = book.md ] && continue
     assert_doc_contains "$f" 'cat "<this skill dir>/review_prompt.md" <CONVENTIONS>'
   done
   assert_doc_contains "$SKILL/SKILL.md" 'scripts/coreview-conventions.sh'

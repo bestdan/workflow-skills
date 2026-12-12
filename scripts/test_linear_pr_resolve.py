@@ -17,7 +17,7 @@ import json
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -522,6 +522,86 @@ class TestConfig(unittest.TestCase):
 
 
 # ------------------------------------------------------------------ end to end
+
+
+class TestTitlePrs(SeamTestCase):
+    """`title-prs`, the claim pre-flight's open-PR-by-identifier check."""
+
+    def run_cli(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = resolve.main(["title-prs", *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_hand_opened_title_is_found(self):
+        """A whole-token identifier in parentheses at the title's end is found,
+        for a Linear and a Jira key alike."""
+        for identifier, title in (
+            ("PRE-73", PRE73_TITLE),
+            ("PROJ-45", "fix: hand-opened (PROJ-45)"),
+        ):
+            with self.subTest(identifier=identifier):
+                gh = self.stub(
+                    ok(
+                        [
+                            {"number": 1003, "url": "u/1003", "title": title},
+                            {"number": 44, "url": "u/44", "title": "PRE work 73"},
+                        ]
+                    )
+                )
+                code, out, _ = self.run_cli(["--identifier", identifier])
+                self.assertEqual(code, 0)
+                self.assertEqual(out, "1003 u/1003\n")
+                self.assertIn("open", gh.calls[0])
+                self.assertNotIn("-R", gh.calls[0])
+
+    def test_no_whole_token_hit_exits_1(self):
+        self.stub(ok([{"number": 9, "url": "u/9", "title": "PRE-730 thing"}]))
+        code, out, _ = self.run_cli(["--identifier", "PRE-73"])
+        self.assertEqual((code, out), (1, ""))
+
+    def test_a_failed_probe_exits_4_not_1(self):
+        """An empty stdout on a failed `gh` is no answer, not 'no PR'."""
+        for reply in (fail("HTTP 502"), (0, "not json", ""), (0, '{"a": 1}', "")):
+            with self.subTest(reply=reply):
+                self.stub(reply)
+                code, out, err = self.run_cli(["--identifier", "PRE-73"])
+                self.assertEqual((code, out), (4, ""))
+                self.assertIn("probe failed", err)
+
+    def test_a_full_page_with_no_hit_exits_4_not_1(self):
+        """The hit may sit past the limit, so a full page is no answer."""
+        rows = [
+            {"number": n, "url": f"u/{n}", "title": "PRE work 73"}
+            for n in range(resolve.TITLE_PRS_LIMIT)
+        ]
+        self.stub(ok(rows))
+        code, out, err = self.run_cli(["--identifier", "PRE-73"])
+        self.assertEqual((code, out), (4, ""))
+        self.assertIn("limit", err)
+
+    def test_gh_that_cannot_run_exits_4(self):
+        """A missing `gh` raises OSError; uncaught, Python would exit 1, 'none'."""
+
+        def boom(args):
+            raise FileNotFoundError("gh")
+
+        resolve.run_gh = boom
+        code, out, err = self.run_cli(["--identifier", "PRE-73"])
+        self.assertEqual((code, out), (4, ""))
+        self.assertIn("could not run gh", err)
+
+    def test_an_empty_identifier_is_a_usage_error_not_none(self):
+        for identifier in ("", "  "):
+            with self.subTest(identifier=identifier):
+                with self.assertRaises(SystemExit) as cm:
+                    self.run_cli(["--identifier", identifier])
+                self.assertEqual(cm.exception.code, 2)
+
+    def test_repo_scopes_the_search(self):
+        gh = self.stub(ok([]))
+        self.run_cli(["--identifier", "PRE-73", "--repo", "bestdan/finplan"])
+        self.assertEqual(gh.calls[0][-2:], ["-R", "bestdan/finplan"])
 
 
 class TestMain(SeamTestCase):

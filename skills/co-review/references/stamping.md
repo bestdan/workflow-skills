@@ -35,8 +35,9 @@ So once auto-fix pushes, the stamp names the pre-fix head and the gauge reads
 the PR's new head as un-reviewed. That is correct, and it is the signal for
 the next round that step 12 recommends or declines. A later run that reviews
 the new head re-stamps the same comment with that head. The exception is a
-round that passed: `co-review-carry.py` re-stamps for the fix commit with a
-line saying whose pass it carries
+round that passed, or passed with only wording fixes and deferred mediums:
+`co-review-carry.py` re-stamps for the fix commit with a line saying whose
+pass it carries
 ([`status.md`](status.md#carrying-a-pass-to-the-fix-commit)).
 
 ## The call
@@ -104,6 +105,7 @@ and the user's answers:
   "head": "<headRefOid>",
   "unresolved_findings": 0,
   "verification_open": 0,
+  "post_release": 1,
   "consult_calls": [{ "confidence": 85, "kind": "technical" }],
   "next_round": "no further round"
 }
@@ -115,8 +117,14 @@ and the user's answers:
   the end of the round: a deferred judgment call, an open question, an item the
   user declined. Skipped verdicts (wrong, not-applicable, out-of-scope) are not
   unresolved.
-- `verification_open` counts verification items left for the user, not yet
-  run, or run and inconclusive.
+- `verification_open` counts `pre-merge` verification items left for the
+  user, not yet run, or run and inconclusive. The lander holds the PR on any.
+- `post_release` counts `post-release` items: checks that can run only once
+  the change is merged, released and installed. The lander never holds on
+  them, since they cannot close before the merge it would be waiting on; it
+  names the count in its would-land verdict instead (a held verdict lists only
+  its hold reasons). The example shows a round with one;
+  omit the key when there are none.
 - `consult_calls` has one entry per medium call settled or left provisional
   without the owner: each item step 9's consult decided without asking, and
   each stack-reaching call left provisional under `--non-interactive`. For a
@@ -128,6 +136,12 @@ and the user's answers:
   reads its confidence.
 - `next_round` is step 12's recommendation, `another round` or
   `no further round`.
+- `generated_omitted` is the `omitted` array from step 5's reviewer diff,
+  copied unchanged: one entry per generated file the reviewers saw only as a
+  stub, with its `path`, `additions`, `deletions`, the `sha256` of the section
+  withheld and its head `blob`. It ties the round to the exact bytes no
+  reviewer read ([`generated-files.md`](generated-files.md)). Omit the key when
+  nothing was omitted.
 - `carried_from` is never written by hand. `co-review-carry.py` adds it, with
   the reviewed head, when it moves the record to the round's fix commit; a
   record without it describes a head that was reviewed.
@@ -136,4 +150,7 @@ A run that never reaches the end of step 12 leaves the step-8 stamp, which
 carries no record, so the lander reads "no evidence" and holds the PR. That is
 the intended failure mode. Read it back with
 `scripts/co-review-evidence.py --repo <owner>/<name> --pr <n> --head <sha>`,
-which prints the record or exits 3 when there is none for that head.
+which prints the record or exits 3 when there is none for that head. It reads
+the calling account's stamp and the repo owner's, so a round the owner ran
+still counts when a bot account lands the PR. On an org-owned repo only the
+calling account's stamp counts.

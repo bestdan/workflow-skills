@@ -37,8 +37,8 @@ hand. An item with no URL is named in plain text: a session by its `ref` (its
 title, or its `key` when the title is empty), a worktree by its `path`.
 
 **Run `install`, `uninstall`, `status`, `sync-now` and `refresh` unsandboxed**,
-each for its own reason. `install` runs a full sync, and **every `acli` and `gh` call
-needs the sandbox escape** because they reach Atlassian and GitHub hosts.
+each for its own reason. `install` runs a full sync, and **every `twg`, `acli` and
+`gh` call needs the sandbox escape** because they reach Atlassian and GitHub hosts.
 `install` and `uninstall` also load and unload the LaunchAgent. `status` reads
 the agent's launchd state; a sandbox refusal there is reported as "cannot read
 the agent's state", never as "not loaded". `sync-now` makes an HTTP request to
@@ -88,22 +88,27 @@ flag again, and a reinstall keeps them too.
    - **Ask for what is still missing**, with `AskUserQuestion`: `board_ids`
      (integers; a board's id is the `boardId` inside the sprint field of an
      issue already in that sprint), the per-site custom field ids for the
-     sprint and Flagged fields (acli cannot list fields; read them off
-     `acli jira workitem view <KEY> --json`, unsandboxed), and `github.orgs`
-     (the org logins whose PRs count as work). Offer `github.enabled = false`
-     for someone who wants Jira only. `jira.me`, the user's Jira display name,
-     is optional.
+     sprint and Flagged fields (read them off one issue, unsandboxed:
+     `twg --mode agent --site <jira.site> jira workitem get <KEY> --full -o json --output-summary none`,
+     or `acli jira workitem view <KEY> --json`; without
+     `--output-summary none` twg prints a pointer to a file, not the JSON),
+     and `github.orgs` (the org logins whose PRs count as work). Offer
+     `github.enabled = false` for someone who wants Jira only. `jira.me`, the
+     user's Jira display name, is optional. `jira.backend` defaults to `auto`
+     (twg when it is logged in or acli is not installed, else acli); set it to
+     `twg` or `acli` only to pin one CLI.
    - To run without Jira, set `jira.enabled = false` under `[jira]` and skip
      the Jira questions above (`board_ids` and the sprint and Flagged field
      ids); still ask for `github.orgs`. The four `jira.*` keys are then not
-     required, install does not look for acli, and the sync makes no acli
-     call. Epics, Board, Waiting on me and I'm waiting on leave the nav. (A
-     fleet instance never shows the last two: its Pull requests and Issues
-     tabs replace them.) To try the Jira views without
-     a Jira login, point `jira.acli_path` at the fake acli,
-     `${CLAUDE_PLUGIN_ROOT}/scripts/task-dashboard/dev/fake-acli`, instead.
-     That path is inside the versioned plugin directory and moves on a plugin
-     update, so it is not for daily use.
+     required, install looks for neither twg nor acli, and the sync makes no
+     Jira call. Epics, Initiatives, Board, Waiting on me and I'm waiting on
+     leave the nav. (A fleet instance never shows the last two: its Pull
+     requests and Issues tabs replace them.) To try the Jira views without a
+     Jira login, set `jira.backend = "twg"` and point `jira.twg_path` at
+     `${CLAUDE_PLUGIN_ROOT}/scripts/task-dashboard/dev/fake-twg` (or
+     `jira.acli_path` at `dev/fake-acli` beside it) instead. That path is
+     inside the versioned plugin directory and moves on a plugin update, so it
+     is not for daily use.
    - `enabled = true` under `[linear]`, with a key, puts the owner's open
      assigned Linear issues on Now on every instance, and on a fleet instance
      adds Linear projects to the Workstreams tab, which otherwise shows
@@ -127,11 +132,14 @@ flag again, and a reinstall keeps them too.
    - Exit 1 means a step failed: the bootout, `init-db`, the first sync or
      the bootstrap. Install undoes itself: it removes the plist, and the
      launcher unless another agent runs it, so nothing loads at the next
-     login. The output names the failed step. When it is an acli auth
-     failure, the fix is `acli jira auth login` in the user's own terminal;
-     then run install again.
+     login. The output names the failed step. When it is a Jira auth
+     failure, the fix is the command it names, `twg login --force` or
+     `acli jira auth login`, in the user's own terminal; then run install
+     again.
    - Exit 2 means install refused before writing anything (a config error, or
-     uv, acli or gh not found); the message names which.
+     uv, gh or the Jira CLI not found); the message names which.
+   - The agent's PATH is fixed at install, so after installing twg or acli
+     later, run install again.
 4. Finish with the URL and the localhost caveat from **open**.
 
 `DASH install --collector-only` is the other install: it schedules only the
@@ -161,7 +169,8 @@ sync in the foreground instead.
 
 ## open
 
-`DASH open` (or `DASH url`) prints `http://127.0.0.1:<port>/`. Give it to the user and **say it
+`DASH open` (or `DASH url`) prints `http://<server.hostname>:<port>/`, by
+default `http://workstreams.localhost:8765/`. Give it to the user and **say it
 opens only on this machine**: the server is bound to localhost and refuses any
 other `Host`, and v1 has no tailnet link. Do not rewrite it as a tailnet or
 LAN address.
@@ -224,8 +233,21 @@ them, read from the DB with no server: the include filter, ignores and snoozes
 apply as there, and `--all` adds what the page hides, each marked `hidden`
 with why. The names are the nav's, and an instance serves only those its nav
 shows: `now` and `stale` always; `needs`, `prs` and `issues` only on a fleet
-instance; `board` and `epics` only with Jira on; `waiting-on-me` and
-`waiting-on` only with Jira on and no fleet. Any other name exits 2.
+instance; `board`, `epics` and `initiatives` only with Jira on; `waiting-on-me`
+and `waiting-on` only with Jira on and no fleet. Any other name exits 2.
+`initiatives` is one initiative's blocking graph: `--initiative <KEY>` picks it,
+as the page's `?theme=` does, else the one with the most open epic tasks.
+Each epic is a lane with its `epic` summary and `levels` (rows of keys, Ready
+first); each item adds `state`, `depth`, `level`, `unlocks`, `blockers` and
+`ignored`. `notes` list every initiative's open count and the `unattached`
+epics no initiative holds.
+`workstreams` lists each theme the page shows (a GitHub repo, then each Linear
+initiative, and Linear's No initiative) as a lane, its works as items with their own `workstream_lane`,
+and its `notes.themes` hold each theme's works with counts, `lane`, `next` and
+`unplaced`. `--theme repo:<owner>/<name>` lists that repo's works, as the
+page's `?theme=`, and `--work ms:<owner>/<name>#<n>` (or
+`design:<owner>/<name>/<path>`, or `linear:<id>`) one work, as its `?work=`,
+as `initiatives` lists epics: a lane per work with its `work` summary, `levels` and its open issues as items.
 Each item carries its `source`, `key`, `kind`, `lane`, `title`, `url`, `host`
 and `path`, its `evidence` and `risks`, and its `action` as
 `{"review": ..., "command": [...]}`; a Now item adds its `tier` and, for
