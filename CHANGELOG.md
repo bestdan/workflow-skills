@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.288.2] - 2026-12-12
+
+### Fixes
+
+- normalize GitHub bot reviewer names in the ledger [#1249] (#1890) (58581648)
+
 ## [2.288.1] - 2026-12-12
 
 ### Fixes
