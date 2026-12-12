@@ -140,7 +140,9 @@ working directory, an environment or a remote URL from its caller.
   null when any of them reported no usage (grade.py's attempt_usage). A row
   without them predates the fields, its usage unknown. Nothing inside a
   co-review run reads R, `grade` included: it is the trial's half of the ledger
-  firewall. Only the owner-run `audit`, `recover` and `purge` read it, and
+  firewall. Only the owner-run `audit`, `recover` and `purge` read it,
+  co-review-stats.py's owner-run trial report (co-review-trial/
+  descriptive.py, for the file, line and issue the sync drops), and
   co-review-ledger-sync.py, which pushes it and the grading manifests,
   redacted through an allowlist (no `reason`, finding text, `file`, `line`
   or appendix rows), to trial/<host>.jsonl in the shared ledger repo; the

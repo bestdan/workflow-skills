@@ -57,6 +57,14 @@ class Fixture:
         self.lines: Dict[str, List[Dict[str, Any]]] = {}
         self.ledger = root / "ledger.jsonl"
         self.runs: List[Dict[str, Any]] = []
+        # This host's own files, which the descriptive section reads: the
+        # rows file R (the unredacted rows of the hosts in local_hosts), the
+        # live runs' label mappings and the gradings' run dirs.
+        self.rows_file = root / "rows.jsonl"
+        self.record_dir = root / "record"
+        self.runs_dir = root / "runs"
+        self.local_hosts: List[str] = []
+        self.local: List[Dict[str, Any]] = []
 
     # the reservation store -------------------------------------------------
 
@@ -142,7 +150,9 @@ class Fixture:
             status: str = "graded", sources: Optional[List[str]] = None,
             verdict: Optional[str] = None, diff_no_output: Optional[List[str]] = None,
             contexts: Optional[Dict[str, Any]] = None,
-            recovered: bool = False) -> None:  # fmt: skip
+            recovered: bool = False, file: Optional[str] = None,
+            line: Optional[int] = None, issue: Optional[str] = None,
+            omitted: bool = False) -> None:  # fmt: skip
         row = {
             "type": "grade",
             "schema": 1,
@@ -166,6 +176,12 @@ class Fixture:
         if recovered:
             row["recovered"] = True
         self.lines.setdefault(host, []).append(row)
+        if host in self.local_hosts:
+            # The sync drops file, line and issue; R keeps them.
+            full = {k: v for k, v in row.items() if k != "type"}
+            full.update(file=file, line=line, issue=issue,
+                        omitted_path=omitted if verdict else None)  # fmt: skip
+            self.local.append(full)
 
     # the live run rows, as co-review-record.py writes them ----------------
 
@@ -197,6 +213,7 @@ class Fixture:
                 "".join(json.dumps(line) + "\n" for line in lines)
             )
         self.ledger.write_text("".join(json.dumps(r) + "\n" for r in self.runs))
+        self.rows_file.write_text("".join(json.dumps(r) + "\n" for r in self.local))
 
     def records(self, reviewers=("codex", "agy")) -> Dict[str, Any]:
         self.write()
@@ -266,7 +283,10 @@ class Case(unittest.TestCase):
             code = stats.main([
                 "--trial", "repo-access", "--protocol", str(path),
                 "--store-dir", str(self.fx.store), "--trial-dir", str(self.fx.trial),
-                "--ledger", str(self.fx.ledger), *args,
+                "--ledger", str(self.fx.ledger),
+                "--rows-file", str(self.fx.rows_file),
+                "--record-dir", str(self.fx.record_dir),
+                "--runs-dir", str(self.fx.runs_dir), *args,
             ])  # fmt: skip
         return code, out.getvalue(), err.getvalue()
 
@@ -918,6 +938,180 @@ class SensitivityReportTests(Case):
         )
         self.assertEqual(code, 0, out)
         self.assertNotIn("sensitivity (codex)", out)
+
+
+class DescriptiveReportTests(Case):
+    def descriptive_fixture(self) -> None:
+        """codex alone, two reviews. r1 graded here (h1), with claude as
+        Reviewer B; r2 graded on h2, whose rows this host does not hold.
+
+        r1 base run, against the live grade the ledger holds:
+          [B] f.py:1 high          live [claude] high   -> same grade
+          [C] f.py:10 high         live [codex] medium  -> differs
+          [C] gen/x.py:3 wrong     live [codex] high    -> omitted path
+          [C] k.py:3 high          live [codex] high    -> same grade
+        r1 swap run (codex): [B] f.py:1 high; [C] f.py:10 high; [C] h.py:1 high.
+        """
+        C, B = LABEL["codex"], "Reviewer B"
+        self.fx.local_hosts = ["h1"]
+        for host, run_id, gid in (("h1", "r1", "g1"), ("h2", "r2", "g2")):
+            self.fx.enroll(host, run_id, "codex")
+            self.fx.manifest(host, gid, run_id, ["codex"], [
+                {"dispatch_index": 0, "packet": "base", "target": None,
+                 "labels": [B, C], "labels_with_findings": [B, C],
+                 "contexts": {B: None, C: "diff"}},
+                {"dispatch_index": 1, "packet": "swap", "target": "codex",
+                 "labels": [B, C], "labels_with_findings": [B, C],
+                 "contexts": {B: None, C: "repo"}},
+            ])  # fmt: skip
+            for packet, index, rows in (
+                ("base", 0, [([B], "f.py", 1, "high", "b-f1", False),
+                             ([C], "f.py", 10, "high", "null deref", False),
+                             ([C], "gen/x.py", 3, "wrong", "gen", True),
+                             ([C], "k.py", 3, "high", "overflow", False)]),
+                ("swap", 1, [([B], "f.py", 1, "high", "b-f1", False),
+                             ([C], "f.py", 10, "high", "null deref here", False),
+                             ([C], "h.py", 1, "high", "leak", False)]),
+            ):  # fmt: skip
+                target = "codex" if packet == "swap" else None
+                for sources, file, line, verdict, issue, omitted in rows:
+                    self.fx.row(host, gid, run_id, ["codex"], packet, target, index,
+                                sources=sources, verdict=verdict, file=file,
+                                line=line, issue=issue, omitted=omitted)  # fmt: skip
+            self.fx.run(host, run_id, 0, {})
+        for sources, file, line, verdict in (
+            (["claude"], "f.py", 1, "high"),
+            (["codex"], "f.py", 10, "medium"),
+            (["codex"], "gen/x.py", 3, "high"),
+            (["codex"], "k.py", 3, "high"),
+        ):
+            self.fx.runs.append({"type": "finding", "run_id": "r1", "host": "h1",
+                                 "sources": sources, "human_corroborated": False,
+                                 "file": file, "line": line, "verdict": verdict,
+                                 "issue": "live"})  # fmt: skip
+        self.fx.record_dir.mkdir()
+        (self.fx.record_dir / "r1.mapping.json").write_text(json.dumps(
+            {B: {"name": "claude", "kind": "agent"}, C: {"name": "codex", "kind": "agent"}}
+        ))  # fmt: skip
+        grade_dir = self.fx.runs_dir / "r1" / "grade"
+        grade_dir.mkdir(parents=True)
+        live = [{"file": "f.py", "line": 1, "issue": "live b-f1", "severity": "high"},
+                {"file": "f.py", "line": 10, "issue": "live deref", "severity": "medium"},
+                {"file": "k.py", "line": 3, "issue": "live overflow", "severity": "high"},
+                {"file": "gen/x.py", "line": 3, "issue": "live gen", "severity": "high"}]  # fmt: skip
+        (grade_dir / "live-findings.json").write_text(json.dumps(live))
+        # The call grade.match made for codex: a = its repo highs with a
+        # same-file candidate (f.py:10); b = the live report and the base
+        # verdicts naming C that share f.py. It matched the repo high to the
+        # live entry and to the diff instance's f.py:10 high.
+        call = {"grading_id": "g1", "call": 1, "purpose": "live:codex",
+                "input": {"a": [{"id": 0, "file": "f.py", "line": 10,
+                                 "issue": "null deref here"}],
+                          "b": [{"id": 0, "file": "f.py", "line": 1, "issue": "live b-f1"},
+                                {"id": 1, "file": "f.py", "line": 10, "issue": "live deref"},
+                                {"id": 2, "file": "f.py", "line": 10, "issue": "null deref"}]},
+                "output": '{"pairs": [[0, 1], [0, 2]]}'}  # fmt: skip
+        (grade_dir / "matcher.jsonl").write_text(json.dumps(call) + "\n")
+
+    def test_descriptive_section_at_target(self):
+        """Grader noise over r1 (r2 is h2's): compared f.py:1, f.py:10, k.py:3
+        = 3, same grade f.py:1 and k.py:3 = 2 (66.7%); gen/x.py:3 cites an
+        omitted path, left out; live medium -> base high once. Overlap over
+        the 2 analysed pairs, r1 compared: diff highs f.py:10, k.py:3; repo
+        highs f.py:10, h.py:1; the record pairs f.py:10 with f.py:10, so 1
+        issue both, k.py:3 diff only, h.py:1 repo only. r2 is not covered."""
+        self.descriptive_fixture()
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        for line in (
+            "descriptive (codex): grader noise and high-finding overlap; neither "
+            "changes a grade",
+            "grader noise (harness difference plus noise): live grade versus "
+            "base-run grade of the same finding (sources and location)",
+            "gradings: 1 covered on this host; not covered: not in this host's "
+            "rows file 1; base packet not the live input: 0, left out",
+            "same grade: 2 of 3 matched findings (66.7%)",
+            "left out: 1 citing an omitted path, 0 human-only, 0 with an unmapped "
+            "label, 0 sharing an identity; live findings left out: 0 with an "
+            "unmapped source, 0 sharing an identity; unpartnered: 0 base-only, "
+            "0 live-only",
+            "different grade (live -> base): medium -> high 1",
+            "overlap of high findings over the 2 analysed pairs (the grading's "
+            "recorded matcher calls, replayed):",
+            "compared: 1 pair(s) (2 diff highs, 2 repo highs); not compared: "
+            "none; not covered: not in this host's rows file 1",
+            "issues found by both instances: 1; by the diff instance only: 1; by "
+            "the repo instance only: 1",
+        ):
+            self.assertIn(line, out)
+
+    def test_without_the_mapping_only_enrolled_labels_are_known(self):
+        """With r1's mapping gone, Reviewer B (claude) is unmapped: f.py:1
+        leaves the comparison, so 1 of 2 (50.0%)."""
+        self.descriptive_fixture()
+        (self.fx.record_dir / "r1.mapping.json").unlink()
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn("same grade: 1 of 2 matched findings (50.0%)", out)
+        self.assertIn("0 human-only, 1 with an unmapped label", out)
+        # The live claude finding at f.py:1 has no mapped source left.
+        self.assertIn("live findings left out: 1 with an unmapped source", out)
+        self.assertIn("unpartnered: 0 base-only, 0 live-only", out)
+
+    def test_base_packet_not_the_live_input_is_left_out(self):
+        """r1's rows say its base packet was not the live input: the one
+        covered grading is left out whole, so nothing is compared."""
+        self.descriptive_fixture()
+        for row in self.fx.local:
+            row["base_matches_live"] = False
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn("base packet not the live input: 1, left out", out)
+        self.assertIn("same grade: 0 of 0 matched findings", out)
+
+    def test_live_run_absent_or_synced_is_not_covered(self):
+        """r1's ledger rows without a file (a synced copy), then with no run
+        row at all: r1 joins r2 as not covered, under its own reason."""
+        self.descriptive_fixture()
+        for row in self.fx.runs:
+            if row.get("type") == "finding":
+                row.pop("file")
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "gradings: 0 covered on this host; not covered: ledger rows carry no "
+            "location (a synced copy) 1, not in this host's rows file 1",
+            out,
+        )
+        self.fx.runs[:] = [r for r in self.fx.runs
+                           if (r.get("host"), r.get("run_id")) != ("h1", "r1")]  # fmt: skip
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "not covered: live run not in the ledger 1, not in this host's rows file 1",
+            out,
+        )
+
+    def test_a_diff_arm_without_output_is_not_compared(self):
+        """r1's rows list codex's label in diff_no_output: its pair has no
+        diff instance to compare, so overlap compares nothing."""
+        self.descriptive_fixture()
+        for row in self.fx.local:
+            row["diff_no_output"] = [LABEL["codex"]]
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "compared: 0 pair(s) (0 diff highs, 0 repo highs); not compared: an "
+            "arm has no graded output 1; not covered: not in this host's rows "
+            "file 1",
+            out,
+        )
+
+    def test_descriptive_waits_for_the_target(self):
+        self.descriptive_fixture()
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 5})
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("descriptive (codex)", out)
 
 
 class SafetyLookTests(Case):

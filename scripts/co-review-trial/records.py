@@ -27,8 +27,10 @@ A grading run is keyed (host, grading_id, packet, target, dispatch_index).
 Its state is the status of the LAST grade record with that key, across the
 files in sorted name order and within a file in line order; a graded run's
 verdicts are the graded records after its last non-graded one, so a recovered
-run is judged by its recovery alone, as accounting.py folds R. A line that is
-not such a record is counted as skipped, never fatal.
+run is judged by its recovery alone, as accounting.py folds R. Each run keeps
+those verdict records whole too (`RunState.rows`), so descriptive.py can fold
+a host's own rows file, which still has the file, line and issue, the same
+way. A line that is not such a record is counted as skipped, never fatal.
 
 ## Attribution
 
@@ -249,6 +251,9 @@ class RunState:
     # non-graded one.
     verdicts: List[Tuple[List[str], str]] = field(default_factory=list)
     pair_keys: Dict[str, PairKey] = field(default_factory=dict)
+    # The rows behind `verdicts`, whole and in the same order: a host's own
+    # rows file keeps the file, line and issue the synced copy drops.
+    rows: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -294,8 +299,10 @@ def fold_grades(rows: List[Dict[str, Any]], trial_version: str) -> Folded:
         status = row["status"]
         prev = states.get(key)
         verdicts: List[Tuple[List[str], str]] = []
+        kept: List[Dict[str, Any]] = []
         if status == "graded" and prev is not None and prev.status == "graded":
             verdicts = list(prev.verdicts)
+            kept = list(prev.rows)
         pks: Dict[str, PairKey] = {}
         raw = row.get("pair_keys")
         if isinstance(raw, dict):
@@ -303,7 +310,7 @@ def fold_grades(rows: List[Dict[str, Any]], trial_version: str) -> Folded:
                 pk = _pair_key(value)
                 if isinstance(reviewer, str) and pk is not None:
                     pks[reviewer] = pk
-        state = RunState(status, verdicts, pks)
+        state = RunState(status, verdicts, pks, kept)
         verdict = row.get("verdict")
         if status == "graded" and isinstance(verdict, str) and verdict:
             srcs = row.get("sources")
@@ -313,6 +320,7 @@ def fold_grades(rows: List[Dict[str, Any]], trial_version: str) -> Folded:
                 else []
             )
             state.verdicts.append((names, verdict))
+            state.rows.append(row)
         states[key] = state
         labels = row.get("diff_no_output")
         if isinstance(labels, list):

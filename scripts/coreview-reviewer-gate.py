@@ -21,6 +21,9 @@ and do not dispatch that reviewer. The gates:
     grok     telemetry     scripts/grok-telemetry-gate.py exits 0, then
              + version     the second field of `grok --version` equals
                            GROK_VERSION. The build hash after it may move.
+    book     cli probe     `the-book --version` exits 0. A mise shim with no
+                           version set exits non-zero, and a review without the
+                           Book's rules would be a plain review under its name.
     codex, copilot,        no gate. copilot's auth is caught by `classify`.
     any custom agent
 
@@ -105,6 +108,11 @@ GROK_VERSION = "1.0.34"
 AUTH_PROBES = {
     "agy": ["agy", "models"],
     "devin": ["devin", "auth", "status"],
+}
+
+# Probes that prove a local CLI runs, not that anyone is logged in.
+CLI_PROBES = {
+    "book": ["the-book", "--version"],
 }
 
 PROBE_TIMEOUT_S = 20
@@ -208,6 +216,8 @@ def gate(agent: str) -> Tuple[str, Optional[str]]:
     """(gate name, skip reason or None) for one reviewer."""
     if agent in AUTH_PROBES:
         return "auth-probe", _probe_failure(AUTH_PROBES[agent])
+    if agent in CLI_PROBES:
+        return "cli-probe", _probe_failure(CLI_PROBES[agent])
     if agent == "crush":
         reason, line = _version_output(["crush", "--version"])
         if reason is None and line != CRUSH_VERSION:

@@ -46,6 +46,11 @@ variable is substituted there, not in this file.
   appends them separately.
 - **`--post`:** drop `--root`. The checkout's `.gitattributes` is not the
   PR's, so only the path and header rules apply, as in the complexity score.
+- **Read-only fallback:** skip the `gh pr diff` call. Step 3 already wrote
+  `<RAW>` from the pinned compare diff, and its capture's `raw.diff` holds the
+  same bytes, so run only the Python call, still reading `<RAW>`, and
+  drop `--root`: the checkout is not the PR's head. See
+  [the pinned review inputs](reaching-the-prs-branch.md#pin-the-review-inputs-step-3).
 
 The rule for what counts as generated is `pr-complexity.py`'s, loaded from that
 file, so the score and the reviewer input never disagree: its default path

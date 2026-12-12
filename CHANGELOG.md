@@ -4,6 +4,66 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.291.2] - 2026-12-12
+
+### Fixes
+
+- refuse empty --base and unterminated quotes [#1921] (#1923) (5096eacd)
+
+## [2.291.1] - 2026-12-12
+
+### Fixes
+
+- vet-new-work follow-ups from #1850 review [#1078] (#1922) (33bee08b)
+
+## [2.291.0] - 2026-12-12
+
+### Features
+
+- resolve flags and reviewer config in a script [#1872] (#1919) (0d29da76)
+
+## [2.290.0] - 2026-12-12
+
+### Features
+
+- add vet-new-work to decide spotted follow-up work [#1078] (#1850) (e6334479)
+
+## [2.289.0] - 2026-12-12
+
+### Features
+
+- re-check a delivered task's dependents [N/A] (#1500) (4417837a)
+
+## [2.288.2] - 2026-12-12
+
+### Fixes
+
+- normalize GitHub bot reviewer names in the ledger [#1249] (#1890) (58581648)
+
+## [2.288.1] - 2026-12-12
+
+### Fixes
+
+- resolve the config dir with a script, not an inline command [#945] (#1913) (1e7d1a85)
+
+## [2.288.0] - 2026-12-12
+
+### Features
+
+- let registry changes that only add entries keep their tier [N/A] (#1892) (0209e29a)
+
+## [2.287.0] - 2026-12-11
+
+### Features
+
+- add a book reviewer that checks the-book standards [N/A] (#1902) (86485b2f)
+
+## [2.286.1] - 2026-12-11
+
+### Fixes
+
+- review PRs without changing worktrees [#1827] (#1829) (72606317)
+
 ## [2.286.0] - 2026-12-11
 
 ### Features

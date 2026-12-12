@@ -92,15 +92,17 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/references/stamping.md, co-review-status.py the same way by
 # skills/co-review/references/status.md, co-review-carry.py the same way by
 # the same file, co-review-route.py the same way by
-# skills/co-review/references/routes.md, co-review-trial.py, the
+# skills/co-review/references/routes.md, co-review-args.py the same way by
+# skills/co-review/SKILL.md steps 1 and 4, co-review-trial.py, the
 # repo-access trial's entry point, the same way by
 # skills/co-review/SKILL.md once #1768 wires it in (with the
 # launcher, grade.py, arms.py, accounting.py and driver.py it loads),
 # co-review-stats.py loads co-review-trial/analysis.py, the trial's
 # statistics, co-review-trial/records.py, its per-pair records, and
 # co-review-trial/waits.py, its wait replay, co-review-trial/costs.py, its
-# cost outcomes, and co-review-trial/sensitivity.py, its secondary outcomes
-# and robustness checks, the same way,
+# cost outcomes, co-review-trial/sensitivity.py, its secondary outcomes
+# and robustness checks, and co-review-trial/descriptive.py, its grader noise
+# and overlap of high findings, the same way,
 # co-review-trial-verify.py, its CLI verification harness, which the owner
 # runs as bare python3 on each host, co-review-snapshot.py, the trial's
 # frozen reviewed input, the same way once #1768 wires it in,
@@ -131,6 +133,7 @@ CONSUMER_FILES=(
   scripts/grok-telemetry-gate.py
   scripts/coreview-reviewer-gate.py
   scripts/co-review-record.py
+  scripts/co-review-names.py
   scripts/co-review-stamp.py
   scripts/co-review-evidence.py
   scripts/co-review-status.py
@@ -149,9 +152,11 @@ CONSUMER_FILES=(
   scripts/co-review-trial/waits.py
   scripts/co-review-trial/costs.py
   scripts/co-review-trial/sensitivity.py
+  scripts/co-review-trial/descriptive.py
   scripts/co-review-snapshot.py
   scripts/co-review-snapshot-reader.py
   scripts/co-review-route.py
+  scripts/co-review-args.py
   scripts/agent_host.py
   scripts/agent_host_t3.py
   scripts/pr-complexity.py
