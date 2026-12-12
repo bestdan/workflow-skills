@@ -330,6 +330,7 @@ class Config(unittest.TestCase):
             'local_reviewers:\n  - name: x\n    command: "abc\n',
             "local_reviewers: [{name: x, command: 'abc}]\n",
             'local_reviewers:\n  - "codex\n',
+            'local_reviewers:\n  - name: x\n    command: "abc\\"\n',
         ):
             rc, r = run([], config=config)
             self.assertEqual(rc, 1, config)
