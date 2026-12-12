@@ -6,6 +6,11 @@ convention: ../typed-model-calls.md
 
 # Decision models are one interface with interchangeable backends
 
+> [!NOTE] 2026-12-12: [#900](https://github.com/bestdan/workflow-skills/pull/900) merged
+> on 2026-10-18, so the convention's quick rule, which item 1 cites, now carries the
+> placement line. The Clef figures below were checked against Cloudflare's post on
+> 2026-12-12. Neither changes the decision.
+
 ## Context
 
 Every typed-model-call record in this repo names one vendor. Five measurements were
@@ -30,15 +35,14 @@ the following:
 - fine-tuning offered first through Cloudflare's forward-deployed engineers, with a
   self-serve RL platform to follow.
 
-These are the vendor's own figures, read from the post on 2026-12-12. None was
-measured here.
+These are the vendor's own figures. None was measured here.
 
 The five records test four placements, and those split along one line. The three that
 proposed **replacing** a model judgment already in place were declined: tool routing,
 predictive `scope` and `assess-task`, which took two records, the comparison and its
 controls. The one adoption added a judgment the existing check could not make.
-[bestdan/workflow-skills#900](https://github.com/bestdan/workflow-skills/pull/900),
-merged on 2026-10-18, moved the convention's quick rule onto that line. That split depends on where a call
+Open [bestdan/workflow-skills#900](https://github.com/bestdan/workflow-skills/pull/900)
+moves the convention's quick rule onto that line. That split depends on where a call
 sits, not on whose model answers it.
 
 The twelve rules in `typed-model-calls.md` mix two kinds of finding:
@@ -65,7 +69,7 @@ distributions out. Three things follow.
 
 1. **Placement is a property of the call site, not the backend.** Whether a decision
    model belongs somewhere is answered by the convention's quick rule, which #900
-   revised, and by the Class A/B split in
+   revises, and by the Class A/B split in
    [`../research/2026-09-17-jev-applications/`](../research/2026-09-17-jev-applications/README.md).
    A faster or cheaper backend does not reopen a placement that was declined because
    the incumbent already had the context.
@@ -134,5 +138,5 @@ defensible only as a fast path that degrades to today's model judgment.
   runtime to replace, and the description-scoring companion check has not been
   measured on Clef. Rule 1 applies to a backend swap as much as to a judgment swap.
 - **Wait for #900 to merge first.** Rejected: this record depends on #900's placement
-  rule only by reference, and the two change different things. Item 1 points at
-  wherever the quick rule lives. #900 has since merged, on 2026-10-18.
+  rule only by reference, and the two change different things. If #900's wording
+  changes, item 1 still points at wherever the quick rule lives.
