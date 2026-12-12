@@ -3,13 +3,13 @@
 Test 2 of `vet-new-work` asks whether the spotted work is already tracked. Search
 the tracker the resolved handler names, and open PRs on every handler, since a
 PR in flight may already do the work. `<repo>` is what
-`task-config-resolve.py repo` prints. Exit `4` means the repo is not on GitHub:
-on `gh-issue`, relay its stderr and hold the item; on any other handler, skip
-the `gh pr list` searches below and carry on vetting. Read the other scope
-values (`<linear.team>`, `<jira.site>`, `<jira.project>`) with `task-config-resolve.py get --key <section>.<key>`;
-`commands/task-config.md` → "Resolving the handler" documents its exits. Any
-non-zero exit for a key the handler's query needs (1 means unset) leaves test 2
-unanswered: hold the item.
+`task-config-resolve.py repo` prints. Exit `4` means it could not resolve a
+GitHub repo: on `gh-issue`, relay its stderr and hold the item; on any other
+handler, skip the `gh pr list` searches below and carry on vetting. Read the
+other scope values (`<linear.team>`, `<jira.site>`, `<jira.project>`) with
+`task-config-resolve.py get --key <section>.<key>`; `commands/task-config.md`
+→ "Resolving the handler" documents its exits. Any non-zero exit for a key the
+handler's query needs (1 means unset) leaves test 2 unanswered: hold the item.
 
 Each search is read-only. Use two or three distinctive terms from the item, and
 try a second phrasing before calling an item untracked: tracker search matches
