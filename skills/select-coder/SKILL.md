@@ -87,8 +87,9 @@ It probes when the block is absent, unreadable (including the legacy
 ignored under `--non-interactive`), and always under `--refresh`; otherwise it
 trusts the cache. Pass `--refresh` too when a recommendation just failed
 because a model turned out to be unavailable. It prints one
-`CODER_AVAILABILITY: cached|probed|error …` line. On `error`, report it and
-stop — never pick a coder from an unprobed machine.
+`CODER_AVAILABILITY: cached|probed|error …` line. On `error`, or a non-zero
+exit with no line, report it and stop — never pick a coder from an unprobed
+machine.
 
 **A missing cache is the normal case in a worktree.** The file is git-ignored,
 so a linked worktree — every `/deliver-task` run — never inherits one. That is

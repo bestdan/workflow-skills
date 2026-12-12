@@ -29,13 +29,14 @@ A probe replaces the `availability:` block in place, keeping every other key
 `opus.models` comes back `[]`: the session's model list is not visible to a
 shell, so the caller fills it in, as before.
 
-Prints exactly one line on stdout:
+On exit 0 or 1, prints exactly one line on stdout:
 
     CODER_AVAILABILITY: cached path="<p>" probed_at=<date>          exit 0
     CODER_AVAILABILITY: probed reason=<r> path="<p>" probed_at=<date> exit 0
     CODER_AVAILABILITY: error reason=<r> path="<p>"                 exit 1
 
-Exit 2 on a usage error or when not run inside a git checkout.
+Exit 2 on a usage error or when not run inside a git checkout, with no
+stdout line; callers treat that as `error`.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ import tempfile
 from pathlib import Path
 
 CACHE_REL = Path("dev_docs") / "orchestrate-coders" / ".coders.yml"
+_EXCLUDE_LINE = "dev_docs/orchestrate-coders/"
 BACKENDS = ("opus", "codex", "agy", "devin")
 DEFAULT_MAX_AGE_DAYS = 30
 DEFAULT_PROBE = Path(__file__).resolve().parents[3] / "scripts" / "probe-coders.sh"
@@ -57,7 +59,7 @@ DEFAULT_PROBE = Path(__file__).resolve().parents[3] / "scripts" / "probe-coders.
 # Any top-level `availability:` line, inline value or not: an inline value
 # (`availability: {}`) has no children, so it is classed malformed and replaced.
 _TOP_KEY = re.compile(r"^availability:(.*)$")
-_PROBED_AT = re.compile(r"^\s+probed_at:\s*(\d{4}-\d{2}-\d{2})\s*(#.*)?$")
+_PROBED_AT = re.compile(r"^  probed_at:\s*(\d{4}-\d{2}-\d{2})\s*(#.*)?$")
 
 
 def _is_top_level(line: str) -> bool:
@@ -217,10 +219,14 @@ def ensure_excluded(root: Path) -> None:
     try:
         exclude.parent.mkdir(parents=True, exist_ok=True)
         existing = exclude.read_bytes() if exclude.is_file() else b""
+        # check-ignore says "not ignored" for a tracked file whatever the
+        # exclude says, so look for our line before appending it again.
+        if _EXCLUDE_LINE.encode() in (ln.strip() for ln in existing.splitlines()):
+            return
         # Appending onto a last line with no newline would corrupt both patterns.
         lead = "\n" if existing and not existing.endswith(b"\n") else ""
         with exclude.open("a", encoding="utf-8") as fh:
-            fh.write(f"{lead}dev_docs/orchestrate-coders/\n")
+            fh.write(f"{lead}{_EXCLUDE_LINE}\n")
     except OSError as exc:
         print(f"coder-availability: could not write {exclude}: {exc}", file=sys.stderr)
 

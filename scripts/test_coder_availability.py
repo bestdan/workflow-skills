@@ -268,6 +268,16 @@ class Plumbing(Fixture):
         exclude = self.main / ".git" / "info" / "exclude"
         self.assertIn("dev_docs/orchestrate-coders/", exclude.read_text())
 
+    def test_tracked_cache_adds_exclude_line_once(self) -> None:
+        path = self.cache(self.wt)
+        path.parent.mkdir(parents=True)
+        path.write_text(PROBE_BLOCK)
+        git(self.wt, "add", "-f", str(path))
+        self.run_cli(self.wt, "--non-interactive")
+        self.run_cli(self.wt, "--non-interactive")
+        exclude = (self.main / ".git" / "info" / "exclude").read_text()
+        self.assertEqual(exclude.splitlines().count("dev_docs/orchestrate-coders/"), 1)
+
     def test_missing_probe_says_why_on_stderr(self) -> None:
         out, err = io.StringIO(), io.StringIO()
         missing = Path(self._tmp.name) / "no-such-probe.sh"
@@ -306,6 +316,12 @@ class Decide(unittest.TestCase):
 
     def test_fresh_block_is_cached(self) -> None:
         self.assertEqual(self.decide(PROBE_BLOCK), "cached")
+
+    def test_nested_probed_at_does_not_override_the_block(self) -> None:
+        text = PROBE_BLOCK.replace(
+            "    auth: chatgpt\n", "    auth: chatgpt\n    probed_at: 2020-01-01\n"
+        )
+        self.assertEqual(self.decide(text), "cached")
 
 
 if __name__ == "__main__":
