@@ -73,11 +73,11 @@ projections, not a different standard of correctness.
 
 The main reviewer, every external reviewer, and the reconciler receive the
 same resolved core criteria for a run. The `book` reviewer is the exception:
-it keeps its own agent contract (see Decisions). Include the testing guidance whenever
-tests change; the caller makes that semantic assessment, including test hunks
-inside files that do not have a conventional test filename. Pass relevant PR
-title/body metadata when available, and say explicitly when it was not
-supplied. Repository-specific conventions remain applicable, with supplied
+it keeps its own agent contract (see Decisions). Include the testing guidance
+whenever tests change; the caller makes that semantic assessment, including
+test hunks inside files that do not have a conventional test filename. Pass
+relevant PR title/body metadata when available, and say explicitly when it was
+not supplied. Repository-specific conventions remain applicable, with supplied
 context determining which claims a reviewer can verify.
 
 ### Loading is an interface
@@ -216,6 +216,8 @@ Decided by the owner on 2026-12-12:
   against the-book rules under its own agent contract: rule-backed findings
   only, with severity taken from the rule's wording. The reconciler judges its
   findings under the shared criteria, which is where consistency comes from.
+  Its contract already rules out nitpicks: it reports only rule breaks, and
+  `nitpick` is not among its labels.
   [#1481](https://github.com/bestdan/workflow-skills/issues/1481) records the
   exception.
 - **Nitpicks are filtered as an output projection.** Agent-guidance treats
