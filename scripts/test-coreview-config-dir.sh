@@ -7,7 +7,8 @@
 # Also covers --ensure-ignored (adds the entry once, keeps the last pattern
 # intact when .gitignore lacks a trailing newline, adds no blank line when it
 # has one or is absent, leaves a broader ignore alone), a bare repository, a
-# directory outside any repository, and a bad argument.
+# directory outside any repository, an unwritable .gitignore, and a bad
+# argument.
 #
 # Run directly: bash scripts/test-coreview-config-dir.sh
 set -uo pipefail
@@ -90,6 +91,20 @@ dev_docs/co-review/" "$(cat "$MAIN/.gitignore")"
 printf 'dev_docs/\n' >"$MAIN/.gitignore"
 (cd "$MAIN" && "$SCRIPT" --ensure-ignored >/dev/null)
 expect_eq "an already-ignored folder leaves .gitignore unchanged" "dev_docs/" "$(cat "$MAIN/.gitignore")"
+
+# An unwritable .gitignore is exit 3 with empty stdout. Root writes through
+# the mode bits, so the case is skipped there.
+if [ "$(id -u)" -ne 0 ]; then
+  printf 'node_modules/\n' >"$MAIN/.gitignore"
+  chmod a-w "$MAIN/.gitignore"
+  out=$(cd "$MAIN" && "$SCRIPT" --ensure-ignored 2>/dev/null)
+  rc=$?
+  chmod u+w "$MAIN/.gitignore"
+  expect_eq "an unwritable .gitignore exits 3" "3" "$rc"
+  expect_eq "exit 3 prints nothing on stdout" "" "$out"
+else
+  echo "  - skipped: unwritable .gitignore (running as root)"
+fi
 
 git init -q --bare "$BASE/bare.git"
 (cd "$BASE/bare.git" && "$SCRIPT" >/dev/null 2>&1)
