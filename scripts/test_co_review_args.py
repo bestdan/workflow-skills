@@ -139,6 +139,7 @@ class Flags(unittest.TestCase):
             ["--base"],
             ["https://github.com/o/n/pull/42abc"],
             ["--reviewer-model", "codex"],
+            ["--base", "--local"],
         ):
             rc, r = run(argv)
             self.assertEqual(rc, 1, argv)
@@ -291,6 +292,18 @@ class Config(unittest.TestCase):
         _, r = run([], config=config)
         self.assertEqual(names(r), ["codex"])
         self.assertEqual([i["name"] for i in r["ignored"]], ["it's", "it-'s"])
+
+    def test_a_quote_mid_value_is_literal(self) -> None:
+        config = (
+            "local_reviewers:\n"
+            "  - name: x\n    command: x -- 'a # b'\n"
+            "  - name: y\n    command: a, 'b # c'\n"
+            '  - name: z\n    command: foo-"bar # c\n'
+            "  - 'codex' # quoted item\n"
+        )
+        _, r = run([], config=config)
+        commands = [rv.get("command") for rv in r["reviewers"]]
+        self.assertEqual(commands, ["x -- 'a", "a, 'b", 'foo-"bar', None])
 
     def test_doubled_single_quote_stays_inside_the_string(self) -> None:
         config = (

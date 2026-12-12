@@ -35,7 +35,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 BUILTINS = ("codex", "agy", "devin", "copilot", "crush", "grok", "book")
 # The default list an absent config falls back to. `book` is a bundled
@@ -79,7 +79,7 @@ def parse_argv(argv: List[str]) -> Dict[str, Any]:
         elif name in VALUED:
             if eq:
                 value = inline
-            elif i + 1 < len(argv):
+            elif i + 1 < len(argv) and not argv[i + 1].startswith("-"):
                 i += 1
                 value = argv[i]
             else:
@@ -118,6 +118,7 @@ def conflict(flags: Dict[str, Any]) -> Optional[str]:
 
 
 def check_reviewer_set(flags: Dict[str, Any]) -> None:
+    """cheap-single needs the invocation's own --non-interactive, not ours."""
     value = flags["reviewer_set"]
     if value is None:
         return
@@ -133,43 +134,60 @@ def check_reviewer_set(flags: Dict[str, Any]) -> None:
 #
 # A deliberately small reader: only `local_reviewers`, as the skill documents
 # it. Consumers run this as bare python3, with no PyYAML to lean on. As in
-# YAML, a quote opens a string only at the start of a value, and ` #` in an
-# unquoted value starts a comment. In single quotes '' is a quote; in double
+# YAML, a quote opens a string only at the start of a value (or of a flow
+# item), and ` #` outside a string starts a comment. In single quotes '' is a quote; in double
 # quotes only \" and \\ are unescaped, and other backslashes are kept.
 
 
-def _opens_quote(text: str, i: int) -> bool:
-    before = text[:i]
-    stripped = before.rstrip(" \t")
-    if not stripped or stripped[-1] in "[{,":
-        return True
-    # `-` and `:` open a value only when followed by whitespace: `- 'x'`.
-    return stripped[-1] in "-:" and len(stripped) < len(before)
+# Everything before a line's value: indent, a `- ` marker, a `key: ` prefix.
+_VALUE_START = re.compile(r"^\s*(?:-(?:\s+|$))?(?:[A-Za-z_][\w-]*:(?:\s+|$))?")
 
 
-def _scan(text: str):
-    """Yield (index, char) for each character outside a quoted string."""
-    quote, escaped = None, False
-    for i, ch in enumerate(text):
-        if escaped:
-            escaped = False
-        elif quote:
-            if quote == '"' and ch == "\\":
-                escaped = True
-            elif ch == quote:
-                if quote == "'" and text[i + 1 : i + 2] == "'":
-                    escaped = True
-                else:
-                    quote = None
-        elif ch in "'\"" and _opens_quote(text, i):
-            quote = ch
+def _close_quote(text: str, i: int) -> int:
+    """The index just past the quoted string that opens at text[i]."""
+    quote, j = text[i], i + 1
+    while j < len(text):
+        if quote == '"' and text[j] == "\\":
+            j += 2
+        elif text[j] == quote and quote == "'" and text[j + 1 : j + 2] == "'":
+            j += 2
+        elif text[j] == quote:
+            return j + 1
         else:
-            yield i, ch
+            j += 1
+    return len(text)
+
+
+def _flow_scan(text: str) -> Iterator[Tuple[int, str]]:
+    """Yield (index, char) outside quotes in a flow collection's text."""
+    i, prev = 0, ""
+    while i < len(text):
+        ch = text[i]
+        if ch in "'\"" and prev in ("", "[", "{", ",", ":"):
+            i, prev = _close_quote(text, i), "'"
+            continue
+        yield i, ch
+        if ch not in " \t":
+            prev = ch
+        i += 1
+
+
+def _comment_at(text: str, i: int) -> bool:
+    return text[i] == "#" and (i == 0 or text[i - 1] in " \t")
 
 
 def _strip_comment(raw: str) -> str:
-    for i, ch in _scan(raw):
-        if ch == "#" and (i == 0 or raw[i - 1] in " \t"):
+    start = _VALUE_START.match(raw).end()  # type: ignore[union-attr]
+    value = raw[start:]
+    if value[:1] in ("[", "{"):
+        for i, _ in _flow_scan(value):
+            if _comment_at(value, i):
+                return raw[: start + i].rstrip()
+        return raw.rstrip()
+    if value[:1] in ("'", '"'):
+        start += _close_quote(value, 0)
+    for i in range(start, len(raw)):
+        if _comment_at(raw, i):
             return raw[:i].rstrip()
     return raw.rstrip()
 
@@ -186,7 +204,7 @@ def _scalar(text: str) -> str:
 
 def _split_flow(body: str) -> List[str]:
     parts, start, depth = [], 0, 0
-    for i, ch in _scan(body):
+    for i, ch in _flow_scan(body):
         if ch in "{[":
             depth += 1
         elif ch in "}]":
