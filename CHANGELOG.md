@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.291.0] - 2026-12-12
+
+### Features
+
+- resolve flags and reviewer config in a script [#1872] (#1919) (0d29da76)
+
 ## [2.290.0] - 2026-12-12
 
 ### Features
