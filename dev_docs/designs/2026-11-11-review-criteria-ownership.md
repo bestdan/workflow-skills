@@ -29,7 +29,9 @@ in workflow-skills. This is an ownership migration, not a new review engine.
   without sharing one authoritative contract.
 - [The reconciler](../../agents/co-review-reconciler.md) and step 8 deliberately
   duplicate judging rules because the fallback subagent and some distributions
-  do not load the bundled agent. Rules about checking premises, reachability,
+  do not load the bundled agent, and
+  [test_reconciler_mirror.py](../../scripts/test_reconciler_mirror.py) fails
+  when the two copies drift. Rules about checking premises, reachability,
   and proposed fixes are useful in ordinary reviews too. Their
   [worked examples](../../skills/co-review/references/judging-fixes.md) are
   currently owned by workflow-skills.
@@ -91,7 +93,9 @@ mechanism. A standalone distribution includes a generated copy of the required
 agent-guidance files, accompanied by the source revision and original paths.
 Generate it at package build time from one explicit revision; never maintain a
 second handwritten rubric. A package can use that bundled source without
-runtime network access. Packaging must verify the source's redistribution
+runtime network access. The zip builder copies only the skill directory, so the
+package must also carry the resolver, or resolve its bundled copy from inside
+that directory. Packaging must verify the source's redistribution
 terms and include the required license/attribution files.
 
 The proposed availability policy is that a complete shared criteria set is
@@ -126,10 +130,14 @@ Pass the criteria text explicitly in the reconciler brief, both for the named
 agent and the general-purpose fallback. The named agent and fallback may each
 state their role, tool restrictions, and response schema, but neither owns a
 second copy of the judging principles. No reviewer or reconciler may retrieve
-historical reviewer scores to inform its judgment.
+historical reviewer scores to inform its judgment; that is co-review's
+existing write-only ledger rule in its [skill](../../skills/co-review/SKILL.md),
+unchanged here.
 
 Equal criteria do not imply equal access or identical findings. External
-workers remain limited to the supplied input. The main reviewer and reconciler
+workers remain limited to the supplied input, apart from the read-only
+snapshot the [repo-access trial](2026-12-06-reviewer-repo-access-rct.md) grants
+its treatment arm; this migration changes neither. The main reviewer and reconciler
 retain their existing inspection capabilities and execution/trust limits.
 The shared principles require marking unsupported claims `UNVERIFIED`, never
 inventing evidence or granting new tool permissions to obtain it. A single
@@ -159,6 +167,8 @@ dependencies so downstream tasks cannot be selected ahead of it.
    new prerequisite at co-review entry. Remove duplicated reviewer criteria.
 4. Switch the named and fallback reconciler to explicitly supplied judging
    criteria; remove the duplicated principles and migrate their examples.
+   Replace `test_reconciler_mirror.py` with a check that both dispatch paths receive the
+   supplied criteria.
 5. Verify end-to-end loading and behavior, update user-facing documentation,
    graduate the design, and delete temporary planning material.
 
@@ -205,6 +215,17 @@ opt-in; deterministic gates verify input delivery and contracts.
 - Identical context access for all agents, or identical findings across runs.
 - The concrete compatibility marker and package provenance file layout; the
   upstream contract task selects these before consumers implement against it.
+  Whether the provenance layout belongs to that task or to the packaging task
+  ([#1480](https://github.com/bestdan/workflow-skills/issues/1480)) is open.
+- Whether the `book` reviewer, which applies the-book standards under its own
+  agent contract and receives no rubric or conventions today, also receives
+  the core criteria. [#1481](https://github.com/bestdan/workflow-skills/issues/1481)
+  settles it.
+- How nitpicks are handled once the wrapper stops asserting precedence:
+  agent-guidance's criteria treat `nitpick` as a label, while the reviewer
+  rubric skips nitpicks. Either filtering them is an output projection, as
+  omitting praise is, or the wrapper adopts the label.
+  [#1481](https://github.com/bestdan/workflow-skills/issues/1481) settles it.
 
 ## Graduation
 
