@@ -72,39 +72,49 @@ _vendor and jurisdiction_, not just a capability tier — always name the model
 explicitly. See `matrix.md` → devin for which ones are worth reaching for and
 which the secret-exposure gate removes.
 
-**When to (re)probe:** block absent, `--refresh` passed, `probed_at` older
-than 30 days, or a recommendation just failed because a model turned out to
-be unavailable. Otherwise trust the cache.
-
-**Probing is scripted** — run the deterministic fixture instead of ad-hoc
-commands (unsandboxed if agy or devin is installed; `devin auth status` and
-`agy models` touch the network — both are cheap auth probes, no quota):
+**Ensure the cache first — every invocation, before reading it.** One call
+decides whether to probe and writes the block back (unsandboxed if agy or
+devin is installed; `devin auth status` and `agy models` touch the network —
+both are cheap auth probes, no quota):
 
 ```bash
-scripts/probe-coders.sh
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/coder-availability.py" [--non-interactive] [--refresh]
 ```
 
-It emits the `availability:` block on stdout (it writes nothing). The script
-auth-probes **both** cloud coders — `devin auth status` and `agy models` (a
-free metadata list, no inference/quota) — so `agy.logged_in` and
-`devin.logged_in` are trustworthy. This matters most for agy: over SSH it
-falls back to a file-based token store that GUI logins don't refresh, so a
-present-but-dead agy is common and worth catching before dispatch (it's the
-same probe co-review's pre-flight uses — keep the two in sync). One field the
-script can't know, fill in yourself before merging:
+If `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/coder-availability.py`.
+It probes when the block is absent, unreadable (including the legacy
+`codex: available` scalar shape), or `probed_at` is older than 30 days (age is
+ignored under `--non-interactive`), and always under `--refresh`; otherwise it
+trusts the cache. Pass `--refresh` too when a recommendation just failed
+because a model turned out to be unavailable. It prints one
+`CODER_AVAILABILITY: cached|probed|error …` line. On `error`, report it and
+stop — never pick a coder from an unprobed machine.
 
-- `opus.models` — the script emits `[]`; populate from the session's
+**A missing cache is the normal case in a worktree.** The file is git-ignored,
+so a linked worktree — every `/deliver-task` run — never inherits one. That is
+not missing config: the script probes and creates it.
+
+The probe itself is `scripts/probe-coders.sh` (the script calls it; it writes
+nothing on its own). It auth-probes **both** cloud coders — `devin auth status`
+and `agy models` (a free metadata list, no inference/quota) — so
+`agy.logged_in` and `devin.logged_in` are trustworthy. This matters most for
+agy: over SSH it falls back to a file-based token store that GUI logins don't
+refresh, so a present-but-dead agy is common and worth catching before
+dispatch (it's the same probe co-review's pre-flight uses — keep the two in
+sync). One field neither script can know, so after a `probed` result fill it
+in yourself:
+
+- `opus.models` — the probe writes `[]`; populate from the session's
   `availableModels` (opus itself is always available).
 
 A devin `tier: unknown` resolves with `devin models list`, which enumerates
 exactly what the account can reach; an `/upgrade to access this model` error on
 a listed model means the tier is gated below it.
 
-Write the block back after probing. Create
-`dev_docs/orchestrate-coders/.coders.yml` if absent — the file may then hold
-only `availability:`, which orchestrate-coders treats as absent for its own
-`default_coder` setup (it merges its keys in later) — and keep it out of git:
-`git check-ignore -q dev_docs/orchestrate-coders/ || echo 'dev_docs/orchestrate-coders/' >> "$(git rev-parse --git-dir)/info/exclude"`.
+The script keeps the file's other keys (orchestrate-coders' `default_coder:` /
+`coders:`, which it treats as absent while the file holds only
+`availability:`) and adds `dev_docs/orchestrate-coders/` to the repo's
+`info/exclude` when nothing already ignores it.
 
 ### Resolved config (non-interactive callers)
 
@@ -120,10 +130,10 @@ A caller that already holds a fully populated file of this shape — chiefly
 once at launch so an unattended run never blocks on a question — or that
 passes `--non-interactive`, gets a guarantee this skill never prompts:
 
-- Probing is skipped whenever `availability:` is present, regardless of
-  `probed_at` age, **unless `--refresh` is explicitly passed** — a
-  non-interactive run does not stop to ask for a refresh, but an explicit
-  `--refresh` still forces a re-probe.
+- Pass `--non-interactive` to the script above. Probing is then skipped
+  whenever a readable `availability:` is present, regardless of `probed_at`
+  age, **unless `--refresh` is explicitly passed**. An absent block is still
+  probed: probing asks nothing, so it never blocks an unattended run.
 - On genuine ambiguity (e.g. candidates tie on the task's primary dimension),
   apply the cheaper/faster tiebreak from Rules below to rank them, and pick
   the top-ranked spec instead of asking; log the choice and the reason in the

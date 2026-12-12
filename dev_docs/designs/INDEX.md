@@ -4,6 +4,7 @@
 
 | Date       | Design                                                                                                             | Tracks                                                   |
 | ---------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| 2026-12-11 | [Local config in linked worktrees](2026-12-11-local-config-in-worktrees.md)                                        |                                                          |
 | 2026-12-06 | [Reviewer repo access in paired co-reviews](2026-12-06-reviewer-repo-access-rct.md)                                |                                                          |
 | 2026-12-06 | [Reconciler panel: measuring grader bias in co-review](2026-12-06-reconciler-panel.md)                             |                                                          |
 | 2026-12-03 | [One Workstreams tab: the epic graph for every tracker](2026-12-03-unified-workstreams-view.md)                    |                                                          |
