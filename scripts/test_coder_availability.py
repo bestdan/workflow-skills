@@ -258,6 +258,26 @@ class Plumbing(Fixture):
             ["*.log", "dev_docs/orchestrate-coders/"],
         )
 
+    def test_cached_run_retries_a_missed_exclude(self) -> None:
+        path = self.cache(self.wt)
+        path.parent.mkdir(parents=True)
+        path.write_text(PROBE_BLOCK)
+        code, line = self.run_cli(self.wt, "--non-interactive")
+        self.assertIn("cached", line)
+        self.assertEqual(self.probes(), 0)
+        exclude = self.main / ".git" / "info" / "exclude"
+        self.assertIn("dev_docs/orchestrate-coders/", exclude.read_text())
+
+    def test_missing_probe_says_why_on_stderr(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        missing = Path(self._tmp.name) / "no-such-probe.sh"
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ca.main(["--root", str(self.wt), "--probe", str(missing)])
+        self.assertEqual(code, 1)
+        self.assertIn("error reason=probe-failed", out.getvalue())
+        self.assertIn("probe failed:", err.getvalue())
+        self.assertIn("no-such-probe.sh", err.getvalue())
+
     def test_non_git_root_exits_2(self) -> None:
         outside = Path(self._tmp.name) / "plain"
         outside.mkdir()

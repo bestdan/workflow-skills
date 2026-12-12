@@ -130,10 +130,10 @@ A caller that already holds a fully populated file of this shape — chiefly
 once at launch so an unattended run never blocks on a question — or that
 passes `--non-interactive`, gets a guarantee this skill never prompts:
 
-- Probing is skipped whenever a readable `availability:` is present,
-  regardless of `probed_at` age, **unless `--refresh` is explicitly passed** —
-  pass `--non-interactive` to the ensure script above. An absent block is
-  still probed: probing asks nothing, so it never blocks an unattended run.
+- Pass `--non-interactive` to the script above. Probing is then skipped
+  whenever a readable `availability:` is present, regardless of `probed_at`
+  age, **unless `--refresh` is explicitly passed**. An absent block is still
+  probed: probing asks nothing, so it never blocks an unattended run.
 - On genuine ambiguity (e.g. candidates tie on the task's primary dimension),
   apply the cheaper/faster tiebreak from Rules below to rank them, and pick
   the top-ranked spec instead of asking; log the choice and the reason in the

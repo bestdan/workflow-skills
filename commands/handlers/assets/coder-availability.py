@@ -159,15 +159,27 @@ def run_probe(probe: Path) -> str | None:
             check=False,
             timeout=120,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        _probe_failed(f"{probe}: {exc}")
         return None
     out = proc.stdout
-    if proc.returncode != 0 or not out.startswith("availability:"):
+    if proc.returncode != 0:
+        last = (proc.stderr.strip().splitlines() or [""])[-1]
+        _probe_failed(f"{probe} exited {proc.returncode}: {last}")
         return None
-    # A truncated block must not replace a good one: validate before writing.
+    if not out.startswith("availability:"):
+        _probe_failed(f"{probe} printed no availability: block")
+        return None
+    # A block missing a backend, or in the legacy scalar shape, must not
+    # replace a good one: validate before writing.
     if block_state(out.splitlines()[1:])[0] != "ok":
+        _probe_failed(f"{probe} output failed validation")
         return None
     return out
+
+
+def _probe_failed(detail: str) -> None:
+    print(f"coder-availability: probe failed: {detail}", file=sys.stderr)
 
 
 def write_atomic(path: Path, content: str) -> None:
@@ -253,6 +265,8 @@ def main(argv: list[str] | None = None) -> int:
         today=today,
     )
     if reason == "cached":
+        # Retry an exclude write an earlier run could not make.
+        ensure_excluded(root)
         print(f'CODER_AVAILABILITY: cached path="{path}" probed_at={probed_at}')
         return 0
 
