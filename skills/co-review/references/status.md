@@ -42,12 +42,12 @@ list, or every PR there waits on a check that is never posted.
 here: `--remote` (no local agents), `--reviewer-set cheap-single` (the others),
 a reviewer not configured or not installed, a `GATE: skip`, a
 `DISPOSITION: failed class=auth` from `coreview-reviewer-gate.py classify`
-(an auth, policy or entitlement error in the output), an untrusted custom command, or a bot that was not
+(an auth, policy or entitlement error in the output), a host-managed reviewer skipped before launch ([routes.md](routes.md)), an untrusted custom command, or a bot that was not
 requested (`AWAIT_REVIEW: not-requested`). A skip costs nothing by itself, but
 it does not count towards the two. **A failure** is a reviewer that was
-dispatched and did not finish: it timed out (a CLI reviewer at its 15-minute
-bound, a bot at its 20-minute one), or `classify` printed
-`DISPOSITION: failed class=error`. Any failure makes the status `failure`, even when two others ran.
+dispatched and did not finish: it timed out (a CLI or host-managed reviewer at its
+15-minute bound, a bot at its 20-minute one), or `classify` printed
+`DISPOSITION: failed class=error` (except `reason=no output` from a dispatch whose output holds the input lock's `skip this reviewer` line, which is a skip), or `DISPOSITION: stale` once its dispatch had finished. Any failure makes the status `failure`, even when two others ran.
 
 This is a status rule only. The ledger still records a `class=auth`
 failure as `failed` ([`recording.md`](recording.md)), because there the question
@@ -99,7 +99,14 @@ applied fixes that change behaviour (anything but a code comment, a
 docstring, test wording, or prose nothing loads at runtime; an edit to prompt
 text such as a skill, command or agent page counts as behavioural),
 `--unresolved-high` counts high findings left unapplied,
-and `--evidence` is the file step 12 just stamped with. Pass the verdict as it
+and `--evidence` is the file step 12 just stamped with. Count
+`--applied-behavioural` honestly anyway: the script lowers it to 0 only when
+every path the fix commit changes, a rename's old path included, is known
+documentation: a `.md` under the top-level `dev_docs/` or `docs/`, or a root
+`README.md`, `CHANGELOG.md` or `CONTRIBUTING.md`. An instruction file such as
+`AGENTS.md`, and anything under a directory named `skills`, `commands`,
+`agents`, `.claude`, `.codex` or `.github` in any letter case, never counts.
+Any other `.md` keeps the count, because a prompt can live anywhere. It never raises the count. Pass the verdict as it
 is: the script decides, so a round that is not carryable gets a refusal
 rather than a status. It carries when the verdict is `pass` and the record counts no
 unresolved finding, or when it is `pass with suggestions`, every applied fix

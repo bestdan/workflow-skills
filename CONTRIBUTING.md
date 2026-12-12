@@ -97,7 +97,11 @@ Five deterministic, blocking checks, plus the shell lint and Bats suites:
 3. **`uv run scripts/validate.py`** — repo-specific rules the above don't cover:
    - skill/command/agent frontmatter shape; skill `name` (if set) matches its
      directory and the `^[a-z0-9-]+$` slug rules; `description` non-empty and
-     ≤1024 chars; SKILL.md body ≤500 lines;
+     ≤1024 chars; SKILL.md body ≤500 lines (warn above 450), except where a
+     skill has a byte budget instead: `co-review`'s whole `SKILL.md`,
+     frontmatter included, must fit `CO_REVIEW_MAX_BYTES` UTF-8 bytes, and its
+     line count only warns, above 500 lines. Its lines run to thousands of
+     bytes, so lines do not measure what a run pays in context;
    - `plugin.json` and `marketplace.json` versions are present and **equal**;
    - the README "N skills, M commands, K subagent" sentence matches reality;
    - no fenced shell block in a runtime `.md` carries more than one control-flow
@@ -130,6 +134,10 @@ Five deterministic, blocking checks, plus the shell lint and Bats suites:
 
 `scripts/validate.py` is dev/CI-only tooling (never shipped to plugin
 consumers); its one dependency is hash-locked in `scripts/validate.py.lock`.
+
+`scripts/check-prose-refs.py` fails on PR, issue and ticket references in
+convention prose (anything that is not a dated record); its failure message
+says how to fix one.
 
 ## Adding a skill
 

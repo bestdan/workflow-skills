@@ -7,7 +7,8 @@ Usage:
   python3 server.py --git uncommitted|<ref>|<A>...<B> [--port 8765] [--out PATH]
 
 Launched over SSH that arrived via Tailscale, it also listens on the tailnet
-address (opt out with --no-tailnet).
+address. Published with `tailscale serve` on the same port, it accepts submits
+from this host's tailnet name over http or https. --no-tailnet opts out of both.
 
 On Submit the page POSTs all comments to /submit; the server writes them to
 --out (JSON) and prints them to stdout. Watch that file to collect the review.
@@ -612,7 +613,7 @@ main{max-width:1180px;margin:0 auto;padding:18px}
 .grid{display:grid;grid-template-columns:46px minmax(0,1fr) 46px minmax(0,1fr);min-width:760px}
 .grid.single{grid-template-columns:46px minmax(0,1fr);min-width:380px}
 /* preview: rendered markdown. Visually bounded so attacker prose does not
-   inherit the page's own authority — see the design doc. */
+   inherit the page's own authority. */
 .md-wrap{padding:14px 18px 20px}
 .md-warn{font-size:11.5px;color:var(--dim);border:1px dashed var(--border);
   border-radius:6px;padding:5px 9px;margin-bottom:14px}
@@ -997,8 +998,9 @@ function hlIsComment(tree){
 // time. `--git uncommitted` re-runs the diff on every check and `/refresh`
 // ends in a reload, so the row a thread named can move or vanish under it.
 // placeThreads() answers, for every thread, where it renders now -- per the
-// design doc's "Comment identity", in order: the same row wins (exact); else
-// a uniquely-identical row elsewhere in the file wins (moved) -- two or more
+// rules in skills/local-review/references/threads.md, in order: the same row
+// wins (exact); else a uniquely-identical row elsewhere in the file wins
+// (moved) -- two or more
 // candidates is NOT a signal, and falls through rather than guessing; else
 // the thread is never dropped, it goes to that file's Outdated strip
 // (outdated). `files` is parse_diff's output (mirrored in the harness
@@ -1070,7 +1072,7 @@ function placeThreads(files, threads){
 // emits HTML, are never called. describe() turns tokens into a plain tree and
 // is a pure function (no DOM), so the security-critical half is testable under
 // bare node; materialize() turns that tree into elements and has no logic.
-// Full rationale: dev_docs/designs/2026-08-20-local-review-markdown-preview.md
+// Rationale: dev_docs/decisions/2026-08-20-local-review-preview-builds-dom-from-tokens.md
 const PREVIEW_MAX_BYTES = 512 * 1024;
 const PREVIEW_MAX_DEPTH = 24;
 
@@ -1310,7 +1312,8 @@ function describeBlock(t, ln, depth){
     default:
       // An UNKNOWN token stays inert: its raw source as text, no element
       // derived from the token type and no walk of its fields. That is one of
-      // the three bullets under "The invariant" in the design doc, and the
+      // the closed-sink rules in dev_docs/decisions/
+      // 2026-08-20-local-review-preview-builds-dom-from-tokens.md, and the
       // security corpus asserts it directly — which is why the `text` token
       // above is handled by name rather than by widening this branch.
       return node('div', Object.assign({attrs:{class:'md-plain'},
@@ -1630,7 +1633,7 @@ function renderBlockChip(el, desc, ctx){
 // The reconstructed source of a wholly-added file: every right-side row, in
 // order. parse_diff drops the "\ No newline at end of file" marker, so a file
 // without a trailing newline round-trips with one added — immaterial to
-// rendering, and noted in the design doc.
+// rendering.
 function sourceOf(file){
   const out = [];
   for(const h of file.hunks) for(const r of h.rows){
@@ -1791,7 +1794,7 @@ function openThreadReply(chip, thread){
 // `opts.reopen` renders the resolved-strip shape (Reopen only); otherwise the
 // open-thread shape (Reply + Resolve). The Resolve click is the only path
 // that ever posts `resolved: true` — that button exists solely in the page,
-// per the design doc: resolving is the user's decision, not the agent's.
+// because resolving is the user's decision, not the agent's.
 function buildThreadChip(thread, opts){
   opts = opts || {};
   const chip = document.createElement('div');
@@ -1977,9 +1980,10 @@ async function fetchThreads(){
 // Above the file cards, independent of `root`: render() rebuilds root from
 // DIFF on every call and would otherwise wipe these on each poll tick.
 // Resolved summary threads stay visible here too -- unlike a per-line
-// thread they have no file card to collapse into a strip, and "never
-// dropped" (the design doc's own rule for a resolved thread) applies just
-// as much to one with no anchor. Staying visible is not the same as giving
+// thread they have no file card to collapse into a strip, and resolving a
+// thread hides it without deleting it, so it must stay reachable; for a
+// thread with no anchor that means staying in view. Staying visible is not
+// the same as giving
 // no signal, though: the per-file strip's collapse IS a per-line thread's
 // resolved affordance, so a summary chip carries .summary-resolved and is
 // dimmed in place instead.
@@ -2020,7 +2024,7 @@ function fileOutdatedThreads(file){
 // Per-file Outdated strip: threads whose anchor failed placeThreads() rules 1
 // and 2. Collapsed behind a count toggle like the resolved strip -- expanded
 // chips push the diff down without being actionable in place. "Never dropped"
-// (design doc) is carried by the always-visible "N outdated" count, not by
+// is carried by the always-visible "N outdated" count, not by
 // forced expansion. Each chip shows the ORIGINAL anchor (the thread's own
 // file/side/line, untouched by placement) and keeps its normal Reply/Resolve
 // controls -- these are live unresolved threads, just ones whose row is gone.
@@ -2578,6 +2582,9 @@ class Handler(BaseHTTPRequestHandler):
     token = ""  # random path segment every route is mounted under
     port = 0  # bound port, needed to validate Origin on POSTs
     tailnet_hosts: "tuple[str, ...]" = ()  # host names the tailnet listener answers on, for _origin_ok
+    # This host's own tailnet names, for a page reached through `tailscale
+    # serve` on the bound port; _origin_ok accepts them over http and https.
+    serve_hosts: "tuple[str, ...]" = ()
     # source the diff was generated from, so the server can recompute it on demand
     pr = None
     repo = None
@@ -2598,9 +2605,10 @@ class Handler(BaseHTTPRequestHandler):
     _submit_lock = threading.Lock()
     _submitted = False
     # Thread store, threads mode only. Server memory, not disk: the store dies
-    # with the server on purpose (see "State ownership" in the threaded-replies
-    # design) — the transcript plus the round payloads the agent already read
-    # are the durable record. Guarded by its own lock; _submit_lock keeps its
+    # with the server on purpose (see dev_docs/decisions/
+    # 2026-08-25-local-review-server-owns-thread-state.md) — the transcript
+    # plus the round payloads the agent already read are the durable record.
+    # Guarded by its own lock; _submit_lock keeps its
     # existing job of serializing /submit itself.
     threads: "list[dict]" = []  # list of thread dicts, insertion order = creation order
     _thread_counter = 0  # per-launch counter minting ids: t1, t2, ...
@@ -2687,6 +2695,11 @@ class Handler(BaseHTTPRequestHandler):
             f"http://review.localhost:{Handler.port}",
         }
         allowed.update(f"http://{h}:{Handler.port}" for h in Handler.tailnet_hosts)
+        # Tailscale Serve proxies requests to loopback, but the browser sends
+        # the tailnet name as its Origin and omits the scheme's default port.
+        for scheme, default_port in (("http", 80), ("https", 443)):
+            port_suffix = "" if Handler.port == default_port else f":{Handler.port}"
+            allowed.update(f"{scheme}://{h}{port_suffix}" for h in Handler.serve_hosts)
         return origin in allowed
 
     def do_GET(self):
@@ -3222,25 +3235,58 @@ def tailnet_ip():
     return str(ip) if any(ip in net for net in TAILNET_NETS) else None
 
 
-def tailnet_self(ip):
-    """Host names the reviewer can type for this machine — the MagicDNS name,
-    its short form, then the bare IP — or None unless `tailscale status`
-    answers and lists ip among this host's own Tailscale addresses. A CGNAT
-    address on some other network must not get a listener."""
+def tailscale_self():
+    """(this host's Tailscale addresses, its MagicDNS name) from `tailscale
+    status`, or None when the CLI is missing, slow, or answers with nothing
+    usable."""
     try:
         st = json.loads(subprocess.run(
             ["tailscale", "status", "--self", "--json"],
             capture_output=True, text=True, timeout=3, check=True,
         ).stdout)
-        own = {ipaddress.ip_address(a) for a in st["Self"]["TailscaleIPs"]}
+        own = [ipaddress.ip_address(a) for a in st["Self"]["TailscaleIPs"]]
         dns = (st["Self"].get("DNSName") or "").rstrip(".")
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         return None
+    return own, dns
+
+
+def _url_host(ip):
+    return f"[{ip}]" if ":" in str(ip) else str(ip)
+
+
+def tailnet_self(ip, st=None):
+    """Host names the reviewer can type for this machine — the MagicDNS name,
+    its short form, then the bare IP — or None unless `tailscale status`
+    answers and lists ip among this host's own Tailscale addresses. A CGNAT
+    address on some other network must not get a listener. st is a
+    tailscale_self() result already in hand, to skip a second CLI call."""
+    st = st or tailscale_self()
+    if not st:
+        return None
+    own, dns = st
     if ipaddress.ip_address(ip) not in own:
         return None
     names = [dns, dns.split(".")[0]] if dns else []
-    names.append(f"[{ip}]" if ":" in ip else ip)
+    names.append(_url_host(ip))
     return names
+
+
+def tailscale_state(no_tailnet, probe=None):
+    """tailscale_self()'s answer, or None under --no-tailnet, which keeps the
+    server off the tailnet entirely: no listener and no serve origins."""
+    return None if no_tailnet else (probe or tailscale_self)()
+
+
+def serve_hosts(st):
+    """Every name this host answers to on the tailnet — MagicDNS name, short
+    name, each Tailscale address — for a page published with `tailscale
+    serve`. Empty when Tailscale is not running here."""
+    if not st:
+        return ()
+    own, dns = st
+    names = [dns, dns.split(".")[0]] if dns else []
+    return tuple(names + [_url_host(a) for a in own])
 
 
 class _V6Server(ThreadingHTTPServer):
@@ -3293,7 +3339,8 @@ def main():
     ap.add_argument("--title", help="human title for the header (else the --diff-file path is shown)")
     ap.add_argument("--once", action="store_true", help="shut down after a successful /submit")
     ap.add_argument("--no-tailnet", action="store_true",
-                    help="stay loopback-only even when SSH arrived over Tailscale")
+                    help="stay loopback-only even when SSH arrived over Tailscale, and refuse "
+                         "submits through `tailscale serve`")
     args = ap.parse_args()
 
     if sum(bool(x) for x in (args.pr, args.diff_file, args.git)) != 1:
@@ -3357,8 +3404,10 @@ def main():
     Handler.port = port
     if fell_back:
         print(f"port 8765 busy; using {port}", file=sys.stderr)
+    ts_st = tailscale_state(args.no_tailnet)
+    Handler.serve_hosts = serve_hosts(ts_st)
     ts_ip = None if args.no_tailnet else tailnet_ip()
-    ts_hosts = tailnet_self(ts_ip) if ts_ip else None
+    ts_hosts = tailnet_self(ts_ip, ts_st) if ts_ip and ts_st else None
     if ts_ip and not ts_hosts:
         print(f"tailnet: {ts_ip} is not this host's Tailscale address (or tailscale did not "
               "answer); use the SSH tunnel", file=sys.stderr)

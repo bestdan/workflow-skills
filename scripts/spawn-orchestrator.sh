@@ -2289,8 +2289,16 @@ write_launch() {
         "$self" "$workdir" "$label" "$report_secs")"
       [ -n "$report_gh" ] && tick_line="$tick_line $(printf -- '--gh %q' "$report_gh")"
       [ -n "$report_usage_bin" ] && tick_line="$tick_line $(printf -- '--usage-bin %q' "$report_usage_bin")"
+      # `kill -0 $$` before every tick: the trap below cannot run on a SIGKILL,
+      # and a group kill aimed at the wrapper misses this loop's own group, so
+      # without the check a killed wrapper leaves the loop running forever
+      # (seen as a `bash …/launch.sh` orphan under PID 1 after a killed gate
+      # run). `$$` is the wrapper's pid even inside the subshell. The loop now
+      # outlives a killed wrapper by at most one interval plus any tick already
+      # in flight (bounded by the report timeout), and starts no new tick.
       printf 'set -m\n'
-      printf '( while :; do sleep %q; %s >>%q 2>&1 || true; done ) &\n' "$report_secs" "$tick_line" "$log"
+      printf '( while :; do sleep %q; kill -0 $$ 2>/dev/null || exit 0; %s >>%q 2>&1 || true; done ) &\n' \
+        "$report_secs" "$tick_line" "$log"
       printf 'rpt=$!\n'
       printf 'set +m\n'
       # Reap it on EVERY exit path, not just the one below. `set -m` put the

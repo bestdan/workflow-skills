@@ -10,7 +10,7 @@
 #
 # Usage:
 #   scripts/coreview-preflight.sh --mode default --head <headRefName> --base <baseRefName>
-#       [--remote <name>] [--non-interactive] [--after-route]
+#       [--remote <name>] [--head-sha <oid>] [--non-interactive] [--after-route] [--no-handoff]
 #   scripts/coreview-preflight.sh --mode local --base <branch> [--non-interactive]
 #   scripts/coreview-preflight.sh --mode post --pr <n> --repo <owner/name> [--non-interactive]
 #
@@ -21,9 +21,17 @@
 #   --remote        remote the base lives on, for the conflict check only:
 #                   the head and freshness checks stay on origin, where a
 #                   fork PR's head lives. Default: origin. --mode default only.
+#   --head-sha      the PR's head commit (headRefOid), --mode default only.
+#                   Lets a clean detached linked worktree already at that
+#                   commit switch onto the head branch in place.
 #   --pr, --repo    the PR to ask GitHub about. Required for --mode post.
 #   --after-route   this is the re-run from the tree a `route` action entered.
-#                   Any working-directory verdict but ok now stops the run.
+#                   A non-ok verdict stops unless --no-handoff enables
+#                   read-only review.
+#   --no-handoff    the session cannot move to a different worktree. If the
+#                   PR branch is not established here, continue read-only;
+#                   with --non-interactive, end the run as a hard error.
+#                   --mode default only.
 #
 # What runs, by mode:
 #
@@ -41,6 +49,9 @@
 #
 #   0  PREFLIGHT: action=proceed mode=<m> [warn=<csv>]
 #      Continue the run. Record each warn= token in the run summary.
+#   0  PREFLIGHT: action=review-read-only mode=default reason=no-handoff
+#      Attended only. Review the pinned PR in chat. Defer fixes and
+#      checkout checks.
 #   1  PREFLIGHT: action=stop mode=<m> reason=<r> log="<text>"
 #      Interactive only. Stop and tell the user <text>; for `stale` offer
 #      `git pull --ff-only`, for `conflicting` offer to rebase. Never do
@@ -54,11 +65,18 @@
 #
 # The decisions:
 #
+#   cwd non-ok + --no-handoff: review-read-only when attended, skipping branch
+#                       checks that only apply to a writable PR checkout.
+#                       Unattended it is a hard error (no-handoff): the
+#                       read-only review posts no stamp or status.
 #   cwd foreign/absent  default: reach-pr-branch.sh picks the route (with
 #                       --no-add under --non-interactive). `here` continues,
-#                       `enter-name` routes. `enter-path` routes when
-#                       attended and is a hard error unattended, since entering
-#                       a path needs an approval. `none` stops.
+#                       `enter-name` routes. `switch-here` (needs --head-sha)
+#                       runs `git switch <head>` in this tree, re-checks, and
+#                       continues with warn=switched-here, unattended too.
+#                       `enter-path` routes when attended and is a hard error
+#                       unattended, since entering a path needs an approval.
+#                       `none` stops.
 #   cwd unknown         default: stops, because step 12 pushes the current
 #                       branch and the tree was never established. local and
 #                       post warn (cwd-unknown); nothing is pushed there.
@@ -86,10 +104,12 @@ mode=""
 head=""
 base=""
 remote=""
+head_sha=""
 pr=""
 repo=""
 ni=0
 after_route=0
+no_handoff=0
 
 usage() {
   echo "coreview-preflight: $*" >&2
@@ -98,13 +118,14 @@ usage() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --mode | --head | --base | --remote | --pr | --repo)
+    --mode | --head | --base | --remote | --head-sha | --pr | --repo)
       [ $# -ge 2 ] || usage "$1 needs a value"
       case "$1" in
         --mode) mode="$2" ;;
         --head) head="$2" ;;
         --base) base="$2" ;;
         --remote) remote="$2" ;;
+        --head-sha) head_sha="$2" ;;
         --pr) pr="$2" ;;
         --repo) repo="$2" ;;
       esac
@@ -116,6 +137,10 @@ while [ $# -gt 0 ]; do
       ;;
     --after-route)
       after_route=1
+      shift
+      ;;
+    --no-handoff)
+      no_handoff=1
       shift
       ;;
     *) usage "unknown argument: $1" ;;
@@ -138,6 +163,14 @@ if [ -n "$remote" ] && [ "$mode" != default ]; then
   usage "--remote is for --mode default only"
 fi
 
+if [ -n "$head_sha" ] && [ "$mode" != default ]; then
+  usage "--head-sha is for --mode default only"
+fi
+
+if [ "$no_handoff" = 1 ] && [ "$mode" != default ]; then
+  usage "--no-handoff is for --mode default only"
+fi
+
 warns=""
 add_warn() { warns="${warns:+$warns,}$1"; }
 
@@ -151,7 +184,7 @@ finish() {
   [ -n "${3:-}" ] && line="$line log=\"$(printf '%s' "$3" | sed 's/\\/\\\\/g; s/"/\\"/g')\""
   echo "$line"
   case "$1" in
-    proceed) exit 0 ;;
+    proceed | review-read-only) exit 0 ;;
     stop) exit 1 ;;
     route) exit 3 ;;
     *) exit 4 ;;
@@ -185,6 +218,14 @@ if [ "$mode" = default ]; then
 else
   step "$DIR/preflight-cwd.sh"
 fi
+if [ "$no_handoff" = 1 ] && { [ "$rc" = 1 ] || [ "$rc" = 3 ]; }; then
+  # Unattended, a read-only review fixes nothing and posts no stamp or status,
+  # so a caller would take a finished run for a reviewed PR. End it instead.
+  if [ "$ni" = 1 ]; then
+    finish hard-error no-handoff "$head is not checked out in this session's tree and it cannot move to one; re-run /co-review attended or from the PR's worktree"
+  fi
+  finish review-read-only no-handoff
+fi
 case "$rc" in
   0) ;;
   1)
@@ -194,11 +235,21 @@ case "$rc" in
     fi
     no_add=""
     [ "$ni" = 1 ] && no_add=1
-    step "$DIR/reach-pr-branch.sh" --ref "$head" ${no_add:+--no-add}
+    step "$DIR/reach-pr-branch.sh" --ref "$head" ${no_add:+--no-add} ${head_sha:+--commit "$head_sha"}
     # reach-pr-branch.sh quotes the path; drop the quotes for the log text.
     path="$(printf '%s\n' "$last" | sed -n 's/.* path="\{0,1\}\(.*[^"]\)"\{0,1\} ref=.*/\1/p')"
     case "$last" in
       "ROUTE: here "*) ;;
+      "ROUTE: switch-here "*)
+        if ! git switch "$head" >&2; then
+          blocked route-none "$verdict: git switch $head failed in this tree"
+        fi
+        step "$DIR/preflight-cwd.sh" --ref "$head"
+        if [ "$rc" != 0 ]; then
+          blocked cwd-not-reached "$verdict: switched, but the tree is still not on $head"
+        fi
+        add_warn switched-here
+        ;;
       "ROUTE: enter-name "*) finish route enter-name ;;
       "ROUTE: enter-path "*)
         if [ "$ni" = 1 ]; then

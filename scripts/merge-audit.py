@@ -379,7 +379,10 @@ def retier(repo, p, policy_text):
     """merge-tier.py's verdict for the merged PR under a candidate policy."""
     facts = {"title": p.get("title"), "body": p.get("body"), "labels": p.get("labels")}
     files = land.read_files(repo, p["number"])
-    verdict, reasons, _ = land.tier(facts, files, policy_text, "on")
+    land.add_registry_texts(
+        repo, p.get("baseRefName") or "", p["headRefOid"], files, policy_text
+    )
+    verdict, reasons, _, _ = land.tier(facts, files, policy_text, "on")
     return verdict, reasons
 
 

@@ -298,21 +298,15 @@ only be recorded as prose.
 > "2026-09-16: the same read, from a routine".
 >
 > **The footer is still written, and writing both forms is the settled design** —
-> not an oversight this note exposes. §5.5 has drawn the native edge since
-> v2.17.0 ([#444](https://github.com/bestdan/workflow-skills/pull/444), merged
-> 2026-09-02) and the footer has been kept beside it deliberately, as the
-> human-readable echo. What this note changes is only what you may say **for**
-> the footer: the remaining reasons are that it is visible in the body where the
-> dependency panel is easy to miss, and that a `--ready-only` blocker has no
-> issue to link to. Do not re-derive the unattended-reader argument; it has been
-> measured false.
+> not an oversight this note exposes. §5.5 draws the native edge, and the
+> footer is kept beside it deliberately, as the human-readable echo. What this
+> note changes is only what you may say **for** the footer: the remaining
+> reasons are that it is visible in the body where the dependency panel is easy
+> to miss, and that a `--ready-only` blocker has no issue to link to. Do not
+> re-derive the unattended-reader argument; it has been measured false.
 >
-> **No open issue owns removing the footer.** An earlier draft of this note
-> pointed at [#500](https://github.com/bestdan/workflow-skills/issues/500) as
-> its owner. #500 is **CLOSED/COMPLETED** and never owned that: it was already
-> delivered by #444 five days before it was filed, and its closing note records
-> keeping the footer as that issue's own option 1. Anyone who wants the footer
-> gone is reopening a settled call and should say so rather than citing a ticket.
+> **No open issue owns removing the footer.** Keeping it is a settled call, so
+> anyone who wants the footer gone is reopening that call and should say so.
 
 Read the footer as a hint, never as the graph: nothing keeps the
 footer and the edge in sync between writes, so a hand-edited body can claim a
@@ -336,7 +330,7 @@ dependency the graph does not have.
 > `gh-issue-deps.py` reports each edge created or existing, and echoing only
 > those. Unowned; it is push-plan's ordering to change, not reoptimize's. Keeping it stays the right call for the reason above, and the
 > decision holds whether or not a GitHub Actions runner turns out to reach the
-> dependency endpoints (PRE-823): the deciding argument is that `/push-plan` and
+> dependency endpoints: the deciding argument is that `/push-plan` and
 > `/reoptimize-tasks` must not disagree about what a footer means.
 
 > **Value note.** `/do-tasks` reads this board — on `gh-issue` it can batch like
@@ -386,7 +380,7 @@ The overview epic maps to a GitHub **milestone** (spike §3.1). Resolve it
    files and pass them as `-F title=@<file> -F description=@<file>`, so a line
    that wraps in their terminal cannot put a newline into the milestone title.
    Do not take the `plan:<name>` label fallback for this: that fallback is for a
-   token without milestone write, not for a hook (#540).
+   token without milestone write, not for a hook.
 
    (`<repo>` is §5.1's — the `gh api` path needs an explicit repo.) `<overview body>` is the
    epic file's markdown below its frontmatter. On **create**, the milestone owns

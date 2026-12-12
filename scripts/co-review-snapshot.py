@@ -129,19 +129,26 @@ removed), skipped (links and submodules, never exported) and the lease.
 
 LEASES AND CLEANUP. The builder owns cleanup. A lease records owner_pid (the
 process that asked for the export, default this command's parent), reader_pid
-(the process reading it, set by `export --reader-pid` or later by `lease`)
-and expires_at (unix seconds; `--lease-seconds`, default 7200). The lease is
+(the process reading it, set by `export --reader-pid` or later by `lease`),
+builder_pid (the `export` process itself, so a tree still being built is
+never reclaimed, even with a dead owner or `--lease-seconds 0`) and
+expires_at (unix seconds; `--lease-seconds`, default 7200). The lease is
 written before the tree is renamed into place, so an export never exists
 without one; a failed or interrupted build (SIGTERM included) removes both.
 `release` deletes the tree, then the lease, and succeeds when neither exists.
 `reclaim` releases each export whose lease this builder wrote, has expired,
-and names no live pid; it never touches a directory without such a lease.
+and names no live pid (builder, owner or reader); it never touches a
+directory without such a lease.
 A pid is live if it can be signalled, so a recycled pid keeps an export
 until it too exits: reclaim errs towards keeping.
 
 PURGE. `purge-captures` deletes captures whose `created_at` is older than the
 duration; `purge-capture` deletes one, and succeeds when it is already gone.
-Both skip `.tmp-*` entries and anything without a readable `capture.json`.
+Both skip `.tmp-*` entries and anything without a `capture.json`.
+`purge-captures` lists a capture whose `capture.json` cannot be read under
+`errors` and keeps sweeping; `purge-capture` fails on one.
+co-review-trial.py's `purge`, `recover`, `grade`, `gate` and `launch` call the
+same functions (`purge_captures`, `purge_one`) in-process.
 """
 
 from __future__ import annotations
@@ -1240,6 +1247,7 @@ def cmd_export(args: argparse.Namespace, store: Path) -> int:
         purpose=args.purpose,
         owner_pid=args.owner_pid if args.owner_pid is not None else os.getppid(),
         reader_pid=args.reader_pid,
+        builder_pid=os.getpid(),
         created_at=now,
         expires_at=now + args.lease_seconds,
     )
@@ -1346,7 +1354,11 @@ def cmd_reclaim(args: argparse.Namespace) -> int:
                     continue
                 live = [
                     p
-                    for p in (lease.get("owner_pid"), lease.get("reader_pid"))
+                    for p in (
+                        lease.get("builder_pid"),
+                        lease.get("owner_pid"),
+                        lease.get("reader_pid"),
+                    )
                     if pid_alive(p)
                 ]
                 if live:
@@ -1367,57 +1379,86 @@ def parse_duration(text: str) -> float:
 
 def _capture_dir(store: Path, name: str) -> tuple[Path, dict] | None:
     """A capture this builder wrote, or None: not `.tmp-*`, a real directory,
-    and a readable manifest naming this directory."""
+    and a manifest naming this directory. A manifest that cannot be read
+    raises OSError rather than read as absent: the trial's purge deletes
+    packets on "capture gone"."""
     entry = store / name
     if name.startswith(".tmp-") or entry.is_symlink() or not entry.is_dir():
         return None
     try:
         m = json.loads((entry / "capture.json").read_text())
-    except (OSError, ValueError):
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
     if not isinstance(m, dict) or m.get("capture_id") != name:
         return None
     return entry, m
 
 
-def cmd_purge_captures(args: argparse.Namespace, store: Path) -> int:
-    cutoff = time.time() - parse_duration(args.older_than)
-    out: dict[str, list] = dict(purged=[], kept=[], ignored=[])
+def capture_created(manifest: dict) -> float | None:
+    """A capture manifest's `created_at` as epoch seconds, None when unreadable."""
+    try:
+        return (
+            dt.datetime.strptime(manifest["created_at"], "%Y-%m-%dT%H:%M:%SZ")
+            .replace(tzinfo=dt.timezone.utc)
+            .timestamp()
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def find_capture(store: Path, name: str) -> tuple[Path, dict] | None:
+    """The capture `name` in `store` and its manifest, or None (see
+    _capture_dir). The trial's purge reads captures through this."""
+    return _capture_dir(store, check_id(name, "capture"))
+
+
+def purge_captures(store: Path, cutoff: float) -> dict[str, list]:
+    """Delete every capture created before `cutoff` (epoch seconds):
+    {"purged", "kept", "ignored"} capture names, and "errors", one
+    {"capture", "error"} per entry whose manifest could not be read. An
+    unreadable entry is left alone; the sweep goes on past it."""
+    out: dict[str, list] = dict(purged=[], kept=[], ignored=[], errors=[])
     for entry in sorted(store.iterdir()) if store.is_dir() else []:
         if entry.name.startswith(".tmp-"):
             continue
-        found = _capture_dir(store, entry.name)
-        if found is None:
-            out["ignored"].append(entry.name)
-            continue
         try:
-            created = (
-                dt.datetime.strptime(found[1]["created_at"], "%Y-%m-%dT%H:%M:%SZ")
-                .replace(tzinfo=dt.timezone.utc)
-                .timestamp()
-            )
-        except (KeyError, TypeError, ValueError):
-            out["ignored"].append(entry.name)
+            found = _capture_dir(store, entry.name)
+        except OSError as exc:
+            out["errors"].append({"capture": entry.name, "error": str(exc)[:200]})
             continue
-        if created < cutoff:
+        created = None if found is None else capture_created(found[1])
+        if created is None:
+            out["ignored"].append(entry.name)
+        elif created < cutoff:
             shutil.rmtree(entry)
             out["purged"].append(entry.name)
         else:
             out["kept"].append(entry.name)
-    print(json.dumps(out))
+    return out
+
+
+def purge_one(store: Path, name: str) -> str:
+    """Delete one capture: "purged", or "absent" when it is already gone.
+    CaptureError when the entry is not a capture this builder wrote."""
+    name = check_id(name, "capture")
+    entry = store / name
+    if not (entry.exists() or entry.is_symlink()):
+        return "absent"
+    if _capture_dir(store, name) is None:
+        raise CaptureError(f"{entry} is not a capture this builder wrote; left alone")
+    shutil.rmtree(entry)
+    return "purged"
+
+
+def cmd_purge_captures(args: argparse.Namespace, store: Path) -> int:
+    cutoff = time.time() - parse_duration(args.older_than)
+    print(json.dumps(purge_captures(store, cutoff)))
     return 0
 
 
 def cmd_purge_capture(args: argparse.Namespace, store: Path) -> int:
     name = check_id(args.capture, "capture")
-    entry = store / name
-    if not (entry.exists() or entry.is_symlink()):
-        print(json.dumps(dict(capture_id=name, result="absent")))
-        return 0
-    if _capture_dir(store, name) is None:
-        raise CaptureError(f"{entry} is not a capture this builder wrote; left alone")
-    shutil.rmtree(entry)
-    print(json.dumps(dict(capture_id=name, result="purged")))
+    print(json.dumps(dict(capture_id=name, result=purge_one(store, name))))
     return 0
 
 

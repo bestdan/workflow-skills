@@ -11,13 +11,8 @@ instead of the tracker.
 This doc records why the command is shaped the way it is. How it runs — the
 arguments, the record schema, the report sections, the apply steps — is
 [`commands/garden-backlog.md`](../commands/garden-backlog.md), and this doc
-does not repeat it. It graduates the design from milestone
-[#21](https://github.com/bestdan/workflow-skills/milestone/21).
-
-The motivating case was a product team's Jira backlog: about 400 open tickets
-on 2026-11-12, 283 with no Story Points and 308 at the default priority with no
-recorded change. `/promote-tasks` could not fix that: on Jira
-it backfills neither field, and it reads one unpaginated page of candidates.
+does not repeat it. It exists because `/promote-tasks` on Jira backfills neither
+size nor priority, and reads only one unpaginated page of candidates.
 
 ## What it does not do
 
@@ -92,15 +87,11 @@ consumer of the same rules `/promote-tasks` and `/add-task` use:
   shared tracker is seen by a whole team. The report is where a wrong verdict
   is caught, so apply re-judges nothing: it re-reads each ticket, skips one
   that changed since the dry run, asks the owner to approve each write group,
-  and writes in groups of at most 5 (the bound from the batch-writes incident
-  in `jira-promote.md` step 5).
-- **An epic is the default scope, and `--wide` widens it.** The calibration
-  run on a 30-ticket epic on a real Jira site
-  ([#1522](https://github.com/bestdan/workflow-skills/issues/1522), record in
-  PR [#1560](https://github.com/bestdan/workflow-skills/pull/1560)) cost about
-  440k judge tokens, so the whole backlog of about 400 tickets would cost about
-  6M. A wider scope has to be asked for, and the handler refuses it before its
-  first tracker read.
+  and writes in groups of at most 5 (the bound in `jira-promote.md` step 5).
+- **An epic is the default scope, and `--wide` widens it.** Judging a
+  30-ticket epic cost about 440k tokens, so a whole backlog runs to millions. A
+  wider scope has to be asked for, and the handler refuses it before its first
+  tracker read.
 - **The importance rubric is generic, and a repo-local overlay carries the
   domain harms.** This plugin is public. The rubric names four harm classes and
   five levels; what those harms mean for one company's product is that

@@ -897,6 +897,40 @@ class Exports(Fixture):
         self.assertEqual(self.ex("release", "--export", "not-ours").returncode, 1)
         self.assertTrue(foreign.is_dir())
 
+    def test_reclaim_keeps_a_build_in_progress(self) -> None:
+        # An export still being built has an expired lease (--lease-seconds 0)
+        # and a dead owner; only its live builder_pid keeps reclaim off it.
+        mod = load_snapshot_module()
+        builder = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(builder.wait)
+        self.addCleanup(builder.kill)
+        eid = "reviewer-ffffffffffff-20261207T000000Z-abcdef"
+        tmp = self.exports / f".tmp-{eid}"
+        tmp.mkdir(parents=True)
+        (tmp / "half").write_text("x")
+        mod.write_lease(
+            self.exports,
+            dict(
+                builder=mod.LEASE_BUILDER,
+                version=1,
+                export_id=eid,
+                path=str(self.exports / eid),
+                owner_pid=dead_pid(),
+                reader_pid=None,
+                builder_pid=builder.pid,
+                created_at=0,
+                expires_at=0,
+            ),
+        )
+        out = json.loads(self.ex("reclaim").stdout)
+        self.assertEqual(out["reclaimed"], [])
+        self.assertTrue((tmp / "half").exists())
+        builder.kill()
+        builder.wait()
+        out = json.loads(self.ex("reclaim").stdout)
+        self.assertEqual(out["reclaimed"], [eid])
+        self.exports_empty()
+
     def test_sigterm_reader_then_release_or_reclaim_leaves_nothing(self) -> None:
         cid = self.fake_capture({"a": b"a", "d/b": b"b"})
         for how in ("release", "reclaim"):
@@ -980,6 +1014,17 @@ class Exports(Fixture):
             self.assertEqual(json.loads(p.stdout)["result"], want)
         self.assertEqual(self.snap("purge-capture", "--capture", "stray").returncode, 1)
         self.assertEqual(self.snap("purge-capture", "--capture", "../x").returncode, 2)
+
+    def test_an_unreadable_capture_is_listed_and_the_sweep_goes_on(self) -> None:
+        old = self.fake_capture({"a": b"a"}, created_at="2026-11-01T00:00:00Z")
+        bad = self.store / ("0" * 16 + "-20261101T000000Z-badbad")
+        (bad / "capture.json").mkdir(parents=True)  # reading it is an OSError
+        p = self.snap("purge-captures", "--older-than", "1d")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertEqual(out["purged"], [old])
+        self.assertEqual([e["capture"] for e in out["errors"]], [bad.name])
+        self.assertTrue(bad.is_dir())
 
 
 if __name__ == "__main__":

@@ -93,10 +93,8 @@ fetch command and the usage line.
 
 With no `v*` tag yet, the **first Release workflow run** only creates a
 `v<current-version>` tag (no bump); every merge after that has a boundary to
-diff against and bumps normally. Note this is not conditional on the commit
-type: `bump-version.py` returns as soon as it finds no `v*` tag, before it ever
-inspects commits, so a `docs:` or `chore:` merge seeds the baseline just as a
-`feat:` one would.
+diff against and bumps normally. This happens whatever the commit type, so a
+`docs:` or `chore:` merge seeds the baseline just as a `feat:` one would.
 
 ## Landing a stack of PRs
 
@@ -127,19 +125,15 @@ the wrong tree and merges a stale base.
    - **Release-worthy title** (`feat:` / `fix:` / `perf:` / breaking): the
      Release workflow pushes a `chore: release … [skip ci]` commit, advancing
      `main` — **but it runs asynchronously, so wait for it before step 4.**
-     `gh pr merge` returns as soon as the squash lands; fetching immediately
-     grabs the _pre-release_ tip (the stale base this section warns about) and,
-     if `main` requires up-to-date branches, bounces you into a redundant second
-     rebase. Watch the run with
+     Fetching as soon as `gh pr merge` returns grabs the _pre-release_ tip, the
+     stale base this section warns about. Watch the run with
      `gh run watch $(gh run list --workflow=Release --branch=main --limit=1 --json databaseId --jq '.[0].databaseId')`,
      or just confirm the bump landed:
      `git fetch origin && git log origin/main -1 --oneline` should show the
      `chore: release …` commit.
    - **No-bump title** (`docs:` / `chore:` / `ci:` / `test:`, per
-     [Versioning](#versioning)): no release commit is ever pushed, so there is
-     nothing to wait for — `main`'s tip is the squash commit itself. Don't watch
-     for a `chore: release …` line that will never arrive; fetch and go straight
-     to step 4 once the squash lands.
+     [Versioning](#versioning)): no release commit is pushed, so `main`'s tip is
+     the squash commit itself; fetch and go straight to step 4.
 4. **Rebase the next child onto the new `main` tip** — replaying _only its own_
    commits — retarget it to `main`, force-push, and repeat from step 1 for the
    rest of the stack:
@@ -148,12 +142,10 @@ the wrong tree and merges a stale base.
    ```
    A bare `git rebase origin/main` here is **wrong** once the parent was
    squash-merged from more than one commit: the squash commit's patch-id doesn't
-   match the parent's individual commits, so Git replays them on top of the
-   child — duplicating the parent's diff or forcing you to re-resolve conflicts
-   you already settled. Rebasing `--onto` the recorded `<fork-B>` replays just
-   the child's commits. Don't substitute the live `<branch-A>` ref for
-   `<fork-B>`: step 2 rewrote it, so its merge-base is now the wrong (older)
-   boundary. (Rebasing the whole stack from one checkout with
+   match the parent's commits, so Git replays them onto the child. Rebasing
+   `--onto` the recorded `<fork-B>` replays just the child's commits. Don't
+   substitute the live `<branch-A>` ref for `<fork-B>`: step 2 rewrote it, so
+   its merge-base is now the wrong boundary. (Rebasing the whole stack from one checkout with
    `git rebase --update-refs` is an equivalent stack-aware alternative.)
 
 Always use `--force-with-lease` (never a bare `--force`) so a concurrent push

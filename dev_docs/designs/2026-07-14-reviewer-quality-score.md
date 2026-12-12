@@ -1,8 +1,6 @@
 ---
-type: design
-title: Reviewer quality score — grading co-review reviewers from reconciliation outcomes
-status: draft
 created: 2026-07-14
+status: proposed
 ---
 
 # Reviewer quality score
@@ -304,13 +302,14 @@ runs at session end from the plugin's `SessionEnd` hook, before
 `/co-review-stats`, and by hand.
 The shared copy is a ledger like any other, so the firewall covers it too. The
 design, the allowlist, and the failure rules are
-[`designs/2026-10-18-co-review-ledger-sync.md`](designs/2026-10-18-co-review-ledger-sync.md).
+[`2026-10-18-co-review-ledger-sync.md`](2026-10-18-co-review-ledger-sync.md).
 Cloud sessions are not covered: their rows are lost with the container (#1048).
 
 ### 3. The write — `scripts/co-review-record.py`
 
-The script exists (#711, PR #907) with tests in `test/co-review-record.bats`;
-nothing calls it yet. Wiring it into co-review is #709.
+The script has tests in `test/co-review-record.bats`. co-review calls it from
+SKILL.md step 8, by the procedure in
+`skills/co-review/references/recording.md`.
 
 The call is a new step **immediately after the reconciler returns** (before
 fixes are applied, so a failure later in the run can't lose the record — the

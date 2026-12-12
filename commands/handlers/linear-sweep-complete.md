@@ -245,18 +245,17 @@ contract the report and steps 5–6 depend on.
 2. **The title search is post-filtered on a whole-token match** —
    `identifier_in_title()`, the identifier bounded by a non-alphanumeric
    character or the string edge on each side. GitHub search tokenizes on
-   punctuation, so the query alone also returns a title carrying `PRE` and `73`
+   punctuation, so the query alone also returns a title carrying `PRE` and `12`
    separately.
 
    > **Do not narrow it to the `[<IDENTIFIER>]` bracket form.** Only the tracker
    > execute path writes brackets; a hand-opened PR routinely puts the id in
    > parentheses or at the end of the title, and hand-opened PRs are exactly the
    > population these fallbacks exist for — anything `/do-tasks` opened already
-   > resolved at source 1. Observed in the nightly tidy run of 2026-09-02:
-   > a `repo:<owner>/<name> PRE-73 in:title` search returned an open PR whose
-   > title _ended_ `… (PRE-73)` rather than starting `[PRE-73]`, and the run
-   > reported PRE-73 as having "genuinely no PR found yet". That title is now a
-   > fixture in `scripts/test_linear_pr_resolve.py`.
+   > resolved at source 1. A title ending `… (PRE-12)` rather than starting
+   > `[PRE-12]` must still match, or the sweep reports an issue whose PR is open
+   > as having no PR at all. That title shape is a fixture in
+   > `scripts/test_linear_pr_resolve.py`.
 
 3. **The repo is resolved per issue, from that issue's own project** —
    `--config`'s `linear.projects[].repo` matched on `project.id`, else
@@ -291,7 +290,7 @@ contract the report and steps 5–6 depend on.
 ```json
 {
   "id": "…",
-  "identifier": "PRE-73",
+  "identifier": "PRE-12",
   "repo": "acme/widgets",
   "prs": [{ "number": 1003, "url": "…", "state": "OPEN", "mergedAt": null }],
   "resolved_via": "title",
@@ -358,7 +357,7 @@ from upstream:
 
 - **Source 2 (title search)** → `search_pull_requests`. Put the repo **in the
   query** as a `repo:<owner>/<name>` qualifier — `"repo:<owner>/<name>
-  PRE-808 in:title"` is the attested form — which is what carries `-R` here.
+  PRE-12 in:title"` is the attested form — which is what carries `-R` here.
   (`owner`/`repo` parameters also exist; either works.)
 - **Source 3 (branch)** → `list_pull_requests`, with `owner`, `repo`,
   `state: "all"`, and `head`. **`head` is not a bare branch name.** It takes

@@ -215,3 +215,25 @@ print(len(recs), len(set(runs)), all(len(set(b)) == 1 for b in blocks))'
   assert_failure
   assert_file_not_exists "$LEDGER"
 }
+
+@test "a reviewer's route, requested model and actual model are kept on the run record" {
+  printf '{"run_id": "run-r", "reviewers": [{"name": "codex", "disposition": "ran", "route": "t3", "requested_model": "gpt-5.6-terra", "model": "gpt-6.1-terra", "duration_s": 60}]}\n' >"$TEST_TMPDIR/run-run-r.json"
+  record run-r
+  assert_success
+  run ledger_py 'r = recs[0]["reviewers"][0]; print(r["route"], r["requested_model"], r["model"])'
+  assert_output "t3 gpt-5.6-terra gpt-6.1-terra"
+}
+
+@test "a skipped reviewer on a route cannot carry an actual model" {
+  printf '{"run_id": "run-s", "reviewers": [{"name": "codex", "disposition": "skipped", "reason": "model_unavailable", "route": "t3", "requested_model": "gpt-5.6-terra", "model": "gpt-6.1-terra"}]}\n' >"$TEST_TMPDIR/run-run-s.json"
+  record run-s
+  assert_failure 1
+  assert_output --partial "did not return a review"
+  [ ! -e "$LEDGER" ]
+}
+
+@test "a skipped reviewer on a route records the request and no model" {
+  printf '{"run_id": "run-n", "reviewers": [{"name": "agy", "disposition": "skipped", "reason": "provider_unavailable", "route": "t3", "requested_model": "gemini-4-hydrogen", "model": null}]}\n' >"$TEST_TMPDIR/run-run-n.json"
+  record run-n
+  assert_success
+}

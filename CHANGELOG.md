@@ -4,6 +4,264 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.288.2] - 2026-12-12
+
+### Fixes
+
+- normalize GitHub bot reviewer names in the ledger [#1249] (#1890) (58581648)
+
+## [2.288.1] - 2026-12-12
+
+### Fixes
+
+- resolve the config dir with a script, not an inline command [#945] (#1913) (1e7d1a85)
+
+## [2.288.0] - 2026-12-12
+
+### Features
+
+- let registry changes that only add entries keep their tier [N/A] (#1892) (0209e29a)
+
+## [2.287.0] - 2026-12-11
+
+### Features
+
+- add a book reviewer that checks the-book standards [N/A] (#1902) (86485b2f)
+
+## [2.286.1] - 2026-12-11
+
+### Fixes
+
+- review PRs without changing worktrees [#1827] (#1829) (72606317)
+
+## [2.286.0] - 2026-12-11
+
+### Features
+
+- epic hover card lists unlocks and row [#1884] (#1886) (06ae2d36)
+
+## [2.285.0] - 2026-12-11
+
+### Features
+
+- report trial secondary outcomes and robustness [#1853] (#1885) (b97b45ef)
+
+## [2.284.2] - 2026-12-11
+
+### Fixes
+
+- accept default-port Serve origins (#1830) (9d1d7887)
+
+## [2.284.1] - 2026-12-11
+
+### Fixes
+
+- short graph box labels that stay inside the box (#1883) (7e9ecf95)
+
+## [2.284.0] - 2026-12-11
+
+### Features
+
+- record live co-review time and grading usage [#1877] (#1881) (0d5abda6)
+
+## [2.283.1] - 2026-12-11
+
+### Fixes
+
+- settle the converged-round findings deferred from #1862 [N/A] (#1880) (9fd7b2df)
+
+## [2.283.0] - 2026-12-11
+
+### Features
+
+- put heavy blockers on the left of the blocking graph [N/A] (#1879) (34d77ac3)
+
+## [2.282.0] - 2026-12-10
+
+### Features
+
+- report trial elapsed time and token cost [#1852] (#1878) (1ca46008)
+
+## [2.281.3] - 2026-12-10
+
+### Fixes
+
+- write the reviewer diff in two calls [N/A] (#1866) (a2785fbb)
+
+## [2.281.2] - 2026-12-10
+
+### Fixes
+
+- stop a converged review from cycling through rounds [N/A] (#1862) (1cca1f17)
+
+## [2.281.1] - 2026-12-10
+
+### Fixes
+
+- stop refusing reads of a foreign worktree [N/A] (#1849) (d39dcb7b)
+
+## [2.281.0] - 2026-12-10
+
+### Features
+
+- report the trial wait replay [#1851] (#1860) (b65d5f58)
+
+## [2.280.0] - 2026-12-10
+
+### Features
+
+- split gh-issue issues into sub-issues [N/A] (#1855) (aadb8c05)
+
+## [2.279.1] - 2026-12-10
+
+### Fixes
+
+- report kept worktrees as kept and stop misdirecting teardown [N/A] (#1825) (84e52a9e)
+
+## [2.279.0] - 2026-12-10
+
+### Features
+
+- add the --trial repo-access report [#1833] (#1847) (1af7c47a)
+
+## [2.278.3] - 2026-12-10
+
+### Fixes
+
+- fall through cheap-single on every terminal resolve miss (#1846) (e55d78c4)
+
+## [2.278.2] - 2026-12-10
+
+### Fixes
+
+- count bash_command.py as guard code [#1843] (#1844) (2243a90b)
+
+## [2.278.1] - 2026-12-10
+
+### Fixes
+
+- resolve model pins on the dispatch route [#1752] (#1773) (69275144)
+
+## [2.278.0] - 2026-12-10
+
+### Features
+
+- add repo-access trial statistics [#1832] (#1842) (99c02c2c)
+
+## [2.277.0] - 2026-12-10
+
+### Features
+
+- sync redacted trial grading rows to the ledger repo [#1831] (#1841) (bf29e987)
+
+## [2.276.0] - 2026-12-10
+
+### Features
+
+- flag an unreviewed final head as a blocker [#1012] (#1786) (d61adb34)
+
+## [2.275.3] - 2026-12-10
+
+### Fixes
+
+- stop the in-wake reporter outliving a killed wrapper [N/A] (#1839) (19f8e6e4)
+
+## [2.275.2] - 2026-12-10
+
+### Fixes
+
+- trial driver write errors and purge safety [#1809] (#1828) (fd76f502)
+
+## [2.275.1] - 2026-12-10
+
+### Fixes
+
+- accept submits through tailscale serve [N/A] (#1822) (17084769)
+
+## [2.275.0] - 2026-12-09
+
+### Features
+
+- wire the repo-access trial into co-review [#1768] (#1811) (0b571990)
+
+## [2.274.0] - 2026-12-09
+
+### Features
+
+- add trial driver subcommands that print JSON [#1817] (#1818) (6fc49b4e)
+
+## [2.273.0] - 2026-12-09
+
+### Features
+
+- switch in place from a clean detached worktree at the PR head [#1076] (#1810) (67c0ae86)
+
+## [2.272.1] - 2026-12-08
+
+### Fixes
+
+- reject stale or in-flight reviewer output [N/A] (#1813) (f187f1b2)
+
+## [2.272.0] - 2026-12-08
+
+### Features
+
+- fail on PR and issue references in convention prose [N/A] (#1800) (aceddc0b)
+
+## [2.271.0] - 2026-12-08
+
+### Features
+
+- audit trial runs and recover missing grades [#1763] (#1799) (bb44c9c5)
+
+## [2.270.0] - 2026-12-08
+
+### Features
+
+- verify trial arms against the live CLIs [#1767] (#1806) (7666d052)
+
+## [2.269.2] - 2026-12-08
+
+### Fixes
+
+- move PR and issue history out of dev_docs convention files [N/A] (#1801) (2f37db60)
+
+## [2.269.1] - 2026-12-08
+
+### Fixes
+
+- strip PR and issue citations from shipped skill and command prose [N/A] (#1802) (9f15fb3d)
+
+## [2.269.0] - 2026-12-08
+
+### Features
+
+- build the repo-only high appendix [#1762] (#1804) (dfde793f)
+
+## [2.268.0] - 2026-12-08
+
+### Features
+
+- build codex and agy trial arms and grant the launcher [#1766] (#1798) (913bc0f4)
+
+## [2.267.0] - 2026-12-07
+
+### Features
+
+- grade trial packets with off-path Opus reconcilers [#1761] (#1794) (c86bb28a)
+
+## [2.266.0] - 2026-12-07
+
+### Features
+
+- launch both children of a trial pair from one barrier [#1760] (#1789) (40dd20ef)
+
+## [2.265.0] - 2026-12-07
+
+### Features
+
+- confine codex file reads to one export via an MCP reader [#1756] (#1791) (5a525aa5)
+
 ## [2.264.0] - 2026-12-07
 
 ### Features

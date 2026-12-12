@@ -20,6 +20,7 @@
     "scripts/local-review/**",
     ".worktrees/**",
     ".claude/**",
+    ".mcp.json",
     "dev_docs/.handoffs/**",
     "scripts/task-dashboard/fixtures/epic_graph/**",
     "**/.mypy_cache"

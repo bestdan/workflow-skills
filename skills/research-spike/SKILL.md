@@ -90,7 +90,7 @@ on the default root inside a procedure.** `--root` defaults to the current
 working directory, not to the script's own location — but a procedure's
 working directory is not guaranteed to be the repo root, and confusing the two
 paths is not hypothetical: it is the same defect class the script's own
-docstring documents as PRE-611, where an `__file__`-anchored default scanned
+docstring documents, where an `__file__`-anchored default scanned
 the plugin checkout instead of the consumer repo and reported success,
 because the plugin has no `dev_docs/research/` tree to fail on. "No research
 dir is clean" and "wrong tree scanned" produce byte-identical output. Every

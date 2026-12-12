@@ -846,6 +846,80 @@ assert_contains "an allow-rule pointer that differs from its quote is flagged" "
 assert_not_contains "an identical pointer and a placeholder argument are clean" "$out_r" \
   "reviewers/good.md"
 
+# --- co-review byte budget --------------------------------------------
+# skills/co-review/SKILL.md is capped by CO_REVIEW_MAX_BYTES (whole file,
+# UTF-8, frontmatter included), and the 500-line body cap is only a warning
+# for it. The fixture is built to the real budget read from validate.py, so
+# these cases test the number the gate enforces, not a stand-in.
+budget="$(sed -nE 's/^CO_REVIEW_MAX_BYTES = ([0-9]+)$/\1/p' "$SCRIPT")"
+if [ -z "$budget" ]; then
+  bad "byte budget: CO_REVIEW_MAX_BYTES not found in validate.py"
+else
+  DIR_BB="$BASE/byte-budget"
+  make_plugin_fixture "$DIR_BB"
+  mkdir -p "$DIR_BB/skills/co-review"
+  cat >"$DIR_BB/commands/cmd.md" <<'MD'
+---
+description: fixture command
+---
+
+body
+MD
+  echo "This fixture plugin has 1 skill, 1 command, and 0 subagents." >"$DIR_BB/README.md"
+  # write_co_review <bytes> — a SKILL.md of exactly <bytes> bytes whose body
+  # is over 500 lines, padded with multi-byte characters so the check must
+  # count bytes rather than characters.
+  write_co_review() {
+    python3 - "$DIR_BB/skills/co-review/SKILL.md" "$1" <<'PY'
+import sys
+path, size = sys.argv[1], int(sys.argv[2])
+text = "---\ndescription: fixture co-review skill\n---\n\n" + "line\n" * 600
+fill = size - len(text.encode())
+text += "é" * (fill // 2) + "x" * (fill % 2)
+data = text.encode()
+assert len(data) == size, (len(data), size)
+open(path, "wb").write(data)
+PY
+  }
+
+  write_co_review "$budget"
+  out_bb="$(uv run "$DIR_BB/scripts/validate.py" 2>&1)"
+  rc_bb=$?
+  assert_not_contains "byte budget: exactly at the budget passes" "$out_bb" "bytes, over its budget"
+  assert_contains "byte budget: the line cap is advisory for co-review" "$out_bb" \
+    "⚠ skills/co-review/SKILL.md: body is 601 lines (over 500; advisory"
+  if [ "$rc_bb" -eq 0 ]; then
+    ok "byte budget: exactly at the budget exits 0"
+  else
+    bad "byte budget: exactly at the budget should exit 0, got $rc_bb: $out_bb"
+  fi
+
+  write_co_review "$((budget + 1))"
+  out_bb1="$(uv run "$DIR_BB/scripts/validate.py" 2>&1)"
+  rc_bb1=$?
+  assert_contains "byte budget: one byte over fails" "$out_bb1" \
+    "skills/co-review/SKILL.md: is $((budget + 1)) bytes, over its budget of $budget"
+  assert_contains "byte budget: the failure says to delete restatement first" "$out_bb1" \
+    "Delete text that restates a rule stated elsewhere first"
+  if [ "$rc_bb1" -eq 1 ]; then
+    ok "byte budget: one byte over exits 1"
+  else
+    bad "byte budget: one byte over should exit 1, got $rc_bb1"
+  fi
+
+  # Every other skill keeps the hard line cap.
+  write_co_review "$budget"
+  mkdir -p "$DIR_BB/skills/other"
+  {
+    printf -- '---\ndescription: fixture skill\n---\n\n'
+    for _ in $(seq 1 600); do echo line; done
+  } >"$DIR_BB/skills/other/SKILL.md"
+  echo "This fixture plugin has 2 skills, 1 command, and 0 subagents." >"$DIR_BB/README.md"
+  out_bb2="$(uv run "$DIR_BB/scripts/validate.py" 2>&1)"
+  assert_contains "byte budget: other skills keep the hard line cap" "$out_bb2" \
+    "✘ skills/other/SKILL.md: body is 601 lines (max 500)"
+fi
+
 echo
 echo "test-validate: $pass_count passed, $fail_count failed"
 [ "$fail" -eq 0 ] || exit 1

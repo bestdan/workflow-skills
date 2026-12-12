@@ -147,7 +147,7 @@ match — is a JSON **object**, not a bare list:
     {
       "number": 472,
       "headRefName": "alex/pre-645-...",
-      "url": "https://github.com/bestdan/workflow-skills/pull/472",
+      "url": "https://github.com/<owner>/<name>/pull/472",
       "title": "...",
       "body": "...",
       "mergedAt": "2026-09-05T01:22:11Z"

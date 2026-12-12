@@ -67,12 +67,111 @@ The denominator is reconciled runs: invocations that aborted before
 reconciliation never reached the ledger, by design. Runs whose schema is not 1
 are skipped (with their findings) and counted in the footer, as are
 unparseable lines.
+
+The repo-access trial's statistics live in co-review-trial/analysis.py, loaded
+here as `trial_analysis`, and its per-pair records are built by
+co-review-trial/records.py, loaded as `trial_records`; the wait replay is
+co-review-trial/waits.py, loaded as `trial_waits`, the cost outcomes are
+co-review-trial/costs.py, loaded as `trial_costs`, the secondary outcomes
+and robustness checks are co-review-trial/sensitivity.py, loaded as
+`trial_sensitivity`, and grader noise and the overlap of high findings are
+co-review-trial/descriptive.py, loaded as `trial_descriptive`.
+
+The trial report (owner-run; never from inside a review):
+  uv run scripts/co-review-stats.py --trial repo-access [--reviewer codex|agy]
+                                    [--safety-look]
+
+It reads the reservation store (a live fetch, as co-review-trial.py `audit`
+does) and every host's synced trial/<host>.jsonl, which
+co-review-ledger-sync.py --pull leaves in the shared clone; records.py's
+docstring says how a grade is credited to a reviewer and an arm. Each
+reviewer is reported separately, over every enrolled pair:
+
+  accounting   pairs enrolled, analysed and missing (by arm and reason), and
+               non-terminal children. A pair with a missing arm is left out
+               of the estimates, and its reviewer's decision is withheld.
+  estimates    shown only once the reviewer's enrolled pairs reach the
+               protocol's allocation.target_pairs: the design allows no
+               interim efficacy look. Per arm: assignments, grades, wrong,
+               high, wrong share, high per assignment, failures and failure
+               rate; repo − diff with the pair bootstrap's 95% intervals
+               (and Newcombe's paired score interval for failures); the
+               failure table and reasons; and the decision.
+  wait replay  shown with the estimates. Per input, observed and with the
+               reviewer's diff-only finish replayed at its repo-access
+               finish: how often it was last, median and p90 gap when
+               uniquely last, and mean exclusive wait; timeout waits apart;
+               and the shift in when reconciliation could start.
+               co-review-trial/waits.py's docstring has the definitions. It
+               reads the readiness stamps from the ledger run rows (--ledger,
+               default the local ledger then the synced ledgers); the sync
+               does not carry them, so another host's runs need that host's
+               own ledger.
+  costs        shown with the estimates, from the store's child timings and
+               usage. Elapsed seconds per arm (median and p90, with
+               preparation and dispatch apart) over the children that ran
+               with a timing; timeouts, no-report runs, missing timings and
+               non-terminal children counted apart; the within-pair repo −
+               diff median with its interval. Token means per assignment
+               (input, cached input, output), each labelled with its
+               coverage when some usage is unknown; the within-pair
+               difference with its interval and the per-pair reviewer total.
+               Live co-review time, invocation to first reconciled report,
+               median and p90 over the runs whose ledger row stamps both
+               ends (read as the wait replay reads them). Grading usage,
+               grader plus matcher tokens per pair, apart from the
+               reviewer's, from the synced trial files. Each figure says how
+               many runs or pairs it covers. co-review-trial/costs.py's
+               docstring has the definitions.
+  sensitivity  shown with the estimates, over the analysed pairs. Secondary
+               outcomes per arm: not-applicable and out-of-scope shares,
+               findings and unique-high per assignment (a high finding the
+               reviewer alone reported; the trial ledger has no
+               human_corroborated), with repo − diff and its interval.
+               Findings on generated paths stubbed in the reviewer diff are
+               not recorded, and the report says so. Robustness: counts per
+               repo (an unknown bucket for runs the ledger does not name);
+               the primary standardized to the enrolled repo mix over the
+               repos where both arms have grades, with its interval and the
+               share of the mix covered; and the primary on the first review
+               of each PR the ledger identifies (repo and PR), with the
+               pairs dropped and the pairs it cannot identify. Repo and PR
+               come from the ledger run rows, read as the wait replay reads
+               them, and the sync drops the PR, so another host's runs need
+               that host's own ledger. co-review-trial/sensitivity.py's
+               docstring has the definitions.
+  descriptive  shown with the estimates; it never changes a grade. Grader
+               noise, labelled harness difference plus noise: over the
+               gradings of the reviewer's enrolled pairs, how often the base
+               run gave a finding the grade the live reconciler gave it, a
+               finding being its sources and location. Findings citing an
+               omitted path are left out and counted, as are human-only,
+               unmapped, ambiguous and unpartnered ones, and a grading whose
+               base packet was not the live input. Overlap: over the analysed
+               pairs, the high findings both instances found, and those only
+               the diff or only the repo instance found, matched by replaying
+               the matcher calls the grading recorded (no model call). Both
+               need file and line, which only the grading host keeps: its
+               rows file, its ledger, the live run's label mapping and the
+               grading's run dir. Gradings and pairs this host does not cover
+               are counted by reason. co-review-trial/descriptive.py's
+               docstring has the definitions.
+
+--safety-look prints only the one safety look at the first 50 enrolled
+pairs, and refuses (exit 1) for a reviewer while fewer than 50 pairs are
+enrolled or any of their children is non-terminal. Exit 2 when the store or a
+trial file cannot be read, or a ledger or a host file the descriptive
+section reads cannot be read once a replay is due: those are read only then.
+--trial-dir, --store-dir (a local copy of the store,
+pairs/<trial_version>/<reviewer>.jsonl), --protocol, --rows-file,
+--record-dir and --runs-dir override the inputs, for tests.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import importlib.util
 import json
 import math
 import os
@@ -86,6 +185,44 @@ SCHEMA = 1
 BASE = "claude"
 DASH = "—"
 Key = Tuple[str, str]
+
+
+# Loaded by path: the directory name has a hyphen. Registered in sys.modules
+# because dataclasses resolve a class's module through it, and an existing
+# registration is reused so a caller that already loaded the module shares its
+# classes with this one.
+def _trial_module(name: str, filename: str) -> Any:
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(
+        name, Path(__file__).resolve().parent / "co-review-trial" / filename
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_NAMES_SPEC = importlib.util.spec_from_file_location(
+    "co_review_names", Path(__file__).resolve().parent / "co-review-names.py"
+)
+assert _NAMES_SPEC is not None and _NAMES_SPEC.loader is not None
+_names = importlib.util.module_from_spec(_NAMES_SPEC)
+_NAMES_SPEC.loader.exec_module(_names)
+canonical_reviewer = _names.canonical_reviewer
+
+trial_analysis = _trial_module("co_review_trial_analysis", "analysis.py")
+trial_records = _trial_module("co_review_trial_records", "records.py")
+trial_waits = _trial_module("co_review_trial_waits", "waits.py")
+trial_costs = _trial_module("co_review_trial_costs", "costs.py")
+trial_sensitivity = _trial_module("co_review_trial_sensitivity", "sensitivity.py")
+trial_descriptive = _trial_module("co_review_trial_descriptive", "descriptive.py")
+TRIAL_PROTOCOLS = {
+    "repo-access": Path(__file__).resolve().parent
+    / "co-review-trial"
+    / "repo-access-v1.json"
+}
 
 
 def pct(num: int, den: int) -> Optional[float]:
@@ -177,6 +314,9 @@ def load(
                 labels: Dict[str, str] = {}
                 for r in rec.get("reviewers") or []:
                     if isinstance(r, dict) and r.get("name"):
+                        # Fold old spellings of one reviewer into one row; the
+                        # ledger is read, never rewritten.
+                        r = {**r, "name": canonical_reviewer(r["name"])}
                         lbl = (
                             label(r["name"], r.get("model")) if by_model else r["name"]
                         )
@@ -197,11 +337,16 @@ def load(
             elif rec.get("type") == "finding" and key != dropping:
                 findings.setdefault(key, []).append(rec)
     findings = {k: v for k, v in findings.items() if k in runs}
-    if by_model:
-        for key, recs in findings.items():
-            labels = runs[key]["labels"]
-            for f in recs:
-                f["sources"] = [labels.get(s, s) for s in f.get("sources") or []]
+    for key, recs in findings.items():
+        labels = runs[key]["labels"]
+        for f in recs:
+            mapped = []
+            for s in f.get("sources") or []:
+                s = canonical_reviewer(s)
+                s = labels.get(s, s) if by_model else s
+                if s not in mapped:
+                    mapped.append(s)
+            f["sources"] = mapped
     return runs, findings, {"schema": skipped_schema, "torn": torn}
 
 
@@ -395,6 +540,674 @@ def render(rows, n_runs: int, stats, weights: Dict[str, float] = WEIGHTS) -> str
     return "\n".join(lines)
 
 
+# --- the repo-access trial report ----------------------------------------------
+
+
+class TrialInputError(Exception):
+    """The trial's protocol, store or synced files could not be read."""
+
+
+def pp(value: Any) -> str:
+    """A proportion or difference as percentage points, one decimal."""
+    return DASH if value is None else f"{float(value) * 100:+.1f}"
+
+
+def share(value: Any) -> str:
+    return DASH if value is None else f"{float(value) * 100:.1f}%"
+
+
+def per(value: Any) -> str:
+    return DASH if value is None else f"{float(value):.3f}"
+
+
+def signed(value: Any) -> str:
+    return DASH if value is None else f"{float(value):+.3f}"
+
+
+def interval(lower: Any, upper: Any, fmt: Any) -> str:
+    if lower is None or upper is None:
+        return "undefined"
+    return f"[{fmt(lower)}, {fmt(upper)}]"
+
+
+def table_lines(table: List[List[str]]) -> List[str]:
+    widths = [max(len(row[i]) for row in table) for i in range(len(table[0]))]
+    lines = []
+    for i, row in enumerate(table):
+        cells = [row[0].ljust(widths[0])] + [
+            c.rjust(w) for c, w in zip(row[1:], widths[1:])
+        ]
+        lines.append("  ".join(cells).rstrip())
+        if i == 0:
+            lines.append("  ".join("-" * w for w in widths))
+    return lines
+
+
+def load_trial(
+    protocol: Path, trial_dir: Path, store_dir: Optional[Path], reviewers: List[str]
+) -> Tuple[
+    Dict[str, Any],
+    Dict[str, Any],
+    Any,
+    Dict[str, List[Dict[str, Any]]],
+    Dict[Any, Dict[str, Any]],
+]:
+    """(protocol, {reviewer: ReviewerRecords}, TrialFiles, {reviewer: folded
+    store pairs}, {grading: usage})."""
+    try:
+        proto = json.loads(protocol.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise TrialInputError(f"{protocol}: {exc}")
+    tv = proto.get("trial_version") if isinstance(proto, dict) else None
+    if not isinstance(tv, str):
+        raise TrialInputError(f"{protocol}: no trial_version")
+    tr = trial_records
+    try:
+        if store_dir is not None:
+            pairs = tr.store_pairs_from_dir(store_dir, tv, reviewers)
+        else:
+            remote = (proto.get("reservation_store") or {}).get("remote")
+            if not isinstance(remote, str) or not remote:
+                raise TrialInputError(
+                    "the protocol has no reservation_store.remote, so there is "
+                    "no store to read"
+                )
+            pairs = tr.store_pairs_from_remote(remote, tv, reviewers, tr.STATE_ROOT)
+        files = tr.read_trial_files(trial_dir)
+        folded = tr.fold_grades(files.grades, tv)
+        manifests, bad = tr.index_manifests(files.manifests, tv)
+        files.skipped += folded.skipped + bad
+        records = tr.build(pairs, folded, manifests, tr.terminal_dispositions())
+        usage = tr.grading_usage(files.grades, manifests, tv)
+    except tr.RecordsError as exc:
+        raise TrialInputError(str(exc))
+    return proto, records, files, pairs, usage
+
+
+def missing_line(rec: Any, nonterminal: int) -> str:
+    if not rec.missing_pairs:
+        if nonterminal:
+            return (
+                f"missing data: none recorded; {nonterminal} non-terminal "
+                "child(ren) withhold the decision"
+            )
+        return "missing data: none"
+    parts = []
+    for arm in trial_records.ARMS:
+        reasons = sorted((r, n) for (a, r), n in rec.missing.items() if a == arm)
+        if reasons:
+            parts.append(f"{arm}: " + ", ".join(f"{r} {n}" for r, n in reasons))
+    return f"missing data: {rec.missing_pairs} pair(s) ({'; '.join(parts)})"
+
+
+def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
+    an = trial_analysis
+    pairs = [an.pair_from_dict(p) for p in rec.analysed]
+    nonterminal = sum(
+        1 for p in rec.all_pairs for arm in an.ARMS if not p[arm]["terminal"]
+    )
+    lines = [
+        f"repo-access trial ({tv}): {rec.reviewer}",
+        f"enrolled {rec.enrolled} of {DASH if target is None else target} pairs; "
+        f"analysed {len(pairs)}; non-terminal children {nonterminal}",
+        missing_line(rec, nonterminal),
+    ]
+    if target is None or rec.enrolled < target:
+        lines.append(
+            "estimates withheld until the target is enrolled: the protocol allows "
+            "no interim efficacy look."
+        )
+        return lines
+
+    report = an.reviewer_report(rec.reviewer, pairs)
+    decision = report.decision
+    if rec.missing_pairs:
+        decision = an.decide(
+            report.bootstrap.primary,
+            report.bootstrap.useful_yield,
+            report.point.failure_rate,
+            True,
+        )
+        lines.append(
+            f"estimates cover the {len(pairs)} analysed pairs only; "
+            f"{rec.missing_pairs} pair(s) with missing data are excluded."
+        )
+    table = [
+        ["arm", "assignments", "grades", "wrong", "high", "wrong share",
+         "high/assignment", "failures", "failure rate"],
+    ]  # fmt: skip
+    for m in (report.diff, report.repo):
+        table.append([
+            m.arm, str(m.assignments), str(m.grades), str(m.wrong), str(m.high),
+            share(m.primary), per(m.useful_yield), str(m.failures),
+            share(m.failure_rate),
+        ])  # fmt: skip
+    lines += [""] + table_lines(table)
+    boot = report.bootstrap
+    ci = report.failure_interval
+    contrast = [
+        ["repo − diff", "point", "95% interval"],
+        ["wrong share (pp)", pp(report.point.primary),
+         interval(boot.primary.lower, boot.primary.upper, pp)],
+        ["high/assignment", signed(report.point.useful_yield),
+         interval(boot.useful_yield.lower, boot.useful_yield.upper, signed)],
+        ["failure rate (pp)", pp(report.point.failure_rate),
+         interval(boot.failure_rate.lower, boot.failure_rate.upper, pp)],
+        ["failure rate, Newcombe (pp)", pp(report.point.failure_rate),
+         DASH if ci is None else interval(ci[0], ci[1], pp)],
+    ]  # fmt: skip
+    lines += [""] + table_lines(contrast)
+    f = report.failures
+    lines += [
+        f"intervals: pair bootstrap, {boot.draws} draws, seed {boot.seed}, "
+        "nearest-rank percentiles",
+        "",
+        f"failures by pair: neither {f.neither}, diff only {f.diff_only}, "
+        f"repo only {f.repo_only}, both {f.both}",
+    ]
+    for m in (report.diff, report.repo):
+        for (outcome, reason), n in sorted(m.failure_reasons.items()):
+            lines.append(f"  {m.arm}  {outcome}  {reason}: {n}")
+    verdict = decision.verdict
+    if decision.classification:
+        verdict += f" ({decision.classification})"
+    lines += ["", f"decision: {verdict}"]
+    lines += [f"  {reason}" for reason in decision.reasons]
+    return lines
+
+
+def seconds(value: Optional[float]) -> str:
+    return DASH if value is None else f"{float(value):.1f}"
+
+
+def render_waits(reviewer: str, summary: Any) -> List[str]:
+    """The wait replay for one reviewer's enrolled pairs (co-review-trial/
+    waits.py's docstring has the definitions)."""
+    tw = trial_waits
+    lines = [
+        "",
+        f"wait replay ({reviewer}): {summary.analysed} of {summary.pairs} pairs "
+        f"analysed; replayed with {reviewer}'s repo-access finish, a replay "
+        "under the trial's load",
+    ]
+    if summary.not_analysed:
+        lines.append(
+            "  not analysed: "
+            + ", ".join(
+                f"{r} {summary.not_analysed[r]}"
+                for r in tw.REASONS
+                if summary.not_analysed[r]
+            )
+        )
+    if summary.not_analysed[tw.NO_READINESS]:
+        lines.append(
+            "  readiness is stamped only in each host's own ledger; the ledger "
+            "sync does not carry it"
+        )
+    if not summary.analysed:
+        return lines
+    shift = summary.reconcile_shift
+    lines.append(
+        f"  last finisher changed in {summary.changed_last} of {summary.analysed}; "
+        "reconciliation start, replayed − observed: mean "
+        f"{sum(shift) / len(shift):+.1f} s, median "
+        f"{nearest_rank([float(v) for v in shift], 0.5):+.1f} s"
+    )
+    for name, side in (("observed", summary.observed), ("replayed", summary.replayed)):
+        table = [
+            [name, "runs", "last", "share last", "uniquely last", "median gap s",
+             "p90 gap s", "mean exclusive s"],
+        ]  # fmt: skip
+        for reviewer_name in sorted(side.inputs):
+            iw = side.inputs[reviewer_name]
+            gaps = [float(g) for g in iw.gaps]
+            table.append([
+                reviewer_name, str(iw.runs), str(iw.last),
+                share(iw.last / iw.runs if iw.runs else None), str(iw.unique_last),
+                seconds(nearest_rank(gaps, 0.5)), seconds(nearest_rank(gaps, 0.9)),
+                seconds(sum(iw.exclusive) / len(iw.exclusive) if iw.exclusive else None),
+            ])  # fmt: skip
+        covered = summary.analysed - len(side.timeout_exclusive)
+        lines += [
+            "",
+            f"  runs in the {name} table: {covered} of {summary.analysed}; "
+            "timeout waits are counted apart, below",
+        ]
+        lines += ["  " + line for line in table_lines(table)]
+    lines.append("")
+    for name, side in (("observed", summary.observed), ("replayed", summary.replayed)):
+        n = len(side.timeout_exclusive)
+        if not n:
+            lines.append(f"  timeout waits, {name}: none")
+            continue
+        who = ", ".join(f"{k} {v}" for k, v in sorted(side.timeouts.items()))
+        lines.append(
+            f"  timeout waits, {name}: {n} ({who}), mean exclusive "
+            f"{seconds(sum(side.timeout_exclusive) / n)} s; left out of the table"
+        )
+    lines.append(
+        "  gaps: last minus runner-up when uniquely last; exclusive: from the later "
+        "of prerequisites and the runner-up to the last finish, 0 unless uniquely "
+        "last; nearest-rank percentiles"
+    )
+    return lines
+
+
+def tokens(value: Any) -> str:
+    return DASH if value is None else f"{float(value):.1f}"
+
+
+def signed_tokens(value: Any) -> str:
+    return DASH if value is None else f"{float(value):+.1f}"
+
+
+def signed_seconds(value: Any) -> str:
+    return DASH if value is None else f"{float(value):+.1f}"
+
+
+def coverage(mean: Any) -> str:
+    """A token mean, labelled with its coverage when it is partial."""
+    if not mean.partial:
+        return tokens(mean.value)
+    return f"{tokens(mean.value)} (partial: {mean.known} of {mean.assignments})"
+
+
+def grading_line(g: Any) -> str:
+    m = g.means
+    return (
+        f"  grading usage per pair, apart from the reviewer's: {g.known} of "
+        f"{g.pairs} pairs known; input {tokens(g.input)}, output "
+        f"{tokens(g.output)} (grader {tokens(m['grader_input_tokens'])}/"
+        f"{tokens(m['grader_output_tokens'])}, matcher "
+        f"{tokens(m['matcher_input_tokens'])}/{tokens(m['matcher_output_tokens'])})"
+    )
+
+
+def render_costs(
+    reviewer: str,
+    pairs: List[Dict[str, Any]],
+    run_rows: Dict[Any, Dict[str, Any]],
+    grading_usage: List[Optional[Dict[str, Any]]],
+) -> List[str]:
+    """Elapsed time and tokens for one reviewer's enrolled pairs: `run_rows`
+    are the ledger's run rows by (host, run_id), `grading_usage` each pair's
+    grading usage (co-review-trial/costs.py's docstring has the
+    definitions)."""
+    tc, an = trial_costs, trial_analysis
+    draws, seed = an.BOOTSTRAP_DRAWS, an.BOOTSTRAP_SEED
+    el = tc.elapsed_summary(pairs, draws, seed)
+    lines = [
+        "",
+        f"elapsed ({reviewer}): seconds from assignment to result, over the "
+        f"children that ran with a timing; {el.pairs} pairs enrolled",
+    ]
+    table = [
+        ["arm", "timed", "median", "p90", "prep median", "prep p90",
+         "dispatch median", "dispatch p90"],
+    ]  # fmt: skip
+    for arm in tc.ARMS:
+        a = el.arms[arm]
+        table.append([
+            arm, str(a.elapsed.n), seconds(a.elapsed.median), seconds(a.elapsed.p90),
+            seconds(a.prep.median), seconds(a.prep.p90),
+            seconds(a.dispatch.median), seconds(a.dispatch.p90),
+        ])  # fmt: skip
+    lines += ["  " + line for line in table_lines(table)]
+    for arm in tc.ARMS:
+        apart = el.arms[arm].apart
+        lines.append(
+            f"  counted apart, {arm}: " + ", ".join(f"{k} {apart[k]}" for k in tc.APART)
+        )
+    for arm in tc.ARMS:
+        a = el.arms[arm]
+        if a.prep.n < a.elapsed.n or a.dispatch.n < a.elapsed.n:
+            lines.append(
+                f"  partial coverage, {arm}: prep over {a.prep.n} of {a.elapsed.n} "
+                f"timed, dispatch over {a.dispatch.n} of {a.elapsed.n}"
+            )
+    w, ci = el.within_pair, el.within_pair_interval
+    lines += [
+        f"  within pair, repo − diff: {w.n} of {el.pairs} pairs with both "
+        f"children timed; median {signed_seconds(w.median)} s "
+        f"{interval(ci.lower, ci.upper, signed_seconds)}, p90 "
+        f"{signed_seconds(w.p90)} s",
+    ]
+    live = tc.live_time(pairs, run_rows)
+    apart = ", ".join(f"{k} {live.apart[k]}" for k in tc.LIVE_APART)
+    lines.append(
+        f"  live co-review, invocation to first reconciled report: {live.spread.n} "
+        f"of {live.pairs} runs stamped; median {seconds(live.spread.median)} s, "
+        f"p90 {seconds(live.spread.p90)} s; counted apart: {apart}"
+    )
+    tk = tc.token_summary(pairs, draws, seed)
+    lines += [
+        "",
+        f"tokens ({reviewer}): mean per assignment, CLI-reported, retries "
+        "included; input counts cached input",
+    ]
+    table = [
+        ["arm", "assignments", "reported", "zero", "unknown", "input",
+         "cached input", "output"],
+    ]  # fmt: skip
+    for arm in tc.ARMS:
+        a = tk.arms[arm]
+        table.append([
+            arm, str(a.assignments), str(a.reported), str(a.zero), str(a.unknown),
+            coverage(a.means["input_tokens"]),
+            coverage(a.means["cached_input_tokens"]),
+            coverage(a.means["output_tokens"]),
+        ])  # fmt: skip
+    lines += ["  " + line for line in table_lines(table)]
+    for name, label_ in (("input_tokens", "input"), ("output_tokens", "output")):
+        p = tk.paired[name]
+        lines.append(
+            f"  {label_}, {p.pairs} of {tk.pairs} pairs with both counts known: "
+            f"repo − diff {signed_tokens(p.difference)} "
+            f"{interval(p.interval.lower, p.interval.upper, signed_tokens)}; "
+            f"reviewer total per pair {tokens(p.total)}"
+        )
+    lines += [
+        "  zero: a verified pre-model failure; unknown: no usage recorded. A "
+        "partial mean is over the assignments whose count is known.",
+        grading_line(tc.grading_cost(grading_usage)),
+        f"  intervals: pair bootstrap, {draws} draws, seed {seed}, nearest-rank "
+        "percentiles",
+    ]
+    return lines
+
+
+def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[str]:
+    """Secondary outcomes and robustness checks over one reviewer's analysed
+    pairs: `rec` is its ReviewerRecords, `run_rows` the ledger's run rows by
+    (host, run_id) (co-review-trial/sensitivity.py's docstring has the
+    definitions)."""
+    ts, an = trial_sensitivity, trial_analysis
+    draws, seed = an.BOOTSTRAP_DRAWS, an.BOOTSTRAP_SEED
+    pairs = [an.pair_from_dict(p) for p in rec.analysed]
+    repo_of, pr_of = ts.identities(rec.pair_runs, run_rows)
+    indices = ts.draw_indices(len(pairs), draws, seed)
+    sec = ts.secondary_summary(pairs, rec.unique_high, indices)
+    lines = [
+        "",
+        f"sensitivity ({rec.reviewer}): secondary outcomes and robustness checks "
+        f"over the {len(pairs)} analysed pairs",
+    ]
+    nonterminal = sum(1 for p in pairs for arm in an.ARMS if not p.child(arm).terminal)
+    if nonterminal:
+        lines.append(
+            f"  {nonterminal} non-terminal child(ren) among them count as "
+            "assignments with what they hold, so the per-assignment figures "
+            "may read low"
+        )
+    table = [
+        ["arm", "assignments", "grades", "not-applicable", "out-of-scope",
+         "findings/assignment", "unique-high", "unique-high/assignment"],
+    ]  # fmt: skip
+    for arm in ts.ARMS:
+        a = sec.arms[arm]
+        table.append([
+            arm, str(a.assignments), str(a.grades),
+            f"{a.not_applicable} ({share(a.not_applicable_share)})",
+            f"{a.out_of_scope} ({share(a.out_of_scope_share)})",
+            per(a.findings), str(a.unique_high), per(a.unique_high_per_assignment),
+        ])  # fmt: skip
+    lines += ["  " + line for line in table_lines(table)]
+    contrast = [["repo − diff", "point", "95% interval"]]
+    for name, label_, fmt in (
+        ("not_applicable_share", "not-applicable share (pp)", pp),
+        ("out_of_scope_share", "out-of-scope share (pp)", pp),
+        ("findings", "findings/assignment", signed),
+        ("unique_high", "unique-high/assignment", signed),
+    ):
+        c = sec.contrasts[name]
+        contrast.append(
+            [label_, fmt(c.point), interval(c.interval.lower, c.interval.upper, fmt)]
+        )
+    lines += [""] + ["  " + line for line in table_lines(contrast)]
+    lines += [
+        "  unique-high: verdict high with the reviewer as the only source; the "
+        "trial ledger has no human_corroborated.",
+        "  findings on stubbed generated paths: not recorded (the grade rows "
+        "carry no generated-path field)",
+        f"  intervals: pair bootstrap, {draws} draws, seed {seed}, nearest-rank "
+        "percentiles",
+    ]
+
+    rows = ts.repo_counts(pairs, repo_of)
+    lines += ["", "  counts by repo (from the ledger run rows):"]
+    table = [
+        ["repo", "pairs", "diff grades", "diff wrong", "diff high", "diff fail",
+         "repo grades", "repo wrong", "repo high", "repo fail"],
+    ]  # fmt: skip
+    for row in rows:
+        d, r = row.arms["diff"], row.arms["repo"]
+        table.append([
+            row.repo, str(row.pairs),
+            str(d.grades), str(d.wrong), str(d.high), str(d.failures),
+            str(r.grades), str(r.wrong), str(r.high), str(r.failures),
+        ])  # fmt: skip
+    lines += ["    " + line for line in table_lines(table)]
+
+    weights = ts.repo_mix((p["pair_id"] for p in rec.all_pairs), repo_of)
+    std = ts.standardized_primary(pairs, repo_of, weights, indices)
+    ci = std.interval
+    lines += [
+        "",
+        "  primary standardized to the enrolled repo mix (wrong share, repo − "
+        f"diff): diff {share(std.diff)}, repo {share(std.repo)}, "
+        f"{pp(std.contrast)} pp {interval(ci.lower, ci.upper, pp)}",
+        f"    eligible repos (grades in both arms): {', '.join(std.eligible) or 'none'}"
+        f"; excluded: {', '.join(std.excluded) or 'none'}; covers "
+        f"{share(std.coverage)} of the enrolled mix; {std.unknown_pairs} analysed "
+        "pair(s) with an unknown repo left out",
+    ]
+
+    first = ts.first_review_per_pr(pairs, pr_of, [p["pair_id"] for p in rec.all_pairs])
+    boot = an.bootstrap_intervals(first.pairs, draws, seed)
+    point = an.contrasts(first.pairs).primary
+    lines += [
+        "",
+        f"  first review per PR: kept {first.kept} of {len(pairs)} analysed pairs; "
+        f"dropped {first.dropped} repeat review(s); {first.unidentifiable} not "
+        "identifiable by repo and PR, all kept",
+        f"    primary, repo − diff, wrong share: {pp(point)} pp "
+        f"{interval(boot.primary.lower, boot.primary.upper, pp)}",
+    ]
+    return lines
+
+
+def _reasons(counts: Any) -> str:
+    return ", ".join(f"{why} {n}" for why, n in sorted(counts.items())) or "none"
+
+
+def render_descriptive(rec: Any, manifests: Dict[Any, Any], local: Any) -> List[str]:
+    """Grader noise and the overlap of high findings for one reviewer
+    (co-review-trial/descriptive.py's docstring has the definitions)."""
+    td = trial_descriptive
+    inputs, missed = td.noise_inputs(rec, manifests, local)
+    noise = td.grader_noise(inputs)
+    lines = [
+        "",
+        f"descriptive ({rec.reviewer}): grader noise and high-finding overlap; "
+        "neither changes a grade",
+        "  grader noise (harness difference plus noise): live grade versus "
+        "base-run grade of the same finding (sources and location)",
+        f"    gradings: {noise.gradings} covered on this host; not covered: "
+        f"{_reasons(missed)}; base packet not the live input: "
+        f"{noise.base_differs}, left out",
+        f"    same grade: {noise.agree} of {noise.compared} matched findings "
+        f"({share(noise.agreement)})",
+        f"    left out: {noise.omitted} citing an omitted path, "
+        f"{noise.human_only} human-only, {noise.unmapped} with an unmapped "
+        f"label, {noise.ambiguous} sharing an identity; live findings left "
+        f"out: {noise.live_unmapped} with an unmapped source, "
+        f"{noise.live_ambiguous} sharing an identity; unpartnered: "
+        f"{noise.base_only} base-only, {noise.live_only} live-only",
+    ]
+    if noise.disagreements:
+        lines.append(
+            "    different grade (live -> base): "
+            + ", ".join(
+                f"{a} -> {b} {n}" for (a, b), n in sorted(noise.disagreements.items())
+            )
+        )
+    items, left, missed = td.overlap_inputs(rec, manifests, local)
+    ov = td.overlap(items, left, missed)
+    lines += [
+        f"  overlap of high findings over the {ov.pairs} analysed pairs "
+        "(the grading's recorded matcher calls, replayed):",
+        f"    compared: {ov.compared} pair(s) ({ov.diff_highs} diff highs, "
+        f"{ov.repo_highs} repo highs); not compared: {_reasons(ov.not_compared)}; "
+        f"not covered: {_reasons(ov.not_covered)}",
+        f"    issues found by both instances: {ov.both}; by the diff instance "
+        f"only: {ov.diff_only}; by the repo instance only: {ov.repo_only}",
+    ]
+    return lines
+
+
+def render_safety(rec: Any, tv: str) -> Tuple[List[str], bool]:
+    """(lines, refused)."""
+    an = trial_analysis
+    pairs = [an.pair_from_dict(p) for p in rec.all_pairs]
+    look = an.safety_look(pairs)
+    n = an.SAFETY_LOOK_PAIRS
+    head = f"repo-access safety look ({tv}): {rec.reviewer}"
+    if look.verdict == "waiting":
+        return [
+            head,
+            f"refused: {look.pairs} of the first {n} pairs enrolled, "
+            f"{look.nonterminal} of their children non-terminal; the look waits "
+            f"for all {n} pairs to be terminal.",
+        ], True
+    window = rec.all_pairs[:n]
+    analysed = {p["pair_id"] for p in rec.analysed}
+    gaps = sum(1 for p in window if p["pair_id"] not in analysed)
+    lines = [
+        head,
+        f"first {look.pairs} pairs: diff failures {look.diff_failures} "
+        f"({share(look.diff_rate)}), repo failures {look.repo_failures} "
+        f"({share(look.repo_rate)}), repo − diff {pp(look.difference)} pp",
+        f"verdict: {look.verdict}"
+        + (
+            " (repo exceeds diff by more than 10 points: pause enrollment)"
+            if look.verdict == "pause"
+            else ""
+        ),
+    ]
+    if gaps:
+        lines.append(
+            f"{gaps} of these pairs lack grading data; their failures are read "
+            "from the store, plus any no-result failure a grading row records."
+        )
+    return lines, False
+
+
+def trial_main(args: argparse.Namespace) -> int:
+    protocol = args.protocol or TRIAL_PROTOCOLS[args.trial]
+    try:
+        try:
+            proto_reviewers = json.loads(protocol.read_text(encoding="utf-8"))[
+                "reviewers"
+            ]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise TrialInputError(f"{protocol}: {exc}")
+        if not isinstance(proto_reviewers, list) or not all(
+            isinstance(r, str) for r in proto_reviewers
+        ):
+            raise TrialInputError(f"{protocol}: reviewers must be a list of names")
+        if args.reviewer and args.reviewer not in proto_reviewers:
+            raise TrialInputError(f"{args.reviewer} is not enrolled in this trial")
+        reviewers = [args.reviewer] if args.reviewer else proto_reviewers
+        trial_dir = args.trial_dir or trial_records.TRIAL_DIR
+        proto, records, files, store_pairs, usage = load_trial(
+            protocol, trial_dir, args.store_dir, reviewers
+        )
+        ledgers = args.ledger or [str(DEFAULT_LEDGER), str(SHARED_LEDGERS)]
+        where = ", ".join(str(Path(v).expanduser()) for v in ledgers)
+        targets = (proto.get("allocation") or {}).get("target_pairs") or {}
+        due = {
+            r for r in reviewers
+            if type(targets.get(r)) is int and records[r].enrolled >= targets[r]
+        }  # fmt: skip
+        # The ledgers and this host's trial files feed only the sections shown
+        # with the estimates, so they are read only when those show.
+        run_rows = local = None
+        local_skipped = 0
+        if due and not args.safety_look:
+            try:
+                run_rows = trial_waits.read_run_rows(expand(ledgers))
+            except (OSError, UnicodeDecodeError) as exc:
+                raise TrialInputError(f"ledger: {exc}")
+            td = trial_descriptive
+            rows_file = args.rows_file or td.rows_path()
+            try:
+                local, local_skipped = td.read_local(
+                    rows_file,
+                    expand(ledgers),
+                    args.record_dir or td.RECORD_DIR,
+                    args.runs_dir or td.runs_root(),
+                    proto["trial_version"],
+                )
+            except (OSError, UnicodeDecodeError) as exc:
+                raise TrialInputError(f"host files: {exc}")
+            manifests, _ = trial_records.index_manifests(
+                files.manifests, proto["trial_version"]
+            )
+    except TrialInputError as exc:
+        print(f"co-review-stats --trial: {exc}", file=sys.stderr)
+        return 2
+    tv = proto["trial_version"]
+    out: List[str] = []
+    refused = False
+    for reviewer in reviewers:
+        if out:
+            out.append("")
+        rec = records[reviewer]
+        if args.safety_look:
+            lines, waiting = render_safety(rec, tv)
+            refused = refused or waiting
+        else:
+            target = targets.get(reviewer)
+            target = target if type(target) is int else None
+            lines = render_trial(rec, target, tv)
+            # The replay is an outcome like the estimates, so it waits for the
+            # target too: the protocol allows no interim look.
+            if run_rows is not None and reviewer in due:
+                waits = [
+                    trial_waits.pair_wait(p, reviewer, run_rows.rows)
+                    for p in store_pairs.get(reviewer, [])
+                ]
+                lines += render_waits(reviewer, trial_waits.summarize(waits))
+            if run_rows is not None and reviewer in due:
+                lines += render_costs(
+                    reviewer,
+                    store_pairs.get(reviewer, []),
+                    run_rows.rows,
+                    [usage.get(g) if g else None for g in rec.gradings],
+                )
+                lines += render_sensitivity(rec, run_rows.rows)
+                if local is not None:
+                    lines += render_descriptive(rec, manifests, local)
+        out.extend(lines)
+    out += [
+        "",
+        f"trial files: {files.files} read from {trial_dir}, {files.skipped} "
+        "record(s) skipped. Run co-review-ledger-sync.py --pull first.",
+    ]
+    if run_rows is not None:
+        out.append(
+            f"run rows: {len(run_rows.rows)} from {run_rows.files} ledger file(s) "
+            f"in {where}, {run_rows.skipped} line(s) skipped."
+        )
+    if local is not None:
+        out.append(
+            f"rows file: {rows_file}, {local_skipped} line(s) skipped; the "
+            "descriptive section reads this host's files only."
+        )
+    print("\n".join(out))
+    return 1 if refused else 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument(
@@ -436,7 +1249,32 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=WEIGHTS["wait_cost"],
         help="score lost per minute of p90 past claude's (default 0.05)",
     )
+    ap.add_argument(
+        "--trial",
+        choices=sorted(TRIAL_PROTOCOLS),
+        help="print the trial report instead of the reviewer table (owner-run)",
+    )
+    ap.add_argument(
+        "--reviewer",
+        choices=["codex", "agy"],
+        help="with --trial: report this reviewer only",
+    )
+    ap.add_argument(
+        "--safety-look",
+        action="store_true",
+        help="with --trial: print only the safety look at the first 50 pairs",
+    )
+    ap.add_argument("--trial-dir", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--store-dir", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--protocol", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--rows-file", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--record-dir", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--runs-dir", type=Path, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    if args.trial:
+        return trial_main(args)
+    if args.reviewer or args.safety_look:
+        ap.error("--reviewer and --safety-look need --trial")
     weights = {
         "min_runs": args.min_runs,
         "wrong_weight": args.wrong_weight,

@@ -2,16 +2,14 @@
 
 What the suites are, and — the part that surprises people — **which of them
 actually run on a given host**. The gate does not execute the same set of
-assertions everywhere. On the same commit, CI's two jobs report
-`744 passed, 0 skipped` (macOS, usable seatbelt) and `726 passed, 14 skipped`
-(Linux) — and note those totals are 744 and 740, so four assertions don't merely
-skip on Linux, they never run at all. Counts are not comparable across hosts.
-CI runs both, precisely because neither is enough on its own.
+assertions everywhere: on the same commit, CI's macOS and Linux jobs report
+different pass and skip counts, and some assertions never run at all on Linux.
+Counts are not comparable across hosts, and CI runs both because neither is
+enough on its own.
 
-Day-to-day contributing doesn't require any of this; see
-[`CONTRIBUTING.md`](../CONTRIBUTING.md) for the dev loop and the gate. Read this
-when you're interpreting a skip, wondering why CI was green and your laptop
-wasn't, or adding a test that depends on the host.
+Read this when you're interpreting a skip, wondering why CI was green and your
+laptop wasn't, or adding a test that depends on the host. The dev loop and the
+gate are in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 
 ## The suites
 
@@ -52,20 +50,16 @@ Both jobs carry `timeout-minutes`, so a hung check fails the run instead of
 holding it for GitHub's six-hour default. On SIGINT or SIGTERM, `check.sh`
 names every check still running and prints its output so far. The runner
 signals only the step's own process, not its children, so the gate step
-`exec`s `check.sh` to make it that process. No real timeout has exercised this
-yet.
+`exec`s `check.sh` to make it that process.
 
 The macOS job runs the host-dependent layer only — the Bats files and the
 orchestrator suite. Everything else in `check.sh` (dprint, `validate.py`,
 typecheck, the python suites) is host-independent, so running it twice would buy
 nothing but a toolchain install.
 
-That job exists because the seatbelt behavioral layer is macOS-only. On
-`ubuntu-latest` it reports `14 skipped` on every run, so for most of this repo's
-life **CI never exercised it** and a green badge was not evidence that
-confinement works. It now runs for real, under the strict flag, so green means
-zero seatbelt assertions were skipped rather than "the layer was reported
-absent".
+That job exists because the seatbelt behavioral layer is macOS-only: on
+`ubuntu-latest` it reports `14 skipped` on every run. The macOS job runs it
+under the strict flag, so green means zero seatbelt assertions were skipped.
 
 | Assertion group                            | macOS (usable seatbelt) | macOS (nested sandbox)  | Linux             |
 | ------------------------------------------ | ----------------------- | ----------------------- | ----------------- |
@@ -79,19 +73,15 @@ Both CI jobs are columns in that table — the ubuntu one is "Linux", the macOS 
 is "macOS (usable seatbelt)", confirmed by probe rather than assumed (see
 [Forcing full coverage](#forcing-full-coverage)).
 
-Three consequences worth internalizing:
+Three consequences:
 
 - **Linux is not a subset of macOS coverage.** One test runs _only_ where
-  `sandbox-exec` is absent (below), so neither platform is strictly weaker.
-  Full coverage of the repo is the union of at least two hosts — which is why CI
-  adds a macOS job rather than switching to one.
-- **Never compare counts or timings across platforms.** Two runs on different
-  hosts are executing different assertion sets, so a difference in duration or in
-  "N passed" is not by itself evidence of anything. This now applies _within_ a
-  single CI run, since its two jobs are different hosts.
-- **A skipped assertion on your laptop may still be covered.** Working on Linux
-  no longer means the seatbelt layer goes unchecked until someone runs it on a
-  Mac; the macOS job will catch it on the PR.
+  `sandbox-exec` is absent (below), so full coverage is the union of at least
+  two hosts.
+- **Never compare counts or timings across platforms**, including CI's two
+  jobs: they execute different assertion sets.
+- **A skipped assertion on your laptop may still be covered.** The macOS job
+  runs the seatbelt layer on the PR.
 
 ## The Bash 3.2 floor is checked by the macOS job, and nowhere else
 
@@ -109,23 +99,16 @@ hop, as `"$BASH"` (a shell's own path, so it propagates without an export):
 /bin/bash → test-shell.sh → test-spawn-orchestrator.sh → its parts
 ```
 
-Delivery is not arrival, and a dropped hop is invisible: the pin still _looks_
-applied while the assertions run on something else. That is not hypothetical —
-the second hop was missed in the change that added the first, and the parts kept
-resolving through `PATH` under a job comment claiming otherwise. So the chain is
-checked rather than trusted. `SO_TEST_REQUIRE_BASH3=1`, set beside
+A dropped hop is invisible: the pin still _looks_ applied while the assertions
+run on something else. So the chain is checked rather than trusted.
+`SO_TEST_REQUIRE_BASH3=1`, set beside
 `SO_TEST_REQUIRE_SEATBELT` on the macOS job, makes `test-shell.sh` and the
 shared part prelude assert `BASH_VERSINFO[0]` is 3 and fail loudly if it isn't.
 Because the assertion lives in the prelude, it covers parts that don't exist
 yet — add one with a bare `bash` and the job tells you.
 
-It's opt-in for a reason: the floor is a property of that job, not of a
-contributor's laptop, and a Linux developer's Bash 5 must not fail the suite.
-
-(Before the pin, the job ran `bash …` and the floor held only because the
-`macos26 / 20260728.0273.1` image happens to keep `/bin/bash` — 3.2.57 — ahead
-of Homebrew's bash on `PATH`. An image that reordered `PATH` would have retired
-the check with nothing to announce it.)
+It's opt-in because the floor is a property of that job, not of a
+contributor's laptop: a Linux developer's Bash 5 must not fail the suite.
 
 The pin only reaches what this job invokes: anything that resolves an interpreter
 through `PATH` on its own — bats spawning the `#!/usr/bin/env bash` scripts a
@@ -161,23 +144,17 @@ outright. The pattern table is its own first user, since a table of patterns for
 banned constructs necessarily contains those constructs. Use the marker for text
 that mentions a construct, never to keep one.
 
-The marker is anchored to end-of-line on purpose. Matched loosely it would also
-fire from inside a string, so a line that merely _discussed_ the marker could
-hide a real violation sharing that line. The same instinct explains the `-H` on
-the `grep`: the awk pass assumes `file:line:code`, and a single-file scan — the
-common case under `--fast` — otherwise emits `line:code`, shifting every field
-and turning a violation into a silent pass. Both were false-pass bugs in the
-first cut of this check, which is the failure mode a lint least survives.
+The marker is anchored to end-of-line so a line that merely _discussed_ the
+marker cannot hide a real violation sharing that line. The `-H` on the `grep`
+keeps the awk pass's `file:line:code` fields aligned on a single-file scan (the
+common case under `--fast`); without it a violation becomes a silent pass.
 
-Both are now pinned by `test/lint-bash4.bats`, and that suite is the reason the
-check lives in its own `scripts/lint-bash4.sh` taking **files as arguments**
-rather than inlined in `lint-shell.sh` discovering its own. A check that finds
+Both are pinned by `test/lint-bash4.bats`, which is why the check lives in its
+own `scripts/lint-bash4.sh` taking **files as arguments**: a check that finds
 its own inputs can only be tested by planting a fixture in the repo working
-tree — which is exactly the caller-repo leakage the orchestrator prelude exists
-to prevent — so in practice it went untested, and both false passes shipped.
-If you extend the pattern table, add the case here; the suite runs the real
-script over fixtures in a temp dir, and its last test runs it over this repo's
-own shell files.
+tree. If you extend the pattern table, add the case there; the suite runs the
+real script over fixtures in a temp dir, and its last test runs it over this
+repo's own shell files.
 
 And don't mistake the neighbouring `bash -n` for this check: it parses with
 whatever bash runs the lint, which on the ubuntu job is Bash 5, and Bash 5
@@ -264,9 +241,8 @@ fact complete: the Homebrew Cellar check, for instance, skips whenever
 `/opt/homebrew/Cellar` is absent, which says nothing at all about whether the
 seatbelt layer ran.
 
-(The comment in the suite justifying this says the _git_-absent skips fire on
-every Linux runner. They don't — each is guarded by `command -v git`, and CI's
-`ubuntu-latest` ships git. The rule is right; that particular example isn't.)
+(The suite's comment says the _git_-absent skips fire on every Linux runner.
+They don't: each is guarded by `command -v git`, and `ubuntu-latest` ships git.)
 
 ## Forcing full coverage
 
@@ -276,29 +252,16 @@ SO_TEST_REQUIRE_SEATBELT=1 scripts/test-spawn-orchestrator.sh
 
 Fails the run if **any** seatbelt assertion was skipped. A zero skip count is
 the only thing that means full **seatbelt** coverage — it says nothing about the
-host-fixture or inverted-test skips above. Use it on a macOS host, outside any
-nesting sandbox, when you have changed confinement/seatbelt behavior and need
-the layer actually exercised rather than reported.
+host-fixture or inverted-test skips above. **CI sets this** on the macOS job,
+where `macos-latest` can apply a profile. Run it by hand on a macOS host,
+outside any nesting sandbox, when you have changed confinement/seatbelt
+behavior and want the layer exercised before pushing.
 
-**CI sets this**, on the macOS job. A seatbelt regression now fails the gate on
-the PR instead of waiting for someone to remember to check locally. Run it by
-hand when you want the layer exercised on your own Mac before pushing.
-
-That the flag is satisfiable on a GitHub runner was established by probe before
-the job was written, not assumed: `macos-latest` can apply a profile, and the
-suite passes there with zero skips (runs
-[31872616800](https://github.com/bestdan/workflow-skills/actions/runs/31872616800)
-and
-[31872828322](https://github.com/bestdan/workflow-skills/actions/runs/31872828322)).
-The distinction mattered — a runner that _had_ `sandbox-exec` but could not apply
-a profile would have produced a job that skipped exactly what it was added to run.
-
-One fragility to know before you debug a red macOS job: the flag gates on the
-skip **count**, and a few of the counted sites sit inside blocks that also need a
-host fixture (`launchctl`, `plutil`, a distinct fixture binary). All were present
-on the `macos26` image. A future runner image that drops one would fail this job
-for a reason that has nothing to do with seatbelt, so read the skip reasons
-before assuming a regression.
+Before you debug a red macOS job: the flag gates on the skip **count**, and a
+few counted sites sit inside blocks that also need a host fixture (`launchctl`,
+`plutil`, a distinct fixture binary). A runner image that drops one fails this
+job for a reason unrelated to seatbelt, so read the skip reasons before
+assuming a regression.
 
 Without the flag the suite still announces the gap on exit rather than burying
 it:
@@ -314,13 +277,10 @@ A separate hazard, but it lands here because it presents as platform variance:
 a handful of assertions bound their **success** path by elapsed time, so they
 flip under CPU contention rather than because anything broke.
 
-`test/await-pr-review.bats` is the worked example. Its landing tests need two
-polls of a stubbed `gh` but once bounded them with a 5s deadline that is only
-checked _between_ polls, so one descheduled poll ended the run before the
-"landed" fixture was fetched — surfacing as `AWAIT_REVIEW: timeout` with `gh`
-called exactly once, reproducibly under `scripts/check.sh` and never in
-isolation. It now uses `LAND_TIMEOUT`, a bounded hang-bound rather than a
-duration; the timeout-asserting cases keep a small budget, since delay can only
+The symptom is a failure that reproduces under `scripts/check.sh` and never in
+isolation — in `test/await-pr-review.bats`, `AWAIT_REVIEW: timeout` with `gh`
+called once. That suite now uses `LAND_TIMEOUT`, a hang bound rather than a
+duration; its timeout-asserting cases keep a small budget, since delay can only
 slow those, never fake a pass.
 
 The rule that generalizes: **a test's success path must never have to win a race
@@ -342,6 +302,5 @@ instead of racing a real one. That does not reach bash's `SECONDS`, a real
 `timeout` around a child process, or a deadline inside another binary.
 
 Before adding concurrency anywhere in the gate, grep for `sleep`, `SECONDS`,
-`--timeout`, and polling loops in the suites it touches — and read
-[`gate-performance.md`](gate-performance.md), which covers where the gate's wall
-time actually goes and where more concurrency helps.
+`--timeout`, and polling loops in the suites it touches, and read
+[`gate-performance.md`](gate-performance.md).
