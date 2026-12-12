@@ -469,6 +469,7 @@ class GateTests(TrialCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("error", out)
+        self.assertIn("--protocol", out["error"])
 
 
 class ShippedProtocolTests(TrialCase):

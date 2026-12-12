@@ -717,8 +717,8 @@ def pins_hold(pins: Any, root: Path) -> bool:
         if not isinstance(digest, str) or not SHA256_RE.match(digest):
             return False
         # A pin names a relative path without `..`. Resolution follows
-        # symlinks, so the path alone does not keep the file inside the
-        # plugin; the file's sha256 must match the pinned hash.
+        # symlinks, so the file may live outside the plugin; what the pin
+        # guarantees is that its content matches the pinned sha256.
         pure = PurePosixPath(rel)
         if pure.is_absolute() or ".." in pure.parts:
             return False
