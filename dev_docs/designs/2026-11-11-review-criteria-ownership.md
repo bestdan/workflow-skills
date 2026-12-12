@@ -67,15 +67,17 @@ Workflow-skills' reviewer rubric becomes an assignment wrapper. It identifies
 the supplied material, available capabilities, required output, and prohibition
 on edits. It tells the worker to apply the attached criteria; it neither
 repeats the checklist nor asserts blanket precedence over it. Findings-only
-workers may omit praise while the human-facing summary includes it. That is
-an output projection, not a different standard of correctness.
+workers may omit praise while the human-facing summary includes it, and the
+wrapper keeps the rule that workers do not report nitpicks. Both are output
+projections, not a different standard of correctness.
 
 The main reviewer, every external reviewer, and the reconciler receive the
-same resolved core criteria for a run. Include the testing guidance whenever
-tests change; the caller makes that semantic assessment, including test hunks
-inside files that do not have a conventional test filename. Pass relevant PR
-title/body metadata when available, and say explicitly when it was not
-supplied. Repository-specific conventions remain applicable, with supplied
+same resolved core criteria for a run. The `book` reviewer is the exception:
+it keeps its own agent contract (see Decisions). Include the testing guidance
+whenever tests change; the caller makes that semantic assessment, including
+test hunks inside files that do not have a conventional test filename. Pass
+relevant PR title/body metadata when available, and say explicitly when it was
+not supplied. Repository-specific conventions remain applicable, with supplied
 context determining which claims a reviewer can verify.
 
 ### Loading is an interface
@@ -208,24 +210,33 @@ opt-in; deterministic gates verify input delivery and contracts.
   review, but do not make self-checking independent verification. Reconciler
   dispatch and multi-reviewer status semantics remain workflow concerns.
 
+Decided by the owner on 2026-12-12:
+
+- **The `book` reviewer is exempt from the core criteria.** It checks the diff
+  against the-book rules under its own agent contract: rule-backed findings
+  only, with severity taken from the rule's wording. The reconciler judges its
+  findings under the shared criteria, which is where consistency comes from.
+  Its contract already rules out nitpicks: it reports only rule breaks, and
+  `nitpick` is not among its labels.
+  [#1481](https://github.com/bestdan/workflow-skills/issues/1481) records the
+  exception.
+- **Nitpicks are filtered as an output projection.** Agent-guidance treats
+  `nitpick` as a label. The reviewer wrapper keeps "do not report nitpicks" as
+  a projection of the output, as with omitting praise. The shared rule against
+  labelling a real defect `nitpick` still guards against dropping defects.
+- **The packaging task owns the provenance file layout.**
+  [#1480](https://github.com/bestdan/workflow-skills/issues/1480) defines it,
+  because both the code that writes it (the zip builder) and the code that
+  reads it (the conventions resolver) live in workflow-skills. The upstream
+  contract task still selects the compatibility marker.
+
 ## Not decided here
 
 - Reviewer models, pool size, confidence thresholds, or merge policy changes.
 - A generic review framework or a new public single-agent command.
 - Identical context access for all agents, or identical findings across runs.
-- The concrete compatibility marker and package provenance file layout; the
-  upstream contract task selects these before consumers implement against it.
-  Whether the provenance layout belongs to that task or to the packaging task
-  ([#1480](https://github.com/bestdan/workflow-skills/issues/1480)) is open.
-- Whether the `book` reviewer, which applies the-book standards under its own
-  agent contract and receives no rubric or conventions today, also receives
-  the core criteria. [#1481](https://github.com/bestdan/workflow-skills/issues/1481)
-  settles it.
-- How nitpicks are handled once the wrapper stops asserting precedence:
-  agent-guidance's criteria treat `nitpick` as a label, while the reviewer
-  rubric skips nitpicks. Either filtering them is an output projection, as
-  omitting praise is, or the wrapper adopts the label.
-  [#1481](https://github.com/bestdan/workflow-skills/issues/1481) settles it.
+- The concrete compatibility marker; the upstream contract task selects it
+  before consumers implement against it.
 
 ## Graduation
 
