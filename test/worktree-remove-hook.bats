@@ -80,9 +80,52 @@ owner_file_of() {
 @test "a worktree owned by another session is kept, and the hook says whose" {
   dir=$(make_worktree keep-me session-1)
   run_remove "$dir" session-2
-  assert_success
+  assert_failure
   assert_output --partial "owned by session session-1"
   assert [ -d "$dir" ]
+}
+
+@test "a keep this session could clear names the plugin's removal command" {
+  dir=$(make_worktree keep-msg session-1)
+  git -C "$dir" checkout -q -b tester/elsewhere
+  run_remove "$dir" session-1
+  assert_failure
+  assert_output --partial "was NOT removed"
+  assert_output --partial "run from outside it: $REPO_ROOT/scripts/worktree-remove.sh $dir"
+}
+
+@test "a re-pointed tree another session owns is refused on ownership, not offered for manual removal" {
+  dir=$(make_worktree keep-repointed session-1)
+  git -C "$dir" checkout -q -b tester/elsewhere
+  run_remove "$dir" session-2
+  assert_failure
+  assert_output --partial "owned by session session-1"
+  assert_output --partial "only once no other session is using it"
+  refute_output --partial "run from outside it"
+}
+
+@test "a keep when the worktree root cannot be resolved offers no removal command" {
+  dir=$(make_worktree badroot session-1)
+  WORKFLOW_SKILLS_WORKTREE_ROOT="relative/not-absolute" run_remove "$dir" session-1
+  assert_failure
+  assert_output --partial "root could not be resolved"
+  assert_output --partial "was NOT removed"
+  refute_output --partial "worktree-remove.sh"
+  assert [ -d "$dir" ]
+}
+
+@test "a keep of another session's tree says to wait for that session" {
+  dir=$(make_worktree keep-other session-1)
+  run_remove "$dir" session-2
+  assert_failure
+  assert_output --partial "only once no other session is using it"
+}
+
+@test "a keep of a path the hook never created offers no removal command" {
+  run_remove "$REPO" session-1
+  assert_failure
+  assert_output --partial "was NOT removed"
+  refute_output --partial "worktree-remove.sh"
 }
 
 @test "a worktree two sessions entered is kept whichever exits first" {
@@ -94,10 +137,10 @@ owner_file_of() {
   run cat "$(owner_file_of "$dir")"
   assert_output "shared"
   run_remove "$dir" session-2
-  assert_success
+  assert_failure
   assert [ -d "$dir" ]
   run_remove "$dir" session-1
-  assert_success
+  assert_failure
   assert [ -d "$dir" ]
 }
 
@@ -105,7 +148,7 @@ owner_file_of() {
   dir=$(make_worktree no-owner session-1)
   rm -f "$(owner_file_of "$dir")"
   run_remove "$dir" session-1
-  assert_success
+  assert_failure
   assert_output --partial "no session owner recorded"
   assert [ -d "$dir" ]
 }
@@ -116,7 +159,7 @@ owner_file_of() {
   # session's checkout.
   dir=$(make_worktree no-session session-1)
   run_remove "$dir"
-  assert_success
+  assert_failure
   assert_output --partial "no session_id"
   assert [ -d "$dir" ]
 }
@@ -125,7 +168,7 @@ owner_file_of() {
   dir=$(make_worktree moved session-1)
   git -C "$dir" checkout -q -b tester/something-else
   run_remove "$dir" session-1
-  assert_success
+  assert_failure
   assert_output --partial "not tester/moved"
   assert [ -d "$dir" ]
 }
@@ -135,7 +178,7 @@ owner_file_of() {
   # the one a copy-paste port breaks silently, by comparing every worktree
   # against a root this install never uses.
   run_remove "$REPO" session-1
-  assert_success
+  assert_failure
   assert_output --partial "not under $WT_ROOT/<repo>/"
   assert [ -d "$REPO" ]
 }
@@ -143,7 +186,7 @@ owner_file_of() {
 @test "a directory under the root that is not a linked worktree is kept" {
   mkdir -p "$WT_ROOT/myrepo/plain"
   run_remove "$WT_ROOT/myrepo/plain" session-1
-  assert_success
+  assert_failure
   assert_output --partial "not a linked worktree"
   assert [ -d "$WT_ROOT/myrepo/plain" ]
 }

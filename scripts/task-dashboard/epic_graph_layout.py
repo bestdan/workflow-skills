@@ -11,7 +11,10 @@ crosses. plan() turns that into positions and edge paths:
   Assignment" (GD 2001) in whole-column units: compacted to the left and to
   the right, upward and downward, then each item's median two averaged and
   rounded down. Rounding down the average of two placements that keep
-  neighbours a column apart still keeps them a column apart.
+  neighbours a column apart still keeps them a column apart. An item lines
+  up with its leftmost neighbour; among orderings with equally few
+  crossings, epic_graph puts heavier blockers left, so the chain that gates
+  the most work usually runs straight down the left edge.
 - In each gap between two rows, horizontal runs get tracks. Runs leaving one
   blocker or entering one task share a track as a single bar; any other two
   runs that would meet get different tracks, so each blocker's line can be
@@ -82,9 +85,12 @@ def plan(
 def _place(lanes: list[list[str]], edges: list[dict[str, Any]]) -> dict[str, int]:
     """Each item's column, by Brandes and Köpf: four placements, aligned
     upward or downward and packed to the left or the right, then each item's
-    median two averaged and rounded down. Each placement lines items up with
-    their median neighbour, a long edge's own segments first, so lanes run
-    straight and parents sit over their children."""
+    median two averaged and rounded down. Alignment is computed once per
+    vertical direction, on the rows as `lanes` orders them, and both packs
+    share it: a task lines up with its leftmost blocker in `lanes`, which
+    the row order makes the heaviest it can, unless that would cross
+    another line, so lanes run straight and the median usually keeps a
+    task under that blocker."""
     up: dict[str, list[str]] = {}
     down: dict[str, list[str]] = {}
     for e in edges:
@@ -95,13 +101,12 @@ def _place(lanes: list[list[str]], edges: list[dict[str, Any]]) -> dict[str, int
             up.setdefault(b, []).append(a)
             down.setdefault(a, []).append(b)
     marked = _conflicts(lanes, down)
-
     layouts = []
     for upward in (True, False):
+        walk = lanes if upward else lanes[::-1]
+        block = _align(walk, up if upward else down, marked, upward)
         for leftward in (True, False):
-            rows = lanes if upward else lanes[::-1]
-            rows = [row if leftward else row[::-1] for row in rows]
-            block = _align(rows, up if upward else down, marked, upward)
+            rows = [row if leftward else row[::-1] for row in walk]
             x = _pack(rows, block)
             layouts.append((leftward, x if leftward else {k: -v for k, v in x.items()}))
 
@@ -146,17 +151,27 @@ def _align(
     marked: set[tuple[str, str]],
     upward: bool,
 ) -> dict[str, str]:
-    """Each item's block: walking the rows in order, line an item up with the
-    median of its neighbours in the row before, unless that crosses a line
-    already drawn or a long edge's inner segment."""
+    """Each item's block: walking the rows in order, left to right, line an
+    item up with its leftmost neighbour in the row before, unless that
+    crosses a line already drawn or a long edge's inner segment. Walking
+    downward the item is a blocker and its neighbours are the tasks it
+    blocks; it takes one only when it is that task's leftmost blocker, so
+    both walks pair a task with its leftmost blocker. There is no fallback
+    to the next neighbour: an item lines up with its leftmost neighbour or
+    with none."""
     pos = {k: i for row in rows for i, k in enumerate(row)}
     root = {k: k for row in rows for k in row}
+    first: dict[str, str] = {}
+    if not upward:
+        for v in sorted(nbrs, key=pos.__getitem__, reverse=True):
+            for u in nbrs[v]:
+                first[u] = v
     for row in rows[1:]:
         last = -1
         for v in row:
             ns = sorted(nbrs.get(v, []), key=pos.__getitem__)
-            m = len(ns) - 1
-            for u in dict.fromkeys((ns[m // 2], ns[(m + 1) // 2])) if ns else ():
+            ns = [u for u in ns if upward or first.get(u) == v]
+            for u in ns[:1]:
                 seg = (u, v) if upward else (v, u)
                 if root[v] == v and seg not in marked and pos[u] > last:
                     root[v] = root[u]

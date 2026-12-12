@@ -93,6 +93,7 @@ class NewFields(RecorderCase):
     def new_run(self):
         run = fixture("run.json")
         run["prereqs_ready_at"] = 1796558400
+        run.update(invoked_at=1796558390, reconciled_at=1796558700.25)
         run["reviewers"][0].update(ready_at=1796558460.5, ready_disposition="ran")
         run["reviewers"][1].update(ready_at=1796558520, ready_disposition="timed-out")
         return run
@@ -108,6 +109,9 @@ class NewFields(RecorderCase):
         self.assertEqual(code, 0)
         run, first, second = self.rows()
         self.assertEqual(run["prereqs_ready_at"], 1796558400)
+        self.assertEqual(
+            (run["invoked_at"], run["reconciled_at"]), (1796558390, 1796558700.25)
+        )
         self.assertEqual(run["reviewers"][0]["ready_at"], 1796558460.5)
         self.assertEqual(run["reviewers"][1]["ready_disposition"], "timed-out")
         self.assertEqual(first["source_contexts"], {"claude": None, "codex": "diff"})
@@ -126,6 +130,47 @@ class NewFields(RecorderCase):
         findings[0]["source_contexts"] = {"Reviewer A": "repo"}
         self.run_recorder(fixture("run.json"), fixture("mapping.json"), findings)
         self.assertNotIn("source_contexts", self.rows()[1])
+
+
+class Canonical(RecorderCase):
+    BOT = "bot:copilot-pull-request-reviewer"
+
+    def test_bot_aliases_are_written_canonical_and_cli_copilot_is_not(self):
+        run = fixture("run.json")
+        run["reviewers"] = [
+            {"name": "bot:Copilot", "disposition": "ran"},
+            {"name": "copilot-bot", "disposition": "ran"},
+            {"name": "copilot", "disposition": "ran"},
+            {"name": "bot:Copilot[bot]", "disposition": "ran"},
+            {"name": "bot:Devin[bot]", "disposition": "ran"},
+        ]
+        mapping = {
+            "A": {"name": "bot:Copilot", "kind": "agent"},
+            "B": {"name": "copilot-bot", "kind": "agent"},
+            "C": {"name": "copilot", "kind": "agent"},
+            "D": {"name": "bot:Copilot[bot]", "kind": "agent"},
+            "E": {"name": "bot:Devin[bot]", "kind": "agent"},
+        }
+        findings = [{"verdict": "high", "sources": ["A", "B", "C", "D", "E"]}]
+        code, _, _ = self.run_recorder(run, mapping, findings)
+        self.assertEqual(code, 0)
+        written_run, finding = self.rows()
+        self.assertEqual(
+            [r["name"] for r in written_run["reviewers"]],
+            [self.BOT, self.BOT, "copilot", self.BOT, "bot:devin"],
+        )
+        self.assertEqual(finding["sources"], [self.BOT, "copilot", "bot:devin"])
+
+    def test_context_conflict_is_checked_on_canonical_names(self):
+        mapping = {
+            "A": {"name": "bot:Copilot", "kind": "agent", "context": "diff"},
+            "B": {"name": "copilot-bot", "kind": "agent", "context": "repo"},
+        }
+        code, _, err = self.run_recorder(
+            fixture("run.json"), mapping, [{"verdict": "high", "sources": ["A"]}]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("conflicting contexts", err)
 
 
 class Rejections(RecorderCase):
@@ -180,6 +225,14 @@ class Rejections(RecorderCase):
         run = fixture("run.json")
         run["prereqs_ready_at"] = "soon"
         self.assert_rejected(run, fixture("mapping.json"), "prereqs_ready_at")
+
+    def test_bad_run_timing(self):
+        for key in ("invoked_at", "reconciled_at"):
+            for bad in (-1, "1796558400", True, float("nan")):
+                with self.subTest(key=key, bad=bad):
+                    run = fixture("run.json")
+                    run[key] = bad
+                    self.assert_rejected(run, fixture("mapping.json"), key)
 
 
 class StatsOnMixedLedger(RecorderCase):

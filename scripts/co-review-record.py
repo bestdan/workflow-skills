@@ -26,25 +26,38 @@ such label of each rejected finding is reported on stderr as
 "findings[<i>]: source <label> is not in the mapping, finding not recorded".
 Every other validation failure stays all-or-nothing, including a mapping
 `context` outside "diff", "repo" or null and a malformed readiness field
-(`ready_at`, `ready_disposition`, `prereqs_ready_at`). The caller treats failure
+(`ready_at`, `ready_disposition`, `prereqs_ready_at`) or timing field
+(`invoked_at`, `reconciled_at`). The caller treats failure
 as non-fatal, so a torn write is worse than no write.
 
-Both additions are optional. A finding row gains `source_contexts` (agent name
+Every addition is optional. A finding row gains `source_contexts` (agent name
 -> context) only when a mapping entry for one of its sources carries `context`,
-and the readiness fields pass through on the run row as given, so a run without
-them writes exactly the rows it always did.
+and the readiness fields and the run's timing fields pass through on the run
+row as given, so a run without them writes exactly the rows it always did. The
+timing fields are epoch seconds on the coordinator's clock: `invoked_at` when
+the co-review run began, `reconciled_at` when its reconciler first returned.
 """
 
 from __future__ import annotations
 
 import argparse
 import fcntl
+import importlib.util
 import json
 import math
 import os
 import socket
 import sys
 from pathlib import Path
+
+# Loaded by path: the filename has a hyphen.
+_NAMES_SPEC = importlib.util.spec_from_file_location(
+    "co_review_names", Path(__file__).resolve().parent / "co-review-names.py"
+)
+assert _NAMES_SPEC is not None and _NAMES_SPEC.loader is not None
+_names = importlib.util.module_from_spec(_NAMES_SPEC)
+_NAMES_SPEC.loader.exec_module(_names)
+canonical_reviewer = _names.canonical_reviewer
 
 VERDICTS = {"high", "medium", "wrong", "not-applicable", "out-of-scope"}
 KINDS = {"agent", "human"}
@@ -79,6 +92,10 @@ def validate_mapping(mapping) -> dict:
             raise InputError(f"mapping: {label!r} needs kind 'agent' or 'human'")
         if ident["kind"] == "agent" and not ident.get("name"):
             raise InputError(f"mapping: agent {label!r} has no name")
+        # Written canonical, so a bot's aliases are one reviewer in the row and
+        # in the context-conflict check below.
+        if ident["kind"] == "agent":
+            ident["name"] = canonical_reviewer(ident["name"])
         if "context" not in ident:
             continue
         if ident["context"] not in CONTEXTS:
@@ -118,13 +135,16 @@ def validate_run(run) -> dict:
     run.setdefault("host", os.environ.get("CO_REVIEW_HOST") or socket.gethostname())
     if not isinstance(run["host"], str) or not run["host"]:
         raise InputError("run: host must be a non-empty string")
-    check_timestamp(run.get("prereqs_ready_at"), "prereqs_ready_at")
+    for key in ("prereqs_ready_at", "invoked_at", "reconciled_at"):
+        check_timestamp(run.get(key), key)
     reviewers = run.get("reviewers", [])
     if not isinstance(reviewers, list):
         raise InputError("run: reviewers must be a list")
     for i, reviewer in enumerate(reviewers):
         if not isinstance(reviewer, dict):
             raise InputError(f"run: reviewers[{i}] must be an object")
+        if "name" in reviewer:
+            reviewer["name"] = canonical_reviewer(reviewer["name"])
         # Wall-clock seconds from dispatch to result; null when never dispatched.
         duration = reviewer.get("duration_s")
         if duration is not None and (

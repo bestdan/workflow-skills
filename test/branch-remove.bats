@@ -102,6 +102,93 @@ run_br() {
   refute_output --partial "deleted branch"
 }
 
+@test "a tip behind its merged head says BEHIND" {
+  mkbranch behind
+  git -C "$REPO" commit -q --allow-empty -m extra
+  git -C "$REPO" branch ahead_head main
+  gh_says 0 "$(tip_of ahead_head) main"
+  run_br "$REPO" behind
+  assert_failure 3
+  assert has_branch behind
+  assert_output --partial "BEHIND merged head $(tip_of ahead_head)"
+  refute_output --partial "AHEAD"
+}
+
+@test "a tip ahead of its merged head says AHEAD and counts the commits" {
+  git -C "$REPO" branch aheadbase main
+  git -C "$REPO" checkout -q -b aheadtip main
+  git -C "$REPO" commit -q --allow-empty -m one
+  git -C "$REPO" commit -q --allow-empty -m two
+  git -C "$REPO" checkout -q main
+  gh_says 0 "$(tip_of aheadbase) main"
+  run_br "$REPO" aheadtip
+  assert_failure 3
+  assert_output --partial "AHEAD of merged head $(tip_of aheadbase) by 2 commit(s)"
+}
+
+@test "a tip on a sibling of its merged head says DIVERGED" {
+  git -C "$REPO" checkout -q -b divtip main
+  git -C "$REPO" commit -q --allow-empty -m mine
+  git -C "$REPO" checkout -q -b divhead main
+  git -C "$REPO" commit -q --allow-empty -m theirs
+  git -C "$REPO" checkout -q main
+  gh_says 0 "$(tip_of divhead) main"
+  run_br "$REPO" divtip
+  assert_failure 3
+  assert_output --partial "this tip and merged head $(tip_of divhead) have DIVERGED"
+}
+
+@test "a merged head that is not local adds no direction line" {
+  mkbranch absenthead
+  gh_says 0 "0000000000000000000000000000000000000000 main"
+  run_br "$REPO" absenthead
+  assert_failure 3
+  refute_output --partial "BEHIND"
+  refute_output --partial "AHEAD"
+  refute_output --partial "DIVERGED"
+}
+
+@test "multiple merged heads pick BEHIND over an earlier DIVERGED head regardless of order" {
+  git -C "$REPO" checkout -q -b multi-tip main
+  git -C "$REPO" commit -q --allow-empty -m shared
+  git -C "$REPO" checkout -q -b multi-ahead multi-tip
+  git -C "$REPO" commit -q --allow-empty -m merged-later
+  git -C "$REPO" checkout -q -b multi-div main
+  git -C "$REPO" commit -q --allow-empty -m unrelated
+  git -C "$REPO" checkout -q main
+  gh_says 0 "$(printf '%s main\n%s main\n' "$(tip_of multi-div)" "$(tip_of multi-ahead)")"
+  run_br "$REPO" multi-tip
+  assert_failure 3
+  assert_output --partial "BEHIND merged head $(tip_of multi-ahead)"
+  refute_output --partial "DIVERGED"
+}
+
+@test "multiple merged ancestor heads report the closest AHEAD distance" {
+  git -C "$REPO" branch old-head main
+  git -C "$REPO" checkout -q -b close-head main
+  git -C "$REPO" commit -q --allow-empty -m one
+  git -C "$REPO" commit -q --allow-empty -m two
+  git -C "$REPO" checkout -q -b ahead-multi close-head
+  git -C "$REPO" commit -q --allow-empty -m three
+  git -C "$REPO" checkout -q main
+  gh_says 0 "$(printf '%s main\n%s main\n' "$(tip_of old-head)" "$(tip_of close-head)")"
+  run_br "$REPO" ahead-multi
+  assert_failure 3
+  assert_output --partial "AHEAD of merged head $(tip_of close-head) by 1 commit(s)"
+}
+
+@test "--check --reason-code emits a machine-readable reason prefix on refusal" {
+  mkbranch unmerged
+  gh_says 0 ""
+  run "$SCRIPT" --check --reason-code unmerged "$REPO"
+  assert_failure 3
+  assert_line --index 0 "reason=no_merged_pr"
+  # Plain --check omits the prefix so existing callers see only prose.
+  run "$SCRIPT" --check unmerged "$REPO"
+  assert_failure 3
+  refute_output --partial "reason="
+}
+
 @test "a tip matching no default-base head says none merged into the default" {
   mkbranch otherbase
   gh_says 0 "0000000000000000000000000000000000000000 feature/parent"

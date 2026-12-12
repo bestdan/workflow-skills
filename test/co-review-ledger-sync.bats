@@ -574,6 +574,18 @@ print(recs[2]["status"], "reason" in recs[2])
   assert_equal "$(trial_file ha | tail -1)" '{"grading_id": "g1", "pair_keys": {"codex": null}, "source_contexts": {}, "sources": ["Reviewer A"], "status": null, "type": "grade", "verdict": null}'
 }
 
+@test "a grading attempt's usage fields reach trial/<host>.jsonl, unknown kept as null" {
+  trial_row "$A" g1 graded ', "usage_attempt": "a1", "grader_input_tokens": 345, "grader_output_tokens": 21, "matcher_input_tokens": null, "matcher_output_tokens": {"private": 1}'
+  tsync "$A" ha push
+  assert_success
+  run python3 -c '
+import json, sys
+r = json.loads(sys.stdin.readline())
+print([r[k] for k in ("usage_attempt", "grader_input_tokens", "grader_output_tokens", "matcher_input_tokens", "matcher_output_tokens")])
+' < <(trial_file ha)
+  assert_output "['a1', 345, 21, None, None]"
+}
+
 @test "a recovered row lands after its original, and a second push adds nothing" {
   trial_manifest "$A" g1
   trial_row "$A" g1 missing ', "reason": "grading deadline"'

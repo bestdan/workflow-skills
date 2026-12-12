@@ -100,6 +100,35 @@ class Layering(unittest.TestCase):
         self.assertEqual(graph["chain_depth"], 4)
         self.assertEqual(nodes["E-1"]["unlocks"], 3)
 
+    def test_each_node_names_what_it_unblocks_and_the_chain_below(self):
+        keys = ["E-1", "E-2", "E-3", "E-4"]
+        edges = [*zip(keys, keys[1:]), ("E-1", "E-4"), ("X-1", "E-3")]
+        nodes = by_key(epic_graph.build([task(k) for k in keys], edges))
+        self.assertEqual(nodes["E-1"]["unblocks"], ["E-2", "E-4"])
+        self.assertEqual(nodes["X-1"]["unblocks"], ["E-3"])
+        self.assertEqual(nodes["E-4"]["unblocks"], [])
+        got = {k: nodes[k]["below"] for k in (*keys, "X-1")}
+        self.assertEqual(got, {"E-1": 3, "E-2": 2, "E-3": 1, "E-4": 0, "X-1": 2})
+
+    def test_hover_card_lists_unlocked_refs_and_the_tasks_row(self):
+        tasks = [task("J-1", ref="o/r#1"), task("J-2", ref="o/r#2"),
+                 task("J-3", ref="o/r#3"), task("J-4", ref="o/r#<4>")]  # fmt: skip
+        edges = [("J-1", "J-2"), ("J-1", "J-4"), ("J-2", "J-3")]
+        g = epic_graph.build(tasks, edges)
+        refs = {n["key"]: epic_graph_view._ref(n) for n in g["nodes"]}
+        nodes = by_key(g)
+
+        def card(key):
+            return epic_graph_view.hover_card(nodes[key], "epic", refs)
+
+        self.assertIn("Unlocks: o/r#2, o/r#&lt;4&gt; (3 in all)", card("J-1"))
+        self.assertIn("Row: Ready · chain below: 2 deep", card("J-1"))
+        self.assertIn("Unlocks: o/r#3<", card("J-2"))
+        self.assertIn("Row: Depth 1 · chain below: 1 deep", card("J-2"))
+        self.assertIn("Unlocks nothing", card("J-3"))
+        self.assertIn("Row: Depth 2 · nothing below", card("J-3"))
+        self.assertNotIn("<4>", card("J-1"))
+
     def test_corner_shows_unlocks_only_where_a_task_fans_out(self):
         tasks = [task("F-1", points=3), task("F-2", points=2), task("F-3"),
                  task("F-4")]  # fmt: skip
@@ -111,6 +140,65 @@ class Layering(unittest.TestCase):
             corner(nodes["F-2"]), [("↓2", "eg-unlocks"), ("2 pt", "eg-points")]
         )
         self.assertEqual(corner(nodes["F-3"]), [("– pt", "eg-points eg-unpointed")])
+
+    def test_box_labels_drop_the_shared_owner_and_repo(self):
+        refs = {"a": "o/r#1", "b": "o/r#2", "c": "o/other#3", "d": "x/y#4",
+                "e": "OUT-1"}  # fmt: skip
+        nodes = [{"key": k, "ref": r} for k, r in refs.items()]
+        self.assertEqual(
+            epic_graph_view.box_labels(nodes),
+            {"a": "#1", "b": "#2", "c": "other#3", "d": "x/y#4", "e": "OUT-1"},
+        )
+
+    def test_a_cut_ref_keeps_its_number(self):
+        fit = epic_graph_view._fit
+        a = fit("someone/a-long-repository#51234", 150)
+        b = fit("someone/a-long-repository#51299", 150)
+        self.assertNotEqual(a, b)
+        self.assertTrue(a.endswith("…#51234"), a)
+        self.assertEqual(fit("KEY-12345678901234567890", 100), "KEY-123456789…")
+        self.assertEqual(fit("o/r#123456789", 49), "o/r#12…")
+
+    def test_a_tie_between_repos_picks_the_first_by_name(self):
+        nodes = [{"key": "b", "ref": "o/b#1"}, {"key": "a", "ref": "o/a#2"}]
+        self.assertEqual(epic_graph_view.box_labels(nodes), {"b": "b#1", "a": "#2"})
+
+    def test_outside_blockers_do_not_choose_the_home_repo(self):
+        g = epic_graph.build([task("o/a#1", ref="o/a#1")],
+                             [("o/b#2", "o/a#1"), ("o/b#3", "o/a#1")])  # fmt: skip
+        self.assertEqual(
+            epic_graph_view.box_labels(g["nodes"]),
+            {"o/a#1": "#1", "o/b#2": "b#2", "o/b#3": "b#3"},
+        )
+
+    def test_box_label_stays_clear_of_the_corner_badge(self):
+        long = "owner/a-very-long-repository-name#700"
+        tasks = [task("G-1", ref=long, points=3), task("G-2", ref="o/r#2"),
+                 task("G-3", ref="o/r#3")]  # fmt: skip
+        g = epic_graph.build(tasks, [("G-1", "G-2"), ("G-1", "G-3")])
+        out = epic_graph_view.svg(g, "github")
+        found = re.search(r'data-key="G-1".*?class="eg-key"[^>]*>([^<]*)<', out)
+        assert found is not None
+        label = found.group(1)
+        self.assertTrue(label.endswith("…#700"), label)
+        w = epic_graph_view.layout(g).pos["G-1"][2]
+        badge = len("↓2 · 3 pt") * epic_graph_view.CHAR_W
+        self.assertLessEqual(12 + len(label) * epic_graph_view.CHAR_W, w - 8 - badge)
+        card = epic_graph_view.hover_card(by_key(g)["G-1"], "epic")
+        self.assertIn(f'<div class="eg-hc-head">{long}', card)
+
+    def test_box_label_without_a_badge_fits_the_box(self):
+        outside = "someone/a-very-long-repository-name#5123"
+        g = epic_graph.build([task("H-2", ref="o/r#2")], [(outside, "H-2")])
+        self.assertEqual(epic_graph_view.corner(by_key(g)[outside]), [])
+        out = epic_graph_view.svg(g, "github")
+        key = re.escape(outside)
+        found = re.search(rf'data-key="{key}".*?class="eg-key"[^>]*>([^<]*)<', out)
+        assert found is not None
+        label = found.group(1)
+        self.assertTrue(label.endswith("…#5123"), label)
+        w = epic_graph_view.layout(g).pos[outside][2]
+        self.assertLessEqual(12 + len(label) * epic_graph_view.CHAR_W, w - 8)
 
     def test_fan_in_sits_below_its_deepest_blocker(self):
         tasks = [task(k) for k in ("A-1", "A-2", "A-3", "A-4")]
@@ -246,15 +334,65 @@ class Ordering(unittest.TestCase):
         self.assertEqual(crossings(graph), 0)
         row2 = graph["rows"][2]
         self.assertEqual(sorted(row2), ["IP-1000", "IP-628", "IP-999"])
-        self.assertEqual(row2[-1], "IP-1000")
+        self.assertEqual(row2[0], "IP-1000")
         # The stub links only to the task below it; between the two siblings
         # it would sit under their parent's bar, beside them under no one's.
-        self.assertLess(row2.index("IP-628"), row2.index("IP-999"))
-        self.assertEqual(graph["rows"][0], ["IP-996", "IP-997"])
+        self.assertGreater(row2.index("IP-628"), row2.index("IP-999"))
+        # IP-997 leads to six open items, IP-996 to three: heavier goes left.
+        self.assertEqual(graph["rows"][0], ["IP-997", "IP-996"])
         via = {(e["from"], e["to"]): e["via"] for e in graph["edges"]}
         self.assertEqual(len(via[("IP-996", "IP-1001")]), 2)
         self.assertEqual(len(via[("IP-1000", "IP-1003")]), 2)
         self.assertEqual(via[("IP-998", "IP-999")], [])
+
+    def test_heavy_blockers_go_left_and_free_tasks_right(self):
+        # A five-deep chain beside ten single-step blockers of one task: the
+        # chain that gates the most work leads the Ready row, free tasks end it.
+        gate = [1778, 1781, 1782, 1792, 1793, 1796, 1803, 1805, 1808, 1824]
+        edges = [(1852, 1853), (1853, 1854), (1854, 1769), (1769, 1770),
+                 (1770, 1771), (1863, 1770)] + [(g, 1769) for g in gate]  # fmt: skip
+        keys = [1764, 1765, 1863, 1852, 1853, 1854, 1769, 1770, 1771, *gate]
+        url = "https://github.com/bestdan/workflow-skills/issues/{}".format
+        graph = epic_graph.build(
+            [task(url(k)) for k in keys], [(url(b), url(d)) for b, d in edges]
+        )
+        self.assertEqual(crossings(graph), 0)
+        ready = [int(k.rsplit("/", 1)[1]) for k in graph["rows"][0]]
+        self.assertEqual(ready[0], 1852)
+        self.assertEqual(ready[-2:], [1764, 1765])
+        # The chain runs down the left rail: each task under its heaviest
+        # blocker, not the middle of the eleven that block 1769.
+        x = epic_graph_view.layout(graph).pos
+        spine = [1852, 1853, 1854, 1769, 1770, 1771]
+        self.assertEqual({x[url(k)][0] + x[url(k)][2] // 2 for k in spine},
+                         {x[url(1852)][0] + x[url(1852)][2] // 2})  # fmt: skip
+
+    def test_equal_unlocks_put_the_wider_blocker_left(self):
+        # W and C each lead to two open items; W blocks both directly, so it
+        # goes left although C sorts first by key.
+        tasks = [task(k) for k in ("W", "Q", "R", "C", "D", "E")]
+        edges = [("W", "Q"), ("W", "R"), ("C", "D"), ("D", "E")]
+        graph = epic_graph.build(tasks, edges)
+        self.assertEqual(graph["rows"][0], ["W", "C"])
+
+    def test_every_placement_lines_up_under_the_leftmost_blocker(self):
+        # Y has two blockers. Every placement aligns on the rows as ordered,
+        # whichever side it packs from, so Y sits under A, the leftmost.
+        edges = [{"from": b, "to": "Y", "broken": False, "via": []} for b in ("A", "B")]
+        widths = dict.fromkeys(("A", "B", "X", "Y"), 100)
+        pos = epic_graph_layout.plan([["A", "B"], ["X", "Y"]], edges, widths).pos
+        self.assertEqual(pos["Y"][0], pos["A"][0])
+
+    def test_a_blocker_does_not_pull_in_a_task_another_blocks_first(self):
+        # B blocks X and Y, but X's leftmost blocker is A, so walking down
+        # B lines up with Y, not X, and Y stays under B rather than C.
+        pairs = [("A", "W"), ("A", "X"), ("B", "X"), ("B", "Y"), ("C", "Y")]
+        edges = [{"from": a, "to": b, "broken": False, "via": []} for a, b in pairs]
+        widths = dict.fromkeys("ABCWXY", 100)
+        pos = epic_graph_layout.plan(
+            [["A", "B", "C"], ["W", "X", "Y"]], edges, widths
+        ).pos
+        self.assertEqual(pos["Y"][0], pos["B"][0])
 
     def test_ordering_is_stable_under_input_order(self):
         tasks = [task(k) for k in ("O-1", "O-2", "O-3", "O-4", "O-5")]
@@ -813,15 +951,19 @@ class Page(unittest.TestCase):
         card = page.split('id="eg-hc-T-2"')[1].split('<div class="eg-hc" ')[0]
         for want in ("T-2 · Task", "t2", "Pat &lt;Ex&gt;", "Medium", "3 points",
                      "Labels: x&amp;y", "Due 2026-12-10", "Blocked by: OUT-1, T-1",
-                     "Unlocks 0", "Created 2026-11-01 · Updated 2026-11-28",
+                     "Unlocks nothing", "Row: Depth 1 · nothing below",
+                     "Created 2026-11-01 · Updated 2026-11-28",
                      "Fix &lt;b&gt;this&lt;/b&gt; &amp; that"):  # fmt: skip
             self.assertIn(want, card)
         self.assertNotIn("<b>this", page)
         self.assertIn('aria-describedby="eg-hc-T-2"', page)
-        self.assertIn("Unlocks 1", page.split('id="eg-hc-T-1"')[1])
+        t1 = page.split('id="eg-hc-T-1"')[1].split('<div class="eg-hc" ')[0]
+        self.assertIn("Unlocks: T-2<", t1)
+        self.assertIn("Row: Ready · chain below: 1 deep", t1)
         stub = page.split('id="eg-hc-OUT-1"')[1].split('<div class="eg-hc" ')[0]
         self.assertIn("Outside this epic", stub)
         self.assertIn("Unassigned", stub)
+        self.assertIn("Unlocks: T-2<", stub)
         self.assertNotIn("<title>", page)
 
     def test_hover_card_is_wide_with_a_clipped_description(self):
@@ -1049,7 +1191,7 @@ class NeutralModel(unittest.TestCase):
 
         graph_page = page(theme=theme["key"], work=work["key"])
         self.assertIn('<text class="eg-key"', graph_page)
-        self.assertIn(">o/r#7</text>", graph_page)
+        self.assertIn(">#7</text>", graph_page)
         self.assertIn(f'<a href="{url}" target="_blank"', graph_page)
         self.assertIn('data-source="github"', graph_page)
         self.assertNotIn(f">{key}</text>", graph_page)

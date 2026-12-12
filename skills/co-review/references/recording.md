@@ -171,11 +171,15 @@ files between the write and the call.
 
 - Your own review is `claude`.
 - A local CLI reviewer is its config name (`codex`, `agy`, `devin`, `copilot`,
-  `crush`, `grok`, or a custom agent's `name:`).
+  `crush`, `grok`, or a custom agent's `name:`). The `book` subagent is `book`.
 - A GitHub bot is `bot:<login>`, with any `[bot]` suffix dropped, so the review
   read and the inline-comment read give one name. A bot is a login ending
   `[bot]`, or `user.type` `Bot` in the API. The GitHub Copilot bot and the local
   `copilot` CLI are different reviewers and must never share a name.
+  The record script writes bot names in this form, lowercased and with the
+  aliases `bot:copilot` and `copilot-bot` mapped to
+  `bot:copilot-pull-request-reviewer`; the stats script folds older rows the
+  same way and never rewrites the ledger.
 - Every other GitHub author is a human: `{"kind": "human"}`, with no name. The
   script records only that a human corroborated a finding, and drops a finding
   only humans raised.
@@ -267,6 +271,10 @@ script: a rejected finding stays unrecorded, and the warning says why.
   `ran`, `failed` or `timed-out`. A skipped reviewer has neither. The run-level
   `prereqs_ready_at` is one `date +%s` when the non-review inputs to
   reconciliation were ready.
+- Run timing, both optional and `null` when unstamped, epoch seconds on the
+  same clock: `invoked_at` is the `date +%s` taken as step 1 began, and
+  `reconciled_at` the one taken as the reconciler first returned. The trial
+  report reads their difference as the live co-review time.
 
 Leave out anything about scores or past runs. The metadata describes this run
 only.

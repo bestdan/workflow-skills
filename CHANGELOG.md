@@ -4,6 +4,126 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.288.2] - 2026-12-12
+
+### Fixes
+
+- normalize GitHub bot reviewer names in the ledger [#1249] (#1890) (58581648)
+
+## [2.288.1] - 2026-12-12
+
+### Fixes
+
+- resolve the config dir with a script, not an inline command [#945] (#1913) (1e7d1a85)
+
+## [2.288.0] - 2026-12-12
+
+### Features
+
+- let registry changes that only add entries keep their tier [N/A] (#1892) (0209e29a)
+
+## [2.287.0] - 2026-12-11
+
+### Features
+
+- add a book reviewer that checks the-book standards [N/A] (#1902) (86485b2f)
+
+## [2.286.1] - 2026-12-11
+
+### Fixes
+
+- review PRs without changing worktrees [#1827] (#1829) (72606317)
+
+## [2.286.0] - 2026-12-11
+
+### Features
+
+- epic hover card lists unlocks and row [#1884] (#1886) (06ae2d36)
+
+## [2.285.0] - 2026-12-11
+
+### Features
+
+- report trial secondary outcomes and robustness [#1853] (#1885) (b97b45ef)
+
+## [2.284.2] - 2026-12-11
+
+### Fixes
+
+- accept default-port Serve origins (#1830) (9d1d7887)
+
+## [2.284.1] - 2026-12-11
+
+### Fixes
+
+- short graph box labels that stay inside the box (#1883) (7e9ecf95)
+
+## [2.284.0] - 2026-12-11
+
+### Features
+
+- record live co-review time and grading usage [#1877] (#1881) (0d5abda6)
+
+## [2.283.1] - 2026-12-11
+
+### Fixes
+
+- settle the converged-round findings deferred from #1862 [N/A] (#1880) (9fd7b2df)
+
+## [2.283.0] - 2026-12-11
+
+### Features
+
+- put heavy blockers on the left of the blocking graph [N/A] (#1879) (34d77ac3)
+
+## [2.282.0] - 2026-12-10
+
+### Features
+
+- report trial elapsed time and token cost [#1852] (#1878) (1ca46008)
+
+## [2.281.3] - 2026-12-10
+
+### Fixes
+
+- write the reviewer diff in two calls [N/A] (#1866) (a2785fbb)
+
+## [2.281.2] - 2026-12-10
+
+### Fixes
+
+- stop a converged review from cycling through rounds [N/A] (#1862) (1cca1f17)
+
+## [2.281.1] - 2026-12-10
+
+### Fixes
+
+- stop refusing reads of a foreign worktree [N/A] (#1849) (d39dcb7b)
+
+## [2.281.0] - 2026-12-10
+
+### Features
+
+- report the trial wait replay [#1851] (#1860) (b65d5f58)
+
+## [2.280.0] - 2026-12-10
+
+### Features
+
+- split gh-issue issues into sub-issues [N/A] (#1855) (aadb8c05)
+
+## [2.279.1] - 2026-12-10
+
+### Fixes
+
+- report kept worktrees as kept and stop misdirecting teardown [N/A] (#1825) (84e52a9e)
+
+## [2.279.0] - 2026-12-10
+
+### Features
+
+- add the --trial repo-access report [#1833] (#1847) (1af7c47a)
+
 ## [2.278.3] - 2026-12-10
 
 ### Fixes

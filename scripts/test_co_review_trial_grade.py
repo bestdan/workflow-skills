@@ -83,7 +83,11 @@ FAKE = textwrap.dedent(
          "sources": [labels[0]], "verdict": "medium", "recommended_fix": "",
          "rationale": "unchecked"})
     body = "```json\\n" + json.dumps(verdicts) + "\\n```"
-    print(json.dumps({"type": "result", "is_error": False, "result": body}))
+    envelope = {"type": "result", "is_error": False, "result": body}
+    if mode == "usage":
+        envelope["usage"] = {"input_tokens": 10, "cache_read_input_tokens": 100,
+                             "cache_creation_input_tokens": 5, "output_tokens": 7}
+    print(json.dumps(envelope))
     """
 )
 
@@ -602,6 +606,30 @@ class Grading(GradeCase):
         self.assertEqual(len(invalid), 1)
         self.assertIsNone(invalid[0]["verdict"])
 
+    def test_every_row_carries_the_attempts_grader_usage(self):
+        """Three graders (base, two swaps) each report 10 + 100 cached + 5
+        cache-written input and 7 output: 345 and 21. No run_dir, so no
+        matcher ran: 0 and 0, known."""
+        self.write_input()
+        result, code = self.run_grading(mode="usage")
+        self.assertEqual(code, 0, result)
+        usage = {
+            (r["usage_attempt"], r["grader_input_tokens"], r["grader_output_tokens"],
+             r["matcher_input_tokens"], r["matcher_output_tokens"])
+            for r in self.rows()
+        }  # fmt: skip
+        self.assertEqual(len(usage), 1)
+        self.assertEqual(next(iter(usage))[1:], (345, 21, 0, 0))
+
+    def test_a_grader_without_usage_leaves_the_grader_counts_unknown(self):
+        self.write_input()
+        result, code = self.run_grading()
+        self.assertEqual(code, 0, result)
+        row = self.rows()[0]
+        self.assertIsNone(row["grader_input_tokens"])
+        self.assertIsNone(row["grader_output_tokens"])
+        self.assertEqual(row["matcher_input_tokens"], 0)
+
     def test_a_grader_that_exits_non_zero_is_invalid(self):
         self.write_input(codex=("1. src/a.py:1 prints b\n", "CRASHME\n"))
         result, code = self.run_grading(mode="crash")
@@ -969,6 +997,19 @@ class Appendix(GradeCase):
         )
         self.assert_skipped("grading deadline", calls=1)
 
+    def test_matcher_calls_that_report_no_usage_are_unknown(self):
+        """The injected fake matcher reports no usage, so once it is called
+        the attempt's matcher counts are unknown, not zero."""
+        self.write_input(
+            codex=("1. src/a.py:1 prints b\n", "@issue:nullderef\n"),
+            agy=("- a.py looks fine\n", "@issue:leak @file:src/c.py\n"),
+        )
+        self.write_live([live_item(issue="nullderef")])
+        self.grade_with_appendix()
+        self.assertTrue(self.mcalls)
+        grading = [r for r in self.rows() if not r.get("appendix")]
+        self.assertEqual({r["matcher_input_tokens"] for r in grading}, {None})
+
     def test_a_missing_live_report_skips(self):
         self.write_input()
         result, code = self.grade_with_appendix()
@@ -1138,6 +1179,39 @@ class Matcher(unittest.TestCase):
                 self.assertEqual(self.records[-1][3], f"matcher failed: {why}")
 
 
+class Usage(unittest.TestCase):
+    def test_envelope_usage_counts_cached_input_and_refuses_a_partial_block(self):
+        def env(usage):
+            return json.dumps({"type": "result", "result": "", "usage": usage})
+
+        full = {"input_tokens": 10, "cache_read_input_tokens": 100,
+                "cache_creation_input_tokens": 5, "output_tokens": 7}  # fmt: skip
+        self.assertEqual(
+            grade.envelope_usage(env(full)), {"input_tokens": 115, "output_tokens": 7}
+        )
+        self.assertEqual(
+            grade.envelope_usage(env({"input_tokens": 4, "output_tokens": 1})),
+            {"input_tokens": 4, "output_tokens": 1},
+        )
+        for bad in (
+            None,
+            "not json",
+            json.dumps({"result": ""}),
+            env({"input_tokens": 4}),
+            env(dict(full, cache_read_input_tokens=-1)),
+            env(dict(full, output_tokens=True)),
+        ):
+            with self.subTest(bad=bad):
+                self.assertIsNone(grade.envelope_usage(bad))
+
+    def test_attempt_usage_never_reads_unknown_as_zero(self):
+        u = {"input_tokens": 5, "output_tokens": 1}
+        got = grade.attempt_usage([(True, u), (False, None), (True, u)], 1, [u])
+        self.assertEqual(list(got.values()), [10, 2, 5, 1])
+        got = grade.attempt_usage([(True, u), (True, None)], 2, [u])
+        self.assertEqual(list(got.values()), [None, None, None, None])
+
+
 class DefaultMatcher(unittest.TestCase):
     def setUp(self):
         self.prompt = grade.MATCHER_PROMPT
@@ -1205,6 +1279,29 @@ class DefaultMatcher(unittest.TestCase):
         )
         answer = backend({"a": [], "b": []}, 5.0)
         self.assertEqual(grade.parse_matcher_output(answer, 1, 1), [(0, 0)])
+
+    def test_each_call_reports_its_usage_once(self):
+        """Parsed usage after a spawn, even a failed one; zero when refused
+        before any spawn; unknown on a timeout or an envelope without it."""
+        seen: list = []
+        out = json.dumps({"type": "result", "is_error": False, "result": "x",
+                          "usage": {"input_tokens": 3, "output_tokens": 2}})  # fmt: skip
+        for digest, runner in (
+            (self.digest, self.runner(out)),
+            (self.digest, self.runner(out, 1)),
+            ("0" * 64, self.runner(out)),
+            (self.digest, self.runner(exc=subprocess.TimeoutExpired(["c"], 1))),
+            (self.digest, self.runner(json.dumps({"result": "x"}))),
+        ):
+            backend = grade.default_matcher_backend(
+                "m-1", digest, runner=runner, on_usage=seen.append
+            )
+            try:
+                backend({"a": [], "b": []}, 1.0)
+            except (grade.MatcherError, grade.MatcherTimeout):
+                pass
+        known = {"input_tokens": 3, "output_tokens": 2}
+        self.assertEqual(seen, [known, known, grade.ZERO_USAGE, None, None])
 
     def test_failures_and_timeouts(self):
         timeout = subprocess.TimeoutExpired(["claude"], 1)

@@ -51,7 +51,9 @@ def pr(files=None, title="chore(scripts): tidy the helper", body="", labels=()):
     }
 
 
-class TierTests(unittest.TestCase):
+class TierHarness(unittest.TestCase):
+    """Runs merge-tier.py's main() on a fixture policy and PR; no tests."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -83,6 +85,8 @@ class TierTests(unittest.TestCase):
             f"no reason containing {reason!r} in {result['reasons']}",
         )
 
+
+class TierTests(TierHarness):
     # --- the auto path ------------------------------------------------------
 
     def test_a_clean_pr_inside_auto_globs_is_auto(self):
@@ -172,8 +176,19 @@ class TierTests(unittest.TestCase):
             (
                 "code over cap, test lines named",
                 [("scripts/a.py", 51, 0), ("tests/t.py", 200, 0)],
-                "size 51 changed lines over size_cap 50 "
-                "(200 added lines in uncapped_additions not counted)",
+                "size 51 changed lines over size_cap 50 (largest: scripts/a.py 51;"
+                " 200 added lines in uncapped_additions not counted)",
+            ),
+            (
+                "the two largest counted files are named, uncapped ones left out",
+                [
+                    ("scripts/a.py", 30, 0),
+                    ("scripts/b.py", 20, 5),
+                    ("scripts/c.py", 1, 0),
+                    ("tests/t.py", 200, 0),
+                ],
+                "size 56 changed lines over size_cap 50 (largest: scripts/a.py 30,"
+                " scripts/b.py 25; 200 added lines in uncapped_additions not counted)",
             ),
         ]
         for label, files, reason in rows:
@@ -284,7 +299,7 @@ class TierTests(unittest.TestCase):
         policy_file = self.tmp / "p.yml"
         for text, bar in ((POLICY, 85), (POLICY + "consult_bar: 70\n", 70)):
             policy_file.write_text(text)
-            tier, _, policy = tier_mod.evaluate(str(pr_file), str(policy_file), "on")
+            tier, _, policy, _ = tier_mod.evaluate(str(pr_file), str(policy_file), "on")
             self.assertEqual((tier, policy["consult_bar"]), ("auto", bar))
 
     def test_unknown_key_is_human(self):
@@ -582,6 +597,513 @@ class ForecastTests(unittest.TestCase):
         self.assertEqual(cm.exception.code, 2)
 
 
+# PR #1888's two registry changes, cut down to the lines around its hunks: it
+# rewords a comment and registers one new module in typecheck.sh, and rewords a
+# comment and runs one new test file in test-co-review-trial.sh.
+TYPECHECK_BASE = """\
+#!/usr/bin/env bash
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+STRICT_FILES=(scripts/research-spike.py)
+
+# co-review-trial/waits.py, its wait replay, co-review-trial/costs.py, its
+# cost outcomes, and co-review-trial/sensitivity.py, its secondary outcomes
+# and robustness checks, the same way,
+CONSUMER_FILES=(
+  scripts/co-review-trial/costs.py
+  scripts/co-review-trial/sensitivity.py
+  scripts/co-review-snapshot.py
+)
+EXCLUDED_FROM_TYPECHECK=(
+  skills/analysis-pipeline/example/*.py
+)
+rc=0
+python3 "$ROOT/scripts/tier-coverage.py" || rc=1
+uvx mypy --strict "${STRICT_FILES[@]}" || rc=1
+uvx mypy --check-untyped-defs "${CONSUMER_FILES[@]}" || rc=1
+exit "$rc"
+"""
+TYPECHECK_1888 = TYPECHECK_BASE.replace(
+    """\
+# cost outcomes, and co-review-trial/sensitivity.py, its secondary outcomes
+# and robustness checks, the same way,
+""",
+    """\
+# cost outcomes, co-review-trial/sensitivity.py, its secondary outcomes
+# and robustness checks, and co-review-trial/descriptive.py, its grader noise
+# and overlap of high findings, the same way,
+""",
+).replace(
+    "  scripts/co-review-trial/sensitivity.py\n",
+    "  scripts/co-review-trial/sensitivity.py\n  scripts/co-review-trial/descriptive.py\n",
+)
+RUNNER_BASE = """\
+#!/usr/bin/env bash
+# scripts/test_co_review_trial_waits.py, the wait replay in
+# co-review-trial/waits.py, and scripts/test_co_review_trial_sensitivity.py,
+# the secondary outcomes and robustness checks in
+# co-review-trial/sensitivity.py.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+rc=0
+python3 "$ROOT/scripts/test_co_review_trial_records.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_sensitivity.py" || rc=1
+exit "$rc"
+"""
+RUNNER_1888 = RUNNER_BASE.replace(
+    """\
+# co-review-trial/waits.py, and scripts/test_co_review_trial_sensitivity.py,
+# the secondary outcomes and robustness checks in
+# co-review-trial/sensitivity.py.
+""",
+    """\
+# co-review-trial/waits.py, scripts/test_co_review_trial_sensitivity.py,
+# the secondary outcomes and robustness checks in
+# co-review-trial/sensitivity.py, and
+# scripts/test_co_review_trial_descriptive.py, the grader noise and overlap of
+# high findings in co-review-trial/descriptive.py.
+""",
+).replace(
+    'exit "$rc"',
+    'python3 "$ROOT/scripts/test_co_review_trial_descriptive.py" || rc=1\nexit "$rc"',
+)
+ADDITIVE_POLICY = (
+    POLICY
+    + """\
+additive_only:
+  - scripts/typecheck.sh
+  - scripts/test-co-review-trial.sh
+uncapped_additions:
+  - scripts/test_*.py
+"""
+)
+TYPECHECK = "scripts/typecheck.sh"
+RUNNER = "scripts/test-co-review-trial.sh"
+
+
+def registry_file(path, base, head, status="modified"):
+    return {
+        "path": path,
+        "additions": 4,
+        "deletions": 2,
+        "status": status,
+        "base_text": base,
+        "head_text": head,
+    }
+
+
+class AdditiveOnlyTests(TierHarness):
+    """additive_only: a registry may gain entries and keep its tier; losing
+    one, or any change to its code, is human, and each says why."""
+
+    def run_registry(self, head, path=TYPECHECK, base=None, policy=ADDITIVE_POLICY):
+        if base is None:
+            base = TYPECHECK_BASE if path == TYPECHECK else RUNNER_BASE
+        facts = pr(files=[])
+        facts["files"] = [registry_file(path, base, head)]
+        return self.run_tier(facts, policy=policy)
+
+    def test_1888_registers_a_module_and_a_test_and_stays_auto(self):
+        facts = pr(files=[("scripts/co-review-trial/descriptive.py", 20, 0)])
+        facts["files"] += [
+            registry_file(TYPECHECK, TYPECHECK_BASE, TYPECHECK_1888),
+            registry_file(RUNNER, RUNNER_BASE, RUNNER_1888),
+            {
+                "path": "scripts/test_co_review_trial_descriptive.py",
+                "additions": 314,
+                "deletions": 0,
+                "status": "added",
+            },
+        ]
+        result = self.run_tier(facts, policy=ADDITIVE_POLICY)
+        self.assertEqual(result["tier"], "auto", result["reasons"])
+        self.assertEqual(
+            result["notes"],
+            [
+                f"{TYPECHECK} only adds entries: 1 entry"
+                " (scripts/co-review-trial/descriptive.py) added to CONSUMER_FILES",
+                f"{RUNNER} only adds entries: 1 entry"
+                " (scripts/test_co_review_trial_descriptive.py) added to test"
+                " invocations",
+            ],
+        )
+
+    def test_the_allowance_is_reported_when_another_rule_holds(self):
+        facts = pr(files=[("scripts/big.py", 400, 0)])
+        facts["files"].append(registry_file(TYPECHECK, TYPECHECK_BASE, TYPECHECK_1888))
+        result = self.run_tier(facts, policy=ADDITIVE_POLICY)
+        self.assert_human(result, "size 406 changed lines over size_cap 50")
+        self.assertFalse(any(f"{TYPECHECK}:" in r for r in result["reasons"]))
+        self.assertEqual(len(result["notes"]), 1)
+
+    def test_removing_an_entry_is_human_and_names_it(self):
+        head = TYPECHECK_BASE.replace("  scripts/co-review-trial/sensitivity.py\n", "")
+        result = self.run_registry(head)
+        self.assertEqual(
+            result["reasons"],
+            [
+                f"{TYPECHECK}: 1 entry (scripts/co-review-trial/sensitivity.py)"
+                " removed from CONSUMER_FILES"
+            ],
+        )
+        self.assertEqual(result["notes"], [])
+
+    def test_unregistering_a_test_is_human(self):
+        head = RUNNER_BASE.replace(
+            'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1\n', ""
+        )
+        self.assert_human(
+            self.run_registry(head, path=RUNNER),
+            f"{RUNNER}: 1 entry (scripts/test_co_review_trial_waits.py) removed"
+            " from test invocations",
+        )
+
+    def test_moving_an_entry_to_another_list_is_a_removal(self):
+        head = TYPECHECK_BASE.replace(
+            "STRICT_FILES=(scripts/research-spike.py)",
+            "STRICT_FILES=(scripts/research-spike.py scripts/co-review-snapshot.py)",
+        ).replace("  scripts/co-review-snapshot.py\n", "")
+        self.assert_human(
+            self.run_registry(head),
+            "1 entry (scripts/co-review-snapshot.py) removed from CONSUMER_FILES",
+        )
+
+    def test_growing_an_exemption_list_is_human(self):
+        head = TYPECHECK_BASE.replace(
+            "  skills/analysis-pipeline/example/*.py\n",
+            "  skills/analysis-pipeline/example/*.py\n  scripts/co-review-route.py\n",
+        )
+        self.assert_human(
+            self.run_registry(head),
+            f"{TYPECHECK}: 1 entry (scripts/co-review-route.py) added to"
+            " EXCLUDED_FROM_TYPECHECK, a list that exempts paths from a check",
+        )
+
+    def test_many_removed_entries_are_sampled(self):
+        head = TYPECHECK_BASE.replace(
+            "  scripts/co-review-trial/costs.py\n"
+            "  scripts/co-review-trial/sensitivity.py\n"
+            "  scripts/co-review-snapshot.py\n",
+            "",
+        ).replace("STRICT_FILES=(scripts/research-spike.py)", "STRICT_FILES=()")
+        base = TYPECHECK_BASE.replace(
+            "  scripts/co-review-snapshot.py\n",
+            "  scripts/co-review-snapshot.py\n  scripts/a.py\n",
+        )
+        result = self.run_registry(head, base=base)
+        self.assertIn(
+            f"{TYPECHECK}: 4 entries (scripts/a.py, scripts/co-review-snapshot.py,"
+            " scripts/co-review-trial/costs.py, +1 more)"
+            " removed from CONSUMER_FILES",
+            result["reasons"],
+        )
+        self.assertIn(
+            f"{TYPECHECK}: 1 entry (scripts/research-spike.py) removed from STRICT_FILES",
+            result["reasons"],
+        )
+
+    def test_code_outside_the_lists_is_human_and_quoted(self):
+        cases = (
+            (
+                "an early exit",
+                TYPECHECK_BASE.replace("rc=0\n", "rc=0\nexit 0\n"),
+                "1 line of code outside its entry lists changed (first: `+ exit 0`)",
+            ),
+            (
+                "a flag smuggled into a file list",
+                TYPECHECK_BASE.replace(
+                    "  scripts/co-review-snapshot.py\n",
+                    "  scripts/co-review-snapshot.py\n  --ignore-missing-imports\n",
+                ),
+                "(first: `+ --ignore-missing-imports`)",
+            ),
+            (
+                "a command substitution in a file list",
+                TYPECHECK_BASE.replace(
+                    "  scripts/co-review-snapshot.py\n",
+                    "  scripts/co-review-snapshot.py\n  $(touch x)\n",
+                ),
+                "(first: `+ $(touch x)`)",
+            ),
+            (
+                "a check's flags changed",
+                TYPECHECK_BASE.replace("mypy --strict", "mypy"),
+                "1 line of code outside its entry lists changed (first:"
+                ' `uvx mypy --strict "${STRICT_FILES[@]}" || rc=1` became'
+                ' `uvx mypy "${STRICT_FILES[@]}" || rc=1`)',
+            ),
+        )
+        for label, head, reason in cases:
+            with self.subTest(label):
+                self.assert_human(self.run_registry(head), f"{TYPECHECK}: ")
+                self.assert_human(self.run_registry(head), reason)
+
+    def test_a_test_run_moved_past_the_exit_is_human(self):
+        line = 'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1\n'
+        head = RUNNER_BASE.replace(line, "").replace(
+            'exit "$rc"\n', f'exit "$rc"\n{line}'
+        )
+        self.assert_human(
+            self.run_registry(head, path=RUNNER),
+            "1 line of code outside its entry lists changed",
+        )
+
+    def test_an_exec_run_is_code_not_an_entry(self):
+        head = RUNNER_BASE.replace(
+            "rc=0\n",
+            'rc=0\nexec python3 "$ROOT/scripts/test_co_review_trial_waits.py"\n',
+        )
+        self.assert_human(self.run_registry(head, path=RUNNER), "of code outside")
+
+    def test_a_comment_only_change_is_allowed(self):
+        head = TYPECHECK_BASE.replace("the same way,", "the same way, as before,")
+        result = self.run_registry(head)
+        self.assertEqual(result["tier"], "auto")
+        self.assertEqual(
+            result["notes"], [f"{TYPECHECK} changes only comments or blank lines"]
+        )
+
+    def test_a_registry_without_its_text_is_human(self):
+        facts = pr(files=[(TYPECHECK, 1, 0)])
+        self.assert_human(
+            self.run_tier(facts, policy=ADDITIVE_POLICY),
+            f"{TYPECHECK} is additive_only, but its text at the merge base and head"
+            " was not supplied",
+        )
+
+    def test_a_registry_may_only_be_modified(self):
+        for status in ("added", "removed", "renamed"):
+            with self.subTest(status=status):
+                f = registry_file(TYPECHECK, TYPECHECK_BASE, TYPECHECK_1888, status)
+                if status == "renamed":
+                    f["path"], f["previous_path"] = "scripts/tc.sh", TYPECHECK
+                facts = pr(files=[])
+                facts["files"] = [f]
+                self.assert_human(
+                    self.run_tier(facts, policy=ADDITIVE_POLICY),
+                    f"is {status}; an additive_only file may only be modified",
+                )
+
+    def test_always_human_beats_additive_only(self):
+        policy = ADDITIVE_POLICY.replace(
+            "  - scripts/deploy.sh\n",
+            "  - scripts/deploy.sh\n  - scripts/typecheck.sh\n",
+        )
+        result = self.run_registry(TYPECHECK_1888, policy=policy)
+        self.assert_human(result, f"{TYPECHECK} matches always_human")
+        self.assertEqual(result["notes"], [])
+
+    def test_a_registry_outside_auto_still_needs_an_auto_glob(self):
+        policy = ADDITIVE_POLICY.replace(
+            "  - scripts/test-co-review-trial.sh\n",
+            "  - scripts/test-co-review-trial.sh\n  - tools/registry.sh\n",
+        )
+        result = self.run_registry(
+            TYPECHECK_1888,
+            path="tools/registry.sh",
+            base=TYPECHECK_BASE,
+            policy=policy,
+        )
+        self.assertEqual(result["reasons"], ["tools/registry.sh matches no auto glob"])
+        # The registry itself was read and judged additive; only the path holds.
+        self.assertEqual(len(result["notes"]), 1, result)
+
+    def test_a_brace_expansion_is_code_not_an_entry(self):
+        head = TYPECHECK_BASE.replace(
+            "  scripts/co-review-snapshot.py\n",
+            "  scripts/co-review-snapshot.py\n  {--ignore-missing-imports,scripts/a.py}\n",
+        )
+        self.assert_human(
+            self.run_registry(head), "1 line of code outside its entry lists changed"
+        )
+
+    def test_an_indexed_member_is_code_not_an_entry(self):
+        # `[0]=x` replaces the first member, so it removes one, not adds one.
+        head = TYPECHECK_BASE.replace(
+            "  scripts/co-review-snapshot.py\n",
+            "  scripts/co-review-snapshot.py\n  [0]=scripts/x.py\n",
+        )
+        self.assert_human(
+            self.run_registry(head), "1 line of code outside its entry lists changed"
+        )
+
+    def test_a_comment_that_splits_a_continued_command_is_code(self):
+        base = TYPECHECK_BASE.replace(
+            'uvx mypy --strict "${STRICT_FILES[@]}" || rc=1',
+            'uvx mypy --strict \\\n  "${STRICT_FILES[@]}" || rc=1',
+        )
+        head = base.replace("--strict \\\n", "--strict \\\n# split\n")
+        self.assert_human(self.run_registry(head, base=base), "`+ # split`")
+        head = base.replace("--strict \\\n", "--strict \\\n\n")
+        self.assert_human(self.run_registry(head, base=base), "`+ <blank>`")
+
+    def test_a_line_continued_from_a_prefix_is_code(self):
+        # `FOO=1 \` applies to the line after it, so a test inserted there
+        # takes the prefix from the test that had it.
+        prefixed = (
+            'FOO=1 \\\npython3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1'
+        )
+        base = RUNNER_BASE.replace(
+            'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1', prefixed
+        )
+        head = base.replace(
+            "FOO=1 \\\n", 'FOO=1 \\\npython3 "$ROOT/scripts/test_new.py" || rc=1\n'
+        )
+        self.assert_human(self.run_registry(head, path=RUNNER, base=base), "of code")
+        array_base = TYPECHECK_BASE.replace(
+            "STRICT_FILES=(scripts/research-spike.py)",
+            "X=1 \\\nSTRICT_FILES=(scripts/research-spike.py)",
+        )
+        array_head = array_base.replace("research-spike.py)", "research-spike.py b.py)")
+        self.assert_human(self.run_registry(array_head, base=array_base), "of code")
+
+    def test_a_carriage_return_does_not_hide_a_removal(self):
+        run = 'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1'
+        for sep in ("\r", "\v", "\f", "\x85", "\u2028"):
+            with self.subTest(sep=repr(sep)):
+                head = RUNNER_BASE.replace(run, f"# {sep}{run}")
+                self.assert_human(self.run_registry(head, path=RUNNER), "of code")
+
+    def test_a_test_put_in_front_of_a_run_is_code(self):
+        # Each line before the run passes something on to the run's first
+        # test: a gate, a prefix, a pipe. A new first test would take it over.
+        first = 'python3 "$ROOT/scripts/test_co_review_trial_records.py" || rc=1'
+        new = 'python3 "$ROOT/scripts/test_new.py" || rc=1\n'
+        for before in ("true &&", "printf x |", "X=\x01 \\", "FOO=1\\\n# x \\"):
+            with self.subTest(before=before):
+                base = RUNNER_BASE.replace(first, f"{before}\n{first}")
+                head = base.replace(f"{before}\n", f"{before}\n{new}")
+                self.assert_human(
+                    self.run_registry(head, path=RUNNER, base=base), "of code"
+                )
+
+    def test_appending_to_a_run_after_a_gate_stays_additive(self):
+        last = 'python3 "$ROOT/scripts/test_co_review_trial_sensitivity.py" || rc=1'
+        base = RUNNER_BASE.replace("rc=0\n", "rc=0\ntrue &&\n")
+        head = base.replace(
+            last, last + '\npython3 "$ROOT/scripts/test_new.py" || rc=1'
+        )
+        self.assertEqual(
+            self.run_registry(head, path=RUNNER, base=base)["tier"], "auto"
+        )
+
+    def test_an_array_ends_its_entries_at_any_other_line(self):
+        for closing in ("  scripts/a.py \\\n)", "  scripts/a.py)"):
+            with self.subTest(closing=closing):
+                base = TYPECHECK_BASE.replace(
+                    "  scripts/co-review-snapshot.py\n)",
+                    "  scripts/co-review-snapshot.py\n" + closing,
+                )
+                head = base.replace(closing, closing + "\nexit 0")
+                self.assert_human(self.run_registry(head, base=base), "of code")
+
+    def test_whitespace_inside_a_code_line_counts(self):
+        base = TYPECHECK_BASE.replace("rc=0\n", 'rc=0\ngrep -q "a  b" x\n')
+        head = base.replace('"a  b"', '"a b"')
+        self.assert_human(self.run_registry(head, base=base), "became")
+
+    def test_whitespace_that_changes_a_continuation_counts(self):
+        cont = 'uvx mypy --strict \\\n  "${STRICT_FILES[@]}" || rc=1'
+        base = TYPECHECK_BASE.replace(
+            'uvx mypy --strict "${STRICT_FILES[@]}" || rc=1', cont
+        )
+        # `\ ` with a space after it continues nothing in bash.
+        head = base.replace("--strict \\\n", "--strict \\ \n")
+        self.assert_human(self.run_registry(head, base=base), "whitespace in")
+        # The indent of a continued line is inside the joined command.
+        joined = base.replace("--strict \\\n", "--strict\\\n")
+        unindented = joined.replace('\n  "${STRICT', '\n"${STRICT')
+        self.assert_human(self.run_registry(unindented, base=joined), "whitespace in")
+
+    def test_a_heredoc_split_by_a_continuation_is_still_one(self):
+        base = RUNNER_BASE.replace("rc=0\n", "rc=0\ncat <\\\n<EOF\nx\nEOF\n")
+        head = base.replace(
+            'exit "$rc"', 'python3 "$ROOT/scripts/test_new.py" || rc=1\nexit "$rc"'
+        )
+        self.assert_human(self.run_registry(head, path=RUNNER, base=base), "of code")
+
+    def test_a_file_with_a_heredoc_is_all_code(self):
+        base = RUNNER_BASE.replace("rc=0\n", "rc=0\ncat <<EOF\n# not a comment\nEOF\n")
+        head = base.replace(
+            'exit "$rc"', 'python3 "$ROOT/scripts/test_new.py" || rc=1\nexit "$rc"'
+        )
+        self.assert_human(self.run_registry(head, path=RUNNER, base=base), "of code")
+
+    def test_every_exemption_word_marks_a_list(self):
+        for word in (
+            "EXEMPT",
+            "OMIT",
+            "EXCEPT",
+            "WAIVE",
+            "SUPPRESS",
+            "BYPASS",
+            "KNOWN_FAIL",
+        ):
+            with self.subTest(word=word):
+                name = f"{word}_FILES"
+                base = TYPECHECK_BASE.replace("EXCLUDED_FROM_TYPECHECK", name)
+                head = base.replace(
+                    "  skills/analysis-pipeline/example/*.py\n",
+                    "  skills/analysis-pipeline/example/*.py\n  scripts/x.py\n",
+                )
+                self.assert_human(
+                    self.run_registry(head, base=base),
+                    f"added to {name}, a list that exempts",
+                )
+
+    def test_a_comment_ending_in_a_backslash_continues_nothing(self):
+        base = TYPECHECK_1888.replace(
+            "# co-review-trial/waits.py", "# note \\\n# co-review-trial/waits.py"
+        )
+        head = base.replace(
+            "# co-review-trial/waits.py", "# co-review-trial/waits.py, reworded"
+        )
+        self.assertEqual(self.run_registry(head, base=base)["tier"], "auto")
+
+    def test_a_changed_shebang_is_code(self):
+        head = TYPECHECK_1888.replace("#!/usr/bin/env bash", "#!/bin/true", 1)
+        self.assert_human(
+            self.run_registry(head),
+            "`#!/usr/bin/env bash` became `#!/bin/true`",
+        )
+
+    def test_a_lower_case_exemption_list_is_still_one(self):
+        base = TYPECHECK_BASE.replace("EXCLUDED_FROM_TYPECHECK", "excluded_files")
+        head = base.replace(
+            "  skills/analysis-pipeline/example/*.py\n",
+            "  skills/analysis-pipeline/example/*.py\n  scripts/x.py\n",
+        )
+        self.assert_human(
+            self.run_registry(head, base=base),
+            "added to excluded_files, a list that exempts",
+        )
+
+    def test_moving_a_test_between_run_blocks_is_human(self):
+        base = RUNNER_BASE.replace(
+            'exit "$rc"',
+            'exit "$rc"\npython3 "$ROOT/scripts/test_never_run.py" || rc=1',
+        )
+        head = base.replace(
+            'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1\n', ""
+        ).replace(
+            'python3 "$ROOT/scripts/test_never_run.py" || rc=1',
+            'python3 "$ROOT/scripts/test_never_run.py" || rc=1\n'
+            'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1',
+        )
+        self.assert_human(
+            self.run_registry(head, path=RUNNER, base=base),
+            f"{RUNNER}: 1 entry (scripts/test_co_review_trial_waits.py) removed"
+            " from test invocations",
+        )
+
+    def test_texts_must_be_strings(self):
+        facts = pr(files=[])
+        facts["files"] = [registry_file(TYPECHECK, 1, TYPECHECK_1888)]
+        self.assert_human(self.run_tier(facts, policy=ADDITIVE_POLICY), "input invalid")
+
+
 class RepoPolicyTests(unittest.TestCase):
     """This repo's own .github/merge-policy.yml parses and tiers as designed."""
 
@@ -609,6 +1131,24 @@ class RepoPolicyTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertEqual(self.tier(path), "human")
+
+    def test_typecheck_sh_registers_additively(self):
+        facts = pr([], title="feat(scripts): add a module")
+        facts["files"] = [registry_file(TYPECHECK, TYPECHECK_BASE, TYPECHECK_1888)]
+        tier, reasons, notes = tier_mod.classify(facts, self.policy, "on")
+        self.assertEqual(tier, "auto", reasons)
+        self.assertEqual(len(notes), 1)
+        facts["files"] = [registry_file(TYPECHECK, TYPECHECK_1888, TYPECHECK_BASE)]
+        self.assertEqual(tier_mod.classify(facts, self.policy, "on")[0], "human")
+
+    def test_the_test_runner_registers_additively(self):
+        facts = pr([], title="feat(scripts): add a test")
+        facts["files"] = [registry_file(RUNNER, RUNNER_BASE, RUNNER_1888)]
+        tier, reasons, notes = tier_mod.classify(facts, self.policy, "on")
+        self.assertEqual(tier, "auto", reasons)
+        self.assertEqual(len(notes), 1)
+        facts["files"] = [registry_file(RUNNER, RUNNER_1888, RUNNER_BASE)]
+        self.assertEqual(tier_mod.classify(facts, self.policy, "on")[0], "human")
 
     def test_dated_records_are_auto_and_live_docs_human(self):
         for path, want in (

@@ -1,0 +1,1173 @@
+#!/usr/bin/env python3
+"""Hermetic tests for the repo-access trial's records and report
+(scripts/co-review-trial/records.py, and co-review-stats.py --trial).
+
+The store is a local directory laid out as the store repo is, and the synced
+trial files are written in the shapes co-review-ledger-sync.py pushes
+(dev_docs/designs/2026-10-18-co-review-ledger-sync.md, "The trial's grading
+data"). No network, no HOME: every path is passed in.
+"""
+
+import contextlib
+import importlib.util
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+ROOT = Path(__file__).resolve().parents[1]
+TRIAL = ROOT / "scripts" / "co-review-trial"
+
+
+def _load(name: str, path: Path) -> Any:
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+rec = _load("co_review_trial_records", TRIAL / "records.py")
+stats = _load("co_review_stats_for_records", ROOT / "scripts" / "co-review-stats.py")
+an = sys.modules["co_review_trial_analysis"]
+store = rec._store()
+
+TV = "repo-access-v1"
+LABEL = {"codex": "Reviewer C", "agy": "Reviewer A"}
+
+
+def pk(host: str, run_id: str, reviewer: str) -> Dict[str, str]:
+    return {"trial_version": TV, "host": host, "run_id": run_id, "reviewer": reviewer}
+
+
+class Fixture:
+    """A store directory and a trial directory, filled in the real shapes."""
+
+    def __init__(self, root: Path) -> None:
+        self.store = root / "store"
+        self.trial = root / "trial"
+        self.trial.mkdir()
+        self.events: Dict[str, List[Dict[str, Any]]] = {}
+        self.lines: Dict[str, List[Dict[str, Any]]] = {}
+        self.ledger = root / "ledger.jsonl"
+        self.runs: List[Dict[str, Any]] = []
+        # This host's own files, which the descriptive section reads: the
+        # rows file R (the unredacted rows of the hosts in local_hosts), the
+        # live runs' label mappings and the gradings' run dirs.
+        self.rows_file = root / "rows.jsonl"
+        self.record_dir = root / "record"
+        self.runs_dir = root / "runs"
+        self.local_hosts: List[str] = []
+        self.local: List[Dict[str, Any]] = []
+
+    # the reservation store -------------------------------------------------
+
+    def enroll(
+        self,
+        host: str,
+        run_id: str,
+        reviewer: str,
+        diff: str = "ran",
+        repo: str = "ran",
+        diff_reason: Optional[str] = None,
+        repo_reason: Optional[str] = None,
+        diff_end: Optional[float] = None,
+        repo_end: Optional[float] = None,
+        diff_data: Optional[Dict[str, Any]] = None,
+        repo_data: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, str]:
+        key = pk(host, run_id, reviewer)
+        events = self.events.setdefault(reviewer, [])
+        events.append(
+            {
+                "type": "reserve",
+                "pair_key": key,
+                "position": sum(1 for e in events if e["type"] == "reserve") + 1,
+                "target": 999,
+                "capture_digest": "0" * 64,
+                "reserved_at": "2026-12-10T00:00:00Z",
+                "slot_order": ["diff", "repo"],
+                "children": {
+                    c: {"condition": c, "deadline": "2026-12-10T00:15:00Z",
+                        "disposition": "reserved"}
+                    for c in ("diff", "repo")
+                },
+            }
+        )  # fmt: skip
+        for child, disposition, reason, end, extra in (
+            ("diff", diff, diff_reason, diff_end, diff_data),
+            ("repo", repo, repo_reason, repo_end, repo_data),
+        ):
+            steps = ["launched"] + ([disposition] if disposition != "launched" else [])
+            for step in steps:
+                event = {
+                    "type": "child",
+                    "pair_key": key,
+                    "child": child,
+                    "disposition": step,
+                    "at": "2026-12-10T00:05:00Z",
+                }
+                data: Dict[str, Any] = {}
+                if step != "launched" and reason:
+                    data["reason"] = reason
+                if step != "launched" and end is not None:
+                    data["ended_at"] = end
+                if step != "launched" and extra:
+                    data.update(extra)
+                if data:
+                    event["data"] = data
+                events.append(event)
+        return key
+
+    # the synced trial files ------------------------------------------------
+
+    def manifest(self, host: str, gid: str, run_id: str, reviewers: List[str],
+                 runs: List[Dict[str, Any]]) -> None:  # fmt: skip
+        self.lines.setdefault(host, []).append(
+            {
+                "type": "manifest",
+                "schema": 1,
+                "trial_version": TV,
+                "host": host,
+                "run_id": run_id,
+                "grading_id": gid,
+                "enrolled": [
+                    {"reviewer": r, "label": LABEL[r], "pair_key": pk(host, run_id, r)}
+                    for r in reviewers
+                ],
+                "runs": runs,
+            }
+        )
+
+    def row(self, host: str, gid: str, run_id: str, reviewers: List[str],
+            packet: str, target: Optional[str], index: Optional[int],
+            status: str = "graded", sources: Optional[List[str]] = None,
+            verdict: Optional[str] = None, diff_no_output: Optional[List[str]] = None,
+            contexts: Optional[Dict[str, Any]] = None,
+            recovered: bool = False, file: Optional[str] = None,
+            line: Optional[int] = None, issue: Optional[str] = None,
+            omitted: bool = False) -> None:  # fmt: skip
+        row = {
+            "type": "grade",
+            "schema": 1,
+            "trial_version": TV,
+            "host": host,
+            "run_id": run_id,
+            "grading_id": gid,
+            "packet": packet,
+            "target": target,
+            "dispatch_index": index,
+            "status": status,
+            "pair_keys": {r: pk(host, run_id, r) for r in reviewers},
+            "source_contexts": contexts or {},
+            "sources": sources,
+            "verdict": verdict,
+            "omitted_path": False if verdict else None,
+            "base_matches_live": True,
+            "diff_no_output": diff_no_output or [],
+            "graded_at": "2026-12-10T00:20:00Z" if status == "graded" else None,
+        }
+        if recovered:
+            row["recovered"] = True
+        self.lines.setdefault(host, []).append(row)
+        if host in self.local_hosts:
+            # The sync drops file, line and issue; R keeps them.
+            full = {k: v for k, v in row.items() if k != "type"}
+            full.update(file=file, line=line, issue=issue,
+                        omitted_path=omitted if verdict else None)  # fmt: skip
+            self.local.append(full)
+
+    # the live run rows, as co-review-record.py writes them ----------------
+
+    def run(self, host: str, run_id: str, prereqs: float,
+            ready: Dict[str, Any], **timing: Any) -> None:  # fmt: skip
+        """One ledger run row; `ready` maps a reviewer to its ready_at, or to
+        (ready_at, ready_disposition), or to None for a skipped reviewer;
+        `timing` adds invoked_at and reconciled_at, or the repo and pr."""
+        reviewers: List[Dict[str, Any]] = []
+        for name, value in ready.items():
+            if value is None:
+                reviewers.append({"name": name, "disposition": "skipped",
+                                  "duration_s": None})  # fmt: skip
+                continue
+            at, disp = value if isinstance(value, tuple) else (value, "ran")
+            reviewers.append({"name": name, "disposition": "ran", "duration_s": 1,
+                              "ready_at": at, "ready_disposition": disp})  # fmt: skip
+        self.runs.append({"type": "run", "schema": 1, "run_id": run_id,
+                          "host": host, "prereqs_ready_at": prereqs,
+                          "reviewers": reviewers, **timing})  # fmt: skip
+
+    def write(self) -> None:
+        for reviewer, events in self.events.items():
+            path = self.store / "pairs" / TV / f"{reviewer}.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("".join(store.dumps(e) + "\n" for e in events))
+        for host, lines in self.lines.items():
+            (self.trial / f"{host}.jsonl").write_text(
+                "".join(json.dumps(line) + "\n" for line in lines)
+            )
+        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in self.runs))
+        self.rows_file.write_text("".join(json.dumps(r) + "\n" for r in self.local))
+
+    def records(self, reviewers=("codex", "agy")) -> Dict[str, Any]:
+        self.write()
+        pairs = rec.store_pairs_from_dir(self.store, TV, list(reviewers))
+        files = rec.read_trial_files(self.trial)
+        folded = rec.fold_grades(files.grades, TV)
+        manifests, _ = rec.index_manifests(files.manifests, TV)
+        return rec.build(pairs, folded, manifests, store.TERMINAL)
+
+
+def two_reviewer_grading(fx: Fixture, host: str = "h1", run_id: str = "r1",
+                         gid: str = "g1", dno: Optional[List[str]] = None) -> None:  # fmt: skip
+    """One review with codex and agy enrolled: a base packet and a swap per
+    reviewer, graded. Expected, by hand:
+      base: C high; A wrong; C+A high (a duplicate both labels carry).
+      swap codex (C = repo, A = "diff"): C wrong; A high  -> codex repo [wrong]
+      swap agy   (A = repo, C = "diff"): A high; C high   -> agy repo [high]
+      codex diff [high, high]; agy diff [wrong, high].
+    """
+    both = ["codex", "agy"]
+    C, A = LABEL["codex"], LABEL["agy"]
+    fx.enroll(host, run_id, "codex")
+    fx.enroll(host, run_id, "agy")
+    fx.manifest(host, gid, run_id, both, [
+        {"dispatch_index": 0, "packet": "swap", "target": "agy", "labels": [C, A],
+         "labels_with_findings": [C, A], "contexts": {C: "diff", A: "repo"}},
+        {"dispatch_index": 1, "packet": "base", "target": None, "labels": [C, A],
+         "labels_with_findings": [C, A], "contexts": {C: "diff", A: "diff"}},
+        {"dispatch_index": 2, "packet": "swap", "target": "codex", "labels": [C, A],
+         "labels_with_findings": [C, A], "contexts": {C: "repo", A: "diff"}},
+    ])  # fmt: skip
+    base: Dict[str, Any] = {C: "diff", A: "diff"}
+    fx.row(host, gid, run_id, both, "swap", "agy", 0, sources=[A], verdict="high",
+           contexts={C: "diff", A: "repo"}, diff_no_output=dno)  # fmt: skip
+    fx.row(host, gid, run_id, both, "swap", "agy", 0, sources=[C], verdict="high",
+           contexts={C: "diff", A: "repo"}, diff_no_output=dno)  # fmt: skip
+    fx.row(host, gid, run_id, both, "base", None, 1, sources=[C], verdict="high",
+           contexts=base, diff_no_output=dno)  # fmt: skip
+    fx.row(host, gid, run_id, both, "base", None, 1, sources=[A], verdict="wrong",
+           contexts=base, diff_no_output=dno)  # fmt: skip
+    fx.row(host, gid, run_id, both, "base", None, 1, sources=[C, A], verdict="high",
+           contexts=base, diff_no_output=dno)  # fmt: skip
+    fx.row(host, gid, run_id, both, "swap", "codex", 2, sources=[C], verdict="wrong",
+           contexts={C: "repo", A: "diff"}, diff_no_output=dno)  # fmt: skip
+    fx.row(host, gid, run_id, both, "swap", "codex", 2, sources=[A], verdict="high",
+           contexts={C: "repo", A: "diff"}, diff_no_output=dno)  # fmt: skip
+
+
+class Case(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.fx = Fixture(self.root)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def run_stats(self, *args: str, targets: Optional[Dict[str, int]] = None):
+        self.fx.write()
+        proto = json.loads((TRIAL / "repo-access-v1.json").read_text())
+        if targets is not None:
+            proto["allocation"]["target_pairs"] = targets
+        path = self.root / "protocol.json"
+        path.write_text(json.dumps(proto))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = stats.main([
+                "--trial", "repo-access", "--protocol", str(path),
+                "--store-dir", str(self.fx.store), "--trial-dir", str(self.fx.trial),
+                "--ledger", str(self.fx.ledger),
+                "--rows-file", str(self.fx.rows_file),
+                "--record-dir", str(self.fx.record_dir),
+                "--runs-dir", str(self.fx.runs_dir), *args,
+            ])  # fmt: skip
+        return code, out.getvalue(), err.getvalue()
+
+
+class AttributionTests(Case):
+    def test_base_and_swap_credit_the_right_reviewer_and_arm(self):
+        two_reviewer_grading(self.fx)
+        recs = self.fx.records()
+        codex, agy = recs["codex"].analysed, recs["agy"].analysed
+        self.assertEqual(len(codex), 1)
+        self.assertEqual(sorted(codex[0]["diff"]["grades"]), ["high", "high"])
+        self.assertEqual(codex[0]["repo"]["grades"], ["wrong"])
+        self.assertEqual(sorted(agy[0]["diff"]["grades"]), ["high", "wrong"])
+        # The swap-codex packet's "high" under agy's "diff" label is not
+        # counted again, for agy or anyone.
+        self.assertEqual(agy[0]["repo"]["grades"], ["high"])
+        for p in codex + agy:
+            for arm in ("diff", "repo"):
+                self.assertEqual(p[arm]["outcome"], "ok")
+                self.assertTrue(p[arm]["terminal"])
+            an.pair_from_dict(p)  # the analysis accepts the record as built
+
+    def test_diff_no_output_is_one_failure_and_no_findings(self):
+        two_reviewer_grading(self.fx, dno=[LABEL["codex"]])
+        recs = self.fx.records()
+        diff = recs["codex"].analysed[0]["diff"]
+        # The base packet graded codex's live findings (two highs); none count.
+        self.assertEqual(diff["grades"], [])
+        self.assertEqual(diff["outcome"], "no_result")
+        self.assertEqual(diff["reason"], "diff_no_output")
+        self.assertEqual(recs["codex"].analysed[0]["repo"]["grades"], ["wrong"])
+        self.assertEqual(
+            sorted(recs["agy"].analysed[0]["diff"]["grades"]), ["high", "wrong"]
+        )
+        m = an.arm_metrics([an.pair_from_dict(recs["codex"].analysed[0])], "diff")
+        self.assertEqual((m.failures, m.grades), (1, 0))
+
+    def test_store_failure_keeps_its_reason_and_crossover_maps_to_failed(self):
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex", diff="timed-out", repo="crossed-over",
+                       diff_reason="deadline", repo_reason="ran diff-only")  # fmt: skip
+        self.fx.enroll("h1", "r3", "codex", diff="ran", repo="abandoned")
+        # r2/r3 have no grading at all; r3's diff child ran, so its findings
+        # are missing, while r2's two children are known failures.
+        recs = self.fx.records(["codex"])["codex"]
+        by_id = {p["pair_id"]: p for p in recs.all_pairs}
+        r2 = by_id["h1/r2/codex"]
+        self.assertEqual(
+            (r2["diff"]["outcome"], r2["diff"]["reason"]), ("timed_out", "deadline")
+        )
+        self.assertEqual(
+            (r2["repo"]["outcome"], r2["repo"]["reason"]),
+            ("failed", "crossed-over: ran diff-only"),
+        )
+        self.assertIn(r2, recs.analysed)
+        r3 = by_id["h1/r3/codex"]
+        self.assertNotIn(r3, recs.analysed)
+        self.assertEqual(recs.missing, {("diff", "no synced manifest"): 1})
+        self.assertEqual(
+            (r3["repo"]["outcome"], r3["repo"]["reason"]), ("abandoned", "abandoned")
+        )
+
+    def test_driver_no_input_row_with_failed_diff_is_known_failure(self):
+        # The diff child timed out, so the driver graded nothing for codex and
+        # wrote one no-input row under a grading of its own, with no manifest.
+        self.fx.enroll("h1", "r1", "codex", diff="timed-out", repo="ran")
+        self.fx.row(
+            "h1", "gx", "r1", ["codex"], "swap", "codex", None, status="no-input"
+        )
+        recs = self.fx.records(["codex"])["codex"]
+        self.assertEqual(recs.missing_pairs, 0)
+        p = recs.analysed[0]
+        self.assertEqual((p["diff"]["outcome"], p["diff"]["grades"]), ("timed_out", []))
+        self.assertEqual(
+            (p["repo"]["outcome"], p["repo"]["reason"]), ("no_result", "no-input")
+        )
+
+    def test_graded_no_input_swap_is_a_repo_failure(self):
+        both = ["codex"]
+        C = LABEL["codex"]
+        self.fx.enroll("h1", "r1", "codex")
+        self.fx.manifest("h1", "g1", "r1", both, [
+            {"dispatch_index": 0, "packet": "base", "target": None, "labels": [C],
+             "labels_with_findings": [C], "contexts": {C: "diff"}},
+        ])  # fmt: skip
+        self.fx.row(
+            "h1", "g1", "r1", both, "base", None, 0, sources=[C], verdict="high"
+        )
+        self.fx.row("h1", "g1", "r1", both, "swap", "codex", None, status="no-input")
+        p = self.fx.records(["codex"])["codex"].analysed[0]
+        self.assertEqual(p["diff"]["grades"], ["high"])
+        self.assertEqual((p["repo"]["outcome"], p["repo"]["grades"]), ("no_result", []))
+
+    def test_two_gradings_for_one_pair_is_missing(self):
+        two_reviewer_grading(self.fx, gid="g1")
+        C = LABEL["codex"]
+        self.fx.manifest("h1", "g2", "r1", ["codex"], [
+            {"dispatch_index": 0, "packet": "base", "target": None, "labels": [C],
+             "labels_with_findings": [], "contexts": {C: "diff"}},
+        ])  # fmt: skip
+        recs = self.fx.records(["codex"])["codex"]
+        self.assertEqual(recs.analysed, [])
+        self.assertEqual(
+            recs.missing, {("diff", "two gradings"): 1, ("repo", "two gradings"): 1}
+        )
+
+    def test_missing_base_run_is_missing_data_for_the_diff_arm(self):
+        two_reviewer_grading(self.fx)
+        self.fx.lines["h1"] = [
+            r for r in self.fx.lines["h1"]
+            if not (r["type"] == "grade" and r["packet"] == "base")
+        ]  # fmt: skip
+        recs = self.fx.records(["codex"])["codex"]
+        self.assertEqual(recs.missing, {("diff", "base run has no record"): 1})
+
+    def test_findings_no_verdict_names_are_missing_not_zero(self):
+        # The base run lists agy's label with findings, but the grader lost
+        # every verdict naming it: agy's diff arm is missing, not empty.
+        two_reviewer_grading(self.fx)
+        A = LABEL["agy"]
+        self.fx.lines["h1"] = [
+            r for r in self.fx.lines["h1"]
+            if not (r["type"] == "grade" and r["packet"] == "base"
+                    and A in (r["sources"] or []))
+        ]  # fmt: skip
+        recs = self.fx.records()
+        self.assertEqual(recs["agy"].missing, {("diff", "ungraded findings"): 1})
+        self.assertEqual(recs["agy"].analysed, [])
+        self.assertEqual(recs["codex"].missing_pairs, 0)
+
+
+class LoadingTests(Case):
+    def test_two_hosts_load_together_and_a_recovered_row_grades_the_run(self):
+        two_reviewer_grading(self.fx, host="h1", run_id="r1", gid="g1")
+        # Host h2: codex alone; its swap run first lost (missing), then
+        # recovered, appended after the missing row as R records it.
+        C = LABEL["codex"]
+        self.fx.enroll("h2", "r9", "codex")
+        self.fx.manifest("h2", "g9", "r9", ["codex"], [
+            {"dispatch_index": 0, "packet": "base", "target": None, "labels": [C],
+             "labels_with_findings": [C], "contexts": {C: "diff"}},
+            {"dispatch_index": 1, "packet": "swap", "target": "codex", "labels": [C],
+             "labels_with_findings": [C], "contexts": {C: "repo"}},
+        ])  # fmt: skip
+        self.fx.row(
+            "h2", "g9", "r9", ["codex"], "base", None, 0, sources=[C], verdict="wrong"
+        )
+        self.fx.row("h2", "g9", "r9", ["codex"], "swap", "codex", 1, status="missing")
+        recs = self.fx.records(["codex"])["codex"]
+        self.assertEqual(recs.missing, {("repo", "swap run missing"): 1})
+        self.fx.row("h2", "g9", "r9", ["codex"], "swap", "codex", 1, sources=[C],
+                    verdict="high", recovered=True)  # fmt: skip
+        recs = self.fx.records(["codex"])["codex"]
+        self.assertEqual(recs.missing_pairs, 0)
+        self.assertEqual(
+            [p["pair_id"] for p in recs.analysed], ["h1/r1/codex", "h2/r9/codex"]
+        )
+        self.assertEqual(recs.analysed[1]["repo"]["grades"], ["high"])
+        self.assertEqual(recs.analysed[1]["diff"]["grades"], ["wrong"])
+
+    def test_other_trial_versions_and_torn_lines_are_ignored(self):
+        two_reviewer_grading(self.fx)
+        manifest, swap_codex = self.fx.lines["h1"][0], self.fx.lines["h1"][-2]
+        assert swap_codex["target"] == "codex" and swap_codex["sources"] == [
+            LABEL["codex"]
+        ]
+        # A v0 manifest ahead of the v1 one (the first copy wins) that runs no
+        # codex swap, and a v0 grade for codex's swap run: each would change
+        # codex's repo arm if its trial_version filter were gone.
+        self.fx.lines["h1"].insert(0, dict(manifest, trial_version="v0", runs=[
+            r for r in manifest["runs"] if r["target"] != "codex"]))  # fmt: skip
+        self.fx.write()
+        with (self.fx.trial / "h1.jsonl").open("a") as fh:
+            fh.write(json.dumps(dict(swap_codex, trial_version="v0", status="missing",
+                                     sources=None, verdict=None)) + "\n")  # fmt: skip
+            fh.write('{"type": "grade", "torn\n')
+        files = rec.read_trial_files(self.fx.trial)
+        self.assertEqual(files.skipped, 1)
+        folded = rec.fold_grades(files.grades, TV)
+        manifests, bad = rec.index_manifests(files.manifests, TV)
+        pairs = rec.store_pairs_from_dir(self.fx.store, TV, ["codex"])
+        out = rec.build(pairs, folded, manifests, store.TERMINAL)["codex"]
+        self.assertEqual(out.missing_pairs, 0)
+        self.assertEqual(out.analysed[0]["repo"]["grades"], ["wrong"])
+
+
+class ReportTests(Case):
+    def test_no_synced_manifest_is_missing_by_arm_and_withholds_the_decision(self):
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex")  # ran, ran; no grading synced
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("enrolled 2 of 2 pairs; analysed 1", out)
+        self.assertIn(
+            "missing data: 1 pair(s) (diff: no synced manifest 1; repo: no synced manifest 1)",
+            out,
+        )
+        self.assertIn("decision: undefined", out)
+        self.assertIn("missing data: a child is non-terminal or a grade is lost", out)
+        self.assertIn(
+            "estimates cover the 1 analysed pairs only; 1 pair(s) with missing data are excluded.",
+            out,
+        )
+
+    def test_non_terminal_child_at_target_is_not_reported_as_no_missing_data(self):
+        two_reviewer_grading(self.fx)
+        self.fx.enroll(
+            "h1", "r2", "codex", diff="launched", repo="launched"
+        )  # still running
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("analysed 2; non-terminal children 2", out)
+        self.assertIn(
+            "missing data: none recorded; 2 non-terminal child(ren) withhold the decision",
+            out,
+        )
+        self.assertNotIn("missing data: none\n", out)
+        self.assertIn("decision: undefined", out)
+        # The sensitivity section repeats the caveat over its own pairs.
+        self.assertIn(
+            "  2 non-terminal child(ren) among them count as assignments", out
+        )
+
+    def test_estimates_wait_for_the_target(self):
+        two_reviewer_grading(self.fx)
+        code, out, _ = self.run_stats(
+            "--reviewer", "agy", targets={"codex": 5, "agy": 5}
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("enrolled 1 of 5 pairs", out)
+        self.assertIn("estimates withheld until the target is enrolled", out)
+        self.assertNotIn("decision:", out)
+
+    def test_full_report_at_target(self):
+        two_reviewer_grading(self.fx)
+        code, out, _ = self.run_stats(targets={"codex": 1, "agy": 1})
+        self.assertEqual(code, 0, out)
+        self.assertIn("repo-access trial (repo-access-v1): agy", out)
+        self.assertIn("repo-access trial (repo-access-v1): codex", out)
+        # codex: diff 2 grades (0 wrong), repo 1 grade (1 wrong) -> +100.0 pp.
+        self.assertRegex(out, r"wrong share \(pp\)\s+\+100\.0")
+        self.assertIn("missing data: none", out)
+        self.assertIn("decision: ", out)
+
+    def test_unreadable_store_is_exit_2(self):
+        self.fx.write()
+        (self.fx.store / "pairs" / TV).mkdir(parents=True, exist_ok=True)
+        (self.fx.store / "pairs" / TV / "codex.jsonl").write_text("not json\n")
+        code, _, err = self.run_stats("--reviewer", "codex")
+        self.assertEqual(code, 2)
+        self.assertIn("reservation store (codex)", err)
+
+    def test_unset_store_remote_is_exit_2(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = stats.main(
+                ["--trial", "repo-access", "--trial-dir", str(self.fx.trial)]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("no reservation_store.remote", err.getvalue())
+
+    def test_reviewer_without_trial_is_a_usage_error(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                stats.main(["--reviewer", "codex"])
+        self.assertEqual(cm.exception.code, 2)
+
+
+class WaitReplayReportTests(Case):
+    def test_replay_section_at_target(self):
+        """r1 (two_reviewer_grading) has no child end times, so it is not
+        analysed. r2, by hand: observed claude 100, agy 130, codex 160,
+        prereqs 90 -> codex last, gap 30, exclusive 30. codex's repo child
+        ended 50 s before its diff child, so it replays at 110 -> agy last,
+        gap 20, exclusive 20; reconciliation 160 -> 130, shift -30."""
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex", diff_end=1000.0, repo_end=950.0)
+        self.fx.run("h1", "r1", 90, {"claude": 100, "codex": 160, "agy": 130})
+        self.fx.run("h1", "r2", 90, {"claude": 100, "codex": 160, "agy": 130,
+                                     "copilot": None})  # fmt: skip
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("wait replay (codex): 1 of 2 pairs analysed", out)
+        self.assertIn("not analysed: diff finish not recorded 1", out)
+        self.assertIn(
+            "last finisher changed in 1 of 1; reconciliation start, replayed − "
+            "observed: mean -30.0 s, median -30.0 s",
+            out,
+        )
+        observed = out.split("  observed")[1].split("  replayed")[0]
+        replayed = out.split("  replayed")[1].split("timeout waits")[0]
+        self.assertRegex(
+            observed, r"codex\s+1\s+1\s+100\.0%\s+1\s+30\.0\s+30\.0\s+30\.0"
+        )
+        self.assertRegex(observed, r"agy\s+1\s+0\s+0\.0%\s+0\s+—\s+—\s+0\.0")
+        self.assertRegex(replayed, r"agy\s+1\s+1\s+100\.0%\s+1\s+20\.0\s+20\.0\s+20\.0")
+        self.assertRegex(replayed, r"codex\s+1\s+0\s+0\.0%\s+0\s+—\s+—\s+0\.0")
+        self.assertNotIn("copilot", observed)
+        self.assertIn("runs in the observed table: 1 of 1;", out)
+        self.assertIn("timeout waits, observed: none", out)
+        self.assertIn("run rows: 2 from 1 ledger file(s)", out)
+
+    def test_replay_waits_for_the_target(self):
+        two_reviewer_grading(self.fx)
+        self.fx.run("h1", "r1", 90, {"claude": 100, "codex": 160})
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 5, "agy": 5}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("wait replay", out)
+
+    def test_unreadable_ledger_fails_only_once_the_replay_is_due(self):
+        two_reviewer_grading(self.fx)
+        self.fx.run("h1", "r1", 90, {"claude": 100, "codex": 160})
+        bad = self.root / "bad.jsonl"
+        bad.write_bytes(b"\xff\xfe not utf-8\n")
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", "--ledger", str(bad), targets={"codex": 5, "agy": 5}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("run rows:", out)
+        code, _, err = self.run_stats(
+            "--reviewer", "codex", "--ledger", str(bad), targets={"codex": 1, "agy": 1}
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("ledger:", err)
+
+    def test_timeout_wait_is_counted_apart_from_the_table(self):
+        """r2, by hand: claude 100, codex timed out at 1000, prereqs 90 ->
+        an observed timeout wait, exclusive 1000 - max(90, 100) = 900. codex's
+        repo child ran and ended with its diff child, so codex replays at 1000
+        as `ran`: replayed codex last, gap 900, in the table."""
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex", diff_end=1000.0, repo_end=1000.0)
+        self.fx.run("h1", "r1", 90, {"claude": 100, "codex": 160})
+        self.fx.run("h1", "r2", 90, {"claude": 100, "codex": (1000, "timed-out")})
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("runs in the observed table: 0 of 1;", out)
+        self.assertIn("runs in the replayed table: 1 of 1;", out)
+        self.assertIn(
+            "timeout waits, observed: 1 (codex 1), mean exclusive 900.0 s; "
+            "left out of the table",
+            out,
+        )
+        self.assertIn("timeout waits, replayed: none", out)
+
+    def test_synced_row_without_readiness_is_named(self):
+        two_reviewer_grading(self.fx)
+        self.fx.runs.append({"type": "run", "schema": 1, "run_id": "r1",
+                             "host": "h1", "reviewers": []})  # fmt: skip
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 1, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("wait replay (codex): 0 of 1 pairs analysed", out)
+        self.assertIn("not analysed: no readiness fields 1", out)
+        self.assertIn("the ledger sync does not carry it", out)
+
+
+def stamp_usage(fx: Fixture, gid: str, attempt: str, *counts: Any,
+                recovered: Optional[bool] = None) -> None:  # fmt: skip
+    """Give every grade row of `gid` (only its recovery rows, or only its
+    originals, when `recovered` says) one attempt's usage fields."""
+    for lines in fx.lines.values():
+        for row in lines:
+            if row["type"] != "grade" or row["grading_id"] != gid:
+                continue
+            if recovered is not None and row.get("recovered", False) != recovered:
+                continue
+            row.update(dict(zip(rec.USAGE_FIELDS, counts), usage_attempt=attempt))
+
+
+class GradingUsageTests(Case):
+    def usage(self) -> Dict[Any, Any]:
+        self.fx.write()
+        files = rec.read_trial_files(self.fx.trial)
+        manifests, _ = rec.index_manifests(files.manifests, TV)
+        return rec.grading_usage(files.grades, manifests, TV)
+
+    def test_a_recovery_adds_its_attempt_to_the_original(self):
+        """g1's original rows: grader 9000/1000, matcher 2000/400. A recovery
+        of its base run: grader 500/50, matcher 0/0. Sum 9500/1050, 2000/400;
+        g1 enrolled codex and agy."""
+        two_reviewer_grading(self.fx)
+        stamp_usage(self.fx, "g1", "a1", 9000, 1000, 2000, 400)
+        self.fx.row("h1", "g1", "r1", ["codex", "agy"], "base", None, 1,
+                    status="missing", recovered=True)  # fmt: skip
+        stamp_usage(self.fx, "g1", "a2", 500, 50, 0, 0, recovered=True)
+        self.assertEqual(
+            self.usage()[("h1", "g1")],
+            {"grader_input_tokens": 9500, "grader_output_tokens": 1050,
+             "matcher_input_tokens": 2000, "matcher_output_tokens": 400,
+             "enrolled": 2},
+        )  # fmt: skip
+
+    def test_an_unknown_count_or_a_row_without_the_fields_is_unknown(self):
+        """An attempt whose grader count is null leaves the grader unknown
+        and the matcher known; rows that predate the fields leave every
+        count unknown, never zero."""
+        two_reviewer_grading(self.fx)
+        stamp_usage(self.fx, "g1", "a1", None, None, 2000, 400)
+        got = self.usage()[("h1", "g1")]
+        self.assertIsNone(got["grader_input_tokens"])
+        self.assertEqual(got["matcher_input_tokens"], 2000)
+
+        self.fx.lines["h1"].clear()
+        two_reviewer_grading(self.fx, run_id="r2", gid="g2")
+        self.assertEqual(
+            [k for k, v in self.usage()[("h1", "g2")].items() if v is not None],
+            ["enrolled"],
+        )
+
+
+class CostReportTests(Case):
+    def cost_fixture(self) -> None:
+        """r1 (two_reviewer_grading) carries no timings or usage. r2: both
+        codex children ran, diff 100 s (prep 10, dispatch 80) with usage
+        1000/400/200, repo 160 s (prep 20, dispatch 130) with 3000/1000/300.
+        r3: diff ran with no timing and verified zero usage; repo timed out.
+        By hand, codex: diff timed [100], repo timed [160]; within pair
+        +60 over 1 of 3 pairs. Tokens, diff: 3 terminal, input known 1000
+        and 0 -> 500.0 (partial: 2 of 3); repo: input known 3000 -> 3000.0
+        (partial: 1 of 3). Paired input: r2 only, +2000, total 4000."""
+        two_reviewer_grading(self.fx)
+
+        def usage(i: int, c: int, o: int) -> Dict[str, Any]:
+            return {"usage": "reported", "input_tokens": i,
+                    "cached_input_tokens": c, "output_tokens": o}  # fmt: skip
+
+        self.fx.enroll(
+            "h1", "r2", "codex",
+            diff_data={"elapsed_s": 100.0, "prep_s": 10.0, "dispatch_s": 80.0,
+                       **usage(1000, 400, 200)},
+            repo_data={"elapsed_s": 160.0, "prep_s": 20.0, "dispatch_s": 130.0,
+                       **usage(3000, 1000, 300)},
+        )  # fmt: skip
+        self.fx.enroll(
+            "h1", "r3", "codex", repo="timed-out",
+            diff_data={"usage": "zero", "input_tokens": 0,
+                       "cached_input_tokens": 0, "output_tokens": 0},
+            repo_data={"elapsed_s": 900.0},
+        )  # fmt: skip
+
+    def test_cost_section_at_target(self):
+        """Live time, by hand: r1 300 s, r2 120 s, r3 unstamped; over [120,
+        300] the median is the 1st, p90 the ceil(1.8) = 2nd. Grading usage:
+        g1 (codex and agy enrolled) grader 9000/1000, matcher 2000/400, so
+        r1's codex pair is charged half of each; r2 and r3 have no grading."""
+        self.cost_fixture()
+        self.fx.run("h1", "r1", 0, {}, invoked_at=1000, reconciled_at=1300)
+        self.fx.run("h1", "r2", 0, {}, invoked_at=0, reconciled_at=120)
+        self.fx.run("h1", "r3", 0, {})
+        stamp_usage(self.fx, "g1", "a1", 9000, 1000, 2000, 400)
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 3, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("elapsed (codex):", out)
+        self.assertRegex(
+            out, r"diff\s+1\s+100\.0\s+100\.0\s+10\.0\s+10\.0\s+80\.0\s+80\.0"
+        )
+        self.assertRegex(
+            out, r"repo\s+1\s+160\.0\s+160\.0\s+20\.0\s+20\.0\s+130\.0\s+130\.0"
+        )
+        self.assertIn(
+            "counted apart, diff: timed out 0, no report 0, missing 2, not terminal 0",
+            out,
+        )
+        self.assertIn(
+            "counted apart, repo: timed out 1, no report 0, missing 1, not terminal 0",
+            out,
+        )
+        self.assertIn(
+            "within pair, repo − diff: 1 of 3 pairs with both children timed; "
+            "median +60.0 s [+60.0, +60.0], p90 +60.0 s",
+            out,
+        )
+        self.assertIn(
+            "live co-review, invocation to first reconciled report: 2 of 3 runs "
+            "stamped; median 120.0 s, p90 300.0 s; counted apart: run row not "
+            "found 0, not stamped 1",
+            out,
+        )
+        self.assertIn("500.0 (partial: 2 of 3)", out)
+        self.assertIn("3000.0 (partial: 1 of 3)", out)
+        self.assertIn(
+            "input, 1 of 3 pairs with both counts known: repo − diff +2000.0 "
+            "[+2000.0, +2000.0]; reviewer total per pair 4000.0",
+            out,
+        )
+        self.assertIn(
+            "grading usage per pair, apart from the reviewer's: 1 of 3 pairs "
+            "known; input 5500.0, output 700.0 (grader 4500.0/500.0, matcher "
+            "1000.0/200.0)",
+            out,
+        )
+
+    def test_partial_prep_and_dispatch_coverage_is_labelled(self):
+        """r2's repo child ran with an elapsed_s but no prep_s: prep covers 0
+        of its 1 timed child, dispatch 1 of 1. The diff arm is fully covered,
+        so it gets no line."""
+        two_reviewer_grading(self.fx)
+        self.fx.enroll(
+            "h1", "r2", "codex",
+            diff_data={"elapsed_s": 100.0, "prep_s": 10.0, "dispatch_s": 80.0},
+            repo_data={"elapsed_s": 160.0, "dispatch_s": 130.0},
+        )  # fmt: skip
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "partial coverage, repo: prep over 0 of 1 timed, dispatch over 1 of 1",
+            out,
+        )
+        self.assertNotIn("partial coverage, diff", out)
+
+    def test_costs_wait_for_the_target(self):
+        self.cost_fixture()
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 5, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("elapsed (codex)", out)
+        self.assertNotIn("tokens (codex)", out)
+
+
+class UniqueHighTests(Case):
+    def test_unique_high_counts_the_reviewers_own_high_findings(self):
+        """In two_reviewer_grading, base: C high alone, A wrong alone, C+A
+        high together; swap agy: A high alone, C high alone (C is the diff
+        label there); swap codex: C wrong alone, A high alone. codex diff
+        credits C: one high alone (the C+A one is shared) -> 1; codex repo:
+        C wrong -> 0. agy diff: A wrong, C+A shared -> 0; agy repo: A high
+        alone -> 1. The sidecar covers every store pair, with its run."""
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex")
+        got = self.fx.records()
+        self.assertEqual(got["codex"].unique_high["h1/r1/codex"],
+                         {"diff": 1, "repo": 0})  # fmt: skip
+        self.assertEqual(got["agy"].unique_high["h1/r1/agy"],
+                         {"diff": 0, "repo": 1})  # fmt: skip
+        self.assertEqual(got["codex"].unique_high["h1/r2/codex"],
+                         {"diff": 0, "repo": 0})  # fmt: skip
+        self.assertEqual(got["codex"].pair_runs["h1/r2/codex"], ("h1", "r2"))
+        self.assertEqual(set(got["codex"].pair_runs), set(got["codex"].unique_high))
+        for pair in got["codex"].all_pairs:  # the pair dicts keep their form
+            an.pair_from_dict(pair)
+
+
+class SensitivityReportTests(Case):
+    def sensitivity_fixture(self, **second: Any) -> None:
+        """r1 and r2 are two_reviewer_grading reviews of the same PR, repo A:
+        in each codex's diff child holds [high, high] and its repo child
+        [wrong]."""
+        two_reviewer_grading(self.fx)
+        two_reviewer_grading(self.fx, run_id="r2", gid="g2")
+        self.fx.run("h1", "r1", 0, {}, repo="A", pr=5)
+        self.fx.run("h1", "r2", 0, {}, repo="A", **{"pr": 5, **second})
+
+    def test_sensitivity_section_at_target(self):
+        """Both pairs are analysed. diff: 2 assignments, 4 grades (all high),
+        no not-applicable or out-of-scope, 2 per assignment, unique-high 1 + 1
+        = 2 (1 per assignment); repo: 2 grades (2 wrong), unique-high 0. Both
+        pairs are repo A (enrolled mix A 2): diff wrong 0/4, repo wrong 2/2,
+        standardized +100 pp. The PR repeats, so the first-review check keeps
+        r1 alone: diff 0/2, repo 1/1, +100 pp."""
+        self.sensitivity_fixture()
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "sensitivity (codex): secondary outcomes and robustness checks over the "
+            "2 analysed pairs",
+            out,
+        )
+        self.assertRegex(
+            out, r"diff\s+2\s+4\s+0 \(0\.0%\)\s+0 \(0\.0%\)\s+2\.000\s+2\s+1\.000"
+        )
+        self.assertRegex(
+            out, r"repo\s+2\s+2\s+0 \(0\.0%\)\s+0 \(0\.0%\)\s+1\.000\s+0\s+0\.000"
+        )
+        self.assertIn(
+            "findings on stubbed generated paths: not recorded (the grade rows "
+            "carry no generated-path field)",
+            out,
+        )
+        self.assertRegex(out, r"A\s+2\s+4\s+0\s+4\s+0\s+2\s+2\s+0\s+0")
+        self.assertIn("diff 0.0%, repo 100.0%, +100.0 pp [+100.0, +100.0]", out)
+        self.assertIn(
+            "eligible repos (grades in both arms): A; excluded: none; covers 100.0% "
+            "of the enrolled mix; 0 analysed pair(s) with an unknown repo left out",
+            out,
+        )
+        self.assertIn(
+            "first review per PR: kept 1 of 2 analysed pairs; dropped 1 repeat "
+            "review(s); 0 not identifiable by repo and PR, all kept",
+            out,
+        )
+        self.assertIn(
+            "primary, repo − diff, wrong share: +100.0 pp [+100.0, +100.0]", out
+        )
+
+    def test_a_synced_row_without_a_pr_is_not_identifiable(self):
+        """r2's row has no pr (the sync drops it), so neither pair is
+        identifiable and both stay."""
+        two_reviewer_grading(self.fx)
+        two_reviewer_grading(self.fx, run_id="r2", gid="g2")
+        self.fx.run("h1", "r1", 0, {}, repo="A")
+        self.fx.run("h1", "r2", 0, {}, repo="A")
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "kept 2 of 2 analysed pairs; dropped 0 repeat review(s); 2 not "
+            "identifiable by repo and PR, all kept",
+            out,
+        )
+
+    def test_a_run_with_no_row_is_counted_unknown(self):
+        two_reviewer_grading(self.fx)
+        two_reviewer_grading(self.fx, run_id="r2", gid="g2")
+        self.fx.run("h1", "r1", 0, {}, repo="A", pr=5)
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"unknown\s+1\s+2\s+0\s+2\s+0\s+1\s+1\s+0\s+0")
+        self.assertIn("1 analysed pair(s) with an unknown repo left out", out)
+        self.assertNotIn("non-terminal child(ren) among them", out)
+        # A resample of the unknown pair alone has no eligible repo.
+        self.assertIn("+100.0 pp undefined", out)
+
+    def test_sensitivity_waits_for_the_target(self):
+        self.sensitivity_fixture()
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 5, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("sensitivity (codex)", out)
+
+
+class DescriptiveReportTests(Case):
+    def descriptive_fixture(self) -> None:
+        """codex alone, two reviews. r1 graded here (h1), with claude as
+        Reviewer B; r2 graded on h2, whose rows this host does not hold.
+
+        r1 base run, against the live grade the ledger holds:
+          [B] f.py:1 high          live [claude] high   -> same grade
+          [C] f.py:10 high         live [codex] medium  -> differs
+          [C] gen/x.py:3 wrong     live [codex] high    -> omitted path
+          [C] k.py:3 high          live [codex] high    -> same grade
+        r1 swap run (codex): [B] f.py:1 high; [C] f.py:10 high; [C] h.py:1 high.
+        """
+        C, B = LABEL["codex"], "Reviewer B"
+        self.fx.local_hosts = ["h1"]
+        for host, run_id, gid in (("h1", "r1", "g1"), ("h2", "r2", "g2")):
+            self.fx.enroll(host, run_id, "codex")
+            self.fx.manifest(host, gid, run_id, ["codex"], [
+                {"dispatch_index": 0, "packet": "base", "target": None,
+                 "labels": [B, C], "labels_with_findings": [B, C],
+                 "contexts": {B: None, C: "diff"}},
+                {"dispatch_index": 1, "packet": "swap", "target": "codex",
+                 "labels": [B, C], "labels_with_findings": [B, C],
+                 "contexts": {B: None, C: "repo"}},
+            ])  # fmt: skip
+            for packet, index, rows in (
+                ("base", 0, [([B], "f.py", 1, "high", "b-f1", False),
+                             ([C], "f.py", 10, "high", "null deref", False),
+                             ([C], "gen/x.py", 3, "wrong", "gen", True),
+                             ([C], "k.py", 3, "high", "overflow", False)]),
+                ("swap", 1, [([B], "f.py", 1, "high", "b-f1", False),
+                             ([C], "f.py", 10, "high", "null deref here", False),
+                             ([C], "h.py", 1, "high", "leak", False)]),
+            ):  # fmt: skip
+                target = "codex" if packet == "swap" else None
+                for sources, file, line, verdict, issue, omitted in rows:
+                    self.fx.row(host, gid, run_id, ["codex"], packet, target, index,
+                                sources=sources, verdict=verdict, file=file,
+                                line=line, issue=issue, omitted=omitted)  # fmt: skip
+            self.fx.run(host, run_id, 0, {})
+        for sources, file, line, verdict in (
+            (["claude"], "f.py", 1, "high"),
+            (["codex"], "f.py", 10, "medium"),
+            (["codex"], "gen/x.py", 3, "high"),
+            (["codex"], "k.py", 3, "high"),
+        ):
+            self.fx.runs.append({"type": "finding", "run_id": "r1", "host": "h1",
+                                 "sources": sources, "human_corroborated": False,
+                                 "file": file, "line": line, "verdict": verdict,
+                                 "issue": "live"})  # fmt: skip
+        self.fx.record_dir.mkdir()
+        (self.fx.record_dir / "r1.mapping.json").write_text(json.dumps(
+            {B: {"name": "claude", "kind": "agent"}, C: {"name": "codex", "kind": "agent"}}
+        ))  # fmt: skip
+        grade_dir = self.fx.runs_dir / "r1" / "grade"
+        grade_dir.mkdir(parents=True)
+        live = [{"file": "f.py", "line": 1, "issue": "live b-f1", "severity": "high"},
+                {"file": "f.py", "line": 10, "issue": "live deref", "severity": "medium"},
+                {"file": "k.py", "line": 3, "issue": "live overflow", "severity": "high"},
+                {"file": "gen/x.py", "line": 3, "issue": "live gen", "severity": "high"}]  # fmt: skip
+        (grade_dir / "live-findings.json").write_text(json.dumps(live))
+        # The call grade.match made for codex: a = its repo highs with a
+        # same-file candidate (f.py:10); b = the live report and the base
+        # verdicts naming C that share f.py. It matched the repo high to the
+        # live entry and to the diff instance's f.py:10 high.
+        call = {"grading_id": "g1", "call": 1, "purpose": "live:codex",
+                "input": {"a": [{"id": 0, "file": "f.py", "line": 10,
+                                 "issue": "null deref here"}],
+                          "b": [{"id": 0, "file": "f.py", "line": 1, "issue": "live b-f1"},
+                                {"id": 1, "file": "f.py", "line": 10, "issue": "live deref"},
+                                {"id": 2, "file": "f.py", "line": 10, "issue": "null deref"}]},
+                "output": '{"pairs": [[0, 1], [0, 2]]}'}  # fmt: skip
+        (grade_dir / "matcher.jsonl").write_text(json.dumps(call) + "\n")
+
+    def test_descriptive_section_at_target(self):
+        """Grader noise over r1 (r2 is h2's): compared f.py:1, f.py:10, k.py:3
+        = 3, same grade f.py:1 and k.py:3 = 2 (66.7%); gen/x.py:3 cites an
+        omitted path, left out; live medium -> base high once. Overlap over
+        the 2 analysed pairs, r1 compared: diff highs f.py:10, k.py:3; repo
+        highs f.py:10, h.py:1; the record pairs f.py:10 with f.py:10, so 1
+        issue both, k.py:3 diff only, h.py:1 repo only. r2 is not covered."""
+        self.descriptive_fixture()
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        for line in (
+            "descriptive (codex): grader noise and high-finding overlap; neither "
+            "changes a grade",
+            "grader noise (harness difference plus noise): live grade versus "
+            "base-run grade of the same finding (sources and location)",
+            "gradings: 1 covered on this host; not covered: not in this host's "
+            "rows file 1; base packet not the live input: 0, left out",
+            "same grade: 2 of 3 matched findings (66.7%)",
+            "left out: 1 citing an omitted path, 0 human-only, 0 with an unmapped "
+            "label, 0 sharing an identity; live findings left out: 0 with an "
+            "unmapped source, 0 sharing an identity; unpartnered: 0 base-only, "
+            "0 live-only",
+            "different grade (live -> base): medium -> high 1",
+            "overlap of high findings over the 2 analysed pairs (the grading's "
+            "recorded matcher calls, replayed):",
+            "compared: 1 pair(s) (2 diff highs, 2 repo highs); not compared: "
+            "none; not covered: not in this host's rows file 1",
+            "issues found by both instances: 1; by the diff instance only: 1; by "
+            "the repo instance only: 1",
+        ):
+            self.assertIn(line, out)
+
+    def test_without_the_mapping_only_enrolled_labels_are_known(self):
+        """With r1's mapping gone, Reviewer B (claude) is unmapped: f.py:1
+        leaves the comparison, so 1 of 2 (50.0%)."""
+        self.descriptive_fixture()
+        (self.fx.record_dir / "r1.mapping.json").unlink()
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn("same grade: 1 of 2 matched findings (50.0%)", out)
+        self.assertIn("0 human-only, 1 with an unmapped label", out)
+        # The live claude finding at f.py:1 has no mapped source left.
+        self.assertIn("live findings left out: 1 with an unmapped source", out)
+        self.assertIn("unpartnered: 0 base-only, 0 live-only", out)
+
+    def test_base_packet_not_the_live_input_is_left_out(self):
+        """r1's rows say its base packet was not the live input: the one
+        covered grading is left out whole, so nothing is compared."""
+        self.descriptive_fixture()
+        for row in self.fx.local:
+            row["base_matches_live"] = False
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn("base packet not the live input: 1, left out", out)
+        self.assertIn("same grade: 0 of 0 matched findings", out)
+
+    def test_live_run_absent_or_synced_is_not_covered(self):
+        """r1's ledger rows without a file (a synced copy), then with no run
+        row at all: r1 joins r2 as not covered, under its own reason."""
+        self.descriptive_fixture()
+        for row in self.fx.runs:
+            if row.get("type") == "finding":
+                row.pop("file")
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "gradings: 0 covered on this host; not covered: ledger rows carry no "
+            "location (a synced copy) 1, not in this host's rows file 1",
+            out,
+        )
+        self.fx.runs[:] = [r for r in self.fx.runs
+                           if (r.get("host"), r.get("run_id")) != ("h1", "r1")]  # fmt: skip
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "not covered: live run not in the ledger 1, not in this host's rows file 1",
+            out,
+        )
+
+    def test_a_diff_arm_without_output_is_not_compared(self):
+        """r1's rows list codex's label in diff_no_output: its pair has no
+        diff instance to compare, so overlap compares nothing."""
+        self.descriptive_fixture()
+        for row in self.fx.local:
+            row["diff_no_output"] = [LABEL["codex"]]
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "compared: 0 pair(s) (0 diff highs, 0 repo highs); not compared: an "
+            "arm has no graded output 1; not covered: not in this host's rows "
+            "file 1",
+            out,
+        )
+
+    def test_descriptive_waits_for_the_target(self):
+        self.descriptive_fixture()
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 5})
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("descriptive (codex)", out)
+
+
+class SafetyLookTests(Case):
+    def fifty(self, repo_failures: int, last_terminal: bool = True) -> None:
+        """50 codex pairs, each graded alone on its own run. The first
+        `repo_failures` get a graded no-input swap (the repo child left no
+        output), so their repo child fails from the rows, not the store."""
+        C = LABEL["codex"]
+        for i in range(50):
+            run_id = f"r{i:02d}"
+            gid = f"g{i:02d}"
+            repo = "ran" if (last_terminal or i < 49) else "launched"
+            self.fx.enroll("h1", run_id, "codex", repo=repo)
+            runs = [{"dispatch_index": 0, "packet": "base", "target": None,
+                     "labels": [C], "labels_with_findings": [], "contexts": {C: "diff"}}]  # fmt: skip
+            if i >= repo_failures:
+                runs.append({"dispatch_index": 1, "packet": "swap", "target": "codex",
+                             "labels": [C], "labels_with_findings": [],
+                             "contexts": {C: "repo"}})  # fmt: skip
+            self.fx.manifest("h1", gid, run_id, ["codex"], runs)
+            self.fx.row("h1", gid, run_id, ["codex"], "base", None, 0)
+            if i >= repo_failures:
+                self.fx.row("h1", gid, run_id, ["codex"], "swap", "codex", 1)
+            else:
+                self.fx.row("h1", gid, run_id, ["codex"], "swap", "codex", None,
+                            status="no-input")  # fmt: skip
+
+    def test_refuses_until_all_fifty_pairs_are_terminal(self):
+        self.fifty(repo_failures=6, last_terminal=False)
+        code, out, _ = self.run_stats("--reviewer", "codex", "--safety-look")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "refused: 50 of the first 50 pairs enrolled, 1 of their children non-terminal",
+            out,
+        )
+        self.assertNotIn("verdict", out)
+
+    def test_refuses_with_fewer_than_fifty_pairs(self):
+        two_reviewer_grading(self.fx)
+        code, out, _ = self.run_stats("--reviewer", "codex", "--safety-look")
+        self.assertEqual(code, 1)
+        self.assertIn("refused: 1 of the first 50 pairs enrolled", out)
+
+    def test_pause_when_repo_exceeds_diff_by_more_than_ten_points(self):
+        self.fifty(repo_failures=6)  # 6/50 = 12 points over diff's 0
+        code, out, _ = self.run_stats("--reviewer", "codex", "--safety-look")
+        self.assertEqual(code, 0, out)
+        self.assertIn("repo failures 6 (12.0%)", out)
+        self.assertIn("verdict: pause", out)
+
+    def test_exactly_ten_points_continues(self):
+        self.fifty(repo_failures=5)
+        code, out, _ = self.run_stats("--reviewer", "codex", "--safety-look")
+        self.assertEqual(code, 0, out)
+        self.assertIn("verdict: continue", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

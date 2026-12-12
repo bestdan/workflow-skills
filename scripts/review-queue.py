@@ -149,9 +149,10 @@ def tier_of(repo, pr, base, policies):
         policy = policies[base]
         if isinstance(policy, ReadError):
             raise policy
+        land.add_registry_texts(repo, base, data["headRefOid"], files, policy)
     except ReadError as exc:
         return "unknown", [f"tier not computed: {exc}"]
-    verdict, reasons, _ = land.tier(data, files, policy, "on")
+    verdict, reasons, _, _ = land.tier(data, files, policy, "on")
     return verdict, reasons
 
 
