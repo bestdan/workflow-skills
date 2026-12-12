@@ -38,7 +38,11 @@ Run them in order; the first failure drops the item.
 2. **Already tracked?** Search the active tracker and open PRs (step 3). A
    match fails the item as a duplicate; if the match lacks something you saw,
    add one comment to it instead of filing, and list it as a `Commented:` line
-   in step 5.
+   in step 5. Two handlers hold the addition for the owner instead, as a
+   `Held for your call:` line: on `jira` (`comment on <key> — <what to add>`),
+   because a comment notifies people as a filing does, and on `repo-pr`
+   (`add to <task path> — <what to add>`), which has no way to comment on a
+   task file. A match that is an open PR still takes the comment.
 3. **Worth more than it costs?** Count the cost of vetting, filing, triaging,
    doing and reviewing it, not just the benefit. A small benefit that costs an
    owner review round fails.
@@ -56,8 +60,9 @@ describes (if the path does not resolve, Glob
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler
 ```
 
-Exit `3` or `4` → relay its stderr and treat test 2 as unanswered: the item
-cannot pass, so report it as held, not filed. Otherwise search that tracker,
+Any non-zero exit → relay its stderr and treat test 2 as unanswered: the item
+cannot pass, so list it as `Held for your call: <item> — <the error>`, not
+filed. Otherwise search that tracker,
 never GitHub by assumption, with the per-handler query in
 [`references/tracker-search.md`](references/tracker-search.md). Use two or three
 distinctive terms from the item, not its full title.
@@ -84,12 +89,12 @@ automation that closing it does not undo.
 Then, per item:
 
 - **Consultant says file, at 70% confidence or higher, and the handler is
-  `jira`** → do not file: list it as `held for your call: <item> —
+  `jira`** → do not file: list it as `Held for your call: <item> —
   <justification>` in step 5.
 - **Consultant says file, at 70% confidence or higher, on any other handler** →
   file it with `/add-task`, without asking the owner. Its agreement stands in for
-  `/add-task`'s confirmations: show the step-5 draft without waiting, and take
-  your own step-4 size estimate (1, 2, 3 or 5) without asking. File at
+  `/add-task`'s confirmations: show `/add-task`'s step-5 draft without waiting, and
+  take your own estimate for `/add-task`'s step-4 size (1, 2, 3 or 5) without asking. File at
   `status: new`, priority `low` unless the justification says otherwise, and
   put the test-1 justification in the task's Context. An estimate above 5, a
   failed dependency check, and any prompt the handler itself requires still go
@@ -98,7 +103,7 @@ Then, per item:
   consultant's crux as the reason line.
 
 If `agent-guidance:consult` is not installed, do not file: list each survivor
-as `held for your call: <item> — <justification>` in step 5 instead.
+as `Held for your call: <item> — <justification>` in step 5 instead.
 
 ## 5. Reconcile at a concrete event
 
