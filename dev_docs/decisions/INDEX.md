@@ -10,6 +10,7 @@
 | 2026-11-12 | [Preview draws mermaid fences inside a sandboxed iframe](2026-11-12-local-review-mermaid-in-a-sandboxed-frame.md)                                                  |
 | 2026-11-10 | [The merge audit labels a bypass by its actor](2026-11-10-audit-labels-a-bypass-by-its-actor.md)                                                                   |
 | 2026-11-06 | [`_secret_resolve.py` reads the config pointer and resolver itself, not only through the agent's bridge](2026-11-06-auth-key-helper-reads-config-rungs.md)         |
+| 2026-10-02 | [Decision models are one interface with interchangeable backends](2026-10-02-decision-models-are-one-interface.md)                                                 |
 | 2026-09-24 | [`assess-task` stays a subagent: the typed profile is not adopted](2026-09-24-assess-task-stays-a-subagent.md)                                                     |
 | 2026-09-22 | [The eval suite's failures are not all routing failures](2026-09-22-eval-failures-are-not-all-routing.md)                                                          |
 | 2026-09-21 | [`label`'s derivation table is not pure code, and one cell can never be](2026-09-21-label-table-is-not-pure-code/)                                                 |
