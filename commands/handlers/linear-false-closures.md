@@ -1,3 +1,9 @@
+---
+description: Handler procedure read by its dispatching command; not run directly.
+disable-model-invocation: true
+user-invocable: false
+---
+
 # Linear handler — /find-false-closures flow
 
 Invoked from `/find-false-closures` when `handler: linear` is configured, and
@@ -101,7 +107,7 @@ bodies, windowed by an `is:merged` search) and `mcp__github__list_pull_requests`
 file, but the join is one call:
 
 ```bash
-python3 commands/handlers/assets/linear-false-closures.py \
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-false-closures.py" \
   --from-mcp-json search.json list.json \
   --complete-since 2026-08-08T00:00:00Z \
   --prs-file merged_prs.json   # or --prs-file - to print instead of write
@@ -141,7 +147,7 @@ match — is a JSON **object**, not a bare list:
     {
       "number": 472,
       "headRefName": "alex/pre-645-...",
-      "url": "https://github.com/bestdan/workflow-skills/pull/472",
+      "url": "https://github.com/<owner>/<name>/pull/472",
       "title": "...",
       "body": "...",
       "mergedAt": "2026-09-05T01:22:11Z"
@@ -283,23 +289,23 @@ resolve).
 
 ```bash
 # Dry run (lists false closures, changes nothing):
-python3 commands/handlers/assets/linear-false-closures.py --project <uuid> --repo owner/name
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-false-closures.py" --project <uuid> --repo owner/name
 
 # Only issues completed in the last 48h (48h / 2d / ISO / -P2D):
-python3 commands/handlers/assets/linear-false-closures.py --project <uuid> --repo owner/name --since 48h
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-false-closures.py" --project <uuid> --repo owner/name --since 48h
 
 # Restore false closures to their team's Todo state:
-python3 commands/handlers/assets/linear-false-closures.py --project <uuid> --repo owner/name --apply
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-false-closures.py" --project <uuid> --repo owner/name --apply
 
 # Restore only specific flagged ids (must be among those detected):
-python3 commands/handlers/assets/linear-false-closures.py --project <uuid> --repo owner/name --apply --only PRE-1,PRE-2
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-false-closures.py" --project <uuid> --repo owner/name --apply --only PRE-1,PRE-2
 
 # Cloud routine (no gh): pass a pre-fetched merged-PR list instead of --repo.
-python3 commands/handlers/assets/linear-false-closures.py --project <uuid> --prs-file merged_prs.json
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-false-closures.py" --project <uuid> --prs-file merged_prs.json
 
 # Build that merged-PR list from two saved MCP captures instead of by hand
 # (no --project here -- this mode only builds the file, it doesn't detect):
-python3 commands/handlers/assets/linear-false-closures.py \
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-false-closures.py" \
   --from-mcp-json search.json list.json --complete-since 2026-08-08T00:00:00Z \
   --prs-file merged_prs.json
 ```

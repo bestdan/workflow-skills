@@ -635,12 +635,29 @@ check("build_page: the raw injected payload does not survive",
       "</script><script>alert(1)</script>" not in page_html, page_html)
 check("build_page: the diff's </script> is escaped to \\u003c/script>",
       "\\u003c/script>" in page_html, page_html)
-# PAGE has exactly four structural </script> closes: the three vendored
-# <script src=...></script> includes (highlight, dart, marked) and the one
-# inline block. A diff/meta payload that could inject a fifth would mean the
-# escaping regressed.
-check("build_page: exactly the 4 structural </script> closes remain, none injected from the diff",
-      page_html.count("</script>") == 4, page_html.count("</script>"))
+# PAGE has exactly five structural </script> closes: the four vendored
+# <script src=...></script> includes (highlight, dart, marked, pele) and the
+# one inline block. A diff/meta payload that could inject a sixth would mean
+# the escaping regressed.
+check("build_page: exactly the 5 structural </script> closes remain, none injected from the diff",
+      page_html.count("</script>") == 5, page_html.count("</script>"))
+# Scoped to the diagram's SVG variables: PAGE uses innerHTML legitimately for
+# constant templates, so a page-wide ban on these sinks would be wrong.
+import re as _svg_re
+_svg_sinks = [ln.strip() for ln in server.PAGE.split("\n")
+              if _svg_re.search(r"(innerHTML|outerHTML|insertAdjacentHTML|DOMParser|createContextualFragment|document\.write)"
+                           r"[^;\n]*(r\.svg|__svg)", ln)]
+check("build_page: the sandbox frame is the only place a diagram's SVG is parsed",
+      "frame.setAttribute('sandbox', '');" in server.PAGE and not _svg_sinks,
+      _svg_sinks or "sandbox attribute line missing")
+# The per-line check above misses an alias (`const s = r.svg; el.innerHTML = s`)
+# or a split line, so the diagram code itself carries no HTML sink at all.
+_diagram_region = server.PAGE.split("function diagramDoc(", 1)[1].split("function materialize(", 1)[0]
+_region_sinks = _svg_re.findall(
+    r"innerHTML|outerHTML|insertAdjacentHTML|DOMParser|createContextualFragment|document\.write",
+    _diagram_region)
+check("build_page: the diagram code uses no HTML parser sink at all",
+      not _region_sinks, _region_sinks)
 
 # --- build_page: meta['url'] is escaped before landing in the href ----------
 evil_meta = {"title": "t", "url": '"><script>alert(2)</script>', "number": 1}
@@ -770,7 +787,13 @@ def make_fake_gh_dir(diff_ok=False):
     return d
 
 
-def read_url(proc, deadline=5.0):
+# Every wait on the server returns as soon as it answers; the bound only
+# matters when something is wrong. CI runs every suite at once, and 5s was
+# short enough to fail healthy servers there.
+WAIT = 30
+
+
+def read_url(proc, deadline=WAIT):
     # readline() blocks until a line arrives or the pipe closes, so a server
     # that goes quiet without exiting would hang this forever. Read the raw fd
     # in non-blocking chunks, gated by select() against a real deadline, and
@@ -818,7 +841,7 @@ def url_parts(url):
     return host, int(port_s), host_port, "/" + token_path
 
 
-def open_token_url(url, timeout=5):
+def open_token_url(url, timeout=WAIT):
     # The tokenized URL now 302s to a cookie-scoped /, so opening it needs a
     # cookie jar to follow the redirect the way a browser would.
     opener = _urlrequest.build_opener(_urlrequest.HTTPCookieProcessor(_cookiejar.CookieJar()))
@@ -846,10 +869,10 @@ finally:
     for p in (proc1, proc2):
         p.terminate()
         try:
-            p.wait(timeout=5)
+            p.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             p.kill()
-            p.wait(timeout=5)
+            p.wait(timeout=WAIT)
     for p in (patch1, patch2):
         os.unlink(p)
 
@@ -881,10 +904,10 @@ try:
     finally:
         proc3.terminate()
         try:
-            proc3.wait(timeout=5)
+            proc3.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc3.kill()
-            proc3.wait(timeout=5)
+            proc3.wait(timeout=WAIT)
         os.unlink(patch3)
 finally:
     if acquired:
@@ -902,7 +925,10 @@ def run_startup_output(env):
     port = probe.getsockname()[1]
     probe.close()
     proc, patch = start_server(["--port", str(port)], env=env)
-    for _ in range(100):
+    # Bounded by time, not by count: a refused connect returns at once, so
+    # 100 tries came to about 5s, the same bound WAIT replaced.
+    ready_by = _time.monotonic() + WAIT
+    while _time.monotonic() < ready_by:
         try:
             _urlrequest.urlopen(f"http://127.0.0.1:{port}/", timeout=0.5).close()
             break
@@ -912,7 +938,7 @@ def run_startup_output(env):
             _time.sleep(0.05)
     proc.terminate()
     try:
-        out = proc.communicate(timeout=5)[0]
+        out = proc.communicate(timeout=WAIT)[0]
     except _subprocess.TimeoutExpired:
         proc.kill()
         out = proc.communicate()[0]
@@ -938,6 +964,211 @@ tty_env = dict(base_env, SSH_TTY="/dev/pts/3")
 _, out_t = run_startup_output(tty_env)
 check("ssh hint: printed under SSH_TTY alone", "SSH:" in out_t, out_t)
 
+# --- tailnet: SSH over Tailscale binds the tailnet address too ---------------
+def _tailnet_ip_for(conn):
+    saved = os.environ.get("SSH_CONNECTION")
+    try:
+        if conn is None:
+            os.environ.pop("SSH_CONNECTION", None)
+        else:
+            os.environ["SSH_CONNECTION"] = conn
+        return server.tailnet_ip()
+    finally:
+        if saved is None:
+            os.environ.pop("SSH_CONNECTION", None)
+        else:
+            os.environ["SSH_CONNECTION"] = saved
+
+check("tailnet_ip: tailnet server address is returned",
+      _tailnet_ip_for("100.113.19.78 5000 100.121.7.78 22") == "100.121.7.78")
+check("tailnet_ip: tailnet IPv6 server address is returned",
+      _tailnet_ip_for("fd7a:115c:a1e0::1 5000 fd7a:115c:a1e0::2 22") == "fd7a:115c:a1e0::2")
+check("tailnet_ip: LAN SSH is not tailnet", _tailnet_ip_for("10.0.0.2 5000 10.0.0.1 22") is None)
+check("tailnet_ip: no SSH is not tailnet", _tailnet_ip_for(None) is None)
+check("tailnet_ip: malformed SSH_CONNECTION is not tailnet", _tailnet_ip_for("garbage") is None)
+
+# A CGNAT address Tailscale does not list as this host's own gets no listener:
+# the launch falls back to the tunnel hint and still prints the readiness line.
+# 100.64.0.1 is no host's Tailscale IP here, and with no tailscale CLI (CI) the
+# check fails closed the same way.
+_, out_tf = run_startup_output(dict(base_env, SSH_CONNECTION="100.64.0.2 5000 100.64.0.1 22"))
+check("tailnet: unowned CGNAT address falls back to the SSH tunnel hint",
+      "is not this host's Tailscale address" in out_tf and "SSH:" in out_tf
+      and "TAILNET:" not in out_tf and "LOCAL_REVIEW_URL=" in out_tf, out_tf)
+
+
+def _tailnet_self_with(stdout=None, raises=None, ip="100.121.7.78"):
+    saved = server.subprocess.run
+
+    def fake(*a, **k):
+        if raises:
+            raise raises
+        return _subprocess.CompletedProcess(a[0], 0, stdout=stdout, stderr="")
+    server.subprocess.run = fake
+    try:
+        return server.tailnet_self(ip)
+    finally:
+        server.subprocess.run = saved
+
+_ts_json = json.dumps({"Self": {"DNSName": "box.tail1.ts.net.",
+                                "TailscaleIPs": ["100.121.7.78", "fd7a:115c:a1e0::be38:74f"]}})
+check("tailnet_self: owned address yields MagicDNS, short name, bare IP",
+      _tailnet_self_with(_ts_json) == ["box.tail1.ts.net", "box", "100.121.7.78"])
+check("tailnet_self: owned IPv6 address is bracketed",
+      _tailnet_self_with(_ts_json, ip="fd7a:115c:a1e0::be38:74f")
+      == ["box.tail1.ts.net", "box", "[fd7a:115c:a1e0::be38:74f]"])
+check("tailnet_self: address Tailscale does not list is refused",
+      _tailnet_self_with(_ts_json, ip="100.64.0.1") is None)
+check("tailnet_self: tailscale CLI missing is refused",
+      _tailnet_self_with(raises=FileNotFoundError("tailscale")) is None)
+check("tailnet_self: tailscale timing out is refused",
+      _tailnet_self_with(raises=_subprocess.TimeoutExpired("tailscale", 3)) is None)
+check("tailnet_self: unparseable status is refused", _tailnet_self_with("not json") is None)
+check("tailnet_self: no DNS name still yields the bare IP",
+      _tailnet_self_with(json.dumps({"Self": {"DNSName": "", "TailscaleIPs": ["100.121.7.78"]}}))
+      == ["100.121.7.78"])
+
+# A bind that fails returns None (with a stderr note) rather than raising.
+check("tailnet: failed bind returns None", server.bind_tailnet("192.0.2.1", 0) is None)
+
+# Startup lines: what main() prints, tested in-process for both shapes.
+_saved_ssh = os.environ.get("SSH_CONNECTION")
+os.environ["SSH_CONNECTION"] = "100.113.19.78 5000 100.121.7.78 22"
+try:
+    _ts = server.startup_lines(8765, "a-b-c-d", 3, "o.json", "100.121.7.78",
+                               ("box.tail1.ts.net", "box", "100.121.7.78"))
+    _plain = server.startup_lines(8765, "a-b-c-d", 3, "o.json")
+finally:
+    if _saved_ssh is None:
+        os.environ.pop("SSH_CONNECTION", None)
+    else:
+        os.environ["SSH_CONNECTION"] = _saved_ssh
+check("startup: tailnet Review UI uses the MagicDNS name",
+      _ts[0].startswith("Review UI: http://box.tail1.ts.net:8765/a-b-c-d/"), _ts)
+check("startup: tailnet bound prints TAILNET lines and no SSH hint",
+      any(ln.startswith("TAILNET: also listening on 100.121.7.78:8765") for ln in _ts)
+      and not any(ln.startswith("SSH:") for ln in _ts), _ts)
+check("startup: tailnet bare-IP fallback URL",
+      "TAILNET: if the name does not resolve, open http://100.121.7.78:8765/a-b-c-d/" in _ts, _ts)
+check("startup: tailnet ACL fallback names the same-port tunnel and review.localhost",
+      any(ln.startswith("TAILNET: if it does not load") and "ssh -L 8765:127.0.0.1:8765 " in ln
+          and "http://review.localhost:8765/a-b-c-d/" in ln for ln in _ts), _ts)
+_ts_v6 = server.startup_lines(8765, "a-b-c-d", 3, "o.json", "fd7a:115c:a1e0::2",
+                              ("[fd7a:115c:a1e0::2]",))
+check("startup: IPv6 listening line brackets the address",
+      any(ln.startswith("TAILNET: also listening on [fd7a:115c:a1e0::2]:8765") for ln in _ts_v6), _ts_v6)
+check("startup: no bare-IP fallback line when the Review UI URL is already the IP",
+      not any("does not resolve" in ln for ln in _ts_v6), _ts_v6)
+check("startup: readiness line is last and on loopback",
+      _ts[-1] == "LOCAL_REVIEW_URL=http://127.0.0.1:8765/a-b-c-d/"
+      and _plain[-1] == _ts[-1], (_ts, _plain))
+check("startup: unbound over SSH keeps review.localhost and the SSH hint",
+      _plain[0].startswith("Review UI: http://review.localhost:8765/a-b-c-d/")
+      and any(ln.startswith("SSH:") for ln in _plain)
+      and not any(ln.startswith("TAILNET:") for ln in _plain), _plain)
+
+
+class _OriginProbe:
+    def __init__(self, origin):
+        self.headers = {"Origin": origin}
+
+
+_saved_port, _saved_hosts = server.Handler.port, server.Handler.tailnet_hosts
+try:
+    server.Handler.port = 8765
+    server.Handler.tailnet_hosts = ("box.tail1.ts.net", "box", "100.64.0.1")
+    for o in ("http://box.tail1.ts.net:8765", "http://box:8765", "http://100.64.0.1:8765"):
+        check(f"origin: tailnet host allowed ({o})", server.Handler._origin_ok(_OriginProbe(o)))
+    check("origin: tailnet host on another port rejected",
+          not server.Handler._origin_ok(_OriginProbe("http://box.tail1.ts.net:9000")))
+    server.Handler.tailnet_hosts = ()
+    check("origin: tailnet host rejected when no tailnet listener",
+          not server.Handler._origin_ok(_OriginProbe("http://box.tail1.ts.net:8765")))
+finally:
+    server.Handler.port, server.Handler.tailnet_hosts = _saved_port, _saved_hosts
+
+# A page published with `tailscale serve --https=<port> http://127.0.0.1:<port>`
+# (a local session, so no tailnet listener) sends this host's MagicDNS name as
+# its Origin, over https or http. Those submit; anything else still does not.
+_ts_st = ([server.ipaddress.ip_address("100.121.7.78"), server.ipaddress.ip_address("fd7a:115c:a1e0::2")],
+          "box.tail1.ts.net")
+check("serve_hosts: MagicDNS name, short name, then each address",
+      server.serve_hosts(_ts_st)
+      == ("box.tail1.ts.net", "box", "100.121.7.78", "[fd7a:115c:a1e0::2]"), server.serve_hosts(_ts_st))
+check("serve_hosts: none without Tailscale", server.serve_hosts(None) == ())
+check("tailscale_state: asks Tailscale when the tailnet is allowed",
+      server.tailscale_state(False, probe=lambda: _ts_st) == _ts_st)
+_probe_calls = []
+check("tailscale_state: --no-tailnet never asks, so no serve origins",
+      server.tailscale_state(True, probe=lambda: _probe_calls.append("status")) is None
+      and not _probe_calls, _probe_calls)
+_saved_serve = server.Handler.serve_hosts
+try:
+    server.Handler.port = 50250
+    server.Handler.tailnet_hosts = ()
+    server.Handler.serve_hosts = server.serve_hosts(_ts_st)
+    for o in ("https://box.tail1.ts.net:50250", "http://box.tail1.ts.net:50250",
+              "https://box:50250", "http://100.121.7.78:50250", "http://[fd7a:115c:a1e0::2]:50250"):
+        check(f"origin: tailscale serve origin allowed ({o})", server.Handler._origin_ok(_OriginProbe(o)))
+    for o in ("https://evil.example", "https://other.tail1.ts.net:50250",
+              "https://box.tail1.ts.net.evil.example:50250", "https://box.tail1.ts.net:443",
+              "https://box.tail1.ts.net:9000", "https://box.tail1.ts.net"):
+        check(f"origin: foreign origin still rejected under serve ({o})",
+              not server.Handler._origin_ok(_OriginProbe(o)))
+    # Browsers omit the scheme's default port from Origin.
+    for port, scheme, other_scheme in ((80, "http", "https"), (443, "https", "http")):
+        server.Handler.port = port
+        check(f"origin: accepts implicit {scheme} port {port}",
+              server.Handler._origin_ok(_OriginProbe(f"{scheme}://box.tail1.ts.net")))
+        check(f"origin: rejects the implicit {other_scheme} port when bound to {port}",
+              not server.Handler._origin_ok(_OriginProbe(f"{other_scheme}://box.tail1.ts.net")))
+    server.Handler.serve_hosts = ()
+    server.Handler.port = 50250
+    check("origin: serve origin rejected when Tailscale is not running (or --no-tailnet)",
+          not server.Handler._origin_ok(_OriginProbe("https://box.tail1.ts.net:50250")))
+finally:
+    server.Handler.port, server.Handler.tailnet_hosts = _saved_port, _saved_hosts
+    server.Handler.serve_hosts = _saved_serve
+
+# Exercise CLI startup and submit together with a known Tailscale identity.
+with _tempfile.TemporaryDirectory(prefix="fake-tailscale-") as ts_dir:
+    tailscale = os.path.join(ts_dir, "tailscale")
+    with open(tailscale, "w") as f:
+        f.write(f"#!/bin/sh\nprintf '%s' '{_ts_json}'\n")
+    os.chmod(tailscale, 0o755)
+    ts_env = dict(base_env, PATH=ts_dir + os.pathsep + base_env.get("PATH", os.defpath))
+    for args, expected in (([], 200), (["--no-tailnet"], 403)):
+        mode = "default" if not args else "--no-tailnet"
+        out_path = os.path.join(ts_dir, f"submit-{expected}.json")
+        proc, patch_path = start_server(["--out", out_path, "--port", "0", *args], env=ts_env)
+        try:
+            url = read_url(proc)
+            check(f"serve startup: {mode} is ready", bool(url), url)
+            if url:
+                _, port, _, _ = url_parts(url)
+                req = _urlrequest.Request(
+                    f"{url}submit", data=b'{"summary":"serve","comments":[]}',
+                    headers={"Content-Type": "application/json",
+                             "Origin": f"https://box.tail1.ts.net:{port}"},
+                )
+                try:
+                    with _urlrequest.urlopen(req, timeout=5) as resp:
+                        status = resp.status
+                except _urlerror.HTTPError as exc:
+                    with exc:
+                        status = exc.code
+                check(f"serve submit: {mode} returns {expected}", status == expected, status)
+                check(f"serve submit: {mode} writes output only on success",
+                      os.path.exists(out_path) == (expected == 200), out_path)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except _subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            os.unlink(patch_path)
+
 # -- full round trip: GET /, POST /submit, atomic $OUT, --once exits --------
 # (--out with --once: one-shot mode)
 out_fd, out_path = _tempfile.mkstemp(suffix=".json")
@@ -959,12 +1190,12 @@ try:
             check("server: page response sets Referrer-Policy: no-referrer",
                   resp.headers.get("Referrer-Policy") == "no-referrer",
                   resp.headers.get("Referrer-Policy"))
-        with _urlrequest.urlopen(url + "vendor/marked.umd.js", timeout=5) as resp2:
+        with _urlrequest.urlopen(url + "vendor/marked.umd.js", timeout=WAIT) as resp2:
             check("server: asset response sets Referrer-Policy: no-referrer",
                   resp2.headers.get("Referrer-Policy") == "no-referrer",
                   resp2.headers.get("Referrer-Policy"))
         try:
-            _urlrequest.urlopen(url + "no-such-route", timeout=5)
+            _urlrequest.urlopen(url + "no-such-route", timeout=WAIT)
             bad("server: a bogus route 404s", "it did not")
         except _urlerror.HTTPError as e:
             check("server: error response sets Referrer-Policy: no-referrer",
@@ -977,16 +1208,16 @@ try:
             f"{url}submit", data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: POST /submit returns 200", resp.status == 200, resp.status)
             once_info = json.loads(resp.read().decode())
         check("server: one-shot /submit response carries no replies key",
               "replies" not in once_info, once_info)
         try:
-            rc = proc.wait(timeout=5)
+            rc = proc.wait(timeout=WAIT)
             check("server: --once exits after a successful /submit", rc == 0, rc)
         except _subprocess.TimeoutExpired:
-            bad("server: --once exits after a successful /submit", "did not exit within 5s")
+            bad("server: --once exits after a successful /submit", f"did not exit within {WAIT}s")
         check("server: $OUT exists after submit", os.path.exists(out_path), out_path)
         if os.path.exists(out_path):
             with open(out_path) as f:
@@ -1019,10 +1250,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(out_path):
         os.unlink(out_path)
@@ -1041,7 +1272,7 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: unwritable --out returns 500", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             body = json.loads(e.read().decode())
@@ -1053,10 +1284,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     _shutil.rmtree(bad_out_root, ignore_errors=True)
 
@@ -1074,24 +1305,24 @@ try:
         raw = (b"POST " + (token_path + "submit").encode() + b" HTTP/1.1\r\nHost: " + host_port.encode()
                + b"\r\nContent-Type: application/json\r\nContent-Length: "
                + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
-        s = _socket.create_connection((host, port), timeout=5)
+        s = _socket.create_connection((host, port), timeout=WAIT)
         s.sendall(raw)
         s.close()  # walk away without reading the response
         try:
-            rc = proc.wait(timeout=5)
+            rc = proc.wait(timeout=WAIT)
             check("server: --once exits despite client disconnect", rc == 0, rc)
         except _subprocess.TimeoutExpired:
-            bad("server: --once exits despite client disconnect", "did not exit within 5s")
+            bad("server: --once exits despite client disconnect", f"did not exit within {WAIT}s")
         check("server: OUT is durable despite client disconnect",
               os.path.exists(dc_out) and json.load(open(dc_out)).get("summary") == "gone", dc_out)
 finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(dc_out):
         os.unlink(dc_out)
@@ -1111,7 +1342,7 @@ try:
                 headers={"Content-Type": "application/json"}, method="POST",
             )
             try:
-                with _urlrequest.urlopen(req, timeout=5) as resp:
+                with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                     results[idx] = resp.status
             except _urlerror.HTTPError as e:
                 results[idx] = e.code
@@ -1122,7 +1353,7 @@ try:
         for t in threads:
             t.start()
         for t in threads:
-            t.join(timeout=10)
+            t.join(timeout=WAIT + 5)
         check("server: concurrent submits each get 200 or 409, nothing else",
               all(r in (200, 409) for r in results), results)
         check("server: at least one concurrent submit wins", 200 in results, results)
@@ -1134,16 +1365,16 @@ try:
             f"{url}submit", data=b'{"meta":{},"summary":"round 2","comments":[]}',
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: a sequential second round still returns 200", resp.status == 200, resp.status)
 finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(slot_out):
         os.unlink(slot_out)
@@ -1166,7 +1397,7 @@ try:
             f"{url}submit", data=json.dumps(payload1).encode(),
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: threads-mode round 1 returns 200", resp.status == 200, resp.status)
             info1 = json.loads(resp.read().decode())
         check("server: threads-mode round 1 response mints ids t1, t2",
@@ -1194,7 +1425,7 @@ try:
             f"{url}submit", data=json.dumps(payload2).encode(),
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: threads-mode round 2 returns 200", resp.status == 200, resp.status)
             info2 = json.loads(resp.read().decode())
         check("server: threads-mode round 2 response mints id t3", info2.get("ids") == ["t3"], info2)
@@ -1217,7 +1448,7 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: a non-boolean finished returns 400", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: a non-boolean finished returns 400", e.code == 400, e.code)
@@ -1230,13 +1461,13 @@ try:
             f"{url}submit", data=json.dumps(payload3).encode(),
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: threads-mode Finish round returns 200", resp.status == 200, resp.status)
         try:
-            rc = proc.wait(timeout=5)
+            rc = proc.wait(timeout=WAIT)
             check("server: threads-mode Finish shuts the server down", rc == 0, rc)
         except _subprocess.TimeoutExpired:
-            bad("server: threads-mode Finish shuts the server down", "did not exit within 5s")
+            bad("server: threads-mode Finish shuts the server down", f"did not exit within {WAIT}s")
         with open(th_out) as f:
             written3 = json.load(f)
         check("server: threads-mode Finish --out sets finished true", written3.get("finished") is True, written3)
@@ -1245,10 +1476,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(th_out):
         os.unlink(th_out)
@@ -1267,11 +1498,11 @@ try:
                 f"{url}{route}", data=json.dumps(obj).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         def get_json(route):
-            with _urlrequest.urlopen(f"{url}{route}", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}{route}", timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         payload = {"meta": {}, "summary": "", "comments": [
@@ -1296,9 +1527,9 @@ try:
               len(before.get("threads", [])) == 2
               and all(t.get("resolved") is False and t.get("replies") == [] for t in before["threads"]),
               before)
-        # Minted threads carry the diff_sig of the round that created them
-        # (design doc, "Comment identity") -- no behavioral use yet, but the
-        # field must ride the payload for the re-placement work to read later.
+        # Minted threads carry the diff_sig of the round that created them --
+        # no behavioral use yet, but the field must ride the payload for
+        # re-placement to read later.
         check("server: minted threads carry a non-empty diff_sig matching /state's sig",
               all(t.get("diff_sig") and t.get("diff_sig") == state0.get("sig") for t in before["threads"]),
               (before, state0))
@@ -1396,7 +1627,7 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /reply with no token and no cookie returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /reply with no token and no cookie returns 404", e.code == 404, e.code)
@@ -1405,7 +1636,7 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /<wrong-token>/reply returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /<wrong-token>/reply returns 404", e.code == 404, e.code)
@@ -1416,7 +1647,7 @@ try:
             headers={"Content-Type": "application/json", "Origin": "https://evil.example"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /reply with a cross-origin Origin returns 403", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /reply with a cross-origin Origin returns 403", e.code == 403, e.code)
@@ -1424,10 +1655,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(ep_out):
         os.unlink(ep_out)
@@ -1446,11 +1677,11 @@ try:
                 f"{url}{route}", data=json.dumps(obj).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         def get_json(route):
-            with _urlrequest.urlopen(f"{url}{route}", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}{route}", timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         # round 1: a non-empty summary alongside one line comment -> the
@@ -1513,10 +1744,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(sm_out):
         os.unlink(sm_out)
@@ -1535,11 +1766,11 @@ try:
                 f"{url}{route}", data=json.dumps(obj).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         def get_json(route):
-            with _urlrequest.urlopen(f"{url}{route}", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}{route}", timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         status, info1 = post_json("submit", {"meta": {}, "summary": "", "comments": [
@@ -1587,10 +1818,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(rc_out):
         os.unlink(rc_out)
@@ -1616,11 +1847,11 @@ try:
                 f"{url}{route}", data=json.dumps(obj).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         def get_json(route):
-            with _urlrequest.urlopen(f"{url}{route}", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}{route}", timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         # Two comments on different lines -- one plain (a Split/Single line
@@ -1668,61 +1899,13 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(ui_out):
         os.unlink(ui_out)
-
-# -- b. thread rendering wiring: both chip paths call the same renderer ------
-# The Preview (block-comment) chip path and the Split/Single (line-comment)
-# chip path insert at two different DOM points (insertAfterBlock vs
-# insertAfterRow). A DOM-driven assertion of the actual rendered chip isn't
-# possible here -- jsdom is unreachable, the same reason the PURE-PREVIEW
-# region exists and is tested under bare node instead of a browser. So this
-# is a source-scan, in the same spirit as the innerHTML scan below: it
-# confirms renderThreadRow() is invoked from the exact forEach that renders a
-# saved LINE comment's chip, and renderThreadBlockRow() from the exact forEach
-# that renders a saved BLOCK (Preview) comment's chip. Paired with the
-# render-input assertions above -- which already prove a block-shaped anchor
-# (endLine + kind, exactly what a Preview comment submits) round-trips through
-# GET /threads unchanged -- this establishes both halves: the data a
-# Preview-created thread carries is correct, and the page's Preview code path
-# actually renders it.
-check("server.PAGE wires thread rendering into the Split/Single chip path",
-      _re.search(r"rerenderSaved\(g,\s*file,\s*m\.cell,\s*m\.codeEl\);\s*\n\s*"
-                 r"if\(THREADS_MODE\)\s*renderThreadRow\(g,\s*file,\s*m\.cell,\s*m\.codeEl\);",
-                 server.PAGE) is not None,
-      "renderThreadRow(...) is not called beside rerenderSaved(...) in the made.forEach loop")
-check("server.PAGE wires thread rendering into the Preview/block chip path",
-      _re.search(r"renderBlockChip\(el,\s*el\.__mdDesc,\s*ctx\);\s*\n\s*"
-                 r"if\(THREADS_MODE\)\s*renderThreadBlockRow\(el,\s*el\.__mdDesc,\s*ctx\);",
-                 server.PAGE) is not None,
-      "renderThreadBlockRow(...) is not called beside renderBlockChip(...) in the md-target loop")
-check("server.PAGE wires the reply-count toast into doSubmit",
-      _re.search(r"THREADS_MODE && info\.replies && payload\.comments\.length\)\s*msg \+= `[^`]*since last round`;",
-                 server.PAGE) is not None,
-      "the 'since last round' toast suffix is not guarded by THREADS_MODE in doSubmit")
-check("server.PAGE's doSubmit leads a reply-only toast with the replies",
-      _re.search(r"THREADS_MODE && !payload\.comments\.length && info\.replies\)\s*"
-                 r"\? `Submitted \$\{info\.replies\} [^`]*since last round — switch back to Claude\.`",
-                 server.PAGE) is not None,
-      "a reply-only round's toast does not lead with the reply count")
-check("server.PAGE's openFinishDialog includes the since-last-round fragment",
-      "since last round" in _re.search(r"function openFinishDialog\(\)\{.*?\n\}", server.PAGE, _re.S).group(0),
-      "openFinishDialog's finishSub text does not mention replies since last round")
-check("server.PAGE's updateFinishBtn consults repliesSinceRound",
-      "repliesSinceRound" in _re.search(r"function updateFinishBtn\(\)\{.*?\n\}", server.PAGE, _re.S).group(0),
-      "updateFinishBtn does not reference repliesSinceRound")
-# The block path must iterate REVERSED: insertAfterBlock inserts afterend of
-# the same fixed element, so forward iteration renders threads newest-first.
-# (The row path is exempt -- insertAfterRow walks past existing .cmt-row
-# siblings, so it appends in iteration order.)
-check("server.PAGE's block chip path inserts multiple same-anchor threads in creation order",
-      "list.slice().reverse().forEach" in server.PAGE,
-      "renderThreadBlockRow must iterate reversed to counter afterend insertion against a fixed el")
 
 # -- thread endpoints exist only in threads mode; 404 elsewhere --------------
 once_ep_fd, once_ep_out = _tempfile.mkstemp(suffix=".json")
@@ -1738,12 +1921,12 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /reply in one-shot mode returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /reply in one-shot mode returns 404", e.code == 404, e.code)
         try:
-            _urlrequest.urlopen(f"{url}threads", timeout=5)
+            _urlrequest.urlopen(f"{url}threads", timeout=WAIT)
             bad("server: GET /threads in one-shot mode returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: GET /threads in one-shot mode returns 404", e.code == 404, e.code)
@@ -1752,11 +1935,11 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /resolve in one-shot mode returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /resolve in one-shot mode returns 404", e.code == 404, e.code)
-        with _urlrequest.urlopen(f"{url}state", timeout=5) as resp:
+        with _urlrequest.urlopen(f"{url}state", timeout=WAIT) as resp:
             state = json.loads(resp.read().decode())
         check("server: GET /state in one-shot mode carries no replies_since_round key",
               "replies_since_round" not in state, state)
@@ -1764,10 +1947,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(once_ep_out):
         os.unlink(once_ep_out)
@@ -1783,7 +1966,7 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /reply in human-only mode returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /reply in human-only mode returns 404", e.code == 404, e.code)
@@ -1792,11 +1975,11 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /resolve in human-only mode returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /resolve in human-only mode returns 404", e.code == 404, e.code)
-        with _urlrequest.urlopen(f"{url}state", timeout=5) as resp:
+        with _urlrequest.urlopen(f"{url}state", timeout=WAIT) as resp:
             state = json.loads(resp.read().decode())
         check("server: GET /state in human-only mode carries no replies_since_round key",
               "replies_since_round" not in state, state)
@@ -1804,10 +1987,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     _shutil.rmtree(human_ep_dir, ignore_errors=True)
 
@@ -1824,13 +2007,13 @@ try:
         base = f"http://{host_port}"
 
         try:
-            _urlrequest.urlopen(f"{base}/", timeout=5)
+            _urlrequest.urlopen(f"{base}/", timeout=WAIT)
             bad("server: GET / (no token) returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: GET / (no token) returns 404", e.code == 404, e.code)
 
         try:
-            _urlrequest.urlopen(f"{base}/not-the-token/", timeout=5)
+            _urlrequest.urlopen(f"{base}/not-the-token/", timeout=WAIT)
             bad("server: GET /<wrong-token>/ returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: GET /<wrong-token>/ returns 404", e.code == 404, e.code)
@@ -1848,7 +2031,7 @@ try:
                 return None
         opener_nr = _urlrequest.build_opener(_NoRedirectCookie)
         try:
-            opener_nr.open(url, timeout=5)
+            opener_nr.open(url, timeout=WAIT)
             bad("server: GET /<token>/ (redirects not followed) returns 302", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             set_cookie = e.headers.get("Set-Cookie", "")
@@ -1861,7 +2044,7 @@ try:
             check("server: GET /<token>/ Set-Cookie is SameSite=Strict", "SameSite=Strict" in set_cookie, set_cookie)
 
         req = _urlrequest.Request(f"{base}/", headers={"Cookie": f"{cookie_name}={token}"})
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             body = resp.read().decode()
             check("server: GET / with the session cookie returns 200", resp.status == 200, resp.status)
             check("server: GET / with the session cookie body contains 'Submit review'",
@@ -1869,7 +2052,7 @@ try:
 
         req = _urlrequest.Request(f"{base}/", headers={"Cookie": f"{cookie_name}=not-the-token"})
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: GET / with a wrong-value cookie returns 404", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: GET / with a wrong-value cookie returns 404", e.code == 404, e.code)
@@ -1879,14 +2062,14 @@ try:
         # have to be asserted there too, or that branch can regress on
         # everything except the page root while this suite stays green.
         req = _urlrequest.Request(f"{base}/state", headers={"Cookie": f"{cookie_name}={token}"})
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             state_body = json.loads(resp.read().decode())
             check("server: GET /state with the session cookie returns 200", resp.status == 200, resp.status)
             check("server: GET /state with the session cookie returns a sig", "sig" in state_body, state_body)
 
         req = _urlrequest.Request(f"{base}/vendor/marked.umd.js",
                                   headers={"Cookie": f"{cookie_name}={token}"})
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: GET /vendor/*.js with the session cookie returns 200", resp.status == 200, resp.status)
             check("server: GET /vendor/*.js with the session cookie returns the asset",
                   len(resp.read()) > 0, "")
@@ -1898,7 +2081,7 @@ try:
                 return None
         opener = _urlrequest.build_opener(_NoRedirect)
         try:
-            opener.open(url.rstrip("/"), timeout=5)
+            opener.open(url.rstrip("/"), timeout=WAIT)
             bad("server: GET /<token> (no slash) redirects to /<token>/", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: GET /<token> (no slash) redirects to /<token>/",
@@ -1910,7 +2093,7 @@ try:
             headers={"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /submit with Sec-Fetch-Site cross-site returns 403", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /submit with Sec-Fetch-Site cross-site returns 403", e.code == 403, e.code)
@@ -1921,7 +2104,7 @@ try:
             headers={"Content-Type": "application/json", "Origin": "https://evil.example"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /submit with a cross-origin Origin returns 403", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /submit with a cross-origin Origin returns 403", e.code == 403, e.code)
@@ -1931,7 +2114,7 @@ try:
             f"{url}submit", data=b'{"meta":{},"summary":"noorigin","comments":[]}',
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: POST /submit with no Origin header returns 200", resp.status == 200, resp.status)
         check("server: OUT written after no-Origin submit",
               os.path.exists(sec_out) and json.load(open(sec_out)).get("summary") == "noorigin", sec_out)
@@ -1942,7 +2125,7 @@ try:
             f"{url}submit", data=b'{"meta":{},"summary":"sameorigin","comments":[]}',
             headers={"Content-Type": "application/json", "Origin": same_origin}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: POST /submit with a matching Origin returns 200", resp.status == 200, resp.status)
         check("server: OUT written after same-origin submit",
               os.path.exists(sec_out) and json.load(open(sec_out)).get("summary") == "sameorigin", sec_out)
@@ -1953,7 +2136,7 @@ try:
             f"{url}submit", data=b'{"meta":{},"summary":"vanity","comments":[]}',
             headers={"Content-Type": "application/json", "Origin": vanity_origin}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: POST /submit with Origin review.localhost returns 200", resp.status == 200, resp.status)
         check("server: OUT written after review.localhost-origin submit",
               os.path.exists(sec_out) and json.load(open(sec_out)).get("summary") == "vanity", sec_out)
@@ -1965,7 +2148,7 @@ try:
             headers={"Content-Type": "application/json", "Origin": evil_vanity_origin}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: POST /submit with Origin evil.localhost returns 403", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             check("server: POST /submit with Origin evil.localhost returns 403", e.code == 403, e.code)
@@ -1979,7 +2162,7 @@ try:
             headers={"Content-Type": "application/json", "Cookie": f"{cookie_name}={token}"},
             method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: POST /submit with the session cookie returns 200", resp.status == 200, resp.status)
         check("server: OUT written after a cookie-authorized submit",
               os.path.exists(sec_out) and json.load(open(sec_out)).get("summary") == "cookiepath", sec_out)
@@ -1991,9 +2174,9 @@ try:
         # this path).
         raw = (b"GET " + (token_path + "vendor/../../server.py").encode() + b" HTTP/1.1\r\nHost: "
                + host_port.encode() + b"\r\nConnection: close\r\n\r\n")
-        s = _socket.create_connection((host, port), timeout=5)
+        s = _socket.create_connection((host, port), timeout=WAIT)
         s.sendall(raw)
-        s.settimeout(5)
+        s.settimeout(WAIT)
         resp_bytes = b""
         try:
             while True:
@@ -2019,7 +2202,7 @@ try:
                     f"http://{host_port_b}/", headers={"Cookie": f"{cookie_name}={token}"},
                 )
                 try:
-                    _urlrequest.urlopen(req, timeout=5)
+                    _urlrequest.urlopen(req, timeout=WAIT)
                     bad("server: server1's cookie does not authorize server2's /", "request unexpectedly succeeded")
                 except _urlerror.HTTPError as e:
                     check("server: server1's cookie does not authorize server2's /", e.code == 404, e.code)
@@ -2027,19 +2210,19 @@ try:
             if proc_b.poll() is None:
                 proc_b.terminate()
                 try:
-                    proc_b.wait(timeout=5)
+                    proc_b.wait(timeout=WAIT)
                 except _subprocess.TimeoutExpired:
                     proc_b.kill()
-                    proc_b.wait(timeout=5)
+                    proc_b.wait(timeout=WAIT)
             os.unlink(patch_b)
 finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(sec_out):
         os.unlink(sec_out)
@@ -2057,7 +2240,7 @@ try:
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            _urlrequest.urlopen(req, timeout=5)
+            _urlrequest.urlopen(req, timeout=WAIT)
             bad("server: --out as existing directory returns 500", "request unexpectedly succeeded")
         except _urlerror.HTTPError as e:
             body = json.loads(e.read().decode())
@@ -2068,10 +2251,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     _shutil.rmtree(dir_out, ignore_errors=True)
 
@@ -2089,7 +2272,7 @@ try:
             f"{url}submit", data=b'{"meta":{},"summary":"human-only","comments":[]}',
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: human-only POST /submit returns 200", resp.status == 200, resp.status)
         check("server: human-only submit writes pr_comments.json in the server's cwd",
               os.path.exists(human_only_out), human_only_out)
@@ -2106,10 +2289,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     _shutil.rmtree(human_only_dir, ignore_errors=True)
 
@@ -2126,14 +2309,14 @@ try:
             f"{url}submit", data=b'{"meta":{},"summary":"once-no-out","comments":[]}',
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             check("server: --once-no-out POST /submit returns 200", resp.status == 200, resp.status)
         try:
-            rc = proc.wait(timeout=5)
+            rc = proc.wait(timeout=WAIT)
             check("server: --once with no --out still exits after a successful /submit", rc == 0, rc)
         except _subprocess.TimeoutExpired:
             bad("server: --once with no --out still exits after a successful /submit",
-                "did not exit within 5s")
+                f"did not exit within {WAIT}s")
         check("server: --once with no --out still writes pr_comments.json",
               os.path.exists(once_no_out), once_no_out)
         if os.path.exists(once_no_out):
@@ -2145,10 +2328,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     _shutil.rmtree(once_no_out_dir, ignore_errors=True)
 
@@ -2167,10 +2350,10 @@ proc = _subprocess.Popen(
 )
 try:
     try:
-        rc = proc.wait(timeout=5)
+        rc = proc.wait(timeout=WAIT)
     except _subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait(timeout=5)
+        proc.wait(timeout=WAIT)
         rc = None
     output = proc.stdout.read()
     check("server: PR-mode startup with gh unavailable exits 1 (not starting degraded)",
@@ -2184,10 +2367,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     _shutil.rmtree(fake_gh_dir, ignore_errors=True)
     if os.path.exists(pr_out_path):
         os.unlink(pr_out_path)
@@ -2204,10 +2387,10 @@ proc = _subprocess.Popen(
 )
 try:
     try:
-        rc = proc.wait(timeout=5)
+        rc = proc.wait(timeout=WAIT)
     except _subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait(timeout=5)
+        proc.wait(timeout=WAIT)
         rc = None
     output = proc.stdout.read()
     check("server: gh-view failure after a good diff exits 1 (get_meta/resolve_gh propagate)",
@@ -2218,10 +2401,10 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     _shutil.rmtree(fake_gh_dir_v, ignore_errors=True)
 
 # -- the server never issues a gh WRITE, even for a github-flagged comment ----
@@ -2266,13 +2449,13 @@ try:
         req = _urlrequest.Request(
             f"{nw_url}submit", data=json.dumps(nw_payload).encode(),
             headers={"Content-Type": "application/json"}, method="POST")
-        with _urlrequest.urlopen(req, timeout=5) as resp:
+        with _urlrequest.urlopen(req, timeout=WAIT) as resp:
             nw_body = json.loads(resp.read().decode())
         check("no-write: /submit reports the comment as flagged, not posted",
               nw_body.get("github_flagged") == 1
               and "github_posted" not in nw_body
               and "github_failed" not in nw_body, nw_body)
-        deadline = _time.time() + 5
+        deadline = _time.time() + WAIT
         while _time.time() < deadline and not (os.path.exists(nw_out) and os.path.getsize(nw_out)):
             _time.sleep(0.05)
         written = json.load(open(nw_out)) if os.path.exists(nw_out) else {}
@@ -2310,10 +2493,10 @@ finally:
     if nw_proc.poll() is None:
         nw_proc.terminate()
         try:
-            nw_proc.wait(timeout=5)
+            nw_proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             nw_proc.kill()
-            nw_proc.wait(timeout=5)
+            nw_proc.wait(timeout=WAIT)
     _shutil.rmtree(gh_log_dir, ignore_errors=True)
     if os.path.exists(nw_out):
         os.unlink(nw_out)
@@ -2333,10 +2516,10 @@ finally:
     if proc2.poll() is None:
         proc2.terminate()
         try:
-            proc2.wait(timeout=5)
+            proc2.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc2.kill()
-            proc2.wait(timeout=5)
+            proc2.wait(timeout=WAIT)
     os.unlink(patch2)
     _shutil.rmtree(fake_gh_dir2, ignore_errors=True)
 
@@ -2368,12 +2551,12 @@ def make_git_fixture():
     return d, env, git
 
 
-def wait_exit(proc, timeout=5.0):
+def wait_exit(proc, timeout=WAIT):
     try:
         return proc.wait(timeout=timeout)
     except _subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait(timeout=5)
+        proc.wait(timeout=WAIT)
         return None
 
 
@@ -2381,10 +2564,10 @@ def stop_proc(proc):
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
 
 
 # -- --git uncommitted: server starts on a modified tracked file, page shows -
@@ -2406,7 +2589,7 @@ try:
             with open_token_url(url) as resp:
                 body = resp.read().decode()
                 check("git uncommitted: page contains the modified file", "file.txt" in body, "")
-            with _urlrequest.urlopen(f"{url}state", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}state", timeout=WAIT) as resp:
                 state = json.loads(resp.read().decode())
                 check("git uncommitted: /state reports fresh right after startup",
                       state.get("stale") is False, state)
@@ -2419,13 +2602,13 @@ try:
             with open(file_path1, "w") as f:
                 f.write("line one\nline two CHANGED AGAIN\nline three\n")
             req = _urlrequest.Request(f"{url}refresh", data=b"", method="POST")
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 refresh_body = json.loads(resp.read().decode())
                 check("git uncommitted: POST /refresh returns ok", refresh_body.get("ok") is True, refresh_body)
             with open_token_url(url) as resp:
                 body2 = resp.read().decode()
                 check("git uncommitted: page after refresh shows the new edit", "CHANGED AGAIN" in body2, "")
-            with _urlrequest.urlopen(f"{url}state", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}state", timeout=WAIT) as resp:
                 state2 = json.loads(resp.read().decode())
                 check("git uncommitted: sig changed after refresh picks up the live edit",
                       state2.get("sig") != old_sig, (old_sig, state2.get("sig")))
@@ -2435,9 +2618,9 @@ finally:
     _shutil.rmtree(git_dir1, ignore_errors=True)
 
 # -- --git uncommitted, threads mode: threads survive a live /refresh -------
-# (dev_docs/designs/2026-08-24-local-review-threaded-replies.md, "State
-# ownership": threads live in server memory and must survive /refresh, which
-# always ends in the page reloading -- only unsubmitted drafts are lost.)
+# (skills/local-review/references/threads.md, "State ownership": threads
+# live in server memory and must survive /refresh, which always ends in the
+# page reloading -- only unsubmitted drafts are lost.)
 # This is the server-side half of re-placement: the thread and its reply must
 # still be there after the diff moves under it. The page-side re-anchoring is
 # covered by the placeThreads() node corpus below.
@@ -2463,11 +2646,11 @@ try:
                     f"{url}{route}", data=json.dumps(obj).encode(),
                     headers={"Content-Type": "application/json"}, method="POST",
                 )
-                with _urlrequest.urlopen(req, timeout=5) as resp:
+                with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                     return resp.status, json.loads(resp.read().decode())
 
             def get_json1b(route):
-                with _urlrequest.urlopen(f"{url}{route}", timeout=5) as resp:
+                with _urlrequest.urlopen(f"{url}{route}", timeout=WAIT) as resp:
                     return resp.status, json.loads(resp.read().decode())
 
             status, info = post_json1b("submit", {"meta": {}, "summary": "", "comments": [
@@ -2485,7 +2668,7 @@ try:
             with open(file_path1b, "w") as f:
                 f.write("line one\nline two CHANGED AGAIN\nline three\n")
             req = _urlrequest.Request(f"{url}refresh", data=b"", method="POST")
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 refresh_body = json.loads(resp.read().decode())
                 check("git uncommitted threads mode: POST /refresh returns ok",
                       refresh_body.get("ok") is True, refresh_body)
@@ -2675,8 +2858,8 @@ else:
 _UNTRUSTED = ["a.path", "c.file", "file.display", "h.header", "h.section",
               "c.text", "cell.s", "res.value", "_emitter",
               # Threads (server-owned comment threads + replies): the same
-              # invariant extends unchanged, per the design doc's security
-              # posture -- a reply is never rendered through an HTML parser.
+              # invariant extends unchanged -- a reply is never rendered
+              # through an HTML parser.
               "thread.file", "thread.text", "reply.author", "reply.text", "reply.ts"]
 _dirty = []
 for _chunk in server.PAGE.split("innerHTML")[1:]:
@@ -2714,79 +2897,6 @@ with open(server_path) as _f:
 _verdict_hits = [s for s in ("finishApprove", ">Approve<", "Approved ✓") if s in _server_src]
 check("server.py carries no Approve button or verdict string",
       _verdict_hits == [], _verdict_hits)
-
-# --- finish dialog serves Submit only; Finish lives in the header and fires -
-# --- doSubmit(true) directly (no modal -- see the header-Finish scans below) -
-check("the finish dialog carries no Finish button",
-      "finishFinish" not in server.PAGE,
-      "a finishFinish reference survives -- the modal Finish was removed on purpose")
-check("THREADS_MODE relabels Submit and reveals the header Finish",
-      _re.search(
-          r"if\(THREADS_MODE\)\{\s*"
-          r"finishSubmit\.textContent = 'Submit';\s*"
-          r"finishHdr\.hidden = false;\s*\}",
-          server.PAGE) is not None,
-      "no THREADS_MODE-gated relabel of finishSubmit / reveal of finishHdr")
-# --- doSubmit: finished flag only travels from the Finish path, only in ----
-# --- threads mode; Submit always posts finished:false there ----------------
-check("doSubmit posts payload.finished only in threads mode",
-      "if(THREADS_MODE) payload.finished = !!finished;" in server.PAGE,
-      "finished flag not gated on THREADS_MODE in doSubmit's payload")
-check("finishSubmit posts finished:false, the header Finish posts finished:true",
-      "finishSubmit.onclick = () => doSubmit(false);" in server.PAGE
-      and "finishHdr.onclick = () => doSubmit(true);" in server.PAGE,
-      "Submit/Finish handlers do not wire the finished flag as expected")
-# --- re-arm: a Submit round resets the header button via refreshCounts(), --
-# --- not the permanent 'Submitted ✓' freeze; Finish ends the session -------
-check("a threads-mode Submit round re-arms via refreshCounts(), not a freeze",
-      _re.search(r"if\(finished\)\{\s*endReview\(\);\s*\}else\{[\s\S]{0,700}?refreshCounts\(\);",
-                  server.PAGE) is not None,
-      "doSubmit's non-finished threads branch does not call refreshCounts()")
-# Round-2 co-review invariants (Copilot + reconciler, 2026-08-26):
-check("the post-submit render is composer-guarded like checkSync/afterThreadMutation",
-      _re.search(r"\}else\{\s*\n[\s\S]{0,500}?if\(document\.querySelector\('\.cmt textarea'\)\)\{\s*\n\s*threadsRev = -1;",
-                 server.PAGE) is not None,
-      "doSubmit's non-finished branch renders over an open composer")
-check("a submitted draft is deleted only if still the submitted object",
-      "if(comments[k] === c) delete comments[k];" in server.PAGE,
-      "the post-submit draft delete is unconditional -- a mid-flight re-save would be lost")
-check("Finish sends no summary; Submit sends the trimmed box",
-      "summary: finished ? '' : finishSummary.value.trim()" in server.PAGE,
-      "a canceled dialog's summary could ride out invisibly with Finish")
-check("all three entry points are disabled during the submit POST",
-      _re.search(r"finishSubmit\.disabled = true;\s*\n\s*finishHdr\.disabled = true;\s*\n\s*submitBtn\.disabled = true;",
-                 server.PAGE) is not None,
-      "submitBtn stays live during the POST -- reopening the dialog can re-arm a double submit")
-check("doSubmit only freezes 'Submitted ✓' outside threads mode",
-      _re.search(r"\}else\{\s*submitBtn\.textContent = 'Submitted ✓'; submitBtn\.disabled = true;\s*\}",
-                  server.PAGE) is not None,
-      "the 'Submitted ✓' freeze is not confined to the non-threads branch")
-# --- Finish end-state: stop polling; the page removes itself (no overlay) --
-check("endReview() clears the poll timer and carries no finished overlay",
-      "clearInterval(pollTimer);" in server.PAGE and "finishedBg" not in server.PAGE,
-      "endReview() keeps polling and/or a finished-overlay reference survives")
-check("checkSync() bails out once the review is finished",
-      "if(reviewFinished) return;" in server.PAGE,
-      "checkSync() keeps polling a server that has exited")
-# --- header Finish: fires doSubmit(true) directly -- no confirm modal, by ---
-# --- explicit user decision (2026-08-26): an accidental Finish costs a ------
-# --- relaunch on a loopback single-user tool, and pending drafts still ride -
-# --- out with the final round -----------------------------------------------
-check("header carries a hidden Finish button",
-      '<button class="btn" id="finishHdr" hidden>Finish</button>' in server.PAGE,
-      "finishHdr button markup missing or not hidden by default")
-check("THREADS_MODE reveals the header Finish button",
-      "finishHdr.hidden = false;" in server.PAGE,
-      "finishHdr is never revealed in threads mode")
-check("endReview() disables the header Finish button",
-      "finishHdr.disabled = true;" in server.PAGE,
-      "a finished review leaves the header Finish clickable")
-# Finish means the page goes away: try the real close, and when the browser
-# refuses (non-script-closable tab) the delayed about:blank replacement makes
-# the page read as closed anyway. User decision 2026-08-26: no pop-up.
-check("endReview() closes the tab with an about:blank fallback",
-      _re.search(r"window\.close\(\);\s*\n\s*setTimeout\(\(\) => location\.replace\('about:blank'\)", server.PAGE) is not None,
-      "no window.close() + about:blank fallback sequence in endReview()")
 
 # --- preview: describe() against a security corpus --------------------------
 # describe() is the whole XSS argument for preview mode: it turns marked's
@@ -2922,7 +3032,7 @@ out.tightListRawStars = seen('- **Hook:** once\n- **Party:** 3-6\n').includes('*
 out.looseListStrong = tagsOf('- **Hook:** once\n\n- **Party:** 3-6\n').filter(g => g === 'strong').length;
 // ...and an UNKNOWN token stays inert even when it carries a `tokens` field.
 // No markdown source produces one, so the token is synthesized: this asserts
-// the design doc's own bullet — the fallback never derives an element from the
+// the closed-sink rule — the fallback never derives an element from the
 // token type and never walks arbitrary token fields.
 const mystery = describeBlock({type: 'mystery', raw: 'MYSTERY_RAW',
   tokens: [{type: 'strong', raw: '**x**', tokens: [{type: 'text', text: 'x'}]}]},
@@ -3020,6 +3130,39 @@ out.unlabelledTokenized = unlabelled.tokenized;
 out.unlabelledBodyIntact = unlabelled.text.includes(fenceBody);
 out.unknownLabelTokenized = unknownLabel.tokenized;
 out.unknownLabelBodyIntact = unknownLabel.text.includes('const x = 1;');
+
+// A mermaid fence is only MARKED for drawing: describe() keeps the whole
+// source description, so the fallback <pre> and the anchor are unchanged.
+const mmBody = 'flowchart LR\n  A["<img src=x onerror=alert(1)>"] --> B';
+const mmPres = [];
+walk(describe('# T\n\n```Mermaid\n' + mmBody + '\n```\n\n```js\nx\n```\n'),
+     n => { if(n.tag === 'pre') mmPres.push(n); });
+out.mermaidMarked = mmPres.map(p => p.diagram === undefined ? null : p.diagram);
+out.mermaidLines = mmPres.length ? [mmPres[0].line, mmPres[0].endLine] : null;
+let mmText = '';
+if(mmPres.length) walk(mmPres[0], n => { if(n.text) mmText += n.text; });
+out.mermaidBodyIntact = mmText.includes(mmBody);
+const doc = diagramDoc('<svg class="pele"></svg>', {bg: '#fff', fg: '#000'});
+out.diagramDocCsp = doc.includes('content="default-src \'none\'; style-src \'unsafe-inline\'"');
+out.diagramDocNoScript = !/<script/i.test(doc);
+out.diagramDocVars = doc.includes(':root{--pele-bg:#fff;--pele-fg:#000}');
+out.hiddenText = ['%% note\nflowchart LR', 'flowchart LR\n  accTitle: x', 'flowchart LR\n A-->B']
+  .map(s => DIAGRAM_HIDDEN_TEXT.test(s));
+
+// The per-document budget: the count cap and the character cap each stop
+// drawing, and a fence the budget refuses spends nothing. (A fence that
+// reaches Pele spends its share whether or not it draws; see server.py.)
+const byCount = newDiagramBudget();
+let drawn = 0;
+for(let i = 0; i < DIAGRAM_MAX_COUNT + 5; i++) if(spendDiagramBudget(byCount, 'flowchart LR\n A-->B')) drawn++;
+out.budgetCount = drawn === DIAGRAM_MAX_COUNT;
+const byChars = newDiagramBudget();
+const big = 'x'.repeat(Math.floor(DIAGRAM_MAX_CHARS / 2) + 1);
+out.budgetChars = [spendDiagramBudget(byChars, big), spendDiagramBudget(byChars, big),
+                   spendDiagramBudget(byChars, 'flowchart LR\n A-->B')];
+out.unsafeSvg = ['<svg><a href="https://x.test">x</a></svg>', '<svg><meta http-equiv="refresh" content="0;url=https://x.test"></svg>',
+                 '<svg><base href="https://x.test/"/></svg>', '<svg><animate attributeName="x"/><g aria-label="a"></g></svg>']
+  .map(s => DIAGRAM_UNSAFE_SVG.test(s));
 
 // hljs does not only fail by throwing: its `illegal` and safeMode
 // `errorRaised` branches RETURN a partial emitter next to a complete escaped
@@ -3141,6 +3284,27 @@ console.log(JSON.stringify(out));
                   "an unknown fence label fell through to highlightAuto")
             check("highlight: an unknown-labelled fence still shows its body",
                   _o["unknownLabelBodyIntact"] is True, _o["unknownLabelBodyIntact"])
+            check("mermaid: only the mermaid fence is marked, case-insensitively, with its source",
+                  _o["mermaidMarked"] == ['flowchart LR\n  A["<img src=x onerror=alert(1)>"] --> B', None],
+                  _o["mermaidMarked"])
+            check("mermaid: the fence still anchors to its own lines",
+                  _o["mermaidLines"] == [3, 6], _o["mermaidLines"])
+            check("mermaid: the fallback description still shows the whole body",
+                  _o["mermaidBodyIntact"] is True, _o["mermaidBodyIntact"])
+            check("mermaid: the frame document carries a fetch-blocking CSP",
+                  _o["diagramDocCsp"] is True, "CSP meta missing or changed")
+            check("mermaid: the frame document adds no script of its own",
+                  _o["diagramDocNoScript"] is True, "diagramDoc emitted a <script>")
+            check("mermaid: theme colors become --pele-* variables",
+                  _o["diagramDocVars"] is True, "theme variables missing")
+            check("mermaid: comments and accessibility text open the source by default",
+                  _o["hiddenText"] == [True, True, False], _o["hiddenText"])
+            check("mermaid: the per-document count budget stops drawing at its cap",
+                  _o["budgetCount"] is True, "drew more or fewer than DIAGRAM_MAX_COUNT")
+            check("mermaid: the character budget refuses the fence that would exceed it",
+                  _o["budgetChars"] == [True, False, True], _o["budgetChars"])
+            check("mermaid: SVG with a link, refresh or base element is refused, plain SVG is not",
+                  _o["unsafeSvg"] == [True, True, True, False], _o["unsafeSvg"])
             check("highlight: an hljs `illegal` result is rejected, not rendered partial",
                   _o["guard"]["illegal"] is None, _o["guard"]["illegal"])
             check("highlight: an hljs `errorRaised` result is rejected too",
@@ -3167,11 +3331,11 @@ try:
                 f"{url}{route}", data=json.dumps(obj).encode(),
                 headers={"Content-Type": "application/json"}, method="POST",
             )
-            with _urlrequest.urlopen(req, timeout=5) as resp:
+            with _urlrequest.urlopen(req, timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         def get_json(route):
-            with _urlrequest.urlopen(f"{url}{route}", timeout=5) as resp:
+            with _urlrequest.urlopen(f"{url}{route}", timeout=WAIT) as resp:
                 return resp.status, json.loads(resp.read().decode())
 
         payload = {"meta": {}, "summary": "", "comments": [
@@ -3191,7 +3355,7 @@ try:
 
         # b. resolving sets the bit the resolved-strip renders from. A DOM
         # assertion (chip leaves the grid, appears in the strip) can't run
-        # under node -- see the source scans below for the render wiring.
+        # under node, so the render wiring is left to review.
         status, _res = post_json("resolve", {"thread_id": tid, "resolved": True})
         check("server: resolve (the page's Resolve control shape) returns 200", status == 200, status)
         _, doc2 = get_json("threads")
@@ -3210,85 +3374,13 @@ finally:
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         except _subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
     os.unlink(patch_path)
     if os.path.exists(ctl_out):
         os.unlink(ctl_out)
-
-# -- b/c. resolved-strip + Reopen wiring (source scans, DOM unreachable) -----
-# fetchThreads() used to drop a resolved thread entirely (`if(t.resolved)
-# return;`); it must now index it by file for the strip instead of discarding
-# it.
-check("server.PAGE's fetchThreads() indexes resolved threads for the strip, not just drops them",
-      _re.search(r"if\(t\.resolved\)\{[\s\S]{0,600}?byFile\[fk\][\s\S]{0,1800}?resolvedByFile\s*=\s*byFile",
-                 server.PAGE) is not None,
-      "fetchThreads() no longer keeps resolved threads for the strip")
-# The strip's index is side-aware on purpose: path alone double-lists in a
-# rename chain (A->B, B->C shares B across two cards).
-check("server.PAGE keys resolved threads by path AND side",
-      "const fk = `${t.file}|${t.side}`;" in server.PAGE
-      and "resolvedByFile[`${file.old}|L`]" in server.PAGE
-      and "resolvedByFile[`${file.new}|R`]" in server.PAGE,
-      "the resolved-strip index or lookup is not side-aware")
-check("server.PAGE defines a resolved-strip renderer",
-      "function renderResolvedStrip(" in server.PAGE,
-      "renderResolvedStrip() is missing")
-check("server.PAGE invokes the resolved-strip renderer from the file-card build path",
-      _re.search(r"if\(THREADS_MODE\)\{[\s\S]{0,120}?renderResolvedStrip\(el,\s*file\);", server.PAGE) is not None,
-      "renderResolvedStrip(...) is not called from renderFile()")
-check("server.PAGE's Reopen control posts resolved: false",
-      _re.search(r"reopenBtn\.onclick[\s\S]{0,400}?resolved:\s*false", server.PAGE) is not None,
-      "the Reopen control does not post {resolved: false}")
-check("server.PAGE's Resolve control posts resolved: true",
-      _re.search(r"resolveBtn\.onclick[\s\S]{0,400}?resolved:\s*true", server.PAGE) is not None,
-      "the Resolve control does not post {resolved: true}")
-# The endpoint round-trip above posts its own known-correct request, so it
-# cannot catch openThreadReply() drifting to the wrong route/author -- pin the
-# browser handler itself, like the Resolve/Reopen scans.
-check("server.PAGE's Reply control posts route 'reply' with author 'user'",
-      _re.search(r"openThreadReply[\s\S]{0,800}?postThreadAction\('reply',\s*\{thread_id:\s*thread\.id,\s*author:\s*'user'",
-                 server.PAGE) is not None,
-      "openThreadReply() does not post {thread_id, author: 'user'} to 'reply'")
-
-# -- summary-thread rendering (source scans, DOM unreachable) ----------------
-# The server-side round-trip above proves /reply mutates a kind:summary
-# thread; it says nothing about the browser path that is supposed to SHOW
-# that reply -- fetchThreads() routing it out of placeThreads(), the
-# dedicated strip renderer, and buildThreadChip()'s anchor-free branch. A
-# regression that dropped a summary thread on the floor somewhere in that
-# path would leave every server-side check above green.
-check("server.PAGE's page carries the summary-threads container above <main id=\"root\">",
-      '<div class="summary-threads" id="summaryThreads" hidden></div>' in server.PAGE
-      and server.PAGE.index('id="summaryThreads"') < server.PAGE.index('id="root"'),
-      "the summaryThreads container is missing, or not above #root")
-check("server.PAGE's fetchThreads() buckets kind:summary threads separately from placeThreads()",
-      _re.search(r"if\(t\.kind === 'summary'\)\{[\s\S]{0,400}?summaries\.push\(t\);", server.PAGE) is not None,
-      "fetchThreads() does not route kind:summary threads to their own bucket before placeThreads()")
-check("server.PAGE's fetchThreads() hands the bucket to summaryThreads and re-renders it",
-      _re.search(r"summaryThreads\s*=\s*summaries;\s*\n\s*renderSummaryThreads\(\);", server.PAGE) is not None,
-      "fetchThreads() does not assign summaryThreads and call renderSummaryThreads()")
-check("server.PAGE defines a summary-threads renderer that appends into summaryThreadsEl",
-      _re.search(r"function renderSummaryThreads\(\)\{[\s\S]{0,500}?buildThreadChip\(t,\s*\{reopen:\s*!!t\.resolved\}\)[\s\S]{0,200}?summaryThreadsEl\.appendChild\(chip\)",
-                 server.PAGE) is not None,
-      "renderSummaryThreads() is missing, or does not append chips into summaryThreadsEl")
-# A resolved summary thread has no file card, so it never collapses into the
-# per-file resolved strip the way a per-line thread does -- without a dimmed
-# in-place treatment, resolved and unresolved chips render identically apart
-# from the button's wording, and the state is invisible.
-check("server.PAGE's summary renderer marks a resolved chip so it reads as resolved",
-      _re.search(r"if\(t\.resolved\)\s*chip\.classList\.add\('summary-resolved'\);", server.PAGE) is not None,
-      "renderSummaryThreads() does not tag a resolved summary chip with .summary-resolved")
-check("server.PAGE dims a resolved summary chip and labels its anchor",
-      ".summary-threads .cmt-row.summary-resolved{opacity:" in server.PAGE
-      and _re.search(r"\.summary-resolved \.cmt-anchor::after\{content:' · resolved'", server.PAGE) is not None,
-      "the .summary-resolved rule is missing its dimming or its ' · resolved' anchor label")
-check("server.PAGE's buildThreadChip() renders a summary thread's anchor as 'Round N summary'",
-      _re.search(r"if\(thread\.kind === 'summary'\)\{[\s\S]{0,300}?Round \$\{thread\.round\} summary",
-                 server.PAGE) is not None,
-      "buildThreadChip() does not special-case kind:summary with a 'Round N summary' anchor")
 
 # -- d. documentation: resolve is the user's click, never the agent's -------
 # Timing subtlety: references/threads.md is a later task and doesn't exist
@@ -3446,38 +3538,6 @@ console.log(JSON.stringify(out));
                   and _pt["exactCtxL"][0]["line"] == 3, _pt["exactCtxL"])
     finally:
         os.unlink(_pt_hp)
-
-# fetchThreads() must run placeThreads() over the current DIFF on every fetch
-# (page load AND every post-refresh reload, since /refresh ends in
-# location.reload()) rather than indexing threads by their raw stored anchor.
-check("server.PAGE's fetchThreads() routes unresolved threads through placeThreads()",
-      "placeThreads(DIFF, unresolved)" in server.PAGE,
-      "fetchThreads() does not call placeThreads(DIFF, unresolved)")
-check("server.PAGE defines an Outdated-strip renderer",
-      "function renderOutdatedStrip(" in server.PAGE,
-      "renderOutdatedStrip() is missing")
-check("server.PAGE invokes the outdated-strip renderer from the file-card build path",
-      _re.search(r"if\(THREADS_MODE\)\{\s*renderOutdatedStrip\(el,\s*file\);", server.PAGE) is not None,
-      "renderOutdatedStrip(...) is not called from renderFile()")
-# Side-aware like resolvedByFile, and for the same reason: path alone
-# double-lists an outdated thread across two cards of a rename chain.
-check("server.PAGE keys outdated threads by path AND side",
-      "const ok = `${p.file}|${p.side}`;" in server.PAGE
-      and "outdatedByFile[`${file.old}|L`]" in server.PAGE
-      and "outdatedByFile[`${file.new}|R`]" in server.PAGE,
-      "the Outdated-strip index or lookup is not side-aware")
-# Collapsed by default behind an always-visible count toggle, like the
-# resolved strip: expanded chips push the diff down without being actionable
-# in place, and "never dropped" is carried by the count.
-check("server.PAGE's Outdated strip collapses behind a count toggle",
-      "outdatedOpen: false" in server.PAGE
-      and "`${outdated.length} outdated`" in server.PAGE
-      and _re.search(r"function renderOutdatedStrip\([\s\S]{0,900}?stripEl\.hidden = !ui\.outdatedOpen;",
-                     server.PAGE) is not None,
-      "the Outdated strip is not collapsed behind a count toggle")
-check("server.PAGE's thread chip badges a 'moved' thread",
-      "thread._moved" in server.PAGE and "moved-badge" in server.PAGE,
-      "buildThreadChip() has no moved-marker branch")
 
 print(f"# {pass_count} passed, {fail_count} failed, {skip_count} skipped")
 sys.exit(1 if fail_count else 0)

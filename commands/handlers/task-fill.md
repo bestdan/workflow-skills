@@ -1,3 +1,9 @@
+---
+description: Handler procedure read by its dispatching command; not run directly.
+disable-model-invocation: true
+user-invocable: false
+---
+
 # task-fill — the priority/estimate backfill, defined once
 
 Read by every `/promote-tasks` flow — `commands/promote-tasks.md` (the `repo-pr`
@@ -94,7 +100,7 @@ the number is not a promotion, and neither is declining to record one.
 ### Reason precedence
 
 When the estimate is over the ceiling, the reason slot goes to
-`scope exceeds size 5 — split into sub-tasks` (`sub-issues` on a tracker path),
+`scope exceeds size 5 — split into sub-tasks` (on every path),
 **not** to `no estimate set` / `size_valid` / `required_fields_present`. Ordering
 by first-failure buries the one reason that says what to actually do behind one
 that reads as "fill in a number". `skills/break-down-task/SKILL.md` is how that
@@ -126,7 +132,7 @@ cards with complete acceptance criteria and no open questions were demoted to
 `needs_refinement` by nothing but the default `max_estimate: 3` against an
 exclusive bound — three of them sized exactly `3`. Recovering them required
 editing committed config and re-running, because a demoted card is out of the
-promoter's lane. See bestdan/workflow-skills#746.
+promoter's lane.
 
 **The bound is EXCLUSIVE on every handler**: `est:3` / `estimate 3` fails
 against `max_estimate: 3`. The reason string is `estimate <n> >= <max>`,
@@ -238,6 +244,8 @@ an over-ceiling estimate rather than discarding it.
 per-project custom field this handler does not resolve — so size folds into the
 scope judgment and nothing is written. Priority is native and is **read**, but the
 site's priority scheme names are configured per Jira site, so the symbolic
-vocabulary has no fixed encoding without a config key the handler does not yet
-have; backfilling it would mean guessing a scheme. Until that key exists, jira
-backfills neither field.
+vocabulary has no fixed encoding without a config key; backfilling it without
+one would mean guessing a scheme. `jira.estimate_field` and `jira.priority_map`
+([`jira-config.md`](jira-config.md#estimate-and-priority-encoding-estimate_field--priority_map))
+are that encoding for a Jira writer, but `/promote-tasks` still backfills neither
+field on Jira.

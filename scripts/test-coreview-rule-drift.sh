@@ -7,6 +7,8 @@
 # JSON the script emits. Covers the classifications that are easy to get wrong:
 #   - rules that match their templates exactly report NOTHING
 #   - a reordered flag is DEAD (the match is byte-for-byte outside placeholders)
+#   - but a DEAD rule beside a live one is stale, not drift: exit 0, with
+#     `stale` set and a prune prompt in the report (issue #611)
 #   - a path that does not resolve here is OFF-MACHINE, not coverage — a
 #     placeholder wildcard alone cannot tell it from a live substitution
 #   - but an off-machine rule is NOT drift: a settings file shared across hosts
@@ -24,6 +26,12 @@
 #     (issue #475)
 #   - every plugin script co-review runs has an allowed-tools grant in its
 #     SKILL.md, since no settings rule can approve one (issue #848)
+#   - under --teardown, a teardown rule pinned to a stale plugin version is
+#     DEAD, one naming the installed path is live, and no rule is not drift
+#     (issue #954)
+#   - the shipped codex rules (neutral cwd) are clean, and the pre-neutral-cwd
+#     codex rule reports the new rule MISSING and itself DEAD, with or without
+#     the shared mkdir/cd rules beside it (issue #1618)
 #
 # Run directly: bash scripts/test-coreview-rule-drift.sh
 set -uo pipefail
@@ -36,11 +44,10 @@ command -v jq >/dev/null 2>&1 || {
   exit 2
 }
 
-# Bare `mktemp -d` (no template) ignores $TMPDIR on macOS, so the first arm
-# isn't a real $TMPDIR attempt; try $TMPDIR explicitly before falling back to
+# A bare `mktemp -d` ignores $TMPDIR on macOS (see scripts/lint-mktemp.sh), so
+# use a $TMPDIR template, falling back to
 # repo-local.
-BASE="$(mktemp -d 2>/dev/null \
-  || mktemp -d "${TMPDIR:-/tmp}/coreview-drift-test.XXXXXX" 2>/dev/null \
+BASE="$(mktemp -d "${TMPDIR:-/tmp}/coreview-drift-test.XXXXXX" 2>/dev/null \
   || mktemp -d "$ROOT/.coreview-drift-test.XXXXXX")"
 # Fail closed: an empty BASE would make the `cd` below a no-op (bash `cd ""`
 # exits 0), leaving BASE pointing at the repo root for the EXIT trap to delete.
@@ -150,10 +157,39 @@ make_settings "$BASE/reordered.json" \
   "Bash(agy --sandbox --add-dir \"$REAL_DIR\" --model \"M1\" -p \"read $REAL_DIR/in.agy\")" \
   "Bash(agy models)"
 run_drift "$BASE/reordered.json"
-if [ "$RC" -eq 1 ] && [ "$(count agy dead)" = "1" ] && [ "$(count agy missing)" = "1" ]; then
-  pass "a reordered flag is dead, and its template is missing"
+if [ "$RC" -eq 1 ] && [ "$(count agy dead)" = "1" ] && [ "$(count agy missing)" = "1" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r .drift)" = "true" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r .stale)" = "true" ]; then
+  pass "a reordered flag is dead, and its template is missing (drift and stale both set)"
 else
   fail "reordered flag misclassified (rc=$RC, dead=$(count agy dead), missing=$(count agy missing))"
+fi
+
+# --- 2b. a dead rule beside a live one is stale, not drift (issue #611) ----
+# Every template is covered, so no dispatch can be denied: the dead rule is
+# settings sediment. It is reported, `stale` is set, and the exit is 0 — a
+# permanent exit 1 here would teach the operator to skip the report.
+
+make_settings "$BASE/deadonly.json" \
+  "Bash(agy --sandbox --add-dir \"$REAL_DIR\" -p \"read $REAL_DIR/in.agy\" --model \"M1\")" \
+  "Bash(agy --sandbox --add-dir \"$REAL_DIR\" --model \"M1\" -p \"read $REAL_DIR/in.agy\")" \
+  "Bash(agy models)"
+run_drift "$BASE/deadonly.json"
+if [ "$RC" -eq 0 ] && [ "$(count agy dead)" = "1" ] && [ "$(count agy missing)" = "0" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r .drift)" = "false" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r .stale)" = "true" ]; then
+  pass "dead > 0 with missing == 0 is stale, not drift (exit 0)"
+else
+  fail "dead-only finding misclassified (rc=$RC, dead=$(count agy dead), missing=$(count agy missing)): $OUT"
+fi
+
+TEXT="$("$SCRIPT" --plugin-root "$PLUGIN" --settings "$BASE/deadonly.json" 2>&1)"
+if grep -q '^No drift\.$' <<<"$TEXT" \
+  && grep -q '^  DEAD ' <<<"$TEXT" \
+  && grep -q 'Delete them when convenient' <<<"$TEXT"; then
+  pass "the text report says No drift, names the DEAD rule, and prompts a prune"
+else
+  fail "dead-only text report lacks the verdict, the rule, or the prompt: $TEXT"
 fi
 
 # --- 3. an off-machine path is not coverage -------------------------------
@@ -407,8 +443,8 @@ cp "$ROOT/skills/co-review/references/permissions.md" \
   "$SPLUGIN/skills/co-review/references/permissions.md"
 
 SHARED_OK=(
-  "Bash(cat:*)" "Bash(gh pr diff:*)" "Bash(gh pr view:*)" "Bash(git diff:*)"
-  "Bash(git ls-remote:*)" "Bash(git status:*)"
+  "Bash(cat:*)" "Bash(date:*)" "Bash(gh pr diff:*)" "Bash(gh pr view:*)"
+  "Bash(git diff:*)" "Bash(git ls-remote:*)" "Bash(git status:*)"
 )
 
 run_shared() {
@@ -419,7 +455,7 @@ shared_count() { printf '%s' "$OUT" | jq ".shared.$1 | length"; }
 
 make_settings "$BASE/shared-ok.json" "${SHARED_OK[@]}"
 run_shared "$BASE/shared-ok.json"
-if [ "$RC" -eq 0 ] && [ "$(printf '%s' "$OUT" | jq -r '.shared.templates')" = "6" ] \
+if [ "$RC" -eq 0 ] && [ "$(printf '%s' "$OUT" | jq -r '.shared.templates')" = "7" ] \
   && [ "$(shared_count missing)" = "0" ] && [ "$(shared_count dead)" = "0" ]; then
   pass "the shipped shared rules cover every shared template"
 else
@@ -427,7 +463,7 @@ else
 fi
 
 # A missing shared rule is drift once co-review is set up at all.
-make_settings "$BASE/shared-missing.json" "${SHARED_OK[@]:0:5}"
+make_settings "$BASE/shared-missing.json" "${SHARED_OK[@]:0:6}"
 run_shared "$BASE/shared-missing.json"
 if [ "$RC" -eq 1 ] && [ "$(printf '%s' "$OUT" | jq -r '.shared.missing[0]')" = "Bash(git status:*)" ]; then
   pass "a missing shared rule is reported MISSING and is drift"
@@ -437,7 +473,7 @@ fi
 
 # One diff source suffices: permissions.md says to add only the one you use.
 make_settings "$BASE/shared-onediff.json" \
-  "Bash(cat:*)" "Bash(gh pr view:*)" "Bash(git diff:*)" \
+  "Bash(cat:*)" "Bash(date:*)" "Bash(gh pr view:*)" "Bash(git diff:*)" \
   "Bash(git ls-remote:*)" "Bash(git status:*)"
 run_shared "$BASE/shared-onediff.json"
 if [ "$RC" -eq 0 ] && [ "$(shared_count missing)" = "0" ]; then
@@ -449,11 +485,12 @@ fi
 # With neither diff source covered, the text report names the pair once as
 # alternatives, so the operator is not told to add both.
 make_settings "$BASE/shared-nodiff.json" \
-  "Bash(cat:*)" "Bash(gh pr view:*)" "Bash(git ls-remote:*)" "Bash(git status:*)"
+  "Bash(cat:*)" "Bash(date:*)" "Bash(gh pr view:*)" "Bash(git ls-remote:*)" \
+  "Bash(git status:*)"
 TEXT="$("$SCRIPT" --plugin-root "$SPLUGIN" --settings "$BASE/shared-nodiff.json" 2>&1)"
 if [ "$(grep -c '^  MISSING ' <<<"$TEXT")" = "1" ] \
   && grep -q 'one suffices' <<<"$TEXT" \
-  && grep -q '^shared: 4/5 required rules covered' <<<"$TEXT"; then
+  && grep -q '^shared: 5/6 required rules covered' <<<"$TEXT"; then
   pass "an uncovered diff-source pair is reported once, as alternatives"
 else
   fail "the diff-source pair was not reported as alternatives: $TEXT"
@@ -462,7 +499,7 @@ fi
 # A broader rule approves the command too, so it is coverage. One ending
 # mid-token approves nothing.
 make_settings "$BASE/shared-broad.json" "Bash(agy models)" \
-  "Bash(cat:*)" "Bash(gh:*)" "Bash(git *)"
+  "Bash(cat:*)" "Bash(date:*)" "Bash(gh:*)" "Bash(git *)"
 run_shared "$BASE/shared-broad.json"
 # The agy probe rule keeps this a configured machine; agy's own missing rule
 # makes the exit code 1, so assert on the shared result directly.
@@ -472,7 +509,7 @@ if [ "$(printf '%s' "$OUT" | jq -r .shared.configured)" = "true" ] \
 else
   fail "a broader rule was not counted as coverage (rc=$RC): $OUT"
 fi
-make_settings "$BASE/shared-midtoken.json" "${SHARED_OK[@]:0:5}" "Bash(git stat:*)"
+make_settings "$BASE/shared-midtoken.json" "${SHARED_OK[@]:0:6}" "Bash(git stat:*)"
 run_shared "$BASE/shared-midtoken.json"
 if [ "$RC" -eq 1 ] && [ "$(shared_count missing)" = "1" ]; then
   pass "a rule ending mid-token (Bash(git stat:*)) is not coverage"
@@ -482,16 +519,18 @@ fi
 
 # The plugin-cache prefix rules permissions.md used to prescribe end inside the
 # script's path token, so they never fired. Every spelling is DEAD, so the
-# operator deletes it. Another plugin-path rule, such as a worktree teardown
-# grant, belongs to no co-review template and is left alone.
+# operator deletes it — but dead alone is not drift (issue #611), so the exit
+# is 0 and `stale` carries the prompt. Another plugin-path rule, such as a
+# worktree teardown grant, belongs to no co-review template and is left alone.
 make_settings "$BASE/shared-cache.json" "${SHARED_OK[@]}" \
   "Bash(/c/workflow-skills/workflow-skills/:*)" \
   "Bash(python3 /c/workflow-skills/workflow-skills/:*)" \
   "Bash(python3 \"/c/workflow-skills/workflow-skills/:*)" \
   "Bash(/c/workflow-skills/workflow-skills/*/scripts/worktree-remove.sh *)"
 run_shared "$BASE/shared-cache.json"
-if [ "$RC" -eq 1 ] && [ "$(shared_count dead)" = "3" ]; then
-  pass "every plugin-cache prefix rule is DEAD; a teardown rule is not"
+if [ "$RC" -eq 0 ] && [ "$(shared_count dead)" = "3" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r .stale)" = "true" ]; then
+  pass "every plugin-cache prefix rule is DEAD (stale, exit 0); a teardown rule is not"
 else
   fail "plugin-cache rules misclassified (rc=$RC, dead=$(shared_count dead)): $OUT"
 fi
@@ -519,10 +558,10 @@ fi
 # arguments (`git status --porcelain`), so it covers no shared template. The
 # reviewer probe rule marks co-review as set up, making the gap drift.
 make_settings "$BASE/shared-exact.json" "Bash(agy models)" \
-  "Bash(cat)" "Bash(gh pr diff)" "Bash(gh pr view)" "Bash(git diff)" \
+  "Bash(cat)" "Bash(date)" "Bash(gh pr diff)" "Bash(gh pr view)" "Bash(git diff)" \
   "Bash(git ls-remote)" "Bash(git status)"
 run_shared "$BASE/shared-exact.json"
-if [ "$RC" -eq 1 ] && [ "$(shared_count missing)" = "6" ]; then
+if [ "$RC" -eq 1 ] && [ "$(shared_count missing)" = "7" ]; then
   pass "exact rules cover no shared template"
 else
   fail "exact rules were counted as coverage (rc=$RC): $OUT"
@@ -533,7 +572,7 @@ fi
 make_settings "$BASE/shared-revonly.json" "Bash(agy models)"
 run_shared "$BASE/shared-revonly.json"
 if [ "$RC" -eq 1 ] && [ "$(printf '%s' "$OUT" | jq -r .shared.configured)" = "true" ] \
-  && [ "$(shared_count missing)" = "6" ]; then
+  && [ "$(shared_count missing)" = "7" ]; then
   pass "a configured reviewer with no shared rule reports every shared template"
 else
   fail "a reviewer-only setup did not report the shared rules (rc=$RC): $OUT"
@@ -571,6 +610,140 @@ EOF
 count=$(printf '%s\n' "$invocations" | grep -c .)
 if [ "$ungranted" -eq 0 ] && [ "$count" -gt 0 ]; then
   pass "all $count plugin-script invocations have an allowed-tools grant"
+fi
+
+# --- 12. --teardown: live, stale-version, and absent teardown rules ---------
+# A teardown rule names the full installed path, version directory included, so
+# it dies at the next plugin update. The check reports a rule pinned to another
+# version as DEAD, naming the installed one (issue #954).
+TD_CACHE="$BASE/cache/workflow-skills/workflow-skills"
+TD_PLUGIN="$TD_CACHE/2.0.0"
+mkdir -p "$TD_PLUGIN/scripts"
+touch "$TD_PLUGIN/scripts/worktree-remove.sh" "$TD_PLUGIN/scripts/branch-remove.sh"
+
+run_teardown() {
+  OUT="$("$SCRIPT" --plugin-root "$TD_PLUGIN" --settings "$1" --teardown --json 2>&1)"
+  RC=$?
+}
+# td <script> <field> — how many entries that teardown script has in that field.
+td() {
+  printf '%s' "$OUT" | jq --arg s "$1" --arg f "$2" \
+    '[.teardown.scripts[] | select(.script == $s)][0][$f] | if . == null then 0 elif type == "string" then 1 else length end'
+}
+
+make_settings "$BASE/td-live.json" \
+  "Bash(\"$TD_PLUGIN/scripts/worktree-remove.sh\":*)" \
+  "Bash(\"$TD_PLUGIN/scripts/branch-remove.sh\":*)"
+run_teardown "$BASE/td-live.json"
+if [ "$RC" -eq 0 ] && [ "$(td worktree-remove.sh live)" = "1" ] \
+  && [ "$(td branch-remove.sh live)" = "1" ] && [ "$(td worktree-remove.sh missing)" = "0" ]; then
+  pass "teardown: rules naming the installed path are live, no drift"
+else
+  fail "teardown: live rules were not recognised (rc=$RC): $OUT"
+fi
+
+make_settings "$BASE/td-stale.json" \
+  "Bash(\"$TD_CACHE/1.9.0/scripts/worktree-remove.sh\":*)" \
+  "Bash(\"$TD_PLUGIN/scripts/branch-remove.sh\":*)"
+run_teardown "$BASE/td-stale.json"
+if [ "$RC" -eq 1 ] && [ "$(td worktree-remove.sh dead)" = "1" ] \
+  && [ "$(td worktree-remove.sh missing)" = "1" ] && [ "$(td branch-remove.sh dead)" = "0" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.teardown.scripts[0].dead[0].version')" = "1.9.0" ]; then
+  pass "teardown: a rule pinned to a stale version is DEAD and its script MISSING"
+else
+  fail "teardown: a stale-version rule was not reported dead (rc=$RC): $OUT"
+fi
+
+# The human report names the installed version beside the dead rule, which is
+# what the issue's user-run check reads.
+report=$("$SCRIPT" --plugin-root "$TD_PLUGIN" --settings "$BASE/td-stale.json" --teardown 2>&1)
+if grep -qF "pinned to 1.9.0; installed is 2.0.0" <<<"$report"; then
+  pass "teardown: the report names the installed version beside a dead rule"
+else
+  fail "teardown: the report did not name the installed version: $report"
+fi
+
+# A `*` in the version segment was never measured to fire, so it is not
+# coverage — but it is not dead either.
+make_settings "$BASE/td-wild.json" \
+  "Bash(/Users/*/.claude/plugins/cache/workflow-skills/workflow-skills/*/scripts/worktree-remove.sh *)"
+run_teardown "$BASE/td-wild.json"
+if [ "$RC" -eq 1 ] && [ "$(td worktree-remove.sh unverified)" = "1" ] \
+  && [ "$(td worktree-remove.sh dead)" = "0" ] && [ "$(td worktree-remove.sh missing)" = "1" ]; then
+  pass "teardown: a wildcard-version rule is UNVERIFIED, not coverage"
+else
+  fail "teardown: a wildcard-version rule was misclassified (rc=$RC): $OUT"
+fi
+
+make_settings "$BASE/td-none.json" "Bash(git status:*)"
+run_teardown "$BASE/td-none.json"
+if [ "$RC" -eq 0 ] && [ "$(printf '%s' "$OUT" | jq -r .teardown.configured)" = "false" ] \
+  && [ "$(td worktree-remove.sh missing)" = "1" ] && [ "$(td branch-remove.sh missing)" = "1" ]; then
+  pass "teardown: no rule is 'not configured' and names both rules to add, not drift"
+else
+  fail "teardown: the no-rule case was reported as drift or named nothing (rc=$RC): $OUT"
+fi
+
+# A checkout's copy of a teardown script is not the installed plugin's, so a
+# rule naming it is never attributed — neither coverage nor dead.
+make_settings "$BASE/td-checkout.json" \
+  "Bash(\"$HOME/src/workflow-skills/scripts/worktree-remove.sh\":*)"
+run_teardown "$BASE/td-checkout.json"
+if [ "$RC" -eq 0 ] && [ "$(printf '%s' "$OUT" | jq -r .teardown.configured)" = "false" ]; then
+  pass "teardown: a rule naming a checkout's script is not attributed"
+else
+  fail "teardown: a checkout-path rule was attributed (rc=$RC): $OUT"
+fi
+
+# --- 13. the shipped codex rule: neutral cwd, and the old rule is stale (#1618)
+# codex moved from the reviewed repo's cwd to <NEUTRAL>, which changed its
+# exact-match rule and added the shared mkdir/cd segments. The fixture copies
+# the shipped reviewer file, so these cases check the real templates: the new
+# rule set is clean, and an operator still holding the pre-#1618 codex rule is
+# told the new one is MISSING and the old one is DEAD — both beside devin's
+# shared mkdir/cd rules and, for a codex-only setup, without them.
+
+CPLUGIN="$BASE/cplugin"
+mkdir -p "$CPLUGIN/skills/co-review/reviewers"
+cp "$ROOT/skills/co-review/reviewers/codex.md" "$CPLUGIN/skills/co-review/reviewers/codex.md"
+CODEX_PTR='Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.'
+CODEX_NEW="Bash(codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-5.6-terra\" \"$CODEX_PTR\")"
+CODEX_OLD="Bash(codex exec --sandbox read-only --model \"gpt-5.6-terra\" \"$CODEX_PTR\")"
+CODEX_CWD=("Bash(mkdir -p \"$REAL_DIR/neutral\")" "Bash(cd \"$REAL_DIR/neutral\")")
+
+run_codex() {
+  OUT="$("$SCRIPT" --plugin-root "$CPLUGIN" --settings "$1" --json 2>&1)"
+  RC=$?
+}
+
+make_settings "$BASE/codex-new.json" "${CODEX_CWD[@]}" "$CODEX_NEW"
+run_codex "$BASE/codex-new.json"
+if [ "$RC" -eq 0 ] && [ "$(count codex missing)" = "0" ] && [ "$(count codex dead)" = "0" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .matched')" = "3" ]; then
+  pass "codex: the shipped neutral-cwd rules are all matched (ok)"
+else
+  fail "codex: the shipped neutral-cwd rules did not match (rc=$RC): $OUT"
+fi
+
+make_settings "$BASE/codex-old.json" "${CODEX_CWD[@]}" "$CODEX_OLD"
+run_codex "$BASE/codex-old.json"
+if [ "$RC" -eq 1 ] && [ "$(count codex missing)" = "1" ] && [ "$(count codex dead)" = "1" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .missing[0]')" = "$CODEX_NEW" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .dead[0]')" = "$CODEX_OLD" ]; then
+  pass "codex: the pre-neutral-cwd rule beside the mkdir/cd rules reports the new rule MISSING and the old one DEAD"
+else
+  fail "codex: the old-rule-only setup was misclassified (rc=$RC): $OUT"
+fi
+
+# A codex-only operator never needed devin's mkdir/cd rules, so all three
+# shipped codex rules are missing and the old one is dead.
+make_settings "$BASE/codex-old-only.json" "$CODEX_OLD"
+run_codex "$BASE/codex-old-only.json"
+if [ "$RC" -eq 1 ] && [ "$(count codex missing)" = "3" ] && [ "$(count codex dead)" = "1" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .dead[0]')" = "$CODEX_OLD" ]; then
+  pass "codex: the pre-neutral-cwd rule alone reports all three shipped rules MISSING and itself DEAD"
+else
+  fail "codex: the codex-only old-rule setup was misclassified (rc=$RC): $OUT"
 fi
 
 echo

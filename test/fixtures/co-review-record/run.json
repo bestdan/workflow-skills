@@ -1,0 +1,18 @@
+{
+  "run_id": "2026-12-06T12-00-00Z-a1b2",
+  "ts": "2026-12-06T12:00:00Z",
+  "host": "fixture-host",
+  "repo": "bestdan/workflow-skills",
+  "pr": 1,
+  "base_sha": "aaaaaaa",
+  "head_sha": "bbbbbbb",
+  "mode": { "local": false, "post": false, "non_interactive": true },
+  "diff_lines": 10,
+  "co_review_version": "2.255.2",
+  "reconciler_model": "claude-opus-5-5",
+  "reviewers": [
+    { "name": "claude", "disposition": "ran", "model": "claude-opus-5-5", "duration_s": 60 },
+    { "name": "codex", "disposition": "ran", "model": "gpt-5.5", "duration_s": 120 },
+    { "name": "agy", "disposition": "skipped", "reason": "auth probe failed", "duration_s": null }
+  ]
+}

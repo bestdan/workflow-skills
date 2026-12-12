@@ -42,6 +42,8 @@
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+# shellcheck source=lib/worktree-name.sh
+. "$script_dir/lib/worktree-name.sh"
 
 # The payload, in one pass. Fields the harness may omit come back empty rather
 # than as the string "None", and malformed JSON fails here — under `set -e`
@@ -60,17 +62,27 @@ cwd=$(sed -n 2p <<<"$payload")
 session=$(sed -n 3p <<<"$payload")
 [[ -n "$cwd" ]] || cwd=$PWD
 
-# The name is model-supplied and lands in a path and a branch name. One path
-# segment, nothing git would reject, nothing that climbs out of the parent.
-if [[ -z "$name" || ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ || "$name" == *..* ]]; then
+# The name is model-supplied and lands in a path and a branch name; the rule
+# lives in lib/worktree-name.sh so the scripts that predict this hook share it.
+if ! worktree_name_valid "$name"; then
   printf 'worktree-create: refusing worktree name %q\n' "$name" >&2
   exit 1
 fi
 
-root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || {
-  printf 'worktree-create: %s is not inside a git repository\n' "$cwd" >&2
-  exit 1
-}
+# A bare repo has no working tree but can still own worktrees. auto-pilot's run
+# clone is one (#1401): the hook's cwd is that bare repo itself, even when the
+# session stands in one of its worktrees, so the git dir stands in for the
+# top-level (#1416). A cwd inside a linked worktree still takes the first path.
+bare=false
+if ! root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null); then
+  if [[ $(git -C "$cwd" rev-parse --is-bare-repository 2>/dev/null) == true ]]; then
+    bare=true
+    root=$(git -C "$cwd" rev-parse --absolute-git-dir)
+  else
+    printf 'worktree-create: %s is not inside a git repository\n' "$cwd" >&2
+    exit 1
+  fi
+fi
 # Worktrees of one repo share the common dir; name the parent after the main
 # checkout, not after whichever worktree the session happens to be in.
 common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)
@@ -90,8 +102,14 @@ prefix=$(cd -- "$root" && "$script_dir/worktree-config.sh" prefix) || {
 
 # The local default branch. origin/HEAD names it when the remote was cloned
 # normally; a repo with no remote gets `main`.
-base=$(git -C "$root" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)
-base=${base#origin/}
+# A bare run clone's HEAD is the branch it was cloned for. Its origin/HEAD, when
+# a fetch has set one, names the upstream default, which may not be local here.
+if [[ $bare == true ]]; then
+  base=$(git -C "$root" symbolic-ref -q --short HEAD 2>/dev/null || true)
+else
+  base=$(git -C "$root" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)
+  base=${base#origin/}
+fi
 : "${base:=main}"
 git -C "$root" show-ref -q --verify "refs/heads/$base" || {
   printf 'worktree-create: no local branch %s to start from\n' "$base" >&2

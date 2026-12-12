@@ -14,13 +14,19 @@
 # creates and removes for the confinement smoke.
 #
 # Usage:
-#   scripts/preflight.sh --source <plan|linear> --run-root <path>
-#                        [--base <branch>]
+#   scripts/preflight.sh --source <plan|linear|gh-issue> --run-root <path>
+#                        [--base <branch>] [--claude-token-cmd '<cmd>']
 #   scripts/preflight.sh --scout-run-md <path to RUN.md>
 #
 #   --source        Task-graph source the run reads from. Required unless
 #                    --scout-run-md is given.
 #   --base          Base branch to check for staleness. Default: main.
+#   --claude-token-cmd
+#                    Linux only: the command the launch will hand to
+#                    write-launch to supply CLAUDE_CODE_OAUTH_TOKEN. The nono
+#                    smoke runs it the same way and proves the credential file
+#                    stays outside the jail. Omitted, the smoke runs the
+#                    documented fallback (~/.claude writable in the jail).
 #   --run-root      The checkout the detached run will work in — the run
 #                    worktree launch step 1 created. REQUIRED: the consent-gate
 #                    probe tests THIS path and its --git-common-dir, and a
@@ -75,6 +81,8 @@
 #   PREFLIGHT_TCC_LOCATIONS colon-separated protected-location list the
 #                            consent-gate probe checks the run's paths against.
 #   PREFLIGHT_CONSENT_TICKS how many 0.25s ticks to wait for the probe job.
+#   PREFLIGHT_OS            the host OS (uname -s) the launcher check branches on.
+#   PREFLIGHT_NONO_SMOKE    path to a smoke-nono.sh-compatible executable.
 set -uo pipefail
 # xml_escape's replacements emit a literal `&`, which patsub_replacement (on by
 # default in bash 5.2+) would expand to the matched text — rendering `&amp;` as
@@ -90,6 +98,9 @@ FINGERPRINT_BINS="claude git gh codex uv node op"
 NC_BIN="${PREFLIGHT_NC:-nc}"
 CAO_FLEET="codex agy"
 LAUNCHCTL_BIN="${PREFLIGHT_LAUNCHCTL:-launchctl}"
+SYSTEMD_RUN_BIN="${PREFLIGHT_SYSTEMD_RUN:-systemd-run}"
+SYSTEMCTL_BIN="${PREFLIGHT_SYSTEMCTL:-systemctl}"
+LOGINCTL_BIN="${PREFLIGHT_LOGINCTL:-loginctl}"
 CONSENT_TIMEOUT_TICKS="${PREFLIGHT_CONSENT_TICKS:-120}" # 120 × 0.25s = 30s
 # The macOS TCC-protected home locations. Removable and network volumes are the
 # other gated class, but they are named by the run's own paths, not by a list.
@@ -250,8 +261,14 @@ source_arg=""
 base="main"
 scout_run_md=""
 run_root_arg=""
+token_cmd=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --claude-token-cmd)
+      [ $# -ge 2 ] || die "missing value for --claude-token-cmd"
+      token_cmd="$2"
+      shift 2
+      ;;
     --run-root)
       [ $# -ge 2 ] || die "missing value for --run-root"
       run_root_arg="$2"
@@ -273,7 +290,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     -h | --help)
-      sed -n '2,77p' "$0"
+      sed -n '2,85p' "$0"
       exit 0
       ;;
     *) die "unknown argument: $1" ;;
@@ -287,8 +304,8 @@ if [ -n "$scout_run_md" ]; then
 fi
 
 case "$source_arg" in
-  plan | linear) ;;
-  "") die "requires --source <plan|linear>" ;;
+  plan | linear | gh-issue) ;;
+  "") die "requires --source <plan|linear|gh-issue>" ;;
   *) die "unknown --source (fail-closed): $source_arg" ;;
 esac
 
@@ -402,7 +419,11 @@ fi
 
 # --- 2. Base freshness ----------------------------------------------------
 
-fresh_out="$(bash "$FRESHNESS" --ref "$base" 2>&1)"
+# Run in the run worktree: its base is the one the run builds from. For a run
+# clone that is the clone's copy of <base>, not the main checkout's. On resume
+# the jail has written that clone's config, so the remote is queried isolated
+# from it (launch-runtime.md §5).
+fresh_out="$(cd "$run_toplevel" && bash "$FRESHNESS" --ref "$base" --isolated-remote 2>&1)"
 fresh_status=$?
 printf '%s\n' "$fresh_out"
 case $fresh_status in
@@ -464,9 +485,17 @@ EOF
 # there. On a main checkout the two roots are the same directory, so the
 # fallback changes nothing. A run with no config in either place falls to the
 # documented `repo-pr` default and says so in HANDLER_SOURCE rather than
-# inheriting anything from the plugin dir.
+# inheriting anything from the plugin dir. A run clone's common dir is the
+# bare `<run root>/<repo>.git`, which does not lead back to the main checkout,
+# so `run-clone` records that path in the clone's config and it is read here.
+# On resume the jail may have rewritten it. That grants nothing new: the run
+# worktree's own task config wins over the main checkout's, and the jail can
+# already write that.
 main_root="$run_toplevel"
-[ -n "$run_gitdir" ] && main_root="$(dirname "$run_gitdir")"
+if [ -n "$run_gitdir" ]; then
+  main_root="$(git --git-dir="$run_gitdir" config --get auto-pilot.mainCheckout 2>/dev/null)" \
+    || main_root="$(dirname "$run_gitdir")"
+fi
 task_cfg="$run_toplevel/dev_docs/tasks/.task-config.yml"
 [ -f "$task_cfg" ] || task_cfg="$main_root/dev_docs/tasks/.task-config.yml"
 task_cfg_local="$run_toplevel/dev_docs/tasks/.task-config.local.yml"
@@ -495,14 +524,108 @@ echo "PREFLIGHT DEST_HOST: $dest_host"
 echo "PREFLIGHT HANDLER: $handler"
 echo "PREFLIGHT HANDLER_SOURCE: $handler_source"
 
+# --- 3b. Launcher -------------------------------------------------------------
+# macOS spawns through launchd + a Seatbelt jail (spawn-orchestrator.sh
+# `write-launch` / `launch`). Linux jails the run under a pinned nono (#1349),
+# checked here by scripts/nono-install.sh: the binary's checksum first, then its
+# version, then Landlock with ABI 4 or later. A host with neither cannot carry
+# out launch step 7. Sections 4 and 5 log a skip there — truthfully, as "this
+# probe could not run" — but a skip is not a launch that can happen, so the
+# missing launcher is a blocker of its own: the pre-flight fails closed instead
+# of printing `go` for a launch with no way to spawn.
+host_os="${PREFLIGHT_OS:-$(uname -s 2>/dev/null || echo unknown)}"
+nono_bin=""
+if [ "$host_os" != Linux ] && command -v sandbox-exec >/dev/null 2>&1 && command -v "$LAUNCHCTL_BIN" >/dev/null 2>&1; then
+  echo "PREFLIGHT LAUNCHER: launchd + sandbox-exec"
+elif [ "$host_os" = Linux ]; then
+  nono_out="$(bash "$ROOT/scripts/nono-install.sh" check 2>&1)"
+  nono_ok=$?
+  nono_problem="$(sed -n 's/^NONO: //p' <<<"$nono_out" | head -1)"
+  nono_fix="$(sed -n 's/^NONO FIX: //p' <<<"$nono_out" | head -1)"
+  if [ "$nono_ok" = 0 ]; then
+    nono_bin="$(sed -n 's/^ok \(.*\) (nono .*$/\1/p' <<<"$nono_problem")"
+    echo "PREFLIGHT NONO: $nono_problem"
+    # The supervisor (#1350) is a transient `systemd-run --user` timer +
+    # service pair, so the user manager must be reachable and must outlive the
+    # launching session: Linger=yes, or the units die at logout.
+    sd_state="$("$SYSTEMCTL_BIN" --user is-system-running 2>/dev/null)"
+    linger="$("$LOGINCTL_BIN" show-user "$(id -un)" -p Linger --value 2>/dev/null)"
+    if ! command -v "$SYSTEMD_RUN_BIN" >/dev/null 2>&1; then
+      echo "PREFLIGHT LAUNCHER: none (Linux: no systemd-run)"
+      blockers+=("no systemd-run on this host: the Linux supervisor is a systemd-run --user timer")
+    elif ! grep -Eqx 'running|degraded|starting|initializing' <<<"$sd_state"; then
+      echo "PREFLIGHT LAUNCHER: none (Linux: the systemd user manager is unreachable: ${sd_state:-no answer})"
+      blockers+=("the systemd user manager is unreachable (systemctl --user is-system-running: ${sd_state:-no answer}) — if this pre-flight ran inside a sandbox, re-run it unsandboxed; otherwise check that XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS are set, as a login session sets them")
+    elif [ "$linger" != yes ]; then
+      echo "PREFLIGHT LAUNCHER: nono + systemd-run --user (Linger=${linger:-unknown})"
+      blockers+=("lingering is off for this user (Linger=${linger:-unknown}): the run's systemd units would die when the launching session logs out — fix: loginctl enable-linger $(id -un)")
+    else
+      echo "PREFLIGHT LAUNCHER: nono + systemd-run --user (user manager: $sd_state, Linger=yes)"
+    fi
+  else
+    echo "PREFLIGHT NONO: ${nono_problem:-the check failed: $nono_out}"
+    echo "PREFLIGHT LAUNCHER: none (Linux: nono not ready)"
+    blockers+=("nono jail not ready: ${nono_problem:-nono-install.sh check failed} — fix: ${nono_fix:-see PREFLIGHT NONO}")
+  fi
+else
+  echo "PREFLIGHT LAUNCHER: none ($host_os)"
+  blockers+=("no supported launcher on this host ($host_os): the orchestrator spawns through launchd + sandbox-exec on macOS, or nono on Linux, and this host has neither")
+fi
+
+# --- 3c. Run clone -----------------------------------------------------------
+# Both jails write only the run's own git repo, so the run worktree must come
+# from `spawn-orchestrator.sh run-clone`. A linked worktree of the main checkout
+# keeps its index and HEAD in the main checkout's .git, which neither jail
+# grants: on macOS its first commit fails (measured on the Mac test host), and
+# on Linux render-nono-profile --git-worktree refuses it at launch.
+if rc_out="$(bash "$SPAWN" check-run-clone --worktree "$run_toplevel" 2>&1)"; then
+  echo "PREFLIGHT RUN_CLONE: $rc_out"
+else
+  echo "PREFLIGHT RUN_CLONE: none (${rc_out#spawn-orchestrator: })"
+  blockers+=("the run worktree is not from a run clone: $run_toplevel — create the run with spawn-orchestrator.sh run-clone (launch-preflight.md step 1)")
+fi
+
 # --- 4. Confinement smoke ---------------------------------------------------
 # Layer 1 (filesystem/exec) is the rendered Seatbelt profile; layer 2 (network
 # egress) is the settings.json render-settings emits — see
 # skills/auto-pilot/references/launch-runtime.md "Sandbox profile". Nested
 # sandbox-exec is itself denied in some sandboxed dev environments, so probe
 # that capability first and degrade to a logged SKIP rather than a blocker.
+#
+# On Linux the smoke is scripts/smoke-nono.sh, run through the pinned nono 3b
+# just verified: one `SMOKE <CHECK>:` line per assertion, each reprinted here
+# as `PREFLIGHT SMOKE_<CHECK>:`, and every FAIL is a blocker.
 
-if ! command -v sandbox-exec >/dev/null 2>&1; then
+if [ "$host_os" = Linux ]; then
+  if [ -z "$nono_bin" ]; then
+    echo "PREFLIGHT SMOKE: skip (nono is not ready — see PREFLIGHT NONO)"
+  else
+    smoke_args=(--nono-bin "$nono_bin")
+    [ -n "$token_cmd" ] && smoke_args+=(--claude-token-cmd "$token_cmd")
+    smoke_out="$(bash "${PREFLIGHT_NONO_SMOKE:-$ROOT/scripts/smoke-nono.sh}" "${smoke_args[@]}" 2>&1)"
+    smoke_rc=$?
+    smoke_fails=0
+    while IFS= read -r line; do
+      case "$line" in
+        "SMOKE "*)
+          echo "PREFLIGHT SMOKE_${line#SMOKE }"
+          case "$line" in
+            *": FAIL "*)
+              smoke_fails=$((smoke_fails + 1))
+              check="${line#SMOKE }"
+              blockers+=("confinement smoke: ${check%%:*} failed — ${check#*: FAIL }")
+              ;;
+          esac
+          ;;
+      esac
+    done <<<"$smoke_out"
+    if [ "$smoke_rc" != 0 ] && [ "$smoke_fails" = 0 ]; then
+      echo "PREFLIGHT SMOKE: FAIL (the nono smoke could not run: $(tail -1 <<<"$smoke_out"))"
+      blockers+=("confinement smoke: the nono smoke could not run — $(tail -1 <<<"$smoke_out")")
+    fi
+    [ -n "$token_cmd" ] || skip_notes+=("no --claude-token-cmd: the jail runs the documented fallback, ~/.claude writable")
+  fi
+elif ! command -v sandbox-exec >/dev/null 2>&1; then
   echo "PREFLIGHT SMOKE: skip (sandbox-exec not available — non-macOS host)"
   skip_notes+=("confinement smoke skipped: sandbox-exec absent (non-macOS host)")
 elif ! sandbox-exec -p '(version 1)(allow default)' /usr/bin/true >/dev/null 2>&1; then

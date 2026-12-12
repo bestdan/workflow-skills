@@ -67,7 +67,7 @@ Six subcommands, `research-spike.py`, stdlib-only:
 | `validate [<project>] [--track <name>] [--strict]` | The gate. Whole tree, one project, or one track. `--strict` fails a stale `LEDGER.md` instead of warning — the organizer's tier.                                      |
 | `ledger [<project>] [--track <name>]`              | Print the derived ledgers. Writes nothing.                                                                                                                            |
 | `write-ledger [<project>] [--track <name>]`        | Rewrite the stored ledgers in place. Explicit act, never auto-repair.                                                                                                 |
-| `status [<project>]`                               | The convergence report: what still blocks each decision, per track and total.                                                                                         |
+| `status [<project>]`                               | The convergence report: what still blocks each decision, per track and total. A `— rests on N open obligation(s)` suffix is reported, never gating.                   |
 | `suggest`                                          | Advisory lexical scan for unregistered deferral prose. Always exits 0 — a false positive against English prose has nowhere legal to go, so this can never fail a run. |
 
 **Two different paths are involved here, and they must not be conflated.**
@@ -80,7 +80,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/research-spike.py" \
 ```
 
 If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob
-`**/scripts/research-spike.py` (mirrors `commands/handlers/linear-common.md`'s
+`**/scripts/research-spike.py` (mirrors `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-common.md`'s
 fallback for the same class of script).
 
 The **data root** — where `dev_docs/research/` actually lives — resolves
@@ -90,7 +90,7 @@ on the default root inside a procedure.** `--root` defaults to the current
 working directory, not to the script's own location — but a procedure's
 working directory is not guaranteed to be the repo root, and confusing the two
 paths is not hypothetical: it is the same defect class the script's own
-docstring documents as PRE-611, where an `__file__`-anchored default scanned
+docstring documents, where an `__file__`-anchored default scanned
 the plugin checkout instead of the consumer repo and reported success,
 because the plugin has no `dev_docs/research/` tree to fail on. "No research
 dir is clean" and "wrong tree scanned" produce byte-identical output. Every
@@ -286,7 +286,7 @@ handler, `/add-task` is offered as an alternative to a stub. On acceptance,
 `/add-task` runs and returns the created work item's **URL** — its contract
 does not return a tracker id back to the caller (`commands/add-task.md`
 "The drafted task (handler input)"; a handler such as
-`commands/handlers/linear-add.md` step 5 hands back `issue.url` only). The
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-add.md` step 5 hands back `issue.url` only). The
 procedure writes a `kind: receipt` card carrying that `url:` and points the
 obligation's `destination:` at the card rather than at a stub.
 `validate_cards` requires only `url:` on a receipt — `tracker_id:` is
@@ -427,7 +427,9 @@ incidental convenience.
   **not** discharge the local obligation. The ledger reports declared debt
   as last hand-updated. The receipt cards are what would make a later
   `sweep` verb possible — walk the receipts, check tracker state, propose
-  discharges — but that verb is deliberately not in v1.
+  discharges — but that verb is deliberately not in v1. Unlike bridged
+  work, in-repo work is checked: an open obligation whose `destination:` file declares
+  `status: done` or `status: abandoned` in its frontmatter fails `validate`.
 - **The divergence signal is a snapshot.** The ledgers store no history, so
   "questions converging while obligations climb" is read by a human across
   commits — `git log` on the ledger lines — not computed or trended by the

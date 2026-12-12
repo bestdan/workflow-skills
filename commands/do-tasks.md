@@ -1,6 +1,6 @@
 ---
 description: Execute ready tasks — the unified, handler-dispatched verb for turning ready tasks into PRs
-allowed-tools: Bash(git *), Bash(gh *), Bash(claude *), Bash(find *), Bash(grep *), Bash(cat *), Bash(python3 *), Glob, Grep, Read, Write, Edit, AskUserQuestion, Agent, mcp__linear, mcp__claude_ai_Linear, mcp__atlassian, mcp__claude_ai_Atlassian
+allowed-tools: Bash(git *), Bash(gh *), Bash(claude *), Bash(find *), Bash(grep *), Bash(cat *), Bash(python3 *), Glob, Grep, Read, Write, Edit, AskUserQuestion, Agent, mcp__linear, mcp__claude_ai_Linear, mcp__atlassian, mcp__claude_ai_Atlassian, Bash(twg *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh")
 argument-hint: "[slug | --all | -n N] [--remote|--local] [--claim-only|--no-claim] [--project X] [--non-interactive]"
 ---
 
@@ -12,8 +12,8 @@ way `/add-task` and `/list-tasks` do, then turns dependency-ready tasks into PRs
 
 The per-handler mechanics live in handler reference files this command
 **references rather than re-specifies**, so the two cannot drift:
-`commands/handlers/repo-pr-execute.md` (file path) and
-`commands/handlers/linear-claim.md` (tracker path).
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-execute.md` (file path) and
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-claim.md` (tracker path).
 
 > **Legacy migration preflight.** Before scanning, if a legacy `dev_docs/todos/`
 > directory exists, run the **Legacy migration** prompt from
@@ -37,7 +37,7 @@ The per-handler mechanics live in handler reference files this command
 - `/do-tasks --no-claim` — skip the claim step and execute a task this caller already claimed
 - `/do-tasks --project <name|id|unassigned|any>` — **`linear` only** (the other tracker handlers have no project dimension: `gh-issue` refuses the flag, see section 4; `jira` has no scope prompt): pin which scope to claim from, skipping the scope prompt. `any` ranks across all projects (per-project caps); `unassigned` claims from the Unassigned bucket; a name/id picks one project (a live project not in config triggers an offer to add it). See section 3.
 - `/do-tasks <key>=<value>` — a **run-scoped config override**, e.g. `/do-tasks max-estimate=8`. Combinable with any flag above. `commands/task-config.md` → "Run-scoped overrides" owns the allowed keys, the precedence and the refusal on an unknown one; this file restates none of it. Report the overridden keys in section 6.
-- `/do-tasks --non-interactive` — declare that no human is present: **never prompt anywhere in this command**. Every decision that would otherwise ask takes a documented default — matching the same flag on `/co-review` and `/select-coder`, which is why the guarantee is global rather than a list of exceptions. All six prompt sites are covered: the scope prompt resolves to **Any** (section 3), the WIP gate declines instead of offering its override (`commands/handlers/attendedness.md`), the held-issue override on a direct pick declines the same way (same file), the persist-unconfigured-project offer never fires (`linear-common.md`), the legacy-migration preflight skips with a note (above), and a `--claim-only`/`--no-claim` conflict is a hard error rather than a question. Pass it from any unattended caller — a cron, a wrapper script, or a dispatching session handing work to a remote worker.
+- `/do-tasks --non-interactive` — declare that no human is present: **never prompt anywhere in this command**. Every decision that would otherwise ask takes a documented default — matching the same flag on `/co-review` and `/select-coder`, which is why the guarantee is global rather than a list of exceptions. All six prompt sites are covered: the scope prompt resolves to **Any** (section 3), the WIP gate declines instead of offering its override (`${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md`), the held-issue override on a direct pick declines the same way (same file), the persist-unconfigured-project offer never fires (`linear-common.md`), the legacy-migration preflight skips with a note (above), and a `--claim-only`/`--no-claim` conflict is a hard error rather than a question. Pass it from any unattended caller — a cron, a wrapper script, or a dispatching session handing work to a remote worker.
 
 **Scope of `--all` / `-n N`.** Batch _execution_ is meaningful only for **remote**
 dispatch (each task gets its own cloud VM). Foreground pairing is inherently
@@ -79,38 +79,39 @@ that message — never a question).
 - **default** (neither flag) — atomic claim + execute, unchanged.
 - **`--claim-only`** — run the claim step and **stop**: no execution, no review PR.
   - `repo-pr`: run the **Claim protocol** in
-    `commands/handlers/repo-pr-execute.md` (pre-claim check → acquire the work branch
+    `${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-execute.md` (pre-claim check → acquire the work branch
     and flip `status: ready → in_progress` → open the draft `task-claim` PR that names
     the slug → reconcile). The open draft `task-claim` PR is the reservation marker.
     Do **not** delete the file or convert it to a `task-loop` review PR. The claim lock
     is that PR, not the branch name, so this works in branch-pinned environments that
     cannot create `task/<slug>`.
   - `linear`: run "Pre-flight: is work already in flight?" then "Claim the issue"
-    in `commands/handlers/linear-claim.md` (skip if a PR/branch already exists; else
+    in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-claim.md` (skip if a PR/branch already exists; else
     the token-comment lock — post a token-bearing claim comment first, set
     `started`-type state + `auto-claimed` + viewer assignee, then re-read the comments
     and elect the earliest state-backed claim as the winner), record the branch name,
     then stop before "Branch + execute" — `--claim-only` reserves the card **without**
     judging feasibility (the judge now runs after the claim, which `--claim-only` skips).
   - `gh-issue`: run through "Claim the issue" in
-    `commands/handlers/gh-issue-claim.md` (pre-claim WIP gate → find candidates →
+    `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-claim.md` (pre-claim WIP gate → find candidates →
     pre-flight → judge → acquire the atomic `<branch_prefix>task-<n>` claim lock →
     assign `@me`, move the rung to `status:3_started`), then stop before "Branch +
     execute". The created lock ref plus the assigned, started issue is the
     reservation marker — no PR.
-  - `jira`: run through "Claim the issue" in `commands/handlers/jira-claim.md`
-    (pre-claim WIP gate → find candidates → pre-flight → judge → acquire the atomic
-    `task/<KEY>` claim lock → self-assign + transition to an In-Progress status), then
-    stop before "Branch + execute". The created `task/<KEY>` lock ref plus the assigned,
-    In-Progress issue is the reservation marker — no PR.
+  - `jira`: run through "Claim the issue" in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-claim.md`
+    (pre-claim WIP gate → find candidates → pre-flight → judge → self-assign +
+    transition to an In-Progress status), then stop before "Branch + execute". The
+    assigned, In-Progress issue is the reservation marker — no branch, no PR.
 
-  On `gh-issue` and `jira` the lock is the **atomic creation of that ref** (GitHub's
-  create-ref API, which returns 422 rather than updating an existing ref), not the
-  assignee — so two sessions
-  authenticated as the **same** account cannot both win (see
-  `commands/handlers/claim-lock.md`, which also carries the comment-token election
-  these handlers degrade to in a branch-pinned environment that cannot push
-  `task/<KEY>`).
+  On `gh-issue` the lock is the **atomic creation of that ref** (GitHub's create-ref
+  API, which returns 422 rather than updating an existing ref), not the assignee — so
+  two sessions authenticated as the **same** account cannot both win (see
+  `${CLAUDE_PLUGIN_ROOT}/commands/handlers/claim-lock.md`, which also carries the comment-token election
+  the handler degrades to in a branch-pinned environment that cannot create the ref).
+  On `jira` the claim is the **assignee** itself: the state of a Jira claim lives in
+  Jira, so a leftover `task/<KEY>` branch cannot hold a ticket, at the accepted cost
+  that two same-account sessions racing one ticket could both claim it (see
+  `jira-claim.md` → "Claim the issue").
 - **`--no-claim`** — skip the claim step and execute a task this caller has
   **already** claimed. **Requires an explicit `<slug>`/`<identifier>`** — there is
   no default selection, since the target is a specific already-claimed task, not
@@ -126,27 +127,32 @@ that message — never a question).
     its `headRefName` (`gh pr list`/`gh pr view` → headRefName; `git fetch` it if not
     present locally — the claim may have been pushed to `task/<slug>` or, in a
     branch-pinned session, to that session's branch). Then do the work, validate,
-    delete the file, commit, push, and **finish the PR** (relabel `task-claim` →
-    `task-loop`, fill the body, `gh pr ready`) per `repo-pr-execute.md`.
+    delete the file, commit, push, and **finish the PR** per
+    `repo-pr-execute.md`. That hand-off section fills the body, checks
+    `viewerPermission`, marks the PR ready, then relabels `task-claim` →
+    `task-loop`. Without `ADMIN`, `MAINTAIN`, or `WRITE`, or if readiness fails,
+    it leaves the draft with `task-claim` and reports a pending human hand-off.
   - `linear`: first run "Pre-flight: is work already in flight?" (per
     `linear-claim.md`) — if an open PR already exists for this issue, the work is
     already published, so stop and report it rather than re-executing. Otherwise
-    check out Linear's verbatim `branchName`, do the work, open the PR, and "Move to
-    review on PR open" — without re-claiming.
+    check out Linear's verbatim `branchName`, do the work, open the draft PR, and
+    "Move to review at hand-off" — without re-claiming.
   - `gh-issue`: check out the handler's deterministic claim branch
     `<branch_prefix>task-<n>`, which the claim created as its lock
     (`git fetch origin && git switch "<branch>"`); create it
     (`git switch -c "<branch>" origin/<base>`) only when the claim ran on the degraded
     comment-election path, which creates no ref. **Resolve `<branch>` with
-    `python3 commands/handlers/assets/gh-issue-claim.py branch-name --issue <n> [--prefix "<branch_prefix>"]`,
+    `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/gh-issue-claim.py" branch-name --issue <n> [--prefix "<branch_prefix>"]`,
     never by spelling it** — `gh-issue.branch_prefix` is per-repo, so a literal is right in one
-    repo and wrong in the next. Then do the work, open the PR, and "Move to review on PR
-    open" (per `gh-issue-claim.md`) — without re-claiming.
-  - `jira`: check out the handler's deterministic claim branch `task/<KEY>`
-    (`git fetch origin && git switch task/<KEY>`), which the claim pushed as its lock;
-    create it (`git switch -c task/<KEY> origin/<base>`) only when the claim ran on the
-    degraded comment-election path, which pushes no ref. Then do the work, open the PR,
-    and "Move to review on PR open" (per `jira-claim.md`) — without re-claiming.
+    repo and wrong in the next. Then do the work, open the draft PR, and "Move to review
+    at hand-off" (per `gh-issue-claim.md`) — without re-claiming.
+  - `jira`: first check for an open PR carrying `[<KEY>]` (pre-flight step 1 in
+    `jira-claim.md`) — if one exists, the work is already published, so stop and report
+    it. Otherwise run "Branch + execute" in its resume form: reuse the handler's
+    deterministic work branch `task/<KEY>` when it exists as this caller's own work,
+    and create it from `origin/<base>` when it does not (the claim creates no branch).
+    Then do the work, open the draft PR, and "Move to review at hand-off" (per
+    `jira-claim.md`) — without re-claiming.
 
 **Batching.** `--claim-only` is the one execute-family action safe to batch — it
 runs no foreground execution — so `--all` / `-n N --claim-only` may reserve several
@@ -156,39 +162,49 @@ already-claimed task, so `--all` / `-n N` do not apply to it.
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb execute
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
+Read and follow the `read:` files. Exit `3` or `4` → relay its stderr and stop.
+The handler also picks this file's section:
 
-- File absent, or `handler: repo-pr` → **file path** (section 2 below). Read and
-  follow `commands/handlers/repo-pr-execute.md`.
-- `handler: linear` → **tracker path** (section 3 below). Follow
-  `commands/handlers/linear-claim.md` (with `commands/handlers/linear-common.md`
-  for config/preflight/kanban mapping) for the full claim flow.
-- `handler: gh-issue` → **gh-issue path** (section 4 below). Follow
-  `commands/handlers/gh-issue-claim.md` for the full claim/execute flow —
-  foreground single in the current session by default, or batch remote dispatch
-  for `--all` / `-n N` (section 4, "gh-issue batch").
-- `handler: jira` → **jira path** (section 5 below). Follow
-  `commands/handlers/jira-claim.md` for the full claim/execute flow
-  (foreground single, current session).
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
+- `repo-pr` → **file path** (section 2 below).
+- `linear` → **tracker path** (section 3 below).
+- `gh-issue` → **gh-issue path** (section 4 below): foreground single in the
+  current session by default, or batch remote dispatch for `--all` / `-n N`
+  (section 4, "gh-issue batch").
+- `jira` → **jira path** (section 5 below): foreground single, current session.
 
-If the relative paths don't resolve, find the handler files with **Glob**
-(`**/commands/handlers/repo-pr-execute.md`, `**/commands/handlers/linear-claim.md`,
-`**/commands/handlers/linear-common.md`, `**/commands/handlers/gh-issue-claim.md`,
-`**/commands/handlers/jira-claim.md`) and Read the results.
+### 1a. Review-queue gate
+
+Before any claim, on every handler, single and batch (`--no-claim` claims
+nothing, so it skips this), check that the owner's review queue has room:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review-queue.py" --repo <owner/name> --limit <review_queue_limit>
+```
+
+- `<owner/name>` is the repo the PR will open in: what
+  `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo`
+  prints (`gh-issue.repo`, else the current repo) (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop).
+- `<review_queue_limit>` is the top-level `review_queue_limit` key, default
+  `8`, or a `review-queue-limit=<n>` token (`commands/task-config.md`
+  "Run-scoped overrides").
+- Run it unsandboxed; it calls `gh`.
+
+Exit `0` → go on to the handler. Exit `1` → the queue is full: claim nothing,
+and report `Review queue full: <count> PRs waiting on review (limit <n>) — no
+task claimed`, followed by the PRs it listed. This is a decline, not an error.
+Exit `3` → the queue could not be read: claim nothing, and report the
+`GATE: error` line. A batch runs the gate once, before it selects, so a large
+batch can take the queue over the limit. `wip_limit` bounds that.
 
 ## 2. File path (`repo-pr` / absent handler)
 
-Read and follow **`commands/handlers/repo-pr-execute.md`** end to end — it holds
+Read and follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-execute.md`** end to end — it holds
 the scan, ranking, multi-blocker readiness, WIP cap, remote dispatch prompt,
 `--local` mechanics, and report format. The arguments map straight through:
 
@@ -248,15 +264,15 @@ Both are defined in `repo-pr-execute.md`:
 
 ## 3. Tracker path (`linear` handler)
 
-Read and follow **`commands/handlers/linear-claim.md`** (with
-`commands/handlers/linear-common.md` for config/preflight/kanban mapping) end to
+Read and follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-claim.md`** (with
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-common.md` for config/preflight/kanban mapping) end to
 end — it holds the find-candidates query, the in-flight pre-flight, the
 token-comment claim lock, the feasibility judgment (now run _after_ the claim),
 the branch-name-verbatim rule, PR↔issue linking, move-to-review, the two-trigger
 bail mechanics, and the report format. In **single** mode `/do-tasks` runs these
 phases in the **current session**; in **batch** mode it runs them inside a
 dispatched **remote session per issue** (see the Tracker-batch subroutine below).
-If the relative paths don't resolve, find them with **Glob**
+If those paths do not exist (the plugin root was not substituted), find them with **Glob**
 (`**/commands/handlers/linear-claim.md`,
 `**/commands/handlers/linear-common.md`).
 
@@ -266,7 +282,7 @@ If the relative paths don't resolve, find them with **Glob**
   foreground, current session. Bare `/do-tasks` selects the single highest-ranked
   dependency-ready issue; `<identifier>` claims that one issue (a
   `human-approval-requested` hold is offered as the override in
-  `commands/handlers/attendedness.md`, not refused).
+  `${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md`, not refused).
 - `/do-tasks --all` / `-n N` (without `--claim-only`) — **true batch execution**:
   dispatch up to `min(N, wip_slack)` **remote** single-claim sessions (one per
   dependency-ready issue, each its own cloud VM), via the **Tracker-batch
@@ -320,7 +336,7 @@ the claim scope is resolved (above), **before** judging feasibility or claiming:
 > here, always; a **single** claim in an attended session offers the user a
 > one-keystroke override first. This applies to the per-project caps **and** to
 > `global_wip_limit` — a deliberate absolute ceiling is still a cap a present human
-> may knowingly exceed. See `commands/handlers/attendedness.md`, which owns the rule.
+> may knowingly exceed. See `${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md`, which owns the rule.
 
 1. **Resolve caps.** Take the **chosen scope(s)** from "Resolve claim scope" above — one
    project, the Unassigned bucket, or (for **Any**/non-interactive) the full resolved
@@ -382,7 +398,7 @@ the claim scope is resolved (above), **before** judging feasibility or claiming:
      wrong).
 3. **Global ceiling.** If `linear.global_wip_limit` is set and **total in-flight** (the
    all-projects count from step 2) **≥ `global_wip_limit`**, **no** project can claim.
-   Apply the at-limit procedure in `commands/handlers/attendedness.md`; when it resolves
+   Apply the at-limit procedure in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md`; when it resolves
    to decline, decline outright:
    `Global WIP limit <N> reached (<total> of your issues in flight across all projects) — no issue claimed`
    and stop. When it resolves to override, continue to step 4 — the ceiling is lifted for
@@ -398,7 +414,7 @@ the claim scope is resolved (above), **before** judging feasibility or claiming:
    (render `<name>` as `the whole team` when the scope's `name` is `null`; the same
    convention applies to the direct-mode decline message in step 5).
    If every remaining candidate's project is full, apply the at-limit procedure in
-   `commands/handlers/attendedness.md` **once, here** — not per candidate. Walking the
+   `${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md` **once, here** — not per candidate. Walking the
    ranked list is not an at-limit outcome, because another project may still have slack;
    the run only meets the limit once nothing is left to try. On override, claim the
    top-ranked candidate whose project was full. On decline, report that no issue was
@@ -411,7 +427,7 @@ the claim scope is resolved (above), **before** judging feasibility or claiming:
    The Unassigned bucket's in-flight is the subtraction from step 2 (already computed once
    the bucket exists); a configured project's is its per-project count. Also gate against
    the global ceiling. If either is at its limit, apply the at-limit procedure in
-   `commands/handlers/attendedness.md` — this is a **single** action, so an attended run
+   `${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md` — this is a **single** action, so an attended run
    gets the override. On override, claim the named issue. On decline, **stop** — no
    fall-through — with the global message (step 3) or, for the per-project cap,
    `WIP limit <wip_limit> reached (<count> in flight) in project <name> — no issue claimed`
@@ -433,7 +449,7 @@ This is the **single**, foreground path (`/do-tasks`, `/do-tasks <identifier>`,
 `--no-claim`). Batch runs the same `linear-claim.md` flow, but once per issue
 inside a remote session — see the **Tracker-batch subroutine** below.
 
-With positive WIP slack, run `commands/handlers/linear-claim.md` end to end:
+With positive WIP slack, run `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-claim.md` end to end:
 
 1. **Preflight** — `linear-common.md` preflight (resolve team) + `linear-claim.md`
    "Find candidates" (resolve workflow states, query unstarted issues, filter by
@@ -483,7 +499,7 @@ With positive WIP slack, run `commands/handlers/linear-claim.md` end to end:
 5. **Branch + execute** — branch with Linear's **verbatim** `branchName` (never
    reconstruct it when the field is present), do the work, run the project's
    tests/lints (`just check` here).
-6. **PR** — `gh pr create` with a Conventional Commits title ending in the Linear
+6. **PR** — `gh pr create --draft` with a Conventional Commits title ending in the Linear
    identifier in brackets (`<type>(scope): <description> [PRE-12]`) and
    `Closes <identifier>` on its own line in the body; post the PR URL as a Linear
    comment. The title grammar is the `agent-guidance` plugin's
@@ -503,8 +519,9 @@ With positive WIP slack, run `commands/handlers/linear-claim.md` end to end:
    (`/sweep-for-complete` / `/reconcile-tasks`), not to anything parsed from the
    PR body — but it stays because it documents which issue this PR references and
    works cleanly wherever the integration is live.
-7. **Move to review** — `linear-claim.md` "Move to review on PR open": attach the
-   PR via `links` and move to `In Review` if the team has one. **Never move the
+7. **Move to review** — run `linear-claim.md` "Move to review at hand-off": it
+   marks the PR ready, attaches it via `links`, and moves it to `In Review` if the
+   team has one. **Never move the
    issue to a `completed`/`canceled` state** — completion belongs to the
    reconciler verbs (`/complete-task`, `/sweep-for-complete`, `/reconcile-tasks`),
    never to this path itself. A live Linear integration may additionally
@@ -604,9 +621,9 @@ capability is actually visible — inside the remote session** — via two concr
    cloud VM running the handler's single-issue claim+execute flow against **that one
    issue's identifier** — never instruct a session to claim more than one. For
    Linear, the remote session runs `linear-claim.md` end to end (`Claim the issue` →
-   branch with the verbatim `branchName` → execute → `gh pr create` with a title
+   branch with the verbatim `branchName` → execute → `gh pr create --draft` with a title
    ending in `[<id>]` plus `Closes <id>` in the body →
-   `Move to review on PR open`). The remote prompt must be
+   `Move to review at hand-off`). The remote prompt must be
    **self-contained** — **assume the VM has no plugin** unless its environment's setup
    script installed one; a committed `.claude/settings.json` does **not** install one
    (both probed 2026-09-05 and after, `dev_docs/research/2026-09-05-cloud-session-plugin-and-proxy.md`
@@ -651,12 +668,12 @@ capability is actually visible — inside the remote session** — via two concr
 
 ## 4. gh-issue path (`gh-issue` handler)
 
-Read and follow **`commands/handlers/gh-issue-claim.md`** end to end — it holds
+Read and follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-claim.md`** end to end — it holds
 the find-candidates query, the in-flight pre-flight, the feasibility judgment, the
 atomic `<branch_prefix>task-<n>` claim lock (defined in
-`commands/handlers/claim-lock.md`), the work branch, `gh pr create` with
-`Closes #<n>`, the move to the `status:4_needs_review` rung, bail mechanics, and the
-report format. If the relative path doesn't resolve, find it with **Glob**
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/claim-lock.md`), the work branch, `gh pr create --draft` with
+`Closes #<n>`, readiness before the move to the `status:4_needs_review` rung, bail mechanics, and the
+report format. If that path does not exist (the plugin root was not substituted), find it with **Glob**
 (`**/commands/handlers/gh-issue-claim.md`).
 
 **Execution modes.**
@@ -664,7 +681,7 @@ report format. If the relative path doesn't resolve, find it with **Glob**
 - `/do-tasks`, `/do-tasks <#n>`, and `--no-claim` — **single and foreground**, in the
   current session over the `gh` CLI. `/do-tasks <#n>` claims that one issue, and
   when the issue is withheld from automation a present human is offered the
-  one-keystroke override in `commands/handlers/attendedness.md` rather than refused.
+  one-keystroke override in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md` rather than refused.
 - `--claim-only` — reserves without executing, so it batches regardless of mode,
   bounded by the pre-claim WIP gate (`gh-issue-claim.md` "Pre-claim WIP gate").
   Unchanged by this section.
@@ -679,7 +696,7 @@ are documented in `gh-issue-claim.md` ("Modes: atomic vs. claim/execute split" a
 "Pre-claim WIP gate").
 
 **`--project` is refused on this handler**, for the reason
-`commands/handlers/gh-issue-reconcile.md` step 3 already gives and owns: the
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-reconcile.md` step 3 already gives and owns: the
 gh-issue handler has no project dimension **yet**, milestones being the presumed
 mapping. Read it there rather than here. The refusal follows that file's rule
 exactly — a scope this handler cannot honour, plus a write, acts outside what the
@@ -791,7 +808,7 @@ step 5's self-check stops each session loudly on its own issue.
    negative, and `gh-issue-claim.py` owns the clamp so no caller has to remember it.
    If `slack` is `0`, dispatch nothing and report `WIP limit <wip_limit> reached
    (<count> in flight) — nothing dispatched`. This bound is **unconditional**: a
-   batch never offers the attended override (`commands/handlers/attendedness.md`
+   batch never offers the attended override (`${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md`
    step 2).
 3. **Drop the dependency-blocked and the oversized.** One call, over **exactly** the
    ranked candidates from step 1:
@@ -812,7 +829,7 @@ step 5's self-check stops each session loudly on its own issue.
    each entry in `oversized` with the reason string it reports.
 
    **`--max-estimate` is not optional here.** A batch is the one path with no human
-   to offer the override to (`commands/handlers/attendedness.md` — an at-limit batch
+   to offer the override to (`${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md` — an at-limit batch
    declines rather than prompting), so it is exactly where the bound has to hold.
    Omitting it would dispatch a remote session per oversized issue — the unattended
    claim the bound exists to prevent. Resolve it from the merged config including any
@@ -889,13 +906,27 @@ step 5's self-check stops each session loudly on its own issue.
      single-operator scale, and the same acceptance section 3 already makes for
      concurrent batch runs; a repo that needs a hard bound should be claiming from
      one session.
-   - **Also run in the session** — pre-flight (plain `git ls-remote` and
-     `gh pr list`, plus the `find-task-refs` cross-prefix probe), the claim
-     election (plain `gh` comment calls), execute, `gh pr create`, and the two
-     label writes.
+   - **Run in the session, before it reads any issue text: the author gate.** The
+     dispatcher stops at ranking, so it never reaches the gate in "Find
+     candidates", and the session skips that whole section, direct pick included,
+     so the gate runs here or not at all. It is the session's own first read of
+     its issue.
+     It runs `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/gh-issue-trust.py"
+     --repo <repo> --issue <n>`. On `untrusted` it **stops without claiming** and
+     reports `#<n> — untrusted author @<login> (<association>), not read`.
+     Otherwise it takes `title` and `body` from the `trusted` entry, and those are
+     what feasibility reads. Do not inline the issue's text into the prompt
+     either: the number is all the session is handed.
+   - **Also run in the session** — pre-flight (plain `git ls-remote` and the
+     `--head` `gh pr list`, plus the `find-task-refs` cross-prefix probe and the
+     `title-prs` open-PR check), the claim election (a plain `gh issue comment` to
+     post, `gh-issue-claim.py elect` to decide), execute, `gh pr create`, and the
+     two label writes. The two helpers are how PR titles and comment bodies stay
+     out of the session: anyone can write either on a public repo, and the session
+     runs unattended.
 
    Everything the session runs before the claim is **verification-only**: a stale
-   dependency, a pre-flight trip, a feasibility reject, or a lost claim **stops
+   dependency, an untrusted author, a pre-flight trip, a feasibility reject, or a lost claim **stops
    that session and reports it**. It must never advance to another candidate, which would put two
    dispatched sessions on one issue.
 
@@ -913,21 +944,9 @@ step 5's self-check stops each session loudly on its own issue.
    proof that it is (the self-check below is the proof), so address them the way
    an installed plugin is addressed: have the session call them at
    **`$CLAUDE_PLUGIN_ROOT`**, the spelling `CONTRIBUTING.md` mandates and the one
-   used above. `gh-issue-claim.md` still writes its asset calls repo-relative,
-   which resolves only when the cwd is the plugin's own repo — so those are the
-   calls that need rewriting as you inline.
+   used above.
 
-   **Rewrite the paths as you inline, and check the inlined text before you
-   dispatch.** `gh-issue-claim.md` spells every asset call
-   `python3 commands/handlers/assets/…`, so copying its steps verbatim carries that
-   spelling into the prompt and the session's first script call fails — after the
-   self-check has passed, since the self-check probes `$CLAUDE_PLUGIN_ROOT` and the
-   copied call does not. Each becomes
-   `python3 "$CLAUDE_PLUGIN_ROOT/commands/handlers/assets/…"`. The check is on the
-   **unprefixed** spelling: no `python3 commands/handlers/assets/` may survive in
-   the dispatched prompt. Every asset call must carry the `$CLAUDE_PLUGIN_ROOT/`
-   prefix — which of course still contains `commands/handlers/assets/`, so do not
-   grep for that substring alone. **Never** inline a token or any other secret —
+   **Never** inline a token or any other secret —
    the dispatched session authenticates through its own `gh` — **documented, not
    measured; the probed session's `gh` had no working credential at all**, so whose
    account it would present was never observed. That is also what step 2's bound
@@ -1016,12 +1035,14 @@ step 5's self-check stops each session loudly on its own issue.
    with everything else in step 5 — the dispatcher **inlines the election's steps
    into the prompt** rather than naming `claim-lock.md`, which the VM cannot read.
    Copy them from `claim-lock.md` → "Fallback: comment-token election": record
-   `T_unclaimed`, mint a token, post the claim comment, write the board markers,
-   sleep a jittered ~2–3 s, re-list and elect on the lowest comment id among
-   markers that are both at-or-after `T_unclaimed` and state-backed, and retract
-   your own comment if it loses. Carry **step 7** across too — if the re-list
-   returns only your own marker, treat it as inconclusive and re-poll once or
-   twice before declaring a win. No server-side CAS backs this path, and a batch
+   `T_unclaimed` in UTC, mint a token, post the claim comment and capture its id,
+   write the board markers, sleep a jittered ~2–3 s, then decide with
+   `python3 "$CLAUDE_PLUGIN_ROOT/commands/handlers/assets/gh-issue-claim.py" elect
+   --repo <repo> --issue <n> --since <T_unclaimed> --comment-id <id>` — never by
+   listing the comments, whose bodies anyone can write — and inline its exit
+   table (`0` won, `3` lost, `5` inconclusive, `4`/`2` no verdict: retract and
+   stop). Retract your own comment if it loses. Carry **step 7** across too — on
+   exit `5`, re-poll once or twice before declaring a win. No server-side CAS backs this path, and a batch
    runs it N times unattended, so the one step that guards read lag is the last
    one to drop. The prompt must **omit** `gh-issue-claim.py
    acquire` entirely — there is no ref to create on this path.
@@ -1100,20 +1121,21 @@ step 5's self-check stops each session loudly on its own issue.
    Why: the ref lock has no release an unattended session can be relied on to reach.
    A dispatched session that crashes or times out after acquiring strands `<branch>`
    on origin; every later session then reads that ref as a live claim and skips the
-   issue **forever**, and this repo has **no stale-ref sweep** (`claim-lock.md` →
-   "Why it is not the default"). The comment election's orphans are self-healing by
-   contrast — its `T_unclaimed` filter and state-backed check discard them. A batch
-   fans out N unattended sessions at once, so it multiplies exactly the failure the
-   election is immune to. This is **not** a claim that a dispatched session lacks
-   the credential to release: one that passed the `gh auth status` self-check could
-   delete the ref. It is that a crash is precisely the case where it never gets to.
+   issue until someone runs `/sweep-stale-claims --apply` locally, after its age
+   threshold (`gh-issue-claim.md` → **Sweep stale claims**). The comment
+   election's orphans are self-healing by contrast — its `T_unclaimed` filter and
+   state-backed check discard them. A batch fans out N unattended sessions at once,
+   so it multiplies exactly the failure the election is immune to. This is **not** a
+   claim that a dispatched session lacks the credential to release: one that passed
+   the `gh auth status` self-check could delete the ref. It is that a crash is
+   precisely the case where it never gets to.
 
    What the election removes is the **window**, not the ref: the session pushes
    `<branch>` to open its PR, so the ref exists again from that moment. The
    difference is what a strand then means — an hour of unattended execution can no
-   longer end in an empty ref that makes the issue skipped forever, and a ref left
-   after the push is accompanied by finished work and an open PR that pre-flight
-   reports rather than a silent forever-skip.
+   longer end in an empty ref that keeps the issue skipped until someone sweeps it,
+   and a ref left after the push is accompanied by finished work and an open PR
+   that pre-flight reports rather than a silent skip.
 
    **What neither lock fixes: the board markers.** A session that claims and then
    dies before opening a PR leaves the issue assigned and on `status:3_started`
@@ -1121,12 +1143,15 @@ step 5's self-check stops each session loudly on its own issue.
    (`no:assignee` and `status:2_ready`), so no later run picks it up. That is the
    handler's own failure mode, identical on the ref path and the election path — a
    crashed **local** claim strands an issue exactly the same way — so it argues for
-   neither lock and is **not** repaired here. Do not read "the election's orphans
+   neither lock, and neither lock prevents it. Do not read "the election's orphans
    are self-healing" as covering it: `claim-lock.md`'s self-healing is about stale
    claim **comments** losing later elections, not about the board. Batch multiplies
    the exposure by dispatching N unattended sessions, which is worth knowing before
-   turning `remote_batch` on; recovering such an issue is a human `gh issue edit`
-   today, and a sweep for it has no owner.
+   turning `remote_batch` on. `/sweep-stale-claims --apply`, run locally, recovers
+   such an issue once its claim passes the age threshold, provided no commits were
+   pushed to the claim branch: it clears the assignees and moves the rung back to
+   `status:2_ready`. A claim whose branch has commits ahead is reported for a human,
+   never released (`gh-issue-claim.md` → **Sweep stale claims**).
 7. **What guards the race — and what does not.** Two dispatched sessions never
    contend: step 5 pins each to a distinct issue number and none falls back to
    another issue, which is why the batch needs no equivalent of repo-pr's draft
@@ -1161,22 +1186,23 @@ step 5's self-check stops each session loudly on its own issue.
    each observe the same slack, dispatch to disjoint issues, and together overshoot
    `wip_limit`. Accepted at single-operator scale, as in section 3 — don't run two
    batch dispatches concurrently.
-8. **Report** the dispatched issues (number, title, "remote session started"), then
+8. **Report** the dispatched issues (number, "remote session started"), then
    separately those `held` by the WIP / `-n N` bound and those `waiting on #<b>`.
+   No titles: the dispatcher runs no author gate, so it holds none and must not
+   fetch any.
    Note a truncated candidate page if step 1 returned exactly 50. Point the user at
    `/tasks` to monitor.
 
 ## 5. jira path (`jira` handler)
 
-Read and follow **`commands/handlers/jira-claim.md`** end to end — it holds the
+Read and follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-claim.md`** end to end — it holds the
 config read (`ready_status` is required here), the find-candidates JQL, the
-in-flight pre-flight, the feasibility judgment, the atomic `task/<KEY>` claim lock
-(defined in `commands/handlers/claim-lock.md`) plus the self-assign + transition board
-marker, `gh pr create` with a
-Conventional Commits title ending in `[<KEY>]`, the move-to-review transition,
+in-flight pre-flight, the feasibility judgment, the assignee-based claim (self-assign +
+transition to In Progress), the `task/<KEY>` work branch, `gh pr create --draft` with a
+Conventional Commits title ending in `[<KEY>]`, readiness before the move-to-review transition,
 bail mechanics, and the
-report format. `/do-tasks` runs these phases in the **current session** over the
-Atlassian MCP. If the relative path doesn't resolve, find it with **Glob**
+report format. `/do-tasks` runs these phases in the **current session** over
+`twg` or the Atlassian MCP, whichever the handler's preflight resolves. If that path does not exist (the plugin root was not substituted), find it with **Glob**
 (`**/commands/handlers/jira-claim.md`).
 
 **Single by nature.** Unlike the Linear tracker path (which batches via the
@@ -1190,7 +1216,7 @@ bounded by the pre-claim WIP gate. The claim/execute split (`--claim-only` /
 in `jira-claim.md` ("Modes: atomic vs. claim/execute split" and "Pre-claim WIP gate").
 `/do-tasks <KEY>` (a specific issue key, e.g. `PLAT-142`) claims that one issue; an
 issue outside `ready_status` or carrying `human-approval-requested` is offered as the
-override in `commands/handlers/attendedness.md`, not refused.
+override in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md`, not refused.
 
 ## 6. Report
 
@@ -1218,7 +1244,7 @@ For the **gh-issue path** in **single** mode, report per `gh-issue-claim.md`
 "Report": on success print the issue number, the PR URL, and a one-line summary; on
 bail print the issue number, why it bailed, and the issue-comment URL. In **batch**
 mode (`--all` / `-n N`), report per section 4 "gh-issue batch" step 8: the
-dispatched issues (number, title, "remote session started"), then separately those
+dispatched issues (number, "remote session started"), then separately those
 held by the WIP / `-n N` bound and those waiting on a blocker; point the user at
 `/tasks` to monitor.
 

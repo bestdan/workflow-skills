@@ -1,6 +1,6 @@
 ---
 description: Close-out sweep over a recent window — verify what closed was really delivered, complete anything whose PR merged, then archive exactly the verified closures. Composes /find-false-closures, /sweep-for-complete, and /archive-tasks with the verified id set carried between them
-allowed-tools: Bash(git *), Bash(gh *), Bash(cat *), Bash(op *), Bash(python3 *), Glob, Grep, Read, AskUserQuestion, mcp__claude_ai_Linear__get_issue, mcp__claude_ai_Linear__list_issues, mcp__claude_ai_Linear__list_workflow_states, mcp__claude_ai_Linear__save_issue, mcp__claude_ai_Linear__save_comment, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_projects, mcp__linear__get_issue, mcp__linear__list_issues, mcp__linear__list_workflow_states, mcp__linear__save_issue, mcp__linear__save_comment, mcp__linear__list_teams, mcp__linear__list_projects
+allowed-tools: Bash(git *), Bash(gh *), Bash(cat *), Bash(op *), Bash(python3 *), Glob, Grep, Read, AskUserQuestion, mcp__claude_ai_Linear__get_issue, mcp__claude_ai_Linear__list_issues, mcp__claude_ai_Linear__list_workflow_states, mcp__claude_ai_Linear__save_issue, mcp__claude_ai_Linear__save_comment, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_projects, mcp__linear__get_issue, mcp__linear__list_issues, mcp__linear__list_workflow_states, mcp__linear__save_issue, mcp__linear__save_comment, mcp__linear__list_teams, mcp__linear__list_projects, Agent, mcp__claude_ai_Linear__list_issue_labels, mcp__claude_ai_Linear__create_issue_label, mcp__claude_ai_Linear__list_comments, mcp__linear__list_issue_labels, mcp__linear__create_issue_label, mcp__linear__list_comments
 argument-hint: "[--since 24h] [--apply] [--project <uuid>] [--restore-false-closures]"
 ---
 
@@ -50,23 +50,20 @@ completed.
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with
-the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler
 ```
 
+Exit `3` or `4` → relay its stderr and stop.
+
 - `handler: linear` → continue with step 2.
-- File absent, or `handler: repo-pr` / `gh-issue` / `jira` → **UNSUPPORTED.**
-  Print: "unsupported for handler `<handler>` — `/find-false-closures` and
-  `/sweep-for-complete` are both linear-only (each explains why for your
-  handler), so there is no verified set to carry. Run `/archive-tasks` directly
-  if you only want the retire step." Change nothing.
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
+- Any other handler → **UNSUPPORTED.** Print: "unsupported for handler
+  `<handler>` — `/find-false-closures` and `/sweep-for-complete` are both
+  linear-only (each explains why for your handler), so there is no verified
+  set to carry. Run `/archive-tasks` directly if you only want the retire
+  step." Change nothing.
 
 The legs below are **not re-specified here** — read and follow each referenced
 file, exactly as its own command would. This file owns only the order, the id
@@ -75,7 +72,7 @@ report) that are new.
 
 ## 2. Leg 1 — verify the window's closures (always read-only)
 
-Follow **`commands/handlers/linear-false-closures.md`** ("Invoked from
+Follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-false-closures.md`** ("Invoked from
 `/find-false-closures`"), passing `--since <window>` and, if given, `--project`.
 Run it **without `--apply` even when this command was given `--apply`** — this
 leg's mutation is a _restore_, which step 5 gates separately.
@@ -104,7 +101,7 @@ would archive nothing while reporting a clean sweep.
 
 ## 3. Leg 2 — complete what merged
 
-Follow **`commands/handlers/linear-sweep-complete.md`** in full, passing
+Follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-sweep-complete.md`** in full, passing
 `--apply` through only if this command got it, and `--project` if given. Do not
 pass `--since`: that file has no such flag and the sweep is deliberately
 unbounded (see the window note above).
@@ -119,14 +116,17 @@ On a **dry run**, nothing is actually completed, so nothing joins `verified` —
 report those candidates as "would complete, then would archive" rather than
 silently folding them into leg 3's list.
 
-Carry leg 2's out-of-scope warning line through to the final report unchanged.
+Carry leg 2's out-of-scope warning line through to the final report unchanged,
+and its **dependents re-checked** section too: the sweep scores the issues its
+completions were blocking (`linear-sweep-complete.md` → "Re-check dependents").
+A promoted dependent is in `unstarted`, not closed, so it never joins `verified`.
 
 ## 4. Leg 3 — archive the verified set
 
 If `verified` is empty, skip the leg and report "nothing verified in the window —
 nothing to archive."
 
-Otherwise follow **`commands/handlers/linear-archive.md`** → "`--issues` —
+Otherwise follow **`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-archive.md`** → "`--issues` —
 archive specific issues, no age threshold", passing `verified` as the refs and
 `--apply` only if this command got it:
 
@@ -183,7 +183,7 @@ in the report; restoring it wrongly costs a re-triage.
 
 ## 6. Report
 
-One block, in leg order:
+One block: what happened, in leg order, then what the reader must act on, last.
 
 - **Scope** — `window: <since> · projects: <names> · mode: dry-run | apply`.
 - **Leg 1 — verified** — count, and the `IDENTIFIER <- PR #n` rows.
@@ -191,17 +191,19 @@ One block, in leg order:
   tripped it, plus the step 5 outcome (`restored`, `left (declined)`,
   `left (unattended)`, or `left (dry-run)`).
 - **Leg 2 — sweep** — the handler's own counts (`k completed, m open, u
-  unresolved, s no-PR skipped, c closed-unmerged`) and its out-of-scope warning
-  line verbatim when it printed one.
+  unresolved, s no-PR skipped, c closed-unmerged`).
 - **Leg 3 — archived** — count archived, any failures with their error, and
-  which ids came from leg 1 versus leg 2.
-- **Dry run** — the same block with each leg's mutations stated as _would_, and
-  one explicit closing line: "nothing changed (dry-run) — re-run with `--apply`."
+  which ids came from leg 1 versus leg 2. State the two exclusions whenever they
+  are non-empty, because their absence from the archived list is the report's
+  most load-bearing silence: `N false closure(s) excluded from the archive set`
+  and `N issue(s) left in flight (open PR)`.
+- **For you**, always last, omitted when empty — each false closure left
+  unrestored (`left (declined)`, `left (unattended)`, `left (dry-run)`) by
+  identifier, leg 2's out-of-scope warning line verbatim when it printed one,
+  and on a dry run the closing line "nothing changed (dry-run) — re-run with
+  `--apply`."
 
-State the two exclusions explicitly whenever they are non-empty, because their
-absence from the archived list is the report's most load-bearing silence:
-`N false closure(s) excluded from the archive set` and `N issue(s) left in flight
-(open PR)`.
+A dry run prints the same block with each leg's mutations stated as _would_.
 
 ## 7. Scheduling
 

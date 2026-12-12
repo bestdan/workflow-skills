@@ -1,6 +1,6 @@
 ---
 name: auto-pilot
-description: Unattended autonomous mode — "pick up this Project and advance it with no human attached." Runs a task graph (a Linear project or a plan-with-docs directory) task-by-task in an isolated worktree, taking each through /deliver-task (claim → implement → PR → co-review → hand-off) with durable, crash-resumable state and no human in the loop. Use when the user wants a body of work advanced autonomously and unattended. NOTE - v1 is under construction; this entry establishes the skill home and the run-state reference. Launch, run, and resume are implemented.
+description: Unattended autonomous mode — "pick up this Project and advance it with no human attached." Runs a task graph (a Linear project, a GitHub milestone or label query, or a plan-with-docs directory) task-by-task in an isolated worktree, taking each through /deliver-task (claim → implement → PR → co-review → hand-off) with durable, crash-resumable state and no human in the loop. Use when the user wants a body of work advanced autonomously and unattended. NOTE - v1 is under construction; this entry establishes the skill home and the run-state reference. Launch, run, and resume are implemented.
 ---
 
 # auto-pilot — unattended autonomous runs
@@ -53,7 +53,8 @@ The one physical constraint is power: the machine must stay awake
 - [`references/adapters.md`](references/adapters.md) — the work-source adapter
   interface: the eight verbs (`list_ready`, `dependency_graph`, `claim`,
   `link_pr`, `set_needs_review`, `flag_for_human`, `comment_progress`,
-  `wip_limit`) that normalize a Linear project or a plan-with-docs directory to
+  `wip_limit`) that normalize a Linear project, a GitHub milestone or label
+  query, or a plan-with-docs directory to
   the run-state representation, each delegating to an existing handler section.
 - [`references/launch-runtime.md`](references/launch-runtime.md) — the two launch
   runtime decisions: how the detached orchestrator is spawned (detached
@@ -74,8 +75,8 @@ The one physical constraint is power: the machine must stay awake
   dispatch cap, and the run-level circuit breaker. The run loop's budget
   check reads this. It also owns **the alarm**: a halted or stalled run
   actively notifies a human (OS notification + an `ALARM` sentinel + the top
-  line of `REPORT.md`), from the un-jailed supervisor, in shell — silence, not
-  the failure, was the expensive half of finding #22.
+  line of `REPORT.md`), from the un-jailed supervisor, in shell — a run that
+  stops without telling anyone costs more than the failure that stopped it.
 - [`references/resume.md`](references/resume.md) — the `--resume` reconciliation
   procedure: which pre-flight is re-run vs skipped, locating the one resumable
   run-state branch, the stale-orchestrator guard, and the per-task reconciliation
@@ -127,7 +128,7 @@ only axis that explains it.
 
 ## Launch phase (interactive)
 
-Invoked by `/auto-pilot <linear-project | plan-dir> [--until <time>]
+Invoked by `/auto-pilot <linear-project | gh-milestone | label-query | plan-dir> [--until <time>]
 [--reserve <pct>] [--profile less-claude] [--resume]`
 (`commands/auto-pilot.md`). Launch runs **interactively, while a human is attached
 and can still fix failures** — so it is **fail-closed**: any hard pre-flight failure
@@ -149,15 +150,38 @@ unless an explicit, validated `--reserve` replaces it. `--until` accepts an
 absolute ISO-8601 time or a relative `now+<duration>`
 offset; launch resolves either to the absolute time recorded in `RUN.md`. If
 `--resume` is present, route to the **Resume phase** section below instead of
-running the rest of this launch pre-flight. Detect the source (existing
-`dev_docs/tasks/<name>_plan/` dir → **plan**; else → **linear** project) and
-resolve `dev_docs/tasks/.task-config.yml`'s handler for validation only; any
-handler other than `linear`/`repo-pr` → stop (v1 supports linear + plan
-only). The run's **effective handler** — what actually gets passed to
-`/deliver-task` — is source-derived, not read back off that config: a
-**plan** source ⇒ `repo-pr`, a **linear** source ⇒ `linear`, per the
-matching adapter (`references/adapters.md`) — this keeps a plan-source run
-correct even when the repo's own `.task-config.yml` default is `linear`.
+running the rest of this launch pre-flight. Resolve
+`dev_docs/tasks/.task-config.yml`'s handler, then detect the source, first
+match wins:
+
+1. An existing `dev_docs/tasks/<name>_plan/` dir → **plan**, whatever the
+   handler.
+2. Handler `gh-issue` → **gh-issue**, on `gh-issue.repo`. The argument is a
+   **label query** `label:<a>[,label:<b>…]` (it starts with `label:`; an issue must carry
+   every listed label), a bare
+   integer (a **milestone number** — a milestone whose title is itself an
+   integer is chosen by its number, never by its title), the
+   normalized form itself (`<owner>/<repo>#milestone/<n>` or
+   `<owner>/<repo>?label:…`, which is what the run handoff's resume command
+   prints; an `<owner>/<repo>` other than `gh-issue.repo` blocks), or any other
+   string (a **milestone title**, matched exactly among the repo's open
+   milestones). Either form only narrows the ready query
+   ([`references/adapters/gh-issue.md`](references/adapters/gh-issue.md)). An
+   argument that resolves to none of these **BLOCKS LAUNCH**, naming what was
+   tried — it never falls through to Linear.
+3. Handler `linear` or `repo-pr` → **linear** project.
+
+Any other handler (`jira`) → stop and say so.
+Normalize the source for `work_source` as
+[`references/run-state.md`](references/run-state.md) "`RUN.md`" defines: a
+milestone title resolves to its number, and a label query's labels are sorted,
+so the same source always normalizes the same way. The run's **effective
+handler** — what actually gets passed to `/deliver-task` — is source-derived,
+not read back off that config: a **plan** source ⇒ `repo-pr`, a **linear**
+source ⇒ `linear`, a **gh-issue** source ⇒ `gh-issue`, per the matching
+adapter (`references/adapters/plan.md`, `references/adapters/linear.md`,
+`references/adapters/gh-issue.md`) — this keeps a plan-source run correct even
+when the repo's own `.task-config.yml` default is `linear` or `gh-issue`.
 
 **Size `--until` realistically.** A single `/deliver-task` floors well above a
 naive "a few minutes" guess once the resolved reviewer set includes a cloud
@@ -179,8 +203,9 @@ attached gets caught at launch.
 The full mechanics of each step are in
 [`references/launch-preflight.md`](references/launch-preflight.md); in brief:
 
-1. **Worktree + run-state branch** (BLOCKS LAUNCH) — create the run worktree
-   and the `auto-pilot/<run_id>` branch; an untracked plan is a blocker.
+1. **Worktree + run-state branch** (BLOCKS LAUNCH) — `spawn-orchestrator.sh
+   run-clone` makes the run's own git repo, the run worktree and the
+   `auto-pilot/<run_id>` branch; an untracked plan is a blocker.
 2. **Non-interactive auth probes** (BLOCKS LAUNCH) — `"${CLAUDE_PLUGIN_ROOT}/scripts/preflight.sh"`
    plus per-credential probes (GitHub, Linear, coder CLIs, MCP), each through
    the run's sandbox wrapper; capture the environment fingerprint / class; a
@@ -195,7 +220,8 @@ The full mechanics of each step are in
    warn-only, never blocks.
 5. **Record verify tooling + exercise path** — pin `verify_command` /
    `exercise_path` into `RUN.md` and install the un-jailed verify broker.
-6. **Materialize the task graph into run state** — write `RUN.md` /
+6. **Materialize the task graph into run state** — print the candidate count
+   and ids, write `RUN.md` /
    `QUESTIONS.md` / `REPORT.md`, then the deterministic capability-join
    **scout** (`"${CLAUDE_PLUGIN_ROOT}/scripts/preflight.sh" --scout-run-md`,
    including the less-claude CAO gate; BLOCKS LAUNCH on a route-vs-environment
@@ -229,7 +255,9 @@ procedure is in [`references/resume.md`](references/resume.md); in short:
   clear-exit-state --dir <run-worktree>`) — the done-sentinel and
   `exit_reason*` are durable and would otherwise make a resumed live run read
   back as finished ([`references/resume.md`](references/resume.md)).
-- **Then run the doctor.** A **HALT** (exit 30) stops here.
+- **Then run the doctor, inside the run's jail** (`spawn-orchestrator.sh
+  jail-run … -- doctor …`): the jail wrote the run clone's config and hooks.
+  A **HALT** (exit 30) stops here.
 - **Reconcile each non-terminal task** by observing reality in the write order's
   direction (git → tracker → run files) and matching it to `run-state.md`'s
   crash-reconciliation table (rows G1–G7) — idempotent (adopts an existing PR,
@@ -245,9 +273,11 @@ alone, with no human watching. It never writes code itself — every code change
 happens inside a `/deliver-task` call — and it reads and writes only the
 run-state formats defined in
 [`references/run-state.md`](references/run-state.md). It advances a task as
-far as `handed-off` and stops there; it never merges a PR or completes a
-tracker item (that is `/sweep-for-complete`'s job, later, with a human's PR
-approval in between).
+far as `handed-off` and stops there. It merges nothing itself: the only merge
+in a run is `/deliver-task`'s lander, which lands an `auto`-tier PR, and
+completes its task, only while the repo's `AGENT_LAND` is `on`. Nothing outside
+the `auto` tier is merged unattended; every other task waits for
+`/sweep-for-complete`, with a human's PR approval in between.
 
 The loop is deliberately thin:
 
@@ -258,6 +288,8 @@ while unblocked tasks remain and inside budget bounds:
     pick next unblocked task (phase-based readiness)
     if until is set and now + min_task_budget > until:   # pre-dispatch deadline guard
         stop the loop cleanly (record "N left, M min to deadline, not starting")
+    if review-queue.py --limit exits non-zero:              # review-queue gate
+        stop the loop the same way (record why: full, unreadable, or bad limit)
     /deliver-task it --run-state .auto-pilot/RUN.md (with per-task wall-clock + retry bounds)
     update run state on the run-state branch
     check rate-window usage
@@ -277,8 +309,8 @@ semantics, precedence, and fail-safe rules:
 **Every iteration opens with the run doctor**, `"${CLAUDE_PLUGIN_ROOT}/scripts/spawn-orchestrator.sh"
 doctor` — a cheap, deterministic, no-model-call audit of seven invariants
 (HALT on `status: systemic`, exit 30 — the loop must not dispatch). The
-invariant table, each one's repair, the exit codes, and the finding-#22/#23
-rationale: [`references/run-state.md`](references/run-state.md) "Run doctor".
+invariant table, each one's repair, the exit codes, and why each
+invariant exists: [`references/run-state.md`](references/run-state.md) "Run doctor".
 
 **Pre-dispatch deadline guard.** Before claiming each task, when `--until` is
 set, if `now + min_task_budget > until`, stop the loop cleanly and record why
@@ -288,6 +320,21 @@ later `--resume`. `min_task_budget` is the reviewer-set-coupled floor resolved
 at launch (step 3) and read from `RUN.md` front matter, never a constant; why
 this guard exists and the floor's derivation:
 [`references/run-budget.md`](references/run-budget.md) "Minimum task budget".
+
+**Review-queue gate.** Before claiming each task, run `/do-tasks`' gate
+(`commands/do-tasks.md` "1a. Review-queue gate") against the repo the PR will
+open in. On any non-zero exit, stop the loop exactly as the deadline guard
+does: `status: paused` with `paused_until` empty, and the reason in
+`REPORT.md`. Declare exit reason `deadline` with `--detail` naming the cause:
+`review queue full: N waiting, limit L` (exit 1), `review queue unreadable:
+<GATE: error reason>` (exit 3), or `review queue gate usage error: <the
+script's message>` (exit 2). The reason list is closed, and `deadline` is the
+one that tears the run down without an alarm. The run resumes only by
+`--resume`, once the cause is cleared: the queue drained (exit 1), `gh` access
+restored (exit 3), or the config value the message names corrected (exit 2).
+An unreadable queue stops the run on purpose: claiming blind is the
+failure this gate exists to prevent, and a `gh` outage would fail the next
+`/deliver-task` anyway.
 
 **Pre-invoke reserve gate.** The outer loop dispatches each delivery with its
 `RUN.md` path; `/deliver-task`, as lifecycle owner, applies
@@ -309,12 +356,18 @@ branch) — that distinction drives the stacked-PR handling below.
 **The per-task step.** Dispatch exactly one call per task:
 
 ```
-/deliver-task <id> --base <branch> --handler <handler> --questions .auto-pilot/QUESTIONS.md --run-state .auto-pilot/RUN.md
+/deliver-task <id> --base <branch> --handler <handler> --questions .auto-pilot/QUESTIONS.md --run-state .auto-pilot/RUN.md [--no-land]
 ```
+
+Add `--no-land` when any other task in the run is blocked by this one — the
+`dependency_graph` edges that choose a chained task's base, whatever that
+task's phase. Branch cells cannot decide it: this task has no branch until its
+own claim. A stack parent that landed would have its branch deleted on merge,
+and its child could no longer be based on it, or keep an open PR on it.
 
 where `<branch>` is the task's `base` from `RUN.md` and `<handler>` is the
 run's effective handler resolved from the run's (normalized) source (plan ⇒
-`repo-pr`, linear ⇒ `linear`), never re-derived by `/deliver-task` itself.
+`repo-pr`, linear ⇒ `linear`, gh-issue ⇒ `gh-issue`), never re-derived by `/deliver-task` itself.
 `/deliver-task` ([`commands/deliver-task.md`](../../commands/deliver-task.md))
 owns the entire per-task lifecycle — claim, implement, PR, co-review, iterate,
 hand-off — including the internal reserve boundaries enabled by `--run-state`;
@@ -342,11 +395,11 @@ index: [`references/run-state.md`](references/run-state.md) "`REPORT.md`".
 **Human checkpoints produce artifacts, then proceed.** When a task needs
 genuine human judgment, the run still does not block: `/deliver-task` ensures
 the PR carries a working end-to-end state plus a how-to-evaluate note, the
-orchestrator records the same entry in `REPORT.md`'s _How-to-evaluate queue_,
+orchestrator records the same entry in `REPORT.md`'s _For you_ section,
 and the loop moves on.
 
 **Rolling `REPORT.md` update.** After every task's state update above, rewrite
-`REPORT.md` from the current `RUN.md` + `QUESTIONS.md` state — the seven
+`REPORT.md` from the current `RUN.md` + `QUESTIONS.md` state — the six
 sections in [`references/run-state.md`](references/run-state.md)'s "`REPORT.md`"
 order. Commit it on the run-state branch as part of that state update's commit,
 under the write order's last step. Its _Spend_ section stays a one-line
@@ -368,7 +421,8 @@ mechanized remedy and what re-verification a restacked child still needs:
 stacked-PR repair)".
 
 **State update after each task.** After `/deliver-task` returns, update
-`RUN.md` with the task's observed `phase`, `branch`, and `pr`, then commit to
+`RUN.md` with the task's observed `phase`, `branch`, and `pr` — and, when its
+hand-off printed `LAND: landed sha=<sha>`, `landed <sha>` in `notes` — then commit to
 the run-state branch — the **write order**'s last step
 ([`references/run-state.md`](references/run-state.md) "Write order");
 `/deliver-task` already performed that order's push + tracker-write steps.
@@ -399,12 +453,17 @@ declares its exit reason and exits cleanly, emitting a one-line summary to
 `.auto-pilot/orchestrator.log` — e.g. `auto-pilot done: 4 handed-off, 1
 parked, 0 skipped — see REPORT.md`
 ([`references/launch-runtime.md`](references/launch-runtime.md) "Logs /
-observability"). Nothing is merged or tracker-completed by this exit: every
-task sits at whatever phase it reached (`handed-off` on the tracker as
-`needs_review`, or `started` for a `parked` task), ready for
-`/sweep-for-complete` once a human has reviewed and merged.
+observability"). When the supervisor sees a terminal exit (including a halt),
+it then writes the **run handoff**: one file beside the repo's worktrees
+that carries the final report, every `QUESTIONS.md` decision, and the next
+steps. The orchestrator writes nothing extra for it
+([`references/run-state.md`](references/run-state.md) "Run handoff").
+This exit merges and completes nothing. A task the lander landed is
+already completed; every other task sits at whatever phase it reached
+(`handed-off` on the tracker as `needs_review`, or `started` for a `parked`
+task), ready for `/sweep-for-complete` once a human has reviewed and merged.
 
 For a **plan** source, the exit also does **not** delete the plan's
 `<name>_plan/` scaffolding — that graduate-then-delete cleanup is a **run-level
 teardown** and ultimately a human follow-up, never a graph task the loop
-dispatches (see [`references/adapters.md`](references/adapters.md) "plan adapter").
+dispatches (see the [plan adapter](references/adapters/plan.md)).

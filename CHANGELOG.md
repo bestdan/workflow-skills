@@ -4,6 +4,2017 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.288.2] - 2026-12-12
+
+### Fixes
+
+- normalize GitHub bot reviewer names in the ledger [#1249] (#1890) (58581648)
+
+## [2.288.1] - 2026-12-12
+
+### Fixes
+
+- resolve the config dir with a script, not an inline command [#945] (#1913) (1e7d1a85)
+
+## [2.288.0] - 2026-12-12
+
+### Features
+
+- let registry changes that only add entries keep their tier [N/A] (#1892) (0209e29a)
+
+## [2.287.0] - 2026-12-11
+
+### Features
+
+- add a book reviewer that checks the-book standards [N/A] (#1902) (86485b2f)
+
+## [2.286.1] - 2026-12-11
+
+### Fixes
+
+- review PRs without changing worktrees [#1827] (#1829) (72606317)
+
+## [2.286.0] - 2026-12-11
+
+### Features
+
+- epic hover card lists unlocks and row [#1884] (#1886) (06ae2d36)
+
+## [2.285.0] - 2026-12-11
+
+### Features
+
+- report trial secondary outcomes and robustness [#1853] (#1885) (b97b45ef)
+
+## [2.284.2] - 2026-12-11
+
+### Fixes
+
+- accept default-port Serve origins (#1830) (9d1d7887)
+
+## [2.284.1] - 2026-12-11
+
+### Fixes
+
+- short graph box labels that stay inside the box (#1883) (7e9ecf95)
+
+## [2.284.0] - 2026-12-11
+
+### Features
+
+- record live co-review time and grading usage [#1877] (#1881) (0d5abda6)
+
+## [2.283.1] - 2026-12-11
+
+### Fixes
+
+- settle the converged-round findings deferred from #1862 [N/A] (#1880) (9fd7b2df)
+
+## [2.283.0] - 2026-12-11
+
+### Features
+
+- put heavy blockers on the left of the blocking graph [N/A] (#1879) (34d77ac3)
+
+## [2.282.0] - 2026-12-10
+
+### Features
+
+- report trial elapsed time and token cost [#1852] (#1878) (1ca46008)
+
+## [2.281.3] - 2026-12-10
+
+### Fixes
+
+- write the reviewer diff in two calls [N/A] (#1866) (a2785fbb)
+
+## [2.281.2] - 2026-12-10
+
+### Fixes
+
+- stop a converged review from cycling through rounds [N/A] (#1862) (1cca1f17)
+
+## [2.281.1] - 2026-12-10
+
+### Fixes
+
+- stop refusing reads of a foreign worktree [N/A] (#1849) (d39dcb7b)
+
+## [2.281.0] - 2026-12-10
+
+### Features
+
+- report the trial wait replay [#1851] (#1860) (b65d5f58)
+
+## [2.280.0] - 2026-12-10
+
+### Features
+
+- split gh-issue issues into sub-issues [N/A] (#1855) (aadb8c05)
+
+## [2.279.1] - 2026-12-10
+
+### Fixes
+
+- report kept worktrees as kept and stop misdirecting teardown [N/A] (#1825) (84e52a9e)
+
+## [2.279.0] - 2026-12-10
+
+### Features
+
+- add the --trial repo-access report [#1833] (#1847) (1af7c47a)
+
+## [2.278.3] - 2026-12-10
+
+### Fixes
+
+- fall through cheap-single on every terminal resolve miss (#1846) (e55d78c4)
+
+## [2.278.2] - 2026-12-10
+
+### Fixes
+
+- count bash_command.py as guard code [#1843] (#1844) (2243a90b)
+
+## [2.278.1] - 2026-12-10
+
+### Fixes
+
+- resolve model pins on the dispatch route [#1752] (#1773) (69275144)
+
+## [2.278.0] - 2026-12-10
+
+### Features
+
+- add repo-access trial statistics [#1832] (#1842) (99c02c2c)
+
+## [2.277.0] - 2026-12-10
+
+### Features
+
+- sync redacted trial grading rows to the ledger repo [#1831] (#1841) (bf29e987)
+
+## [2.276.0] - 2026-12-10
+
+### Features
+
+- flag an unreviewed final head as a blocker [#1012] (#1786) (d61adb34)
+
+## [2.275.3] - 2026-12-10
+
+### Fixes
+
+- stop the in-wake reporter outliving a killed wrapper [N/A] (#1839) (19f8e6e4)
+
+## [2.275.2] - 2026-12-10
+
+### Fixes
+
+- trial driver write errors and purge safety [#1809] (#1828) (fd76f502)
+
+## [2.275.1] - 2026-12-10
+
+### Fixes
+
+- accept submits through tailscale serve [N/A] (#1822) (17084769)
+
+## [2.275.0] - 2026-12-09
+
+### Features
+
+- wire the repo-access trial into co-review [#1768] (#1811) (0b571990)
+
+## [2.274.0] - 2026-12-09
+
+### Features
+
+- add trial driver subcommands that print JSON [#1817] (#1818) (6fc49b4e)
+
+## [2.273.0] - 2026-12-09
+
+### Features
+
+- switch in place from a clean detached worktree at the PR head [#1076] (#1810) (67c0ae86)
+
+## [2.272.1] - 2026-12-08
+
+### Fixes
+
+- reject stale or in-flight reviewer output [N/A] (#1813) (f187f1b2)
+
+## [2.272.0] - 2026-12-08
+
+### Features
+
+- fail on PR and issue references in convention prose [N/A] (#1800) (aceddc0b)
+
+## [2.271.0] - 2026-12-08
+
+### Features
+
+- audit trial runs and recover missing grades [#1763] (#1799) (bb44c9c5)
+
+## [2.270.0] - 2026-12-08
+
+### Features
+
+- verify trial arms against the live CLIs [#1767] (#1806) (7666d052)
+
+## [2.269.2] - 2026-12-08
+
+### Fixes
+
+- move PR and issue history out of dev_docs convention files [N/A] (#1801) (2f37db60)
+
+## [2.269.1] - 2026-12-08
+
+### Fixes
+
+- strip PR and issue citations from shipped skill and command prose [N/A] (#1802) (9f15fb3d)
+
+## [2.269.0] - 2026-12-08
+
+### Features
+
+- build the repo-only high appendix [#1762] (#1804) (dfde793f)
+
+## [2.268.0] - 2026-12-08
+
+### Features
+
+- build codex and agy trial arms and grant the launcher [#1766] (#1798) (913bc0f4)
+
+## [2.267.0] - 2026-12-07
+
+### Features
+
+- grade trial packets with off-path Opus reconcilers [#1761] (#1794) (c86bb28a)
+
+## [2.266.0] - 2026-12-07
+
+### Features
+
+- launch both children of a trial pair from one barrier [#1760] (#1789) (40dd20ef)
+
+## [2.265.0] - 2026-12-07
+
+### Features
+
+- confine codex file reads to one export via an MCP reader [#1756] (#1791) (5a525aa5)
+
+## [2.264.0] - 2026-12-07
+
+### Features
+
+- build snapshot exports under the exposure policy [#1755] (#1787) (f6d1b330)
+
+## [2.263.0] - 2026-12-07
+
+### Features
+
+- freeze the reviewed input as a capture [#1754] (#1779) (a4efefa6)
+
+## [2.262.0] - 2026-12-07
+
+### Features
+
+- add the trial-store outbox and store-check [#1759] (#1785) (fb2f98af)
+
+## [2.261.0] - 2026-12-07
+
+### Features
+
+- check a PR's closing issues after every body write [#1011] (#1728) (ca7ba4e6)
+
+## [2.260.1] - 2026-12-07
+
+### Fixes
+
+- run the codex reviewer from a neutral cwd [#1618] (#1783) (2a9a4d87)
+
+## [2.260.0] - 2026-12-07
+
+### Features
+
+- reserve trial pairs in a git-backed store [#1758] (#1780) (ada9fdab)
+
+## [2.259.0] - 2026-12-07
+
+### Features
+
+- add repo-access trial protocol and gate [#1757] (#1777) (d9e2444e)
+
+## [2.258.0] - 2026-12-07
+
+### Features
+
+- record reviewer context and readiness times [#1753] (#1775) (904b874d)
+
+## [2.257.0] - 2026-12-07
+
+### Features
+
+- one call for the pre-flight decision table [#1724] (#1738) (5c17b0e9)
+
+## [2.256.0] - 2026-12-07
+
+### Features
+
+- script the reviewer gates and output classification [#1724] (#1733) (03fb6d4c)
+
+## [2.255.2] - 2026-12-07
+
+### Fixes
+
+- pr-complexity exits 3 on empty input [#1724] (#1730) (28f9760d)
+
+## [2.255.1] - 2026-12-06
+
+### Fixes
+
+- stop the epic graph scale test flaking on slow runners [N/A] (#1748) (ebd0f1b3)
+
+## [2.255.0] - 2026-12-06
+
+### Features
+
+- group Linear projects by initiative [#1680] (#1747) (a7ac7634)
+
+## [2.254.0] - 2026-12-06
+
+### Features
+
+- Linear projects on the Workstreams graph [#1678] (#1746) (8375e92c)
+
+## [2.253.0] - 2026-12-06
+
+### Features
+
+- mark workstream graph nodes with their PRs [#1677] (#1745) (89c05c4c)
+
+## [2.252.0] - 2026-12-06
+
+### Features
+
+- draw Workstreams with the epic graph renderer [#1675] (#1744) (e7b4a106)
+
+## [2.251.2] - 2026-12-06
+
+### Fixes
+
+- resolve the gh-issue repo with one helper [#1726] (#1740) (cced5530)
+
+## [2.251.1] - 2026-12-06
+
+### Fixes
+
+- resolve the task handler with one helper [#1726] (#1739) (7548528c)
+
+## [2.251.0] - 2026-12-06
+
+### Features
+
+- GitHub adapter for the workstream graph model [#1674] (#1743) (3fa0d646)
+
+## [2.250.3] - 2026-12-06
+
+### Fixes
+
+- resolve jira-claim's last two transitions by helper [#1726] (#1732) (da14aaa1)
+
+## [2.250.2] - 2026-12-06
+
+### Fixes
+
+- one title-prs check for the claim pre-flight [#1726] (#1731) (d513cd7f)
+
+## [2.250.1] - 2026-12-06
+
+### Fixes
+
+- stop stating a stale eval manifest row count [#1723] (#1737) (84d094bf)
+
+## [2.250.0] - 2026-12-06
+
+### Features
+
+- fetch the keys of an issue's native blockers [#1672] (#1698) (f84225bf)
+
+## [2.249.2] - 2026-12-05
+
+### Fixes
+
+- resolve the prose contradictions the audit found [#1723] (#1727) (fdf62fdc)
+
+## [2.249.1] - 2026-12-05
+
+### Fixes
+
+- plugin-root asset calls; move prose rules into checks [N/A] (#1721) (d63accf6)
+
+## [2.249.0] - 2026-12-05
+
+### Features
+
+- stub generated files out of reviewer input [#1714] (#1715) (5d67545e)
+
+## [2.248.6] - 2026-12-05
+
+### Fixes
+
+- trust the repo owner's evidence stamp [#1664] (#1713) (24f1e4c8)
+
+## [2.248.5] - 2026-12-05
+
+### Fixes
+
+- count a follow-up only when it says it fixes the PR [#1667] (#1711) (a0deb362)
+
+## [2.248.4] - 2026-12-05
+
+### Fixes
+
+- validate crush v0.105.0 for the crush reviewer [N/A] (#1709) (12c278ea)
+
+## [2.248.3] - 2026-12-05
+
+### Fixes
+
+- hold a shadow PR on a check created after its comment [#1662] (#1708) (17ceb100)
+
+## [2.248.2] - 2026-12-05
+
+### Fixes
+
+- pass agy its packet spec as a file path [#1705] (#1706) (6877255a)
+
+## [2.248.1] - 2026-12-04
+
+### Fixes
+
+- move model pins to Gemini 4 after the 3.x retirement [N/A] (#1704) (cd8eb996)
+
+## [2.248.0] - 2026-12-04
+
+### Features
+
+- carry a suggestions-only pass to its fix commit [#1546] (#1665) (24242ca0)
+
+## [2.247.5] - 2026-12-04
+
+### Fixes
+
+- stop post-release checks from holding the lander [#1700] (#1701) (3df022be)
+
+## [2.247.4] - 2026-12-04
+
+### Fixes
+
+- return 404 for a tab the instance hides [#1673] (#1697) (f2b8d60e)
+
+## [2.247.3] - 2026-12-04
+
+### Fixes
+
+- record the rest of a run when one finding's source is unmapped [#1604] (#1699) (a925698f)
+
+## [2.247.2] - 2026-12-04
+
+### Fixes
+
+- run the gate at lower CPU priority [N/A] (#1696) (a9fbba86)
+
+## [2.247.1] - 2026-12-04
+
+### Fixes
+
+- stop forcing co-review --non-interactive on attended runs [#948] (#1471) (8d79da96)
+
+## [2.247.0] - 2026-12-03
+
+### Features
+
+- ignore from the Initiatives tab and hide ignored items [N/A] (#1668) (935f9124)
+
+## [2.246.0] - 2026-12-02
+
+### Features
+
+- leave added test lines out of size_cap; records auto [N/A] (#1659) (96d2f43c)
+
+## [2.245.0] - 2026-12-02
+
+### Features
+
+- add a backfill mode that judges merged PRs after the fact [N/A] (#1660) (dd8b82e0)
+
+## [2.244.2] - 2026-12-02
+
+### Fixes
+
+- count shadow PRs held only by AGENT_LAND or pending CI [N/A] (#1656) (36c6a715)
+
+## [2.244.1] - 2026-12-02
+
+### Fixes
+
+- run the verify broker under a UTF-8 locale [#1397] (#1427) (d6eaa49b)
+
+## [2.244.0] - 2026-12-02
+
+### Features
+
+- shadow-land every co-reviewed PR [#1443] (#1544) (9e578ed2)
+
+## [2.243.0] - 2026-12-02
+
+### Features
+
+- rename the [epic_graph] config table to [initiatives] [N/A] (#1631) (a0cfd8fe)
+
+## [2.242.0] - 2026-12-02
+
+### Features
+
+- rename the Epic graph tab to Initiatives [N/A] (#1626) (76fe42b6)
+
+## [2.241.1] - 2026-12-02
+
+### Fixes
+
+- date the test fixture relative to today [N/A] (#1627) (693b6b23)
+
+## [2.241.0] - 2026-12-01
+
+### Features
+
+- open the Epic graph on initiative cards grouped by space [N/A] (#1625) (e22c07fd)
+
+## [2.240.0] - 2026-12-01
+
+### Features
+
+- lay Epic graph out on a column grid with routed edges [#1621] (#1624) (26930287)
+
+## [2.239.0] - 2026-12-01
+
+### Features
+
+- show points on Epic graph boxes, ↓N at fan-outs [N/A] (#1623) (0d983b65)
+
+## [2.238.0] - 2026-12-01
+
+### Features
+
+- make the Filter box work on the Epic graph pages [#1615] (#1622) (094ae51a)
+
+## [2.237.1] - 2026-12-01
+
+### Fixes
+
+- order Epic graph rows to minimise edge crossings [N/A] (#1619) (e01b02d1)
+
+## [2.237.0] - 2026-12-01
+
+### Features
+
+- serve at http://workstreams.localhost:8765/ [N/A] (#1620) (22e7826f)
+
+## [2.236.0] - 2026-12-01
+
+### Features
+
+- widen the Epic graph hover card for descriptions [#1616] (#1617) (7841bf79)
+
+## [2.235.0] - 2026-12-01
+
+### Features
+
+- fetch parent epics and initiatives in sync [#1611] (#1614) (286b6e2b)
+
+## [2.234.0] - 2026-12-01
+
+### Features
+
+- Epic graph hover card with metadata and description [#1612] (#1613) (c08af929)
+
+## [2.233.0] - 2026-12-01
+
+### Features
+
+- split Epic graph into cards and a per-epic graph page [#1607] (#1610) (86cedb7a)
+
+## [2.232.2] - 2026-12-01
+
+### Fixes
+
+- retry transient GitHub 5xx and shrink the search page [#1606] (#1608) (36b9e1fd)
+
+## [2.232.1] - 2026-12-01
+
+### Fixes
+
+- document twg as a Jira backend [#1582] (#1603) (812feb0c)
+
+## [2.232.0] - 2026-12-01
+
+### Features
+
+- render the epic graph tab [#1592] (#1601) (f8ba6d8f)
+
+## [2.231.0] - 2026-12-01
+
+### Features
+
+- expose the epic graph to agents via view --json [#1593] (#1600) (f269de8a)
+
+## [2.230.0] - 2026-12-01
+
+### Features
+
+- install resolves twg, and fake-twg drives an end-to-end sync [#1581] (#1598) (7027d2fa)
+
+## [2.229.0] - 2026-12-01
+
+### Features
+
+- epic graph initiative model and epic summaries [#1591] (#1599) (d38fe614)
+
+## [2.228.0] - 2026-12-01
+
+### Features
+
+- epic graph core model [#1590] (#1597) (ff35df2e)
+
+## [2.227.0] - 2026-12-01
+
+### Features
+
+- request issuetype and story points from Jira [#1589] (#1596) (0a2b7ccd)
+
+## [2.226.0] - 2026-11-30
+
+### Features
+
+- choose the Jira backend with jira.backend [#1580] (#1586) (561aa017)
+
+## [2.225.0] - 2026-11-30
+
+### Features
+
+- add jira_twg.py, a twg-backed Jira adapter [#1579] (#1585) (3646ce18)
+
+## [2.224.6] - 2026-11-25
+
+### Fixes
+
+- importance rubric calls and supersession lead [#1576] (#1577) (4d741b52)
+
+## [2.224.5] - 2026-11-18
+
+### Fixes
+
+- pick the LOW reason in a helper, not the model [#1571] (#1573) (69d26316)
+
+## [2.224.4] - 2026-11-18
+
+### Fixes
+
+- correct rung 6, doc the rows file, twg doctor check, one priority map [#1571] (#1572) (f5d5909f)
+
+## [2.224.3] - 2026-11-17
+
+### Fixes
+
+- keep ADF heading levels so an empty AC heading fails [#1567] (#1568) (a41bd787)
+
+## [2.224.2] - 2026-11-17
+
+### Fixes
+
+- unattended status default, overlay paths [#1563] (#1566) (56f1517c)
+
+## [2.224.1] - 2026-11-17
+
+### Fixes
+
+- blockers, deterministic AC check, validity rungs 1-2, kind hold [#1562] (#1565) (cbc03eb8)
+
+## [2.224.0] - 2026-11-17
+
+### Features
+
+- require an epic scope and group the report by outcome [#1561] (#1564) (d5b4b308)
+
+## [2.223.0] - 2026-11-17
+
+### Features
+
+- write a ticket's kind through the gated apply [#1558] (#1559) (cc919974)
+
+## [2.222.0] - 2026-11-17
+
+### Features
+
+- split the importance rubric into a generic core and a repo overlay [#1555] (#1557) (5e12b5eb)
+
+## [2.221.0] - 2026-11-17
+
+### Features
+
+- add the jira /garden-backlog handler [#1521] (#1556) (e2c945b0)
+
+## [2.220.0] - 2026-11-17
+
+### Features
+
+- add the /garden-backlog command core [#1520] (#1554) (52fd2db4)
+
+## [2.219.0] - 2026-11-17
+
+### Features
+
+- add a cheapest-first ticket validity ladder [#1519] (#1552) (608a5a82)
+
+## [2.218.3] - 2026-11-17
+
+### Fixes
+
+- cite the shared confidence check from promote handlers [#1516] (#1551) (51eddf7b)
+
+## [2.218.2] - 2026-11-16
+
+### Fixes
+
+- open a posted review with the summary, not the score (#1548) (718cbc2a)
+
+## [2.218.1] - 2026-11-15
+
+### Fixes
+
+- resolve handler paths through the plugin root [#1542] (#1543) (966db2b5)
+
+## [2.218.0] - 2026-11-15
+
+### Features
+
+- scope temp files to a per-branch directory [#1539] (#1541) (b779c927)
+
+## [2.217.0] - 2026-11-14
+
+### Features
+
+- prefer twg over the Atlassian MCP when it is available [N/A] (#1537) (bc67c564)
+
+## [2.216.1] - 2026-11-14
+
+### Fixes
+
+- page Check 11's branch-rules read to 100 [#1429] (#1535) (1505d35f)
+
+## [2.216.0] - 2026-11-14
+
+### Features
+
+- complete issues over GraphQL when no Linear MCP [N/A] (#1534) (00552d5d)
+
+## [2.215.0] - 2026-11-12
+
+### Features
+
+- render mermaid fences in preview [N/A] (#1511) (6383a42a)
+
+## [2.214.0] - 2026-11-12
+
+### Features
+
+- add just check --changed to run only the tests a diff can reach [#1495] (#1503) (43f46533)
+
+## [2.213.0] - 2026-11-12
+
+### Features
+
+- post the co-review status only on listed owners' repos [N/A] (#1489) (fd840122)
+
+## [2.212.2] - 2026-11-12
+
+### Fixes
+
+- match triage emoji by alternation so the C locale works [#937] (#1499) (f0064414)
+
+## [2.212.1] - 2026-11-12
+
+### Fixes
+
+- skip the gate on a tree unchanged since the last green run (#1490) (c45488a0)
+
+## [2.212.0] - 2026-11-12
+
+### Features
+
+- say "too big" plainly, report coverage, catch generated headers [#1476] (#1477) (07a55447)
+
+## [2.211.1] - 2026-11-11
+
+### Fixes
+
+- run bats files in parallel and warn when the gate slows [N/A] (#1488) (e244ac17)
+
+## [2.211.0] - 2026-11-11
+
+### Features
+
+- add a deterministic PR size and complexity report [#520] (#1478) (19d499fb)
+
+## [2.210.0] - 2026-11-11
+
+### Features
+
+- label a co-review bypass by its actor [#1429] (#1465) (fd029c66)
+
+## [2.209.0] - 2026-11-11
+
+### Features
+
+- re-check dependents after completing [N/A] (#1472) (6778ae92)
+
+## [2.208.1] - 2026-11-11
+
+### Fixes
+
+- stop reporting a finished run's old heartbeat as a stall [N/A] (#1473) (4c0539e6)
+
+## [2.208.0] - 2026-11-11
+
+### Features
+
+- support after= on linear, re-check after the sweep [N/A] (#1468) (9f03e32a)
+
+## [2.207.1] - 2026-11-11
+
+### Fixes
+
+- pass the smoke when the model spends its one turn on a tool call [#1367] (#1467) (65cf1563)
+
+## [2.207.0] - 2026-11-11
+
+### Features
+
+- derive label by a precedence order [#1296] (#1464) (bcbfeb4e)
+
+## [2.206.1] - 2026-11-09
+
+### Fixes
+
+- publish reviews at handoff [#1444] (#1445) (7c94f708)
+
+## [2.206.0] - 2026-11-08
+
+### Features
+
+- complete merged jira issues over acli or the MCP [N/A] (#1438) (128be50d)
+
+## [2.205.0] - 2026-11-07
+
+### Features
+
+- add after= to score a completion's dependents [N/A] (#1440) (d2af1ddb)
+
+## [2.204.0] - 2026-11-06
+
+### Features
+
+- add /revert-landing and the landed audit [#1323] (#1437) (4419b0cc)
+
+## [2.203.0] - 2026-11-06
+
+### Features
+
+- stop claiming when the human-tier review queue is full [#1320] (#1436) (9f197c90)
+
+## [2.202.2] - 2026-11-06
+
+### Fixes
+
+- re-read a failed landing with backoff, and say why a sha is unknown [#1316] (#1422) (97c3ef03)
+
+## [2.202.1] - 2026-11-06
+
+### Fixes
+
+- resolve api_key_ref from task config in the assets [#1426] (#1428) (5786bd59)
+
+## [2.202.0] - 2026-11-06
+
+### Features
+
+- land auto-tier PRs at hand-off [#1319] (#1425) (4f337165)
+
+## [2.201.1] - 2026-11-06
+
+### Fixes
+
+- hold candidates with open native blockers [#1060] (#1420) (7575aec6)
+
+## [2.201.0] - 2026-11-06
+
+### Features
+
+- land auto-tier PRs behind AGENT_LAND [#1316] (#1412) (360d35c)
+
+## [2.200.1] - 2026-11-06
+
+### Fixes
+
+- handle a bare run clone as the hook's cwd [#1416] (#1417) (bce8702)
+
+## [2.200.0] - 2026-11-06
+
+### Features
+
+- flag pipeline-heavy fenced shell with no control flow [#936] (#1305) (9274bcd)
+
+## [2.199.2] - 2026-11-06
+
+### Fixes
+
+- record the run's jail so resume can find it [#1400] (#1418) (d737772)
+
+## [2.199.1] - 2026-11-06
+
+### Fixes
+
+- keep unjailed git from running code the jail planted [#1400] (#1415) (eb8b3bc)
+
+## [2.199.0] - 2026-11-05
+
+### Features
+
+- morning digest of human-tier PRs [#1321] (#1411) (ef80bab)
+
+## [2.198.0] - 2026-11-05
+
+### Features
+
+- give each run its own repo clone so the jail can make worker worktrees [#1390] (#1401) (2a00d1d)
+
+## [2.197.2] - 2026-11-05
+
+### Fixes
+
+- put the work branch at the hook layout so co-review can reach it [#1395] (#1410) (63a8aeb)
+
+## [2.197.1] - 2026-11-05
+
+### Fixes
+
+- apply #1399 round-3 review follow-ups [#1396] (#1408) (bd1bd51)
+
+## [2.197.0] - 2026-11-05
+
+### Features
+
+- run the shadow lander at hand-off [#1318] (#1406) (5777880)
+
+## [2.196.0] - 2026-11-05
+
+### Features
+
+- carry a passing round's status to its fix commit [#1407] (#1409) (01c904a)
+
+## [2.195.1] - 2026-11-05
+
+### Fixes
+
+- grant here-doc temp files in the jail profile [#1396] (#1399) (d7d1943)
+
+## [2.195.0] - 2026-11-04
+
+### Features
+
+- forecast the tier and confirm Intent on trackers [#1384] (#1403) (26478f6)
+
+## [2.194.0] - 2026-11-04
+
+### Features
+
+- forecast the tier and confirm Intent on the file path [#1383] (#1398) (1778717)
+
+## [2.193.1] - 2026-11-04
+
+### Fixes
+
+- name the failed checks on the final FAIL line [#943] (#1393) (7ce87f5)
+
+## [2.193.0] - 2026-11-04
+
+### Features
+
+- define the tier forecast and Intent confirmation [#1382] (#1392) (c043256)
+- run the Linux verify broker as a systemd timer [#1351] (#1394) (d876412)
+
+## [2.192.0] - 2026-11-04
+
+### Features
+
+- add tier-forecast.py for the promoter's tier forecast [#1381] (#1389) (581fc02)
+
+## [2.191.0] - 2026-11-04
+
+### Features
+
+- start and stop the Linux run with a systemd timer [#1350] (#1387) (9bbc65c)
+
+## [2.190.1] - 2026-11-04
+
+### Fixes
+
+- let plugin scripts run in the jail, and park on zero co-review [#1364] (#1388) (f97930c)
+
+## [2.190.0] - 2026-11-04
+
+### Features
+
+- add a --forecast mode for task paths [#1379] (#1386) (9febbd4)
+
+## [2.189.1] - 2026-11-04
+
+### Fixes
+
+- re-validate the crush reviewer pin at v0.98.2 [N/A] (#1385) (c6d3a08)
+
+## [2.189.0] - 2026-11-04
+
+### Features
+
+- nono jail renderer and confinement smoke on Linux [#1349] (#1376) (5ec1575)
+
+## [2.188.0] - 2026-11-04
+
+### Features
+
+- add merge-audit.py, the review and shadow audits [#1322] (#1368) (63f2a7a)
+
+## [2.187.0] - 2026-11-03
+
+### Features
+
+- keep the supervisor-state ledger outside the run worktree [#1360] (#1374) (33b5fd4)
+
+## [2.186.2] - 2026-11-03
+
+### Fixes
+
+- scope run-the-validator rule to the diff [#1064] (#1359) (32060f9)
+
+## [2.186.1] - 2026-11-03
+
+### Fixes
+
+- describe task-scan.py output shape in Check 5 [#1063] (#1357) (7e40e33)
+
+## [2.186.0] - 2026-11-03
+
+### Features
+
+- keep stack-reaching calls out of consult [#1308] (#1358) (06b098a)
+
+## [2.185.0] - 2026-11-03
+
+### Features
+
+- alarm via a GitHub comment on a headless host [#1352] (#1355) (c0acd89)
+
+## [2.184.1] - 2026-11-03
+
+### Fixes
+
+- fail closed on a host with no supported launcher [#1348] (#1353) (c996e2c)
+
+## [2.184.0] - 2026-11-03
+
+### Features
+
+- add land-pr.sh --dry-run, the shadow merge lander [#1315] (#1346) (d1b7fb5)
+
+## [2.183.0] - 2026-11-03
+
+### Features
+
+- warn on stale gh-issue claims, here and at auto-pilot launch [#1340] (#1347) (255cb36)
+
+## [2.182.0] - 2026-11-03
+
+### Features
+
+- add a command to release dead gh-issue claims [#1341] (#1345) (32eeff4)
+
+## [2.181.0] - 2026-11-03
+
+### Features
+
+- sweep stale claims a dead session stranded [#760] (#1344) (7b2e2d6)
+
+## [2.180.0] - 2026-11-03
+
+### Features
+
+- publish a structured evidence record for the lander [#1307] (#1343) (b7621f9)
+
+## [2.179.0] - 2026-11-03
+
+### Features
+
+- post a co-review commit status on the reviewed head [#1306] (#1339) (8261be5)
+
+## [2.178.0] - 2026-11-03
+
+### Features
+
+- classify a PR as auto or human merge tier [#1309] (#1342) (026a4f3)
+
+## [2.177.0] - 2026-11-03
+
+### Features
+
+- accept a GitHub milestone or label query as a source [#1020] (#1338) (b83d8f7)
+
+## [2.176.0] - 2026-11-02
+
+### Features
+
+- run agent commands on a remote dashboard [N/A] (#1336) (3c96001)
+
+## [2.175.0] - 2026-11-01
+
+### Features
+
+- gate issue text in /list-tasks and /reoptimize-tasks [#1333] (#1334) (13368ef)
+
+## [2.174.0] - 2026-11-01
+
+### Features
+
+- keep comment and PR-title text out of claims [#1327] (#1328) (2e3e349)
+
+## [2.173.1] - 2026-11-01
+
+### Fixes
+
+- rank Jira tickets in Deep and Tidy [N/A] (#1256) (8befe31)
+
+## [2.173.0] - 2026-11-01
+
+### Features
+
+- name every item as a web link [N/A] (#1330) (d06f235)
+
+## [2.172.0] - 2026-11-01
+
+### Features
+
+- read issue text only from trusted authors [N/A] (#1326) (121005a)
+
+## [2.171.1] - 2026-11-01
+
+### Fixes
+
+- stop sizing design doc PRs as quick reads [N/A] (#1304) (7a0fa5b)
+
+## [2.171.0] - 2026-11-01
+
+### Features
+
+- plan ticks at sync and session plan outcomes [#1288] (#1301) (7606077)
+
+## [2.170.1] - 2026-11-01
+
+### Fixes
+
+- catch a symlink loop on Python 3.13+ [N/A] (#1302) (a903e4d)
+
+## [2.170.0] - 2026-11-01
+
+### Features
+
+- brief with --mode and --minutes, and prioritize [#1285] (#1300) (aa54427)
+
+## [2.169.0] - 2026-10-31
+
+### Features
+
+- Plan mode on Now, a reason and a tick per item [#1287] (#1298) (f0f76d0)
+
+## [2.168.0] - 2026-10-31
+
+### Features
+
+- item <source:key> prints one item's dossier [#1284] (#1299) (9666e8f)
+
+## [2.167.0] - 2026-10-31
+
+### Features
+
+- mirror the whole open Linear backlog [#1282] (#1297) (82645df)
+
+## [2.166.0] - 2026-10-31
+
+### Features
+
+- list Linear tickets in items and scopes [#1283] (#1293) (65aa1ea)
+
+## [2.165.0] - 2026-10-31
+
+### Features
+
+- plans table and plan set|show|clear [#1286] (#1294) (cc42e71)
+
+## [2.164.0] - 2026-10-31
+
+### Features
+
+- source the Health issues opened : closed row [#1144] (#1279) (734c155)
+
+## [2.163.2] - 2026-10-31
+
+### Fixes
+
+- Needs Pin and epic Unpin tooltips [#1275] (#1278) (92e4112)
+
+## [2.163.1] - 2026-10-31
+
+### Fixes
+
+- singular Health units for a value of 1 [#1276] (#1277) (01bdac5)
+
+## [2.163.0] - 2026-10-31
+
+### Features
+
+- add a favicon [N/A] (#1274) (8be1393)
+
+## [2.162.0] - 2026-10-31
+
+### Features
+
+- items and scopes for agents [N/A] (#1266) (b0e7ca8)
+
+## [2.161.1] - 2026-10-31
+
+### Fixes
+
+- pair Health waits for both windows in one pass [#1145] (#1272) (0f526d9)
+
+## [2.161.0] - 2026-10-31
+
+### Features
+
+- lane tabs as GitHub tabs, no repeated heading [N/A] (#1271) (5aaaef6)
+
+## [2.160.1] - 2026-10-31
+
+### Fixes
+
+- per-page Pin tooltips for Needs and epics [#1161] (#1269) (fec4b83)
+
+## [2.160.0] - 2026-10-31
+
+### Features
+
+- Linear issues as a Now source [#1148] (#1264) (ba72d75)
+
+## [2.159.0] - 2026-10-31
+
+### Features
+
+- GitHub-style card icons and lists [N/A] (#1267) (49eddc1)
+
+## [2.158.0] - 2026-10-31
+
+### Features
+
+- one card for every tab [N/A] (#1263) (089492f)
+
+## [2.157.0] - 2026-10-31
+
+### Features
+
+- tighten Now's cards [N/A] (#1259) (c8fd657)
+
+## [2.156.0] - 2026-10-30
+
+### Features
+
+- pin and snooze as icons, drop the tag picker [N/A] (#1258) (e6698de)
+
+## [2.155.0] - 2026-10-30
+
+### Features
+
+- add a score column and sort by it [N/A] (#1257) (bd3d57c)
+
+## [2.154.0] - 2026-10-30
+
+### Features
+
+- split a reviewer's rows by model [#1251] (#1253) (b22f1c8)
+
+## [2.153.1] - 2026-10-30
+
+### Fixes
+
+- stop re-reading idle PRs every sync [#1252] (#1254) (547b8c9)
+
+## [2.153.0] - 2026-10-30
+
+### Features
+
+- claim from the assignee field, not a ref lock [#1247] (#1248) (3c6ff45)
+
+## [2.152.0] - 2026-10-29
+
+### Features
+
+- give the scope verdict its own template line [N/A] (#1245) (c014c9a)
+
+## [2.151.1] - 2026-10-29
+
+### Fixes
+
+- say to type the plugin path SKILL.md renders, not a literal ${CLAUDE_PLUGIN_ROOT} [#1075] (#1244) (7be1847)
+
+## [2.151.0] - 2026-10-29
+
+### Features
+
+- keep the auto-pilot PR a draft until hand-off on gh-issue [#1023] (#1187) (01c6270)
+
+## [2.150.0] - 2026-10-28
+
+### Features
+
+- rename the score tables, and tune on every instance [#1231] (#1241) (05fb980)
+
+## [2.149.0] - 2026-10-28
+
+### Features
+
+- being a fleet means ingesting from other hosts [#1232] (#1242) (f9e4789)
+
+## [2.148.1] - 2026-10-28
+
+### Fixes
+
+- don't offer resume for a live close-out [#1223] (#1238) (cf5d9d5)
+
+## [2.148.0] - 2026-10-28
+
+### Features
+
+- fold a linked PR into its ticket or issue on Now [#1230] (#1239) (bcb3a59)
+
+## [2.147.0] - 2026-10-28
+
+### Features
+
+- Jira tickets as a Now source, with a blocked tier [#1229] (#1237) (ff47b92)
+
+## [2.146.0] - 2026-10-28
+
+### Features
+
+- Now's mode button beside a sync icon in the header [N/A] (#1236) (7658073)
+
+## [2.145.0] - 2026-10-27
+
+### Features
+
+- Deep and Tidy Now modes [#1219] (#1235) (23560a1)
+
+## [2.144.0] - 2026-10-27
+
+### Features
+
+- add github.scope and retire github.fleet [#1227] (#1234) (4308a56)
+
+## [2.143.0] - 2026-10-27
+
+### Features
+
+- Now mode button and Little mode [#1218] (#1224) (b3fbfdb)
+
+## [2.142.0] - 2026-10-27
+
+### Features
+
+- Ship mode with automatic close-outs [#1217] (#1221) (b8d50ec)
+
+## [2.141.2] - 2026-10-26
+
+### Fixes
+
+- Complete lane, stale backlogs, folded designs [#1214] (#1215) (d4ec726)
+
+## [2.141.1] - 2026-10-26
+
+### Fixes
+
+- show transcript context on ended session cards [#1212] (#1213) (f51b0b4)
+
+## [2.141.0] - 2026-10-26
+
+### Features
+
+- show what a session asked on its card [#1208] (#1211) (b334610)
+
+## [2.140.0] - 2026-10-26
+
+### Features
+
+- mark a session ended when its process is gone [#1207] (#1209) (3626737)
+
+## [2.139.1] - 2026-10-26
+
+### Fixes
+
+- list the Workstreams sync step in the freshness panel [#1206] (#1210) (89da288)
+
+## [2.139.0] - 2026-10-26
+
+### Features
+
+- add a Workstreams tab [#1199] (#1203) (f01fca3)
+
+## [2.138.0] - 2026-10-26
+
+### Features
+
+- new-tab links, Remote Control sessions [#1204] (#1205) (3aa43de)
+
+## [2.137.0] - 2026-10-26
+
+### Features
+
+- one freshness indicator, quiet sync [#1198] (#1202) (c1ac13e)
+
+## [2.136.0] - 2026-10-26
+
+### Features
+
+- accept a gh-issue source and handler in the scripts [#1022] (#1164) (961ff97)
+
+## [2.135.2] - 2026-10-26
+
+### Fixes
+
+- snooze on the first click, then ask why [#1200] (#1201) (0a94257)
+
+## [2.135.1] - 2026-10-26
+
+### Fixes
+
+- per-item refresh follow-ups [#1196] (#1197) (5bc5f65)
+
+## [2.135.0] - 2026-10-26
+
+### Features
+
+- refresh one PR or issue from its card [#1194] (#1195) (ba3c33b)
+
+## [2.134.0] - 2026-10-26
+
+### Features
+
+- make each view readable and actionable by agents [#1188] (#1190) (ee33e4a)
+
+## [2.133.2] - 2026-10-26
+
+### Fixes
+
+- exclude .mypy_cache from dprint [#1192] (#1193) (37b0378)
+
+## [2.133.1] - 2026-10-26
+
+### Fixes
+
+- leave archived repos out of every open-item search [#1189] (#1191) (60dbcf4)
+
+## [2.133.0] - 2026-10-26
+
+### Features
+
+- ask why not now on snooze; add tune [#1180] (#1186) (d14a857)
+
+## [2.132.0] - 2026-10-26
+
+### Features
+
+- show each page's lanes as tabs with counts [#1184] (#1185) (fe4e3f3)
+
+## [2.131.0] - 2026-10-26
+
+### Features
+
+- rank what to do next on the fleet instance's Now [#1179] (#1183) (837af6f)
+
+## [2.130.0] - 2026-10-26
+
+### Features
+
+- Pull requests and Issues tabs on the fleet instance [#1170] (#1178) (f4e6bfd)
+
+## [2.129.1] - 2026-10-26
+
+### Fixes
+
+- restore "branch-pinned environment" in exit-4 rows [#982] (#1126) (d95ec91)
+
+## [2.129.0] - 2026-10-26
+
+### Features
+
+- fold Since you were away into Needs you [#1173] (#1177) (9816cb2)
+
+## [2.128.0] - 2026-10-25
+
+### Features
+
+- jira.enabled = false for an instance with no Jira [#1171] (#1176) (c269cac)
+
+## [2.127.0] - 2026-10-25
+
+### Features
+
+- title-first fleet cards, and no repeated fallback on Needs you [#1168] (#1175) (690b1f1)
+
+## [2.126.0] - 2026-10-25
+
+### Features
+
+- an include switch click shows only that group [#1169] (#1174) (292028d)
+
+## [2.125.0] - 2026-10-25
+
+### Features
+
+- skip the milestone rule for PRs outside a milestone [#1167] (#1172) (5fc136b)
+
+## [2.124.0] - 2026-10-25
+
+### Features
+
+- drop the Landed section from Since you were away [#1165] (#1166) (3699792)
+
+## [2.123.0] - 2026-10-24
+
+### Features
+
+- list sessions that asked in Needs you [#1157] (#1160) (7a92178)
+
+## [2.122.0] - 2026-10-24
+
+### Features
+
+- keep failed-scan rows, show host ages [#1156] (#1159) (dec931b)
+
+## [2.121.0] - 2026-10-24
+
+### Features
+
+- add per-view include filters [#1154] (#1155) (6232a42)
+
+## [2.120.0] - 2026-10-24
+
+### Features
+
+- card and view usability pass [#1138] (#1158) (94989c2)
+
+## [2.119.0] - 2026-10-24
+
+### Features
+
+- add the Needs you page [#1108] (#1151) (085ad86)
+
+## [2.118.1] - 2026-10-24
+
+### Fixes
+
+- fetch PR CI states concurrently [#1094] (#1150) (77c9246)
+
+## [2.118.0] - 2026-10-24
+
+### Features
+
+- prune old session-state files in the collector [#1125] (#1139) (8be3743)
+
+## [2.117.0] - 2026-10-24
+
+### Features
+
+- add session rows from the hook and an optional cloud list [#1100] (#1140) (05b5760)
+
+## [2.116.0] - 2026-10-24
+
+### Features
+
+- add the Health panel and health --json [#1107] (#1142) (1fa7fcc)
+
+## [2.115.0] - 2026-10-24
+
+### Features
+
+- add Since you were away and fleet Stale [#1106] (#1141) (51086b3)
+
+## [2.114.0] - 2026-10-24
+
+### Features
+
+- add the LaunchAgent install and skill [#1093] (#1132) (4cf2262)
+
+## [2.113.0] - 2026-10-24
+
+### Features
+
+- run the GitHub fleet fetch in the scheduled sync [#1133] (#1135) (76c58fc)
+
+## [2.112.0] - 2026-10-24
+
+### Features
+
+- schedule the collector and push snapshots to ingest [#1104] (#1130) (6ea3d80)
+
+## [2.111.1] - 2026-10-24
+
+### Fixes
+
+- parse real acli output and add pseudonymised captures [#1087] (#1134) (a7a5149)
+
+## [2.111.0] - 2026-10-24
+
+### Features
+
+- add kind tags, focus pin and header gauges [#1105] (#1131) (21ac778)
+
+## [2.110.0] - 2026-10-24
+
+### Features
+
+- add overlay writes and export/import [#1092] (#1129) (4922d90)
+
+## [2.109.0] - 2026-10-23
+
+### Features
+
+- add score and Now, Waiting, Stale, Epics views [#1091] (#1127) (32513c4)
+
+## [2.108.0] - 2026-10-23
+
+### Features
+
+- add the ingest endpoint and snapshot adapter [#1103] (#1128) (7a80a0e)
+
+## [2.107.1] - 2026-10-23
+
+### Fixes
+
+- harden sync retries, interrupts and migrate [#1089] (#1123) (17c5ae6)
+
+## [2.107.0] - 2026-10-23
+
+### Features
+
+- add GitHub issues, designs and review queue [#1101] (#1118) (38f0d0e)
+
+## [2.106.0] - 2026-10-23
+
+### Features
+
+- stamp the PR with the head it reviewed [#1120] (#1122) (73f2052)
+
+## [2.105.1] - 2026-10-23
+
+### Fixes
+
+- drain stdin when not opted in, and test the session-state hook's config paths (#1124) (a7658b7)
+
+## [2.105.0] - 2026-10-23
+
+### Features
+
+- add the HTTP server, Sync now and Board view [#1090] (#1121) (6501893)
+
+## [2.104.0] - 2026-10-23
+
+### Features
+
+- add machine snapshot builder [#1102] (#1116) (b5c0322)
+- add the sync engine and a fake acli [#1089] (#1117) (ef6c421)
+
+## [2.103.0] - 2026-10-23
+
+### Features
+
+- add opt-in session-state hook [#1099] (#1112) (634659c)
+
+## [2.102.0] - 2026-10-23
+
+### Features
+
+- add gh adapter for PR search, CI state and Jira-key join [#1088] (#1114) (7bbad6d)
+- add acli adapter for search, view and parsing [#1086] (#1113) (202a06e)
+
+## [2.101.0] - 2026-10-23
+
+### Features
+
+- add package skeleton, config and SQLite schema [#1085] (#1097) (177f473)
+
+## [2.100.0] - 2026-10-22
+
+### Features
+
+- tighten card title and Context writing rules [N/A] (#1082) (9a29c12)
+
+## [2.99.0] - 2026-10-22
+
+### Features
+
+- settle medium items through consult before asking [N/A] (#1080) (84c13f1)
+
+## [2.98.0] - 2026-10-22
+
+### Features
+
+- pin crush to DeepSeek V4.1 Flash on Hyper [N/A] (#1079) (07c1705)
+
+## [2.97.2] - 2026-10-19
+
+### Fixes
+
+- let doctor I3 park a PR that no longer exists [#768] (#926) (76c6f51)
+
+## [2.97.1] - 2026-10-19
+
+### Fixes
+
+- keep concurrent runs out of each other's review input [#1071] (#1074) (b7bfc7d)
+
+## [2.97.0] - 2026-10-18
+
+### Features
+
+- flush the ledger from a detached SessionEnd hook [#1068] (#1073) (ca8b1fb)
+
+## [2.96.2] - 2026-10-18
+
+### Fixes
+
+- tell a refused credential from an unreachable remote in --check [N/A] (#1072) (e9b0279)
+
+## [2.96.1] - 2026-10-18
+
+### Fixes
+
+- scope reviewer stamp files to the run [#1051] (#1069) (1eeec90)
+
+## [2.96.0] - 2026-10-18
+
+### Features
+
+- sync redacted ledgers across machines [#1041] (#1057) (277c584)
+
+## [2.95.0] - 2026-10-18
+
+### Features
+
+- fail validate on an open obligation whose destination is done [#634] (#1050) (e9e7990)
+
+## [2.94.2] - 2026-10-18
+
+### Fixes
+
+- stop counting dead allow-rules as drift [#611] (#1045) (e3f99ec)
+
+## [2.94.1] - 2026-10-18
+
+### Fixes
+
+- match the status row to the singular suffix [#632] (#1047) (57b1b1d)
+
+## [2.94.0] - 2026-10-18
+
+### Features
+
+- derive transitive obligation taint for decisions [#632] (#852) (a36c15b)
+
+## [2.93.0] - 2026-10-18
+
+### Features
+
+- add the /co-review-stats command [#708] (#1046) (8dcb115)
+
+## [2.92.0] - 2026-10-18
+
+### Features
+
+- report per-reviewer quality from the ledger [#710] (#1044) (aa565b0)
+
+## [2.91.0] - 2026-10-18
+
+### Features
+
+- write a handoff file when a run ends [N/A] (#1017) (8803bcd)
+
+## [2.90.3] - 2026-10-18
+
+### Fixes
+
+- narrow the crush v0.98.1 re-run claim (#1043) (4fbddc0)
+
+## [2.90.2] - 2026-10-18
+
+### Fixes
+
+- treat a tip already on origin's default as landed [#1035] (#1037) (278be65)
+
+## [2.90.1] - 2026-10-18
+
+### Fixes
+
+- re-validate the crush reviewer pin at v0.98.1 (#1034) (df95498)
+
+## [2.90.0] - 2026-10-18
+
+### Features
+
+- blind every source and record graded findings [#709] (#1042) (8ba1e4c)
+
+## [2.89.0] - 2026-10-18
+
+### Features
+
+- write the blind-graded findings ledger [#711] (#907) (a916b8a)
+
+## [2.88.0] - 2026-10-16
+
+### Features
+
+- deny discard_changes unless the tree is clean and landed [#980] (#994) (bda85de)
+
+## [2.87.1] - 2026-10-16
+
+### Fixes
+
+- feed copilot its input as the whole prompt [#1032] (#1033) (8ca07be)
+
+## [2.87.0] - 2026-10-16
+
+### Features
+
+- serve on the tailnet over Tailscale SSH [N/A] (#1016) (63ec3bb)
+
+## [2.86.0] - 2026-10-15
+
+### Features
+
+- add the reference skill and point the refusal at it [#933] (#1031) (4066498)
+
+## [2.85.0] - 2026-10-15
+
+### Features
+
+- refuse gh pr checkout in a pinned checkout [#968] (#1029) (0d9b1b2)
+
+## [2.84.1] - 2026-10-15
+
+### Fixes
+
+- gate discard_changes on hook-created worktrees [#980] (#993) (5349e7f)
+
+## [2.84.0] - 2026-10-15
+
+### Features
+
+- name the configured worktree in the refusal [#932] (#1027) (142126a)
+
+## [2.83.1] - 2026-10-15
+
+### Fixes
+
+- name the EnterWorktree name route in the refusal [#997] (#1026) (864bdb5)
+
+## [2.83.0] - 2026-10-15
+
+### Features
+
+- add the worktree-entry reference skill [#996] (#1018) (54c4e5d)
+
+## [2.82.0] - 2026-10-15
+
+### Features
+
+- refuse EnterWorktree path when a name route exists [#989] (#1021) (7d8b3b9)
+
+### Fixes
+
+- stop refusing interpreter reads [#998] (#1008) (21335b5)
+
+## [2.81.0] - 2026-10-15
+
+### Features
+
+- add opt-in pin-checkout script with post-checkout backstop [#969] (#1007) (2f27821)
+
+## [2.80.0] - 2026-10-15
+
+### Features
+
+- add worktree-name-for.sh resolver [#995] (#1006) (9cd4017)
+
+## [2.79.2] - 2026-10-15
+
+### Fixes
+
+- report only an existing ref as a lost race [#982] (#983) (a9dbc4e)
+
+## [2.79.1] - 2026-10-14
+
+### Fixes
+
+- reconciler lists a finding's premises, incl. reachability [#990] (#991) (aa1b2c8)
+
+## [2.79.0] - 2026-10-07
+
+### Features
+
+- post APPROVE or REQUEST_CHANGES, never COMMENT (#984) (85a5179)
+
+## [2.78.0] - 2026-10-05
+
+### Features
+
+- report the resolved worktree root and branch prefix [#955] (#978) (aeade0d)
+
+## [2.77.0] - 2026-10-05
+
+### Features
+
+- report dead teardown allow-rules from Check 7 [#954] (#977) (d9989c9)
+
+## [2.76.0] - 2026-10-05
+
+### Features
+
+- add a command that grants the teardown scripts [#953] (#971) (d250df8)
+
+## [2.75.2] - 2026-10-05
+
+### Fixes
+
+- name every shape the kept-branch tip can take [N/A] (#972) (2b2a124)
+
+## [2.75.1] - 2026-10-04
+
+### Fixes
+
+- restore strict plugin validation [N/A] (#964) (d9fe71e)
+
+## [2.75.0] - 2026-10-04
+
+### Features
+
+- register the pinned-branch guard with cd tracking [#931] (#951) (e108342)
+
+## [2.74.3] - 2026-10-04
+
+### Fixes
+
+- pass plugin validation under Claude Code 2.1.289 [N/A] (#966) (1521e62)
+
+## [2.74.2] - 2026-10-03
+
+### Fixes
+
+- group the status block so failures sit above the tally (#950) (2a51e92)
+
+## [2.74.1] - 2026-10-03
+
+### Fixes
+
+- end hand-off reports on what needs the reader [N/A] (#949) (92f0904)
+
+## [2.74.0] - 2026-10-03
+
+### Features
+
+- add pinned-branch guard's checkout decision, unregistered [#930] (#946) (1fa4268)
+
+## [2.73.1] - 2026-10-03
+
+### Fixes
+
+- unblock the sandboxed gate and correct stale agent docs [N/A] (#947) (9601164)
+
 ## [2.73.0] - 2026-09-29
 
 ### Features

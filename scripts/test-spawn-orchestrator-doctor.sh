@@ -31,13 +31,15 @@ if command -v git >/dev/null 2>&1; then
   # $DOCTOR_GH_DB, same shape as restack's fake gh above but extended with
   # isDraft/labels reads and the edit/ready writes I4's repair needs.
   #
-  # `.state`/`.labels` reads always exit 0 (`; true` after the `cat`), even
-  # when the backing file is missing — that models a POSITIVE gh read that
-  # simply found nothing (D2's "PR number gh positively reports as
-  # nonexistent" case: rc 0, empty field), which is what earns the I3/I6
-  # "park" verdict. A TRANSIENT gh failure (401, rate limit, network) is a
-  # different, non-zero-rc shape — see $DOCTOR_GH_FAIL below — and must never
-  # be confused with this one.
+  # A `.state` read for a PR with no backing file reproduces real gh on a
+  # missing PR: exit 1 plus GraphQL's "Could not resolve to a PullRequest"
+  # text on stderr. Checked once against the real binary (2026-09-29):
+  #   $ gh pr view 999999 --json state --jq .state; echo $?
+  #   GraphQL: Could not resolve to a PullRequest with the number of 999999. (repository.pullRequest)
+  #   1
+  # A TRANSIENT failure (401, rate limit, network) ALSO exits 1 — see
+  # $DOCTOR_GH_FAIL below — so the error text is the only thing separating a
+  # PR that is gone (park) from a gh that is unreadable (skip, D2).
   DOCTOR_GH="$DOC/gh"
   cat >"$DOCTOR_GH" <<'GHEOF'
 #!/usr/bin/env bash
@@ -50,13 +52,20 @@ case "$sub" in
     jqexpr=""
     while [ $# -gt 0 ]; do case "$1" in --jq) jqexpr="$2"; shift 2 ;; *) shift ;; esac; done
     case "$jqexpr" in
-      .state) cat "$db/$num.state" 2>/dev/null; true ;;
-      .isDraft) cat "$db/$num.draft" 2>/dev/null || echo false ;;
+      .state)
+        # Real gh on a missing PR: non-zero exit plus this GraphQL error text.
+        [ -f "$db/$num.state" ] || { echo "GraphQL: Could not resolve to a PullRequest with the number of $num. (repository.pullRequest)" >&2; exit 1; }
+        cat "$db/$num.state" ;;
+      .isDraft)
+        [ -f "$db/$num.draft-unreadable" ] && exit 1
+        cat "$db/$num.draft" 2>/dev/null || echo false
+        ;;
       '[.labels[].name] | join(",")') cat "$db/$num.labels" 2>/dev/null; true ;;
       *) exit 1 ;;
     esac
     ;;
   edit)
+    printf 'edit %s\n' "$num" >>"$db/calls"
     while [ $# -gt 0 ]; do
       case "$1" in
         --remove-label) printf '' >"$db/$num.labels"; shift 2 ;;
@@ -65,38 +74,49 @@ case "$sub" in
       esac
     done
     ;;
-  ready) printf 'false\n' >"$db/$num.draft" ;;
+  ready)
+    printf 'ready %s\n' "$num" >>"$db/calls"
+    printf 'false\n' >"$db/$num.draft"
+    ;;
   *) exit 1 ;;
 esac
 GHEOF
   chmod +x "$DOCTOR_GH"
 
-  # A `gh` that ALWAYS fails (simulating a transient 401/rate-limit/network
-  # blip, D2): every `pr view` exits non-zero with no output, regardless of
-  # which PR is asked about. Used to prove a bad gh moment never parks a task.
+  # A `gh` that ALWAYS fails (simulating a transient 401 blip, D2): every
+  # `pr view` exits 1 with real gh's bad-credentials text, regardless of which
+  # PR is asked about. Used to prove a bad gh moment never parks a task.
   DOCTOR_GH_FAIL="$DOC/gh-fail"
   cat >"$DOCTOR_GH_FAIL" <<'GHFAILEOF'
 #!/usr/bin/env bash
+echo "HTTP 401: Bad credentials (https://api.github.com/graphql)" >&2
 exit 1
 GHFAILEOF
   chmod +x "$DOCTOR_GH_FAIL"
 
   # Build a real "run root" layout: <root>/run (the run worktree) + a bare
   # origin, matching I5's "lives under the run root's workers/ directory"
-  # convention. Every doctor scenario below gets its own root.
+  # convention. Every doctor scenario below gets its own root, copied from one
+  # template built here: the init, commit and push run once per file rather
+  # than once per scenario. The copy's remote is repointed at its own origin,
+  # so a scenario that pushes never writes into another's.
+  DOC_TEMPLATE="$DOC/.template"
+  mkdir -p "$DOC_TEMPLATE"
+  git init --bare -q "$DOC_TEMPLATE/origin.git"
+  git init -q "$DOC_TEMPLATE/run"
+  git -C "$DOC_TEMPLATE/run" remote add origin "$DOC_TEMPLATE/origin.git"
+  git -C "$DOC_TEMPLATE/run" config user.email t@example.com
+  git -C "$DOC_TEMPLATE/run" config user.name T
+  git -C "$DOC_TEMPLATE/run" checkout -q -b main
+  echo r >"$DOC_TEMPLATE/run/r.txt"
+  git -C "$DOC_TEMPLATE/run" add r.txt
+  git -C "$DOC_TEMPLATE/run" commit -q -m r
+  git -C "$DOC_TEMPLATE/run" push -q origin main
   _doctor_new_run() {
     local root="$1" run_id="$2"
     mkdir -p "$root"
-    git init --bare -q "$root/origin.git"
-    git init -q "$root/run"
-    git -C "$root/run" remote add origin "$root/origin.git"
-    git -C "$root/run" config user.email t@example.com
-    git -C "$root/run" config user.name T
-    git -C "$root/run" checkout -q -b main
-    echo r >"$root/run/r.txt"
-    git -C "$root/run" add r.txt
-    git -C "$root/run" commit -q -m r
-    git -C "$root/run" push -q origin main
+    cp -R "$DOC_TEMPLATE/origin.git" "$DOC_TEMPLATE/run" "$root/"
+    git -C "$root/run" remote set-url origin "$root/origin.git"
     git -C "$root/run" checkout -q -b "auto-pilot/$run_id"
     mkdir -p "$root/run/.auto-pilot"
   }
@@ -403,6 +423,8 @@ GHFAILEOF
     # D3: the markdown-link cell shape RUN.md's own writer actually emits —
     # must parse to a bare PR number and hold (be left alone), not park.
     printf '| t_mdlink | pr-open   | br-mdlink | main | - | [#305](https://github.com/bestdan/workflow-skills/pull/305) | |\n'
+    printf '| t_empty  | pr-open   | br-empty  | main | - | #306 | |\n'
+    printf '| t_hgone  | handed-off | br-hgone | main | - | #307 | |\n'
   } >"$D3/run/.auto-pilot/RUN.md"
   : >"$D3/run/.auto-pilot/QUESTIONS.md"
   printf '# report\n' >"$D3/run/.auto-pilot/REPORT.md"
@@ -411,8 +433,11 @@ GHFAILEOF
   I3DB="$D3/ghdb"
   mkdir -p "$I3DB"
   printf 'CLOSED\n' >"$I3DB/301.state"
-  # 302: no state file at all -> the fake gh's `.state` read still exits 0
-  # (positively reports "nonexistent") -> "does not exist"
+  # 302: no state file at all -> the fake gh fails the way real gh does on a
+  # missing PR (rc 1 + "Could not resolve to a PullRequest") -> "does not exist"
+  # 306: an EMPTY state file -> rc 0 with no state, which proves nothing -> skip
+  : >"$I3DB/306.state"
+  # 307: a handed-off row whose PR was deleted -> parked, same as 302
   printf 'OPEN\n' >"$I3DB/303.state"
   printf 'false\n' >"$I3DB/303.draft"
   printf '\n' >"$I3DB/303.labels"
@@ -432,6 +457,10 @@ GHFAILEOF
   have "doctor I3: REPORT.md records why each park happened" 'I3 parked' "$(cat "$D3/run/.auto-pilot/REPORT.md")"
   have "doctor I3 (D3): the markdown-link PR cell parses and holds (left alone)" $'t_mdlink | pr-open' "$d3run"
   lack "doctor I3 (D3): the markdown-link row is never parked" $'t_mdlink | parked' "$d3run"
+  have "doctor I3: a deleted PR on a handed-off row is parked" $'t_hgone  | parked' "$d3run"
+  have "doctor I3: REPORT.md names the missing PR as gone" 'PR #307 does not exist' "$(cat "$D3/run/.auto-pilot/REPORT.md")"
+  have "doctor I3: rc 0 with no state is left alone (undetermined, not a park)" $'t_empty  | pr-open' "$d3run"
+  have "doctor I3: rc 0 with no state is counted as skipped" 'I3: t_empty (gh returned no state)' "$d3out"
 
   # --- I3 (D2): a transient gh failure must never park an in-flight task ----
   D3G="$DOC/i3-gh-fail"
@@ -493,16 +522,48 @@ GHFAILEOF
   have "doctor I4: swaps the label task-claim -> task-loop" 'task-loop' "$(cat "$I4DB/401.labels")"
   lack "doctor I4: removes task-claim from the label file" 'task-claim' "$(cat "$I4DB/401.labels")"
   have "doctor I4: marks the draft PR ready" 'false' "$(cat "$I4DB/401.draft")"
+  [ "$(tr '\n' ' ' <"$I4DB/calls")" = 'ready 401 edit 401 ' ] \
+    && ok "doctor I4: marks ready before replacing the review label" \
+    || bad "doctor I4: marks ready before replacing the review label" "$(cat "$I4DB/calls")"
   have "doctor I4: REPORT.md records the repair" 'I4 repaired — t_stale' "$(cat "$D4/run/.auto-pilot/REPORT.md")"
   # t_good's files are untouched -- no edit/ready call was ever made for it.
   [ "$(cat "$I4DB/402.labels")" = "task-loop" ] && ok "doctor I4: already-correct PR's labels are untouched" \
     || bad "doctor I4: already-correct PR's labels are untouched" "$(cat "$I4DB/402.labels")"
 
+  # --- I4: unreadable draft state is undetermined, never a label repair -----
+  D4U="$DOC/i4-draft-unreadable"
+  RUN_ID4U="doctor-i4-draft-unreadable"
+  _doctor_new_run "$D4U" "$RUN_ID4U"
+  {
+    printf -- '---\nrun_id: %s\nstatus: active\nbase_branch: main\n---\n\n' "$RUN_ID4U"
+    printf '| task | phase | branch | base | base_sha | pr | notes |\n'
+    printf '| ---- | ----- | ------ | ---- | -------- | -- | ----- |\n'
+    printf '| t_unreadable | handed-off | br-unreadable | main | - | #403 | |\n'
+  } >"$D4U/run/.auto-pilot/RUN.md"
+  : >"$D4U/run/.auto-pilot/QUESTIONS.md"
+  printf '# report\n' >"$D4U/run/.auto-pilot/REPORT.md"
+  git -C "$D4U/run" add .auto-pilot
+  git -C "$D4U/run" commit -q -m "seed run state"
+  I4UDB="$D4U/ghdb"
+  mkdir -p "$I4UDB"
+  printf 'OPEN\n' >"$I4UDB/403.state"
+  : >"$I4UDB/403.draft-unreadable"
+  printf 'task-claim\n' >"$I4UDB/403.labels"
+  export DOCTOR_GH_DB="$I4UDB"
+  d4uout="$("$SCRIPT" doctor --dir "$D4U/run" --run-id "$RUN_ID4U" --gh "$DOCTOR_GH" --questions .auto-pilot/QUESTIONS.md 2>&1)"
+  d4urc=$?
+  [ "$d4urc" = 0 ] && ok "doctor I4 (draft unreadable): exits 0" || bad "doctor I4 (draft unreadable): exits 0" "$d4uout"
+  [ "$(cat "$I4UDB/403.labels")" = "task-claim" ] && ok "doctor I4 (draft unreadable): label is untouched" \
+    || bad "doctor I4 (draft unreadable): label is untouched" "$(cat "$I4UDB/403.labels")"
+  [ ! -s "$I4UDB/calls" ] && ok "doctor I4 (draft unreadable): no gh writes" \
+    || bad "doctor I4 (draft unreadable): no gh writes" "$(cat "$I4UDB/calls")"
+  have "doctor I4 (draft unreadable): counted as skipped" 'skipped=1' "$d4uout"
+
   # --- I4: a gh WRITE that fails is never reported as a completed repair -----
   # Same D5 rule the failed `worktree remove` follows: a gh blip mid-repair that
   # still wrote "I4 repaired" into REPORT.md/QUESTIONS.md would be exactly the
   # silent lie doctor exists to eliminate. Reads succeed here (so the repair is
-  # correctly ATTEMPTED); both writes fail.
+  # correctly ATTEMPTED); readiness succeeds but the label write fails.
   DOCTOR_GH_WFAIL="$DOC/gh-write-fail"
   cat >"$DOCTOR_GH_WFAIL" <<'GHWEOF'
 #!/usr/bin/env bash
@@ -515,13 +576,17 @@ case "$sub" in
     jqexpr=""
     while [ $# -gt 0 ]; do case "$1" in --jq) jqexpr="$2"; shift 2 ;; *) shift ;; esac; done
     case "$jqexpr" in
-      .state) cat "$db/$num.state" 2>/dev/null; true ;;
+      .state)
+        # Real gh on a missing PR: non-zero exit plus this GraphQL error text.
+        [ -f "$db/$num.state" ] || { echo "GraphQL: Could not resolve to a PullRequest with the number of $num. (repository.pullRequest)" >&2; exit 1; }
+        cat "$db/$num.state" ;;
       .isDraft) cat "$db/$num.draft" 2>/dev/null || echo false ;;
       '[.labels[].name] | join(",")') cat "$db/$num.labels" 2>/dev/null; true ;;
       *) exit 1 ;;
     esac
     ;;
-  edit|ready) exit 1 ;;   # the write blip
+  ready) exit 0 ;;
+  edit) exit 1 ;;          # the write blip
   *) exit 1 ;;
 esac
 GHWEOF
@@ -549,14 +614,215 @@ GHWEOF
   d4wout="$("$SCRIPT" doctor --dir "$D4W/run" --run-id "$RUN_ID4W" --gh "$DOCTOR_GH_WFAIL" --questions .auto-pilot/QUESTIONS.md 2>&1)"
   d4wrc=$?
   [ "$d4wrc" = 0 ] && ok "doctor I4 (write blip): exits 0" || bad "doctor I4 (write blip): exits 0" "$d4wout"
-  # The summary's repair note has the form `I4: <task> PR #<n>` — the FAILED
-  # announcements above deliberately don't, so match the note's exact shape.
-  lack "doctor I4 (write blip): a FAILED gh write is never summarized as a repair" 'I4: t_stale PR #411' "$d4wout"
-  have "doctor I4 (write blip): the summary counts no repairs at all" 'repaired=0' "$d4wout"
-  lack "doctor I4 (write blip): REPORT.md never records the repair that didn't happen" 'I4 repaired' "$(cat "$D4W/run/.auto-pilot/REPORT.md")"
-  lack "doctor I4 (write blip): QUESTIONS.md never records the repair that didn't happen" 'missing its repo-pr review signal' "$(cat "$D4W/run/.auto-pilot/QUESTIONS.md")"
+  have "doctor I4 (write blip): the successful ready write is summarized" 'I4: t_stale PR #411' "$d4wout"
+  have "doctor I4 (write blip): the summary counts only the successful ready repair" 'repaired=1' "$d4wout"
+  lack "doctor I4 (write blip): the failed label is never summarized as a repair" 'label task-claim->task-loop' "$(cat "$D4W/run/.auto-pilot/REPORT.md")"
   have "doctor I4 (write blip): the failed label write is announced" 'gh pr edit` FAILED' "$d4wout"
-  have "doctor I4 (write blip): the failed ready write is announced" 'gh pr ready` FAILED' "$d4wout"
+  unset DOCTOR_GH_DB
+
+  # --- I4 (gh-issue): the issue's rung, a ready PR, and the closing link -----
+  # gh-issue's review signal is the ISSUE on status:4_needs_review with a
+  # non-draft PR that closes it. This fake serves the doctor's own reads and
+  # writes AND the `gh issue view` / `gh api PATCH` pair gh-issue-state.py
+  # makes, which doctor reaches through a PATH shim to this same binary. Every
+  # write is appended to $db/calls, so the ORDER (ready before rung) is
+  # observable, not inferred. DOCTOR_GH_READY_FAIL=1 makes `pr ready` fail;
+  # DOCTOR_GH_PATCH_FAIL=1 makes the rung's `api` PATCH fail.
+  DOCTOR_GH_ISSUE="$DOC/gh-issue"
+  cat >"$DOCTOR_GH_ISSUE" <<'GHIEOF'
+#!/usr/bin/env bash
+set -uo pipefail
+db="${DOCTOR_GH_DB:?DOCTOR_GH_DB not set}"
+noun="$1"; sub="$2"; shift 2
+jqexpr=""
+case "$noun $sub" in
+  "repo view") echo o/r ;;
+  "pr view")
+    num="$1"; shift
+    while [ $# -gt 0 ]; do case "$1" in --jq) jqexpr="$2"; shift 2 ;; *) shift ;; esac; done
+    case "$jqexpr" in
+      .state) cat "$db/$num.state" ;;
+      .isDraft) cat "$db/$num.draft" ;;
+      *closingIssuesReferences*) cat "$db/$num.closes" ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  "pr ready")
+    [ "${DOCTOR_GH_READY_FAIL:-0}" = 1 ] && exit 1
+    printf 'false\n' >"$db/$1.draft"
+    echo "pr ready $1" >>"$db/calls"
+    ;;
+  "pr edit") echo "pr edit $1" >>"$db/calls" ;;
+  "issue view")
+    num="$1"; shift
+    while [ $# -gt 0 ]; do case "$1" in --jq) jqexpr="$2"; shift 2 ;; *) shift ;; esac; done
+    if [ -n "$jqexpr" ]; then
+      cat "$db/issue-$num.labels"
+    else
+      python3 -c 'import json,sys; print(json.dumps({"labels": [{"name": n} for n in sys.argv[1].split(",") if n], "state": "OPEN"}))' "$(cat "$db/issue-$num.labels")"
+    fi
+    ;;
+  "api --method")
+    # gh api --method PATCH repos/o/r/issues/<n> --input -
+    [ "${DOCTOR_GH_PATCH_FAIL:-0}" = 1 ] && exit 1
+    num="${2##*/}"
+    python3 -c 'import json,sys; print(",".join(json.load(sys.stdin)["labels"]))' >"$db/issue-$num.labels"
+    echo "issue patch $num" >>"$db/calls"
+    ;;
+  *) exit 1 ;;
+esac
+GHIEOF
+  chmod +x "$DOCTOR_GH_ISSUE"
+
+  _doctor_gh_issue_run() {
+    local root="$1" run_id="$2"
+    shift 2
+    _doctor_new_run "$root" "$run_id"
+    {
+      printf -- '---\nrun_id: %s\nstatus: active\nbase_branch: main\n---\n\n' "$run_id"
+      printf '| task | phase | branch | base | base_sha | pr | notes |\n'
+      printf '| ---- | ----- | ------ | ---- | -------- | -- | ----- |\n'
+      printf '%s\n' "$@"
+    } >"$root/run/.auto-pilot/RUN.md"
+    : >"$root/run/.auto-pilot/QUESTIONS.md"
+    printf '# report\n' >"$root/run/.auto-pilot/REPORT.md"
+    git -C "$root/run" add .auto-pilot
+    git -C "$root/run" commit -q -m "seed run state"
+    mkdir -p "$root/ghdb"
+    : >"$root/ghdb/calls"
+  }
+
+  D4G="$DOC/i4-gh-issue"
+  RUN_ID4G="doctor-i4-gh-issue"
+  _doctor_gh_issue_run "$D4G" "$RUN_ID4G" \
+    '| #501 | handed-off | bestdan/task-501 | main | - | #601 | |' \
+    '| #502 | handed-off | bestdan/task-502 | main | - | #602 | |' \
+    '| #503 | handed-off | bestdan/task-503 | main | - | #603 | |' \
+    '| #504 | handed-off | bestdan/task-504 | main | - | #604 | |' \
+    '| #505 | handed-off | bestdan/task-505 | main | - | #605 | |'
+  I4GDB="$D4G/ghdb"
+  # #501: a G6/G7 crash gap -- issue still status:3_started, PR still a draft.
+  printf 'OPEN\n' >"$I4GDB/601.state"
+  printf 'true\n' >"$I4GDB/601.draft"
+  printf '501\n' >"$I4GDB/601.closes"
+  printf 'status:3_started,auto:eligible,prio:1,est:3,follow-up\n' >"$I4GDB/issue-501.labels"
+  # #502: already carries the review signal and the closing link -- a no-op.
+  printf 'OPEN\n' >"$I4GDB/602.state"
+  printf 'false\n' >"$I4GDB/602.draft"
+  printf '502\n' >"$I4GDB/602.closes"
+  printf 'status:4_needs_review,auto:eligible,prio:2,est:2\n' >"$I4GDB/issue-502.labels"
+  # #503: signal correct, but the PR closes a DIFFERENT issue -- report only.
+  printf 'OPEN\n' >"$I4GDB/603.state"
+  printf 'false\n' >"$I4GDB/603.draft"
+  printf '999\n' >"$I4GDB/603.closes"
+  printf 'status:4_needs_review,auto:eligible,prio:2,est:2\n' >"$I4GDB/issue-503.labels"
+  # #504: PR already ready, issue alone still on status:3_started -- rung only.
+  printf 'OPEN\n' >"$I4GDB/604.state"
+  printf 'false\n' >"$I4GDB/604.draft"
+  printf '504\n' >"$I4GDB/604.closes"
+  printf 'status:3_started,auto:eligible,prio:2,est:1\n' >"$I4GDB/issue-504.labels"
+  # #505: stale AND the PR closes a different issue -- reported, no writes.
+  printf 'OPEN\n' >"$I4GDB/605.state"
+  printf 'true\n' >"$I4GDB/605.draft"
+  printf '999\n' >"$I4GDB/605.closes"
+  printf 'status:3_started,auto:eligible,prio:2,est:1\n' >"$I4GDB/issue-505.labels"
+  export DOCTOR_GH_DB="$I4GDB"
+  d4gout="$("$SCRIPT" doctor --dir "$D4G/run" --run-id "$RUN_ID4G" --handler gh-issue --gh "$DOCTOR_GH_ISSUE" --questions .auto-pilot/QUESTIONS.md 2>&1)"
+  d4grc=$?
+  [ "$d4grc" = 0 ] && ok "doctor I4 gh-issue: exits 0" || bad "doctor I4 gh-issue: exits 0" "$d4gout"
+  have "doctor I4 gh-issue: summary reports the repair for the stale issue" 'I4: #501 PR #601' "$d4gout"
+  [ "$(cat "$I4GDB/issue-501.labels")" = "status:4_needs_review,auto:eligible,prio:1,est:3,follow-up" ] \
+    && ok "doctor I4 gh-issue: rung moved to status:4_needs_review, other labels carried" \
+    || bad "doctor I4 gh-issue: rung moved to status:4_needs_review, other labels carried" "$(cat "$I4GDB/issue-501.labels")"
+  have "doctor I4 gh-issue: marks the draft PR ready" 'false' "$(cat "$I4GDB/601.draft")"
+  [ "$(cat "$I4GDB/calls")" = "$(printf 'pr ready 601\nissue patch 501\nissue patch 504')" ] \
+    && ok "doctor I4 gh-issue: readies the PR BEFORE writing the rung" \
+    || bad "doctor I4 gh-issue: readies the PR BEFORE writing the rung" "$(cat "$I4GDB/calls")"
+  lack "doctor I4 gh-issue: no repair for the already-correct issue" 'I4: #502' "$d4gout"
+  [ "$(cat "$I4GDB/issue-502.labels")" = "status:4_needs_review,auto:eligible,prio:2,est:2" ] \
+    && ok "doctor I4 gh-issue: already-correct issue's labels are untouched" \
+    || bad "doctor I4 gh-issue: already-correct issue's labels are untouched" "$(cat "$I4GDB/issue-502.labels")"
+  lack "doctor I4 gh-issue: a PR that closes its issue is not reported" 'I4 reported — #502' "$(cat "$D4G/run/.auto-pilot/REPORT.md")"
+  have "doctor I4 gh-issue: a PR missing the closing link is reported" 'I4 reported — #503' "$(cat "$D4G/run/.auto-pilot/REPORT.md")"
+  have "doctor I4 gh-issue: the missing link shows in the summary" 'PR #603 does not close #503' "$d4gout"
+  lack "doctor I4 gh-issue: the missing link is never repaired (no PR edit)" 'pr edit' "$(cat "$I4GDB/calls")"
+  [ "$(cat "$I4GDB/issue-504.labels")" = "status:4_needs_review,auto:eligible,prio:2,est:1" ] \
+    && ok "doctor I4 gh-issue: a non-draft PR's issue still on status:3_started gets the rung" \
+    || bad "doctor I4 gh-issue: a non-draft PR's issue still on status:3_started gets the rung" "$(cat "$I4GDB/issue-504.labels")"
+  lack "doctor I4 gh-issue: an already-ready PR is not readied again" 'pr ready 604' "$(cat "$I4GDB/calls")"
+  [ "$(cat "$I4GDB/issue-505.labels")" = "status:3_started,auto:eligible,prio:2,est:1" ] \
+    && ok "doctor I4 gh-issue: a stale issue whose PR lacks the closing link gets no rung" \
+    || bad "doctor I4 gh-issue: a stale issue whose PR lacks the closing link gets no rung" "$(cat "$I4GDB/issue-505.labels")"
+  have "doctor I4 gh-issue: a draft PR lacking the closing link stays a draft" 'true' "$(cat "$I4GDB/605.draft")"
+  have "doctor I4 gh-issue: the stale row lacking the link is reported" 'I4 reported — #505' "$(cat "$D4G/run/.auto-pilot/REPORT.md")"
+  have "doctor I4 gh-issue: REPORT.md records the repair" 'I4 repaired — #501' "$(cat "$D4G/run/.auto-pilot/REPORT.md")"
+
+  # --- I4 (gh-issue): a draft PR that cannot be readied gets NO rung ----------
+  # Writing status:4_needs_review onto a draft PR is the state the write order
+  # forbids, so a failed `gh pr ready` must leave the issue on status:3_started.
+  D4GF="$DOC/i4-gh-issue-ready-fail"
+  RUN_ID4GF="doctor-i4-gh-issue-ready-fail"
+  _doctor_gh_issue_run "$D4GF" "$RUN_ID4GF" \
+    '| #511 | handed-off | bestdan/task-511 | main | - | #611 | |'
+  I4GFDB="$D4GF/ghdb"
+  printf 'OPEN\n' >"$I4GFDB/611.state"
+  printf 'true\n' >"$I4GFDB/611.draft"
+  printf '511\n' >"$I4GFDB/611.closes"
+  printf 'status:3_started,auto:eligible,prio:1,est:3\n' >"$I4GFDB/issue-511.labels"
+  export DOCTOR_GH_DB="$I4GFDB"
+  d4gfout="$(DOCTOR_GH_READY_FAIL=1 "$SCRIPT" doctor --dir "$D4GF/run" --run-id "$RUN_ID4GF" --handler gh-issue --gh "$DOCTOR_GH_ISSUE" --questions .auto-pilot/QUESTIONS.md 2>&1)"
+  d4gfrc=$?
+  [ "$d4gfrc" = 0 ] && ok "doctor I4 gh-issue (ready fails): exits 0" || bad "doctor I4 gh-issue (ready fails): exits 0" "$d4gfout"
+  [ "$(cat "$I4GFDB/issue-511.labels")" = "status:3_started,auto:eligible,prio:1,est:3" ] \
+    && ok "doctor I4 gh-issue (ready fails): the rung is NOT written onto a draft PR" \
+    || bad "doctor I4 gh-issue (ready fails): the rung is NOT written onto a draft PR" "$(cat "$I4GFDB/issue-511.labels")"
+  have "doctor I4 gh-issue (ready fails): the failed ready is announced" 'gh pr ready` FAILED' "$d4gfout"
+  have "doctor I4 gh-issue (ready fails): the summary counts no repairs" 'repaired=0' "$d4gfout"
+  unset DOCTOR_GH_DB
+
+  # --- I4 (gh-issue): ready succeeds, rung write fails -> partial repair -----
+  # fixes only grows on a successful write, so the report names the ready and
+  # not the rung, and the issue stays on status:3_started for the next pass.
+  D4GP="$DOC/i4-gh-issue-patch-fail"
+  RUN_ID4GP="doctor-i4-gh-issue-patch-fail"
+  _doctor_gh_issue_run "$D4GP" "$RUN_ID4GP" \
+    '| #531 | handed-off | bestdan/task-531 | main | - | #631 | |'
+  I4GPDB="$D4GP/ghdb"
+  printf 'OPEN\n' >"$I4GPDB/631.state"
+  printf 'true\n' >"$I4GPDB/631.draft"
+  printf '531\n' >"$I4GPDB/631.closes"
+  printf 'status:3_started,auto:eligible,prio:1,est:3\n' >"$I4GPDB/issue-531.labels"
+  export DOCTOR_GH_DB="$I4GPDB"
+  d4gpout="$(DOCTOR_GH_PATCH_FAIL=1 "$SCRIPT" doctor --dir "$D4GP/run" --run-id "$RUN_ID4GP" --handler gh-issue --gh "$DOCTOR_GH_ISSUE" --questions .auto-pilot/QUESTIONS.md 2>&1)"
+  d4gprc=$?
+  [ "$d4gprc" = 0 ] && ok "doctor I4 gh-issue (rung fails): exits 0" || bad "doctor I4 gh-issue (rung fails): exits 0" "$d4gpout"
+  [ "$(cat "$I4GPDB/issue-531.labels")" = "status:3_started,auto:eligible,prio:1,est:3" ] \
+    && ok "doctor I4 gh-issue (rung fails): the rung stays as it was" \
+    || bad "doctor I4 gh-issue (rung fails): the rung stays as it was" "$(cat "$I4GPDB/issue-531.labels")"
+  have "doctor I4 gh-issue (rung fails): the failed rung write is announced" 'gh-issue-state.py FAILED' "$d4gpout"
+  have "doctor I4 gh-issue (rung fails): the ready is reported as the repair" 'marked ready (was draft)' "$(cat "$D4GP/run/.auto-pilot/REPORT.md")"
+  lack "doctor I4 gh-issue (rung fails): the rung is not reported as written" 'status:4_needs_review' "$(cat "$D4GP/run/.auto-pilot/REPORT.md")"
+  unset DOCTOR_GH_DB
+
+  # --- I4 (gh-issue): an unreadable isDraft is undetermined, never a rung ----
+  # No 621.draft file, so the fake's isDraft read fails with empty output.
+  D4GU="$DOC/i4-gh-issue-draft-unreadable"
+  RUN_ID4GU="doctor-i4-gh-issue-draft-unreadable"
+  _doctor_gh_issue_run "$D4GU" "$RUN_ID4GU" \
+    '| #521 | handed-off | bestdan/task-521 | main | - | #621 | |'
+  I4GUDB="$D4GU/ghdb"
+  printf 'OPEN\n' >"$I4GUDB/621.state"
+  printf '521\n' >"$I4GUDB/621.closes"
+  printf 'status:3_started,auto:eligible,prio:1,est:3\n' >"$I4GUDB/issue-521.labels"
+  export DOCTOR_GH_DB="$I4GUDB"
+  d4guout="$("$SCRIPT" doctor --dir "$D4GU/run" --run-id "$RUN_ID4GU" --handler gh-issue --gh "$DOCTOR_GH_ISSUE" --questions .auto-pilot/QUESTIONS.md 2>&1)"
+  d4gurc=$?
+  [ "$d4gurc" = 0 ] && ok "doctor I4 gh-issue (isDraft unreadable): exits 0" || bad "doctor I4 gh-issue (isDraft unreadable): exits 0" "$d4guout"
+  [ "$(cat "$I4GUDB/issue-521.labels")" = "status:3_started,auto:eligible,prio:1,est:3" ] \
+    && ok "doctor I4 gh-issue (isDraft unreadable): the rung is NOT written" \
+    || bad "doctor I4 gh-issue (isDraft unreadable): the rung is NOT written" "$(cat "$I4GUDB/issue-521.labels")"
+  [ ! -s "$I4GUDB/calls" ] && ok "doctor I4 gh-issue (isDraft unreadable): no gh writes" || bad "doctor I4 gh-issue (isDraft unreadable): no gh writes" "$(cat "$I4GUDB/calls")"
+  have "doctor I4 gh-issue (isDraft unreadable): counted as skipped" 'skipped=1' "$d4guout"
   unset DOCTOR_GH_DB
 
   # --- I5: orphan worker worktrees under <run root>/workers/ (G2) -----------

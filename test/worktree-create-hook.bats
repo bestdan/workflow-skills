@@ -19,6 +19,28 @@
 # every call that uses it.
 bats_require_minimum_version 1.5.0
 
+# A "remote" and a clone of it, so origin/main exists and would be the tempting
+# start point. The clone's local main is deliberately left one commit BEHIND
+# origin/main, so the two start points are distinguishable by commit. Built
+# once per file and copied into each test, which may then mutate its own copy:
+# the build costs about fifteen processes, the copy three.
+setup_file() {
+  local fx="$BATS_FILE_TMPDIR/fixtures"
+  pin_git_env "$BATS_FILE_TMPDIR"
+  mkdir "$fx"
+  git init -q --bare -b main "$fx/remote.git"
+  git clone -q "$fx/remote.git" "$fx/seed"
+  git -C "$fx/seed" commit -q --allow-empty -m one
+  git -C "$fx/seed" push -q origin HEAD:main
+  git clone -q "$fx/remote.git" "$fx/myrepo"
+  git -C "$fx/seed" commit -q --allow-empty -m two
+  git -C "$fx/seed" push -q origin HEAD:main
+  git -C "$fx/myrepo" fetch -q origin
+  LOCAL_MAIN=$(git -C "$fx/myrepo" rev-parse main)
+  REMOTE_MAIN=$(git -C "$fx/myrepo" rev-parse origin/main)
+  export LOCAL_MAIN REMOTE_MAIN
+}
+
 setup() {
   setup_test
   HOOK="$REPO_ROOT/scripts/worktree-create-hook.sh"
@@ -32,41 +54,36 @@ setup() {
   export WORKFLOW_SKILLS_BRANCH_PREFIX="tester"
   export WT_ROOT
 
-  # A "remote" and a clone of it, so origin/main exists and would be the
-  # tempting start point. The clone's local main is deliberately left one commit
-  # BEHIND origin/main, so the two start points are distinguishable by commit.
+  cp -R "$BATS_FILE_TMPDIR/fixtures/remote.git" "$BATS_FILE_TMPDIR/fixtures/seed" \
+    "$BATS_FILE_TMPDIR/fixtures/myrepo" "$TEST_TMPDIR/"
   REMOTE="$TEST_TMPDIR/remote.git"
-  git init -q --bare -b main "$REMOTE"
-  seed="$TEST_TMPDIR/seed"
-  git clone -q "$REMOTE" "$seed"
-  git -C "$seed" commit -q --allow-empty -m one
-  git -C "$seed" push -q origin HEAD:main
   REPO="$TEST_TMPDIR/myrepo"
-  git clone -q "$REMOTE" "$REPO"
-  git -C "$seed" commit -q --allow-empty -m two
-  git -C "$seed" push -q origin HEAD:main
-  git -C "$REPO" fetch -q origin
-  LOCAL_MAIN=$(git -C "$REPO" rev-parse main)
-  REMOTE_MAIN=$(git -C "$REPO" rev-parse origin/main)
-  export REMOTE REPO LOCAL_MAIN REMOTE_MAIN
+  # The clones' origin still names the template's remote; point it at the copy.
+  git -C "$TEST_TMPDIR/seed" remote set-url origin "$REMOTE"
+  git -C "$REPO" remote set-url origin "$REMOTE"
+  export REMOTE REPO
 }
 teardown() { teardown_test; }
 load test_helper
 
 # run_hook <cwd> <name> [session] — feed the hook a WorktreeCreate payload.
-# Python builds the JSON so the suite carries no jq dependency.
+# json_string builds the JSON so the suite carries no jq dependency and
+# spends no process on it.
 run_hook() {
-  local cwd="$1" name="$2" session="${3-}"
-  python3 - "$cwd" "$name" "$session" >"$TEST_TMPDIR/payload.json" <<'PY'
-import json, sys
-print(json.dumps({"hook_event_name": "WorktreeCreate", "cwd": sys.argv[1],
-                  "name": sys.argv[2], "session_id": sys.argv[3]}))
-PY
+  local cwd name session
+  json_string "$1" || return 1
+  cwd=$REPLY
+  json_string "$2" || return 1
+  name=$REPLY
+  json_string "${3-}" || return 1
+  session=$REPLY
+  printf '{"hook_event_name": "WorktreeCreate", "cwd": %s, "name": %s, "session_id": %s}\n' \
+    "$cwd" "$name" "$session" >"$TEST_TMPDIR/payload.json"
   # --separate-stderr because stdout IS the contract: the harness reads the
   # worktree path off it and aborts the creation on anything else, so git's own
   # chatter is deliberately sent to stderr. A merged capture cannot tell the
   # two apart, and would pass a hook that printed the chatter to stdout.
-  run --separate-stderr bash -c '"$1" <"$2"' _ "$HOOK" "$TEST_TMPDIR/payload.json"
+  run --separate-stderr "$HOOK" <"$TEST_TMPDIR/payload.json"
 }
 
 # The hook's refusals go to stderr, which the bats-assert vendored here has no
@@ -87,15 +104,10 @@ branch_of() { git -C "$1" rev-parse --abbrev-ref HEAD; }
 
 # ------------------------------------------------------------- the happy path
 
-@test "prints <resolved root>/<repo>/<name> and nothing else" {
+@test "prints <resolved root>/<repo>/<name> alone, and creates it on <resolved prefix><name>" {
   run_hook "$REPO" feat-a
   assert_success
   assert_output "$WT_ROOT/myrepo/feat-a"
-}
-
-@test "the worktree is created on <resolved prefix><name>" {
-  run_hook "$REPO" feat-a
-  assert_success
   assert [ -d "$WT_ROOT/myrepo/feat-a" ]
   run branch_of "$WT_ROOT/myrepo/feat-a"
   assert_output "tester/feat-a"
@@ -201,6 +213,49 @@ branch_of() { git -C "$1" rev-parse --abbrev-ref HEAD; }
   assert_output "$WT_ROOT/myrepo/feat-b"
 }
 
+# auto-pilot's run layout (#1401): <run root>/<repo>.git is a bare clone, and
+# the harness passes it as cwd. The repo name is then the run root's, which is
+# the name scripts/task-worktree.sh places the task worktree under (#1416).
+@test "a bare clone as cwd creates under the parent directory's name" {
+  bare="$TEST_TMPDIR/runroot/myrepo.git"
+  git clone -q --bare "$REMOTE" "$bare"
+  run_hook "$bare" feat-a
+  assert_success
+  assert_output "$WT_ROOT/runroot/feat-a"
+  run branch_of "$WT_ROOT/runroot/feat-a"
+  assert_output "tester/feat-a"
+  run git -C "$WT_ROOT/runroot/feat-a" rev-parse HEAD
+  assert_output "$REMOTE_MAIN"
+}
+
+# Built the way spawn-orchestrator.sh builds the run clone: a single-branch bare
+# clone of the run's base, then a fetch that sets origin/HEAD to the upstream
+# default. The base must come from the bare HEAD, not origin/HEAD or `main`.
+@test "a bare clone as cwd starts from its own HEAD, not main or origin/HEAD" {
+  git -C "$TEST_TMPDIR/seed" commit -q --allow-empty -m trunk-only
+  git -C "$TEST_TMPDIR/seed" push -q origin HEAD:trunk
+  trunk=$(git -C "$TEST_TMPDIR/seed" rev-parse HEAD)
+  bare="$TEST_TMPDIR/runroot/myrepo.git"
+  git clone -q --bare --single-branch --branch trunk "$REMOTE" "$bare"
+  git -C "$bare" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+  git -C "$bare" fetch -q origin
+  git -C "$bare" remote set-head origin main
+  run_hook "$bare" feat-a
+  assert_success
+  assert_output "$WT_ROOT/runroot/feat-a"
+  run git -C "$WT_ROOT/runroot/feat-a" rev-parse HEAD
+  assert_output "$trunk"
+}
+
+@test "a bare clone as cwd hands back a worktree already at that path" {
+  bare="$TEST_TMPDIR/runroot/myrepo.git"
+  git clone -q --bare "$REMOTE" "$bare"
+  git -C "$bare" worktree add -q -b tester/task-7 "$WT_ROOT/runroot/task-7" main
+  run_hook "$bare" task-7
+  assert_success
+  assert_output "$WT_ROOT/runroot/task-7"
+}
+
 @test "an existing worktree on the same branch is handed back as-is" {
   run_hook "$REPO" feat-a
   assert_success
@@ -304,5 +359,5 @@ e = d["WorktreeCreate"][0]["hooks"][0]
 print(e["type"], e["command"], e.get("timeout", "-"))
 ' "$REPO_ROOT/hooks/hooks.json"
   assert_success
-  assert_output 'command ${CLAUDE_PLUGIN_ROOT}/scripts/worktree-create-hook.sh -'
+  assert_output 'command "${CLAUDE_PLUGIN_ROOT}/scripts/worktree-create-hook.sh" -'
 }

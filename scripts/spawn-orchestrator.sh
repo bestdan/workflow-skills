@@ -33,21 +33,63 @@
 #       --rw <path> [--rw <path> ...] \
 #       --ro <path> [--ro <path> ...] \
 #       --cred-ro <file> [--cred-ro <file> ...] \
-#       [--workdir <run worktree>] \
 #       --exec <path> [--exec <path> ...] \
 #       --exec-dir <dir> [--exec-dir <dir> ...] [--toolchain] \
 #       --out <file> [--template <file>]
 #   spawn-orchestrator.sh render-settings \
-#       --source <linear|plan> \
+#       --source <linear|plan|gh-issue> \
 #       [--coder <codex|devin|agy> ...] [--agy-host <host>] \
 #       [--mcp-host <host> ...] [--add-task-host <host> ...] [--npm] \
-#       --out <file>
+#       [--jail <seatbelt|nono>] --out <file>
+#   spawn-orchestrator.sh render-nono-profile --tmpdir <dir> \
+#       [--rw <dir> ...] [--ro <path> ...] [--cred-ro <path> ...] \
+#       [--confine-under <dir> ...] [--git-worktree <dir>] [--toolchain] \
+#       [--claude-token] --out <file>
+#   spawn-orchestrator.sh run-clone --repo <checkout> --run-root <dir> --run-id <id> \
+#       [--base <branch>] [--remote <name>]
+#   spawn-orchestrator.sh check-run-clone --worktree <dir>
+#   spawn-orchestrator.sh claude-token --dir <run-dir> [--label <label>] --cmd <cmd>
+#   spawn-orchestrator.sh check-nono-profile --dir <run-dir> [--label <label>] \
+#       --profile <file> --sha256 <hex>
+#   spawn-orchestrator.sh jail-run [--jail <seatbelt|nono> --profile <file> \
+#       [--nono-bin <bin>] | --label <label>] --workdir <run worktree> -- <subcommand> [args...]
+#
+#   render-nono-profile  The Linux jail (#1349): a nono JSON profile from
+#           launch-runtime.md §1. Its own comment block below is the one home
+#           of what it grants and why. write-launch takes it with --jail nono
+#           --nono-bin <pinned nono> [--claude-token-cmd <cmd>].
+#   run-clone  The run's own git repo: a bare clone inside the run root
+#           and the run worktree from it, so the jail never writes the main
+#           checkout's .git. Its comment block below is the one home of the layout.
+#   claude-token  Run a --claude-token-cmd unjailed and print the token; on
+#           failure, halt the run with an alarm (exit 3).
+#   check-nono-profile  The wrapper's per-wake pin (#1350): the profile still
+#           has the checksum write-launch baked in; else halt with an alarm.
+#   jail-run  Run one of these subcommands inside the run's jail, from an
+#           unjailed session: --resume's doctor goes through it. With no
+#           --jail/--profile it uses the jail write-launch recorded for --workdir.
+#
+# On Linux (#1350) `launch` starts the wrapper as a transient systemd user
+# timer + service pair named <label> (systemd-run --user), where macOS
+# bootstraps a launchd plist; teardown stops the pair. The verify broker
+# (#1351) is a second pair, started with `detach --label <l> --script <s>`;
+# `write-launch --broker-label <l>` makes every supervisor teardown stop it
+# too. AUTO_PILOT_HOST_OS overrides `uname -s` for the suite.
 #   spawn-orchestrator.sh check-profile <file>
 #   spawn-orchestrator.sh status --label <label> [--dir <run-dir>] [--task-ceiling <s>]
 #   spawn-orchestrator.sh teardown --label <label> [--done-sentinel <path>] [--reason <r>]
 #   spawn-orchestrator.sh exit-reason --dir <run-dir> --reason <r> [--label <label>] [--detail <text>]
 #   spawn-orchestrator.sh clear-exit-state --dir <run-dir>
 #   spawn-orchestrator.sh heartbeat --dir <run-dir> [--note <text>]
+#   spawn-orchestrator.sh handoff --dir <run-dir> --reason <r> [--out-dir <dir>]
+#
+#   handoff  Write the run handoff: one markdown file in <dir>
+#           (default $AUTO_PILOT_HANDOFF_DIR, which `launch` bakes into the
+#           wrapper) named <date>-auto-pilot-<run_id>.md, assembled in shell
+#           from RUN.md, REPORT.md and QUESTIONS.md. The supervisor calls it on
+#           every terminal exit (done, deadline, any halt). It replaces an
+#           earlier handoff for the same run rather than adding a second. No
+#           out dir is a no-op, never an error.
 #   spawn-orchestrator.sh assert-run-head --dir <run-worktree> --run-id <run_id> \
 #       [--questions <QUESTIONS.md path>]
 #
@@ -97,10 +139,14 @@
 #       --condition <id> --reason <text> [--action <text>]
 #   spawn-orchestrator.sh alarm-clear --dir <run-dir>
 #
-#   alarm      Task 16 — the run must ACTIVELY tell a human. Emits an OS-level
-#              notification (osascript, falling back to terminal-notifier),
-#              writes the `.auto-pilot/ALARM` sentinel, and prepends a one-line
-#              reason + REQUIRED ACTION to the very top of REPORT.md. Idempotent
+#   alarm      Task 16 — the run must ACTIVELY tell a human. Writes the
+#              `.auto-pilot/ALARM` sentinel, prepends a one-line reason +
+#              REQUIRED ACTION to the very top of REPORT.md, then notifies: on a
+#              gh-issue run, a GitHub comment on the in-flight task, else the
+#              last task it touched (the primary channel; a transient `gh`
+#              failure is retried on later wakes, a permanent one is not); and
+#              a desktop notification where the host has one (osascript, else
+#              terminal-notifier). Idempotent
 #              per <id> per run (the sentinel is the key), so a 300s relaunch
 #              cadence can't turn the alarm into the new noise. Pure shell — a
 #              rate-limited or auth-dead run cannot make a model call to alert
@@ -258,12 +304,11 @@
 #                  `--pause-exempt-max` (default PAUSE_EXEMPT_MAX_SECONDS_DEFAULT,
 #                  6h), halt (`--condition pause-exempt`) regardless of what
 #                  RUN.md claims; if the run is NOT pause-exempt this wake, clear
-#                  `exempt_since`. The ledger lives in supervisor-state
-#                  ($SUPERVISOR_STATE_NAME under .auto-pilot/), which the rendered
-#                  sandbox profile denies the jailed agent write access to
-#                  (orchestrator.sb.tmpl's @@SUPERVISOR_STATE_DENY@@) — that
-#                  denial is what makes this cap the one thing about the pause
-#                  exemption the agent cannot forge, unlike `status`/`paused_until`
+#                  `exempt_since`. The ledger lives in supervisor-state, OUTSIDE
+#                  the run worktree (_supervisor_state_path: a supervisor-owned
+#                  directory keyed by --label that no jail grants) — that is
+#                  what makes this cap the one thing about the pause exemption
+#                  the agent cannot forge, unlike `status`/`paused_until`
 #                  themselves, which it writes freely.
 #                  Always exits 0 — bookkeeping, never a gate.
 #   spawn-orchestrator.sh restack --run-dir <dir> [--repo <path>] [--remote <name>] \
@@ -290,7 +335,7 @@
 #
 #   spawn-orchestrator.sh doctor --dir <run worktree> --run-id <run_id> \
 #       [--label <launchd label>] [--questions <path>] \
-#       [--handler repo-pr|linear] [--gh <path>] [--no-progress-limit <n>] \
+#       [--handler repo-pr|linear|gh-issue] [--gh <path>] [--no-progress-limit <n>] \
 #       [--context loop|resume]
 #
 #   doctor  The run doctor (task 14, generalizing findings #22/#23): a cheap,
@@ -354,17 +399,6 @@
 #                state dir stays writable; only the token is denied writes, via a
 #                specific (deny file-write* (literal …)) emitted after the RW block.
 #                Must be an existing file. Repeatable.
-#     --workdir  The run worktree. Used ONLY to compute
-#                <--workdir>/.auto-pilot/$SUPERVISOR_STATE_NAME and deny it
-#                write, the same last-match-wins trick --cred-ro uses (emitted
-#                after the RW block, via @@SUPERVISOR_STATE_DENY@@ below) — so
-#                the no-progress guard's pause-exempt ledger (task: forgeable
-#                pause exemption) lives somewhere the JAILED agent cannot
-#                rewrite, even though the run worktree itself is --rw. The leaf
-#                file need not exist yet (tolerated the same way --tmpdir
-#                tolerates the harness's lazily created dirs). Optional; when
-#                omitted no such deny is emitted (an older caller's render
-#                keeps its prior, weaker shape).
 #     --exec  A binary permitted to exec (resolved coder + base toolchain).
 #             Repeatable.
 #     --exec-dir  A directory permitted to exec (subpath, coarser than --exec).
@@ -373,6 +407,9 @@
 #                  exist on this host) to the exec-dir set, plus the active
 #                  developer-tools dir (xcode-select -p), without which the
 #                  /usr/bin CLT shims — git above all — cannot exec their target.
+#                  Also exec-allows ~/.claude/plugins/cache and write-denies it,
+#                  so the plugin's own scripts run in-jail; a write scope inside
+#                  the cache fails closed.
 #     --out   Destination path for the rendered profile. Required.
 #     --template  Override the profile template (default: scripts/orchestrator.sb.tmpl).
 #     Every render ALSO emits fixed, RENDERER-OWNED (never caller-supplied) write
@@ -407,10 +444,57 @@ TEMPLATE_DEFAULT="$ROOT/scripts/orchestrator.sb.tmpl"
 # "Logs / observability").
 DONE_SENTINEL_NAME="orchestrator.done"
 # Local supervisor bookkeeping for the no-progress guard (task 10) — the
-# consecutive-failure counter + last-seen run-state HEAD. Lives beside RUN.md
-# but is NEVER committed to the run-state branch itself (it's wake-to-wake
-# scratch state, not part of the run's durable record).
+# consecutive-failure counter + last-seen run-state HEAD — and the pause-exempt
+# ledger's `exempt_since`. It lives OUTSIDE the run worktree, in a
+# supervisor-owned directory keyed by the run's label
+# (_supervisor_state_path), so no jail ever grants it: the jailed agent can
+# rewrite RUN.md freely but cannot reach this file. Location, not a deny rule,
+# is the protection, because Landlock (nono on Linux) cannot deny one file
+# inside a writable grant. Never committed anywhere.
 SUPERVISOR_STATE_NAME="supervisor-state"
+# A run launched before the move kept the ledger here; write-launch migrates it.
+SUPERVISOR_STATE_LEGACY_REL=".auto-pilot/$SUPERVISOR_STATE_NAME"
+
+# The directory every run's supervisor-state lives under:
+#   ${AUTO_PILOT_STATE_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/auto-pilot}
+# It must be absolute: the wrapper `cd`s into the run worktree, so a relative
+# root would land the ledger in the agent-writable tree it was moved out of.
+# write-launch exports the resolved value as AUTO_PILOT_STATE_HOME in the
+# generated wrapper, so the path it bakes into supervisor-check's --state and
+# the path supervisor-scan derives on each wake come from ONE value, whatever
+# the launchd/systemd job's own environment holds.
+_supervisor_state_root() {
+  local root="${AUTO_PILOT_STATE_HOME:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/auto-pilot}"
+  case "$root" in /*) printf '%s\n' "$root" ;; *) return 1 ;; esac
+}
+
+# The supervisor-state file for one run: <root>/<label>/<worktree key>/. The
+# worktree key is the `cksum` of the run worktree path exactly as the wrapper
+# passes it (write-launch's --workdir is the same string it bakes into the
+# scan's --dir), so a resume (same worktree) keeps its ledger while a fresh run
+# that reuses a label (new worktree) starts clean. Neither input is something
+# the jailed agent can change; RUN.md's run_id is, so it is deliberately not
+# the key. The label is validated by every caller's own argument check
+# ([A-Za-z0-9._-]); re-checked here because it becomes a path segment.
+_supervisor_state_path() {
+  local label="$1" workdir="$2" root key
+  case "$label" in '' | . | .. | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  case "$workdir" in /*) ;; *) return 1 ;; esac
+  root="$(_supervisor_state_root)" || return 1
+  key="$(printf '%s' "$workdir" | cksum | cut -d' ' -f1)" || return 1
+  [ -n "$key" ] || return 1
+  printf '%s/%s/%s/%s\n' "$root" "$label" "$key" "$SUPERVISOR_STATE_NAME"
+}
+# The launch's jail record, beside the supervisor-state file: which jail, the
+# profile and (nono) the pinned binary, and the profile's checksum. write-launch
+# writes it and jail-run reads it, so a resume session runs the doctor under the
+# same jail without being told the paths. It must sit outside the jail's write
+# grants, or the jail could rewrite it. Under nono write-launch refuses a record
+# inside one. Under Seatbelt nothing checks it: the profile grants writes only to
+# the caller's --rw paths, and the state root is not one of them, which is what
+# the supervisor ledger beside it already relies on. RUN.md could be rewritten
+# by the jail, which is why the paths are not kept there.
+JAIL_RECORD_NAME="jail-record"
 # The heartbeat the orchestrator touches per loop iteration / per /deliver-task
 # sub-step, and the launch wrapper touches at the top of each wake. Like
 # supervisor-state it is NOT committed to the run-state branch (it beats far too
@@ -695,10 +779,10 @@ resolve_lazy() {
 # covering every caller scope while the harness still gets exactly what it needs.
 # See orchestrator.sb.tmpl's @@HARNESS_RUNTIME@@ comment for why denying any of
 # these poisons the harness itself (task 12 / finding #20).
-# Args: <tmpdir-canonical> <tmp-root-canonical> <session-env-dir>.
+# Args: <tmpdir-canonical> <tmp-root-canonical> <session-env-dir> <var-tmp-canonical>.
 emit_harness_runtime() {
-  local tmpdir_c="$1" tmp_root="$2" session_env="$3"
-  local sock_pattern claude_tmp_pattern
+  local tmpdir_c="$1" tmp_root="$2" session_env="$3" var_tmp="$4"
+  local sock_pattern claude_tmp_pattern heredoc_bash_pattern heredoc_zsh_pattern
   sock_pattern="^$(sbpl_regex_escape "$tmpdir_c")"'/srt-mux-[0-9]+-[0-9]+\.sock$'
   # The harness's per-project/per-session scratch + cwd tree under /tmp. This is
   # a DIRECTORY TREE it mkdir's into, not a single file — a file-only grant
@@ -726,9 +810,33 @@ emit_harness_runtime() {
   # this harness targets). So the relaxation is a real but low-severity trade of
   # tightness for the reliability that keeps finding #20 fixed.
   claude_tmp_pattern="^$(sbpl_regex_escape "$tmp_root")"'/claude-[A-Za-z0-9]+(-cwd)?(/|$)'
+  # Here-document temp files (#1396). /bin/bash 3.2 and zsh both ignore TMPDIR
+  # for a here-doc or here-string: bash writes /var/tmp/sh-thd-<n>, zsh writes
+  # /tmp/zsh<random>. Denied, every `<<`/`<<<` in the jail fails with "cannot
+  # create temp file for here document" — the worktree hooks, and the harness's
+  # own zsh snapshot eval. Granted by NAME, never the directory: other files in
+  # /tmp and /var/tmp stay denied. bash also needs the /var/tmp directory itself:
+  # it checks access(W_OK) on it first and falls through to no usable dir
+  # without it. That literal covers the directory itself and no entry in it (each
+  # entry is checked on its own path). The dir is root-owned, so it cannot be
+  # removed or chmod'ed. zsh's name is
+  # its mkstemp template, `zsh` plus XXXXXX, which mkstemp fills with six
+  # characters from [A-Za-z0-9]; spelled out as six classes so the grant does not
+  # cover every zsh* file in the shared /tmp.
+  #
+  # ACCEPTED RELAXATION: a name match ignores who created the file, so a jailed
+  # process can also write a same-uid un-jailed shell's here-doc file in the
+  # window between that shell writing it and reopening it by name. Accepted:
+  # the window is brief, and without the grant no here-doc works in the jail.
+  local c='[A-Za-z0-9]'
+  heredoc_bash_pattern="^$(sbpl_regex_escape "$var_tmp")"'/sh-thd-[0-9]+$'
+  heredoc_zsh_pattern="^$(sbpl_regex_escape "$tmp_root")/zsh$c$c$c$c$c$c\$"
   printf '(allow file-write*\n'
   printf '  (regex #"%s")\n' "$sock_pattern"
   printf '  (regex #"%s")\n' "$claude_tmp_pattern"
+  printf '  (literal "%s")\n' "$(sbpl_escape "$var_tmp")"
+  printf '  (regex #"%s")\n' "$heredoc_bash_pattern"
+  printf '  (regex #"%s")\n' "$heredoc_zsh_pattern"
   # The harness mkdir's a per-session dir under ~/.claude/session-env. Scoped to
   # session-env SPECIFICALLY — never a blanket ~/.claude write, which would put
   # the credential file inside a writable scope and undo the cred-RO/state-RW
@@ -765,12 +873,9 @@ emit_allow() {
 # Emit a (deny file-write* (literal …)) form over the given files, or a
 # placeholder comment when the list is empty. This is emitted AFTER the RW block
 # so it overrides the state-dir write allow (Seatbelt = last matching rule wins),
-# keeping a file read-only while its enclosing state dir stays writable. Shared
-# by two callers with different files and different empty-case wording: a
-# credential token (--cred-ro) and the supervisor's own pause-exempt ledger
-# (--workdir → $SUPERVISOR_STATE_NAME) — same mechanism, different reason each
-# file must stay unwritable to the jailed agent. Args: <placeholder-comment>
-# <path>...
+# keeping a file read-only while its enclosing state dir stays writable. Used
+# for credential tokens (--cred-ro), which must stay unwritable to the jailed
+# agent. Args: <placeholder-comment> <path>...
 emit_deny_write() {
   local placeholder="$1"
   shift
@@ -811,7 +916,7 @@ emit_exec() {
 }
 
 render_profile() {
-  local out="" template="$TEMPLATE_DEFAULT" toolchain=0 tmpdir="" workdir=""
+  local out="" template="$TEMPLATE_DEFAULT" toolchain=0 tmpdir=""
   local -a rw=() ro=() cred=() ex=() exd=() confine=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -833,11 +938,6 @@ render_profile() {
       --tmpdir)
         [ $# -ge 2 ] || die "missing value for --tmpdir"
         tmpdir="$2"
-        shift 2
-        ;;
-      --workdir)
-        [ $# -ge 2 ] || die "missing value for --workdir"
-        workdir="$2"
         shift 2
         ;;
       --exec)
@@ -943,19 +1043,6 @@ render_profile() {
     [ -f "$c" ] || die "cred-ro path is not a file (fail-closed): $c"
     cred_c+=("$c")
   done
-  # The supervisor-state ledger path (pause-exempt cap): the ONE file the
-  # no-progress guard's exemption bookkeeping lives in, and the whole point is
-  # that the JAILED agent must not be able to write it. --workdir is OPTIONAL —
-  # an older caller that doesn't pass it gets no such deny, same posture as an
-  # empty --cred-ro list. resolve_lazy (not canonicalize) because the state file
-  # — and even .auto-pilot/ itself — legitimately doesn't exist yet before a
-  # run's first wake, the same tolerance --tmpdir already needs for the
-  # harness's lazily created dirs.
-  local sup_state_path=""
-  if [ -n "$workdir" ]; then
-    case "$workdir" in /*) ;; *) die "--workdir must be absolute (fail-closed): $workdir" ;; esac
-    sup_state_path="$(resolve_lazy "$workdir/.auto-pilot/$SUPERVISOR_STATE_NAME")" || exit 2
-  fi
   for p in ${ex[@]+"${ex[@]}"}; do
     c="$(canonicalize "$p")" || exit 2
     { [ -f "$c" ] && [ -x "$c" ]; } || die "exec path is not an executable file (fail-closed): $c"
@@ -1000,18 +1087,12 @@ render_profile() {
   fi
 
   # Build the token blocks.
-  local ro_block rw_block cred_block sup_state_block ex_block harness_block
+  local ro_block rw_block cred_block ex_block harness_block
   ro_block="$(emit_allow "file-read*" ${ro_c[@]+"${ro_c[@]}"})"
   # RW scopes need both read and write.
   rw_block="$(emit_allow "file-read*" ${rw_c[@]+"${rw_c[@]}"})
 $(emit_allow "file-write*" ${rw_c[@]+"${rw_c[@]}"})"
   cred_block="$(emit_deny_write "(no isolated credential files)" ${cred_c[@]+"${cred_c[@]}"})"
-  # Same mechanism as cred_block, different file: this is what makes the
-  # pause-exempt ledger (supervisor-scan, task: forgeable pause exemption)
-  # genuinely unforgeable by the agent, rather than merely inconvenient to
-  # forge — see the --workdir doc above and orchestrator.sb.tmpl's
-  # @@SUPERVISOR_STATE_DENY@@ comment.
-  sup_state_block="$(emit_deny_write "(no supervisor-state deny — render without --workdir)" ${sup_state_path:+"$sup_state_path"})"
   ex_block="$(emit_exec ${ex_c[@]+"${ex_c[@]}"} -- ${exd_c[@]+"${exd_c[@]}"})"
   # Harness's OWN runtime surface (task 12 / finding #20) — fixed, host-resolved
   # paths, never caller-supplied (and so never subject to the caller-scope
@@ -1037,7 +1118,7 @@ $(emit_allow "file-write*" ${rw_c[@]+"${rw_c[@]}"})"
   # for the ambient session. When --tmpdir is given AND the render is confined,
   # require it to sit inside a confinement root so the job's later `mkdir -p` is
   # bounded.
-  local tmpdir_c tmp_root session_env
+  local tmpdir_c tmp_root var_tmp session_env
   if [ -n "$tmpdir" ]; then
     case "$tmpdir" in /*) ;; *) die "--tmpdir must be absolute (fail-closed): $tmpdir" ;; esac
     tmpdir_c="$(resolve_lazy "$tmpdir")" || exit 2
@@ -1055,8 +1136,46 @@ $(emit_allow "file-write*" ${rw_c[@]+"${rw_c[@]}"})"
     tmpdir_c="$(canonicalize "${TMPDIR:-/tmp}")" || exit 2
   fi
   tmp_root="$(canonicalize "/tmp")" || exit 2
+  var_tmp="$(canonicalize "/var/tmp")" || exit 2
   session_env="$(resolve_lazy "$HOME/.claude/session-env")" || exit 2
-  harness_block="$(emit_harness_runtime "$tmpdir_c" "$tmp_root" "$session_env")"
+  harness_block="$(emit_harness_runtime "$tmpdir_c" "$tmp_root" "$session_env" "$var_tmp")"
+
+  # --toolchain also grants the installed PLUGIN CACHE (~/.claude/plugins/cache)
+  # exec, and denies it writes. Every plugin script — co-review's
+  # pre-flights, reach-pr-branch.sh's own sibling calls, the worktree hooks — is
+  # entered by DIRECT exec, and the cache sits under ~/.claude, a --rw state dir
+  # that is never exec-allowed. So without this, every plugin script is
+  # execve-denied in-jail and co-review routes to `ROUTE: none`.
+  #
+  # The write-deny is what keeps the template's integrity wall ("no exec-allowed
+  # dir is writable") true: it is emitted in the credential-deny slot, after the
+  # RW and harness-runtime blocks, so it wins over the enclosing ~/.claude write
+  # allow (last match). Seatbelt checks paths, so the subpath deny also refuses
+  # copying or hard-linking into the cache, hard-linking out of it, renaming it
+  # away, and recreating it (probed by hand; the profile suite checks the write
+  # and the link out).
+  # The whole cache, not one version: the harness, not this script, picks which
+  # installed version the jailed session loads, and auto-update adds versions
+  # between relaunches of a stamped profile. The cost is that the jailed agent
+  # cannot install or update plugins, which it had no business doing.
+  #
+  # Fail closed if the cache contains a write scope: the deny would silently make
+  # that scope read-only, and the run would die on a mkdir instead of at render.
+  if [ "$toolchain" = 1 ] && [ -d "$HOME/.claude/plugins/cache" ]; then
+    local pcache
+    pcache="$(canonicalize "$HOME/.claude/plugins/cache")" || exit 2
+    [ "$pcache" = "/" ] && die "refusing plugin cache / (fail-closed)"
+    for w in ${rw_c[@]+"${rw_c[@]}"} "$tmpdir_c" "$session_env"; do
+      { [ "$w" = "$pcache" ] || [ "${w#"$pcache"/}" != "$w" ]; } \
+        && die "write scope lies inside the plugin cache, which the jail write-denies (fail-closed): $w"
+    done
+    case " ${exd_c[@]+"${exd_c[@]}"} " in *" $pcache "*) ;; *) exd_c+=("$pcache") ;; esac
+    ex_block="$(emit_exec ${ex_c[@]+"${ex_c[@]}"} -- ${exd_c[@]+"${exd_c[@]}"})"
+    cred_block="$cred_block
+(deny file-write*
+  (subpath \"$(sbpl_escape "$pcache")\")
+)"
+  fi
 
   # Substitute tokens line-by-line into a temp file, then move into place so a
   # failure mid-render leaves no partial --out.
@@ -1068,7 +1187,6 @@ $(emit_allow "file-write*" ${rw_c[@]+"${rw_c[@]}"})"
       *@@RO_PATHS@@*) printf '%s\n' "$ro_block" ;;
       *@@RW_PATHS@@*) printf '%s\n' "$rw_block" ;;
       *@@CRED_DENY@@*) printf '%s\n' "$cred_block" ;;
-      *@@SUPERVISOR_STATE_DENY@@*) printf '%s\n' "$sup_state_block" ;;
       *@@HARNESS_RUNTIME@@*) printf '%s\n' "$harness_block" ;;
       *@@EXEC_PATHS@@*) printf '%s\n' "$ex_block" ;;
       *) printf '%s\n' "$line" ;;
@@ -1136,8 +1254,8 @@ render_network_allowlist() {
     esac
   done
   case "$source" in
-    linear | plan) ;;
-    "") die "network allowlist requires --source <linear|plan>" ;;
+    linear | plan | gh-issue) ;;
+    "") die "network allowlist requires --source <linear|plan|gh-issue>" ;;
     *) die "unknown --source (fail-closed): $source" ;;
   esac
 
@@ -1202,13 +1320,22 @@ hosts_to_json_array() {
 }
 
 render_settings() {
-  local out="" localbind=false
+  local out="" localbind=false jail="seatbelt"
   local -a passthru=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --out)
         [ $# -ge 2 ] || die "missing value for --out"
         out="$2"
+        shift 2
+        ;;
+      # Which jail the run starts under. `nono` turns Claude Code's own sandbox
+      # OFF: under nono's Landlock domain its bwrap cannot mount and its proxy
+      # cannot listen, and a sandbox that fails to start fails OPEN. nono is the
+      # only enforcing layer there (dev_docs/designs/2026-11-03-orchestrator-jail.md).
+      --jail)
+        [ $# -ge 2 ] || die "missing value for --jail"
+        jail="$2"
         shift 2
         ;;
       # Default OFF: a listen socket lets the inside process reach host-local
@@ -1226,12 +1353,25 @@ render_settings() {
   done
   [ -n "$out" ] || die "render-settings requires --out <file>"
   case "$out" in /*) ;; *) die "--out must be absolute (fail-closed): $out" ;; esac
+  case "$jail" in seatbelt | nono) ;; *) die "--jail must be seatbelt or nono (fail-closed): $jail" ;; esac
 
   # render_network_allowlist runs in a $() — its die() exits only the subshell,
   # so capture the status and abort here (fail-closed: no settings on any error).
+  # It runs for nono too: the arguments are still validated, and the host set is
+  # what the nono profile's allow_domain list takes once egress closes.
   local hosts array
   hosts="$(render_network_allowlist ${passthru[@]+"${passthru[@]}"})" || exit 2
   array="$(printf '%s\n' "$hosts" | hosts_to_json_array)"
+  if [ "$jail" = nono ]; then
+    local tmpn
+    tmpn="$(mktemp "${TMPDIR:-/tmp}/orchestrator-settings.XXXXXX")" || die "mktemp failed"
+    printf '{"sandbox":{"enabled":false}}\n' >"$tmpn" && mv "$tmpn" "$out" || {
+      rm -f "$tmpn"
+      die "failed to write settings: $out"
+    }
+    echo "spawn-orchestrator: settings OK $out (nono: the harness sandbox is off; nono enforces)"
+    return 0
+  fi
 
   # Ephemeral run settings for `claude -p --settings '<json>'`: deny-by-default
   # egress narrowed to $array, plus loopback for the enforcement proxy + local
@@ -1249,6 +1389,473 @@ render_settings() {
     die "failed to write settings: $out"
   }
   echo "spawn-orchestrator: settings OK $out"
+}
+
+# ---------------------------------------------------------------------------
+# run-clone — the run's own git repo. A jailed run never writes the
+# owner's main checkout's git dir: the run worktree and every /deliver-task
+# worker worktree are linked worktrees of a bare clone that lives inside the
+# run root, beside them. So `git worktree add`, `git branch -D` and a commit all
+# write only under the run root, which the jail grants whole, on both OSes:
+#
+#   <run root>/<repo>.git    the clone (bare; origin = the main checkout's origin)
+#   <run root>/<run_id>/     the run worktree, on auto-pilot/<run_id>
+#   <run root>/workers/      the worker worktrees /deliver-task creates
+#
+# Objects are COPIED (--no-hardlinks), not hardlinked: a hardlinked object file
+# is the main checkout's object file too, and the jail can chmod and rewrite a
+# file it can reach. The clone takes the base branch only; everything else
+# comes from origin. Run branches exist only here and on origin — launch-
+# runtime.md "The run's own git repo" has the recovery path from the main
+# checkout.
+#
+# Usage: run-clone --repo <checkout> --run-root <dir> --run-id <id>
+#            [--base <branch>] [--remote <name>]
+# Prints `RUN_CLONE <dir>` and `RUN_WORKTREE <dir>`.
+run_clone() {
+  local repo="" run_root="" run_id="" base="main" remote="origin"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repo | --run-root | --run-id | --base | --remote)
+        [ $# -ge 2 ] || die "missing value for $1"
+        case "$1" in
+          --repo) repo="$2" ;;
+          --run-root) run_root="$2" ;;
+          --run-id) run_id="$2" ;;
+          --base) base="$2" ;;
+          --remote) remote="$2" ;;
+        esac
+        shift 2
+        ;;
+      *) die "unknown run-clone argument: $1" ;;
+    esac
+  done
+  [ -n "$repo" ] && [ -n "$run_root" ] && [ -n "$run_id" ] \
+    || die "run-clone requires --repo <checkout> --run-root <dir> --run-id <id>"
+  case "$run_root" in /*) ;; *) die "--run-root must be absolute (fail-closed): $run_root" ;; esac
+  case "$run_id" in "" | . | .. | *[!A-Za-z0-9._-]*) die "--run-id must be a bare id of [A-Za-z0-9._-] (fail-closed): $run_id" ;; esac
+  local common url name
+  common="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+    || die "--repo is not a git checkout (fail-closed): $repo"
+  common="$(canonicalize "$common")" || exit 2
+  url="$(git -C "$repo" remote get-url "$remote" 2>/dev/null)" \
+    || die "--repo has no remote '$remote' (fail-closed): the run pushes through it"
+  local tree="$common"
+  name="$(basename "$common")"
+  case "$name" in
+    .git)
+      tree="$(dirname "$common")"
+      name="$(basename "$tree")"
+      ;;
+    *.git) name="${name%.git}" ;;
+  esac
+  # The run root must sit outside every checkout of the repo: the main one and
+  # each linked worktree. The jail writes all of it, and a run root nested in a
+  # worktree goes with that worktree when it is torn down, unpushed run
+  # branches included.
+  local -a trees=("$tree")
+  local l t
+  while IFS= read -r l; do
+    case "$l" in "worktree "*) t="$(canonicalize "${l#worktree }" 2>/dev/null)" && trees+=("$t") ;; esac
+  done < <(git -C "$repo" worktree list --porcelain 2>/dev/null)
+  # Checked on the resolved path BEFORE the mkdir, so a run root reached through
+  # a symlink into a checkout is refused without leaving a directory inside it:
+  # resolve the deepest ancestor that exists and put the missing parts back.
+  local probe="$run_root" rest=""
+  while [ ! -e "$probe" ]; do
+    rest="/$(basename "$probe")$rest"
+    probe="$(dirname "$probe")"
+  done
+  probe="$(canonicalize "$probe")" || exit 2
+  [ "$probe" = / ] && probe=""
+  probe="$probe$rest"
+  for t in "${trees[@]}"; do
+    _path_within "$probe" "$t" && die "--run-root is inside a checkout of the repo (fail-closed): $run_root is under $t"
+  done
+  mkdir -p "$run_root" || die "cannot create --run-root: $run_root"
+  run_root="$(canonicalize "$run_root")" || exit 2
+  for t in "${trees[@]}"; do
+    _path_within "$run_root" "$t" && die "--run-root is inside a checkout of the repo (fail-closed): $run_root is under $t"
+  done
+  [ -z "$(ls -A "$run_root" 2>/dev/null)" ] || die "--run-root is not empty (fail-closed): $run_root"
+  git -C "$repo" rev-parse --verify -q "refs/heads/$base" >/dev/null \
+    || die "--base '$base' is not a local branch of --repo (fail-closed)"
+
+  local clone="$run_root/$name.git" wt="$run_root/$run_id"
+  # Past this point a failure leaves the run root partly built, and a retry
+  # refuses it as not empty, so every message says so.
+  local left="$run_root is left partly built; remove it before retrying"
+  git clone -q --bare --no-hardlinks --single-branch --branch "$base" -- "$common" "$clone" \
+    || die "run-clone: git clone of $common failed — $left"
+  git -C "$clone" remote set-url origin "$url" \
+    && git -C "$clone" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' \
+    || die "run-clone: could not point origin at $url — $left"
+  # Pre-flight reads the main checkout's untracked task config through this
+  # (preflight.sh's handler lookup); the clone no longer leads back to it.
+  git -C "$clone" config auto-pilot.mainCheckout "$tree" || die "run-clone: could not record the main checkout — $left"
+  git -C "$clone" fetch -q origin || die "run-clone: git fetch origin failed (the run pushes through it): $url — $left"
+  git -C "$clone" worktree add -q -b "auto-pilot/$run_id" "$wt" "refs/heads/$base" \
+    || die "run-clone: could not add the run worktree $wt — $left"
+  mkdir -p "$run_root/workers" || die "cannot create $run_root/workers — $left"
+  echo "RUN_CLONE $clone"
+  echo "RUN_WORKTREE $wt"
+}
+
+# Is <worktree> a run worktree of a run clone? A linked worktree whose
+# common dir is a BARE repo beside it, in the worktree's own parent (the run
+# root, which the launch grants whole). On
+# failure, prints why on stderr and returns 1. The owner's main checkout is
+# never bare, so this is what keeps a jail grant off its git dir.
+_check_run_clone() {
+  local wt="$1" common gdir root
+  common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+    && gdir="$(git -C "$wt" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || {
+    echo "not a git checkout: $wt" >&2
+    return 1
+  }
+  common="$(canonicalize "$common")" && gdir="$(canonicalize "$gdir")" \
+    && root="$(canonicalize "$(dirname "$wt")")" || return 1
+  if [ "$gdir" = "$common" ]; then
+    echo "$wt is a main checkout, not a run worktree" >&2
+    return 1
+  fi
+  if [ "$(git --git-dir="$common" config --get --bool core.bare 2>/dev/null)" != true ] \
+    || [ "$(dirname "$common")" != "$root" ]; then
+    echo "$wt is a linked worktree of $common, not of a run clone in its own run root — create the run with \`spawn-orchestrator.sh run-clone\`" >&2
+    return 1
+  fi
+  printf '%s\n' "$common"
+}
+
+# check-run-clone --worktree <dir>: print the run clone's git dir and exit 0
+# when <dir> is a run worktree of a run clone; else say why and exit 1.
+check_run_clone() {
+  [ $# -eq 2 ] && [ "$1" = --worktree ] || die "usage: check-run-clone --worktree <dir>"
+  _check_run_clone "$2"
+}
+
+# ---------------------------------------------------------------------------
+# render-nono-profile (#1349) — the Linux jail: a nono JSON profile rendered
+# from launch-runtime.md §1's table. nono is the ONLY enforcing layer
+# (render-settings --jail nono turns the harness sandbox off), so this file is
+# the whole boundary. Rendered and vendored, never pulled: no `extends`, no
+# registry profile. Design: dev_docs/designs/2026-11-03-orchestrator-jail.md.
+#
+# Three Linux facts shape it, each measured on the Linux test host:
+#   - Landlock cannot deny a path inside a granted directory: nono refuses to
+#     start on that overlap (research E10). So nothing secret may sit under a
+#     grant. With --claude-token, ~/.claude is granted child by child, read-only,
+#     with .credentials.json left out; without it, the fallback is ~/.claude
+#     writable, which the owner accepted and the renderer warns about.
+#   - Landlock's read right includes exec, and a write grant includes read, so a
+#     binary staged in a writable dir runs (E6). What must not run is anything
+#     that reaches the user's service manager, so pathname AF_UNIX mediation is
+#     on and no socket is granted: a staged systemctl cannot reach the bus (E7),
+#     and neither can the canonical one. There is NO command_policies block, on
+#     purpose: a non-empty one turns on nono's command mediation, which refuses
+#     exec from read-granted dirs outside its system paths — ~/.local/bin/claude
+#     and a global git hooks path both exit 126 under it (measured, nono 0.81.0),
+#     so the jail could not run its own toolchain. The socket rule holds without
+#     it.
+#   - nono's default system_write_linux group grants all of /tmp. It is
+#     excluded and its device paths re-granted, so the only temp dir writable is
+#     the run's --tmpdir, which the profile also pins as the jail's TMPDIR.
+#     Claude Code puts its scratch tree (claude-<uid>/) under TMPDIR, so that
+#     grant covers it.
+# Egress parity first: network.block is false, the allowlist is a follow-up.
+# ---------------------------------------------------------------------------
+NONO_PROFILE_NAME="auto-pilot-orchestrator"
+
+# A path for a JSON string: refuse what would need escaping rather than escape
+# it. No legitimate grant path carries a quote, a backslash or a control char.
+_nono_json_path() {
+  case "$1" in
+    *[\"\\]* | *[[:cntrl:]]*)
+      echo "spawn-orchestrator: path has a quote, backslash or control character (fail-closed): $1" >&2
+      return 1
+      ;;
+  esac
+  printf '"%s"' "$1"
+}
+
+# <path> <ancestor> — true when <path> is <ancestor> or lies beneath it.
+_path_within() {
+  [ "$1" = "$2" ] && return 0
+  [ "$2" = / ] && return 0
+  case "$1" in "$2"/*) return 0 ;; esac
+  return 1
+}
+
+# Print a JSON array of paths, one per line, indented. Args: indent, paths...
+_nono_json_list() {
+  local ind="$1" first=1 p q
+  shift
+  printf '['
+  for p in "$@"; do
+    q="$(_nono_json_path "$p")" || return 1
+    [ "$first" = 1 ] && first=0 || printf ','
+    printf '\n%s  %s' "$ind" "$q"
+  done
+  [ "$first" = 1 ] || printf '\n%s' "$ind"
+  printf ']'
+}
+
+render_nono_profile() {
+  local out="" tmpdir="" token=0 toolchain=0
+  local -a rw=() ro=() cred=() confine=() gitwt=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --rw | --ro | --cred-ro | --confine-under | --git-worktree | --tmpdir | --out)
+        [ $# -ge 2 ] || die "missing value for $1"
+        case "$1" in
+          --rw) rw+=("$2") ;;
+          --ro) ro+=("$2") ;;
+          --cred-ro) cred+=("$2") ;;
+          --confine-under) confine+=("$2") ;;
+          --git-worktree) gitwt+=("$2") ;;
+          --tmpdir) tmpdir="$2" ;;
+          --out) out="$2" ;;
+        esac
+        shift 2
+        ;;
+      # A token command supplies CLAUDE_CODE_OAUTH_TOKEN, so the jail needs no
+      # access to ~/.claude/.credentials.json at all.
+      --claude-token)
+        token=1
+        shift
+        ;;
+      --toolchain)
+        toolchain=1
+        shift
+        ;;
+      *) die "unknown render-nono-profile argument: $1" ;;
+    esac
+  done
+  [ -n "$out" ] || die "render-nono-profile requires --out <file>"
+  case "$out" in /*) ;; *) die "--out must be absolute (fail-closed): $out" ;; esac
+  [ -n "$tmpdir" ] || die "render-nono-profile requires --tmpdir <dir> (the run's own TMPDIR)"
+  [ -n "${HOME:-}" ] || die "HOME is unset (fail-closed)"
+
+  local home claude_dir cred_file="" p c
+  home="$(canonicalize "$HOME")" || exit 2
+  claude_dir="$home/.claude"
+  [ -e "$claude_dir/.credentials.json" ] && cred_file="$(canonicalize "$claude_dir/.credentials.json")"
+
+  local tmp_c
+  tmp_c="$(canonicalize "$tmpdir")" || exit 2
+  [ -d "$tmp_c" ] || die "--tmpdir is not a directory (fail-closed): $tmp_c"
+
+  local -a rw_c=() ro_dir=() ro_file=() confine_c=()
+  for p in ${confine[@]+"${confine[@]}"}; do
+    c="$(canonicalize "$p")" || exit 2
+    confine_c+=("$c")
+  done
+  for p in ${rw[@]+"${rw[@]}"}; do
+    c="$(canonicalize "$p")" || exit 2
+    [ -d "$c" ] || die "--rw is not a directory (fail-closed): $c"
+    rw_c+=("$c")
+  done
+  # Read grants: repo paths and credential stores alike. A dir gets `read`, a
+  # file `read_file`.
+  for p in ${ro[@]+"${ro[@]}"} ${cred[@]+"${cred[@]}"}; do
+    c="$(canonicalize "$p")" || exit 2
+    if [ -d "$c" ]; then ro_dir+=("$c"); else ro_file+=("$c"); fi
+  done
+  if [ "$toolchain" = 1 ]; then
+    # Where this host's toolchain lives outside the system dirs nono's own
+    # system_read group already covers. Read includes exec under Landlock.
+    for p in "$home/.local/bin" "$home/.local/share/claude" "$home/.local/share/mise" \
+      "$home/.config/mise" "$home/.cargo/bin" "$home/.nvm"; do
+      [ -d "$p" ] || continue
+      c="$(canonicalize "$p")" || exit 2
+      ro_dir+=("$c")
+    done
+  fi
+  # git reads its global config for the commit identity, and runs the global
+  # hooks it names: a hooks path outside every grant fails each commit with
+  # "cannot exec …/pre-commit" (measured). Read-only, so the jail can run them
+  # but not rewrite them.
+  [ -f "$home/.gitconfig" ] && ro_file+=("$home/.gitconfig")
+  [ -d "$home/.config/git" ] && ro_dir+=("$home/.config/git")
+  local hooks
+  hooks="$(git config --global --get core.hooksPath 2>/dev/null || true)"
+  case "$hooks" in \~/*) hooks="$home/${hooks#\~/}" ;; esac
+  if [ -n "$hooks" ] && [ -d "$hooks" ]; then
+    c="$(canonicalize "$hooks")" || exit 2
+    ro_dir+=("$c")
+  fi
+
+  # Write floors, applied whatever the caller asked for. No write grant may be
+  # /, $HOME, or any ancestor of $HOME: each would put every dotfile and
+  # credential in reach.
+  local w
+  for w in ${rw_c[@]+"${rw_c[@]}"} "$tmp_c"; do
+    _path_within "$home" "$w" && die "refusing a write grant that covers \$HOME (fail-closed): $w"
+  done
+  if [ "${#confine_c[@]}" -gt 0 ]; then
+    local under ok
+    for w in ${rw_c[@]+"${rw_c[@]}"}; do
+      ok=0
+      for under in "${confine_c[@]}"; do _path_within "$w" "$under" && ok=1; done
+      [ "$ok" = 1 ] || die "--rw $w is outside every --confine-under root (fail-closed)"
+    done
+  fi
+
+  # --git-worktree <run worktree>: a commit in a linked worktree
+  # writes into its common dir, which may sit outside every --rw. The run
+  # worktree must belong to a run clone (`run-clone`): a bare repo inside the
+  # run root, used by this run alone. Its whole git dir is granted writable, so
+  # a commit, `git worktree add`/`remove` and `git branch -D` all work in the
+  # jail. A linked worktree of the owner's main checkout is refused: there a
+  # writable common dir puts `hooks/` and `config`, which the owner's own git
+  # runs unjailed, in the agent's reach, and a narrow grant of `objects/`,
+  # `refs/` and `logs/` refuses `git worktree add` and `git branch -D` (measured
+  # under nono 0.81.0).
+  local -a git_rw=()
+  local gw gcommon
+  for gw in ${gitwt[@]+"${gitwt[@]}"}; do
+    gcommon="$(_check_run_clone "$gw" 2>&1)" \
+      || die "--git-worktree must be a run worktree of a run clone (fail-closed): $gcommon"
+    git_rw+=("$gcommon")
+  done
+  for w in ${git_rw[@]+"${git_rw[@]}"}; do
+    _path_within "$home" "$w" && die "refusing a write grant that covers \$HOME (fail-closed): $w"
+  done
+
+  # ~/.claude. With a token command the credential file is outside every grant,
+  # so ~/.claude is granted entry by entry, read-only, minus that one file —
+  # measured (2026-11-03): `claude -p`, Bash tool included, writes nothing under
+  # ~/.claude it needs, and its scratch goes to $TMPDIR. Without one, the
+  # credential must refresh in place, so ~/.claude is writable (the documented
+  # Linux fallback).
+  local -a claude_rw=()
+  if [ -d "$claude_dir" ]; then
+    if [ "$token" = 1 ]; then
+      local entry
+      for entry in "$claude_dir"/* "$claude_dir"/.[!.]* "$claude_dir"/..?*; do
+        [ -e "$entry" ] || continue
+        c="$(canonicalize "$entry")" || continue
+        # A link to the credential file is the credential file.
+        [ -n "$cred_file" ] && [ "$c" = "$cred_file" ] && continue
+        if [ -d "$c" ]; then
+          [ -n "$cred_file" ] && _path_within "$cred_file" "$c" && continue
+          ro_dir+=("$c")
+        else
+          ro_file+=("$c")
+        fi
+      done
+    else
+      c="$(canonicalize "$claude_dir")" || exit 2
+      claude_rw+=("$c")
+      echo "spawn-orchestrator: render-nono-profile: no --claude-token, so ~/.claude is WRITABLE in the jail (the documented Linux fallback): the jailed agent can rewrite .credentials.json and plant hooks, plugins or CLAUDE.md that your next unjailed session runs — pass a token command to close it" >&2
+    fi
+  fi
+  [ -f "$home/.claude.json" ] && ro_file+=("$home/.claude.json")
+
+  # With a token, no grant of any kind may reach the credential file.
+  if [ "$token" = 1 ] && [ -n "$cred_file" ]; then
+    for w in ${rw_c[@]+"${rw_c[@]}"} ${git_rw[@]+"${git_rw[@]}"} "$tmp_c" ${ro_dir[@]+"${ro_dir[@]}"}; do
+      _path_within "$cred_file" "$w" && die "--claude-token is set but a grant covers $cred_file (fail-closed): $w"
+    done
+    for w in ${ro_file[@]+"${ro_file[@]}"}; do
+      [ "$w" = "$cred_file" ] && die "--claude-token is set but a grant names $cred_file (fail-closed)"
+    done
+  fi
+
+  # Device paths nono's system_write_linux group would have granted, kept
+  # without its /tmp. Literal, never canonicalized: /dev/fd resolves to the
+  # renderer's own /proc/<pid>/fd.
+  local -a dev_dirs=() dev_files=()
+  for p in /dev/pts /dev/fd /proc/self/fd; do [ -e "$p" ] && dev_dirs+=("$p"); done
+  for p in /dev/null /dev/zero /dev/full /dev/tty /dev/stdout /dev/stderr; do [ -e "$p" ] && dev_files+=("$p"); done
+
+  local tmpq
+  tmpq="$(_nono_json_path "$tmp_c")" || exit 2
+
+  local tmp lists
+  tmp="$(mktemp "${TMPDIR:-/tmp}/orchestrator-nono.XXXXXX")" || die "mktemp failed"
+  if ! lists="$(
+    printf '    "allow": '
+    _nono_json_list '    ' ${rw_c[@]+"${rw_c[@]}"} ${git_rw[@]+"${git_rw[@]}"} "$tmp_c" ${claude_rw[@]+"${claude_rw[@]}"} ${dev_dirs[@]+"${dev_dirs[@]}"} || exit 1
+    printf ',\n    "allow_file": '
+    _nono_json_list '    ' ${dev_files[@]+"${dev_files[@]}"} || exit 1
+    printf ',\n    "read": '
+    _nono_json_list '    ' ${ro_dir[@]+"${ro_dir[@]}"} || exit 1
+    printf ',\n    "read_file": '
+    _nono_json_list '    ' ${ro_file[@]+"${ro_file[@]}"} || exit 1
+  )"; then
+    rm -f "$tmp"
+    die "render-nono-profile: a grant path could not be written as JSON (fail-closed)"
+  fi
+  {
+    printf '{\n'
+    printf '  "meta": {\n'
+    printf '    "name": "%s",\n' "$NONO_PROFILE_NAME"
+    printf '    "version": "1",\n'
+    printf '    "description": "Rendered by spawn-orchestrator.sh render-nono-profile; do not edit. nono is the only enforcing layer: Claude Code'"'"'s own sandbox is off (render-settings --jail nono) because it cannot start under Landlock."\n'
+    printf '  },\n'
+    printf '  "groups": { "exclude": ["system_write_linux"] },\n'
+    printf '  "filesystem": {\n%s\n  },\n' "$lists"
+    printf '  "linux": { "af_unix_mediation": "pathname" },\n'
+    printf '  "network": { "block": false },\n'
+    # One key per line, last in the file: write-launch reads it back with sed to
+    # export the same TMPDIR, so render and launch cannot drift.
+    printf '  "environment": {\n    "set_vars": {\n      "TMPDIR": %s\n    }\n  }\n' "$tmpq"
+    printf '}\n'
+  } >"$tmp" || {
+    rm -f "$tmp"
+    die "failed to write nono profile"
+  }
+  mv "$tmp" "$out" || {
+    rm -f "$tmp"
+    die "failed to write nono profile: $out"
+  }
+  echo "spawn-orchestrator: nono profile OK $out"
+}
+
+# The TMPDIR a rendered nono profile pins (the last `"TMPDIR": "<dir>"` line, which
+# the renderer writes last). Empty when the file is not a rendered profile.
+_nono_profile_tmpdir() {
+  grep -q "\"name\": \"$NONO_PROFILE_NAME\"" "$1" 2>/dev/null || return 0
+  sed -n 's/^      "TMPDIR": "\(.*\)"$/\1/p' "$1" | tail -1
+}
+
+# The write grants of a rendered nono profile, one per line: the "allow" array,
+# which the renderer writes one path per line (so no JSON parser is needed).
+_nono_profile_write_grants() {
+  awk '/^    "allow": \[$/ { f = 1; next }
+    f && /^    \]/ { exit }
+    f { sub(/^ *"/, ""); sub(/",?$/, ""); print }' "$1"
+}
+
+# Die if any <path> lies inside a write grant of the rendered nono <profile>.
+# Everything the unjailed side runs or trusts (a wrapper, the broker script,
+# this script, the profile itself) must sit outside them: nono cannot deny a
+# path inside a grant, so the jailed agent could rewrite it.
+_refuse_in_nono_grants() { # <profile> <path>...
+  local profile="$1" grant f f_c
+  shift
+  while IFS= read -r grant; do
+    [ -n "$grant" ] || continue
+    for f in "$@"; do
+      [ -n "$f" ] || continue
+      f_c="$(resolve_lazy "$f")" || exit 2
+      _path_within "$f_c" "$grant" \
+        && die "nono grant check: $f is inside the profile's write grant $grant, so the jailed agent could rewrite it (fail-closed): put it outside every write grant (for this script under ~/.claude, pass --claude-token-cmd so ~/.claude is not writable)"
+    done
+  done < <(_nono_profile_write_grants "$profile")
+  return 0
+}
+
+# sha256 hex of a file: sha256sum (Linux) or shasum (macOS).
+_sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum <"$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 <"$1" | awk '{print $1}'
+  else
+    return 1
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -1310,11 +1917,33 @@ write_launch() {
     self="$ROOT/scripts/spawn-orchestrator.sh" no_progress_limit="3" \
     park_limit="$PARK_STORM_LIMIT_DEFAULT" \
     pause_exempt_max="$PAUSE_EXEMPT_MAX_SECONDS_DEFAULT" \
-    report_every="$DEFAULT_REPORT_INTERVAL" report_gh="" report_usage_bin=""
+    report_every="$DEFAULT_REPORT_INTERVAL" report_gh="" report_usage_bin="" \
+    handoff_dir="" jail="seatbelt" nono_bin="" token_cmd="" nono_sha="" broker_label=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --profile)
         profile="$2"
+        shift 2
+        ;;
+      # seatbelt (macOS, sandbox-exec) or nono (Linux, #1349). With nono,
+      # --profile is a render-nono-profile JSON and --nono-bin the pinned binary.
+      --jail)
+        [ $# -ge 2 ] || die "missing value for --jail"
+        jail="$2"
+        shift 2
+        ;;
+      --nono-bin)
+        [ $# -ge 2 ] || die "missing value for --nono-bin"
+        nono_bin="$2"
+        shift 2
+        ;;
+      # A command whose stdout is a Claude OAuth token (`claude setup-token`),
+      # e.g. an `op read …`. The wrapper runs it UNJAILED on each wake and hands
+      # the token to the jailed claude only, so the credential file stays outside
+      # the jail. See claude_token.
+      --claude-token-cmd)
+        [ $# -ge 2 ] || die "missing value for --claude-token-cmd"
+        token_cmd="$2"
         shift 2
         ;;
       --settings)
@@ -1401,6 +2030,18 @@ write_launch() {
         report_usage_bin="$2"
         shift 2
         ;;
+      --handoff-dir)
+        [ $# -ge 2 ] || die "missing value for --handoff-dir"
+        handoff_dir="$2"
+        shift 2
+        ;;
+      # The verify broker's label (write-verify-broker). Every supervisor
+      # teardown stops it too, so a finished run leaves no broker polling.
+      --broker-label)
+        [ $# -ge 2 ] || die "missing value for --broker-label"
+        broker_label="$2"
+        shift 2
+        ;;
       *) die "unknown write-launch argument: $1" ;;
     esac
   done
@@ -1424,12 +2065,23 @@ write_launch() {
   # --report-usage-bin is the identical story for the rate-window query
   # (scripts/claude-usage.sh — a real network call + Keychain read): explicit-
   # only, absent means the report just shows "unavailable".
-  [ -n "$out_script" ] && [ -n "$out_plist" ] || die "write-launch requires --out-script and --out-plist"
+  # Linux starts the wrapper with systemd-run (launch), so it has no plist to
+  # write; macOS needs one for launchctl bootstrap.
+  if _is_linux; then
+    [ -n "$out_script" ] || die "write-launch requires --out-script"
+  else
+    [ -n "$out_script" ] && [ -n "$out_plist" ] || die "write-launch requires --out-script and --out-plist"
+  fi
   [ -n "$path" ] || die "write-launch requires --path <PATH> (fail-closed): a launchd job has a minimal PATH; pass the fingerprint-resolved toolchain dirs"
   [ -n "$label" ] || die "write-launch requires --label"
+  # Explicit-only, like --report-gh: absent means no handoff, so the suite's
+  # wrappers never write into a real worktree root. `launch` resolves it.
+  case "$handoff_dir" in '' | /*) ;; *) die "--handoff-dir must be absolute (fail-closed): $handoff_dir" ;; esac
   # Pin the label to a launchd reverse-DNS charset — belt-and-suspenders against
   # plist injection on top of xml_escape, and it's what launchd expects anyway.
   case "$label" in *[!A-Za-z0-9._-]*) die "--label must be [A-Za-z0-9._-] (fail-closed): $label" ;; esac
+  case "$broker_label" in *[!A-Za-z0-9._-]*) die "--broker-label must be [A-Za-z0-9._-] (fail-closed): $broker_label" ;; esac
+  [ "$broker_label" != "$label" ] || [ -z "$broker_label" ] || die "--broker-label must differ from --label"
   local f
   for f in "$profile" "$settings" "$prompt"; do
     [ -n "$f" ] || die "write-launch requires --profile, --settings, and --prompt-file"
@@ -1443,12 +2095,39 @@ write_launch() {
   # cross-check: it must resolve to the stamped dir, else the caller rendered and
   # launched with different dirs and the inner sandbox would silently degrade.
   local stamped
-  # tail -1, NOT head -1: render_profile appends the real stamp LAST (after all
-  # template substitution), and nothing user-controlled can land after it — so
-  # the last match is authoritative. head -1 would let an earlier `;; @spawn-tmpdir:`
-  # line (e.g. one smuggled through a scope path) override the real one.
-  stamped="$(sed -n 's/^;; @spawn-tmpdir: //p' "$profile" | tail -1)"
-  [ -n "$stamped" ] || die "profile has no @spawn-tmpdir stamp (fail-closed): re-render it with the current render-profile: $profile"
+  case "$jail" in
+    seatbelt)
+      # tail -1, NOT head -1: render_profile appends the real stamp LAST (after all
+      # template substitution), and nothing user-controlled can land after it — so
+      # the last match is authoritative. head -1 would let an earlier `;; @spawn-tmpdir:`
+      # line (e.g. one smuggled through a scope path) override the real one.
+      stamped="$(sed -n 's/^;; @spawn-tmpdir: //p' "$profile" | tail -1)"
+      [ -n "$stamped" ] || die "profile has no @spawn-tmpdir stamp (fail-closed): re-render it with the current render-profile: $profile"
+      [ -z "$nono_bin" ] || die "--nono-bin is only meaningful with --jail nono"
+      ;;
+    nono)
+      # The profile pins the jail's TMPDIR; the wrapper exports the same value.
+      stamped="$(_nono_profile_tmpdir "$profile")"
+      [ -n "$stamped" ] || die "--profile is not a render-nono-profile profile (fail-closed): $profile"
+      case "$nono_bin" in /*) ;; *) die "--jail nono requires an absolute --nono-bin (fail-closed): ${nono_bin:-<unset>}" ;; esac
+      [ -x "$nono_bin" ] || die "--nono-bin is not executable (fail-closed): $nono_bin"
+      # nono is the only enforcing layer. A settings file that turns the
+      # harness sandbox on would fail open inside it (render-settings --jail nono).
+      grep -Eq '"enabled"[[:space:]]*:[[:space:]]*true' "$settings" 2>/dev/null \
+        && die "--jail nono needs settings with the harness sandbox off (fail-closed): render them with render-settings --jail nono"
+      # The wrapper and this script run unjailed on every wake, and the profile
+      # decides every later wake's jail, so none may sit where the jailed agent
+      # can write: nono cannot deny a path inside a grant. Checked against the
+      # profile's own grants. An installed plugin keeps this script under
+      # ~/.claude, so the no-token fallback (~/.claude writable) is refused here.
+      _refuse_in_nono_grants "$profile" "$out_script" "$profile" "$self"
+      # The checksum the wrapper re-checks on every wake (check-nono-profile).
+      nono_sha="$(_sha256_file "$profile")" && [ -n "$nono_sha" ] \
+        || die "--jail nono: cannot checksum the profile (needs sha256sum or shasum): $profile"
+      ;;
+    *) die "--jail must be seatbelt or nono (fail-closed): $jail" ;;
+  esac
+  case "$token_cmd" in *$'\n'*) die "--claude-token-cmd must be one line (fail-closed)" ;; esac
   if [ -n "$tmpdir" ]; then
     case "$tmpdir" in /*) ;; *) die "--tmpdir must be absolute (fail-closed): $tmpdir" ;; esac
     local tmpdir_check
@@ -1478,7 +2157,42 @@ write_launch() {
   [ -n "$claude_bin" ] || die "claude not found (fail-closed): pass --claude-bin or put claude on PATH"
   case "$claude_bin" in /*) ;; *) die "--claude-bin must be absolute (fail-closed): $claude_bin" ;; esac
 
-  local state_file="$workdir/.auto-pilot/$SUPERVISOR_STATE_NAME"
+  local state_root state_file
+  state_root="$(_supervisor_state_root)" \
+    || die "the supervisor-state root must be an absolute path (AUTO_PILOT_STATE_HOME, XDG_STATE_HOME or HOME): ${AUTO_PILOT_STATE_HOME:-${XDG_STATE_HOME:-${HOME:-<unset>}}}"
+  state_file="$(_supervisor_state_path "$label" "$workdir")" \
+    || die "cannot derive the supervisor-state path from --label/--workdir: $label $workdir"
+  local jail_record profile_abs profile_sha
+  jail_record="$(dirname "$state_file")/$JAIL_RECORD_NAME"
+  [ "$jail" = nono ] && _refuse_in_nono_grants "$profile" "$jail_record"
+  profile_abs="$(resolve_lazy "$profile")" || exit 2
+  profile_sha="$(_sha256_file "$profile")" && [ -n "$profile_sha" ] \
+    || die "cannot checksum the profile for the jail record (needs sha256sum or shasum): $profile"
+  _write_jail_record "$jail_record" "$jail" "$profile_abs" "$nono_bin" "$profile_sha"
+  # A run launched before the ledger left the run worktree (a --resume of one)
+  # carries it at the legacy path, in a directory the agent could write. So its
+  # content is not trusted wholesale: a symlink is never followed, only the
+  # no-progress counter and head carry over (validated), and the pause-exempt
+  # clock restarts — a forged `exempt_since` could otherwise disable the cap.
+  # The legacy file is removed whatever happens, so nothing is left to adopt
+  # later. If `.auto-pilot` itself is a symlink, the agent planted it: every
+  # test and the removal would follow it, as the host user, to a file of its
+  # choosing (its own ledger included, which would reset the cap). So a
+  # symlinked `.auto-pilot` is left entirely alone.
+  local legacy="$workdir/$SUPERVISOR_STATE_LEGACY_REL"
+  if [ -L "$workdir/.auto-pilot" ]; then
+    echo "spawn-orchestrator: write-launch: $workdir/.auto-pilot is a symlink — legacy supervisor-state migration skipped" >&2
+  elif [ -f "$legacy" ] && [ ! -L "$legacy" ] && [ ! -e "$state_file" ]; then
+    local legacy_count legacy_head
+    legacy_count="$(_supervisor_state_field "$legacy" count)"
+    case "$legacy_count" in '' | *[!0-9]*) legacy_count=0 ;; esac
+    legacy_head="$(_supervisor_state_field "$legacy" head)"
+    case "$legacy_head" in *[!0-9a-f]*) legacy_head="" ;; esac
+    _write_supervisor_state "$state_file" "$legacy_count" "$legacy_head" ""
+  fi
+  if [ ! -L "$workdir/.auto-pilot" ] && { [ -e "$legacy" ] || [ -L "$legacy" ]; }; then
+    rm -f "$legacy" || die "cannot remove the legacy supervisor-state: $legacy"
+  fi
   local tmp
   tmp="$(mktemp "${TMPDIR:-/tmp}/orchestrator-launch.XXXXXX")" || die "mktemp failed"
   {
@@ -1494,6 +2208,18 @@ write_launch() {
     # the srt-mux socket grant is anchored to — so the job's mux socket always
     # lands where the profile permits it; render and launch cannot drift apart.
     printf 'export TMPDIR=%q\n' "$tmpdir"
+    # Where the supervisor writes the run handoff on a terminal exit. Baked
+    # here, by the launcher, and never read from RUN.md: the un-jailed supervisor
+    # must not write to a path the jailed agent could choose.
+    [ -n "$handoff_dir" ] && printf 'export AUTO_PILOT_HANDOFF_DIR=%q\n' "$handoff_dir"
+    # Pin the supervisor-state root resolved here, so supervisor-scan derives the
+    # same ledger path the --state below names, whatever this job's environment.
+    printf 'export AUTO_PILOT_STATE_HOME=%q\n' "$state_root"
+    # Read by teardown: the broker goes down with the supervisor.
+    [ -n "$broker_label" ] && printf 'export AUTO_PILOT_BROKER_LABEL=%q\n' "$broker_label"
+    # nono's update check phones home and stores a UUID; its migration rewrites
+    # ~/.config/nono. Neither belongs in an unattended run with a pinned binary.
+    [ "$jail" = nono ] && printf 'export NONO_NO_UPDATE_CHECK=1 NONO_NO_MIGRATE=1\n'
     printf 'mkdir -p %q\n' "$tmpdir"
     printf 'cd %q\n' "$workdir"
     # The supervisor's own bookkeeping — ABOVE the gate, so it runs on EVERY wake
@@ -1563,8 +2289,16 @@ write_launch() {
         "$self" "$workdir" "$label" "$report_secs")"
       [ -n "$report_gh" ] && tick_line="$tick_line $(printf -- '--gh %q' "$report_gh")"
       [ -n "$report_usage_bin" ] && tick_line="$tick_line $(printf -- '--usage-bin %q' "$report_usage_bin")"
+      # `kill -0 $$` before every tick: the trap below cannot run on a SIGKILL,
+      # and a group kill aimed at the wrapper misses this loop's own group, so
+      # without the check a killed wrapper leaves the loop running forever
+      # (seen as a `bash …/launch.sh` orphan under PID 1 after a killed gate
+      # run). `$$` is the wrapper's pid even inside the subshell. The loop now
+      # outlives a killed wrapper by at most one interval plus any tick already
+      # in flight (bounded by the report timeout), and starts no new tick.
       printf 'set -m\n'
-      printf '( while :; do sleep %q; %s >>%q 2>&1 || true; done ) &\n' "$report_secs" "$tick_line" "$log"
+      printf '( while :; do sleep %q; kill -0 $$ 2>/dev/null || exit 0; %s >>%q 2>&1 || true; done ) &\n' \
+        "$report_secs" "$tick_line" "$log"
       printf 'rpt=$!\n'
       printf 'set +m\n'
       # Reap it on EVERY exit path, not just the one below. `set -m` put the
@@ -1578,11 +2312,35 @@ write_launch() {
       printf 'trap %s EXIT INT TERM HUP\n' \
         "$(printf '%q' 'kill -TERM -"$rpt" 2>/dev/null || true; wait "$rpt" 2>/dev/null || true')"
     fi
+    # The Claude token, resolved UNJAILED, here, on every wake: below the gate,
+    # because a gate-closed wake runs no agent and needs none. claude-token
+    # prints only the token; on failure it has already halted the run with an
+    # alarm, so the wrapper stops instead of relaunching into the same failure.
+    # The token is passed as a prefix assignment on the jail line below, never
+    # exported, so supervisor-check and the reporter never carry it.
+    # The profile pin (#1350): every wake re-checks the profile against the
+    # checksum taken here, before it hands the token out or starts the jail. A
+    # profile that changed since launch halts the run instead of jailing the
+    # agent under rules nobody rendered.
+    if [ -n "$nono_sha" ]; then
+      printf '%q check-nono-profile --dir %q --label %q --profile %q --sha256 %q >>%q 2>&1 || exit 1\n' \
+        "$self" "$workdir" "$label" "$profile" "$nono_sha" "$log"
+    fi
+    local token_env=""
+    if [ -n "$token_cmd" ]; then
+      printf 'tok="$(%q claude-token --dir %q --label %q --cmd %q 2>>%q)" || exit 1\n' \
+        "$self" "$workdir" "$label" "$token_cmd" "$log"
+      token_env='CLAUDE_CODE_OAUTH_TOKEN="$tok" '
+    fi
     # NOT `exec`'d (task 10): the wrapper must observe claude's exit to
     # classify it, so the launchd-tracked PID is this wrapper, not claude
     # itself. `set +e`/`set -e` bracket the one command allowed to fail.
     printf 'set +e\n'
-    printf 'sandbox-exec -f %q \\\n' "$profile"
+    if [ "$jail" = nono ]; then
+      printf '%s%q run --silent --profile %q -- \\\n' "$token_env" "$nono_bin" "$profile"
+    else
+      printf '%ssandbox-exec -f %q \\\n' "$token_env" "$profile"
+    fi
     printf '  %q -p "$(cat %q)" \\\n' "$claude_bin" "$prompt"
     printf '  --permission-mode bypassPermissions \\\n'
     printf '  --settings %q \\\n' "$settings_json"
@@ -1590,6 +2348,7 @@ write_launch() {
     printf '  --output-format stream-json \\\n'
     printf '  >>%q 2>&1\n' "$log"
     printf 'code=$?\n'
+    [ -n "$token_cmd" ] && printf 'unset tok\n'
     # Reap the in-wake reporter the moment claude exits: the supervisor-scan
     # emission on the NEXT wake owns the cadence from here. Process-group
     # kill, so an in-flight report-tick (and any gh it spawned) dies with the
@@ -1618,6 +2377,10 @@ write_launch() {
   }
   chmod +x "$out_script"
 
+  if [ -z "$out_plist" ]; then
+    echo "spawn-orchestrator: launch written $out_script"
+    return 0
+  fi
   [ -f "$plist_template" ] || die "plist template not found: $plist_template"
   tmp="$(mktemp "${TMPDIR:-/tmp}/orchestrator-plist.XXXXXX")" || die "mktemp failed"
   render_plist "$label" "$out_script" "$workdir" "$log" "$interval" "$throttle" "$plist_template" >"$tmp" \
@@ -1630,6 +2393,104 @@ write_launch() {
     die "failed to write plist: $out_plist"
   }
   echo "spawn-orchestrator: launch written $out_script $out_plist"
+}
+
+# claude-token (#1349) — run the launch's --claude-token-cmd UNJAILED and print
+# the token on stdout, for the wrapper to hand to the jailed claude alone. The
+# command's own stderr goes to the caller's (the run log); the token never
+# does. A failure is a SUPERVISOR HALT with an alarm, not an exit for launchd or
+# systemd to relaunch into: a token command that failed once (a revoked token,
+# a missing `op` session) fails the same way every 300s, and burns nothing but
+# the human's night. Exit 0 with the token, 3 after halting, 2 on bad usage.
+CLAUDE_TOKEN_TIMEOUT_SECS=60
+claude_token() {
+  local dir="" label="" cmd=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dir | --label | --cmd)
+        [ $# -ge 2 ] || die "missing value for $1"
+        case "$1" in
+          --dir) dir="$2" ;;
+          --label) label="$2" ;;
+          --cmd) cmd="$2" ;;
+        esac
+        shift 2
+        ;;
+      *) die "unknown claude-token argument: $1" ;;
+    esac
+  done
+  [ -n "$dir" ] && [ -n "$cmd" ] || die "claude-token requires --dir and --cmd"
+  case "$dir" in /*) ;; *) die "--dir must be absolute: $dir" ;; esac
+
+  # Captured in memory, never through a file: the wrapper's TMPDIR is the jail's.
+  local rc=0 why="" token="" lines
+  token="$(_run_bounded "$CLAUDE_TOKEN_TIMEOUT_SECS" bash -c "$cmd" </dev/null)" || rc=$?
+  lines="$(printf '%s' "$token" | awk 'END { print NR }')"
+  if [ "$rc" = 124 ]; then
+    why="timed out after ${CLAUDE_TOKEN_TIMEOUT_SECS}s"
+  elif [ "$rc" != 0 ]; then
+    why="exited $rc"
+  elif [ -z "$token" ]; then
+    why="printed nothing"
+  elif [ "$lines" != 1 ] || [[ "$token" =~ [[:space:][:cntrl:]] ]]; then
+    why="printed something other than one token (whitespace or more than one line)"
+  fi
+  if [ -n "$why" ]; then
+    token=""
+    echo "spawn-orchestrator: claude-token: the Claude token command $why — halting" >&2
+    local -a lab=()
+    [ -n "$label" ] && lab=(--label "$label")
+    (_supervisor_halt --dir "$dir" ${lab[@]+"${lab[@]}"} --condition claude-token \
+      --reason "the Claude token command $why") \
+      || echo "spawn-orchestrator: claude-token: the halt itself failed" >&2
+    exit 3
+  fi
+  printf '%s\n' "$token"
+}
+
+# check-nono-profile (#1350) — the wrapper's per-wake pin on its nono profile.
+# write-launch checksums the profile and bakes the sum into the wrapper; each
+# wake re-checks it here, unjailed, before the jail starts. A mismatch, or a
+# profile that is gone, is a SUPERVISOR HALT with an alarm: it means something
+# rewrote the rules every later wake would run under. Pinning was chosen over
+# re-rendering each wake because a re-render needs every render input baked in
+# too, and its output would still differ from what pre-flight's smoke proved.
+# Exit 0 when the profile matches, 3 after halting, 2 on bad usage.
+check_nono_profile() {
+  local dir="" label="" profile="" want=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dir | --label | --profile | --sha256)
+        [ $# -ge 2 ] || die "missing value for $1"
+        case "$1" in
+          --dir) dir="$2" ;;
+          --label) label="$2" ;;
+          --profile) profile="$2" ;;
+          --sha256) want="$2" ;;
+        esac
+        shift 2
+        ;;
+      *) die "unknown check-nono-profile argument: $1" ;;
+    esac
+  done
+  [ -n "$dir" ] && [ -n "$profile" ] && [ -n "$want" ] || die "check-nono-profile requires --dir, --profile and --sha256"
+  case "$dir" in /*) ;; *) die "--dir must be absolute: $dir" ;; esac
+  local got="" why=""
+  if [ ! -f "$profile" ] || [ -L "$profile" ]; then
+    why="is missing or is no longer a regular file"
+  elif ! got="$(_sha256_file "$profile")" || [ -z "$got" ]; then
+    why="could not be checksummed"
+  elif [ "$got" != "$want" ]; then
+    why="changed since launch (sha256 $got, launched with $want)"
+  fi
+  [ -z "$why" ] && return 0
+  echo "spawn-orchestrator: check-nono-profile: the nono profile $profile $why — halting" >&2
+  local -a lab=()
+  [ -n "$label" ] && lab=(--label "$label")
+  (_supervisor_halt --dir "$dir" ${lab[@]+"${lab[@]}"} --condition nono-profile \
+    --reason "the nono profile $profile $why") \
+    || echo "spawn-orchestrator: check-nono-profile: the halt itself failed" >&2
+  exit 3
 }
 
 # Record the orchestrator's identity for stale/recycled-PID detection: the PID,
@@ -1667,25 +2528,166 @@ record_handle() {
   echo "spawn-orchestrator: handle recorded $out"
 }
 
+# Write the jail record (JAIL_RECORD_NAME) atomically. Args: <file> <jail>
+# <profile> <nono-bin> <sha256>.
+_write_jail_record() {
+  local f="$1" d tmp
+  d="$(dirname "$f")"
+  mkdir -p "$d" || die "cannot create the jail record directory: $d"
+  tmp="$(mktemp "$d/.jailrec.XXXXXX")" || die "mktemp failed"
+  {
+    printf 'jail: %s\n' "$2"
+    printf 'profile: %s\n' "$3"
+    printf 'nono_bin: %s\n' "$4"
+    printf 'sha256: %s\n' "$5"
+  } >"$tmp" && mv "$tmp" "$f" || {
+    rm -f "$tmp"
+    die "failed to write the jail record: $f"
+  }
+}
+
+# One field of a jail record, or empty.
+_jail_record_field() { # <file> <field>
+  sed -n "s/^$2: //p" "$1" | tail -1
+}
+
+# The jail record for <workdir>: under --label when given, else the only one
+# any label holds for that worktree. Prints its path; dies on none or several.
+_find_jail_record() { # <workdir> [<label>]
+  local workdir="$1" label="${2:-}" root key f n=0 found=""
+  if [ -n "$label" ]; then
+    f="$(_supervisor_state_path "$label" "$workdir")" || die "jail-run: bad --label or --workdir: $label $workdir"
+    f="$(dirname "$f")/$JAIL_RECORD_NAME"
+    [ -f "$f" ] && [ ! -L "$f" ] || die "jail-run: no jail record for label $label at $f — pass --jail and --profile"
+    printf '%s\n' "$f"
+    return 0
+  fi
+  root="$(_supervisor_state_root)" || die "jail-run: the supervisor-state root must be absolute"
+  key="$(printf '%s' "$workdir" | cksum | cut -d' ' -f1)"
+  for f in "$root"/*/"$key"/"$JAIL_RECORD_NAME"; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    n=$((n + 1))
+    found="$f"
+  done
+  [ "$n" -gt 0 ] || die "jail-run: no jail record for $workdir under $root (pass the worktree path exactly as the launch did, or --jail and --profile)"
+  [ "$n" -eq 1 ] || die "jail-run: $n launches recorded a jail for $workdir under $root — pass --label"
+  printf '%s\n' "$found"
+}
+
+# Run one of this script's subcommands inside the run's own jail, from an unjailed
+# session. For --resume's doctor: it runs status, checkout, reset and worktree
+# remove in the run worktree, and the jail writes that tree's `.git` file and the
+# run clone's config and hooks, so unjailed those commands would run whatever the
+# jail planted there. Inside the jail they can do no more than the run could.
+# Takes the profile (and, for nono, the pinned binary) the launch rendered; both
+# sit outside every write grant, so the jail cannot have changed them.
+jail_run() {
+  local profile="" jail="" nono_bin="" workdir="" label=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --profile | --jail | --nono-bin | --workdir | --label)
+        [ $# -ge 2 ] || die "missing value for $1"
+        case "$1" in
+          --profile) profile="$2" ;;
+          --jail) jail="$2" ;;
+          --nono-bin) nono_bin="$2" ;;
+          --workdir) workdir="$2" ;;
+          --label) label="$2" ;;
+        esac
+        shift 2
+        ;;
+      --)
+        shift
+        break
+        ;;
+      *) die "unknown jail-run argument: $1 (the subcommand goes after --)" ;;
+    esac
+  done
+  [ $# -ge 1 ] || die "jail-run requires a subcommand after --"
+  [ -d "$workdir" ] || die "jail-run requires --workdir <dir> (the run worktree)"
+  # No jail named: take the one the launch recorded, and refuse a profile that
+  # changed since, as every wake's check-nono-profile does.
+  if [ -z "$jail$profile$nono_bin" ]; then
+    local rec want got
+    rec="$(_find_jail_record "$workdir" "$label")" || exit 2
+    jail="$(_jail_record_field "$rec" jail)"
+    profile="$(_jail_record_field "$rec" profile)"
+    nono_bin="$(_jail_record_field "$rec" nono_bin)"
+    want="$(_jail_record_field "$rec" sha256)"
+    [ -f "$profile" ] && [ ! -L "$profile" ] || die "jail-run: the recorded profile is missing or not a regular file: $profile"
+    got="$(_sha256_file "$profile")" || got=""
+    [ -n "$want" ] && [ "$got" = "$want" ] \
+      || die "jail-run: the recorded profile changed since launch (sha256 ${got:-<none>}, launched with ${want:-<none>}): $profile"
+  elif [ -n "$label" ]; then
+    die "jail-run: --label selects a recorded jail; it does not combine with --jail/--profile/--nono-bin"
+  fi
+  [ -f "$profile" ] || die "jail-run requires --profile <file> (the run's rendered profile)"
+  local -a jail_cmd=()
+  local jail_tmp=""
+  case "$jail" in
+    seatbelt)
+      command -v sandbox-exec >/dev/null 2>&1 || die "sandbox-exec not available (macOS only)"
+      jail_cmd=(sandbox-exec -f "$profile")
+      ;;
+    nono)
+      [ -x "$nono_bin" ] || die "jail-run --jail nono requires an executable --nono-bin"
+      jail_tmp="$(_nono_profile_tmpdir "$profile")"
+      [ -n "$jail_tmp" ] || die "jail-run: --profile is not a render-nono-profile profile: $profile"
+      jail_cmd=("$nono_bin" run --silent --profile "$profile" --)
+      ;;
+    *) die "jail-run --jail must be seatbelt or nono: ${jail:-<unset>}" ;;
+  esac
+  (
+    cd "$workdir" || exit 1
+    if [ -n "$jail_tmp" ]; then export NONO_NO_UPDATE_CHECK=1 NONO_NO_MIGRATE=1 TMPDIR="$jail_tmp"; fi
+    exec "${jail_cmd[@]}" /bin/bash "$ROOT/scripts/spawn-orchestrator.sh" "$@"
+  )
+}
+
 # Auth smoke-test THROUGH the exact wrapper + settings, before detaching, so a
 # dead credential fails loudly now rather than silently at 3am. Executes claude.
 smoke_test() {
-  local profile="" settings=""
+  local profile="" settings="" jail="seatbelt" nono_bin="" token_cmd="" workdir=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --profile)
-        profile="$2"
-        shift 2
-        ;;
-      --settings)
-        settings="$2"
+      --profile | --settings | --jail | --nono-bin | --claude-token-cmd | --workdir)
+        [ $# -ge 2 ] || die "missing value for $1"
+        case "$1" in
+          --profile) profile="$2" ;;
+          --settings) settings="$2" ;;
+          --jail) jail="$2" ;;
+          --nono-bin) nono_bin="$2" ;;
+          --claude-token-cmd) token_cmd="$2" ;;
+          --workdir) workdir="$2" ;;
+        esac
         shift 2
         ;;
       *) die "unknown smoke-test argument: $1" ;;
     esac
   done
   [ -f "$profile" ] && [ -f "$settings" ] || die "smoke-test requires --profile and --settings files"
-  command -v sandbox-exec >/dev/null 2>&1 || die "sandbox-exec not available (macOS only)"
+  local -a jail_cmd=()
+  local jail_tmp="" tok=""
+  case "$jail" in
+    seatbelt)
+      command -v sandbox-exec >/dev/null 2>&1 || die "sandbox-exec not available (macOS only)"
+      jail_cmd=(sandbox-exec -f "$profile")
+      ;;
+    nono)
+      # The wrapper's own jail line (write-launch --jail nono): the pinned nono,
+      # the profile's TMPDIR, the run dir as cwd, and the token handed to the
+      # jailed claude alone.
+      [ -x "$nono_bin" ] || die "smoke-test --jail nono requires an executable --nono-bin"
+      jail_tmp="$(_nono_profile_tmpdir "$profile")"
+      [ -n "$jail_tmp" ] || die "smoke-test: --profile is not a render-nono-profile profile: $profile"
+      if [ -n "$token_cmd" ]; then
+        tok="$(_run_bounded "$CLAUDE_TOKEN_TIMEOUT_SECS" bash -c "$token_cmd" </dev/null 2>/dev/null)" && [ -n "$tok" ] \
+          || die "auth smoke-test: the --claude-token-cmd failed or printed nothing; not detaching"
+      fi
+      jail_cmd=("$nono_bin" run --silent --profile "$profile" --)
+      ;;
+    *) die "smoke-test --jail must be seatbelt or nono: $jail" ;;
+  esac
   local json
   json="$(cat "$settings")"
   local claude_bin
@@ -1694,11 +2696,31 @@ smoke_test() {
   # the smoke validates the same invocation the detached job will run. Assert on
   # observable output, not just $?, so a degraded claude that exits 0 without a live
   # credential can't false-pass the auth gate.
-  local out
-  out="$(sandbox-exec -f "$profile" "$claude_bin" -p 'ok' --max-turns 1 \
-    --permission-mode bypassPermissions --settings "$json" \
-    --verbose --output-format stream-json 2>/dev/null)" \
-    || die "auth smoke-test failed THROUGH the wrapper — a credential or the jail is wrong; not detaching"
+  local out rc=0 note=""
+  # Exported inside the subshell, never passed as `env` arguments: argv is
+  # world-readable through `ps`, the environment only to this user.
+  out="$(
+    cd "${workdir:-$PWD}" || exit 1
+    if [ -n "$jail_tmp" ]; then export NONO_NO_UPDATE_CHECK=1 NONO_NO_MIGRATE=1 TMPDIR="$jail_tmp"; fi
+    if [ -n "$tok" ]; then export CLAUDE_CODE_OAUTH_TOKEN="$tok"; fi
+    "${jail_cmd[@]}" "$claude_bin" -p 'ok' --max-turns 1 \
+      --permission-mode bypassPermissions --settings "$json" \
+      --verbose --output-format stream-json 2>/dev/null
+  )" || rc=$?
+  tok=""
+  # A model that spends its one turn on a tool call (reading a file in the run
+  # worktree, say) makes claude exit 1 with a result of subtype error_max_turns.
+  # Only a run whose API call answered can reach that cap, so the credential is
+  # live. A missing credential also exits 1, but its result is subtype "success"
+  # with is_error true ("Not logged in"), so it still fails here. The keys of the
+  # result line come in no fixed order, hence both orders. Only exit 1 counts,
+  # because that is the code claude stops at its turn cap with; any other code
+  # means something else failed.
+  if [ "$rc" != 0 ]; then
+    [ "$rc" = 1 ] && grep -Eq '^\{.*("type":"result".*"subtype":"error_max_turns"|"subtype":"error_max_turns".*"type":"result")' <<<"$out" \
+      || die "auth smoke-test failed THROUGH the wrapper (claude exit $rc) — a credential or the jail is wrong; not detaching"
+    note=" (the model used its one turn on a tool call; the API answered, so the credential is live)"
+  fi
   [ -n "$out" ] || die "auth smoke-test produced no output THROUGH the wrapper — credential/jail suspect; not detaching"
   # Assert the output is actually parseable stream-json (a line beginning with
   # `{` and containing "type"), not just non-empty: a degraded claude could print
@@ -1711,18 +2733,101 @@ smoke_test() {
   # margin is one growth spurt of the tool roster wide.
   grep -Eq '^\{.*"type"' <<<"$out" \
     || die "auth smoke-test produced non-stream-json output THROUGH the wrapper — flag/jail suspect; not detaching"
-  echo "spawn-orchestrator: smoke-test OK"
+  echo "spawn-orchestrator: smoke-test OK$note"
 }
 
+# --- Linux: the systemd user manager carries the run (#1350) ------------------
+# A transient `systemd-run --user` timer + service pair named <label>, the
+# counterpart of launchd's StartInterval job. No unit file is written. The
+# generated wrapper, supervisor-gate/-check, the exit-reason contract and the
+# PID record are shared with macOS; only start, stop and liveness branch here.
+# Measured on systemd 255:
+#   - `--on-active=0` fires the first wake at once; `--on-unit-inactive=<n>s`
+#     fires each later one <n>s after the previous wake ENDED, whether it exited
+#     0 or not. That is launchd's behaviour too — it never fires StartInterval
+#     while the job still runs — so a long wake is never overlapped.
+#     `--on-unit-active` would count from the wake's START instead.
+#   - `CollectMode=inactive-or-failed` unloads the service once the timer is
+#     gone, even after a failed last wake, so a finished run leaves no unit.
+#   - A wake that stops its OWN service is killed on the spot, before the line
+#     after `systemctl` runs. See _systemd_stop.
+#   - With `Linger=yes` the user manager, and so the run, outlives logout.
+#     Pre-flight checks it.
+
+# Which OS's service manager carries the run. AUTO_PILOT_HOST_OS stands in for
+# `uname -s` so the suite can drive the Linux branch against stubs anywhere.
+_host_os() { printf '%s' "${AUTO_PILOT_HOST_OS:-$(uname -s 2>/dev/null)}"; }
+_is_linux() { [ "$(_host_os)" = Linux ]; }
+
+# Start <label>.timer + <label>.service, which runs `/bin/bash <script>`.
+_systemd_start() { # <label> <script> <interval-seconds>
+  command -v systemd-run >/dev/null 2>&1 || die "systemd-run not available (Linux launch needs the systemd user manager)"
+  systemd-run --user --unit="$1" --description="auto-pilot orchestrator $1" \
+    --on-active=0 --on-unit-inactive="${3}s" \
+    --property=CollectMode=inactive-or-failed \
+    /bin/bash "$2" || die "systemd-run --user failed for $1"
+  echo "spawn-orchestrator: detached (systemd-run --user) $1.timer"
+}
+
+# Stop the pair, best-effort. The timer goes first: it is what re-wakes the
+# run. The service is stopped only from OUTSIDE it — a wake tearing itself down
+# (supervisor-check, supervisor-gate) would otherwise be killed mid-teardown,
+# before _verify_bootout and the rest of its own path run. From inside, the
+# wake ends by itself, and CollectMode unloads it once the timer is gone.
+_systemd_stop() { # <label>
+  local label="$1" own=""
+  command -v systemctl >/dev/null 2>&1 || return 0
+  systemctl --user stop "$label.timer" 2>/dev/null || true
+  [ -n "${INVOCATION_ID:-}" ] \
+    && own="$(systemctl --user show -p InvocationID --value "$label.service" 2>/dev/null || true)"
+  if [ -z "$own" ] || [ "$own" != "${INVOCATION_ID:-}" ]; then
+    systemctl --user stop "$label.service" 2>/dev/null || true
+    # Clears a failed unit that is still loaded, so a relaunch under the same
+    # label starts from nothing. It errors on a unit that is already gone.
+    systemctl --user reset-failed "$label.timer" "$label.service" 2>/dev/null || true
+  fi
+}
+
+_systemd_timer_active() { systemctl --user is-active --quiet "$1.timer" 2>/dev/null; }
+
+# The wake's PID while it runs (the wrapper shell), else nothing.
+_systemd_main_pid() {
+  local pid
+  pid="$(systemctl --user show -p MainPID --value "$1.service" 2>/dev/null)"
+  case "$pid" in '' | 0 | *[!0-9]*) return 1 ;; esac
+  printf '%s' "$pid"
+}
+
+# Start a rendered job unjailed. macOS: `--plist <file>`, bootstrapped into
+# launchd. Linux: `--label <label> --script <file> [--interval <s>]`, started
+# as a systemd-run --user timer + service pair (_systemd_start). The verify
+# broker is started this way; the orchestrator supervisor goes through launch.
 detach() {
-  local plist=""
+  local plist="" label="" script="" interval="10"
   while [ $# -gt 0 ]; do
-    case "$1" in --plist)
-      plist="$2"
-      shift 2
-      ;;
-    *) die "unknown detach argument: $1" ;; esac
+    case "$1" in
+      --plist | --label | --script | --interval)
+        [ $# -ge 2 ] || die "missing value for $1"
+        case "$1" in
+          --plist) plist="$2" ;;
+          --label) label="$2" ;;
+          --script) script="$2" ;;
+          --interval) interval="$2" ;;
+        esac
+        shift 2
+        ;;
+      *) die "unknown detach argument: $1" ;;
+    esac
   done
+  if _is_linux; then
+    [ -n "$label" ] || die "detach on Linux requires --label"
+    case "$label" in *[!A-Za-z0-9._-]*) die "--label must be [A-Za-z0-9._-] (fail-closed): $label" ;; esac
+    [ -f "$script" ] || die "detach on Linux requires an existing --script"
+    case "$interval" in '' | *[!0-9]*) die "--interval must be an integer (seconds): $interval" ;; esac
+    _systemd_stop "$label" # clear a stale pair first, as launch does
+    _systemd_start "$label" "$script" "$interval"
+    return 0
+  fi
   [ -f "$plist" ] || die "detach requires an existing --plist"
   command -v launchctl >/dev/null 2>&1 || die "launchctl not available (macOS only)"
   launchctl bootstrap "gui/$(id -u)" "$plist" || die "launchctl bootstrap failed for $plist"
@@ -1772,10 +2877,23 @@ teardown() {
 
   # launchctl may genuinely be absent (non-macOS, or the in-jail test harness) —
   # that must not skip the sentinel write above; the sentinel is authoritative.
-  if command -v launchctl >/dev/null 2>&1; then
-    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-  fi
-  echo "spawn-orchestrator: torn down $label"
+  # The same goes for systemctl on Linux.
+  # The verify broker (AUTO_PILOT_BROKER_LABEL, baked into the wrapper by
+  # write-launch --broker-label) goes down with the supervisor: the jailed agent
+  # cannot reach the service manager to stop it, and a finished run must leave
+  # nothing polling. Best-effort, like the supervisor's own stop.
+  local broker="${AUTO_PILOT_BROKER_LABEL:-}" l
+  case "$broker" in *[!A-Za-z0-9._-]* | "$label") broker="" ;; esac
+  # The broker first: on macOS a bootout of the job teardown runs inside may
+  # end it before a second bootout runs. The sentinel above is already written.
+  for l in ${broker:+"$broker"} "$label"; do
+    if _is_linux; then
+      _systemd_stop "$l"
+    elif command -v launchctl >/dev/null 2>&1; then
+      launchctl bootout "gui/$(id -u)/$l" 2>/dev/null || true
+    fi
+  done
+  echo "spawn-orchestrator: torn down $label${broker:+ (and broker $broker)}"
 }
 
 # VERIFY a teardown actually took, and make a still-loaded job LOUD.
@@ -1791,6 +2909,19 @@ teardown() {
 # Returns non-zero iff the job is still loaded afterwards.
 _verify_bootout() {
   local label="$1"
+  # Linux: the timer is what re-wakes a run, so it is what must be gone. The
+  # service is not checked — a supervisor-check verifying from inside a wake
+  # IS that service, still running, and would always read as a failure.
+  if _is_linux; then
+    command -v systemctl >/dev/null 2>&1 || return 0
+    _systemd_timer_active "$label" || return 0
+    (teardown --label "$label" >/dev/null) || true
+    if _systemd_timer_active "$label"; then
+      echo "spawn-orchestrator: teardown ($label): WARNING — systemctl --user stop FAILED, the timer is STILL ACTIVE and will keep waking a finished run (zero work, zero alarm); remove it by hand: systemctl --user stop $label.timer $label.service" >&2
+      return 1
+    fi
+    return 0
+  fi
   command -v launchctl >/dev/null 2>&1 || return 0
   launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || return 0 # gone: bootout took
   # Subshelled, not just `|| true`: `teardown` `die`s (an `exit`) if a future edit
@@ -1929,28 +3060,6 @@ _supervisor_state_field() {
   grep -E "^${key}:" "$f" | head -1 | sed -e "s/^${key}: *//"
 }
 
-# Ensure `.auto-pilot/.gitignore` excludes the supervisor ledger. Idempotent, and
-# never fatal: an unwritable run dir is the halt path's problem, not this
-# bookkeeping helper's (see the `die`-is-`exit` convention above — a `die` here
-# would abort the very halt that called us).
-_ensure_supervisor_state_ignored() {
-  local d="$1" gi="$1/.gitignore"
-  [ -d "$d" ] || return 0
-  # `.auto-pilot/` is agent-writable (only the ledger LITERAL is denied), and the
-  # supervisor runs UNJAILED — so a `.gitignore` symlink planted by the agent
-  # would make us append through it, as the host user, to a path of its choosing.
-  [ -L "$gi" ] && return 0
-  if [ -f "$gi" ] && grep -qxF "$SUPERVISOR_STATE_NAME" "$gi" 2>/dev/null; then
-    return 0
-  fi
-  # An existing .gitignore with no trailing newline would splice our pattern onto
-  # its last line (`RUN.mdsupervisor-state`), ignoring nothing.
-  if [ -s "$gi" ] && [ -n "$(tail -c1 "$gi" 2>/dev/null)" ]; then
-    printf '\n' >>"$gi" 2>/dev/null || return 0
-  fi
-  printf '%s\n' "$SUPERVISOR_STATE_NAME" >>"$gi" 2>/dev/null || return 0
-}
-
 # Atomically persist the no-progress counter + last-seen run-state HEAD, plus
 # the pause-exempt ledger's `exempt_since` (the epoch of the first wake of the
 # current pause-exempt streak; empty when the run isn't currently exempt).
@@ -1971,14 +3080,6 @@ _write_supervisor_state() {
     exempt="$(_supervisor_state_field "$f" exempt_since)"
   fi
   mkdir -p "$d" || die "cannot create supervisor-state directory: $d"
-  # Keep the ledger OUT of git. The Seatbelt rule denies file-WRITE to this path,
-  # which stops the agent editing it — but `git add` only READS the file and
-  # writes the index, so an agent told to "commit run state" can happily stage the
-  # very ledger the deny exists to protect. Once it is TRACKED, a later
-  # checkout/reset tries to restore it, hits the deny, and fails the git operation
-  # in a way that is baffling to debug. The supervisor owns this file, so the
-  # supervisor — not the agent's choice of `git add` — is what keeps it untracked.
-  _ensure_supervisor_state_ignored "$d"
   local tmp
   tmp="$(mktemp "$d/.supstate.XXXXXX")" || die "mktemp failed"
   {
@@ -2129,6 +3230,12 @@ _alarm_action() {
     fatal-auth)
       printf 're-authenticate: run `claude /login`, then `/auto-pilot <source> --resume`'
       ;;
+    claude-token)
+      printf 'the Claude token command failed, so the run is halted: run the launch'"'"'s --claude-token-cmd by hand to see why (a revoked `claude setup-token` token, a missing `op` service-account token), fix it, then `/auto-pilot <source> --resume`'
+      ;;
+    nono-profile)
+      printf 'the run'"'"'s nono profile changed or vanished after launch, so the run is halted rather than jailed under rules nobody rendered: find what rewrote it (it must sit outside every write grant), then re-launch with `/auto-pilot <source> --resume`, which renders it again'
+      ;;
     no-progress)
       printf 'the run is STALLED (no forward progress, supervisor torn down): check `.auto-pilot/REPORT.md`, fix the cause (usually re-authenticate: `claude /login`), then `/auto-pilot <source> --resume`'
       ;;
@@ -2161,23 +3268,195 @@ _applescript_escape() {
   printf '%s' "$s"
 }
 
-# Emit an OS-level notification. BEST-EFFORT BY CONTRACT: a missing, failing, or
+# The issue a GitHub-comment alarm lands on: the run's in-flight task (the last
+# RUN.md row in a claimed..iterating phase), else the last task the run has
+# touched at all (any phase but pending/skipped). Prints the bare number; fails
+# when the table names no gh-issue task. A task id is `#<n>` or `<n>`.
+_alarm_target_issue() {
+  local run_md="$1/.auto-pilot/RUN.md"
+  [ -f "$run_md" ] || return 1
+  awk -F'|' '
+    /^---$/ { fm++; next }
+    fm < 2 || !/^\|/ { next }
+    {
+      id = $2; phase = $3
+      gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", phase)
+      sub(/^#/, "", id)
+      if (id !~ /^[0-9]+$/) next
+      if (phase ~ /^(claimed|implementing|pr-open|in-review|iterating)$/) live = id
+      else if (phase != "pending" && phase != "skipped") touched = id
+    }
+    END {
+      if (live != "") print live
+      else if (touched != "") print touched
+      else exit 1
+    }
+  ' "$run_md"
+}
+
+# Where a GitHub comment that failed TRANSIENTLY waits for the next wake, one
+# directory per condition, and how many attempts it gets in all (at the 300s
+# wake cadence, 12 is about an hour of outage).
+ALARM_GH_RETRY_DIR_NAME="alarm-github-retry"
+ALARM_GH_RETRY_MAX=12
+
+# Classify a failed `gh issue comment` as `transient` (worth another attempt on
+# a later wake) or `permanent` (another attempt fails the same way). A timeout,
+# a 429 and a 5xx are transient; any other 4xx, a missing issue and dead auth
+# are permanent. Anything unrecognised counts as transient — the attempt cap
+# bounds the cost of being wrong, and dropping an alarm is the worse mistake.
+_gh_failure_kind() {
+  local rc="$1" err="$2"
+  [ "$rc" = 124 ] && {
+    echo transient
+    return 0
+  }
+  if grep -qE 'HTTP 429' <<<"$err"; then
+    echo transient
+  elif grep -qiE 'HTTP 4[0-9][0-9]|could not resolve to an issue|authentication|gh auth login|not logged in' <<<"$err"; then
+    echo permanent
+  else
+    echo transient
+  fi
+}
+
+# One `gh issue comment` attempt. Returns 0 posted, 2 transient failure, 3
+# permanent failure; the failure's first stderr line lands in _ALARM_GH_ERR.
+_ALARM_GH_ERR=""
+_alarm_github_post() {
+  local repo="$1" issue="$2" body="$3" err rc
+  _ALARM_GH_ERR=""
+  command -v gh >/dev/null 2>&1 || {
+    _ALARM_GH_ERR="gh is not on PATH"
+    return 3
+  }
+  # A hung network call must not wedge the halt calling us: bound it where the
+  # host has `timeout`.
+  if command -v timeout >/dev/null 2>&1; then
+    err="$(timeout 60 gh issue comment "$issue" --repo "$repo" --body "$body" 2>&1 >/dev/null)"
+  else
+    err="$(gh issue comment "$issue" --repo "$repo" --body "$body" 2>&1 >/dev/null)"
+  fi
+  rc=$?
+  [ "$rc" = 0 ] && return 0
+  _ALARM_GH_ERR="$(printf '%s' "$err" | head -1)"
+  [ -n "$_ALARM_GH_ERR" ] || _ALARM_GH_ERR="gh exited $rc"
+  [ "$(_gh_failure_kind "$rc" "$err")" = transient ] && return 2
+  return 3
+}
+
+# Queue a transiently failed comment for the next wake (or count one more
+# attempt on an already-queued one). Best-effort: a queue that cannot be
+# written costs the retry, never the halt.
+_alarm_github_queue() {
+  local q="$1" repo="$2" issue="$3" body="$4" attempts="$5"
+  mkdir -p "$q" 2>/dev/null || return 0
+  printf '%s\n' "$repo" >"$q/repo" 2>/dev/null
+  printf '%s\n' "$issue" >"$q/issue" 2>/dev/null
+  printf '%s' "$body" >"$q/body" 2>/dev/null
+  printf '%s\n' "$attempts" >"$q/attempts" 2>/dev/null
+  return 0
+}
+
+# The GitHub channel: a comment on the run's gh-issue task, which reaches the
+# owner through GitHub's own notifications. It is the alarm's PRIMARY active
+# channel wherever the source is gh-issue, desktop notifier or not. Every other
+# source returns 1 and the alarm stays file-only plus desktop. Runs from the
+# UN-jailed supervisor (the jail cannot reach gh's credentials).
+#   0 posted   1 not applicable   2 failed transiently, queued for a retry
+#   3 failed permanently, not retried
+_alarm_github() {
+  local dir="$1" title="$2" msg="$3" condition="$4" source repo issue
+  [ -n "$dir" ] || return 1
+  source="$(_run_front_field "$dir" work_source | sed -e 's/[[:space:]]#.*$//')"
+  case "$source" in gh-issue:*) ;; *) return 1 ;; esac
+  repo="${source#gh-issue:}"
+  repo="${repo%%[#?]*}"
+  # Exactly <owner>/<name>: one slash, neither end, a safe charset.
+  case "$repo" in */*/* | /* | */) return 1 ;; esac
+  case "$repo" in */*) ;; *) return 1 ;; esac
+  case "$repo" in *[!A-Za-z0-9._/-]*) return 1 ;; esac
+  issue="$(_alarm_target_issue "$dir")" || return 1
+  local body rc=0
+  body="$(printf '**%s**\n\n%s\n\n<sub>Posted by the auto-pilot supervisor on %s; the full record is the run'\''s `.auto-pilot/REPORT.md`.</sub>' \
+    "$title" "$msg" "$(hostname 2>/dev/null || echo unknown-host)")"
+  _alarm_github_post "$repo" "$issue" "$body" || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    2)
+      _alarm_github_queue "$dir/.auto-pilot/$ALARM_GH_RETRY_DIR_NAME/$condition" "$repo" "$issue" "$body" 1
+      echo "spawn-orchestrator: alarm: GitHub comment on #$issue failed transiently ($_ALARM_GH_ERR) — queued, retried on the next wake" >&2
+      return 2
+      ;;
+    *)
+      echo "spawn-orchestrator: alarm: GitHub comment on #$issue failed permanently ($_ALARM_GH_ERR) — not retried" >&2
+      return 3
+      ;;
+  esac
+}
+
+# (UN-JAILED side, every wake) Re-attempt each queued comment: drop it once it
+# posts, fails permanently, or reaches ALARM_GH_RETRY_MAX attempts in all.
+_alarm_github_retry_drain() {
+  local qd="$1/.auto-pilot/$ALARM_GH_RETRY_DIR_NAME"
+  [ -d "$qd" ] || return 0
+  local q
+  for q in "$qd"/*; do
+    [ -d "$q" ] || continue
+    local repo issue body attempts rc=0
+    repo="$(head -1 "$q/repo" 2>/dev/null)"
+    issue="$(head -1 "$q/issue" 2>/dev/null)"
+    body="$(cat "$q/body" 2>/dev/null)"
+    attempts="$(head -1 "$q/attempts" 2>/dev/null)"
+    case "$attempts" in '' | *[!0-9]*) attempts=1 ;; esac
+    if [ -z "$repo" ] || [ -z "$issue" ] || [ -z "$body" ]; then
+      rm -rf "$q"
+      continue
+    fi
+    _alarm_github_post "$repo" "$issue" "$body" || rc=$?
+    attempts=$((attempts + 1))
+    case "$rc" in
+      0)
+        rm -rf "$q"
+        echo "spawn-orchestrator: alarm: queued GitHub comment on #$issue posted (attempt $attempts)"
+        ;;
+      2)
+        if [ "$attempts" -ge "$ALARM_GH_RETRY_MAX" ]; then
+          rm -rf "$q"
+          echo "spawn-orchestrator: alarm: GitHub comment on #$issue still failing after $attempts attempts ($_ALARM_GH_ERR) — giving up; the ALARM sentinel and REPORT.md hold the record" >&2
+        else
+          printf '%s\n' "$attempts" >"$q/attempts" 2>/dev/null
+        fi
+        ;;
+      *)
+        rm -rf "$q"
+        echo "spawn-orchestrator: alarm: queued GitHub comment on #$issue failed permanently ($_ALARM_GH_ERR) — dropped" >&2
+        ;;
+    esac
+  done
+  return 0
+}
+
+# Emit the active notifications: the GitHub comment (the primary channel on a
+# gh-issue run), then a desktop notification where the host has one (osascript,
+# then terminal-notifier). BEST-EFFORT BY CONTRACT: a missing, failing, or
 # (in-jail) exec-DENIED notifier must never abort the halt that is calling us —
 # the durable ALARM marker + REPORT.md line are written BEFORE this runs, so the
 # alarm survives a dead notifier. Always returns 0.
 _alarm_notify() {
-  local title="$1" msg="$2"
-  if command -v osascript >/dev/null 2>&1; then
-    if osascript -e "display notification \"$(_applescript_escape "$msg")\" with title \"$(_applescript_escape "$title")\"" >/dev/null 2>&1; then
-      return 0
-    fi
+  local title="$1" msg="$2" dir="${3:-}" condition="${4:-alarm}"
+  local gh_rc=0 desktop=0
+  _alarm_github "$dir" "$title" "$msg" "$condition" || gh_rc=$?
+  if command -v osascript >/dev/null 2>&1 \
+    && osascript -e "display notification \"$(_applescript_escape "$msg")\" with title \"$(_applescript_escape "$title")\"" >/dev/null 2>&1; then
+    desktop=1
+  elif command -v terminal-notifier >/dev/null 2>&1 \
+    && terminal-notifier -title "$title" -message "$msg" >/dev/null 2>&1; then
+    desktop=1
   fi
-  if command -v terminal-notifier >/dev/null 2>&1; then
-    if terminal-notifier -title "$title" -message "$msg" >/dev/null 2>&1; then
-      return 0
-    fi
+  if [ "$gh_rc" != 0 ] && [ "$desktop" = 0 ]; then
+    echo "spawn-orchestrator: alarm NOTIFY FAILED (no GitHub comment posted and no desktop notifier delivered) — the ALARM marker and REPORT.md line are still written" >&2
   fi
-  echo "spawn-orchestrator: alarm NOTIFY FAILED (no osascript/terminal-notifier, or it was denied) — the ALARM marker and REPORT.md line are still written" >&2
   return 0
 }
 
@@ -2279,7 +3558,7 @@ alarm() {
 
   # 3. The active notification — LAST, so a dead/denied notifier can never cost
   #    us the durable record above.
-  _alarm_notify "auto-pilot ALARM — ${label:-run}" "$condition: $reason ACTION: $action"
+  _alarm_notify "auto-pilot ALARM — ${label:-run}" "$condition: $reason ACTION: $action" "$dir" "$condition"
 
   echo "spawn-orchestrator: ALARM $condition — $reason"
 }
@@ -2369,7 +3648,7 @@ alarm_clear() {
 
   local ap="$dir/.auto-pilot"
   rm -f "$ap/$ALARM_SENTINEL_NAME"
-  rm -rf "${ap:?}/$ALARM_REQUEST_DIR_NAME"
+  rm -rf "${ap:?}/$ALARM_REQUEST_DIR_NAME" "${ap:?}/$ALARM_GH_RETRY_DIR_NAME"
   # The REPORT.md alarm lines STAY: they are the history of what went wrong, which
   # is exactly what a human reads after a resume. Only the idempotency key resets.
   echo "spawn-orchestrator: alarms cleared for $dir (REPORT.md history kept)"
@@ -2484,6 +3763,7 @@ _supervisor_alarm_scan() {
   _ALARM_HALT_CONDITION=""
 
   _alarm_drain_requests "$dir" "$label"
+  _alarm_github_retry_drain "$dir"
 
   local ap="$dir/.auto-pilot" run_md="$dir/.auto-pilot/RUN.md"
   [ -f "$run_md" ] || return 0
@@ -2629,6 +3909,55 @@ _write_done_sentinel() {
   }
 }
 
+# Commit <path>... (relative to <dir>) onto <dir>'s HEAD without running any
+# program the repository names. For the unjailed callers (the supervisor's halt,
+# clear-exit-state on resume): the jail writes the run worktree's `.git` file and
+# the run clone's config and hooks, so `git add` + `git commit` there would run
+# whatever it planted (a hook, a clean filter, core.fsmonitor, gpg.program).
+# Plumbing runs none of those once hooks and fsmonitor are pinned off on the
+# command line, which outranks the repo's config: `hash-object --no-filters`
+# skips filters, `commit-tree --no-gpg-sign` skips signing, and `update-ref`'s
+# only hook is reference-transaction. Returns 0 with nothing to commit.
+_hookless_commit() {
+  local dir="$1" who="$2" msg="$3" p blob ref parent tree commit
+  shift 3
+  local -a g=(git -C "$dir" -c core.hooksPath=/dev/null -c core.fsmonitor=false
+    -c user.name="$who" -c user.email="auto-pilot@localhost")
+  "${g[@]}" rev-parse -q --git-dir >/dev/null || return 1
+  # The jail writes <dir>/.git too, so it could point this commit at a repository
+  # outside the run root (the main checkout's, say). Commit only into a git dir
+  # and common dir under <dir>'s parent, which for a run worktree is the run root.
+  local root d c
+  root="$(canonicalize "$(dirname "$dir")" 2>/dev/null)" || return 1
+  for d in --git-dir --git-common-dir; do
+    c="$("${g[@]}" rev-parse --path-format=absolute "$d")" || return 1
+    c="$(canonicalize "$c" 2>/dev/null)" || return 1
+    case "$c" in
+      "$root" | "$root"/*) ;;
+      *)
+        echo "spawn-orchestrator: refusing to commit into $c, outside $root (fail-closed)" >&2
+        return 1
+        ;;
+    esac
+  done
+  # An unborn branch (no commit yet) gets a root commit.
+  parent="$("${g[@]}" rev-parse -q --verify HEAD)" || parent=""
+  ref="$("${g[@]}" symbolic-ref -q HEAD)" || ref=HEAD
+  for p in "$@"; do
+    [ -f "$dir/$p" ] || continue
+    blob="$("${g[@]}" hash-object -w --no-filters -- "$dir/$p")" || return 1
+    "${g[@]}" update-index --add --cacheinfo "100644,$blob,$p" || return 1
+  done
+  tree="$("${g[@]}" write-tree)" || return 1
+  local -a par=()
+  if [ -n "$parent" ]; then
+    [ "$tree" != "$("${g[@]}" rev-parse "$parent^{tree}")" ] || return 0
+    par=(-p "$parent")
+  fi
+  commit="$("${g[@]}" commit-tree --no-gpg-sign ${par[@]+"${par[@]}"} -m "$msg" "$tree")" || return 1
+  "${g[@]}" update-ref -m "$msg" "$ref" "$commit" "$parent"
+}
+
 # (agent side, in-jail) Declare WHY this orchestrator is exiting, before it exits.
 # Writes `exit_reason` + `exit_reason_at` (epoch) into RUN.md's front matter and
 # commits them to the run-state branch — durable, on the branch, per the task's
@@ -2742,12 +4071,9 @@ clear_exit_state() {
   _upsert_front_field "$run_md" exit_reason_at ""
   _upsert_front_field "$run_md" exit_reason_detail ""
 
-  (
-    cd "$dir" \
-      && git add -- .auto-pilot/RUN.md 2>/dev/null \
-      && git -c user.name="auto-pilot" -c user.email="auto-pilot@localhost" \
-        commit -q -m "auto-pilot: clear exit state (resume)"
-  ) 2>/dev/null || echo "spawn-orchestrator: clear-exit-state: run-state commit failed (not a git checkout, or nothing to commit)" >&2
+  # Unjailed (resume runs it from the owner's session), so the hook-free commit.
+  _hookless_commit "$dir" auto-pilot "auto-pilot: clear exit state (resume)" .auto-pilot/RUN.md 2>/dev/null \
+    || echo "spawn-orchestrator: clear-exit-state: run-state commit failed (not a git checkout?)" >&2
 
   echo "spawn-orchestrator: exit state cleared (done-sentinel removed, exit_reason blanked) $dir"
 }
@@ -2851,6 +4177,185 @@ _run_front_field() {
     | sed -e "s/^${key}: *//" -e 's/[[:space:]]*$//'
 }
 
+# The handoff dir for a run worktree: <worktree root>/<repo>/.handoffs, the
+# shared handoff convention's location. <repo> is the repo's name, never the
+# run's: the main checkout's directory for a <checkout>/.git common dir, or
+# <repo> for a run clone's <run root>/<repo>.git.
+_resolve_handoff_dir() {
+  local workdir="$1" root common name
+  root="$(cd "$workdir" && "$ROOT/scripts/worktree-config.sh" root 2>/dev/null)" || return 1
+  common="$(git -C "$workdir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  [ -n "$root" ] && [ -n "$common" ] || return 1
+  name="$(basename "$common")"
+  case "$name" in
+    .git) name="$(basename "$(dirname "$common")")" ;;
+    *.git) name="${name%.git}" ;;
+  esac
+  printf '%s/%s/.handoffs\n' "$root" "$name"
+}
+
+# Shift every markdown heading outside a fenced block down two levels, so an
+# embedded REPORT.md / QUESTIONS.md, H1 included, nests under the handoff's own
+# H2 sections. Only ATX headings (`#`s then a space) move: a line opening with
+# an issue ref such as `#123` is prose. No `{1,6}` interval: older awks lack it.
+_demote_headings() {
+  awk '/^(```|~~~)/{f=!f} !f && /^#+[ \t]/{print "##" $0; next} {print}' "$1"
+}
+
+# The run handoff (see the usage header). Every input is best-effort: a
+# missing REPORT.md or QUESTIONS.md is said so in the file, never a failure.
+write_handoff() {
+  local dir="" reason="" out="${AUTO_PILOT_HANDOFF_DIR:-}"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dir)
+        [ $# -ge 2 ] || die "missing value for --dir"
+        dir="$2"
+        shift 2
+        ;;
+      --reason)
+        [ $# -ge 2 ] || die "missing value for --reason"
+        reason="$2"
+        shift 2
+        ;;
+      --out-dir)
+        [ $# -ge 2 ] || die "missing value for --out-dir"
+        out="$2"
+        shift 2
+        ;;
+      *) die "unknown handoff argument: $1" ;;
+    esac
+  done
+  [ -n "$dir" ] && [ -n "$reason" ] || die "handoff requires --dir and --reason"
+  if [ -z "$out" ]; then
+    echo "spawn-orchestrator: handoff: no handoff dir (pass --out-dir, or launch with --handoff-dir) — skipped"
+    return 0
+  fi
+  case "$out" in /*) ;; *) die "--out-dir must be absolute (fail-closed): $out" ;; esac
+
+  local ap="$dir/.auto-pilot" run_id source base detail repo today
+  run_id="$(_run_front_field "$dir" run_id | sed -e 's/[[:space:]]#.*$//')"
+  [ -n "$run_id" ] || run_id="$(basename "$dir")"
+  # The id becomes a filename: keep it to a safe charset.
+  run_id="$(printf '%s' "$run_id" | tr -c 'A-Za-z0-9._-' '-')"
+  source="$(_run_front_field "$dir" work_source | sed -e 's/[[:space:]]#.*$//')"
+  base="$(_run_front_field "$dir" base_branch | sed -e 's/[[:space:]]#.*$//')"
+  # The detail belongs to whichever exit_reason was written with it. The gate
+  # can write a handoff for a run whose last declaration was an earlier wake's,
+  # and that wake's detail is not this exit's cause.
+  detail=""
+  [ "$(_run_front_field "$dir" exit_reason | sed -e 's/[[:space:]]#.*$//')" = "$reason" ] \
+    && detail="$(_run_front_field "$dir" exit_reason_detail)"
+  # pause_reason survives a --resume, so for a finished run it can name an old
+  # rate-window pause; only a halt reads it.
+  [ -n "$detail" ] || [ "$reason" != systemic ] || detail="$(_run_front_field "$dir" pause_reason)"
+  case "$detail" in '#'*) detail="" ;; esac
+  repo="$(git -C "$dir" remote get-url origin 2>/dev/null \
+    | sed -E -e 's#\.git$##' -e 's#^.*[:/]([^/]+/[^/]+)$#\1#')"
+  today="$(date +%Y-%m-%d)"
+  # --resume takes the work source as auto-pilot's positional argument, which
+  # RUN.md stores with a `linear:` / `plan:` prefix.
+  local resume_cmd="/auto-pilot <work source> --resume"
+  [ -n "$source" ] && resume_cmd="/auto-pilot ${source#*:} --resume"
+
+  local headline next
+  case "$reason" in
+    done)
+      headline="finished: no ready task remained"
+      next="Review each handed-off PR under Outcomes, answer the items under **For you**, and merge what passes. Then run \`/sweep-for-complete\` so merged tasks reach their tracker's completed state."
+      ;;
+    deadline)
+      headline="stopped at its --until deadline with tasks still ready"
+      next="Review the handed-off PRs and answer **For you** as for a finished run. The un-started tasks are still ready: run \`$resume_cmd\` to carry on, or leave them."
+      ;;
+    systemic)
+      headline="HALTED by the supervisor — it will not relaunch on its own"
+      next="Read the ALARM in the report below first, fix its cause (an expired credential, a failed invariant, a park storm), then run \`$resume_cmd\`. The PRs already handed off are safe to review meanwhile."
+      ;;
+    *)
+      headline="ended ($reason)"
+      next="Read the report below, then decide whether to run \`$resume_cmd\`."
+      ;;
+  esac
+
+  mkdir -p "$out" || die "handoff: could not create $out"
+  local dest="$out/$today-auto-pilot-$run_id.md" tmp
+  tmp="$(mktemp "$out/.handoff.XXXXXX")" || die "handoff: mktemp failed in $out"
+  {
+    printf -- '---\n'
+    printf 'created: %s\n' "$today"
+    printf 'aim: "Pick up auto-pilot run %s: review what it handed off and answer what it could not decide"\n' "$run_id"
+    [ -n "$repo" ] && printf 'repo: %s\n' "$repo"
+    printf 'branch: auto-pilot/%s\n' "$run_id"
+    [ -n "$source" ] && printf 'task: "%s"\n' "$(printf '%s' "$source" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+    printf 'expires: "when every PR this run handed off is merged or closed, and its For you items are answered"\n'
+    printf -- '---\n\n'
+    printf '# Auto-pilot run %s — %s\n\n' "$run_id" "$headline"
+    printf 'Written by the auto-pilot supervisor at %s (exit reason `%s`).\n' "$(date +'%Y-%m-%d %H:%M %Z')" "$reason"
+    [ -n "$detail" ] && printf 'Recorded cause: %s\n' "$detail"
+    printf '\n## Next steps\n\n%s\n\n' "$next"
+    printf -- '- **Run worktree:** `%s`, on branch `auto-pilot/%s`%s.\n' "$dir" "$run_id" "${base:+, based on \`$base\`}"
+    printf -- "- **Run state:** \`.auto-pilot/RUN.md\` there is the task graph and each task's phase; \`.auto-pilot/orchestrator.log\` is the forensic log.\n"
+    local hclone hsrc
+    if hclone="$(_check_run_clone "$dir" 2>/dev/null)"; then
+      # The jail wrote this whole run root, so git run inside it can run code the
+      # jail planted (launch-runtime.md §5). A fetch from it runs none. The jail
+      # also names the clone, so its path goes into a command meant for pasting
+      # only when the name holds nothing a shell would act on.
+      hsrc="<the bare *.git repo in the run root>"
+      case "$(basename "$hclone")" in
+        *[!A-Za-z0-9._-]*) ;;
+        *.git) hsrc="$hclone" ;;
+      esac
+      printf -- "- **The run root \`%s\` is untrusted:** the jail could write all of it, so don't run git inside it. Fetch a branch you need from the main checkout: \`git fetch %s <branch>:<branch>\`.\n" "$(dirname "$dir")" "$hsrc"
+      printf -- "- **Teardown:** once nothing above needs it, \`rm -rf %s\`; the main checkout keeps no entry for it, and the \`auto-pilot/%s\` branch is never merged.\n\n" "$(dirname "$dir")" "$run_id"
+    else
+      printf -- "- **Teardown:** once nothing above needs the run worktree, remove it with the plugin's \`scripts/worktree-remove.sh\`; the \`auto-pilot/%s\` branch is never merged.\n\n" "$run_id"
+    fi
+    printf '## Report\n\n'
+    if [ -s "$ap/REPORT.md" ]; then
+      _demote_headings "$ap/REPORT.md"
+    else
+      printf '_No REPORT.md was written._\n'
+    fi
+    printf '\n## Decision log\n\n'
+    printf 'Every call the run made without a human (QUESTIONS.md, in full).\n\n'
+    if [ -s "$ap/QUESTIONS.md" ]; then
+      _demote_headings "$ap/QUESTIONS.md"
+    else
+      printf '_No decisions were logged._\n'
+    fi
+    printf '\n---\n\n'
+    printf '> **When the work described above is done, delete this file.** It is a handoff,\n'
+    printf '> not a record. If what it says is worth keeping, it belongs in a commit\n'
+    printf '> message, a PR body, a decision under `dev_docs/decisions/`, or the tracker.\n'
+    printf '> Move it there first, then delete this file.\n'
+  } >"$tmp" || {
+    rm -f "$tmp"
+    die "handoff: failed to write $dest"
+  }
+  mv "$tmp" "$dest" || {
+    rm -f "$tmp"
+    die "handoff: failed to write $dest"
+  }
+  # One handoff per run: a later terminal exit (a resumed run that ends again)
+  # supersedes the earlier note instead of leaving two that disagree. Only
+  # after the new one is in place, so a failed write keeps the old one.
+  local old
+  for old in "$out"/*-auto-pilot-"$run_id".md; do
+    [ -f "$old" ] && [ "$old" != "$dest" ] && rm -f "$old"
+  done
+  echo "spawn-orchestrator: handoff written: $dest"
+}
+
+# The supervisor's call: subshelled so a `die` inside cannot abort the halt or
+# teardown around it — the handoff is a convenience, the teardown is not
+# optional.
+_handoff_safe() {
+  (write_handoff --dir "$1" --reason "$2") \
+    || echo "spawn-orchestrator: handoff failed (non-fatal; REPORT.md still has everything)" >&2
+}
+
 # The halt itself: write run-level `status: systemic` + `pause_reason` to
 # RUN.md, append one alarm entry to REPORT.md, raise the ALARM (task 16 —
 # notify a human, once per condition), commit both to the run-state
@@ -2947,6 +4452,14 @@ _supervisor_halt() {
       || echo "spawn-orchestrator: supervisor halt: could not write exit_reason: systemic (RUN.md front matter missing/malformed)" >&2
     (_upsert_front_field "$run_md" exit_reason_at "$(date +%s)") \
       || echo "spawn-orchestrator: supervisor halt: could not write exit_reason_at (RUN.md front matter missing/malformed)" >&2
+    # The detail follows the same rule as pause_reason: a declared `systemic`
+    # carries the agent's own detail from this wake, but on the other halt paths
+    # the field still holds an earlier wake's text, which the run handoff would
+    # report as the cause.
+    if [ "$preserve" != 1 ]; then
+      (_upsert_front_field "$run_md" exit_reason_detail "$reason") \
+        || echo "spawn-orchestrator: supervisor halt: could not write exit_reason_detail (RUN.md front matter missing/malformed)" >&2
+    fi
   else
     echo "spawn-orchestrator: supervisor halt: no RUN.md at $run_md, skipping run-state write" >&2
   fi
@@ -2971,13 +4484,14 @@ _supervisor_halt() {
   fi
 
   if [ -f "$run_md" ] || [ -f "$report_md" ]; then
-    (
-      cd "$dir" \
-        && git add -- .auto-pilot/RUN.md .auto-pilot/REPORT.md 2>/dev/null \
-        && git -c user.name="auto-pilot-supervisor" -c user.email="auto-pilot@localhost" \
-          commit -q -m "auto-pilot: supervisor halt — $reason"
-    ) 2>/dev/null || echo "spawn-orchestrator: supervisor halt: run-state commit failed (not a git checkout, or nothing to commit)" >&2
+    # The supervisor is unjailed, so the hook-free commit (see _hookless_commit).
+    _hookless_commit "$dir" auto-pilot-supervisor "auto-pilot: supervisor halt — $reason" \
+      .auto-pilot/RUN.md .auto-pilot/REPORT.md 2>/dev/null \
+      || echo "spawn-orchestrator: supervisor halt: run-state commit failed (not a git checkout?)" >&2
   fi
+
+  # The run handoff, before the teardown: a wedged bootout must not cost it.
+  _handoff_safe "$dir" systemic
 
   # The done-sentinel is ALSO the launchd relaunch sentinel (one file, by design —
   # launch-runtime.md "Logs / observability"), so a halted run must drop it too:
@@ -3024,10 +4538,9 @@ _supervisor_halt() {
 # far-future date, satisfies `_pause_exempt` forever. This function is what
 # actually bounds it, and it works because it does NOT trust either field's
 # content — only whether `_pause_exempt` currently holds — and it persists its
-# own clock (`exempt_since`) in supervisor-state, a file the rendered sandbox
-# profile denies the jailed agent write access to (orchestrator.sb.tmpl's
-# @@SUPERVISOR_STATE_DENY@@, rendered by render-profile's --workdir). An agent
-# can rewrite RUN.md however it likes; it cannot touch this ledger.
+# own clock (`exempt_since`) in supervisor-state, a file outside the run
+# worktree that no jail grants (_supervisor_state_path). An agent can rewrite
+# RUN.md however it likes; it cannot touch this ledger.
 #
 # Called from supervisor-scan, NOT supervisor-check: a far-future `paused_until`
 # closes supervisor-gate on every wake, so supervisor-check never runs at all —
@@ -3047,7 +4560,11 @@ _supervisor_halt() {
 # (the halt) running even if the write itself fails.
 _supervisor_pause_exempt_ledger() {
   local dir="$1" label="$2" cap="$3"
-  local state="$dir/.auto-pilot/$SUPERVISOR_STATE_NAME"
+  local state
+  state="$(_supervisor_state_path "$label" "$dir")" || {
+    echo "spawn-orchestrator: supervisor-scan: no supervisor-state path for label '$label' — the pause-exempt cap is skipped this wake" >&2
+    return 0
+  }
   local cur_count
   cur_count="$(_supervisor_state_field "$state" count)"
   case "$cur_count" in '' | *[!0-9]*) cur_count=0 ;; esac
@@ -3151,6 +4668,10 @@ supervisor_scan() {
     esac
   done
   [ -n "$dir" ] && [ -n "$label" ] || die "supervisor-scan requires --dir and --label"
+  # The label becomes a path segment of the supervisor-state ledger; an unusable
+  # one would silently skip the pause-exempt cap, so refuse it here, loudly.
+  case "$label" in . | .. | *[!A-Za-z0-9._-]*) die "--label must be [A-Za-z0-9._-] (fail-closed): $label" ;; esac
+  case "$dir" in /*) ;; *) die "--dir must be absolute (fail-closed): $dir" ;; esac
   [ -d "$dir" ] || die "supervisor-scan --dir not found: $dir"
   case "$park_limit" in *[!0-9]* | "") die "--park-limit must be a positive integer: $park_limit" ;; esac
   [ "$park_limit" -ge 1 ] || die "--park-limit must be a positive integer: $park_limit"
@@ -3352,6 +4873,7 @@ supervisor_check() {
       # identical call: it `die`s (an `exit`) if the done-sentinel write fails, and
       # an unguarded exit here would abort BEFORE `_verify_bootout` below ever
       # runs — the exact defect class this file exists to close.
+      _handoff_safe "$dir" "$declared"
       if ! (teardown --label "$label" --done-sentinel "$dir/.auto-pilot/$DONE_SENTINEL_NAME" --reason "$declared" >/dev/null); then
         echo "spawn-orchestrator: supervisor-check: teardown FAILED (see above) — verifying bootout anyway" >&2
       fi
@@ -3399,8 +4921,8 @@ supervisor_check() {
       # `paused_until` to the recent past every wake satisfies this check forever.
       # The actual, unforgeable backstop is the pause-exempt LEDGER
       # (`_supervisor_pause_exempt_ledger`, run from `supervisor-scan` on every
-      # wake, gate or no gate) — it lives in supervisor-state, which the rendered
-      # sandbox profile denies the jailed agent write access to. This corroboration
+      # wake, gate or no gate) — it lives in supervisor-state, outside the run
+      # worktree in a directory no jail grants. This corroboration
       # check and that ledger are deliberately two different mechanisms answering
       # two different questions: this one asks "did the agent's OWN records agree
       # with itself this wake" (cheap, but forgeable); the ledger asks "regardless
@@ -3576,6 +5098,9 @@ supervisor_gate() {
       # teardown path, reused rather than reimplemented — see
       # _supervisor_halt's identical `teardown --label` call).
       echo "spawn-orchestrator: supervisor-gate: run status is '$run_status', tearing down $label instead of relaunching"
+      # A wake that wrote the status but died before supervisor-check ends
+      # here, so this path owes the handoff too. Rewriting one is harmless.
+      _handoff_safe "$dir" "$run_status"
       teardown --label "$label"
       return 20
       ;;
@@ -5051,13 +6576,27 @@ report_tick() {
 launch() {
   local dry=0
   local -a wl=() sm=() dt=() rh=()
-  local plist="" out_script="" out_plist="" handle="" until="" label=""
-  local report_gh_set=0 report_usage_set=0
+  local plist="" out_script="" out_plist="" handle="" until="" label="" interval="300"
+  local report_gh_set=0 report_usage_set=0 handoff_set=0 workdir="" handoff_dir=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --dry-run)
         dry=1
         shift
+        ;;
+      # The jail, passed to both the launch script and the smoke so the smoke
+      # runs the exact jail line the wrapper will (#1349, #1350).
+      --jail | --nono-bin | --claude-token-cmd)
+        [ $# -ge 2 ] || die "missing value for $1"
+        wl+=("$1" "$2")
+        sm+=("$1" "$2")
+        shift 2
+        ;;
+      --interval)
+        [ $# -ge 2 ] || die "missing value for --interval"
+        interval="$2"
+        wl+=("$1" "$2")
+        shift 2
         ;;
       --profile)
         wl+=(--profile "$2")
@@ -5079,7 +6618,19 @@ launch() {
         wl+=("$1" "$2")
         shift 2
         ;;
-      --workdir | --log | --prompt-file | --interval | --throttle | --plist-template | --claude-bin | --path | --tmpdir | --park-limit | --no-progress-limit | --pause-exempt-max | --report-every)
+      --handoff-dir)
+        handoff_set=1
+        handoff_dir="$2"
+        wl+=("$1" "$2")
+        shift 2
+        ;;
+      --workdir)
+        wl+=(--workdir "$2")
+        sm+=(--workdir "$2")
+        workdir="$2"
+        shift 2
+        ;;
+      --log | --prompt-file | --throttle | --broker-label | --plist-template | --claude-bin | --path | --tmpdir | --park-limit | --no-progress-limit | --pause-exempt-max | --report-every)
         wl+=("$1" "$2")
         shift 2
         ;;
@@ -5111,7 +6662,11 @@ launch() {
       *) die "unknown launch argument: $1" ;;
     esac
   done
-  [ -n "$out_plist" ] && [ -n "$label" ] && [ -n "$handle" ] || die "launch requires --out-plist, --label, and --handle"
+  [ -n "$label" ] && [ -n "$handle" ] || die "launch requires --label and --handle"
+  local linux=0
+  _is_linux && linux=1
+  [ "$linux" = 1 ] || [ -n "$out_plist" ] || die "launch requires --out-plist on macOS"
+  case "$interval" in '' | *[!0-9]*) die "--interval must be an integer (seconds): $interval" ;; esac
 
   # `status-report`'s --gh / --usage-bin are EXPLICIT-ONLY down in status_report
   # and supervisor_scan, so the test suite can never reach a real `gh` (a network
@@ -5129,12 +6684,28 @@ launch() {
   if [ "$report_usage_set" = 0 ] && [ -x "$ROOT/scripts/claude-usage.sh" ]; then
     wl+=(--report-usage-bin "$ROOT/scripts/claude-usage.sh")
   fi
+  # The run handoff goes beside the repo's worktrees, outside every
+  # checkout. Resolved HERE, in the launcher's session, because the worktree
+  # root often comes from an env var that launchd's environment does not carry.
+  # Unresolvable is a warning, not a stop: the run still has REPORT.md.
+  if [ "$handoff_set" = 0 ] && [ -n "$workdir" ]; then
+    if handoff_dir="$(_resolve_handoff_dir "$workdir")"; then
+      wl+=(--handoff-dir "$handoff_dir")
+    else
+      echo "spawn-orchestrator: launch: could not resolve the handoff dir — the run will end without a run handoff (REPORT.md still has everything)" >&2
+    fi
+  fi
 
   if [ "$dry" = 1 ]; then
     printf 'launch plan (order is load-bearing — auth is verified BEFORE we spawn):\n'
-    printf '  1. write-launch  -> %s %s\n' "$out_script" "$out_plist"
+    printf '  1. write-launch  -> %s %s\n' "$out_script" "${out_plist:-(no plist on Linux)}"
+    printf '     handoff dir   -> %s\n' "${handoff_dir:-none}"
     printf '  2. smoke-test    (claude -p through the sandbox wrapper + settings)\n'
-    printf '  3. detach        (launchctl bootstrap %s)\n' "$plist"
+    if [ "$linux" = 1 ]; then
+      printf '  3. detach        (systemd-run --user --unit=%s --on-active=0 --on-unit-inactive=%ss)\n' "$label" "$interval"
+    else
+      printf '  3. detach        (launchctl bootstrap %s)\n' "$plist"
+    fi
     printf '  4. record-handle -> %s\n' "$handle"
     return 0
   fi
@@ -5142,18 +6713,26 @@ launch() {
   write_launch "${wl[@]}"
   smoke_test "${sm[@]}"                     # BEFORE detach — a dead credential stops here.
   teardown --label "$label" >/dev/null 2>&1 # clear any stale registration; bootstrap fails on a dup label.
-  detach --plist "$plist"
-  # `launchctl bootstrap` is asynchronous — the pid may not be reported for a beat,
-  # so poll briefly rather than reading once (a single read fails closed spuriously).
+  if [ "$linux" = 1 ]; then
+    _systemd_start "$label" "$out_script" "$interval"
+  else
+    detach --plist "$plist"
+  fi
+  # Both starts are asynchronous — the pid may not be reported for a beat, so
+  # poll briefly rather than reading once (a single read fails closed spuriously).
   local pid="" i
   for i in 1 2 3 4 5 6 7 8 9 10; do
-    pid="$(launchctl print "gui/$(id -u)/$label" 2>/dev/null | awk -F'= ' '/[^a-z]pid = /{print $2; exit}')"
+    if [ "$linux" = 1 ]; then
+      pid="$(_systemd_main_pid "$label")" || pid=""
+    else
+      pid="$(launchctl print "gui/$(id -u)/$label" 2>/dev/null | awk -F'= ' '/[^a-z]pid = /{print $2; exit}')"
+    fi
     case "$pid" in '' | *[!0-9]*) pid="" ;; *) break ;; esac
     sleep 0.2
   done
   if [ -z "$pid" ]; then
     teardown --label "$label" >/dev/null 2>&1 # don't leave an orphaned job loaded
-    die "detached but could not read the orchestrator PID from launchctl (job booted out)"
+    die "detached but could not read the orchestrator PID from $([ "$linux" = 1 ] && echo 'systemctl --user show' || echo launchctl) (job torn down)"
   fi
   record_handle --pid "$pid" --until "$until" --out "$handle"
   echo "spawn-orchestrator: launched pid=$pid label=$label"
@@ -5191,8 +6770,13 @@ launch() {
 # Pin hash of a verify command string (sha256 hex). Request and broker compute it
 # identically, so a stale request or a re-pinned broker is caught before any run.
 verify_hash() {
-  command -v shasum >/dev/null 2>&1 || die "shasum not available (needed for verify pin)"
-  printf '%s' "$1" | shasum -a 256 | awk '{print $1}'
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s' "$1" | sha256sum | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    printf '%s' "$1" | shasum -a 256 | awk '{print $1}'
+  else
+    die "neither sha256sum nor shasum is available (needed for the verify pin)"
+  fi
 }
 
 # Atomically write a result file: `code:` on line 1, then the raw output after a
@@ -5408,12 +6992,24 @@ verify_await() {
 # the broker never runs anything a request or an agent supplies. The broker job runs
 # `/bin/bash <script>` directly — NO sandbox-exec — which is exactly how it escapes
 # the orchestrator's jail to reach a working execve.
+#
+# The script also exports a UTF-8 LANG/LC_ALL: launchd and systemd-run
+# start the job with no locale, and in the C locale a byte-wise sed in the gate
+# splits a multibyte glyph, failing a commit that passes in a UTF-8 shell.
+# en_US.UTF-8 on macOS; C.UTF-8 on Linux, where en_US is often not generated.
 write_verify_broker() {
   local sentinel="" verify_cmd="" root="" label="" workdir="" log="" path="" \
     self="$ROOT/scripts/spawn-orchestrator.sh" interval="10" throttle="10" \
-    out_script="" out_plist="" plist_template="$PLIST_TEMPLATE_DEFAULT"
+    out_script="" out_plist="" plist_template="$PLIST_TEMPLATE_DEFAULT" nono_profile=""
   while [ $# -gt 0 ]; do
     case "$1" in
+      # The run's rendered nono profile (Linux): the broker script and this
+      # script run unjailed, so both must sit outside its write grants.
+      --nono-profile)
+        [ $# -ge 2 ] || die "missing value for --nono-profile"
+        nono_profile="$2"
+        shift 2
+        ;;
       --sentinel-dir)
         [ $# -ge 2 ] || die "missing value for --sentinel-dir"
         sentinel="$2"
@@ -5482,7 +7078,13 @@ write_verify_broker() {
       *) die "unknown write-verify-broker argument: $1" ;;
     esac
   done
-  [ -n "$out_script" ] && [ -n "$out_plist" ] || die "write-verify-broker requires --out-script and --out-plist"
+  # Linux starts the broker with systemd-run (detach --label), so no plist.
+  if _is_linux; then
+    [ -n "$out_script" ] || die "write-verify-broker requires --out-script"
+    [ -n "$nono_profile" ] || die "write-verify-broker on Linux requires --nono-profile <the run's rendered profile> (fail-closed): the broker runs unjailed, so its script must be checked against the jail's write grants"
+  else
+    [ -n "$out_script" ] && [ -n "$out_plist" ] || die "write-verify-broker requires --out-script and --out-plist"
+  fi
   [ -n "$sentinel" ] && [ -n "$verify_cmd" ] && [ -n "$root" ] \
     || die "write-verify-broker requires --sentinel-dir, --verify-cmd, and --confine-under"
   [ -n "$label" ] || die "write-verify-broker requires --label"
@@ -5491,11 +7093,18 @@ write_verify_broker() {
   [ -n "$workdir" ] && [ -d "$workdir" ] || die "write-verify-broker requires an existing --workdir"
   [ -n "$log" ] || die "write-verify-broker requires --log"
   [ -f "$self" ] || die "spawn-orchestrator.sh not found (fail-closed): $self"
-  [ -f "$plist_template" ] || die "plist template not found: $plist_template"
+  [ -z "$out_plist" ] || [ -f "$plist_template" ] || die "plist template not found: $plist_template"
   case "$interval$throttle" in *[!0-9]*) die "--interval/--throttle must be integers" ;; esac
+  if [ -n "$nono_profile" ]; then
+    [ -n "$(_nono_profile_tmpdir "$nono_profile")" ] \
+      || die "--nono-profile is not a render-nono-profile profile (fail-closed): $nono_profile"
+    _refuse_in_nono_grants "$nono_profile" "$out_script" "$self"
+  fi
 
   local pin
   pin="$(verify_hash "$verify_cmd")"
+  local locale=en_US.UTF-8
+  if _is_linux; then locale=C.UTF-8; fi
   local tmp
   tmp="$(mktemp "${TMPDIR:-/tmp}/verify-broker-launch.XXXXXX")" || die "mktemp failed"
   {
@@ -5506,6 +7115,7 @@ write_verify_broker() {
     printf '# command supplied by a request or an agent.\n'
     printf 'set -uo pipefail\n'
     printf 'export PATH=%q\n' "$path"
+    printf 'export LANG=%s LC_ALL=%s\n' "$locale" "$locale"
     printf 'cd %q\n' "$workdir"
     printf 'exec /bin/bash %q verify-broker \\\n' "$self"
     printf '  --sentinel-dir %q \\\n' "$sentinel"
@@ -5523,6 +7133,10 @@ write_verify_broker() {
   }
   chmod +x "$out_script"
 
+  if [ -z "$out_plist" ]; then
+    echo "spawn-orchestrator: verify-broker written $out_script (pin $pin)"
+    return 0
+  fi
   tmp="$(mktemp "${TMPDIR:-/tmp}/verify-broker-plist.XXXXXX")" || die "mktemp failed"
   render_plist "$label" "$out_script" "$workdir" "$log" "$interval" "$throttle" "$plist_template" >"$tmp" \
     || {
@@ -5747,7 +7361,11 @@ status() {
     *)
       hb_age=$(($(date +%s) - hb_at))
       [ "$hb_age" -ge 0 ] || hb_age=0
-      if [ "$hb_age" -gt "$ceiling" ]; then
+      if [ "$hb_age" -gt "$ceiling" ] && [ "$relaunch" = "no" ]; then
+        # A stopped run stops beating, so an old beat is expected, not a wedge.
+        hb_state="stopped"
+        hb_line="${hb_iso:-?} (${hb_age}s ago) — the run has stopped (exit reason ${exit_r:-done}), so no beat is expected${hb_note:+ [last: $hb_note]}"
+      elif [ "$hb_age" -gt "$ceiling" ]; then
         hb_state="stale"
         hb_line="${hb_iso:-?} (${hb_age}s ago, per-task ceiling ${ceiling}s) — STALL: no heartbeat for longer than a whole task is allowed to take${hb_note:+ [last: $hb_note]}"
       else
@@ -6021,7 +7639,28 @@ _doctor_questions_entry() {
 # gh field readers (mirrors restack's `gh pr view <n> --json X --jq .X`
 # pattern — one call per field, so gh does the JSON extraction and neither
 # side depends on `jq` being installed).
-_doctor_pr_state() { "$1" pr view "$2" --json state --jq .state 2>/dev/null; }
+#
+# _doctor_pr_state is the one reader that must tell "gone" from "unreadable".
+# Real gh exits 1 for BOTH a missing PR and a transient failure (401, rate
+# limit, network) — measured 2026-09-29, gh 2.x:
+#   gh pr view 999999 --json state  -> "GraphQL: Could not resolve to a
+#                                       PullRequest with the number of 999999." rc=1
+#   (bad token)                     -> "HTTP 401: Bad credentials (...)" rc=1
+# so only the stderr text separates them. Return 3 for the positive not-found
+# and 1 for every other failure; callers treat anything but 0/3 as
+# undetermined (D2), and callers that only branch on 0-vs-nonzero stay safe.
+_doctor_pr_state() {
+  local errf out rc
+  errf="$(mktemp "${TMPDIR:-/tmp}/orchestrator-gh.XXXXXX")" || return 1
+  out="$("$1" pr view "$2" --json state --jq .state 2>"$errf")"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if grep -q 'Could not resolve to a PullRequest' "$errf"; then rc=3; else rc=1; fi
+  fi
+  rm -f "$errf"
+  printf '%s\n' "$out"
+  return "$rc"
+}
 _doctor_pr_draft() { "$1" pr view "$2" --json isDraft --jq .isDraft 2>/dev/null; }
 _doctor_pr_labels() { "$1" pr view "$2" --json labels --jq '[.labels[].name] | join(",")' 2>/dev/null; }
 
@@ -6074,7 +7713,7 @@ doctor() {
   done
   [ -n "$dir" ] && [ -n "$run_id" ] || die "doctor requires --dir and --run-id"
   case "$dir" in /*) ;; *) die "--dir must be absolute (fail-closed): $dir" ;; esac
-  case "$handler" in repo-pr | linear) ;; *) die "unknown --handler (fail-closed): $handler" ;; esac
+  case "$handler" in repo-pr | linear | gh-issue) ;; *) die "unknown --handler (fail-closed): $handler" ;; esac
   case "$context" in loop | resume) ;; *) die "unknown --context (fail-closed): $context" ;; esac
   case "$limit" in *[!0-9]* | "") die "--no-progress-limit must be a positive integer: $limit" ;; esac
   [ "$limit" -ge 1 ] || die "--no-progress-limit must be a positive integer"
@@ -6251,7 +7890,7 @@ doctor() {
   # "parked"/"repaired" wins over "ok" if ANY row needed it. A gh read that
   # could not be determined at all bumps i3_skipped instead — it is neither a
   # pass nor a violation, just unknown this pass (D2).
-  local i3_status="ok" i4_status="ok" i3_skipped=0
+  local i3_status="ok" i4_status="ok" i3_skipped=0 i4_skipped=0
   for ((i = 0; i < n_rows; i++)); do
     local task="${_RS_TASK[$i]}" phase="${_RS_PHASE[$i]}" pr="${_RS_PR[$i]}"
     case "$phase" in pr-open | in-review | iterating | handed-off) ;; *) continue ;; esac
@@ -6286,7 +7925,9 @@ doctor() {
     local state state_rc
     state="$(_doctor_pr_state "$gh_bin" "$pr_num")"
     state_rc=$?
-    if [ "$state_rc" -ne 0 ]; then
+    if [ "$state_rc" -eq 3 ]; then
+      state="NOT_FOUND" # gh positively reported the PR does not exist
+    elif [ "$state_rc" -ne 0 ]; then
       # D2: a non-zero gh rc (401, rate limit, network blip) is UNDETERMINED,
       # never a positive signal the PR is gone. Parking on it is the exact
       # bug that would park every in-flight task on one transient gh hiccup —
@@ -6305,12 +7946,20 @@ doctor() {
         # NOT a violation. Doctor must not "repair" a merge.
         continue
         ;;
-      CLOSED | "")
+      "")
+        # rc 0 with no state is not a shape real gh produces; it proves
+        # nothing about the PR, so it is undetermined (D2), never a park.
+        i3_skipped=1
+        skipped_notes+=("I3: $task (gh returned no state)")
+        echo "spawn-orchestrator: doctor I3: $task — gh returned no state for PR #$pr_num, skipping (undetermined)"
+        continue
+        ;;
+      CLOSED | NOT_FOUND)
         _set_task_phase "$run_md" "$task" "parked"
         i3_status="parked"
         parked_notes+=("I3: $task")
         local why="PR #$pr_num is CLOSED (unmerged)"
-        [ -z "$state" ] && why="PR #$pr_num does not exist or is unreadable"
+        [ "$state" = NOT_FOUND ] && why="PR #$pr_num does not exist"
         report_bullets+=("- **I3 parked — $task**: $why — the delivery's PR is gone; a human must look.")
         _doctor_questions_entry "$questions" "$task — $why" \
           "park the task | leave it as-is" "parked" \
@@ -6330,7 +7979,7 @@ doctor() {
     # Invariant 4: repo-pr's review signal is the PR itself — labeled
     # `task-loop` (not `task-claim`) and NOT a draft (deliver-task step 7: the
     # task file is deleted in the PR rather than flipped to needs_review, so
-    # the ready task-loop PR IS the review signal). Only repo-pr is wired;
+    # the ready task-loop PR IS the review signal). gh-issue is wired below;
     # a future `linear` handler's own signal is kept behind --handler.
     if [ "$phase" = "handed-off" ] && [ "$handler" = "repo-pr" ]; then
       # Each gh WRITE's exit code is checked, and `fixes` only grows on a write
@@ -6342,20 +7991,32 @@ doctor() {
       local draft labels fixes=""
       draft="$(_doctor_pr_draft "$gh_bin" "$pr_num")"
       labels="$(_doctor_pr_labels "$gh_bin" "$pr_num")"
-      case ",$labels," in *,task-claim,*)
-        if "$gh_bin" pr edit "$pr_num" --remove-label task-claim --add-label task-loop >/dev/null 2>&1; then
-          fixes="label task-claim->task-loop"
-        else
-          echo "spawn-orchestrator: doctor I4: $task — \`gh pr edit\` FAILED for PR #$pr_num (label left at task-claim, not reported as a repair)"
-        fi
-        ;;
+      case "$draft" in
+        true | false) ;;
+        *)
+          i4_skipped=1
+          skipped_notes+=("I4: $task (draft state unreadable)")
+          echo "spawn-orchestrator: doctor I4: $task — could not read isDraft for PR #$pr_num, skipping (undetermined)"
+          continue
+          ;;
       esac
       if [ "$draft" = "true" ]; then
         if "$gh_bin" pr ready "$pr_num" >/dev/null 2>&1; then
           fixes="${fixes:+$fixes, }marked ready (was draft)"
+          draft=false
         else
           echo "spawn-orchestrator: doctor I4: $task — \`gh pr ready\` FAILED for PR #$pr_num (PR left as a draft, not reported as a repair)"
         fi
+      fi
+      if [ "$draft" != "true" ]; then
+        case ",$labels," in *,task-claim,*)
+          if "$gh_bin" pr edit "$pr_num" --remove-label task-claim --add-label task-loop >/dev/null 2>&1; then
+            fixes="${fixes:+$fixes, }label task-claim->task-loop"
+          else
+            echo "spawn-orchestrator: doctor I4: $task — \`gh pr edit\` FAILED for PR #$pr_num (label left at task-claim, not reported as a repair)"
+          fi
+          ;;
+        esac
       fi
       if [ -n "$fixes" ]; then
         i4_status="repaired"
@@ -6367,16 +8028,119 @@ doctor() {
           "yes — re-label/re-draft by hand if this was wrong"
       fi
     fi
+
+    # Invariant 4, gh-issue: the review signal is the ISSUE on
+    # `status:4_needs_review` with a ready (non-draft) PR that closes it. The
+    # run keeps the PR a draft until hand-off (skills/auto-pilot/references/adapters/gh-issue.md),
+    # so the repair readies the PR FIRST and writes the rung only once that
+    # succeeded — the same remote-before-tracker order set_needs_review uses; a
+    # rung on a draft PR is the state that order forbids. The rung goes through
+    # gh-issue-state.py, never a raw label edit (which silently creates unknown
+    # labels). A PR that does not close the issue is REPORTED only, and its row
+    # gets no ready/rung write: without the link nothing on GitHub ties that
+    # PR to this issue, and editing a PR body is not a safe doctor write. The
+    # issue number is the task cell's.
+    if [ "$phase" = "handed-off" ] && [ "$handler" = "gh-issue" ]; then
+      local issue_num issue_labels issue_rc draft fixes="" closes closes_rc
+      issue_num="$(_pr_number "$task")"
+      if [ -z "$issue_num" ]; then
+        i4_skipped=1
+        skipped_notes+=("I4: $task (no issue number in the task cell)")
+        echo "spawn-orchestrator: doctor I4: $task — task cell names no issue number, skipping (undetermined)"
+        continue
+      fi
+      issue_labels="$("$gh_bin" issue view "$issue_num" --json labels --jq '[.labels[].name] | join(",")' 2>/dev/null)"
+      issue_rc=$?
+      closes="$("$gh_bin" pr view "$pr_num" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(",")' 2>/dev/null)"
+      closes_rc=$?
+      if [ "$issue_rc" -ne 0 ] || [ "$closes_rc" -ne 0 ]; then
+        i4_skipped=1
+        skipped_notes+=("I4: $task (gh unreadable)")
+        echo "spawn-orchestrator: doctor I4: $task — gh unreadable for issue #$issue_num / PR #$pr_num, skipping (undetermined)"
+        continue
+      fi
+      case ",$closes," in
+        *",$issue_num,"*) ;;
+        *)
+          i4_skipped=1
+          skipped_notes+=("I4: $task (PR #$pr_num does not close #$issue_num)")
+          report_bullets+=("- **I4 reported — $task**: PR #$pr_num does not close issue #$issue_num (no \`Closes #$issue_num\` link) — merging it will not complete the issue. Not repaired: editing a PR body is not a safe doctor write.")
+          continue
+          ;;
+      esac
+      draft="$(_doctor_pr_draft "$gh_bin" "$pr_num")"
+      case "$draft" in
+        true | false) ;;
+        *)
+          # An unreadable isDraft is undetermined, never "not a draft": the
+          # rung below must not land on a PR that may still be one.
+          i4_skipped=1
+          skipped_notes+=("I4: $task (draft state unreadable)")
+          echo "spawn-orchestrator: doctor I4: $task — could not read isDraft for PR #$pr_num, skipping (undetermined)"
+          continue
+          ;;
+      esac
+      if [ "$draft" = "true" ]; then
+        if "$gh_bin" pr ready "$pr_num" >/dev/null 2>&1; then
+          fixes="marked ready (was draft)"
+          draft=false
+        else
+          echo "spawn-orchestrator: doctor I4: $task — \`gh pr ready\` FAILED for PR #$pr_num (PR left as a draft, rung not written, not reported as a repair)"
+        fi
+      fi
+      case ",$issue_labels," in
+        *,status:4_needs_review,*) ;;
+        *)
+          if [ "$draft" = "true" ]; then
+            : # never write the rung while the PR is still a draft
+          else
+            # Carry the issue's other managed rungs; replace only `status:`.
+            local keep="" l rung_set shim
+            local -a issue_label_list=()
+            IFS=',' read -ra issue_label_list <<<"$issue_labels"
+            for l in ${issue_label_list[@]+"${issue_label_list[@]}"}; do
+              case "$l" in auto:* | prio:* | est:*) keep="$keep,$l" ;; esac
+            done
+            rung_set="status:4_needs_review$keep"
+            # gh-issue-state.py runs `gh` from PATH; a one-entry shim makes it
+            # the same binary every other doctor read used (mockable via --gh).
+            shim="$(mktemp -d "${TMPDIR:-/tmp}/doctor-gh.XXXXXX")" || die "mktemp failed"
+            ln -s "$gh_bin" "$shim/gh"
+            local repo
+            repo="$("$gh_bin" repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)"
+            if [ -n "$repo" ] && PATH="$shim:$PATH" python3 "$ROOT/commands/handlers/assets/gh-issue-state.py" \
+              --repo "$repo" --issue "$issue_num" --labels "$rung_set" --apply >/dev/null 2>&1; then
+              fixes="${fixes:+$fixes, }issue #$issue_num -> status:4_needs_review"
+            else
+              echo "spawn-orchestrator: doctor I4: $task — gh-issue-state.py FAILED for issue #$issue_num (rung left as-is, not reported as a repair)"
+            fi
+            rm -rf "$shim"
+          fi
+          ;;
+      esac
+      if [ -n "$fixes" ]; then
+        i4_status="repaired"
+        repaired_notes+=("I4: $task PR #$pr_num")
+        report_bullets+=("- **I4 repaired — $task** (PR #$pr_num): $fixes — a G6/G7 crash gap left the gh-issue review signal stale.")
+        _doctor_questions_entry "$questions" "$task — PR #$pr_num missing its gh-issue review signal" \
+          "apply the missing ready/rung write | leave it as-is" "applied ($fixes)" \
+          "skills/auto-pilot/references/adapters/gh-issue.md set_needs_review: a ready PR plus the issue on status:4_needs_review IS the review signal; a G6/G7 crash can leave the PR a draft or the issue on status:3_started" \
+          "yes — re-draft the PR or move the rung back with gh-issue-state.py if this was wrong"
+      fi
+    fi
   done
   case "$i3_status" in
     ok) n_ok=$((n_ok + 1)) ;;
     parked) n_parked=$((n_parked + 1)) ;;
   esac
   [ "$i3_skipped" -eq 1 ] && n_skipped=$((n_skipped + 1))
+  # An undetermined or report-only I4 row (gh-issue) must never read as `ok`.
+  [ "$i4_skipped" -eq 1 ] && [ "$i4_status" = ok ] && i4_status="skipped"
   case "$i4_status" in
     ok) n_ok=$((n_ok + 1)) ;;
     repaired) n_repaired=$((n_repaired + 1)) ;;
   esac
+  [ "$i4_skipped" -eq 1 ] && n_skipped=$((n_skipped + 1))
 
   # --- Invariant 5: no orphan worker worktrees from a dead dispatch (G2) ----
   # Conservative: prune ONLY when EVERY condition holds (D4). `pending` is
@@ -6715,10 +8479,16 @@ sub="$1"
 shift
 case "$sub" in
   render-profile) render_profile "$@" ;;
+  render-nono-profile) render_nono_profile "$@" ;;
+  run-clone) run_clone "$@" ;;
+  check-run-clone) check_run_clone "$@" ;;
+  claude-token) claude_token "$@" ;;
+  check-nono-profile) check_nono_profile "$@" ;;
   render-settings) render_settings "$@" ;;
   write-launch) write_launch "$@" ;;
   record-handle) record_handle "$@" ;;
   smoke-test) smoke_test "$@" ;;
+  jail-run) jail_run "$@" ;;
   detach) detach "$@" ;;
   teardown) teardown "$@" ;;
   launch) launch "$@" ;;
@@ -6740,6 +8510,7 @@ case "$sub" in
   exit-reason) exit_reason "$@" ;;
   clear-exit-state) clear_exit_state "$@" ;;
   heartbeat) heartbeat "$@" ;;
+  handoff) write_handoff "$@" ;;
   restack) restack "$@" ;;
   status-report) status_report "$@" ;;
   report-tick) report_tick "$@" ;;

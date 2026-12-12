@@ -80,6 +80,14 @@ assert_contains() {
   esac
 }
 
+assert_not_contains() {
+  # assert_not_contains <description> <needle> <haystack>
+  case "$3" in
+    *"$2"*) bad "$1 (present: $2)" ;;
+    *) ok "$1" ;;
+  esac
+}
+
 # --- Fixture root ----------------------------------------------------------
 # PROTECTED stands in for a TCC-protected location (~/Documents and friends);
 # the fixture repo lives INSIDE it, which is what makes the run "need" it.
@@ -88,6 +96,7 @@ ROOT="$PROTECTED/fixture"
 mkdir -p "$ROOT/scripts" "$ROOT/dev_docs/tasks"
 cp "$REPO/scripts/preflight.sh" "$ROOT/scripts/preflight.sh"
 SCRIPT="$ROOT/scripts/preflight.sh"
+export REAL_SPAWN="$REPO/scripts/spawn-orchestrator.sh"
 
 cat >"$ROOT/scripts/preflight-freshness.sh" <<'FRESH'
 #!/bin/bash
@@ -115,6 +124,8 @@ cat >"$ROOT/scripts/spawn-orchestrator.sh" <<'SPAWN'
 #!/bin/bash
 sub="$1"
 shift
+# The run-clone check is the real one: it only reads git.
+[ "$sub" = check-run-clone ] && exec bash "$REAL_SPAWN" check-run-clone "$@"
 out=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -270,8 +281,23 @@ run_preflight() { # run_preflight <fake-mode>
     PREFLIGHT_LAUNCHCTL="$FIXBIN/fake-launchctl" \
     PREFLIGHT_TCC_LOCATIONS="$PROTECTED" \
     PREFLIGHT_CONSENT_TICKS=4 \
-    bash "$SCRIPT" --source plan --base main --run-root "$ROOT" 2>&1
+    bash "$SCRIPT" --source plan --base main --run-root "${PF_RUN_ROOT:-$ROOT}" 2>&1
 }
+
+# A run worktree made by run-clone, inside the protected location, as a real
+# run's is: pre-flight blocks on any other run worktree (both launchers).
+CR="$PROTECTED/rc"
+mkdir -p "$CR"
+(
+  export GIT_CONFIG_GLOBAL=/dev/null
+  git init -q --bare "$CR/origin.git"
+  git init -q -b main "$CR/main"
+  git -C "$CR/main" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+  git -C "$CR/main" remote add origin "$CR/origin.git"
+  git -C "$CR/main" push -q origin main 2>/dev/null
+  bash "$REAL_SPAWN" run-clone --repo "$CR/main" --run-root "$CR/root" --run-id r >"$CR/clone.log" 2>&1
+) || bad "run-clone fixture for the clean host builds ($(tail -1 "$CR/clone.log" 2>/dev/null))"
+CRW="$CR/root/r"
 
 have_sandbox=0
 command -v sandbox-exec >/dev/null 2>&1 && have_sandbox=1
@@ -281,7 +307,7 @@ if [ "$have_sandbox" = 0 ]; then
   skipped "clean host: requires sandbox-exec (macOS)"
   skipped "submitted job runs through launchd, stdin closed, via sandbox-exec"
 else
-  out1="$(run_preflight clean)"
+  out1="$(PF_RUN_ROOT="$CRW" run_preflight clean)"
   rc1=$?
   assert_exit "clean host: exits 0" 0 "$rc1"
   assert_contains "clean host: CONSENT_GATE is pass" "PREFLIGHT CONSENT_GATE: pass" "$out1"
@@ -291,9 +317,11 @@ else
   assert_contains "clean host: fingerprint records the RESOLVED binary" \
     "PREFLIGHT ATTRIBUTION_BIN: $RESOLVED_CLAUDE" "$out1"
   assert_contains "clean host: probes the passed --run-root, not the plugin dir" \
-    "PREFLIGHT RUN_ROOT: $ROOT" "$out1"
+    "PREFLIGHT RUN_ROOT: $CRW" "$out1"
   assert_contains "clean host: probes the run root's git-common-dir too" \
-    "CONSENT resource git_common_dir: ok $ROOT/.git" "$out1"
+    "CONSENT resource git_common_dir: ok $CR/root/main.git" "$out1"
+  assert_contains "clean host: the run worktree is from a run clone" \
+    "PREFLIGHT RUN_CLONE: $CR/root/main.git" "$out1"
 
   # The job itself: launchd domain (hence detached, no controlling TTY),
   # stdin on /dev/null, and exec'd through the rendered Seatbelt profile.
@@ -398,8 +426,10 @@ else
 fi
 
 # --- Case 5: no launchctl — a logged skip, not a blocker -------------------
+# PREFLIGHT_OS pins the non-Linux branch: on a Linux host 3b checks nono instead
+# (case 10), and this case is about a host with no launcher at all.
 out5="$(CONSENT_FAKE_MODE=clean CAPTURE="$CAPTURE" PATH="$FIXTURE_PATH" \
-  PREFLIGHT_LAUNCHCTL="$BASE/no-such-launchctl" \
+  PREFLIGHT_OS=Darwin PREFLIGHT_LAUNCHCTL="$BASE/no-such-launchctl" \
   PREFLIGHT_TCC_LOCATIONS="$PROTECTED" \
   bash "$SCRIPT" --source plan --base main --run-root "$ROOT" 2>&1)"
 if [ "$have_sandbox" = 0 ]; then
@@ -412,6 +442,16 @@ fi
 case "$out5" in
   *"BLOCKER: interactive consent gate"*) bad "no launchctl: must not synthesize a consent blocker" ;;
   *) ok "no launchctl: no consent blocker" ;;
+esac
+# The skips above are about the probe; the launch itself has no way to spawn
+# on this host, so the verdict must be no-go (#1348), never `go` with skip notes.
+assert_contains "no launcher: reports none" "PREFLIGHT LAUNCHER: none (" "$out5"
+assert_contains "no launcher: verdict is no-go" \
+  "PREFLIGHT VERDICT: no-go — no supported launcher on this host" "$out5"
+assert_contains "no launcher: reason names both supported launchers" "or nono on Linux" "$out5"
+case "$out5" in
+  *"PREFLIGHT VERDICT: go"*) bad "no launcher: must not print VERDICT: go" ;;
+  *) ok "no launcher: no go verdict" ;;
 esac
 
 # --- Case 6: a run outside every protected location needs no grant ---------
@@ -525,6 +565,114 @@ else
   assert_contains "glob metacharacter in a protected location is not expanded" \
     "PREFLIGHT CONSENT_PROTECTED: $globbed" "$out9b"
 fi
+
+# --- Case 10: Linux — 3b checks the pinned nono, 4 runs the nono smoke --------
+# The real nono-install.sh runs against a stub binary whose checksum the test
+# pins, so each no-go is the installer's own text. The smoke is a stub that
+# prints the real smoke's line shape and records its arguments.
+cp "$REPO/scripts/nono-install.sh" "$ROOT/scripts/nono-install.sh"
+NH="$BASE/nono-home"
+mkdir -p "$NH/0.81.0"
+cat >"$NH/0.81.0/nono" <<'STUB'
+#!/bin/sh
+case "$1" in
+  --version) echo "nono ${STUB_VERSION:-0.81.0}" ;;
+  setup) echo "  * Landlock V${STUB_ABI:-8}" ;;
+esac
+exit 0
+STUB
+chmod 755 "$NH/0.81.0/nono"
+if command -v sha256sum >/dev/null 2>&1; then
+  NSUM="$(sha256sum "$NH/0.81.0/nono" | cut -d' ' -f1)"
+else
+  NSUM="$(shasum -a 256 "$NH/0.81.0/nono" | cut -d' ' -f1)"
+fi
+printf 'landlock\n' >"$BASE/lsm-ok"
+printf 'yama\n' >"$BASE/lsm-none"
+cat >"$FIXBIN/smoke-nono" <<'SMOKE'
+#!/bin/bash
+printf '%s\n' "$*" >"$SMOKE_ARGS"
+echo "SMOKE WRITE_HOME: pass (a write to \$HOME is denied)"
+echo "SMOKE CRED_READ: ${SMOKE_CRED:-pass} (the credential file)"
+[ "${SMOKE_CRED:-pass}" = pass ]
+SMOKE
+chmod +x "$FIXBIN/smoke-nono"
+# The systemd user manager, stubbed (#1350): its state and Linger come from env.
+printf '#!/bin/sh\necho "${STUB_SD_STATE-degraded}"\n' >"$FIXBIN/fake-systemctl"
+printf '#!/bin/sh\necho "${STUB_LINGER-yes}"\n' >"$FIXBIN/fake-loginctl"
+printf '#!/bin/sh\nexit 0\n' >"$FIXBIN/fake-systemd-run"
+chmod +x "$FIXBIN/fake-systemctl" "$FIXBIN/fake-loginctl" "$FIXBIN/fake-systemd-run"
+linux_preflight() { # [VAR=value ...] [-- preflight args...]
+  local -a e=() a=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    e+=("$1")
+    shift
+  done
+  [ "${1:-}" = -- ] && shift
+  a=("$@")
+  env CONSENT_FAKE_MODE=clean CAPTURE="$CAPTURE" PATH="$FIXTURE_PATH" PREFLIGHT_OS=Linux \
+    PREFLIGHT_LAUNCHCTL="$FIXBIN/fake-launchctl" PREFLIGHT_TCC_LOCATIONS="$PROTECTED" \
+    PREFLIGHT_SYSTEMCTL="$FIXBIN/fake-systemctl" PREFLIGHT_LOGINCTL="$FIXBIN/fake-loginctl" \
+    PREFLIGHT_SYSTEMD_RUN="$FIXBIN/fake-systemd-run" \
+    AUTO_PILOT_NONO_HOME="$NH" AUTO_PILOT_NONO_TARGET=x86_64-unknown-linux-gnu \
+    AUTO_PILOT_LSM_FILE="$BASE/lsm-ok" PREFLIGHT_NONO_SMOKE="$FIXBIN/smoke-nono" \
+    SMOKE_ARGS="$BASE/smoke-args" ${e[@]+"${e[@]}"} \
+    bash "$SCRIPT" --source plan --base main --run-root "$ROOT" ${a[@]+"${a[@]}"} 2>&1
+}
+out10="$(linux_preflight AUTO_PILOT_NONO_HOME="$BASE/no-nono-here")"
+assert_contains "linux: a missing nono reports no launcher" "PREFLIGHT LAUNCHER: none (Linux: nono not ready)" "$out10"
+assert_contains "linux: a missing nono is a no-go" \
+  "PREFLIGHT VERDICT: no-go — nono jail not ready: nono 0.81.0 is not installed" "$out10"
+assert_contains "linux: the no-go names the install command" "fix: bash $ROOT/scripts/nono-install.sh install" "$out10"
+assert_contains "linux: no smoke without a ready nono" "PREFLIGHT SMOKE: skip (nono is not ready" "$out10"
+out10="$(linux_preflight)"
+assert_contains "linux: a wrong checksum is a no-go" "does not match the pinned SHA-256" "$out10"
+out10="$(linux_preflight AUTO_PILOT_NONO_SHA256="$NSUM" STUB_VERSION=0.79.0)"
+assert_contains "linux: a wrong version is a no-go" "--version printed 'nono 0.79.0'" "$out10"
+out10="$(linux_preflight AUTO_PILOT_NONO_SHA256="$NSUM" AUTO_PILOT_LSM_FILE="$BASE/lsm-none")"
+assert_contains "linux: no Landlock is a no-go" "nono jail not ready: Landlock is not an active LSM" "$out10"
+out10="$(linux_preflight AUTO_PILOT_NONO_SHA256="$NSUM" STUB_ABI=3)"
+assert_contains "linux: Landlock ABI 3 is a no-go" "Landlock ABI 3 is below 4" "$out10"
+
+out10="$(linux_preflight AUTO_PILOT_NONO_SHA256="$NSUM" -- --claude-token-cmd 'op read op://v/claude/token')"
+assert_contains "linux: a ready nono is reported" "PREFLIGHT NONO: ok $NH/0.81.0/nono (nono 0.81.0, Landlock ABI 8)" "$out10"
+assert_contains "linux: the launcher is nono + systemd-run" \
+  "PREFLIGHT LAUNCHER: nono + systemd-run --user (user manager: degraded, Linger=yes)" "$out10"
+assert_not_contains "linux: the supervisor is no longer a blocker" "no Linux supervisor yet" "$out10"
+assert_contains "linux: every smoke assertion is listed" "PREFLIGHT SMOKE_WRITE_HOME: pass" "$out10"
+assert_contains "linux: the smoke runs the pinned nono with the token command" \
+  "--nono-bin $NH/0.81.0/nono --claude-token-cmd op read op://v/claude/token" "$(cat "$BASE/smoke-args" 2>/dev/null)"
+assert_contains "linux: a run root that is not from a run clone is reported" \
+  "PREFLIGHT RUN_CLONE: none (" "$out10"
+assert_contains "linux: a run root that is not from a run clone is a no-go naming run-clone" \
+  "PREFLIGHT VERDICT: no-go — the run worktree is not from a run clone" "$out10"
+assert_not_contains "linux: worker worktrees are no longer a blocker" "no worker worktrees in the Linux jail yet" "$out10"
+# A run built by run-clone passes that check.
+RC="$BASE/rc"
+mkdir -p "$RC"
+(
+  export GIT_CONFIG_GLOBAL=/dev/null
+  git init -q --bare "$RC/origin.git"
+  git init -q -b main "$RC/main"
+  git -C "$RC/main" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+  git -C "$RC/main" remote add origin "$RC/origin.git"
+  git -C "$RC/main" push -q origin main 2>/dev/null
+  bash "$REAL_SPAWN" run-clone --repo "$RC/main" --run-root "$RC/root" --run-id r >"$RC/clone.log" 2>&1
+) || bad "linux: the run-clone fixture builds ($(tail -1 "$RC/clone.log" 2>/dev/null))"
+out10="$(linux_preflight AUTO_PILOT_NONO_SHA256="$NSUM" -- --run-root "$RC/root/r")"
+assert_contains "linux: a run worktree from run-clone is reported with its clone" \
+  "PREFLIGHT RUN_CLONE: $(cd "$RC/root" && pwd -P)/main.git" "$out10"
+assert_not_contains "linux: a run worktree from run-clone is not a blocker" "not from a run clone" "$out10"
+assert_not_contains "linux: the verify broker is no longer a blocker" "no Linux verify broker yet" "$out10"
+out10="$(linux_preflight AUTO_PILOT_NONO_SHA256="$NSUM" STUB_LINGER=no)"
+assert_contains "linux: Linger=no is a blocker naming the fix" "fix: loginctl enable-linger" "$out10"
+out10="$(linux_preflight AUTO_PILOT_NONO_SHA256="$NSUM" STUB_SD_STATE=)"
+assert_contains "linux: an unreachable user manager is a blocker" "the systemd user manager is unreachable" "$out10"
+out10="$(linux_preflight AUTO_PILOT_NONO_SHA256="$NSUM" PREFLIGHT_SYSTEMD_RUN="$BASE/no-such-systemd-run")"
+assert_contains "linux: no systemd-run is a blocker" "no systemd-run on this host" "$out10"
+out10="$(linux_preflight AUTO_PILOT_NONO_SHA256="$NSUM" SMOKE_CRED=FAIL)"
+assert_contains "linux: a failed smoke assertion is printed" "PREFLIGHT SMOKE_CRED_READ: FAIL" "$out10"
+assert_contains "linux: a failed smoke assertion is a blocker" "confinement smoke: CRED_READ failed" "$out10"
 
 echo
 echo "test-preflight-consent: $pass_count passed, $fail_count failed, $skip_count skipped"

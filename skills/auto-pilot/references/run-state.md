@@ -28,8 +28,7 @@ the **run-state branch** (below) — never to a task branch. Paths:
 | `.auto-pilot/QUESTIONS.md` | The decision log — one indexed entry per reversible call the run made without a human.                                                              |
 | `.auto-pilot/REPORT.md`    | The rolling, live human-facing report, read mid-run as well as at the end.                                                                          |
 
-`.auto-pilot/STATUS.md` is a **fourth, non-durable** artifact (task 20,
-finding #28): the periodic status report, overwritten every interval by
+`.auto-pilot/STATUS.md` is a **fourth, non-durable** artifact: the periodic status report, overwritten every interval by
 `spawn-orchestrator.sh status-report` (default every 15m, `--report-every off`
 disables) — a delta-aware rendering of `status --label` plus the reality
 cross-check below, never itself committed to the run-state branch and never a
@@ -40,6 +39,10 @@ report's _absence_ meaningful — see "Heartbeat" below for the signal it's
 built on, and `_restack_orphan_scan` (task 18) for the reconciliation it
 reuses rather than re-implementing.
 
+When the run ends, the supervisor also writes a **run handoff** outside the
+run worktree, so the person who launched the run has one file to start from.
+See "Run handoff" below.
+
 ### `RUN.md`
 
 Front matter records the run's fixed parameters; a table records per-task state.
@@ -47,7 +50,7 @@ Front matter records the run's fixed parameters; a table records per-task state.
 ```markdown
 ---
 run_id: 2026-07-08-auto-pilot-mode # bare id; the run-state branch is auto-pilot/<run_id>
-work_source: linear:d0598803-… # linear:<projectId> or plan:<dir>
+work_source: linear:d0598803-… # linear:<projectId>, plan:<dir>, gh-issue:<owner>/<repo>#milestone/<n>, or gh-issue:<owner>/<repo>?label:<a>,label:<b> (labels sorted)
 base_branch: main
 verify_command: dli check # the named check (design pre-flight §5); the PINNED command the un-jailed verify broker runs (launch-runtime.md §5) — resolved once at launch, never agent-composed
 exercise_path: "drive /co-review --non-interactive on a scratch PR" # end-to-end check
@@ -94,13 +97,12 @@ usage_deltas: [] # rolling Claude-orchestrator consumption intervals: [{percent:
   empty (`—`) for an independent task, whose `base` is `main`. **This guard
   models one specific actor: the ORCHESTRATOR moving a base mid-run** — it is
   never meant to fire on a **human** reviewing/merging a parent PR, which moves
-  the parent's tip by design every time (finding #25's clarification: _"there is
-  always my review in between hand-off and merging. Files being changed should
-  be an expected part of the process."_). Do not park on that divergence — see
+  the parent's tip by design every time: there is always a human review between
+  hand-off and merging, and files changing there is an expected part of the
+  process. Do not park on that divergence — see
   "Restack" below, which is the actual remedy: a human merge is the trigger,
   never the error, and out-of-order/orphaned stacks are fixed mechanically
-  rather than by asking a human to merge bottom-up from memory (run #1's
-  finding #14, closed by automation, not by prose).
+  rather than by asking a human to merge bottom-up from memory.
 - `status` / `paused_until` / `pause_observed_at` / `pause_source` / `pause_reason`
   are the **run-level** fields the run loop writes atomically: `status: paused` +
   `paused_until` + observation time/source (+ reason) at a rate-window pause,
@@ -205,7 +207,7 @@ it instead of relaunching on a timer. Three rules keep it honest:
   outlives the wake that wrote it — `exit_reason_at` is compared against the wake's
   start. Without that, a wake that declared `continuing` and was then killed by a
   dead credential would have its stale reason out-vote the fatal classification,
-  reviving finding #22's 52-relaunch loop through a durable file.
+  and the supervisor would relaunch into the same dead credential on every wake.
 - **Fail safe.** An unknown, missing, or garbage reason never tears a live run
   down — it falls back to inference. And a `fatal` auth classification halts
   regardless of what was declared: over-halting is the safe direction.
@@ -226,10 +228,12 @@ does the bootout.
 loop iteration** and **each `/deliver-task` sub-step boundary**; the launch wrapper
 also beats it at the top of every wake, so a `claude` that wedges before its first
 iteration still leaves an ageable timestamp. `status` ages it against the per-task
-ceiling (`--task-ceiling`, default 2700s = 45m) and reports `healthy` or a
-**STALL** — "last heartbeat 40 minutes ago, per-task ceiling is 45m" is a
+ceiling (`--task-ceiling`, default 2700s = 45m) and, for a run that is still
+expected to run, reports `healthy` or a **STALL** — "last heartbeat 40 minutes ago, per-task ceiling is 45m" is a
 distinction **no other signal in the system can make**: to an exit code, a PID, and
-a log tail, a slow task and a hung one are identical.
+a log tail, a slow task and a hung one are identical. Once the run has stopped for
+good (`relaunch expected: no`), an old beat is reported as `stopped` instead: a
+finished run is not expected to beat.
 
 It is deliberately **not committed** to the run-state branch: it beats many times
 per task and would drown the run's durable record in churn. Like `supervisor-state`
@@ -238,10 +242,11 @@ per task and would drown the run's durable record in churn. Like `supervisor-sta
 record — which is exactly why the **exit reason**, which _is_ part of the
 record, goes in `RUN.md` instead.
 `supervisor-state` differs from the heartbeat in one load-bearing way, though:
-it is never written from inside the jail, and the rendered sandbox profile
-denies the agent write access to it (`render-profile --workdir`) — the
-heartbeat is agent-writable by design, but a counter/ledger the no-progress
-guard trusts cannot be.
+it is never written from inside the jail, and it lives outside the run
+worktree, where no jail grants the agent access (the exact path:
+[`run-budget.md`](run-budget.md#a-third-terminal-kind--the-supervisor-halt))
+— the heartbeat is agent-writable by design, but a
+counter/ledger the no-progress guard trusts cannot be.
 
 ### Restack (post-merge stacked-PR repair)
 
@@ -249,7 +254,7 @@ Squash-merging a parent orphans a chained child two ways: **loudly** (GitHub
 deletes the parent's branch → the child, still based on it, gets closed) or
 **quietly** (the child still targets the parent's _branch_, so merging it lands
 on that branch, never on `base_branch` — the PR looks healthy while doing
-nothing). Finding #25 hit the loud case for real, on a P1 PR. `restack`
+nothing). `restack`
 (`"${CLAUDE_PLUGIN_ROOT}/scripts/spawn-orchestrator.sh" restack --run-dir <dir> --repo <path>`) reads
 this table's `base`/`base_sha`/`pr` columns and, for every chained task whose
 parent PR has merged, runs the incantation a human would otherwise have to
@@ -257,7 +262,9 @@ remember at the exact right moment: fetch, `rebase --onto <base_branch>
 <base_sha> <branch>` (dropping the parent's now-squashed commits), `push
 --force-with-lease`, `gh pr edit --base <base_branch>` — in dependency order,
 idempotent, and fail-closed on a conflict (aborts, reports, never
-force-pushes). It also flags — as a defect for `REPORT.md`, and with a **non-zero
+force-pushes). It fetches, rebases and pushes in `--repo`, so run it unjailed
+only with `--repo` a main checkout, never a tree under a run root
+([`launch-runtime.md`](launch-runtime.md) §5). It also flags — as a defect for `REPORT.md`, and with a **non-zero
 exit** so a supervisor sees it — an orphaned child (a PR whose live base is a
 merged or deleted branch), a **closed** child (LOUD-orphaned; never force-pushed,
 left for a human to reopen), and a child that was rebased and pushed but whose
@@ -273,8 +280,8 @@ easy to get wrong:
 
 - **Restack never moves the run worktree's HEAD.** `git rebase --onto X Y
   <branch>` _checks out_ `<branch>`, so a restack run in the run worktree would
-  park the orchestrator's HEAD on a task branch — finding #23 exactly, the thing
-  the run-HEAD guard exists to prevent. Every rebase therefore happens in a
+  park the orchestrator's HEAD on a task branch — the thing the run-HEAD guard
+  exists to prevent. Every rebase therefore happens in a
   throwaway worktree, removed on success, conflict, and push-rejection alike,
   and the caller's HEAD is asserted unchanged on exit. Restack also fails closed
   on a dirty or mid-rebase caller worktree rather than rebasing over it.
@@ -342,20 +349,21 @@ A deferred co-review finding that was also filed as a tracked follow-up (see
 
 ### `REPORT.md`
 
-The report, rewritten after every unit of work. Sections:
+The report, rewritten after every unit of work. Sections, in this order — what
+a human must judge comes last, because the end is what a reader is left on. The
+supervisor's alarm line is the one exception: it is the run's verdict, so it
+goes at the very top (`run-budget.md`, "The alarm").
 
-1. **Outcomes** — per task: `handed-off` / `parked` / `skipped` + one line why.
+1. **Outcomes** — per task: `handed-off` (or `handed-off, landed <sha>` when
+   its `notes` say so) / `parked` / `skipped` + one line why.
    A `skipped` line gives the refusal reason from its `notes` cell, and names
    each task left `pending` because it is blocked by that one.
-2. **Decisions** — the highlights from `QUESTIONS.md` worth a human's eye.
-3. **Evidence** — links to the check output, screenshots, and exercised-feature
+2. **Evidence** — links to the check output, screenshots, and exercised-feature
    artifacts each PR carries.
-4. **How-to-evaluate queue** — for each human-judgment checkpoint: exactly how
-   to evaluate it and what a "no" would invalidate.
-5. **Review classes per PR** — which reviewer classes ran / timed-out / skipped
+3. **Review classes per PR** — which reviewer classes ran / timed-out / skipped
    for each PR (the summary `/co-review --non-interactive` emits).
-6. **Spend** — usage against the rate window and any per-task bounds hit.
-7. **Follow-ups** — the index of every co-review finding filed as a tracked
+4. **Spend** — usage against the rate window and any per-task bounds hit.
+5. **Follow-ups** — the index of every co-review finding filed as a tracked
    task this run: task id, source PR, and the one-line finding. A finding is
    auto-filed via `/add-task` (tagged `auto-pilot`) when it is deferred **and**
    either **cross-cutting** (its faithful fix would touch a file outside the
@@ -371,6 +379,51 @@ The report, rewritten after every unit of work. Sections:
    before they enter work, so a hallucinated finding is caught before it costs
    anything. If `/add-task` itself fails, the run does not fail — the finding
    is recorded here as a plain bullet (task id `none`) instead.
+6. **For you** — everything a human must judge, numbered, highest impact
+   first: the `QUESTIONS.md` decisions worth a human's eye, and each
+   human-judgment checkpoint with exactly how to evaluate it and what a "no"
+   would invalidate.
+
+### Run handoff
+
+`REPORT.md` is for watching a run. The handoff is what the launcher picks
+up once it has ended: one file holding the final report and the full
+`QUESTIONS.md` log, plus what to do next. It sits beside the repo's worktrees
+rather than inside the run worktree, so it is still there after that worktree
+is torn down.
+
+- **Where:** `<worktree root>/<repo>/.handoffs/<date>-auto-pilot-<run_id>.md`,
+  which follows the shared handoff convention. `<repo>` is the main checkout's
+  directory name. `spawn-orchestrator.sh launch` resolves the directory in the
+  launching session through `scripts/worktree-config.sh`, because launchd's
+  environment usually lacks the variable that names the root. It then bakes
+  the result into the wrapper as `AUTO_PILOT_HANDOFF_DIR`. The supervisor
+  never reads this path from `RUN.md`, because the jailed agent can write
+  `RUN.md` and must not be able to choose where the un-jailed supervisor writes.
+  If the directory cannot be resolved, launch prints a warning and the run
+  carries on without a handoff.
+- **When:** the supervisor writes it on every terminal exit, before tearing the
+  job down: a declared `done` or `deadline`, and every supervisor halt
+  (`systemic`). This includes a halt the agent never got to declare, such as a
+  dead credential; for one of those the supervisor writes its own reason into
+  `exit_reason_detail`, so the handoff never shows an earlier wake's detail as
+  the cause. It also covers a wake that recorded `status: done` but died
+  before the supervisor's post-wake check: the next wake's pre-invoke gate
+  writes the handoff before it tears the job down. A relaunchable exit
+  (`continuing` or `paused`) writes nothing.
+- **What:** front matter (`created`, `aim`, `repo`, `branch:
+  auto-pilot/<run_id>`, `task: <work_source>`, `expires`), a headline naming
+  the exit reason, **Next steps** for that reason, and the run worktree's path.
+  A deadline or a halt gives the complete resume command, built from the work
+  source (`/auto-pilot <source> --resume`); a finished run points at
+  `/sweep-for-complete` after merging. Then come the final `REPORT.md` and the
+  whole of `QUESTIONS.md`, with their headings demoted two levels so they nest
+  under the handoff's own sections, and the
+  closing line telling the reader to delete the file. The handoff is a
+  snapshot, assembled in shell by `spawn-orchestrator.sh handoff` with no model
+  call, so it works even when the agent could not run.
+- **One per run:** a resumed run that ends again replaces its earlier handoff
+  instead of leaving two notes that disagree.
 
 ## Run-state branch
 
@@ -390,10 +443,9 @@ The run files live on a **dedicated branch**, distinct from every task branch:
 for the entire run.** Task code is written in a **separate worker worktree**
 (`/deliver-task` creates and removes its own — `commands/deliver-task.md`); the
 orchestrator never runs `git checkout <task-branch>` in the run worktree
-itself. Finding #23: an orchestrator that instead switches the run worktree
-onto a task branch to do the work, then switches back to commit run state,
-_works_ — task_2 and task_3 both shipped that way — which is exactly why it's
-dangerous: the run loop and `--resume` both assume the run worktree **is** the
+itself. An orchestrator that instead switches the run worktree onto a task
+branch to do the work, then switches back to commit run state, _works_ — which
+is exactly why it's dangerous: the run loop and `--resume` both assume the run worktree **is** the
 run-state branch checkout, since that's where `.auto-pilot/RUN.md` lives ("The
 three files" above). A crash while `HEAD` is parked on a task branch —
 precisely when a crash is most likely, since that's when the real work
@@ -408,7 +460,7 @@ uncommitted task-branch edits can block the checkout back, wedging recovery.
 restores that branch and appends a `QUESTIONS.md` entry recording the
 deviation (format above) — a run that finds itself on the wrong branch has
 already violated its recovery contract and must not silently continue. That
-entry reaches `REPORT.md`'s **Decisions** section through the normal rolling
+entry reaches `REPORT.md`'s **For you** section through the normal rolling
 rewrite; no separate `REPORT.md` format exists for it. It fails closed when the
 run worktree is **dirty** at the deviation (restoring would silently carry or
 lose the uncommitted task-branch edits) or when git itself refuses the restore —
@@ -429,17 +481,17 @@ task's own `phase`; it is computed from the graph edges and the blockers' phases
 by the adapter's `list_ready`/`dependency_graph` verbs
 ([`adapters.md`](adapters.md)).
 
-| Phase     | Meaning                                                                                 | Tracker                                                      | Git / remote            | Worker worktree |
-| --------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ----------------------- | --------------- |
-| `pending` | Materialized into the graph, not yet claimed; readiness computed separately             | new / materialized (plan `new`\|`ready`; linear `unstarted`) | no branch               | none            |
-| `skipped` | **Terminal (not claimed):** `/deliver-task` refused the claim; the reason is in `notes` | untouched by this run                                        | no branch from this run | none            |
+| Phase     | Meaning                                                                                 | Tracker                                                                                 | Git / remote            | Worker worktree |
+| --------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ----------------------- | --------------- |
+| `pending` | Materialized into the graph, not yet claimed; readiness computed separately             | new / materialized (plan `new`\|`ready`; linear `unstarted`; gh-issue `status:2_ready`) | no branch               | none            |
+| `skipped` | **Terminal (not claimed):** `/deliver-task` refused the claim; the reason is in `notes` | untouched by this run                                                                   | no branch from this run | none            |
 
 **`skipped` is how a refused claim leaves the queue.** When `/deliver-task`
 returns a claim refusal (its step 2: lost race, already in flight under another
 session, open blockers, a held or oversized issue), the loop writes `skipped`
 and the handler's reason into the row. Without it the row stays `pending`,
 readiness selects it again on the next iteration, and the run ends only at its
-budget or deadline (#912). Only a `pending` task is a readiness candidate, so a
+budget or deadline. Only a `pending` task is a readiness candidate, so a
 `skipped` task is never selected again in the same run — not by the loop, and
 not by a `--resume` of it. A human who wants it retried sets the cell back to
 `pending`.
@@ -467,19 +519,23 @@ Seven in-flight/terminal phases follow, once a task is claimed. Each names
 exactly what exists on the tracker, in git, and on disk while a task sits in
 it — which is what makes the reconciliation table below decidable.
 
-| Phase          | Meaning                                                                 | Tracker                    | Git / remote                              | Worker worktree |
-| -------------- | ----------------------------------------------------------------------- | -------------------------- | ----------------------------------------- | --------------- |
-| `claimed`      | Claim held via the handler protocol; base chosen; no code yet           | claimed / started          | task branch may exist locally, no commits | none            |
-| `implementing` | Worker dispatched; diff being integrated + verified                     | started                    | local commits possible, **not pushed**    | may exist       |
-| `pr-open`      | Code pushed and PR opened (draft or ready)                              | started                    | branch pushed, PR open                    | removed         |
-| `in-review`    | `/co-review --non-interactive` running                                  | started                    | PR open                                   | none            |
-| `iterating`    | Applying review fixes, re-pushing (≤ 2 rounds)                          | started                    | PR updated                                | may exist       |
-| `handed-off`   | **Terminal (success):** PR linked, tracker at `needs_review`, PR frozen | needs_review               | PR open, linked                           | none            |
-| `parked`       | **Terminal (blocked):** couldn't proceed or reconcile; needs a human    | started (+ reason comment) | whatever existed at the stall             | removed         |
+| Phase          | Meaning                                                                 | Tracker                                         | Git / remote                              | Worker worktree |
+| -------------- | ----------------------------------------------------------------------- | ----------------------------------------------- | ----------------------------------------- | --------------- |
+| `claimed`      | Claim held via the handler protocol; base chosen; no code yet           | claimed / started (gh-issue `status:3_started`) | task branch may exist locally, no commits | none            |
+| `implementing` | Worker dispatched; diff being integrated + verified                     | started                                         | local commits possible, **not pushed**    | may exist       |
+| `pr-open`      | Code pushed and PR opened (draft or ready)                              | started                                         | branch pushed, PR open                    | removed         |
+| `in-review`    | `/co-review --non-interactive` running                                  | started                                         | PR open                                   | none            |
+| `iterating`    | Applying review fixes, re-pushing (≤ 2 rounds)                          | started                                         | PR updated                                | may exist       |
+| `handed-off`   | **Terminal (success):** PR linked, tracker at `needs_review`, PR frozen | needs_review (gh-issue `status:4_needs_review`) | PR open, linked                           | none            |
+| `parked`       | **Terminal (blocked):** couldn't proceed or reconcile; needs a human    | started (+ reason comment)                      | whatever existed at the stall             | removed         |
+
+On a gh-issue source every `started` above is `status:3_started`.
 
 `handed-off` is the success terminal — completion itself is verified later by
 the source's own completion path (`/sweep-for-complete` for a `linear` source;
-repo-pr's native merge-derived signal — the merged code PR — for a plan source),
+repo-pr's native merge-derived signal — the merged code PR — for a plan source;
+for a gh-issue source, GitHub closing the issue when the PR's `Closes #<n>`
+merges),
 never by the run. In-run dependency readiness keys off
 `handed-off`, not tracker completion. The tracker state `needs_review` here means
 **co-review is already complete** (it ran during `/deliver-task`); the remaining
@@ -507,8 +563,8 @@ reconcile action depend on _which_ transition it interrupted:
 
 - at the **pr-open** transition it **links the PR** and leaves the status
   `started` (review hasn't happened yet);
-- only at the **hand-off** transition — after co-review and iterate — does it set
-  `needs_review`.
+- only at the **hand-off** transition — after co-review and iterate — does it
+  mark the PR ready, then set `needs_review`.
 
 So `needs_review` is never written before review; a crash at pr-open reconciles
 to `started` + a linked PR, not to hand-off.
@@ -530,22 +586,25 @@ its action; anything that doesn't match cleanly is set to `parked` with a
 | G3 | After local commit, **before push**                                 | local commits ahead of remote; tracker `started`; no/stale PR  | push the branch, then continue to the open/refresh-PR step                                                        |
 | G4 | After **push**, before PR opened/refreshed                          | remote branch exists; **no (or stale) PR**; tracker not linked | idempotency-check for an existing PR by head branch; open/refresh it if absent; then do the pr-open tracker write |
 | G5 | pr-open transition: after PR opened, **before tracker link**        | PR open; tracker still `started`, PR not linked                | **link the PR; keep the status `started`** (review hasn't run); phase → `pr-open`; commit run state               |
-| G6 | hand-off transition: after review+iterate, **before tracker write** | PR open and reviewed; tracker still `started`                  | set `needs_review` + ensure the PR is linked; phase → `handed-off`; commit run state                              |
+| G6 | hand-off transition: after review+iterate, **before tracker write** | PR open and reviewed; tracker still `started`                  | mark the PR ready, then set `needs_review` + ensure the PR is linked; phase → `handed-off`; commit run state      |
 | G7 | After **any tracker write**, before **run-state commit**            | tracker current (any status); `RUN.md` phase stale             | recompute the phase from tracker + git; commit run state                                                          |
 
 G4's idempotency check is what makes resume safe to run repeatedly: a re-push or
 a second launch never opens a duplicate PR, because an existing PR for the head
 branch is detected and adopted.
 
+gh-issue only: a claim-time lock ref with no commits ahead of the row's `base` is
+"no branch" (G1/G2), not G4 — see the [gh-issue adapter](adapters/gh-issue.md).
+
 ## Run doctor
 
-Findings #22 and #23 both hit a live run and **both presented as a clean
-`exit 0`** — the 401 loop exited 0 fifty-two times; the vanished-run-state exit
-was `exit 0`, `terminal_reason: completed`. Neither tripped the circuit
+A run relaunching into a dead credential, and a run whose state has vanished
+from its worktree, both **present as a clean `exit 0`** — the first on every
+wake, the second with `terminal_reason: completed`. Neither trips the circuit
 breaker, because the circuit breaker counts _delivery_ failures and neither of
-these was one. The run never asked "am I still a valid run?" — `doctor`
+these is one. Nothing in the run asks "am I still a valid run?" — `doctor`
 (`"${CLAUDE_PLUGIN_ROOT}/scripts/spawn-orchestrator.sh" doctor --dir <run worktree> --run-id <run_id>
-[--label <launchd label>] [--questions <path>] [--handler repo-pr|linear]
+[--label <launchd label>] [--questions <path>] [--handler repo-pr|linear|gh-issue]
 [--gh <path>] [--no-progress-limit N] [--context loop|resume]`) is that
 question, asked seven ways, run at the **top of every run-loop iteration**
 (`--context loop`, the default) and at the **top of `--resume`**
@@ -602,7 +661,8 @@ the request the doctor just filed.
    **halt** (`systemic`): the run has no memory, so it must not guess. A
    working-tree-only loss, where the branch is intact, is instead a **repair** —
    `git checkout <branch> -- .auto-pilot/`. Reading the working tree rather than
-   the branch is precisely what let finding #23 continue into a stateless void.
+   the branch is precisely what lets a run whose working tree lost its state
+   carry on with no memory.
 3. **Every task at `pr-open` / `in-review` / `iterating` / `handed-off` has a PR
    that actually exists.** → An **open** PR holds. A **merged** PR also holds — a
    human merging post-hand-off is the expected, healthy end state, never a
@@ -612,7 +672,7 @@ the request the doctor just filed.
    silent re-dispatch. A gh call that returns a **non-zero exit code**
    (401, rate limit, network blip) is **undetermined**, never a positive
    "the PR is gone" signal — parking on it would park every in-flight task on
-   one transient gh hiccup (the same 401 shape as finding #22). An
+   one transient gh hiccup, such as a 401 from an expired credential. An
    undetermined read is left alone and counted `skipped` in the summary, not
    `parked`; the PR cell may be a bare number, a `#`-prefixed number, or the
    markdown-link form RUN.md itself writes (`[#188](https://…/pull/188)`) — one
@@ -622,13 +682,23 @@ the request the doctor just filed.
    and not a draft, because deliver-task's step 7 makes the ready `task-loop` PR
    the review signal (the task file is deleted in the PR rather than flipped to
    `needs_review`). A G6/G7 crash gap — still `task-claim`, still draft — is a
-   **repair**: swap the label, `gh pr ready`. Each of those two `gh` **writes**
+   **repair**: run `gh pr ready`, then swap the label. Each of those two `gh` **writes**
    has its exit code checked, and only a write that actually succeeded is
    reported as a repair — a gh blip that still recorded "I4 repaired" would be
    the same silent lie invariant 5 forbids for a failed `worktree remove`; a
    failed write is announced and left for the next pass, which re-reads the
    still-stale state. Skipped for a merged PR (labels no
-   longer matter). Other handlers stay behind `--handler` as future work.
+   longer matter). For `gh-issue` the signal is the **issue** on
+   `status:4_needs_review` with a non-draft PR whose `closingIssuesReferences`
+   include it (the issue number is the row's `task` cell). The repair readies a
+   draft PR **first** and writes the rung through `gh-issue-state.py` only once
+   that succeeded — a rung on a draft is the state the
+   [write order](#write-order) forbids. A PR that does not close its issue is
+   **reported only** — the PR is not readied and the rung is not written — and
+   counts under `skipped` so the pass never reads as `ok`: without the link
+   nothing ties that PR to the issue, and editing a PR body is not a safe
+   doctor write. `linear` stays
+   behind `--handler` as future work.
 5. **No orphan worker worktrees from a dead dispatch** (G2). → **repair**, remove
    them — but only when removal is provably safe: the worktree is under
    `<run root>/workers/`; its `RUN.md` row is at a phase that is unambiguously
@@ -708,8 +778,8 @@ easy to conflate): `supervisor-check`'s no-progress guard owns no-progress
 between launchd relaunches (the agent process itself died or hung). Doctor's
 invariant 7 owns no-progress **across iterations within one live agent
 process** — the agent is alive and looping, but nothing advances. Different
-scopes, different state files (`supervisor-state` vs. `doctor-state`, both
-under `.auto-pilot/`, neither committed to the run-state branch — wake/
+scopes, different state files (`supervisor-state`, outside the run worktree,
+vs. `doctor-state` under `.auto-pilot/`, neither committed to the run-state branch — wake/
 iteration-scratch, not durable record) — the two can never both halt the same
 run for the same reason.
 

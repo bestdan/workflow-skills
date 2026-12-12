@@ -12,6 +12,7 @@
 #   - epic rollup (parent: + plan-directory membership)
 #   - expired detection (expires < today AND status non-terminal)
 #   - malformed frontmatter fails closed (non-zero exit)
+#   - --expired: one slug-tab-path line per expired card, and fails closed
 #   - --archive-candidates: three-way completion-date fallback (completed
 #     field -> git-commit date -> today), older-than-N selection, non-done
 #     statuses never selected
@@ -61,11 +62,10 @@ if git -C "$CALLER_REPO" rev-parse --git-dir >/dev/null 2>&1; then
   CALLER_TRACKED_BEFORE="$(git -C "$CALLER_REPO" status --porcelain --untracked-files=no 2>/dev/null)"
 fi
 
-# Bare `mktemp -d` (no template) ignores $TMPDIR on macOS, so the first arm
-# isn't a real $TMPDIR attempt; try $TMPDIR explicitly before falling back to
+# A bare `mktemp -d` ignores $TMPDIR on macOS (see scripts/lint-mktemp.sh), so
+# use a $TMPDIR template, falling back to
 # repo-local, where a sandboxed git init can't copy its hook templates.
-BASE="$(mktemp -d 2>/dev/null \
-  || mktemp -d "${TMPDIR:-/tmp}/task-scan-test.XXXXXX" 2>/dev/null \
+BASE="$(mktemp -d "${TMPDIR:-/tmp}/task-scan-test.XXXXXX" 2>/dev/null \
   || mktemp -d "$ROOT/.task-scan-test.XXXXXX")"
 trap 'rm -rf "$BASE"' EXIT
 # Canonicalize to the physical path: on macOS mktemp -d returns a path under
@@ -312,6 +312,30 @@ if [ -s "$BASE/malformed.stderr" ]; then
   ok "malformed frontmatter: stderr has a message"
 else
   bad "malformed frontmatter: stderr was empty"
+fi
+
+# --- Fixture 6a: --expired, the mode /doctor Check 5 runs -------------------
+# Check 5 reads this mode's output as the expired list, so the two ways it can
+# lie are pinned: an expired card missing from the lines, and a failed scan
+# exiting 0 with no lines, which reads as "nothing expired".
+out6a="$("$SCRIPT" "$DIR5" --expired)" || bad "--expired: script exited non-zero on the expired fixture"
+assert_eq "--expired: one line, slug then tab then path, for the open expired card only" \
+  "$(printf 'expired-open\t%s' "$DIR5/expired-open.md")" "$out6a"
+
+if "$SCRIPT" "$DIR6" --expired >"$BASE/malformed-expired.stdout" 2>/dev/null; then
+  bad "--expired: malformed frontmatter should exit non-zero, exited 0"
+else
+  ok "--expired: malformed frontmatter exits non-zero"
+fi
+assert_eq "--expired: malformed frontmatter prints no lines" "" "$(cat "$BASE/malformed-expired.stdout")"
+
+out6a_missing="$("$SCRIPT" "$BASE/no-such-dir" --expired)" || bad "--expired: missing dir exited non-zero"
+assert_eq "--expired: missing dir prints no lines" "" "$out6a_missing"
+
+if "$SCRIPT" "$DIR5" --expired --archive-candidates --older-than 1 >/dev/null 2>&1; then
+  bad "--expired with --archive-candidates should exit non-zero, exited 0"
+else
+  ok "--expired with --archive-candidates exits non-zero"
 fi
 
 # --- Fixture 6b: a non-string status fails closed, and says which file ------

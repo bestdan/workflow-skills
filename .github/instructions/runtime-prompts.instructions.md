@@ -7,15 +7,12 @@ applyTo: "skills/**,commands/**,agents/**"
 
 # Runtime prompt text (skills, commands, handlers, subagents)
 
-- A top-level file states the rule and links to the detail. It does not inline
-  the detail.
-- A SKILL.md body carries the judgment; procedures, tables, and worked examples
-  go in `references/` and are loaded only when needed. The loading mechanics —
-  and the rule they impose on where a fix lands — are in
-  CONTRIBUTING.md.
-- One fact, one home. If something is already true in `commands/task-config.md`,
-  `dev_docs/releasing.md`, or a skill's own reference file, **link to it** — a
-  second copy rots silently and there is no invalidation.
+- A top-level file states the rule and links to the detail. A SKILL.md body
+  carries the judgment; procedures, tables and worked examples go in
+  `references/`, loaded only when needed
+  (what loads when).
+- One fact, one home. If something is already true elsewhere, link to it — a
+  second copy rots silently.
 
 Skill files split into two tiers with different audiences, and confusing them
 silently drops behavior:
@@ -61,6 +58,14 @@ block with **two or more** control-flow statements plus a bare `fi`/`done`/`esac
 line. The terminator requirement is what keeps the prompt payloads in
 `repo-pr-execute.md` and `repo-pr.md` — English wearing a `bash` fence — from
 being flagged; English does not write a bare `done`.
+
+It also fires on a block with no control flow at all whose pipeline is doing
+the work: **three or more** pipes in the block, or a pipe plus an
+`|| exit`/`|| return` guard. That is the shape that hid a greedy `sed`, a masked
+exit status, and `grep` exiting 1 on no match in a single block. Only
+shell-level syntax counts — a `|` inside a quoted `jq` or regex string, a
+`<a|b|c>` placeholder, a heredoc body, or a comment is not a pipe, and a
+`|| true` fallback is not exit-status handling.
 
 **The allowlist is not an escape hatch.** `SHELL_LOGIC_ALLOWLIST` in
 `scripts/validate.py` names the blocks that predate the check and the count each

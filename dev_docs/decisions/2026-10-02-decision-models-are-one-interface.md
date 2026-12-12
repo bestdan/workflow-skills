@@ -16,19 +16,28 @@ state plus typed questions and returns typed answers with probabilities, and
 [`2026-09-21-jev-alongside-the-routing-evals.md`](2026-09-21-jev-alongside-the-routing-evals.md)
 says a different model of the same shape inherits its argument.
 
-That is no longer hypothetical. Cloudflare has announced
-[Clef](https://blog.cloudflare.com/clef-decision-models/): a 27B model and a 9B
-`Clef-flash`, described as Jev-API compatible, open weights under Apache 2.0, hosted on
-Workers AI, reported 2.5× and 13× faster than Jev at the median over 43 benchmark runs,
-and shipped alongside an RL fine-tuning service. **None of that is verified here.** The
-post itself is blocked by this environment's egress proxy, and those figures come from
-search-result snippets of it. They are the vendor's claims, quoted as such.
+That is no longer hypothetical. On 2026-10-01 Cloudflare announced
+[Clef](https://blog.cloudflare.com/clef-decision-models/), and the post states each of
+the following:
+
+- two models, Clef on a frozen Qwen3.8-27B backbone and `Clef-flash` on Qwen3.5-9B;
+- "fully Jev-API compatible";
+- open weights on [Hugging Face](https://huggingface.co/Cloudflare/clef) under Apache
+  2.0, and hosted on
+  [Workers AI](https://developers.cloudflare.com/workers-ai/models/clef/);
+- a median latency, "across the 43 eval benchmarks that we ran", of 209.3 ms for Clef
+  and 38.8 ms for `Clef-flash` against 524.1 ms for Jev: about 2.5× and 13.5× faster;
+- fine-tuning offered first through Cloudflare's forward-deployed engineers, with a
+  self-serve RL platform to follow.
+
+These are the vendor's own figures, read from the post on 2026-12-12. None was
+measured here.
 
 The five records split along one line. The three that proposed **replacing** a model
 judgment already in place were declined: tool routing, predictive `scope` and
 `assess-task`. The one adoption added a judgment the existing check could not make.
-Open [bestdan/workflow-skills#900](https://github.com/bestdan/workflow-skills/pull/900)
-moves the convention's quick rule onto that line. That split depends on where a call
+[bestdan/workflow-skills#900](https://github.com/bestdan/workflow-skills/pull/900),
+merged on 2026-10-18, moved the convention's quick rule onto that line. That split depends on where a call
 sits, not on whose model answers it.
 
 The twelve rules in `typed-model-calls.md` mix two kinds of finding:
@@ -51,7 +60,7 @@ distributions out. Three things follow.
 
 1. **Placement is a property of the call site, not the backend.** Whether a decision
    model belongs somewhere is answered by the convention's quick rule, which #900
-   revises, and by the Class A/B split in
+   revised, and by the Class A/B split in
    [`../research/2026-09-17-jev-applications/`](../research/2026-09-17-jev-applications/README.md).
    A faster or cheaper backend does not reopen a placement that was declined because
    the incumbent already had the context.
@@ -92,7 +101,7 @@ defensible only as a fast path that degrades to today's model judgment.
   kept its probe out of `scripts/` on purpose: evidence nobody maintains rather than
   code everybody must. A shared harness reverses that for the common part and has to
   earn its test pair and its place under `scripts/`.
-- **Bad, because** Clef's claims rest on vendor snippets read secondhand. If the
+- **Bad, because** Clef's claims are the vendor's own and untested here. If the
   compatibility claim fails on a real request, item 3's adapter needs per-backend
   translation and the "one contract" framing weakens.
 
@@ -116,5 +125,5 @@ defensible only as a fast path that degrades to today's model judgment.
   runtime to replace, and the description-scoring companion check has not been
   measured on Clef. Rule 1 applies to a backend swap as much as to a judgment swap.
 - **Wait for #900 to merge first.** Rejected: this record depends on #900's placement
-  rule only by reference, and the two change different things. If #900's wording
-  changes, item 1 still points at wherever the quick rule lives.
+  rule only by reference, and the two change different things. Item 1 points at
+  wherever the quick rule lives. #900 has since merged, on 2026-10-18.

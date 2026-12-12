@@ -1,3 +1,9 @@
+---
+description: Handler procedure read by its dispatching command; not run directly.
+disable-model-invocation: true
+user-invocable: false
+---
+
 # Linear handler — /reconcile-tasks flow
 
 Invoked from `/reconcile-tasks [--apply] [--all] [--project <id|name>]` when
@@ -155,7 +161,7 @@ per scope.
    (case-insensitive) `In Review`; if none exists, use the team's default
    `started`-type state (typically `In Progress`). This is a **name-based
    preference** among already-`started`-type candidates — the same pattern
-   `linear-claim.md` "Move to review on PR open" step 1 uses — not a
+   `linear-claim.md` "Move to review at hand-off" step 1 uses — not a
    name-based filter of which issues qualify (the query in step 1 above stays
    type-only).
 
@@ -431,11 +437,12 @@ Print, grouped by rule:
   name — report the idle duration against `orphan_claim_hours` instead.
 - **Anomaly lines** — the row 1/row 2 scope-gap case from step 3.3 above,
   called out explicitly rather than silently dropped.
+- **Dependents re-checked** — row 1's re-check of the issues it completed
+  (`linear-sweep-complete.md` → "Re-check dependents"), as that file's report
+  prints it. Omit it when row 1 completed nothing.
 - Never write a bare `<TEAM>-NNN` token in this report or anywhere else in
-  this file — see `linear-claim.md` "PR body magic words" for why a bare id
-  auto-closes on merge; every mention here is wrapped in a non-closing phrase
-  (`related to <id>`) for the same reason, even though this is a report and
-  not a PR body — the same habit is what keeps the two from ever drifting
-  apart.
+  this file — wrap every mention in a non-closing phrase (`related to <id>`).
+  A report is not a PR body, but it keeps the same habit `linear-claim.md`
+  "PR body magic words" sets for PR text, so the two never drift apart.
 - On dry-run, the same table with no outcome column, plus "nothing changed
   (dry-run)."

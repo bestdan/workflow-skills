@@ -1,3 +1,9 @@
+---
+description: Handler procedure read by its dispatching command; not run directly.
+disable-model-invocation: true
+user-invocable: false
+---
+
 # gh-issue handler — /complete-task flow
 
 Invoked from `/complete-task <identifier>` when `handler: gh-issue` is
@@ -58,7 +64,7 @@ This phase takes, in addition to the identifier:
    token turns the rest of the shell line into a comment. Then call:
 
    ```bash
-   gh issue view "<n>" --json number,title,state,stateReason,labels [--repo <repo>]
+   gh issue view "<n>" --json number,state,stateReason,labels [--repo <repo>]
    ```
 
    `labels` rides along on the same read because step 5 needs the issue's
@@ -108,10 +114,8 @@ This phase takes, in addition to the identifier:
    ```
 
    If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob
-   `**/handlers/assets/gh-issue-state.py`. The helper's `--repo` is required,
-   so when `gh-issue.repo` is unset resolve the current repo with
-   `gh repo view --json nameWithOwner --jq .nameWithOwner` rather than omitting
-   the flag.
+   `**/handlers/assets/gh-issue-state.py`. The helper's `--repo` is required:
+   `<repo>` is what `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" repo` prints (if `$CLAUDE_PLUGIN_ROOT` is unset, Glob `**/handlers/assets/task-config-resolve.py`; exit `4` → report its stderr and stop).
 
    **`--labels` is the complete managed set the closed issue should end with**,
    assembled from the labels step 2 read: keep its `prio:` and `est:` labels

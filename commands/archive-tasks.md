@@ -1,6 +1,6 @@
 ---
 description: Retire completed/canceled work items — a handler-dispatched archive/prune of terminal-state tasks past an age threshold
-allowed-tools: Bash(git *), Bash(gh *), Bash(cat *), Bash(find *), Bash(grep *), Bash(mkdir *), Bash(op *), Bash(curl *), Bash(python3 *), Glob, Grep, Read, Write, Edit, AskUserQuestion, Agent, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_issues, mcp__claude_ai_Linear__list_workflow_states, mcp__linear__list_teams, mcp__linear__list_issues, mcp__linear__list_workflow_states, mcp__claude_ai_Atlassian__getAccessibleAtlassianResources, mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql, mcp__claude_ai_Atlassian__getTransitionsForJiraIssue, mcp__claude_ai_Atlassian__transitionJiraIssue, mcp__atlassian__getAccessibleAtlassianResources, mcp__atlassian__searchJiraIssuesUsingJql, mcp__atlassian__getTransitionsForJiraIssue, mcp__atlassian__transitionJiraIssue
+allowed-tools: Bash(git *), Bash(gh *), Bash(cat *), Bash(find *), Bash(grep *), Bash(mkdir *), Bash(op *), Bash(curl *), Bash(python3 *), Glob, Grep, Read, Write, Edit, AskUserQuestion, Agent, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_issues, mcp__claude_ai_Linear__list_workflow_states, mcp__linear__list_teams, mcp__linear__list_issues, mcp__linear__list_workflow_states, mcp__claude_ai_Atlassian__getAccessibleAtlassianResources, mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql, mcp__claude_ai_Atlassian__getTransitionsForJiraIssue, mcp__claude_ai_Atlassian__transitionJiraIssue, mcp__atlassian__getAccessibleAtlassianResources, mcp__atlassian__searchJiraIssuesUsingJql, mcp__atlassian__getTransitionsForJiraIssue, mcp__atlassian__transitionJiraIssue, Bash(twg *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh")
 argument-hint: "[--older-than <N>d] [--issues <refs>] [--all] [dry-run]"
 ---
 
@@ -17,8 +17,8 @@ nothing — `linear-common.md` → `active_issue_quota` owns that figure), so a 
 terminal-state work past an age threshold.
 
 Like `/do-tasks` and `/promote-tasks`, this command is a **thin dispatcher**: it
-resolves the **handler** from `dev_docs/tasks/.task-config.yml` (absent →
-`repo-pr`) and then reads and follows `commands/handlers/<handler>-archive.md`,
+resolves the **handler** from the merged config view (§1; absent →
+`repo-pr`) and then reads and follows `${CLAUDE_PLUGIN_ROOT}/commands/handlers/<handler>-archive.md`,
 which owns the tracker-specific terminal-state query and the retire operation.
 The mechanics live in the handler files this command **references rather than
 re-specifies**, so the two cannot drift.
@@ -45,7 +45,7 @@ cause and one conditional one:
 - **Hard: the Linear MCP exposes no archive mutation.** The read side is fully
   available, but there is no `issueArchive` (or delete) MCP call at all, so
   retiring goes through the GraphQL backstop —
-  `commands/handlers/assets/linear-archive.py`.
+  `${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-archive.py`.
 - **Conditional: that backstop needs an API key in its environment.** How
   the key gets there is **not** this command's business — it is the two-ladder
   contract in `dev_docs/auth_key_access.md`, applied by `linear-common.md` →
@@ -91,7 +91,7 @@ includes `Bash(op *)`). And it is not "you must use 1Password" — `op` is the
 default resolver, not the only one, and a plaintext or exported key needs no
 resolver at all. Take the mechanism from `auth_key_access.md`, never from this
 section. See "Run it without an agent — the shipped script" in
-`commands/handlers/linear-archive.md` for the invocation, and §3 below for
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-archive.md` for the invocation, and §3 below for
 scheduling it on a cadence.
 
 The other handlers are unaffected: `repo-pr` archives by moving files, and
@@ -138,8 +138,9 @@ typed. Go straight to the handler with those refs.
 Otherwise resolve the effective threshold in this order:
 
 1. **`--older-than <N>d`** from `$ARGUMENTS`, if present.
-2. else the **`archive_after`** key (days) from `dev_docs/tasks/.task-config.yml`
-   (top-level, the same level as `wip_limit`).
+2. else the top-level **`archive_after`** key (days) from the merged config
+   view: `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" get --key archive_after`
+   prints it (exit `1` → unset; exit `4` → relay its stderr and stop).
 3. else **no threshold** → **refuse to mutate.** Without a cutoff there is no
    candidate list to compute, so **stop** and explain: "No archive threshold set.
    Pass `--older-than <N>d`, or set `archive_after: <N>` in
@@ -154,35 +155,15 @@ there.
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb archive
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
-
-- File absent, or `handler: repo-pr` → read and follow
-  **`commands/handlers/repo-pr-archive.md`** (move stale `done` task files to an
-  archive dir).
-- `handler: linear` → read and follow **`commands/handlers/linear-archive.md`**
-  (native auto-archive guidance + the GraphQL `issueArchive` backstop; uses
-  `commands/handlers/linear-common.md` for preflight/state-type mapping).
-- `handler: gh-issue` → read and follow
-  **`commands/handlers/gh-issue-archive.md`** (close/label stale completed
-  issues; hygiene-only, GitHub has no cap).
-- `handler: jira` → read and follow **`commands/handlers/jira-archive.md`**
-  (transition terminal issues to an archived status where one exists; default to
-  a documented no-op otherwise).
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
-
-If the relative path doesn't resolve, find the handler file with **Glob**
-(`**/commands/handlers/<handler>-archive.md`) and Read the result. Pass the
-resolved threshold — **or the `--issues` refs** — and the `--all` and `dry-run`
-flags through.
+Read and follow the `read:` file, passing the resolved threshold — **or the
+`--issues` refs** — and the `--all` and `dry-run` flags through. Exit `3` or
+`4` → relay its stderr and stop.
 
 ## 2. Report
 
@@ -212,6 +193,6 @@ the cap. Two ways, neither handler-specific:
 For the **Linear** GraphQL backstop specifically, the retire step needs only a
 personal API key, so it can alternatively run as a standalone scheduled job (a
 GitHub Action or cron) **independent of an agent session** — see the "Run it
-without an agent" note in `commands/handlers/linear-archive.md`. Keep the
+without an agent" note in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-archive.md`. Keep the
 scheduling decision here; the handler files own only the per-tracker retire
 mechanics.

@@ -20,7 +20,10 @@
     "scripts/local-review/**",
     ".worktrees/**",
     ".claude/**",
-    "dev_docs/.handoffs/**"
+    ".mcp.json",
+    "dev_docs/.handoffs/**",
+    "scripts/task-dashboard/fixtures/epic_graph/**",
+    "**/.mypy_cache"
   ],
   "plugins": [
     "https://plugins.dprint.dev/typescript-0.96.0.wasm",

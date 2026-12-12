@@ -10,7 +10,7 @@
 # a type checker whose diagnostics move between releases turns a green gate
 # red on a day nobody touched the code.
 #
-# FOUR TIERS, split by WHO RUNS THE FILE — a file's tier follows the interpreter
+# FIVE TIERS, split by WHO RUNS THE FILE — a file's tier follows the interpreter
 # it must survive, not the directory it sits in. Two files under scripts/ are
 # consumer code; see the comments on the arrays below.
 #
@@ -20,6 +20,13 @@
 #             --python-version 3.9; that pin is the point.
 #   dev       Only this repo's contributors and CI run these. Pinned to 3.11
 #             rather than left to whatever interpreter uvx resolved.
+#   uv-runtime  scripts/task-dashboard/*.py — runtime code run on the user's
+#             machine through `uv run --no-project --python ">=3.11"`, so the
+#             floor is 3.11, not the 3.9 macOS ships; uv may run a newer
+#             interpreter, and the tier checks against the floor. Distinct
+#             from `dev`, which only contributors and CI run. A tier of its own
+#             was chosen over widening `dev`: the executor differs, and a later
+#             change to either floor should not have to untangle the two.
 #   tests     scripts/test_*.py, with --disable-error-code=attr-defined and
 #             nothing else disabled — they stub seams on importlib-loaded
 #             modules, which mypy sees only as ModuleType.
@@ -29,7 +36,7 @@
 # BODY at all — which is how the tier covering every consumer-executed file came
 # to be checking nothing.
 #
-# All four tiers always run and the exit code is their OR, so one failing never
+# All five tiers always run and the exit code is their OR, so one failing never
 # hides another's findings. scripts/tier-coverage.py holds the arrays below to a
 # partition of every .py file, EXCLUDED_FROM_TYPECHECK included.
 #
@@ -69,24 +76,104 @@ STRICT_FILES=(scripts/research-spike.py)
 # (legal 3.9 SYNTAX, TypeError at 3.9 RUNTIME) and `X | Y` annotations without
 # `from __future__ import annotations`. Raise this number only by deciding to
 # drop support, never to make a diagnostic go away.
-# Membership is decided by WHO EXECUTES THE FILE, not by where it sits. Five of
+# Membership is decided by WHO EXECUTES THE FILE, not by where it sits. Thirteen of
 # these live under scripts/ and are still consumer code: server.py is launched
 # as bare `python3` by skills/local-review/SKILL.md and README.md,
 # coreview-rule-drift.py is invoked through ${CLAUDE_PLUGIN_ROOT} by
 # skills/co-review/SKILL.md and commands/doctor.md, diff-anchor-check.py is
 # invoked the same way by skills/co-review/SKILL.md step 12,
-# grok-telemetry-gate.py the same way by skills/co-review/reviewers/grok.md,
-# and worktree-teardown-reminder.py and guard-foreign-worktree.py are run by
-# the harness itself — hooks/hooks.json registers them on PostToolUse and
-# PreToolUse, so they execute on every installed machine.
+# coreview-reviewer-gate.py the same way by skills/co-review/SKILL.md step 5,
+# and grok-telemetry-gate.py, which that script runs for the grok gate,
+# co-review-record.py is the reviewer-ledger write /co-review will invoke the
+# same way once #709 wires it in, coreview-input-lock.py the same way by
+# skills/co-review/SKILL.md and its agy/devin/grok reviewer files,
+# co-review-ledger-sync.py the same way by commands/co-review-stats.md and
+# commands/doctor.md, co-review-stamp.py the same way by
+# skills/co-review/references/stamping.md, co-review-status.py the same way by
+# skills/co-review/references/status.md, co-review-carry.py the same way by
+# the same file, co-review-route.py the same way by
+# skills/co-review/references/routes.md, co-review-trial.py, the
+# repo-access trial's entry point, the same way by
+# skills/co-review/SKILL.md once #1768 wires it in (with the
+# launcher, grade.py, arms.py, accounting.py and driver.py it loads),
+# co-review-stats.py loads co-review-trial/analysis.py, the trial's
+# statistics, co-review-trial/records.py, its per-pair records, and
+# co-review-trial/waits.py, its wait replay, co-review-trial/costs.py, its
+# cost outcomes, co-review-trial/sensitivity.py, its secondary outcomes
+# and robustness checks, and co-review-trial/descriptive.py, its grader noise
+# and overlap of high findings, the same way,
+# co-review-trial-verify.py, its CLI verification harness, which the owner
+# runs as bare python3 on each host, co-review-snapshot.py, the trial's
+# frozen reviewed input, the same way once #1768 wires it in,
+# co-review-snapshot-reader.py, the only file tool a trial reviewer gets, by
+# the trial launcher (#1760) and, through the MCP config it writes, by codex,
+# final-head-check.py, which loads co-review-evidence.py, the same way by
+# skills/deliver-task/SKILL.md step 7,
+# pr-complexity.py the same way by
+# skills/co-review/references/complexity.md, coreview-reviewer-diff.py, which
+# loads pr-complexity.py, the same way by skills/co-review/SKILL.md step 5,
+# land-pr.py, the lander, which runs
+# from the installed plugin, and merge-tier.py and co-review-evidence.py, which
+# it loads from there, merge-audit.py, the weekly audit, and review-queue.py,
+# the owner's queue, and revert-landing.py, which /revert-landing runs,
+# all load land-pr.py the same way, tier-forecast.py,
+# which /promote-tasks runs from the installed plugin and which loads
+# merge-tier.py from there,
+# and worktree-teardown-reminder.py, guard-foreign-worktree.py,
+# guard-pinned-branch.py and guard-enter-by-path.py are run by the harness
+# itself — hooks/hooks.json registers them on PostToolUse and PreToolUse, so
+# they execute on every installed machine. bash_command.py is the parser the
+# two Bash guards import, so it runs wherever they do.
 CONSUMER_FILES=(
   commands/handlers/assets/*.py
   scripts/local-review/server.py
   scripts/coreview-rule-drift.py
   scripts/diff-anchor-check.py
   scripts/grok-telemetry-gate.py
+  scripts/coreview-reviewer-gate.py
+  scripts/co-review-record.py
+  scripts/co-review-names.py
+  scripts/co-review-stamp.py
+  scripts/co-review-evidence.py
+  scripts/co-review-status.py
+  scripts/co-review-carry.py
+  scripts/final-head-check.py
+  scripts/co-review-trial.py
+  scripts/co-review-trial-verify.py
+  scripts/co-review-trial/store.py
+  scripts/co-review-trial/launcher.py
+  scripts/co-review-trial/grade.py
+  scripts/co-review-trial/arms.py
+  scripts/co-review-trial/accounting.py
+  scripts/co-review-trial/driver.py
+  scripts/co-review-trial/analysis.py
+  scripts/co-review-trial/records.py
+  scripts/co-review-trial/waits.py
+  scripts/co-review-trial/costs.py
+  scripts/co-review-trial/sensitivity.py
+  scripts/co-review-trial/descriptive.py
+  scripts/co-review-snapshot.py
+  scripts/co-review-snapshot-reader.py
+  scripts/co-review-route.py
+  scripts/agent_host.py
+  scripts/agent_host_t3.py
+  scripts/pr-complexity.py
+  scripts/coreview-reviewer-diff.py
+  scripts/merge-tier.py
+  scripts/land-pr.py
+  scripts/merge-audit.py
+  scripts/review-queue.py
+  scripts/revert-landing.py
+  scripts/tier-forecast.py
+  scripts/coreview-input-lock.py
+  scripts/co-review-stats.py
+  scripts/co-review-ledger-sync.py
   scripts/worktree-teardown-reminder.py
   scripts/guard-foreign-worktree.py
+  scripts/guard-pinned-branch.py
+  scripts/guard-enter-by-path.py
+  scripts/session-state-hook.py
+  scripts/bash_command.py
 )
 CONSUMER_PYTHON=3.9
 
@@ -96,8 +183,13 @@ CONSUMER_PYTHON=3.9
 # default, which would follow whatever interpreter uvx happened to resolve and
 # make diagnostics differ between a laptop and CI.
 DEV_FILES=(
+  evals/ablation/ablate.py
   scripts/build-copilot-instructions.py
   scripts/bump-version.py
+  scripts/check-cache.py
+  scripts/check-prose-refs.py
+  scripts/check-select.py
+  scripts/check-timings.py
   scripts/eval-triage.py
   scripts/plan-graph.py
   scripts/task-scan.py
@@ -105,6 +197,12 @@ DEV_FILES=(
   scripts/validate.py
 )
 DEV_PYTHON=3.11
+
+# Runtime code that ships to users but runs under uv's >=3.11, not bare python3.
+# See the uv-runtime entry in the header. Pinned to the floor the run command
+# accepts, so code that passes is valid on the oldest interpreter a user can get.
+UV_RUNTIME_FILES=(scripts/task-dashboard/*.py)
+UV_RUNTIME_PYTHON=3.11
 
 # Globbed rather than listed: a new scripts/test_*.py is covered the day it
 # lands. Being absent from a hand-maintained list is precisely why none of these
@@ -152,6 +250,13 @@ uvx --with "$STUBS" "mypy@${MYPY_VERSION}" --check-untyped-defs \
 echo "→ mypy --check-untyped-defs (py${DEV_PYTHON}): ${DEV_FILES[*]}"
 uvx --with "$STUBS" "mypy@${MYPY_VERSION}" --check-untyped-defs \
   --python-version "$DEV_PYTHON" "${DEV_FILES[@]}" || rc=1
+
+# MYPYPATH: dashboard.py imports its siblings (`import db`) through a runtime
+# sys.path insert, because the hyphenated directory is not a package. mypy
+# cannot see that, so it is given the directory as a search root instead.
+echo "→ mypy --check-untyped-defs (py${UV_RUNTIME_PYTHON}, uv-runtime): ${UV_RUNTIME_FILES[*]}"
+MYPYPATH=scripts/task-dashboard uvx --with "$STUBS" "mypy@${MYPY_VERSION}" --check-untyped-defs \
+  --python-version "$UV_RUNTIME_PYTHON" "${UV_RUNTIME_FILES[@]}" || rc=1
 
 # attr-defined is disabled here and nowhere else. These files stub seams on
 # modules loaded through importlib (`rollups.run_gh = fake`), which mypy sees

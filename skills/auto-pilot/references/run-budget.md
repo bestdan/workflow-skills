@@ -155,7 +155,7 @@ When the proxy crosses its near-cap threshold, or the error backstop fires:
 2. A relaunch past `paused_until` starts a **fresh** process. Per
    [`launch-runtime.md`](launch-runtime.md) "Spawn mechanics" ("Relaunchable,
    not one-shot"), a relaunchable supervisor (macOS `launchd` timer/`KeepAlive`,
-   Linux `systemd` timer/`at`) wakes the job past the reset rather than the
+   Linux `systemd-run --user` timer) wakes the job past the reset rather than the
    process itself sleeping through it.
 3. **Guard the wake.** Before resuming work, re-check the current time
    against the recorded `--until` deadline (don't wake at 6:00 into a 6:05
@@ -190,7 +190,7 @@ on the run-state branch — a minimal marker (reason, timestamp, `attempt`, and 
 `resume_at` it computes mechanically: the error's `retry-after` if present, else
 the top of the next window) — and reschedules. The relaunched fresh process reads
 that marker first, treats the last in-flight task as dirty and reconciles it
-(that reconciliation is `--resume`'s job — PRE-465), then clears the marker and
+(that reconciliation is `--resume`'s job), then clears the marker and
 continues. This is why "the branch is the only memory" still holds under a
 rate-limit: the agent is simply **not its only writer**.
 
@@ -202,7 +202,7 @@ exponentially keyed on the marker's `attempt` (e.g. 30 min → 1 h → 2 h, capp
 rate-limit reason, and surfaces the alarm in `REPORT.md` — the same stalled-run
 terminal the circuit breaker reaches, arrived at from the resource side.
 
-## A third terminal kind — the supervisor halt (finding #22)
+## A third terminal kind — the supervisor halt
 
 The two pause kinds above are not the whole story: both assume the failure is
 **retryable** — waiting (or a token bucket resetting) fixes it. An expired
@@ -234,7 +234,7 @@ generated launch script after every wake):
   without a string match, N consecutive supervisor wakes (default 3) that
   exit non-zero with **no run-state commit** between them (the run-state
   branch's HEAD hasn't moved) halt too. This is the general backstop that
-  would have caught #22 even if its 401 text had never matched — the run
+  catches a dead-credential loop even when its 401 text never matches — the run
   making no forward progress is the actual signal, the 401 string is just the
   fast path to the same conclusion. A wake that lands while RUN.md's own
   `status:` is `paused` **AND `paused_until` is parseable and still live**
@@ -272,11 +272,16 @@ as exempt:
   `now - exempt_since` exceeds the cap, regardless of what RUN.md claims.
 - Not exempt → clear `exempt_since` (the streak ends).
 
-The ledger lives in `supervisor-state`, a file the rendered sandbox profile
-denies the **jailed agent** write access to (`render-profile --workdir` emits
-the deny; see [`launch-runtime.md`](launch-runtime.md) §3 for the mechanism —
-the same last-match-wins trick that keeps a credential file read-only inside
-its writable state dir). That is what makes the cap a real authority rather
+The ledger lives in `supervisor-state`, **outside the run worktree**, at
+`${AUTO_PILOT_STATE_HOME:-${XDG_STATE_HOME:-~/.local/state}/auto-pilot}/<label>/<worktree key>/supervisor-state`.
+The worktree key is the `cksum` of the run worktree path as `write-launch` was
+given it, so a resume keeps its ledger and a fresh run that reuses a label
+starts clean (`_supervisor_state_path` in `scripts/spawn-orchestrator.sh`). The
+generated wrapper exports the resolved root as `AUTO_PILOT_STATE_HOME`, so every
+wake finds the same file. It is a supervisor-owned directory that no jail
+profile grants. Its location, not a deny rule, keeps the
+**jailed agent** out, because Landlock (the Linux jail) cannot deny one file
+inside a writable grant. That is what makes the cap a real authority rather
 than one more agent-writable file: the agent can rewrite `RUN.md` however it
 likes, but it cannot touch the file the cap is measured against, and it cannot
 disable the check by closing the gate — `supervisor-scan` runs whether the
@@ -324,7 +329,7 @@ the diagnosis is the instruction the operator acts on.
   still matches; the no-progress guard remains the catch-all for anything the
   string match misses.
 
-## The alarm — a halted or stalled run must tell a human (finding #22)
+## The alarm — a halted or stalled run must tell a human
 
 Every bound on this page ends the same way: a terminal state, written to
 `REPORT.md`. That is **half a promise**. An unattended run is _defined_ by

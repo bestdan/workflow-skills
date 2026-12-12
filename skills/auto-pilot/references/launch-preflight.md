@@ -16,22 +16,50 @@ with no human attached gets caught at launch.
 
 Create the dedicated run **worktree** and the **run-state branch**
 `auto-pilot/<run_id>` (branch convention:
-[`run-state.md`](run-state.md) "Run-state branch").
+[`run-state.md`](run-state.md) "Run-state branch") with one call, on both OSes:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/spawn-orchestrator.sh" run-clone --repo <main checkout> \
+  --run-root <run root> --run-id <run_id> --base <base branch>
+```
+
+It makes the run's own git repo, a bare clone, inside `<run root>`, which must
+sit outside every checkout. It then adds the run worktree from that clone and
+prints both paths (`RUN_WORKTREE <path>`). The jail writes that repo and never
+the main checkout's `.git`; the layout, and how to recover a run's branch from
+the main checkout, are in [`launch-runtime.md`](launch-runtime.md) §1 "The
+run's own git repo". Only `<base branch>` is cloned, so the plan must be
+committed there, not on another local branch. Bring the main checkout's
+`<base branch>` up to date first (`git pull --ff-only`): the clone copies it as
+it stands, and step 2's freshness check reads the clone's copy.
 Confirm the plan / task instructions are **committed and present in the
 worktree** — an **untracked plan is a launch blocker**, since a plan that
 lives only in an uncommitted file never reaches the detached orchestrator. If
 the source is a plan directory, the plan files must be committed on the
 branch the run builds from; if Linear, the project must resolve and be
-reachable. Fail here with the specific missing artifact, not a generic error.
+reachable; if gh-issue, the milestone must resolve to one open milestone on
+`gh-issue.repo` (a title to its number), or every queried label must exist
+there, matched exactly against
+`gh label list --repo <repo> --limit 1000 --json name --jq '.[].name'` (the
+default page is 30 labels, which a provisioned repo can exceed). Fail here with the specific missing artifact, not a generic error.
 
 ## Step 2 — Non-interactive auth probes (BLOCKS LAUNCH)
 
-Run `"${CLAUDE_PLUGIN_ROOT}/scripts/preflight.sh" --source <plan|linear> --base <base branch> --run-root <the step-1 worktree>` first
+Run `"${CLAUDE_PLUGIN_ROOT}/scripts/preflight.sh" --source <plan|linear|gh-issue> --base <base branch> --run-root <the step-1 worktree>` first
 — the read-only pre-flight helper this step extracts to. Its `PREFLIGHT …`
 output and `PREFLIGHT VERDICT: go` / `no-go — <reason>` line cover the binary
 fingerprint / environment class, coder availability, base freshness, the
-resolved PATH/exec dirs, the add-task host, the confinement smoke, and the
-consent-gate probe (below). A
+resolved PATH/exec dirs, the add-task host, the launcher, the confinement
+smoke, and the consent-gate probe (below). A host with no supported launcher is
+a `no-go`: the smoke and consent probes there log skips, but a skipped probe is
+not a launch that can happen. On Linux the launcher check is the pinned nono
+(`scripts/nono-install.sh check`: checksum, version, Landlock ABI 4+), and the
+smoke is `scripts/smoke-nono.sh`, one `PREFLIGHT SMOKE_<CHECK>` line per
+assertion. Pass the token command the launch will use as `--claude-token-cmd`,
+so the smoke proves the credential file stays outside the jail. The Linux
+launcher also needs `systemd-run`, a reachable systemd user manager, and
+`Linger=yes`. On both OSes the run worktree must come from `run-clone` (step 1;
+`PREFLIGHT RUN_CLONE`), because the jail writes only the run's own git repo. A
 `no-go` **BLOCKS LAUNCH** with the reason it names; treat its output as the
 source of truth rather than re-deriving these facts by hand.
 
@@ -56,8 +84,13 @@ authenticates through CLIs, `claude-web` through **MCP**. Probe whichever applie
 
 - **GitHub** — `local-full`: `gh auth status` (PRs + git push). `claude-web`:
   confirm the **GitHub MCP** is connected (no `gh` CLI exists there).
+- **gh-issue** (gh-issue source) — `local-full` only: the GitHub probe above
+  (`gh auth status`) is the whole credential check, because every adapter verb is
+  a `gh` call or a script that runs one, so there is no second token to resolve.
+  `claude-web` has no `gh` CLI, so a gh-issue source there **BLOCKS LAUNCH**,
+  naming the missing `gh`.
 - **Linear** (linear source) — `local-full`: confirm the API key resolves with
-  `python3 commands/handlers/assets/_secret_resolve.py --probe LINEAR_API_KEY`,
+  `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/_secret_resolve.py" --probe LINEAR_API_KEY`,
   which honors the configured resolver and never prints the key (contract:
   `dev_docs/auth_key_access.md`). An auto-pilot run is **unattended**, so the
   resolver must be one that works without a UI — `op` with an authorized session
@@ -163,18 +196,29 @@ task's `/deliver-task` verifies the same way.
 Because the orchestrator runs **jailed** and `verify_command` can't pass
 inside the jail (execve-deny, exit 126), install the **verify broker** here
 so verify runs **outside** the jail: `"${CLAUDE_PLUGIN_ROOT}/scripts/spawn-orchestrator.sh"
-write-verify-broker` registers a second, un-jailed launchd job that runs the
+write-verify-broker` registers a second, un-jailed job (launchd on macOS) that runs the
 **pinned** `verify_command` in a run-root-confined worktree, and each task's
 verify becomes a `verify-request` → `verify-await` handshake
-([`launch-runtime.md`](launch-runtime.md) §5). Tear
-the broker job down alongside the orchestrator supervisor at loop
-termination.
+([`launch-runtime.md`](launch-runtime.md) §5). On Linux, pass the run's
+nono profile as `--nono-profile` and start the broker with `detach --label
+<broker label> --script <broker script>`. Pass the broker's label to the
+orchestrator's `launch` as `--broker-label`: every supervisor teardown then
+stops the broker too.
 
 ## Step 6 — Materialize the task graph into run state
 
 Run the adapter's `list_ready` and `dependency_graph`
 ([`adapters.md`](adapters.md)) to build the run's task
-graph and its blocker edges. Write `.auto-pilot/RUN.md` — front matter
+graph and its blocker edges. Print the candidate count and the task ids
+`list_ready` returned (for gh-issue, the issue numbers) before writing
+anything, so a source broader than intended — a loose label query — is
+visible while the human can still abort. On a gh-issue source, also run
+`gh-issue-claim.py stale-claims` as a dry run, the same call `/doctor` makes
+(`commands/doctor.md`, "Stale gh-issue claims"), and **warn, never block**, on
+any `dead` line: a dead claim is outside the run's candidates, so it costs the
+run nothing, but a crash in this run would add another dead claim, and
+`/sweep-stale-claims --apply` clears them. Exit `4` means the sweep could not
+read GitHub: say the stale-claims check did not run, and still do not block. Write `.auto-pilot/RUN.md` — front matter
 (`run_id`, `work_source`, `base_branch`, `verify_command`/`exercise_path` from
 step 5, `min_task_budget` from step 3) plus the per-task table, in the exact
 format defined in
@@ -218,18 +262,22 @@ the require/prefer bit on the task route.
 Per [`launch-runtime.md`](launch-runtime.md):
 
 1. Write the self-contained **launch script** — env, the sandbox wrapper (the
-   two-layer profile: seatbelt/bwrap for filesystem+process, the harness network
+   two-layer profile: seatbelt/nono for filesystem+process, the harness network
    allowlist narrowed to this run's tools for host egress), and log redirection
    to `.auto-pilot/orchestrator.log`. The egress allowlist also gets the
    pre-flight's resolved `/add-task` destination host via `render-settings
    --add-task-host`, so the run's own settings never deny its own follow-up
-   filing regardless of work source.
+   filing regardless of work source. Grant the run root `--rw`, which covers
+   the run clone, the run worktree and `workers/`. On Linux, also render the
+   nono profile with `--git-worktree <run worktree>`, and write it and the
+   launch script outside every write grant (`write-launch` refuses otherwise):
+   see [`launch-runtime.md`](launch-runtime.md) "Linux: the nono profile".
 2. Run the **auth smoke test through that exact sandbox wrapper + env** (not
    bare) — a failure here is a launch blocker (ties to step 2). Machine-stays-
    awake was already confirmed in the pre-flight (step 2).
 3. **Detach** via the OS-appropriate primitive (`launchd`/`launchctl` on macOS,
-   `setsid` on Linux) so the orchestrator outlives this session; record its
-   **PID + process start-time + `--until` deadline** on the run-state branch for
+   a `systemd-run --user` timer on Linux) so the orchestrator outlives this
+   session; record its **PID + process start-time + `--until` deadline** on the run-state branch for
    later stale-run detection (the start-time guards against a recycled PID being
    mistaken for a live run).
 4. Print **where state lives** — the run-state branch name, the `.auto-pilot/`

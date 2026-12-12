@@ -11,10 +11,9 @@ and rationale only — the ordered launch steps live in
 **Decision.** The launch phase writes a self-contained **launch script** (env +
 sandbox wrapper + log redirection) and starts it **detached** — a background
 `claude -p` process fully off the controlling TTY, not an in-session Agent/Task.
-The detach primitive is **OS-specific**: on **macOS** use `launchd`/`launchctl`
-(or a small daemonizing wrapper) — `setsid` is not shipped and `nohup &` detaches
-from the terminal but does **not** create a new session; on **Linux** `setsid`
-is the primitive. The launch step picks the right one for the host.
+The detach primitive is **OS-specific**: on **macOS** a `launchd` job loaded with
+`launchctl`; on **Linux** a transient `systemd-run --user` timer + service pair.
+`spawn-orchestrator.sh launch` picks the one for the host.
 
 **Rejected alternative.** A backgrounded Agent/Task spawned from the interactive
 launch session.
@@ -33,22 +32,31 @@ primitive must itself be relaunchable:
   sentinel file, never by comparing `paused_until` directly. Load it with
   `launchctl bootstrap` (the modern replacement for the deprecated
   `launchctl submit`).
-- **Linux** — the `setsid` spawn needs a companion wake: a `systemd` timer, or a
-  single `at` job scheduled for `paused_until`.
+- **Linux** — `systemd-run --user --unit=<label> --on-active=0
+  --on-unit-inactive=<interval>s`, a transient timer + service pair in the user
+  manager, with no unit file written. The first wake fires at once; each
+  later one fires `<interval>` after the previous wake **ended**, so a long wake
+  is never overlapped, as with launchd. `CollectMode=inactive-or-failed` unloads
+  the service once the timer is stopped, even after a failed last wake. The
+  user manager outlives logout only with `Linger=yes`, which pre-flight checks.
+  `at` is not used: a one-shot job cannot carry the recurring relaunch the exit
+  contract relies on.
 
 A **recurring** supervisor (the `launchd`/`systemd` timer) must be **torn down
-whenever the run loop terminates** (`launchctl bootout` / disable the timer) so
-no run is re-woken by a timer — this fires on **both** loop-termination branches:
+whenever the run loop terminates** (`launchctl bootout` / `systemctl --user stop
+<label>.timer <label>.service`) so no run is re-woken by a timer — this fires on
+**both** loop-termination branches:
 the clean end-of-run (`status: done`, no ready tasks or a budget hard-stop) **and**
 the pre-dispatch deadline-guard stop (`status: paused` with ready tasks left).
 The `paused` deadline-stop still tears the supervisor down because it must not be
 timer-woken past its `--until`; it resumes only by an explicit `--resume` (which
 re-spawns a supervisor), never by the recurring timer. The run loop's termination
 step does this ([`../SKILL.md`](../SKILL.md) "Run phase (unattended)", "Loop
-termination"). A
-**one-shot** `at` job fired once at `paused_until` is self-terminating and needs no
-teardown. If a relaunchable supervisor genuinely isn't available in an environment,
-the documented fallback is a bounded in-process sleep guarded by `--until` — stated
+termination"). On Linux the teardown stops the timer first, then the service,
+but only from outside it. A wake that stops its own service is killed at once
+(measured on systemd 255), before the rest of its teardown runs; from inside,
+the wake simply exits. If a relaunchable supervisor genuinely isn't available in
+an environment, the documented fallback is a bounded in-process sleep guarded by `--until` — stated
 here as the **fallback**, not the default.
 
 This same supervisor is also where the **rate-limit backstop** lives: with no model
@@ -57,7 +65,7 @@ and records a supervisor-written pause marker before rescheduling — because a
 rate-limited agent can't run its own pause bookkeeping (see
 [`run-budget.md`](run-budget.md) "Rate-window check" and "Two pause kinds").
 
-**The generated launch script does not `exec` into `claude` (finding #22).**
+**The generated launch script does not `exec` into `claude`.**
 An earlier version did — `exec sandbox-exec -f <profile> claude -p …`, so the
 launchd-tracked PID was `claude` itself, never a wrapper shell. That leaves
 no way for the supervisor to see the exit: `exec` replaces the process, so
@@ -109,10 +117,9 @@ general backstop that catches the same class of stall even without a string
 match, while never firing across a legitimate `paused_until` wait (a paused
 wake is expected to make no progress). Full mechanics in
 [`run-budget.md`](run-budget.md) "A third terminal kind — the supervisor
-halt (finding #22)".
+halt".
 
-**The wrapper gates the relaunch BEFORE invoking `claude` at all (finding
-#19).** `StartInterval` wakes every 5 minutes regardless of run state, so a
+**The wrapper gates the relaunch BEFORE invoking `claude` at all.** `StartInterval` wakes every 5 minutes regardless of run state, so a
 run sitting through a `paused_until` pause used to boot a full agent on every
 wake just to re-read `RUN.md` and conclude "not yet time" — a model call
 spent at the exact moment a pause exists because tokens are scarce.
@@ -163,7 +170,7 @@ prompts, but the jail — not a human — is what bounds it. Enforcement is **tw
 layers**, because no single one covers everything:
 
 - **Filesystem + process scope** → the OS sandbox (`sandbox-exec` seatbelt
-  profile on macOS / bwrap on Linux). This is what confines writes and gates
+  profile on macOS / nono on Linux). This is what confines writes and gates
   `exec`. Seatbelt does **not** filter network by hostname (it only gates
   network by class/socket), so it is **not** the layer that enforces the egress
   allowlist below.
@@ -178,10 +185,9 @@ Four dimensions across those two layers.
 
 | Scope                                                                                 | Access                 |
 | ------------------------------------------------------------------------------------- | ---------------------- |
-| The run worktree (`.claude/worktrees/<run>/`) and its run-state branch checkout       | **read-write**         |
-| Worker worktrees the orchestrator creates for `/deliver-task` workers                 | **read-write**         |
+| The run root: the run's own git repo, the run worktree, and `workers/` (below)        | **read-write**         |
 | `$TMPDIR` / the scratchpad dir                                                        | **read-write**         |
-| The rest of the repo and other worktrees                                              | **read-only**          |
+| The main checkout and its other worktrees                                             | **read-only**          |
 | Credential stores (`~/.claude`, `~/.config/gh`, `~/.config/op`, coder-CLI cred files) | **read-only** (see §3) |
 | Everything else (system, other home dirs)                                             | **no access**          |
 
@@ -189,15 +195,62 @@ Writes are worktree-confined by construction: bookkeeping lands on the run-state
 branch, task code on task branches, worker edits in their own worktrees — the
 seams [`run-state.md`](run-state.md) already relies on.
 
+**The run's own git repo.** A jailed run never writes the main
+checkout's `.git`. `spawn-orchestrator.sh run-clone` lays out the run root, the
+same way on both OSes:
+
+| Path                     | What it is                                                                |
+| ------------------------ | ------------------------------------------------------------------------- |
+| `<run root>/<repo>.git`  | a bare clone of the main checkout's base branch; `origin` is its `origin` |
+| `<run root>/<run_id>/`   | the run worktree, on `auto-pilot/<run_id>`                                |
+| `<run root>/workers/<w>` | the worker worktrees `/deliver-task` adds and removes                     |
+
+The launch grants the run root read-write, so a commit, `git worktree add` and
+`remove`, and `git branch -D` all work in the jail, and the main checkout's
+`hooks/` and `config` stay out of reach. The clone's objects are copied, not
+hardlinked: a hardlinked object file is also the main checkout's file, and the
+jail can rewrite a file it reaches. The copy costs the repo's object size once
+per run. Put the run root outside every checkout (`run-clone` refuses one inside
+any checkout of the repo, linked worktrees included). Pre-flight blocks a run
+worktree that is not from `run-clone` on both OSes (`PREFLIGHT RUN_CLONE`), and
+on Linux `render-nono-profile --git-worktree` refuses one at launch as well.
+Measured on the Mac test host: under Seatbelt, a linked worktree of the main
+checkout cannot commit at all, because its index sits in the main checkout's
+`.git`. The run clone commits, adds and removes worker worktrees, and deletes
+branches with only `--rw <run root>`.
+
+**Recovering a run's branch from the main checkout.** Run branches live only in
+the clone and on `origin`, so the main checkout does not see them until it
+fetches. A branch the run pushed comes from `origin` as usual. A branch with
+commits the run never pushed comes from the clone. From the main checkout, run
+`git fetch <run root>/<repo>.git <branch>:<branch>`, then open a worktree on
+that branch. To resume the run itself, use `--resume` in the run worktree,
+which is already in place. Removing the run root removes all of the run's git
+state. The main checkout holds no entry for any of it, so nothing is left
+behind to prune.
+
 **The harness's own runtime surface is part of the required write surface —
 and the jail is _broken_ without it.** Three paths, each with its own failure
-mode if denied (finding #20 / task 12):
+mode if denied:
 
-| Path                              | What it is                                                           | Denied ⇒                                                                                 |
-| --------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `$TMPDIR/srt-mux-*.sock`          | the unix socket the harness's **own inner sandbox** binds/listens on | inner sandbox **silently disables itself** — the two-layer posture degrades to one layer |
-| `/tmp/claude-<N>/…` + `-cwd` file | its per-project/per-session scratch + cwd **tree**, and the cwd file | the Bash tool **EPERMs before running anything** — every call reports exit 1             |
-| `~/.claude/session-env/<session>` | the per-session env dir it `mkdir`s on startup                       | same — the Bash tool never executes the command at all                                   |
+| Path                              | What it is                                                                                          | Denied ⇒                                                                                 |
+| --------------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `$TMPDIR/srt-mux-*.sock`          | the unix socket the harness's **own inner sandbox** binds/listens on <!-- temp-path-lint: allow --> | inner sandbox **silently disables itself** — the two-layer posture degrades to one layer |
+| `/tmp/claude-<N>/…` + `-cwd` file | its per-project/per-session scratch + cwd **tree**, and the cwd file                                | the Bash tool **EPERMs before running anything** — every call reports exit 1             |
+| `~/.claude/session-env/<session>` | the per-session env dir it `mkdir`s on startup                                                      | same — the Bash tool never executes the command at all                                   |
+
+A fourth grant is not the harness's own but every shell's: **here-document
+temp files**. `/bin/bash` 3.2 writes a here-doc or here-string to
+`/var/tmp/sh-thd-<n>` and zsh to `/tmp/zsh<random>`, and both ignore `TMPDIR`.
+Denied, every `<<` and `<<<` in the jail fails with `cannot create temp file
+for here document`, which is how the `WorktreeCreate` hook failed in-jail.
+`render-profile` grants those names only, plus the root-owned `/var/tmp`
+directory itself as a literal, because bash checks `access(W_OK)` on it before
+writing. No other file in `/var/tmp`, and no `/tmp` file outside these names
+and the harness grants above, is writable. Because the grant matches by name,
+a jailed process could also write a same-uid un-jailed shell's here-doc file
+during its brief write-then-reopen window; that is an accepted relaxation (see
+`emit_harness_runtime` in `scripts/spawn-orchestrator.sh`).
 
 The middle and last rows are the ones that **poison verification**: the Bash
 tool dies on its own `mkdir` _before_ the command ever runs, so **every Bash
@@ -270,6 +323,89 @@ in non-writable system dirs and RW scopes are never exec-allowed, so an attacker
 can't stage a replacement — the deny is complete for these vectors. So while the
 exec wall is deliberately coarse for _confidentiality_, it is not a hole in
 _integrity_: the jail still can't spawn an unconfined process.
+
+**The plugin cache is exec-allowed and write-denied.** Every plugin script is
+entered by direct exec: co-review's pre-flights, `reach-pr-branch.sh` calling its
+helpers, the worktree hooks. The cache (`~/.claude/plugins/cache`) sits under
+`~/.claude`, a write-granted state dir (§3), and no write scope is ever
+exec-allowed. Without a grant, every plugin script is execve-denied in-jail, and
+co-review's working-directory pre-flight routes to `ROUTE: none`, which ends the
+review. `render-profile --toolchain` therefore exec-allows the whole cache and
+denies it writes. The deny is emitted after the write and harness-runtime grants,
+so it wins over the enclosing `~/.claude` allow, and the rule above still holds:
+nothing exec-allowed is writable. The write-deny also refuses copying or
+hard-linking a file into the cache, hard-linking one out of it, renaming the
+cache away, and recreating it. Those cases were probed by hand; the profile
+suite checks the write and the hard link out in-jail. Copying a file out is
+allowed, and harmless, because the copy lands in a write scope, which is never
+exec-allowed. It grants the whole cache rather than one version because the
+harness, not the launcher, picks which installed version the jailed session
+loads, and auto-update adds versions between relaunches. The cost is that a
+jailed run cannot install or update plugins. A plugin loaded with `--plugin-dir`
+from a checkout stays exec-denied, as before.
+
+### Linux: the nono profile
+
+On Linux the jail is a pinned nono (`scripts/nono-install.sh`), and it is the
+**only** enforcing layer: `render-settings --jail nono` turns Claude Code's own
+sandbox off, because under Landlock it cannot start and would fail open. The
+decision and its evidence are in
+[`2026-11-03-orchestrator-jail.md`](../../../dev_docs/designs/2026-11-03-orchestrator-jail.md).
+`spawn-orchestrator.sh render-nono-profile` writes §1's table as a nono JSON
+profile, and its header comment is the one home of the details. Three rules
+differ from the Seatbelt profile:
+
+- **No deny inside a grant.** Landlock cannot keep one path out of a granted
+  directory; nono refuses to start on that overlap. So nothing secret may sit
+  under a grant. With a token command (below), `~/.claude` is granted entry by
+  entry, read-only, with `.credentials.json` left out. Without one, `~/.claude`
+  is writable: the documented fallback, which the renderer warns about. That
+  exposes more than the credential: a jailed agent can add a hook to
+  `settings.json`, a plugin or a `CLAUDE.md`, and the next interactive session
+  runs it outside the jail.
+- **The socket rule.** A binary staged in a writable directory runs under
+  Landlock, so the integrity claim rests on sockets instead: the profile sets
+  `linux.af_unix_mediation: "pathname"` and grants no socket, so neither a
+  staged nor the real `systemctl` can reach the user service manager to start
+  an unconfined unit. There is no `command_policies` deny list: activating
+  nono's command mediation refuses exec from read-granted toolchain dirs
+  (`~/.local/bin/claude` exits 126), so it would break the run.
+- **`/tmp` is not writable.** nono's default `system_write_linux` group is
+  excluded; the run's own `--tmpdir` is granted and pinned as the jail's
+  `TMPDIR`, where Claude Code also puts its `claude-<uid>/` scratch tree.
+
+**Credential: the token command.** `write-launch --claude-token-cmd '<cmd>'`
+runs `<cmd>` unjailed on each wake (`spawn-orchestrator.sh claude-token`) and
+hands its output, a `claude setup-token` token, to the jailed `claude -p` alone
+as `CLAUDE_CODE_OAUTH_TOKEN`. A host with a 1Password service account passes an
+`op read …`. A failing command halts the run with the `claude-token` alarm
+rather than relaunching into it. Pre-flight's `--claude-token-cmd` runs the same
+command in the smoke, which proves `.credentials.json` is neither readable nor
+writable and that `claude -p` answers on the token alone.
+
+Egress is open (`network.block: false`) for parity with macOS; the host
+allowlist in §2 becomes the profile's `allow_domain` list in a follow-up.
+
+**Git: `--rw <run root> --git-worktree <run worktree>`.** `--git-worktree`
+refuses a run worktree that does not come from `run-clone` (§1 "The run's own
+git repo"). That includes any linked worktree of the main checkout. There, a
+writable common dir would put `hooks/` and `config` in the agent's reach,
+and a narrower grant of `objects/`, `refs/` and `logs/` refuses
+`git worktree add` and `git branch -D` in the jail (measured under nono 0.81.0). The smoke asserts a commit
+and a worker worktree's whole lifecycle in the jail. It also asserts that the
+main checkout's `.git` is unwritable and comes out unchanged.
+
+**The wrapper and the profile live outside every write grant, and the profile
+is pinned.** The generated wrapper runs unjailed, and the profile decides every
+later wake's jail. nono cannot deny a path inside a grant, so `write-launch
+--jail nono` refuses an `--out-script` or `--profile` under any of the profile's
+write grants. Put both outside the run worktree, beside the supervisor-state
+ledger. `write-launch` also checksums the profile, and every wake re-checks it
+(`check-nono-profile`) before the token is fetched or the jail starts. A
+mismatch halts the run with the `nono-profile` alarm. Pinning was chosen over
+re-rendering on each wake: a re-render needs every render input baked into the
+wrapper, and its output would no longer be the profile pre-flight's smoke
+proved.
 
 ### 2. Network egress allowlist
 
@@ -439,20 +575,36 @@ scripts/test-*.sh`) **cannot pass inside the jail**: those harnesses execve
 Operation not permitted`, exit 126) **regardless of the diff** — they fail
 identically on pristine `main`. And a `sandbox-exec`-confined process's **children
 inherit the profile**, so the jailed orchestrator **cannot** simply spawn an
-un-jailed verifier. So verify runs in a **separate, un-jailed launchd job** — the
+un-jailed verifier. So verify runs in a **separate, un-jailed job** (launchd on macOS, `systemd-run --user` on Linux) — the
 **verify broker** (`"${CLAUDE_PLUGIN_ROOT}/scripts/spawn-orchestrator.sh" write-verify-broker` installs it;
 `verify-request` / `verify-broker` / `verify-await` are the handshake):
 
 1. The jailed orchestrator drops a **request sentinel** (`verify-request`) into a
    sentinel dir in the run worktree — the **worktree path + a hash** of the pinned
    verify command, **never the command itself**.
-2. The **un-jailed broker job** (a launchd job that runs `/bin/bash <script>`
+2. The **un-jailed broker job** (on macOS a launchd job that runs `/bin/bash <script>`
    directly — **no `sandbox-exec`**, so it reaches a working execve) polls the
    sentinel dir, and for each request runs its **own pinned command** in the
    requested worktree, writing a **result** file (`verify-broker`).
 3. The orchestrator reads the result (`verify-await`) and treats _that_ as the
    authoritative gate; the in-jail content gates (`dprint`, `validate.py`, `bash
    -n`) become a fast pre-check, not the definition of done.
+
+**On Linux** the broker is a second transient `systemd-run --user`
+timer + service pair, started with `detach --label <broker label> --script
+<broker script>`. It wakes 10 s after each scan ends, the same mechanism as the
+orchestrator supervisor (§ "Spawn mechanics"). The request and result protocol
+is unchanged. `write-verify-broker` on Linux requires the run's `--nono-profile`
+and refuses a broker script inside any of its write grants, since the script
+runs unjailed. The jail cannot start or stop the broker's unit: the profile's
+`af_unix_mediation` refuses the user bus socket, and the nono smoke's
+`BUS_BROKER` check asserts it.
+
+**Teardown with the supervisor.** `write-launch --broker-label <label>` bakes
+the broker's label into the wrapper, and every supervisor teardown (`done`,
+`deadline`, any halt, a gate-closed terminal wake) stops the broker before the
+supervisor, on both OSes. The jailed agent cannot do it: on Linux it cannot
+reach the service manager at all.
 
 **Trust boundary (stated, not hidden).** Verify runs **un-jailed**, so it executes
 the diff-under-test with **full privilege + network** — the _same_ trust the human
@@ -466,6 +618,33 @@ canonicalize **under the run root**. A stronger **third option** (wrap verify in
 its own fresh single-layer profile — repo RO, worktree+tmp RW, no network) is a
 tracked follow-up, but the two `test-*.sh` harnesses that themselves call
 `sandbox-exec` still won't nest under it, so v1 ships the **un-jailed** broker.
+
+**The same holds for git in a tree the jail writes.** A jailed agent can rewrite
+a worktree's `.git` file, or the run clone's `config` and `hooks/`, so that the
+next un-jailed git command there runs a program it chose: `core.fsmonitor` on a
+`git status` is enough, and so is a clean filter on `git add`, `core.sshCommand`
+on a fetch, or a signing program on a commit (measured with git 2.43.0). Pinning
+`core.fsmonitor` and `core.hooksPath` on the command line does not close it,
+because the list of keys that run a program is open-ended. The verify broker
+already runs jail-written code un-jailed, so that adds nothing during the run.
+The plugin's own un-jailed git keeps to commands that run nothing:
+
+- **The supervisor** reads refs (`rev-parse`, `log --format`, `show`), and its
+  halt commits through plumbing that runs no hook, filter or signing program
+  (`_hookless_commit` in `spawn-orchestrator.sh`), and only into a repository
+  inside the run root, so a rewritten `.git` file cannot aim it at your main
+  checkout. `clear-exit-state` commits the same way.
+- **`--resume`** runs the doctor, which checks out, resets and removes
+  worktrees, inside the run's own jail through `spawn-orchestrator.sh
+  jail-run` ([`resume.md`](resume.md)). Pre-flight's freshness check queries the
+  remote with `--isolated-remote`, so the clone's config never reaches it.
+
+What remains is your own git in the run worktree or a worker worktree, during
+or after the run. Treat the run root as untrusted. Recover branches by fetching
+them from the main checkout ("Recovering a run's branch" in §1): a fetch reads
+the clone the way it reads any remote, and runs none of its config or hooks
+(measured). Never push into the clone, and remove a run root with `rm -rf`, not
+with git run inside it.
 
 **What the broker does _not_ defend: result authority.** The sentinel dir lives in
 the run worktree, which the jailed orchestrator can write — so it could forge its
@@ -503,10 +682,10 @@ actually reach a human. That is also the only place it _could_ work anyway: a
 rate-limited or auth-dead orchestrator cannot make a model call to alert anyone
 (the same reasoning that put `classify-exit` / `supervisor-check` in shell).
 
-| Side                       | Subcommand                                                                                                         | What it can do                                                                                                                                                                                                                                                                            |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Supervisor** (un-jailed) | `spawn-orchestrator.sh alarm --dir <run> --condition <id> --reason <text>`                                         | Everything: `osascript -e 'display notification ...'` (falling back to `terminal-notifier`), the `.auto-pilot/ALARM` sentinel, and a one-line reason + **required action** prepended to the **very top** of `REPORT.md`. `supervisor-check` calls it on every alarm condition it detects. |
-| **Orchestrator** (jailed)  | `"${CLAUDE_PLUGIN_ROOT}/scripts/spawn-orchestrator.sh" alarm-request --dir <run> --condition <id> --reason <text>` | Only **records** the condition (a file under `.auto-pilot/alarm-requests/`); it cannot notify, per the exec deny above. The supervisor **drains and delivers** it on its next wake. This is the seam for in-agent detectors (the invariant doctor).                                       |
+| Side                       | Subcommand                                                                                                         | What it can do                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Supervisor** (un-jailed) | `spawn-orchestrator.sh alarm --dir <run> --condition <id> --reason <text>`                                         | Everything: on a gh-issue run a `gh issue comment` on the in-flight task, else the last task it touched (the primary channel; a transient `gh` failure is queued under `.auto-pilot/alarm-github-retry/` and retried on later wakes, up to 12 attempts, while a permanent one is dropped), plus `osascript -e 'display notification ...'` (falling back to `terminal-notifier`) where the host has one, the `.auto-pilot/ALARM` sentinel, and a one-line reason + **required action** prepended to the **very top** of `REPORT.md`. `supervisor-check` calls it on every alarm condition it detects. |
+| **Orchestrator** (jailed)  | `"${CLAUDE_PLUGIN_ROOT}/scripts/spawn-orchestrator.sh" alarm-request --dir <run> --condition <id> --reason <text>` | Only **records** the condition (a file under `.auto-pilot/alarm-requests/`); it cannot notify, per the exec deny above. The supervisor **drains and delivers** it on its next wake. This is the seam for in-agent detectors (the invariant doctor).                                                                                                                                                                                                                                                                                                                                                  |
 
 The two rows take **opposite** path forms for the **same script**, and that is
 correct: the supervisor side is invoked from the generated launchd wrapper (bare,

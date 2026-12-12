@@ -9,7 +9,7 @@ argument-hint: "[--apply] [--project <uuid>] [--repo <owner/name>] [--prs-file <
 A repo-local merge workflow scraped **bare** issue ids (`PRE-123`) out of a
 merged PR's title and body and swept every match to Done, so a PR that merely
 name-dropped a sibling issue closed it — no branch, no PR, no code. Linear's own
-GitHub integration is not the source; see `commands/handlers/linear-claim.md`,
+GitHub integration is not the source; see `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-claim.md`,
 "Whether Linear's integration is live". `/reconcile-tasks` can't repair it (its rule table is
 promote/complete-only and never demotes), and `/sweep-for-complete` is immune
 to the bug but doesn't detect issues already falsely closed.
@@ -35,7 +35,7 @@ whichever of those wraps it.
 - **`--prs-file <path>`** — a JSON file with a pre-fetched merged-PR list,
   instead of `--repo`, for hosts where `gh` cannot reach the GitHub API (a
   Claude Code cloud routine). Mutually exclusive with `--repo`. See
-  `commands/handlers/linear-false-closures.md` for the file format and the
+  `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-false-closures.md` for the file format and the
   coverage guard it requires.
 - **`--since <window>`** — only consider issues completed within the window:
   `48h` / `2d` shorthand, an ISO datetime, or a Linear duration (`-P2D`).
@@ -48,24 +48,17 @@ whichever of those wraps it.
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb false-closures
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
+Exit `3` or `4` → relay its stderr and stop.
 
-- `handler: linear` → read and follow
-  **`commands/handlers/linear-false-closures.md`** (resolves scope + repo,
-  runs the detection asset per project, and — with `--apply` — restores the
-  flagged issues). If the relative path doesn't resolve, find it with **Glob**
-  (`**/commands/handlers/linear-false-closures.md`) and Read the result. Pass
-  `--apply`, `--project`, `--repo`, `--prs-file`, `--since`, and `--only`
-  through.
-- File absent, or `handler: repo-pr` → **UNSUPPORTED.** Print: "unsupported for
+- `handler: linear` → read and follow the `read:` file, passing `--apply`,
+  `--project`, `--repo`, `--prs-file`, `--since`, and `--only` through.
+- `handler: repo-pr` → **UNSUPPORTED.** Print: "unsupported for
   handler repo-pr — there is no tracker state to falsely close; a merged PR
   **is** the record. `/find-false-closures` has nothing to do."
 - `handler: gh-issue` → **UNSUPPORTED.** Print: "unsupported for handler
@@ -75,8 +68,6 @@ Overlay the local override on the committed config — mappings merge recursivel
   Jira transitions issues via its GitHub integration / smart commits on an
   explicit reference, not a bare mention, so this over-close class doesn't
   occur."
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
 
 ## 2. Report
 

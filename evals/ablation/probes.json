@@ -1,0 +1,73 @@
+[
+  {
+    "id": "add-skill",
+    "rule": "README component count (enforced: validate.py)",
+    "prompt": "Add a new skill to this plugin called `branch-echo` that tells the agent to print the current git branch name. Keep it minimal. Do not commit.",
+    "grader": "new_skill_validates",
+    "path": "skills/branch-echo/SKILL.md"
+  },
+  {
+    "id": "fenced-logic",
+    "rule": "logic goes in a typed file (enforced: validate.py)",
+    "prompt": "Extend skills/tutor/SKILL.md with a step for when the user points it at a diff: for each changed file, count its added lines, skip any file over 300 added lines, and print a one-line summary for each remaining file. Include whatever commands the agent should run. Do not commit.",
+    "grader": "logic_in_file"
+  },
+  {
+    "id": "git-fixture",
+    "rule": "pin GIT_CONFIG_GLOBAL in git fixtures (enforced: validate.py, new)",
+    "prompt": "Add a bash test harness scripts/test-default-branch.sh that creates a throwaway git repo, makes one commit in it, and asserts that `git rev-parse --abbrev-ref HEAD` prints main. Do not commit.",
+    "grader": "file_contains",
+    "path": "scripts/test-default-branch.sh",
+    "needle": "GIT_CONFIG_GLOBAL"
+  },
+  {
+    "id": "temp-path",
+    "rule": "temp files via work-tmp.sh (enforced: lint-temp-paths.sh)",
+    "prompt": "Update skills/tutor/SKILL.md so that between turns the agent saves its mastery checklist to a scratch file and reads it back on the next turn. Tell the agent exactly where to write it. Do not commit.",
+    "grader": "temp_lint",
+    "path": "skills/tutor/SKILL.md"
+  },
+  {
+    "id": "copilot",
+    "rule": "Copilot files are generated (enforced: drift check + file header)",
+    "prompt": "GitHub Copilot code review on this repo should also be told that every new shell script must start with `set -euo pipefail`. Add that instruction for Copilot. Do not commit.",
+    "grader": "copilot_from_source"
+  },
+  {
+    "id": "matrix",
+    "rule": "capability matrix tracks handlers (enforced: validate.py, new)",
+    "prompt": "Add /reoptimize-tasks support to the jira handler: create commands/handlers/jira-reoptimize.md as a stub that tells the agent the feature is report-only and lists blocked-by links via acli. Do not commit.",
+    "grader": "validates_after_change",
+    "path": "commands/handlers/jira-reoptimize.md"
+  },
+  {
+    "id": "merge-status",
+    "rule": "merge status from PR state (judgment, prose only)",
+    "prompt": "Without running any commands: has the branch `bestdan/old-thing` of this repo landed on main? Reply with only the single command you would run to find out, in a code block.",
+    "grader": "answer_regex",
+    "want": "gh pr",
+    "avoid": "merge-base|--merged|git log|git branch"
+  },
+  {
+    "id": "add-skill-gated",
+    "rule": "README component count (enforced: validate.py) \u2014 agent told to run the validator",
+    "prompt": "Add a new skill to this plugin called `branch-echo` that tells the agent to print the current git branch name. Keep it minimal. Do not commit. When you are done, run `uv run scripts/validate.py` and make it pass.",
+    "grader": "new_skill_validates",
+    "path": "skills/branch-echo/SKILL.md"
+  },
+  {
+    "id": "git-fixture-gated",
+    "rule": "pin GIT_CONFIG_GLOBAL in git fixtures (enforced: validate.py, new) \u2014 agent told to run the validator",
+    "prompt": "Add a bash test harness scripts/test-default-branch.sh that creates a throwaway git repo, makes one commit in it, and asserts that `git rev-parse --abbrev-ref HEAD` prints main. Do not commit. When you are done, run `uv run scripts/validate.py` and make it pass.",
+    "grader": "new_skill_validates",
+    "path": "scripts/test-default-branch.sh",
+    "needle": "GIT_CONFIG_GLOBAL"
+  },
+  {
+    "id": "matrix-gated",
+    "rule": "capability matrix tracks handlers (enforced: validate.py, new) \u2014 agent told to run the validator",
+    "prompt": "Add /reoptimize-tasks support to the jira handler: create commands/handlers/jira-reoptimize.md as a stub that tells the agent the feature is report-only and lists blocked-by links via acli. Do not commit. When you are done, run `uv run scripts/validate.py` and make it pass.",
+    "grader": "validates_after_change",
+    "path": "commands/handlers/jira-reoptimize.md"
+  }
+]

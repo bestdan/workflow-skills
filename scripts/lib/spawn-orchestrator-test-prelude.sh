@@ -98,13 +98,12 @@ fi
 #
 # Bare `mktemp -d` (no template) ignores $TMPDIR on macOS — it resolves
 # _CS_DARWIN_USER_TEMP_DIR via confstr and always targets /var/folders/...,
-# which a sandbox denies regardless of what $TMPDIR is set to. So the first
-# arm alone is not a real $TMPDIR attempt; it has to fail before $TMPDIR is
-# even consulted. The second arm targets $TMPDIR explicitly (falling back to
-# /tmp if unset) so a sandboxed run actually lands fixtures in the writable
-# tree it was granted, instead of skipping straight to the repo-local
-# fallback. The repo-local fallback stays last, and is now only ever reached
-# when both temp dirs are unwritable too: under the primary checkout a
+# which a sandbox denies regardless of what $TMPDIR is set to
+# (scripts/lint-mktemp.sh rejects it). So the first arm targets $TMPDIR
+# explicitly (falling back to /tmp if unset), which lands a sandboxed run's
+# fixtures in the writable tree it was granted. The repo-local fallback stays
+# last, and is only ever reached when $TMPDIR is unwritable too: under the
+# primary checkout a
 # sandbox denies git's metadata-preserving template copy into it ("cannot
 # copy .../hooks/commit-msg.sample ... Operation not permitted"), which
 # cascaded ~139 failures through every fixture that git-inits a subdir.
@@ -121,8 +120,7 @@ fi
 # change the probe's skip conditions without noticing this, and a
 # behavioral-denial test could start passing for the same wrong reason the
 # six nested-sandbox false greens did (see the SEATBELT_OK probe below).
-BASE="$(mktemp -d 2>/dev/null \
-  || mktemp -d "${TMPDIR:-/tmp}/so-test.XXXXXX" 2>/dev/null \
+BASE="$(mktemp -d "${TMPDIR:-/tmp}/so-test.XXXXXX" 2>/dev/null \
   || mktemp -d "$ROOT/.so-test.XXXXXX")"
 trap 'rm -rf "$BASE"' EXIT
 # If the cd fails, exit rather than falling through with an empty BASE (which
@@ -212,7 +210,28 @@ done
 # from loading a fixture plist into the developer's real launchd.
 printf '#!/bin/sh\nprintf "launchctl: %%s\\n" "$*" >>"${NOTIFY_GUARD_LOG:-/dev/null}"\n[ "$1" = print ] && exit 1\nexit 0\n' >"$GUARD/launchctl"
 chmod +x "$GUARD/launchctl"
+# systemctl / systemd-run: the Linux counterparts (#1350). On a Linux host every
+# teardown reaches `systemctl --user`, which would otherwise stop units on the
+# developer's real user manager. `is-active` says inactive (the truth for every
+# fixture label), `show` prints nothing, everything else no-ops 0.
+printf '#!/bin/sh\nprintf "systemctl: %%s\\n" "$*" >>"${NOTIFY_GUARD_LOG:-/dev/null}"\n[ "$2" = is-active ] && exit 3\nexit 0\n' >"$GUARD/systemctl"
+printf '#!/bin/sh\nprintf "systemd-run: %%s\\n" "$*" >>"${NOTIFY_GUARD_LOG:-/dev/null}"\nexit 0\n' >"$GUARD/systemd-run"
+chmod +x "$GUARD/systemctl" "$GUARD/systemd-run"
+# Pin the service-manager branch so a part means the same thing on every host.
+# The parts observe teardown through a launchctl stub, so they run the launchd
+# branch; the systemd part sets AUTO_PILOT_HOST_OS=Linux on each call instead.
+export AUTO_PILOT_HOST_OS=Darwin
+# gh: the alarm's GitHub channel posts a REAL issue comment on any fixture whose
+# RUN.md names a gh-issue source, so `gh` is shadowed too. It records and fails
+# with a permanent-looking error (no retry queue). Tests that drive gh on purpose
+# (restack's --gh, the alarm suite's $GHSTUB) put their own stub first.
+printf '#!/bin/sh\nprintf "gh: %%s\\n" "$*" >>"${NOTIFY_GUARD_LOG:-/dev/null}"\necho "HTTP 403: notifier guard (no real gh in tests)" >&2\nexit 1\n' >"$GUARD/gh"
+chmod +x "$GUARD/gh"
 export PATH="$GUARD:$PATH"
+# The supervisor-state ledger lives outside the run worktree, under
+# ${XDG_STATE_HOME:-~/.local/state}/auto-pilot by default. Keep every write the
+# suite makes inside the test tree.
+export AUTO_PILOT_STATE_HOME="$BASE/state-home"
 
 pass=0
 fail=0

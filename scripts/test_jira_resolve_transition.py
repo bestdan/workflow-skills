@@ -194,7 +194,174 @@ class TestAmbiguous(ResolveTestCase):
         self.assertEqual(out, "NONE\nOn Hold\nBlocked\n")
 
 
+def _issue(key, status, category):
+    return {
+        "key": key,
+        "fields": {"status": {"name": status, "statusCategory": {"key": category}}},
+    }
+
+
+class TestFromSearch(ResolveTestCase):
+    """The acli path: candidates are the distinct statuses an issue search saw,
+    and the printed id is the status name `acli ... transition --status` takes."""
+
+    def test_dedups_statuses_and_resolves_by_category(self):
+        payload = [
+            _issue("P-1", "Done", "done"),
+            _issue("P-2", "Done", "done"),
+            _issue("P-3", "Won't Do", "done"),
+            None,
+        ]
+        code, out = self.call(
+            payload,
+            [
+                "--from-search",
+                "--category",
+                "done",
+                "--exclude",
+                "won.?t do|cancel|reject|obsolete",
+            ],
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "Done\tDone\n")
+
+    def test_a_cancel_only_project_resolves_nothing(self):
+        payload = [_issue("P-1", "Canceled", "done")]
+        code, out = self.call(
+            payload,
+            ["--from-search", "--category", "done", "--exclude", "cancel"],
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "NONE\nCanceled\n")
+
+    def test_an_object_payload_is_malformed(self):
+        code, _ = self.call(
+            {"transitions": []}, ["--from-search", "--category", "done"]
+        )
+        self.assertEqual(code, 1)
+
+
+def _twg(*transitions):
+    """`twg jira workitem transitions query -o json` as printed for a live issue on
+    2026-11-14: a `data` envelope, `toName`, and the category's *name*."""
+    return {
+        "apiVersion": "v2",
+        "command": "jira.workitem.transitions",
+        "data": {
+            "transitions": [
+                {"id": tid, "name": name, "toName": to_name, "category": category}
+                for tid, name, to_name, category in transitions
+            ]
+        },
+    }
+
+
+PROJ_104 = _twg(
+    ("141", "Needs Refinement", "Needs Refinement", "To Do"),
+    ("151", "Ready for Development", "Ready for Development", "To Do"),
+    ("161", "In Progress", "In progress", "In Progress"),
+    ("71", "On Hold/Blocked", "On Hold/Blocked", "In Progress"),
+    ("2", "Validation", "Validation", "In Progress"),
+    ("61", "Canceled", "Canceled", "Done"),
+    ("41", "Done", "Done", "Done"),
+)
+
+
+class TestTwg(ResolveTestCase):
+    """The twg path: category names map onto the keys `--category` takes."""
+
+    def test_claim_resolves_the_in_progress_category(self):
+        code, out = self.call(
+            PROJ_104,
+            [
+                "--twg",
+                "--category",
+                "indeterminate",
+                "--exclude",
+                "hold|block|review|validation|wait",
+            ],
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "161\tIn progress\n")
+
+    def test_complete_drops_canceled_from_the_done_category(self):
+        code, out = self.call(
+            PROJ_104, ["--twg", "--category", "done", "--exclude", "cancel"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "41\tDone\n")
+
+    def test_exact_matches_the_target_status(self):
+        code, out = self.call(PROJ_104, ["--twg", "--exact", "Ready for Development"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "151\tReady for Development\n")
+
+    def test_an_unknown_category_name_is_malformed(self):
+        payload = _twg(("9", "Odd", "Odd", "Somewhere Else"))
+        code, _ = self.call(payload, ["--twg", "--category", "done"])
+        self.assertEqual(code, 1)
+
+    def test_an_mcp_payload_is_malformed(self):
+        payload = {"transitions": [_transition("1", "Done", "done")]}
+        code, _ = self.call(payload, ["--twg", "--category", "done"])
+        self.assertEqual(code, 1)
+
+
+class TestInReviewHop(ResolveTestCase):
+    """jira-claim.md's hand-off: an `indeterminate` transition named exactly
+    In Review or Review, or no transition at all."""
+
+    ARGV = [
+        "--category",
+        "indeterminate",
+        "--prefer",
+        "^(in review|review)$",
+        "--require-prefer",
+    ]
+
+    def test_picks_in_review_among_several(self):
+        payload = {
+            "transitions": [
+                _transition("21", "In Progress", "indeterminate"),
+                _transition("22", "In Review", "indeterminate"),
+                _transition("23", "Done", "done"),
+            ]
+        }
+        self.assertEqual(self.call(payload, self.ARGV), (0, "22\tIn Review\n"))
+
+    def test_a_lone_non_review_transition_is_none_not_the_pick(self):
+        """Without --require-prefer the lone In Progress would be returned."""
+        payload = {
+            "transitions": [
+                _transition("21", "In Progress", "indeterminate"),
+                _transition("23", "Done", "done"),
+            ]
+        }
+        code, out = self.call(payload, self.ARGV)
+        self.assertEqual(code, 2)
+        self.assertEqual(out.splitlines()[0], "NONE")
+        self.assertEqual(self.call(payload, self.ARGV[:-1]), (0, "21\tIn Progress\n"))
+
+    def test_a_lone_review_transition_resolves(self):
+        payload = {"transitions": [_transition("24", "Review", "indeterminate")]}
+        self.assertEqual(self.call(payload, self.ARGV), (0, "24\tReview\n"))
+
+    def test_a_done_category_review_is_never_picked(self):
+        payload = {"transitions": [_transition("25", "In Review", "done")]}
+        self.assertEqual(self.call(payload, self.ARGV)[0], 2)
+
+    def test_a_name_merely_containing_review_is_not_picked(self):
+        payload = {
+            "transitions": [_transition("26", "Ready for Review", "indeterminate")]
+        }
+        self.assertEqual(self.call(payload, self.ARGV)[0], 2)
+
+
 class TestArgValidation(unittest.TestCase):
+    def test_require_prefer_needs_prefer(self):
+        with self.assertRaises(SystemExit):
+            resolve.main(["--category", "done", "--require-prefer"])
+
     def test_requires_exactly_one_of_category_or_exact(self):
         with self.assertRaises(SystemExit):
             resolve.main([])

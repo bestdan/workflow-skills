@@ -118,7 +118,8 @@ host `review.localhost` (e.g. `http://review.localhost:<port>/<token>/`).
 resolve any `*.localhost` name straight to loopback with no DNS lookup
 (RFC 6761), so it opens exactly like the 127.0.0.1 form but reads far better.
 If the user's browser can't resolve it, fall back to the `LOCAL_REVIEW_URL`
-(127.0.0.1) form — the two are equivalent.
+(127.0.0.1) form — the two are equivalent. That fallback holds only off the
+tailnet; with a `TAILNET:` line, use the fallbacks below instead.
 
 Then open `$review_url` for the user:
 
@@ -129,7 +130,24 @@ Then open `$review_url` for the user:
 - Without browser tooling: print `$review_url` and ask the user to open it.
   The tool is fully usable by hand.
 
-**Over SSH, the URL is dead until the user opens a tunnel.** The server binds
+**Over SSH via Tailscale, the URL just opens — when the log has `TAILNET:`
+lines.** When `$SSH_CONNECTION` shows the session arrived on an address
+`tailscale status` lists as this host's own, the server also listens on that
+one address (never `0.0.0.0`), and the `Review UI:` line carries the MagicDNS
+name (`http://<host>.<tailnet>.ts.net:<port>/<token>/`) instead of
+`review.localhost`. Print the `Review UI:` URL as usual and skip the tunnel.
+If the user says it doesn't load, give them the fallback lines verbatim (a
+bare-IP URL, then a tunnel for a tailnet ACL that blocks the port):
+
+```bash
+grep '^TAILNET: ' <scratch>/lr_server.log
+```
+
+No `TAILNET:` lines means the tailnet listener did not start (the log says
+why) and the `SSH:` tunnel flow below applies. `LOCAL_REVIEW_URL=` stays on
+127.0.0.1 for your own calls. `--no-tailnet` keeps the server loopback-only.
+
+**Otherwise over SSH, the URL is dead until the user opens a tunnel.** The server binds
 loopback on the machine it runs on; in an SSH session that is the remote
 host, and the reviewer's browser is on their own machine. The server detects
 `$SSH_CONNECTION` / `$SSH_TTY` and writes `SSH:` lines to the log before
@@ -151,6 +169,21 @@ permanent fix: a `LocalForward` entry for the host in the user's own
 opens with no extra step. No `SSH:` lines means a local launch; nothing
 changes.
 
+**A local launch, with the reviewer on another device: publish the port with
+`tailscale serve` on the same port.** `review.localhost` opens only on this
+machine. To reach it from a phone or another computer on the tailnet, run
+`tailscale serve --bg --https=<port> http://127.0.0.1:<port>`, unsandboxed, or
+`--http=` when the tailnet has no HTTPS certificates. `<port>` is the port in
+`LOCAL_REVIEW_URL`. Any helper that wraps `tailscale serve` also works, as long
+as it keeps the tailnet port equal to the local one. Then hand the user
+`https://<host>.<tailnet>.ts.net:<port>/<token>/`, or `http://…` for an
+`--http=` share. At startup, the review server must be able to read this
+host's tailnet names from `tailscale status --self --json`. If the lookup fails,
+restore access to Tailscale and restart the review server before sharing.
+Submits require a matching port and a launch with tailnet support enabled.
+When the review ends, stop the share with `tailscale serve --https=<port> off`
+(or `--http=`), because `--bg` shares survive a reboot.
+
 In threads mode the server shuts itself down when the user clicks Finish. The
 recorded PID is cleanup only for an abandoned session — one the user never
 finishes: `kill "$(cat <scratch>/lr_server.pid)"`.
@@ -161,9 +194,10 @@ Split diff by file, per-file and per-section collapse, syntax highlighting
 (language auto-detected per file). A file with nothing on one side — a new
 file, a deletion, a pure append — opens in **Single** instead, dropping the
 empty column. A newly added markdown file opens in **Preview**, rendered as a
-document; clicking any block (a list item, a table row, a paragraph) comments
-on it. A **Split | Single | Preview** control in the file header switches
-between whichever modes a given file allows. The user:
+document, with `mermaid` fences drawn as diagrams; clicking any block (a list
+item, a table row, a paragraph, a diagram's header bar) comments on it. A
+**Split | Single | Preview** control in the file header switches between
+whichever modes a given file allows. The user:
 
 - Clicks a line to add a comment; a saved comment has **✎ edit** and **×**
   delete controls.

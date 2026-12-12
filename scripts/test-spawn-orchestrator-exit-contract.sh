@@ -461,6 +461,75 @@ CLEOF
   lack "clear-exit-state: the stale detail is gone from the branch too" \
     'the pre-dispatch guard stopped with tasks still ready' "$cesbranch"
 
+  # --- the unjailed commits run nothing the jail planted ---------------------------
+  # The jail writes the run clone's config and hooks. Arm every program-running
+  # key a commit can reach, prove a plain commit fires it, then require
+  # clear-exit-state to commit without firing any.
+  HC="$EC/hookless"
+  HCM="$HC/fired"
+  mkdir -p "$HC/.auto-pilot" "$HC/hooks"
+  printf -- '---\nrun_id: hc\nexit_reason: deadline\nexit_reason_at: 1000\nexit_reason_detail: x\n---\n' \
+    >"$HC/.auto-pilot/RUN.md"
+  (cd "$HC" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init)
+  printf '#!/bin/sh\necho "$0" >>%s\ncat\n' "$HCM" >"$HC/plant"
+  for h in pre-commit commit-msg post-commit reference-transaction post-index-change pre-auto-gc; do
+    printf '#!/bin/sh\necho %s >>%s\n' "$h" "$HCM" >"$HC/hooks/$h"
+  done
+  chmod +x "$HC/plant" "$HC/hooks/"*
+  git -C "$HC" config core.hooksPath "$HC/hooks"
+  git -C "$HC" config core.fsmonitor "$HC/plant"
+  git -C "$HC" config filter.evil.clean "$HC/plant"
+  git -C "$HC" config commit.gpgSign true
+  git -C "$HC" config gpg.program "$HC/plant"
+  printf '*.md filter=evil\n' >"$HC/.git/info/attributes"
+  printf 'control\n' >"$HC/ctl"
+  (cd "$HC" && git add ctl && git -c user.name=t -c user.email=t@t commit -q -m ctl) >/dev/null 2>&1
+  if [ -s "$HCM" ]; then ok "hookless commit: precondition — a plain commit runs the planted programs"; else bad "hookless commit: precondition — a plain commit runs the planted programs"; fi
+  : >"$HCM"
+  hchead="$(git -C "$HC" rev-parse HEAD)"
+  "$SCRIPT" clear-exit-state --dir "$HC" >/dev/null 2>&1
+  if [ -s "$HCM" ]; then bad "hookless commit: clear-exit-state runs none of them (ran: $(tr '\n' ' ' <"$HCM"))"; else ok "hookless commit: clear-exit-state runs none of them"; fi
+  have "hookless commit: the commit landed on the branch" 'auto-pilot: clear exit state (resume)' \
+    "$(git -C "$HC" -c core.hooksPath=/dev/null log -1 --format=%s)"
+  have "hookless commit: it sits on the previous tip" "$hchead" \
+    "$(git -C "$HC" -c core.hooksPath=/dev/null rev-parse HEAD~1)"
+  lack "hookless commit: the branch carries the cleared reason" 'exit_reason: deadline' \
+    "$(git -C "$HC" show HEAD:.auto-pilot/RUN.md 2>&1)"
+  hcstaged="$(git -C "$HC" -c core.hooksPath=/dev/null -c core.fsmonitor=false diff --no-ext-diff --cached --name-only HEAD)"
+  if [ -z "$hcstaged" ]; then ok "hookless commit: the index matches the new commit"; else bad "hookless commit: the index matches the new commit" "staged: $hcstaged"; fi
+  hcn="$(git -C "$HC" rev-list --count HEAD)"
+  "$SCRIPT" clear-exit-state --dir "$HC" >/dev/null 2>&1
+  have "hookless commit: nothing to commit adds no empty commit" "$hcn" "$(git -C "$HC" rev-list --count HEAD)"
+
+  # The jail writes the run worktree's .git file, so it could aim the unjailed
+  # commit at a repository outside the run root. Both hops are refused: a .git
+  # file naming the outside repo, and a git dir inside the root whose commondir
+  # names it.
+  HR="$EC/redirect"
+  mkdir -p "$HR/root/run/.auto-pilot"
+  git init -q "$HR/outside"
+  git -C "$HR/outside" -c user.name=t -c user.email=t@t commit -q --allow-empty -m outside
+  hrhead="$(git -C "$HR/outside" rev-parse HEAD)"
+  hrindex="$(cksum <"$HR/outside/.git/index" 2>/dev/null || echo none)"
+  printf -- '---\nrun_id: hr\nexit_reason: deadline\nexit_reason_at: 1\nexit_reason_detail: x\n---\n' \
+    >"$HR/root/run/.auto-pilot/RUN.md"
+  printf 'gitdir: %s/outside/.git\n' "$HR" >"$HR/root/run/.git"
+  hrout="$("$SCRIPT" clear-exit-state --dir "$HR/root/run" 2>&1)"
+  have "hookless commit [redirect]: a .git file naming an outside repo is refused" "$hrhead" \
+    "$(git -C "$HR/outside" rev-parse HEAD)"
+  have "hookless commit [redirect]: the outside index is untouched" "$hrindex" \
+    "$(cksum <"$HR/outside/.git/index" 2>/dev/null || echo none)"
+  have "hookless commit [redirect]: the refusal is reported" 'run-state commit failed' "$hrout"
+  hrhead="$(git -C "$HR/outside" rev-parse HEAD)"
+  mkdir -p "$HR/root/gd"
+  printf '%s/outside/.git\n' "$HR" >"$HR/root/gd/commondir"
+  printf 'ref: refs/heads/main\n' >"$HR/root/gd/HEAD"
+  printf '%s/root/run/.git\n' "$HR" >"$HR/root/gd/gitdir"
+  printf 'gitdir: %s/root/gd\n' "$HR" >"$HR/root/run/.git"
+  "$SCRIPT" clear-exit-state --dir "$HR/root/run" >/dev/null 2>&1
+  have "hookless commit [redirect]: a commondir naming an outside repo is refused" "$hrhead" \
+    "$(git -C "$HR/outside" rev-parse HEAD)"
+
   # --- a declared NON-terminal reason removes a pre-existing done-sentinel --------
   # Driven through the REAL wrapper: a run whose earlier life left a `done` sentinel
   # (a torn-down run a human --resume'd) declares `continuing` — a live run must not
@@ -656,27 +725,6 @@ LCFEOF
     'ALARM no-progress' "$npout"
   have "no-progress halt survives unwritable run dir: _verify_bootout STILL reports the job STILL LOADED" \
     'STILL LOADED' "$npout"
-
-  # --- regression guard: the specific subshells stay in place -------------------
-  # A grep, not a functional re-run: pins the EXACT fix shape (subshelled `die`
-  # is `exit`" callers, task 26) so a future edit that unwraps one of these three
-  # calls back to a bare `fn ... || true` fails FAST, before anyone has to
-  # rediscover the unwritable-sentinel repro above to explain a red suite.
-  guardbody="$(cat "$SCRIPT")"
-  have "regression guard: _verify_bootout subshells its internal teardown call" \
-    '(teardown --label "$label" >/dev/null) || true' "$guardbody"
-  have "regression guard: _supervisor_halt subshells its teardown call" \
-    'if ! (teardown --label "$label" --done-sentinel "$dir/.auto-pilot/$DONE_SENTINEL_NAME" --reason systemic >/dev/null); then' \
-    "$guardbody"
-  have "regression guard: supervisor-check's declared-done/deadline branch subshells _write_supervisor_state" \
-    '(_write_supervisor_state "$state" 0 "$(_run_head "$dir")") \' "$guardbody"
-  have "regression guard: supervisor-check's declared-done/deadline branch subshells teardown" \
-    'if ! (teardown --label "$label" --done-sentinel "$dir/.auto-pilot/$DONE_SENTINEL_NAME" --reason "$declared" >/dev/null); then' \
-    "$guardbody"
-  have "regression guard: the no-progress guard subshells its supervisor-state write" \
-    '(_write_supervisor_state "$state" "$count" "$head") \' "$guardbody"
-  have "regression guard: doctor's invariant-7 guard subshells its supervisor-state write" \
-    '(_write_supervisor_state "$dstate" "$count" "$head") \' "$guardbody"
 
   # --- a declared `systemic` PRESERVES the orchestrator's own diagnosis -----------
   # The supervisor used to pass a fixed string ("…see RUN.md pause_reason…") which
@@ -926,7 +974,7 @@ LCFEOF
   fi
 
   # --- task 23: the pause exemption needs an authority the agent cannot forge ---
-  # (dev_docs/tasks/autopilot_hardening_plan/autopilot_hardening_task_23.md).
+  # (landed in PR #196).
   # `status: paused` ALONE used to exempt the no-progress guard — corroborated
   # only by a second field (or nothing at all) the same agent writes. These
   # drive the REAL generated wrapper end to end (never supervisor-check
@@ -1045,6 +1093,7 @@ LCFEOF
   # directly (never sleeping) is what makes that deterministic.
   pel_setup() { # <name> <pause_exempt_max> -> leaves $PEL_DIR, real write-launch with the cap.
     PEL_DIR="$EC/pel-$1"
+    PEL_NAME="$1"
     mkdir -p "$PEL_DIR/.auto-pilot"
     pel_write_runmd active ''
     printf '# report\n' >"$PEL_DIR/.auto-pilot/REPORT.md"
@@ -1073,14 +1122,17 @@ LCFEOF
     STUB_LAUNCHCTL_LOG="$PEL_DIR/launchctl.log" STUB_CLAUDE_MARKER="$PEL_DIR/claude-ran" \
       STUB_EXIT_CODE=0 bash "$PEL_DIR/launch.sh" >/dev/null 2>&1
   }
-  pel_state() { cat "$PEL_DIR/.auto-pilot/supervisor-state" 2>/dev/null; }
-  pel_exempt_since() { sed -n 's/^exempt_since: *//p' "$PEL_DIR/.auto-pilot/supervisor-state" 2>/dev/null | tail -1; }
+  # The ledger lives outside the run worktree, keyed by the label (supervisor-state).
+  pel_ledger() { sed -n 's/.*--state \([^ ]*\).*/\1/p' "$PEL_DIR/launch.sh" 2>/dev/null | head -1; }
+  pel_state() { cat "$(pel_ledger)" 2>/dev/null; }
+  pel_exempt_since() { sed -n 's/^exempt_since: *//p' "$(pel_ledger)" 2>/dev/null | tail -1; }
   pel_seed_exempt_since() { # <old-epoch> -> overwrite the ledger directly (never sleeping).
+    mkdir -p "$(dirname "$(pel_ledger)")"
     {
       printf 'count: 0\n'
       printf 'head: \n'
       printf 'exempt_since: %s\n' "$1"
-    } >"$PEL_DIR/.auto-pilot/supervisor-state"
+    } >"$(pel_ledger)"
   }
 
   # (A) FORGED REFRESH: the agent rewrites `paused_until` to a few seconds ago on
@@ -1175,6 +1227,23 @@ LCFEOF
     && ok "pause-exempt ledger [clears]: a non-exempt wake clears exempt_since" \
     || bad "pause-exempt ledger [clears]: a non-exempt wake clears exempt_since" "$(pel_state)"
 
+  # (E) The wrapper PINS the state root it was generated with. A wake whose own
+  # environment names a different root (a launchd/systemd job's XDG_STATE_HOME
+  # differs from the launching shell's) must still write the ledger the wrapper's
+  # baked --state names, never a second file elsewhere.
+  pel_setup envpin 3600
+  pel_write_runmd paused "$(_gate_iso $(($(date +%s) - 10)))"
+  AUTO_PILOT_STATE_HOME="$EC/elsewhere" XDG_STATE_HOME="$EC/xdg-elsewhere" pel_wake
+  [ -n "$(pel_exempt_since)" ] \
+    && ok "pause-exempt ledger [env pin]: a wake in a different env writes the wrapper's own ledger" \
+    || bad "pause-exempt ledger [env pin]: a wake in a different env writes the wrapper's own ledger" "$(pel_state)"
+  if [ ! -e "$EC/elsewhere" ] && [ ! -e "$EC/xdg-elsewhere" ]; then
+    ok "pause-exempt ledger [env pin]: no second ledger appears under the wake's own root"
+  else
+    bad "pause-exempt ledger [env pin]: no second ledger appears under the wake's own root" \
+      "$(find "$EC/elsewhere" "$EC/xdg-elsewhere" -type f 2>/dev/null)"
+  fi
+
   # fail-closed: an unknown reason is never written, and a RELAUNCHABLE reason can
   # never be smuggled into the terminal sentinel.
   o="$("$SCRIPT" exit-reason --dir "$EC/continuing" --reason bogus 2>&1)"
@@ -1241,11 +1310,36 @@ mkdir -p "$NOHB/.auto-pilot"
 have "heartbeat: absent heartbeat reports none (not a false stall)" 'heartbeat=none' \
   "$("$SCRIPT" status --label com.autopilot.nohb --dir "$NOHB" 2>&1)"
 
-# --- the generated launch script wires the contract up (task 15) ---------------
+# A finished run stops beating, so its last beat ages past the ceiling while
+# nothing is wrong: that is a stopped run, never a STALL.
+cp "$HB/.auto-pilot/RUN.md" "$HB/.auto-pilot/RUN.md.bak"
+{
+  printf 'at: %s\n' "$(($(date +%s) - 3000))"
+  printf 'iso: 2026-07-11T00:00:00Z\n'
+  printf 'note: loop-iteration\n'
+} >"$HB/.auto-pilot/heartbeat"
+printf 'reason: done\n' >"$HB/.auto-pilot/orchestrator.done"
+hbd="$("$SCRIPT" status --label com.autopilot.hb --dir "$HB" --task-ceiling 2700 2>&1)"
+have "heartbeat: a finished run's old beat reports stopped" 'heartbeat=stopped' "$hbd"
+lack "heartbeat: a finished run is not a STALL" 'STALL' "$hbd"
+# …but a resumed run, whose RUN.md declares it continuing after the sentinel,
+# is expected to beat again, so the same old beat is a STALL once more.
+{
+  printf -- '---\n'
+  printf 'status: active\n'
+  printf 'exit_reason: continuing\n'
+  printf 'exit_reason_at: %s\n' "$(($(date +%s) + 60))"
+  printf -- '---\n'
+} >"$HB/.auto-pilot/RUN.md"
+have "heartbeat: a resumed run's old beat is a STALL again" 'heartbeat=stale' \
+  "$("$SCRIPT" status --label com.autopilot.hb --dir "$HB" --task-ceiling 2700 2>&1)"
+rm -f "$HB/.auto-pilot/orchestrator.done"
+mv "$HB/.auto-pilot/RUN.md.bak" "$HB/.auto-pilot/RUN.md"
+
+# --- the wake start is stamped before claude runs (task 15) --------------------
+# Text, because the freshness compare is -ge in whole seconds and a stub claude
+# finishes inside the stamp's second, so no run observes a stamp moved below it.
 lbody15="$(cat "$BASE/launch.sh" 2>/dev/null)"
-have "launch: beats the heartbeat at the top of the wake" 'heartbeat --dir' "$lbody15"
-have "launch: stamps the wake start for the freshness check" 'wake=$(date +%s)' "$lbody15"
-have "launch: hands the wake start to supervisor-check" '--wake-start "$wake"' "$lbody15"
 wake_ln="$(printf '%s\n' "$lbody15" | grep -n 'wake=$(date' | head -1 | cut -d: -f1)"
 sbx15_ln="$(printf '%s\n' "$lbody15" | grep -n '^sandbox-exec -f' | head -1 | cut -d: -f1)"
 if [ -n "$wake_ln" ] && [ -n "$sbx15_ln" ] && [ "$wake_ln" -lt "$sbx15_ln" ]; then

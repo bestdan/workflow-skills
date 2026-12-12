@@ -99,6 +99,17 @@ if command -v shasum >/dev/null 2>&1; then
   have "write-verify-broker: pins the verify command" 'bash scripts/check.sh' "$vbody"
   have "write-verify-broker: pins a cmd-hash" '--cmd-hash' "$vbody"
   lack "write-verify-broker: broker is UN-JAILED (no sandbox-exec)" 'sandbox-exec' "$vbody"
+  have "write-verify-broker: exports a UTF-8 locale" 'export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8' "$vbody"
+  # Behavioral: run the rendered script under an empty environment (as launchd
+  # does) and check the pinned verify command sees the UTF-8 locale.
+  LCMD='printf "%s|%s" "$LANG" "$LC_ALL"'
+  LPIN="$(printf '%s' "$LCMD" | shasum -a 256 | awk '{print $1}')"
+  "$SCRIPT" write-verify-broker --sentinel-dir "$SENT" --verify-cmd "$LCMD" \
+    --confine-under "$ROOT" --label com.autopilot.test.loc --workdir "$WT" --log "$VB/loc.log" \
+    --path '/usr/bin:/bin' --out-script "$VB/loc.sh" --out-plist "$VB/loc.plist" >/dev/null 2>&1
+  "$SCRIPT" verify-request --sentinel-dir "$SENT" --worktree "$WT" --cmd-hash "$LPIN" --id loc >/dev/null 2>&1
+  env -i PATH=/usr/bin:/bin /bin/bash "$VB/loc.sh" >/dev/null 2>&1
+  have "verify-broker: runs the verify under the UTF-8 locale" 'en_US.UTF-8|en_US.UTF-8' "$(cat "$SENT/loc.result" 2>/dev/null)"
   if command -v plutil >/dev/null 2>&1; then
     if plutil -lint "$VB/broker.plist" >/dev/null 2>&1; then ok "write-verify-broker: plist lints"; else bad "write-verify-broker: plist lints"; fi
   else
@@ -528,21 +539,12 @@ else
 fi
 
 # --- write-launch: the generated script classifies its own exit (task 10) -----
-lbody10="$(cat "$BASE/launch.sh" 2>/dev/null)"
-have "launch: calls supervisor-check after claude exits" 'supervisor-check' "$lbody10"
-have "launch: no longer execs claude directly" 'set +e' "$lbody10"
-lack "launch: exec sandbox-exec no longer used" 'exec sandbox-exec' "$lbody10"
-# the log offset must be captured BEFORE claude runs, and handed to
-# supervisor-check — else classification reads every past wake's bytes too.
-have "launch: captures the log offset before the run" 'off=$(wc -c' "$lbody10"
-have "launch: passes --since-offset to supervisor-check" '--since-offset "$off"' "$lbody10"
-off_ln="$(printf '%s\n' "$lbody10" | grep -n 'off=$(wc -c' | head -1 | cut -d: -f1)"
-sbx_ln="$(printf '%s\n' "$lbody10" | grep -n '^sandbox-exec -f' | head -1 | cut -d: -f1)"
-if [ -n "$off_ln" ] && [ -n "$sbx_ln" ] && [ "$off_ln" -lt "$sbx_ln" ]; then
-  ok "launch: log offset is captured before sandbox-exec runs"
-else
-  bad "launch: log offset is captured before sandbox-exec runs" "off@$off_ln sandbox@$sbx_ln"
-fi
+# Text, because no wrapper run leaves a prior wake's 401 in the log: only
+# --since-offset keeps classification to the bytes THIS wake wrote.
+have "launch: passes --since-offset to supervisor-check" '--since-offset "$off"' "$(cat "$BASE/launch.sh" 2>/dev/null)"
+# Text, because no wrapper run sets -e before the claude call: only `set +e`
+# keeps a failing claude from skipping supervisor-check if one ever does.
+have "launch: claude's exit cannot abort the wrapper" 'set +e' "$(cat "$BASE/launch.sh" 2>/dev/null)"
 
 # --- supervisor-gate: pre-invoke pause gate in shell (task 11, finding #19) ---
 # Behavioral, on the GENERATED wrapper itself, not a string grep: run the real
@@ -602,12 +604,23 @@ rcA="${rcA%% *}"
 [ ! -f "$GT/claude-called" ] && ok "gate: future paused_until never invokes claude" \
   || bad "gate: future paused_until never invokes claude"
 have "gate: future paused_until logs the skip" "skipping this wake" "$(cat "$GT/gate-future/o.log" 2>/dev/null)"
+# A seatbelt launch records its jail too, with no pinned nono.
+sb_rec="$AUTO_PILOT_STATE_HOME/com.autopilot.gate.gate-future/$(printf '%s' "$GT/gate-future" | cksum | cut -d' ' -f1)/jail-record"
+sb_r="$(cat "$sb_rec" 2>/dev/null)"
+have "jail record (seatbelt): names the jail" "jail: seatbelt" "$sb_r"
+have "jail record (seatbelt): names the resolved profile" "profile: $(cd "$BASE" && pwd -P)/cf.sb" "$sb_r"
+grep -qx 'nono_bin: ' "$sb_rec" 2>/dev/null && ok "jail record (seatbelt): no pinned nono" \
+  || bad "jail record (seatbelt): no pinned nono" "$sb_r"
+have "jail record (seatbelt): carries the profile's checksum" \
+  "sha256: $({ command -v sha256sum >/dev/null && sha256sum || shasum -a 256; } <"$BASE/cf.sb" | cut -d' ' -f1)" "$sb_r"
 
 # Test B: paused_until in the past -> claude IS invoked.
 _gate_case gate-past "status: active
 paused_until: $PAST_TS" >/dev/null
 [ -f "$GT/claude-called" ] && ok "gate: past paused_until invokes claude" \
   || bad "gate: past paused_until invokes claude"
+[ -f "$GT/sandbox-exec-called" ] && ok "gate: an open gate runs claude through sandbox-exec" \
+  || bad "gate: an open gate runs claude through sandbox-exec"
 
 # Test C: paused_until empty -> claude IS invoked.
 _gate_case gate-empty "status: active

@@ -94,10 +94,3 @@ fx() { printf '%s' "$REPO_ROOT/test/fixtures/lint-bash4/$1"; }
   assert_failure 2
   assert_output --partial "usage:"
 }
-
-@test "the repo's own shell files are clean" {
-  # The check has to hold on the tree it ships with, or it is enforcing
-  # nothing. This is what `just check` asserts, in miniature.
-  run bash -c "cd '$REPO_ROOT' && git ls-files '*.sh' '*.bash' '*.bats' | xargs '$REPO_ROOT/scripts/lint-bash4.sh'"
-  assert_success
-}

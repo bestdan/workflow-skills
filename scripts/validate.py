@@ -87,6 +87,58 @@ DEV_DOCS_REF_RE = re.compile(
 # "./dev_docs/..." or bare "dev_docs/..." link cannot resolve from these files'
 # depth anyway, and none exists, so that form is a known gap, not an oversight.
 DEV_DOCS_LINK_RE = re.compile(r"\]\((\.\./[^)\s]*dev_docs/[^)#\s]*)")
+# --- wording runtime prose must not carry ---
+# Each row is (paths, pattern, what the wording is). A path is a file, or a
+# directory scanned whole, so a reference file added later is covered without
+# anyone registering it. These are the repo's absence pins on prompt text, kept
+# as one table here rather than one grep per test file; a pin on wording that
+# must be PRESENT does not belong here, because it fails on every intended
+# edit and on no bug.
+_TIME_OF_DAY = (
+    "overnight|tonight|3am|goes to bed|user wakes to|whole night|morning report"
+    "|morning summary|morning handoff|morning reader|next morning|multi-night"
+    "|light nights"
+)
+FORBIDDEN_WORDING = (
+    # Every auto-pilot guarantee serves a run with no human attached, which
+    # holds at 10am as much as at night. Time-of-day framing produced real
+    # design errors, so it is guarded rather than just edited out.
+    (
+        (
+            "skills/auto-pilot",
+            "commands/auto-pilot.md",
+            "dev_docs/auto-pilot.md",
+            "dev_docs/auto-pilot-hardening.md",
+            "skills/deliver-task",
+        ),
+        re.compile(rf"(?<!\w)(?:{_TIME_OF_DAY})(?!\w)", re.IGNORECASE),
+        "time-of-day framing: an auto-pilot run is unattended, not nocturnal, "
+        "so say what the run needs with no human attached",
+    ),
+    # The skill was written from a user-level copy of the same reference that
+    # described one machine's own setup; plugin users have none of it (#933).
+    (
+        ("skills/pinned-checkout",),
+        re.compile(r"dotfiles|bestdan|DOTFILES_"),
+        "owner-specific setup that a plugin user does not have",
+    ),
+    (
+        ("skills/pinned-checkout",),
+        re.compile(r"switch -C|--no-track"),
+        "a worktree route: skills/worktree-entry is that material's one home, "
+        "so link to it",
+    ),
+    # Moved from a personal config whose teardown half named `dli` recipes.
+    (
+        ("skills/worktree-entry/SKILL.md",),
+        re.compile(r"(?<![A-Za-z0-9_])dli(?![A-Za-z0-9_])|just --justfile"),
+        "a dli/just recipe this plugin does not ship",
+    ),
+)
+# A `workflow-skills:<name>` pointer in a script's output or a prompt tells an
+# agent to load that skill, command or agent, so one that names nothing dead-
+# ends mid-session (#933).
+COMPONENT_POINTER_RE = re.compile(r"workflow-skills:([a-z0-9]+(?:-[a-z0-9]+)*)")
 # --- shell logic in runtime markdown ---
 # A fenced shell block in a skill/command/handler/agent body is runtime prompt
 # text. `scripts/lint-shell.sh` globs only `*.sh`/`*.bash`/`*.bats` from
@@ -106,6 +158,27 @@ SHELL_OPENER_RE = re.compile(r"^\s*(if|for|while|until|case)\s")
 SHELL_TERMINATOR_RE = re.compile(r"^\s*(fi|done|esac)\s*(;|&&|\|\||#.*)?\s*$")
 # One multi-line construct still reads inline; two openers is a program.
 SHELL_OPENER_MAX = 1
+# The second shape: no control flow at all, but a pipeline doing the work. A
+# block like `refs=$(git ls-remote ...) || exit 1` followed by
+# `grep | cut | sed` shipped four defects in a row (a greedy sed, a masked exit
+# status, grep exiting 1 on no match, a raw-line comparison) while the opener
+# count above saw nothing. Only shell-level syntax counts — see shell_code(): a
+# raw `|` count also flags pipes inside quoted jq/regex strings, `<a|b|c>`
+# placeholders and `|| true` fallbacks, none of them a pipeline.
+SHELL_PIPE_MAX = 2
+SHELL_PIPE_RE = re.compile(r"(?<!\|)\|(?!\|)")
+# Exit-status handling: a guard that ends the script. `|| true` and `|| echo`
+# fallbacks are deliberately absent — CONTRIBUTING.md names a one-liner with a
+# `||` fallback as fine inline.
+SHELL_EXIT_GUARD_RE = re.compile(r"\|\|\s*(exit|return)\b")
+# A `<a|b c>` placeholder: words, single spaces between them, and `|` with no
+# space beside it. A space beside a `|` is what keeps a redirect pair such as
+# `jq . <in.json | sort >out` from matching and hiding its pipes.
+SHELL_PLACEHOLDER_ALT = r"[A-Za-z][^\s<>|]*(?: [^\s<>|]+)*"
+SHELL_PLACEHOLDER_RE = re.compile(
+    rf"<{SHELL_PLACEHOLDER_ALT}(?:\|{SHELL_PLACEHOLDER_ALT})*>"
+)
+SHELL_HEREDOC_RE = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_]\w*)\2")
 # Blocks that predate the check, with the count they are allowed to keep. A new
 # offending block anywhere — including a third one here — fails. Shrink an entry
 # when you extract one; never raise one to make a new block pass.
@@ -119,6 +192,15 @@ SHELL_LOGIC_ALLOWLIST = {"skills/local-review/SKILL.md": 2}
 DESC_MAX = 1024
 BODY_MAX_LINES = 500
 BODY_WARN_LINES = 450
+# A byte budget replaces the line cap for skills whose line count stops
+# tracking context cost. co-review's SKILL.md loads on every co-review run and
+# has lines thousands of bytes long, so 500 lines could carry any number of
+# bytes. Counted over the whole file as UTF-8, frontmatter included; the line
+# cap stays on for it as a warning only. Set to the file's size on main when
+# the budget landed: lower it in the PR that shrinks the file, and raise
+# it only in a PR that says why the growth is worth every run's context.
+CO_REVIEW_MAX_BYTES = 109903
+SKILL_BYTE_BUDGETS = {"co-review": CO_REVIEW_MAX_BYTES}
 FIBONACCI = {1, 2, 3, 5}
 TASK_PRIORITIES = {"low", "medium", "high", "urgent"}
 EPIC_STATUSES = {"active", "done", "abandoned"}
@@ -257,7 +339,27 @@ for d in skill_dirs:
         if data["name"] != d.name:
             err(rel(sk), f"name '{data['name']}' != directory '{d.name}'")
     n_lines = body.count("\n") + 1
-    if n_lines > BODY_MAX_LINES:
+    byte_budget = SKILL_BYTE_BUDGETS.get(d.name)
+    if byte_budget is not None:
+        n_bytes = len(sk.read_bytes())
+        if n_bytes > byte_budget:
+            err(
+                rel(sk),
+                f"is {n_bytes} bytes, over its budget of {byte_budget} "
+                "(whole file, UTF-8, frontmatter included). Delete text that "
+                "restates a rule stated elsewhere first, and record the ablation "
+                "that shows the deletion changes no behavior (evals/ablation/). "
+                "Move content to references/ only when a run reaches it on one "
+                "branch. Raise the budget only in a PR that says why the growth "
+                "is worth its cost on every run",
+            )
+        if n_lines > BODY_MAX_LINES:
+            warn(
+                rel(sk),
+                f"body is {n_lines} lines (over {BODY_MAX_LINES}; advisory "
+                "here — the byte budget is this skill's cap)",
+            )
+    elif n_lines > BODY_MAX_LINES:
         err(rel(sk), f"body is {n_lines} lines (max {BODY_MAX_LINES})")
     elif n_lines > BODY_WARN_LINES:
         warn(
@@ -268,7 +370,11 @@ for d in skill_dirs:
 
 # --- commands (top-level only) ---
 # commands/handlers/*.md are reference procedures bundled into the task skill,
-# not slash commands — they have no frontmatter and are intentionally skipped.
+# not slash commands, and are intentionally skipped. The CLI still discovers
+# them as commands, so each carries a stub frontmatter that satisfies
+# `claude plugin validate --strict` and hides it from both callers:
+# disable-model-invocation: true (Claude's routing) and user-invocable: false
+# (the / menu).
 command_files = sorted((ROOT / "commands").glob("*.md"))
 for c in command_files:
     data, _ = split_frontmatter(c)
@@ -299,6 +405,9 @@ for a in agent_files:
 # Skills/commands are markdown instruction files an agent reads at runtime; a
 # stale ${CLAUDE_PLUGIN_ROOT}/<path> reference surfaces as "file not found" in
 # a user's session and is otherwise invisible to CI.
+BARE_ASSET_RUN_RE = re.compile(
+    r"\b(?:python3|bash|sh|uv run)(?:\s+-\S+)*\s+[\"']?commands/handlers/assets/"
+)
 plugin_root_ref_files = sorted(
     [
         *(ROOT / "skills").rglob("*.md"),
@@ -317,6 +426,41 @@ for f in plugin_root_ref_files:
                     rel(f),
                     f"line {n}: ${{CLAUDE_PLUGIN_ROOT}}/{captured} does not exist",
                 )
+        # A bare asset invocation runs from the consumer repo's cwd, where the
+        # plugin's commands/handlers/assets/ does not exist.
+        if BARE_ASSET_RUN_RE.search(line):
+            err(
+                rel(f),
+                f"line {n}: runs a plugin asset by a bare path — write "
+                f'"${{CLAUDE_PLUGIN_ROOT}}/commands/handlers/assets/<name>", which '
+                f"resolves from any cwd",
+            )
+
+# --- bare handler paths in command and skill bodies ---
+# Claude Code substitutes ${CLAUDE_PLUGIN_ROOT} into command and SKILL.md text,
+# so a prefixed handler path names the running plugin. A bare
+# commands/handlers/... does not resolve from a consumer repo: the agent Globs,
+# finds the installed copy under ~/.claude/plugins/cache/, and under
+# --plugin-dir silently runs released code instead of the checkout.
+# Handler files and references/ are Read later and never substituted, so they
+# are out of scope. "*/" allows a Glob fallback; the unbraced
+# $CLAUDE_PLUGIN_ROOT/ is the shell spelling do-tasks inlines into remote
+# prompts, where the dispatched session's own environment expands it.
+BARE_HANDLER_RE = re.compile(
+    r"(?<!\$\{CLAUDE_PLUGIN_ROOT\}/)(?<!\$CLAUDE_PLUGIN_ROOT/)(?<!\*/)commands/handlers/"
+)
+for f in [*command_files, *sorted((ROOT / "skills").glob("*/SKILL.md"))]:
+    lines = f.read_text().splitlines()
+    start = 0
+    if lines and lines[0] == "---":
+        start = next((i + 1 for i in range(1, len(lines)) if lines[i] == "---"), 0)
+    for n, line in enumerate(lines[start:], start=start + 1):
+        if BARE_HANDLER_RE.search(line):
+            err(
+                rel(f),
+                f"line {n}: names commands/handlers/... by a bare relative path "
+                "— write ${CLAUDE_PLUGIN_ROOT}/commands/handlers/...",
+            )
 
 # --- dev_docs/ documentation references ---
 # Same scan set as above: the bodies an agent actually reads at runtime.
@@ -349,11 +493,129 @@ for f in plugin_root_ref_files:
                 err(rel(f), f"line {n}: relative link {target} does not resolve")
 
 
+# --- wording runtime prose must not carry ---
+for pin_paths, pin_re, pin_what in FORBIDDEN_WORDING:
+    pin_present = [ROOT / p for p in pin_paths if (ROOT / p).exists()]
+    # A rename must not silently retire a pin, so a path that is gone while its
+    # siblings remain is an error. All absent is the quiet case: the tree does
+    # not ship that surface at all.
+    if pin_present:
+        for p in pin_paths:
+            if not (ROOT / p).exists():
+                err(p, "is scanned for forbidden wording but does not exist")
+    for top in pin_present:
+        for f in sorted(top.rglob("*")) if top.is_dir() else [top]:
+            if not f.is_file():
+                continue
+            pin_lines = f.read_text(errors="replace").splitlines()
+            for n, line in enumerate(pin_lines, start=1):
+                hit = pin_re.search(line)
+                if hit:
+                    err(rel(f), f"line {n}: '{hit.group(0)}' is {pin_what}")
+
+# --- workflow-skills:<name> pointers ---
+component_names = (
+    {d.name for d in skill_dirs}
+    | {c.stem for c in command_files}
+    | {a.stem for a in agent_files}
+)
+pointer_files = [
+    *plugin_root_ref_files,
+    *(
+        f
+        for pat in ("*.py", "*.sh")
+        for f in sorted((ROOT / "scripts").glob(pat))
+        if not f.name.startswith(("test_", "test-")) and f.name != "validate.py"
+    ),
+]
+for f in pointer_files:
+    for n, line in enumerate(f.read_text().splitlines(), start=1):
+        for ref in COMPONENT_POINTER_RE.finditer(line):
+            if ref.group(1) not in component_names:
+                err(
+                    rel(f),
+                    f"line {n}: {ref.group(0)} names no skill, command or agent",
+                )
+
+
 # --- shell logic in runtime markdown ---
 # Reuses plugin_root_ref_files: the same skills/commands/agents bodies, which is
 # exactly the set an agent executes at runtime.
+def shell_code(block: str) -> str:
+    """Return the block with quoted strings, comments, heredoc bodies and
+    <placeholders> removed.
+
+    What is left is the shell-level syntax, so a `|` that survives is a pipe.
+    Quote state carries across lines, which is what drops a multi-line
+    `claude --remote "..."` prompt payload whole. A `$(...)` inside double
+    quotes is shell code again, so `x="$(a | b)"` keeps its pipe. A heredoc
+    opens only at shell level, so a `<<` inside quotes or a comment is not one;
+    a heredoc whose terminator never comes keeps its lines, so the miss cannot
+    hide pipes.
+    """
+    block = SHELL_PLACEHOLDER_RE.sub("", block)
+    out: list[str] = []
+    heredocs: list[tuple[str, bool]] = []
+    n = len(block)
+
+    def scan(i: int, in_subst: bool) -> int:
+        """Copy shell-level code from i; inside a `$(`, stop past its `)`."""
+        nonlocal heredocs
+        depth = 0
+        while i < n:
+            c = block[i]
+            if in_subst and c == ")" and depth == 0:
+                return i + 1
+            if block.startswith("<<<", i):
+                out.append("<<<")
+                i += 3
+            elif c == "<" and (m := SHELL_HEREDOC_RE.match(block, i)):
+                heredocs.append((m.group(3), m.group(1) == "-"))
+                i = m.end()
+            elif c == "\n" and heredocs:
+                out.append(c)
+                i += 1
+                for word, dash in heredocs:
+                    body = i
+                    while i < n:
+                        end = block.find("\n", i)
+                        line = block[i:] if end < 0 else block[i:end]
+                        i = n if end < 0 else end + 1
+                        if (line.lstrip("\t") if dash else line) == word:
+                            break
+                    else:
+                        i = body
+                heredocs = []
+            elif c == "\\":
+                i += 2
+            elif c == "'":
+                end = block.find("'", i + 1)
+                i = n if end < 0 else end + 1
+            elif c == '"':
+                i += 1
+                while i < n and block[i] != '"':
+                    if block.startswith("$(", i):
+                        out.append(" ")
+                        i = scan(i + 2, True)
+                        out.append(" ")
+                    else:
+                        i += 2 if block[i] == "\\" else 1
+                i += 1
+            elif c == "#" and (i == 0 or block[i - 1] in " \t\n;|&()"):
+                end = block.find("\n", i)
+                i = n if end < 0 else end
+            else:
+                depth += {"(": 1, ")": -1}.get(c, 0)
+                out.append(c)
+                i += 1
+        return i
+
+    scan(0, False)
+    return "".join(out)
+
+
 def shell_logic_blocks(text: str):
-    """Yield (start_line, opener_count) for each fenced shell block with logic."""
+    """Yield (start_line, reason) for each fenced shell block with logic."""
     lines = text.splitlines()
     i = 0
     while i < len(lines):
@@ -368,8 +630,22 @@ def shell_logic_blocks(text: str):
                 if SHELL_TERMINATOR_RE.match(lines[i]):
                     terminators += 1
                 i += 1
+            code = shell_code("\n".join(lines[start:i]))
+            pipes = len(SHELL_PIPE_RE.findall(code))
             if openers > SHELL_OPENER_MAX and terminators:
-                yield start, openers
+                yield (
+                    start,
+                    (
+                        f"carries {openers} control-flow statements (max {SHELL_OPENER_MAX})"
+                    ),
+                )
+            elif pipes > SHELL_PIPE_MAX:
+                yield start, f"carries {pipes} pipes (max {SHELL_PIPE_MAX})"
+            elif pipes and SHELL_EXIT_GUARD_RE.search(code):
+                yield (
+                    start,
+                    "pipes a result and handles an exit status with `|| exit`/`|| return`",
+                )
         i += 1
 
 
@@ -377,12 +653,11 @@ for f in plugin_root_ref_files:
     offenders = list(shell_logic_blocks(f.read_text()))
     allowed = SHELL_LOGIC_ALLOWLIST.get(str(rel(f)), 0)
     if len(offenders) > allowed:
-        for line_no, openers in offenders[allowed:]:
+        for line_no, reason in offenders[allowed:]:
             err(
                 rel(f),
-                f"line {line_no}: fenced shell block carries {openers} control-flow "
-                f"statements (max {SHELL_OPENER_MAX}). Nothing in the gate can lint or "
-                f"run shell inside markdown — move the logic to a typed file "
+                f"line {line_no}: fenced shell block {reason}. Nothing in the gate can "
+                f"lint or run shell inside markdown — move the logic to a typed file "
                 f"(commands/handlers/assets/<name>.py or scripts/<name>.sh) and call it "
                 f"from here. See CONTRIBUTING.md, 'Logic goes in a typed file'.",
             )
@@ -553,15 +828,195 @@ else:
     if claimed != actual:
         err(
             "README.md",
-            f"claims (skills,commands,subagents)={claimed} but actual={actual}",
+            f"claims (skills,commands,subagents)={claimed} but actual={actual} — "
+            f"update that sentence in README.md in the same PR that adds or removes one",
         )
 
 
+# --- handler capability matrix vs handler files ---
+# commands/task-config.md's matrix is what /task-config reads to tell a user
+# which verbs a handler supports. For the verbs dispatched to a per-handler
+# file, `commands/handlers/<handler>-<suffix>.md`, a supported cell (anything
+# but `no`/`n/a`) must have that file and an unsupported one must not.
+MATRIX_DOC = ROOT / "commands" / "task-config.md"
+MATRIX_FILE_VERBS = {
+    "archive": "archive",
+    "reoptimize": "reoptimize",
+    "reconcile": "reconcile",
+    "garden": "garden",
+    "sweep for complete": "sweep-complete",
+}
+MATRIX_UNSUPPORTED = {"no", "n/a"}
+if MATRIX_DOC.exists():
+    lines = MATRIX_DOC.read_text().splitlines()
+    heading = "## Handler capability matrix"
+    rows = []
+    if heading not in lines:
+        err(rel(MATRIX_DOC), f"missing the '{heading}' heading")
+    else:
+        for line in lines[lines.index(heading) + 1 :]:
+            if line.startswith("## "):
+                break
+            if line.startswith("|"):
+                rows.append([c.strip() for c in line.strip("|").split("|")])
+    if len(rows) < 3:
+        if heading in lines:
+            err(rel(MATRIX_DOC), "capability matrix table not found")
+    else:
+        handlers = [h.strip("`") for h in rows[0][1:]]
+        seen = set()
+        for row in rows[2:]:
+            label = row[0].split("(")[0].strip().lower()
+            suffix = MATRIX_FILE_VERBS.get(label)
+            if suffix is None:
+                continue
+            seen.add(label)
+            for handler, cell in zip(handlers, row[1:]):
+                supported = cell.lower() not in MATRIX_UNSUPPORTED
+                f = ROOT / "commands" / "handlers" / f"{handler}-{suffix}.md"
+                if supported != f.exists():
+                    err(
+                        rel(MATRIX_DOC),
+                        f"capability matrix says `{handler}` {label} is '{cell}' but "
+                        f"{rel(f)} {'does not exist' if supported else 'exists'} — "
+                        f"update the matrix row or the handler file",
+                    )
+        for label in sorted(set(MATRIX_FILE_VERBS) - seen):
+            err(rel(MATRIX_DOC), f"capability matrix has no '{label}' row")
+
+# --- git fixtures in tests pin the global config ---
+# A `git init` fixture otherwise inherits the developer's global config: a
+# machine-wide core.hooksPath whose pre-commit refuses commits to main makes
+# the suite pass in CI and fail on a laptop. A test passes if it assigns
+# GIT_CONFIG_GLOBAL itself, or loads/sources a helper that exports it and
+# reaches the export: at source time when the helper exports at top level,
+# otherwise by calling the function that exports it (or one that calls it).
+GIT_INIT_RE = re.compile(
+    r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+init\b"
+    r"|[\"']git[\"']\s*,(?:\s*[^,\]\n]+,){0,4}\s*[\"']init[\"']"
+)
+# An assignment (shell `X=`, `env["X"] =`, `{"X": …}`) or an env-setting call
+# (`setenv("X", …)`, `setdefault("X", …)`), never a read such as `${X:-}`, a
+# comparison, or a comment.
+GIT_PIN_RE = re.compile(
+    r"(?<![{\w])GIT_CONFIG_GLOBAL=(?!=)"
+    r"|[\"']GIT_CONFIG_GLOBAL[\"']\]?\s*=(?!=)"
+    r"|[\"']GIT_CONFIG_GLOBAL[\"']\s*:"
+    r"|(?:setenv|setdefault)\(\s*[\"']GIT_CONFIG_GLOBAL[\"']\s*,"
+)
+SHELL_FUNC_RE = re.compile(r"^(?:function\s+)?(\w+)\s*(?:\(\))?\s*\{")
+
+
+def _code_lines(text: str) -> list[str]:
+    """Lines with shell/Python comments removed: whole-line ones, and a
+    trailing `  # …` after code."""
+    return [
+        re.sub(r"\s#\s.*$", "", line)
+        for line in text.splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+
+
+test_files = [
+    p
+    for pattern in ("scripts/test-*.sh", "scripts/test_*.py", "test/*.bats")
+    for p in sorted(ROOT.glob(pattern))
+]
+
+
+def _pin_entry(helper: Path) -> set[str] | None:
+    """Names a test must call to reach the helper's GIT_CONFIG_GLOBAL export;
+    None when the export runs at source time."""
+    func: str | None = None
+    pinning: set[str] = set()
+    calls: dict[str, list[str]] = {}
+    for line in _code_lines(helper.read_text()):
+        m = SHELL_FUNC_RE.match(line)
+        if m:
+            func = m.group(1)
+            calls[func] = []
+        if "export GIT_CONFIG_GLOBAL" in line:
+            if func is None:
+                return None
+            pinning.add(func)
+        elif func is not None and not m:
+            calls[func].append(line)
+        # A function ends at a bare `}`, or on its own line when written inline.
+        if func is not None and (
+            line.rstrip() == "}" or (m and line.rstrip().endswith("}"))
+        ):
+            func = None
+    callers = {
+        f
+        for f, body in calls.items()
+        for n in pinning
+        for b in body
+        if re.search(rf"\b{n}\b", b)
+    }
+    return pinning | callers
+
+
+pin_helpers = {
+    p.stem: _pin_entry(p)
+    for pattern in ("test/*.bash", "scripts/lib/*.sh")
+    for p in ROOT.glob(pattern)
+    if any("export GIT_CONFIG_GLOBAL" in line for line in _code_lines(p.read_text()))
+}
+for t in test_files:
+    text = t.read_text()
+    code = "\n".join(_code_lines(text))
+    if not GIT_INIT_RE.search(code) or GIT_PIN_RE.search(code):
+        continue
+    if any(
+        re.search(rf"(load|source|\.)\s+\S*{re.escape(h)}", text)
+        and (entry is None or any(re.search(rf"\b{e}\b", text) for e in entry))
+        for h, entry in pin_helpers.items()
+    ):
+        continue
+    err(
+        rel(t),
+        "runs `git init` without pinning GIT_CONFIG_GLOBAL — set it to /dev/null or "
+        "a fixture gitconfig (or load test/test_helper.bash and call setup_test), so a developer's "
+        "global hooks cannot leak into the fixture",
+    )
+
+# --- co-review reviewer pointers match their allow-rules ---
+# A reviewer's `-p "<pointer>"` is substituted by hand from a blockquoted
+# pointer in its reviewer file or SKILL.md, and the exact-match allow-rule only
+# matches a byte-identical command. A literal pointer in an allow-rule must
+# therefore equal one of those blockquotes exactly — backticks in the quote
+# once made a literal copy run `<INPUT>` as command substitution.
+REVIEWERS = ROOT / "skills" / "co-review" / "reviewers"
+POINTER_ARG_RE = re.compile(r' -p \\"(.*?)\\"')
+if REVIEWERS.is_dir():
+    quoted = {
+        line[2:].strip()
+        for f in [*REVIEWERS.glob("*.md"), REVIEWERS.parent / "SKILL.md"]
+        if f.exists()
+        for line in f.read_text().splitlines()
+        if line.startswith("> ")
+    }
+    for f in sorted(REVIEWERS.glob("*.md")):
+        for n, line in enumerate(f.read_text().splitlines(), 1):
+            if not line.lstrip().startswith('"Bash('):
+                continue
+            for m in POINTER_ARG_RE.finditer(line):
+                arg = m.group(1)
+                if re.fullmatch(r"<[A-Z-]+>", arg) or arg in quoted:
+                    continue
+                err(
+                    rel(f),
+                    f"line {n}: allow-rule pointer matches no blockquoted pointer "
+                    f"byte-for-byte, so a pointer copied from the quote will not "
+                    f"match this rule — make the quote and the rule identical",
+                )
+
 # --- crush reviewer asset drift ---
 # skills/co-review/reviewers/crush.md carries three prose facts that must stay
-# in sync with skills/co-review/reviewers/assets/crush-readonly.json: the
-# pinned version (the pre-flight probe's gate sentence vs. the config.go link
-# it points at), the disabled-tool count, and the disabled-tool names
+# in sync with skills/co-review/reviewers/assets/crush-readonly.json and the
+# version gate: the pinned version (CRUSH_VERSION in
+# scripts/coreview-reviewer-gate.py vs. the config.go link crush.md points at),
+# the disabled-tool count, and the disabled-tool names
 # themselves. Nothing else in the gate reads either file, so drift between
 # them is silent until a live upgrade — see scripts/test-crush-roster-live.sh
 # for the check that actually re-derives the roster from upstream; this one
@@ -570,7 +1025,10 @@ CRUSH_MD = ROOT / "skills" / "co-review" / "reviewers" / "crush.md"
 CRUSH_ASSET = (
     ROOT / "skills" / "co-review" / "reviewers" / "assets" / "crush-readonly.json"
 )
-CRUSH_GATE_VERSION_RE = re.compile(r"pinned \*\*`crush version v(\d+\.\d+\.\d+)`\*\*")
+CRUSH_GATE = ROOT / "scripts" / "coreview-reviewer-gate.py"
+CRUSH_GATE_VERSION_RE = re.compile(
+    r'^CRUSH_VERSION = "crush version v(\d+\.\d+\.\d+)"$', re.MULTILINE
+)
 CRUSH_LINK_VERSION_RE = re.compile(
     r"\]\(https://github\.com/charmbracelet/crush/blob/v(\d+\.\d+\.\d+)/internal/config/config\.go\)"
 )
@@ -597,13 +1055,17 @@ if CRUSH_MD.exists() != CRUSH_ASSET.exists():
     )
 if CRUSH_MD.exists() and CRUSH_ASSET.exists():
     crush_text = CRUSH_MD.read_text()
-    gate_m = CRUSH_GATE_VERSION_RE.search(crush_text)
+    gate_m = (
+        CRUSH_GATE_VERSION_RE.search(CRUSH_GATE.read_text())
+        if CRUSH_GATE.exists()
+        else None
+    )
     link_m = CRUSH_LINK_VERSION_RE.search(crush_text)
     roster_m = CRUSH_ROSTER_SENTENCE_RE.search(crush_text)
     if not gate_m:
         err(
-            rel(CRUSH_MD),
-            "could not find the pinned 'crush version vX.Y.Z' gate sentence",
+            rel(CRUSH_GATE),
+            'could not find CRUSH_VERSION = "crush version vX.Y.Z"',
         )
     if not link_m:
         err(
@@ -619,7 +1081,8 @@ if CRUSH_MD.exists() and CRUSH_ASSET.exists():
     if gate_m and link_m and gate_m.group(1) != link_m.group(1):
         err(
             rel(CRUSH_MD),
-            f"version gate 'v{gate_m.group(1)}' != roster link tag 'v{link_m.group(1)}'",
+            f"CRUSH_VERSION 'v{gate_m.group(1)}' in {rel(CRUSH_GATE)} != "
+            f"roster link tag 'v{link_m.group(1)}'",
         )
     if roster_m:
         prose_count = int(roster_m.group(1))

@@ -1,0 +1,1 @@
+Review PR #42 with Codex and agy through my IDE. If a configured model is missing, show me the available choices. Reconcile the reviews that come back and fix the findings you're confident about.

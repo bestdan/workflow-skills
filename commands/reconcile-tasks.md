@@ -1,6 +1,6 @@
 ---
 description: Bounded, schedulable reconciler that fixes issues sitting in the wrong state against a fixed, enumerated rule table (linear repairs PR-versus-column drift; gh-issue audits the label invariants) — composes with /loop and /schedule
-allowed-tools: Bash(git *), Bash(gh *), Bash(cat *), Bash(python3 *), Glob, Grep, Read, mcp__claude_ai_Linear__get_issue, mcp__claude_ai_Linear__list_issues, mcp__claude_ai_Linear__list_workflow_states, mcp__claude_ai_Linear__save_issue, mcp__claude_ai_Linear__save_comment, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_projects, mcp__linear__get_issue, mcp__linear__list_issues, mcp__linear__list_workflow_states, mcp__linear__save_issue, mcp__linear__save_comment, mcp__linear__list_teams, mcp__linear__list_projects
+allowed-tools: Bash(git *), Bash(gh *), Bash(cat *), Bash(python3 *), Glob, Grep, Read, mcp__claude_ai_Linear__get_issue, mcp__claude_ai_Linear__list_issues, mcp__claude_ai_Linear__list_workflow_states, mcp__claude_ai_Linear__save_issue, mcp__claude_ai_Linear__save_comment, mcp__claude_ai_Linear__list_teams, mcp__claude_ai_Linear__list_projects, mcp__linear__get_issue, mcp__linear__list_issues, mcp__linear__list_workflow_states, mcp__linear__save_issue, mcp__linear__save_comment, mcp__linear__list_teams, mcp__linear__list_projects, Agent, mcp__claude_ai_Linear__list_issue_labels, mcp__claude_ai_Linear__create_issue_label, mcp__claude_ai_Linear__list_comments, mcp__linear__list_issue_labels, mcp__linear__create_issue_label, mcp__linear__list_comments
 argument-hint: "[--apply] [--all] [--project <id|name>]"
 ---
 
@@ -14,7 +14,7 @@ enumerated rule table, not open-ended "fix whatever looks off" judgment.
 **Each handler's table is its own**, because the two trackers drift in different
 places. The rows below are the **`linear`** table; the `gh-issue` table is four
 rows auditing the label invariants and lives in
-`commands/handlers/gh-issue-reconcile.md`. What both tables share is the
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-reconcile.md`. What both tables share is the
 doctrine: a closed rule set, and no rule that retires live work on an ambiguous
 read.
 
@@ -65,47 +65,32 @@ the `gh-issue` reading named alongside.
 
 ## 1. Resolve the handler
 
-Resolve the handler from the **merged view** — the committed config overlaid with the optional local override (see `commands/task-config.md` → "Resolving the handler"):
+Resolve it as `commands/task-config.md` → "Resolving the handler" describes (if the path does not resolve, Glob `**/handlers/assets/task-config-resolve.py`):
 
 ```bash
-ROOT="$(git rev-parse --show-toplevel)"
-cat "$ROOT/dev_docs/tasks/.task-config.yml" 2>/dev/null       # committed config
-cat "$ROOT/dev_docs/tasks/.task-config.local.yml" 2>/dev/null # optional gitignored override
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/task-config-resolve.py" handler --verb reconcile
 ```
 
-Overlay the local override on the committed config — mappings merge recursively, local leaf values win — then resolve `handler:` from the merged view.
+Exit `3` or `4` → relay its stderr and stop. For `linear` and `gh-issue`, read
+and follow the `read:` file, passing `--apply`, `--all`, and `--project`
+through.
 
-- `handler: linear` → read and follow **`commands/handlers/linear-reconcile.md`**
-  (resolves scope, applies row 1 via the `/sweep-for-complete` flow, applies
-  row 2 by finding open-PR issues stuck in a non-started column, and folds
-  both into one combined report).
-- File absent, or `handler: repo-pr` → **UNSUPPORTED.** Print: "unsupported for
+- `handler: linear` → the file resolves scope, applies row 1 via the
+  `/sweep-for-complete` flow, applies row 2 by finding open-PR issues stuck in
+  a non-started column, and folds both into one combined report.
+- `handler: repo-pr` → **UNSUPPORTED.** Print: "unsupported for
   handler repo-pr — a merged PR **is** the done signal for repo-pr; there is
   no separate tracker state to reconcile. `/reconcile-tasks` has nothing to
   do."
-- `handler: gh-issue` → read and follow
-  **`commands/handlers/gh-issue-reconcile.md`**. It reconciles something
-  different from the Linear rows above, and deliberately: GitHub closes the
-  issue natively on merge via `Closes #<n>` and the open PR **is** the review
-  state, so the PR-versus-column drift rows 1–2 repair cannot occur. What can
-  drift is the **label** state model, which the web UI can edit by hand — so
-  that handler audits the `labels.yml` invariants instead, on its own closed
-  four-row table (double `status:` rung → keep the highest; a missing
-  `status:`/`auto:` rung → flag; closed without ever reaching
-  `status:4_needs_review` → flag; closed but still carrying a `status:`/`auto:`
-  rung → strip both, keep `prio:`/`est:`). Only rows 1 and 4 write, and only
-  under `--apply`.
+- `handler: gh-issue` → the file audits the `labels.yml` label invariants
+  instead of the Linear rows: GitHub closes the issue on merge via
+  `Closes #<n>` and the open PR **is** the review state, so PR-versus-column
+  drift cannot occur.
 - `handler: jira` → **UNSUPPORTED.** Print: "unsupported for handler jira —
   Jira's completion path is its GitHub integration or **smart commits**
   (`<issue-key> #done` / `#comment` in a commit/PR) transitioning the issue
   natively on merge. `/reconcile-tasks` has nothing to add here; configure the
   integration or smart commits if that transition isn't firing."
-- Any other (unknown) value → **stop** with: "Unknown task handler `<value>` in
-  dev_docs/tasks/.task-config.yml. Run /task-config to fix it."
-
-If the relative path doesn't resolve, find the handler file with **Glob**
-(`**/commands/handlers/<handler>-reconcile.md`) and Read the result. Pass
-`--apply`, `--all`, and `--project` through.
 
 ## 2. Report
 

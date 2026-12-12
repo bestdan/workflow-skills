@@ -78,6 +78,81 @@ lack "profile: harness grant does not widen to a blanket ~/.claude subpath" \
 lack "profile: harness grant does not widen to a blanket /tmp subpath" \
   "(subpath \"$tmp_c\")" "$body"
 
+# --- #1396: here-document temp files. /bin/bash 3.2 writes a here-doc or
+# here-string to /var/tmp/sh-thd-<n> and zsh to /tmp/zsh<random>, both ignoring
+# TMPDIR, so without these grants every `<<`/`<<<` in the jail fails ("cannot
+# create temp file for here document") — the worktree hooks included.
+vartmp_c="$(cd /var/tmp && pwd -P)"
+have "profile: bash here-doc temp files granted by name" \
+  "(regex #\"^$vartmp_c/sh-thd-[0-9]+\$\")" "$body"
+hd_c='[A-Za-z0-9]'
+have "profile: zsh here-doc temp files granted by name (exactly six characters)" \
+  "(regex #\"^$tmp_c/zsh$hd_c$hd_c$hd_c$hd_c$hd_c$hd_c\$\")" "$body"
+have "profile: /var/tmp itself granted as a literal (bash's access(W_OK) check)" \
+  "(literal \"$vartmp_c\")" "$body"
+lack "profile: here-doc grant does not widen to a blanket /var/tmp subpath" \
+  "(subpath \"$vartmp_c\")" "$body"
+
+hdprof="$BASE/heredoc.sb"
+"$SCRIPT" render-profile --rw "$RUN_WT" --ro "$REPO_RO" --exec-dir /bin --exec-dir /usr/bin \
+  --out "$hdprof" >/dev/null 2>&1
+if [ "$SEATBELT_OK" = 1 ] && [ -f "$hdprof" ]; then
+  hd_out="$(sandbox-exec -f "$hdprof" /bin/bash -c 'sed -n 1p <<<"bash-ok"' 2>&1)"
+  if [ "$hd_out" = bash-ok ]; then
+    ok "here-doc: a /bin/bash here-string works in-jail"
+  else
+    bad "here-doc: a /bin/bash here-string works in-jail" "$hd_out"
+  fi
+  if [ -x /bin/zsh ]; then
+    hd_out="$(sandbox-exec -f "$hdprof" /bin/zsh -fc 'sed -n 1p <<<"zsh-ok"' 2>&1)"
+    if [ "$hd_out" = zsh-ok ]; then
+      ok "here-doc: a zsh here-string works in-jail"
+    else
+      bad "here-doc: a zsh here-string works in-jail" "$hd_out"
+    fi
+  else
+    skipped "here-doc: a zsh here-string works in-jail (no /bin/zsh)"
+  fi
+  # The grant is by name: any other file in /var/tmp or /tmp stays denied. Only
+  # a permission denial counts, so a wrong path cannot pass this.
+  hd_probe="so-heredoc-probe-$$"
+  if hd_err="$(sandbox-exec -f "$hdprof" /bin/bash -c 'echo x > "$1"' _ "$vartmp_c/$hd_probe" 2>&1)" \
+    || [ -e "$vartmp_c/$hd_probe" ]; then
+    bad "here-doc: another file in /var/tmp is denied in-jail"
+  else
+    case "$hd_err" in
+      *"Operation not permitted"*) ok "here-doc: another file in /var/tmp is denied in-jail" ;;
+      *) bad "here-doc: another file in /var/tmp is denied in-jail" "$hd_err" ;;
+    esac
+  fi
+  rm -f "$vartmp_c/$hd_probe"
+  # A granted name must not let the jail rewrite a read-only file through a
+  # hard link: Seatbelt refuses the link itself. Only a permission denial
+  # counts, so a missing source or an exec refusal cannot pass this.
+  echo original >"$REPO_RO/hd-ro.txt"
+  hd_link="$tmp_c/zshS$(printf '%05d' $(($$ % 100000)))"
+  # Positive control: the destination must itself be a granted name, or the
+  # link would be refused for being out of scope and this would pass anyway.
+  if hd_err="$(sandbox-exec -f "$hdprof" /usr/bin/touch "$hd_link" 2>&1)" \
+    && hd_err="$(sandbox-exec -f "$hdprof" /bin/rm "$hd_link" 2>&1)"; then
+    ok "here-doc: the hard-link destination is a granted name"
+  else
+    bad "here-doc: the hard-link destination is a granted name" "$hd_err"
+  fi
+  rm -f "$hd_link"
+  if hd_err="$(sandbox-exec -f "$hdprof" /bin/ln "$REPO_RO/hd-ro.txt" "$hd_link" 2>&1)"; then
+    bad "here-doc: a hard link from a read-only file into a granted name is denied in-jail"
+  else
+    case "$hd_err" in
+      *"Operation not permitted"*) ok "here-doc: a hard link from a read-only file into a granted name is denied in-jail" ;;
+      *) bad "here-doc: a hard link from a read-only file into a granted name is denied in-jail" "$hd_err" ;;
+    esac
+  fi
+  rm -f "$hd_link" "$REPO_RO/hd-ro.txt"
+else
+  skipped "here-doc: in-jail checks (sandbox-exec cannot apply a profile here)"
+fi
+
 # --- A1 regression: an exec symlink must resolve to its real target -----------
 # (Seatbelt matches process-exec against the resolved vnode path, not the link;
 # `command -v` on Homebrew binaries returns the symlink, so the renderer must
@@ -226,6 +301,82 @@ else
   echo "skip - toolchain: grants Homebrew's Cellar (no /opt/homebrew/Cellar on this host)"
 fi
 
+# --- toolchain: the installed plugin cache ------------------------------------
+# Every plugin script is entered by direct exec, and the cache sits under
+# ~/.claude, a --rw state dir. --toolchain must exec-allow the cache and
+# write-deny it, or co-review's reach-pr-branch.sh routes to `none`. A fake HOME
+# keeps the real cache out of it; the scripts copied in are the repo's own.
+PC_HOME="$BASE/pc-home"
+PC_CACHE="$PC_HOME/.claude/plugins/cache/ws/ws/1.0.0"
+mkdir -p "$PC_CACHE/scripts" "$PC_HOME/.claude/state"
+PC_SRC="$(cd "$SO_LIB/.." && pwd)"
+for f in reach-pr-branch.sh worktree-config.sh worktree-name-for.sh; do
+  cp "$PC_SRC/$f" "$PC_CACHE/scripts/$f"
+done
+mkdir -p "$PC_CACHE/scripts/lib"
+cp "$PC_SRC/lib/worktree-name.sh" "$PC_CACHE/scripts/lib/worktree-name.sh"
+pcprof="$BASE/plugin-cache.sb"
+PC_REPO="$BASE/pc-repo"
+GIT_CONFIG_GLOBAL=/dev/null git -c init.defaultBranch=main init -q "$PC_REPO"
+GIT_CONFIG_GLOBAL=/dev/null git -C "$PC_REPO" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+GIT_CONFIG_GLOBAL=/dev/null git -C "$PC_REPO" branch bestdan/pc-topic
+if HOME="$PC_HOME" "$SCRIPT" render-profile --rw "$PC_HOME/.claude" --rw "$PC_REPO" --ro "$PC_SRC" \
+  --toolchain --out "$pcprof" >/dev/null 2>&1; then
+  ok "toolchain: renders with the plugin cache grant"
+else
+  bad "toolchain: renders with the plugin cache grant"
+fi
+pcbody="$(cat "$pcprof" 2>/dev/null)"
+PC_CACHE_ROOT="$(cd "$PC_HOME/.claude/plugins/cache" && pwd -P)"
+have "toolchain: exec-allows the plugin cache" "(subpath \"$PC_CACHE_ROOT\")" \
+  "$(sed -n '/(allow process-exec/,/^)/p' "$pcprof")"
+have "toolchain: write-denies the plugin cache" "(subpath \"$PC_CACHE_ROOT\")" \
+  "$(sed -n '/(deny file-write\*/,/^)/p' "$pcprof")"
+if HOME="$PC_HOME" "$SCRIPT" render-profile --rw "$PC_HOME/.claude/plugins/cache/ws" \
+  --toolchain --out "$BASE/plugin-cache-bad.sb" >/dev/null 2>&1; then
+  bad "toolchain: a write scope inside the plugin cache fails closed"
+else
+  ok "toolchain: a write scope inside the plugin cache fails closed"
+fi
+
+if [ "$SEATBELT_OK" = 1 ] && [ -n "$pcbody" ]; then
+  # Pin the worktree root and branch prefix: the developer's own environment
+  # sets them, and CI's does not, which changes the route the helper picks.
+  pcout="$(cd "$PC_REPO" && HOME="$PC_HOME" GIT_CONFIG_GLOBAL=/dev/null \
+    WORKFLOW_SKILLS_WORKTREE_ROOT="$PC_HOME/src/worktrees" WORKFLOW_SKILLS_BRANCH_PREFIX=bestdan/ \
+    sandbox-exec -f "$pcprof" "$PC_CACHE/scripts/reach-pr-branch.sh" --ref bestdan/pc-topic --no-add 2>&1)"
+  case "$pcout" in
+    *"Operation not permitted"*) bad "plugin cache: reach-pr-branch.sh gives a usable ROUTE in-jail" "$pcout" ;;
+    *"ROUTE: enter-name name=pc-topic "*) ok "plugin cache: reach-pr-branch.sh gives a usable ROUTE in-jail" ;;
+    *) bad "plugin cache: reach-pr-branch.sh gives a usable ROUTE in-jail" "$pcout" ;;
+  esac
+  if sandbox-exec -f "$pcprof" /bin/bash -c 'echo x > "$1"' _ "$PC_CACHE/scripts/planted.sh" 2>/dev/null \
+    || [ -e "$PC_CACHE/scripts/planted.sh" ]; then
+    bad "plugin cache: a write into the cache is denied in-jail"
+  else
+    ok "plugin cache: a write into the cache is denied in-jail"
+  fi
+  if sandbox-exec -f "$pcprof" /bin/ln "$PC_CACHE/scripts/worktree-config.sh" "$PC_HOME/.claude/state/alias.sh" 2>/dev/null; then
+    bad "plugin cache: a hard link out of the cache is denied in-jail"
+  else
+    ok "plugin cache: a hard link out of the cache is denied in-jail"
+  fi
+  if sandbox-exec -f "$pcprof" /bin/bash -c 'echo x > "$1"' _ "$PC_HOME/.claude/state/ok" 2>/dev/null; then
+    ok "plugin cache: the rest of ~/.claude stays writable in-jail"
+  else
+    bad "plugin cache: the rest of ~/.claude stays writable in-jail"
+  fi
+  # Control for the hard-link check above: an ordinary link inside a write scope
+  # must work, so that check's denial is the cache deny and not ln being refused.
+  if sandbox-exec -f "$pcprof" /bin/ln "$PC_HOME/.claude/state/ok" "$PC_HOME/.claude/state/ok-link" 2>/dev/null; then
+    ok "plugin cache: control: a hard link inside a write scope works in-jail"
+  else
+    bad "plugin cache: control: a hard link inside a write scope works in-jail"
+  fi
+else
+  skipped "plugin cache: in-jail checks (sandbox-exec cannot apply a profile here)"
+fi
+
 if [ "$SEATBELT_OK" = 1 ]; then
   EDBIN=""
   # Prefer no-arg zero-exit binaries so the success check is portable — BSD/macOS
@@ -362,6 +513,15 @@ fi
 # plan source omits the linear host
 "$SCRIPT" render-settings --source plan --coder codex --out "$BASE/plan.json" >/dev/null 2>&1
 lack "settings: plan source omits linear" 'api.linear.app' "$(cat "$BASE/plan.json" 2>/dev/null)"
+
+# gh-issue source needs no host beyond the always-present GitHub ones, so its
+# allowlist is byte-identical to a plan source's.
+if "$SCRIPT" render-settings --source gh-issue --coder codex --out "$BASE/gh-issue.json" >/dev/null 2>&1 \
+  && [ -s "$BASE/gh-issue.json" ] && cmp -s "$BASE/plan.json" "$BASE/gh-issue.json"; then
+  ok "settings: gh-issue source renders the same allowlist as plan"
+else
+  bad "settings: gh-issue source renders the same allowlist as plan" "$(diff "$BASE/plan.json" "$BASE/gh-issue.json" 2>&1)"
+fi
 
 # fail-closed: unresolved / wildcard agy host writes nothing
 sfc() { # <name> <want-substr> <args...>
@@ -520,115 +680,128 @@ else
   skipped "cred-ro: the credential file is still readable (sandbox-exec not available)"
 fi
 
-# --- --workdir: the pause-exempt LEDGER's own file stays RO inside an RW workdir -
-# Same shape as --cred-ro above, different file and different reason: the
-# no-progress guard's pause exemption is bounded by a cumulative-time ledger in
-# supervisor-state, and that ledger is only an authority the agent cannot forge
-# if the agent cannot write it — even though the run worktree (where it lives)
-# is otherwise --rw.
+# --- the pause-exempt ledger lives OUTSIDE the run worktree ------------------
+# The ledger (supervisor-state) is only an authority the agent cannot forge if
+# the jail never grants it. It used to sit inside the RW run worktree behind a
+# Seatbelt deny; Landlock cannot deny inside a grant, so it moved to a
+# supervisor-owned dir keyed by the label, and render-profile lost --workdir.
 WDROOT="$BASE/wd"
 mkdir -p "$WDROOT/.auto-pilot"
-wdprof="$BASE/wd.sb"
-"$SCRIPT" render-profile --rw "$WDROOT" --workdir "$WDROOT" --exec "$BIN" --out "$wdprof" >/dev/null 2>&1
-wdbody="$(cat "$wdprof" 2>/dev/null)"
-have "--workdir: emits a deny file-write* block" '(deny file-write*' "$wdbody"
-have "--workdir: denies the supervisor-state literal" "(literal \"$WDROOT/.auto-pilot/supervisor-state\")" "$wdbody"
-lack "--workdir: no @@tokens@@ remain" '@@' "$wdbody"
-# Precise ordering, same technique as the cred-ro proof above: the RW allow for
-# $WDROOT must appear, and THEN (last-match-wins) the deny for the state file.
-wd_order_ok="$(awk -v st="(subpath \"$WDROOT\")" -v sf="(literal \"$WDROOT/.auto-pilot/supervisor-state\")" '
-  /\(allow file-write\*/ { mode="w" }
-  /\(deny file-write\*/  { mode="d" }
-  mode=="w" && index($0, st) { wl=NR }
-  mode=="d" && wl && index($0, sf) { print "yes"; exit }
-' "$wdprof")"
-if [ "$wd_order_ok" = yes ]; then
-  ok "--workdir: supervisor-state deny follows the workdir's write allow (precise)"
-else
-  bad "--workdir: supervisor-state deny follows the workdir's write allow (precise)"
-fi
-# The Seatbelt deny stops the agent WRITING the ledger — but `git add` only READS
-# it and writes the index, so an agent told to "commit run state" could stage the
-# very file the deny protects. Once TRACKED, a later checkout/reset tries to
-# restore it, hits the deny, and fails the git operation. Assert the EFFECT (git
-# genuinely refuses to stage it), not merely that a .gitignore line exists — the
-# line is the mechanism, being untracked is the property.
-if command -v git >/dev/null 2>&1; then
-  GIROOT="$BASE/gitignore-ledger"
-  mkdir -p "$GIROOT"
-  git init -q "$GIROOT" 2>/dev/null
-  git -C "$GIROOT" config user.email t@t
-  git -C "$GIROOT" config user.name t
-  git -C "$GIROOT" commit -q --allow-empty -m base 2>/dev/null
-  : >"$GIROOT/gi.log"
-  (cd "$GIROOT" && "$SCRIPT" supervisor-check --exit-code 0 --log "$GIROOT/gi.log" --dir "$GIROOT" \
-    --label com.autopilot.gi --state "$GIROOT/.auto-pilot/supervisor-state" >/dev/null 2>&1) || true
-  if [ -f "$GIROOT/.auto-pilot/supervisor-state" ]; then
-    # `git add` must SUCCEED before its result means anything: a swallowed failure
-    # (locked index, broken fixture) leaves an empty cached diff, which reads as
-    # "the ledger wasn't staged" and passes the test without ever exercising it.
-    if ! git -C "$GIROOT" add -A >/dev/null 2>&1; then
-      bad "supervisor-state: precondition — \`git add -A\` succeeds" "git add failed in $GIROOT"
-    elif grep -qxF '.auto-pilot/supervisor-state' <<<"$(git -C "$GIROOT" diff --cached --name-only)"; then
-      bad "supervisor-state: a plain \`git add -A\` STAGED the supervisor ledger" \
-        "the Seatbelt deny protects writes, not \`git add\` — once tracked, checkout/reset fails"
-    else
-      ok "supervisor-state: \`git add -A\` cannot stage the supervisor ledger"
-    fi
-    git -C "$GIROOT" reset -q >/dev/null 2>&1 || true
-  else
-    bad "supervisor-state: precondition — the ledger was written" "not found in $GIROOT/.auto-pilot"
-  fi
-else
-  echo "skip - supervisor-state: \`git add\` cannot stage the ledger (git not available)"
-fi
-
-# The leaf file need not exist yet (tolerated like --tmpdir tolerates the
-# harness's lazily created dirs) — a workdir whose .auto-pilot/supervisor-state
-# hasn't been written yet must still render, not fail closed.
-WDROOT2="$BASE/wd2"
-mkdir -p "$WDROOT2" # note: no .auto-pilot/ at all yet
-if o="$("$SCRIPT" render-profile --rw "$WDROOT2" --workdir "$WDROOT2" --exec "$BIN" --out "$BASE/wd2.sb" 2>&1)"; then
-  ok "--workdir: a not-yet-existing .auto-pilot/supervisor-state does not fail closed"
-else
-  bad "--workdir: a not-yet-existing .auto-pilot/supervisor-state does not fail closed" "$o"
-fi
-have "--workdir: still denies the (not-yet-existing) literal" \
-  "(literal \"$WDROOT2/.auto-pilot/supervisor-state\")" "$(cat "$BASE/wd2.sb" 2>/dev/null)"
-# no --workdir → placeholder comment, no stray deny form (an older caller's
-# render keeps its prior, weaker shape rather than failing).
+fc "--workdir is gone from render-profile" "unknown render-profile argument" --rw "$WDROOT" --workdir "$WDROOT" --exec "$BIN"
 "$SCRIPT" render-profile --rw "$WDROOT" --exec "$BIN" --out "$BASE/nowd.sb" >/dev/null 2>&1
-lack "--workdir: absent → no deny form" '(deny file-write*' "$(cat "$BASE/nowd.sb" 2>/dev/null)"
-# fail-closed: a relative --workdir is refused.
-fc "--workdir must be absolute" "must be absolute" --rw "$WDROOT" --workdir "wd" --exec "$BIN"
-if [ "$SEATBELT_OK" = 1 ]; then
-  if o="$("$SCRIPT" check-profile "$wdprof" 2>&1)"; then
-    ok "check-profile: --workdir profile compiles"
-  else
-    bad "check-profile: --workdir profile compiles" "$o"
-  fi
-  BASHBIN2="$(command -v bash)"
-  wdxprof="$BASE/wdx.sb"
-  "$SCRIPT" render-profile --rw "$WDROOT" --workdir "$WDROOT" --exec "$BASHBIN2" --out "$wdxprof" >/dev/null 2>&1
-  if sandbox-exec -f "$wdxprof" "$BASHBIN2" -c 'echo x > "$1/.auto-pilot/other"' _ "$WDROOT" >/dev/null 2>&1; then
-    ok "--workdir: write elsewhere in the run worktree is allowed"
-  else
-    bad "--workdir: write elsewhere in the run worktree is allowed"
-  fi
-  if sandbox-exec -f "$wdxprof" "$BASHBIN2" -c 'echo y > "$1/.auto-pilot/supervisor-state"' _ "$WDROOT" >/dev/null 2>&1; then
-    bad "--workdir: write to the supervisor-state ledger is denied"
-  else
-    ok "--workdir: write to the supervisor-state ledger is denied"
-  fi
-  rm -f "$WDROOT/.auto-pilot/other" 2>/dev/null
-elif command -v sandbox-exec >/dev/null 2>&1; then
-  skipped "check-profile: --workdir profile compiles (sandbox-exec present but cannot apply a profile here, nested sandbox)"
-  skipped "--workdir: write elsewhere in the run worktree is allowed (sandbox-exec present but cannot apply a profile here, nested sandbox)"
-  skipped "--workdir: write to the supervisor-state ledger is denied (sandbox-exec present but cannot apply a profile here, nested sandbox)"
+lack "render-profile: no supervisor-state deny is rendered" 'supervisor-state' "$(cat "$BASE/nowd.sb" 2>/dev/null)"
+lack "render-profile: an RW workdir gets no deny form" '(deny file-write*' "$(cat "$BASE/nowd.sb" 2>/dev/null)"
+# write-launch hands supervisor-check a --state path outside the run worktree.
+LGROOT="$BASE/ledger-wt"
+mkdir -p "$LGROOT/.auto-pilot"
+printf 'run the graph\n' >"$BASE/prompt.txt"
+"$SCRIPT" render-settings --source plan --coder codex --out "$BASE/wl.json" >/dev/null 2>&1
+lg_launch() { # <label> [workdir]
+  "$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "${2:-$LGROOT}" \
+    --log "$LGROOT/.auto-pilot/orchestrator.log" --prompt-file "$BASE/prompt.txt" --label "$1" \
+    --claude-bin "$BIN" --path "/usr/bin:/bin" --out-script "$BASE/lg-$1.sh" --out-plist "$BASE/lg-$1.plist" >/dev/null 2>&1
+}
+# The ledger path a generated wrapper hands supervisor-check.
+lg_state() { sed -n 's/.*--state \([^ ]*\).*/\1/p' "$BASE/lg-$1.sh" 2>/dev/null | head -1; }
+lg_launch com.autopilot.ledger
+lg_want="$(lg_state com.autopilot.ledger)"
+case "$lg_want" in
+  "$AUTO_PILOT_STATE_HOME/com.autopilot.ledger/"*/supervisor-state) ok "ledger: write-launch passes a label-keyed --state path under the state root" ;;
+  *) bad "ledger: write-launch passes a label-keyed --state path under the state root" "got: $lg_want" ;;
+esac
+have "ledger: the wrapper pins the resolved state root" \
+  "export AUTO_PILOT_STATE_HOME=$AUTO_PILOT_STATE_HOME" "$(cat "$BASE/lg-com.autopilot.ledger.sh" 2>/dev/null)"
+# A relative root would resolve inside the run worktree once the wrapper cds
+# there: write-launch refuses it.
+if o="$(AUTO_PILOT_STATE_HOME=rel/state "$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" \
+  --workdir "$LGROOT" --log "$LGROOT/.auto-pilot/orchestrator.log" --prompt-file "$BASE/prompt.txt" \
+  --label com.autopilot.ledger.rel --claude-bin "$BIN" --path "/usr/bin:/bin" \
+  --out-script "$BASE/lg-rel.sh" --out-plist "$BASE/lg-rel.plist" 2>&1)"; then
+  bad "ledger: a relative state root is refused" "write-launch succeeded"
 else
-  skipped "check-profile: --workdir profile compiles (sandbox-exec not available)"
-  skipped "--workdir: write elsewhere in the run worktree is allowed (sandbox-exec not available)"
-  skipped "--workdir: write to the supervisor-state ledger is denied (sandbox-exec not available)"
+  have "ledger: a relative state root is refused" "must be an absolute path" "$o"
+fi
+lack "ledger: the --state path is not inside the run worktree" \
+  "--state $LGROOT" "$(cat "$BASE/lg-com.autopilot.ledger.sh" 2>/dev/null)"
+# Keyed by label AND run worktree: a resume (same worktree) keeps its ledger,
+# while a fresh run reusing the label (a new worktree) starts clean.
+lg_launch com.autopilot.ledger
+[ "$(lg_state com.autopilot.ledger)" = "$lg_want" ] \
+  && ok "ledger: the same label and worktree give the same ledger (resume)" \
+  || bad "ledger: the same label and worktree give the same ledger (resume)" "$(lg_state com.autopilot.ledger) vs $lg_want"
+mkdir -p "$BASE/ledger-wt2/.auto-pilot"
+lg_launch com.autopilot.ledger "$BASE/ledger-wt2"
+lg_other="$(lg_state com.autopilot.ledger)"
+if [ -n "$lg_other" ] && [ "$lg_other" != "$lg_want" ]; then
+  ok "ledger: a reused label with a new worktree gets a fresh ledger"
+else
+  bad "ledger: a reused label with a new worktree gets a fresh ledger" "both: $lg_other"
+fi
+# A run launched before the move (a --resume of one) carries the ledger at the
+# legacy path, in a directory the agent could write. write-launch carries the
+# counter and head over, restarts the pause-exempt clock (a forged exempt_since
+# could otherwise disable the cap), and removes the legacy file.
+printf 'count: 2\nhead: abc\nexempt_since: 1700000000\n' >"$LGROOT/.auto-pilot/supervisor-state"
+lg_launch com.autopilot.ledger.mig
+lg_mig="$(lg_state com.autopilot.ledger.mig)"
+have "ledger: a legacy ledger's counter carries over" 'count: 2' "$(cat "$lg_mig" 2>/dev/null)"
+have "ledger: a legacy ledger's head carries over" 'head: abc' "$(cat "$lg_mig" 2>/dev/null)"
+lack "ledger: a legacy ledger's pause-exempt clock is NOT carried over" '1700000000' "$(cat "$lg_mig" 2>/dev/null)"
+if [ ! -e "$LGROOT/.auto-pilot/supervisor-state" ]; then
+  ok "ledger: the legacy file is gone from the run worktree"
+else
+  bad "ledger: the legacy file is gone from the run worktree"
+fi
+# An existing ledger is never overwritten by a legacy one, and the legacy file
+# is still removed.
+printf 'count: 9\nhead: 0ld\nexempt_since: 1\n' >"$LGROOT/.auto-pilot/supervisor-state"
+lg_launch com.autopilot.ledger.mig
+have "ledger: an existing ledger wins over a legacy one" 'count: 2' "$(cat "$lg_mig" 2>/dev/null)"
+if [ ! -e "$LGROOT/.auto-pilot/supervisor-state" ]; then
+  ok "ledger: a legacy file beside an existing ledger is removed"
+else
+  bad "ledger: a legacy file beside an existing ledger is removed"
+fi
+# A legacy path that is a symlink is never followed, and the link is removed.
+printf 'count: 7\nhead: abc\nexempt_since: 1\n' >"$BASE/ledger-target"
+ln -sf "$BASE/ledger-target" "$LGROOT/.auto-pilot/supervisor-state"
+lg_launch com.autopilot.ledger.sym
+lg_sym="$(lg_state com.autopilot.ledger.sym)"
+if [ ! -e "$lg_sym" ]; then
+  ok "ledger: a symlinked legacy ledger is not adopted"
+else
+  bad "ledger: a symlinked legacy ledger is not adopted" "$(cat "$lg_sym")"
+fi
+if [ ! -L "$LGROOT/.auto-pilot/supervisor-state" ] && [ -f "$BASE/ledger-target" ]; then
+  ok "ledger: the symlink is removed, its target untouched"
+else
+  bad "ledger: the symlink is removed, its target untouched"
+fi
+# A symlinked .auto-pilot is the agent's own plant: write-launch must neither
+# read through it nor delete through it (it could point at the real ledger).
+mkdir -p "$BASE/ledger-victim" "$BASE/ledger-wt3"
+printf 'count: 4\nhead: abc\nexempt_since: 1\n' >"$BASE/ledger-victim/supervisor-state"
+ln -s "$BASE/ledger-victim" "$BASE/ledger-wt3/.auto-pilot"
+lg_launch com.autopilot.ledger.parent "$BASE/ledger-wt3"
+if [ -f "$BASE/ledger-victim/supervisor-state" ]; then
+  ok "ledger: a symlinked .auto-pilot's target file survives write-launch"
+else
+  bad "ledger: a symlinked .auto-pilot's target file survives write-launch"
+fi
+lg_parent="$(lg_state com.autopilot.ledger.parent)"
+if [ -n "$lg_parent" ] && [ ! -e "$lg_parent" ]; then
+  ok "ledger: nothing is adopted through a symlinked .auto-pilot"
+else
+  bad "ledger: nothing is adopted through a symlinked .auto-pilot" "state=$lg_parent"
+fi
+# supervisor-scan refuses a label that cannot key a ledger, rather than silently
+# skipping the pause-exempt cap.
+o="$("$SCRIPT" supervisor-scan --dir "$LGROOT" --label 'bad/label' 2>&1)"
+c=$?
+if [ "$c" = 2 ] && grep -qF 'must be [A-Za-z0-9._-]' <<<"$o"; then
+  ok "ledger: supervisor-scan refuses an unusable label"
+else
+  bad "ledger: supervisor-scan refuses an unusable label" "exit=$c $o"
 fi
 
 # allowLocalBinding flag flips to true (task 3, Fable #6)
@@ -636,22 +809,15 @@ fi
 have "settings: --allow-local-binding sets true" '"allowLocalBinding":true' "$(cat "$BASE/lb.json" 2>/dev/null)"
 
 # --- write-launch: launch script + plist generation (task 3) ------------------
-# Pass --claude-bin "$BIN" (a fixture) so the harness needs no real claude on PATH.
-printf 'run the graph\n' >"$BASE/prompt.txt"
-"$SCRIPT" render-settings --source plan --coder codex --out "$BASE/wl.json" >/dev/null 2>&1
-LAUNCH_PATH='/opt/homebrew/bin:/usr/bin:/bin'
-wlout="$("$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
-  --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --until 'T' --label com.autopilot.test --claude-bin "$BIN" \
-  --path "$LAUNCH_PATH" --tmpdir "$BASE/root/wt/tmp" --out-script "$BASE/launch.sh" --out-plist "$BASE/job.plist" 2>&1)"
+# scripts/lib/spawn-orchestrator-test-prelude.sh already rendered
+# $BASE/launch.sh with no --park-limit or --pause-exempt-max, so it shows the
+# defaults; the one explicit-value render is further down.
 lbody="$(cat "$BASE/launch.sh" 2>/dev/null)"
-have "launch: composes sandbox-exec -f" 'sandbox-exec -f' "$lbody"
-have "launch: invokes resolved claude bin" "$BIN" "$lbody"
+# Text, because every wrapper run's stub claude ignores its argv: no run sees
+# the prompt, the permission mode, the settings file or the flag order.
 have "launch: -p reads prompt from file" '-p "$(cat' "$lbody"
 have "launch: bypassPermissions flag" '--permission-mode bypassPermissions' "$lbody"
 have "launch: passes --settings" '--settings' "$lbody"
-have "launch: redirects to log" ">>$BASE/o.log" "$lbody"
-have "launch: emits --verbose" '--verbose' "$lbody"
-have "launch: exports resolved PATH" "export PATH=$LAUNCH_PATH" "$lbody"
 verbose_ln="$(printf '%s\n' "$lbody" | grep -n -- '--verbose' | head -1 | cut -d: -f1)"
 sjson_ln="$(printf '%s\n' "$lbody" | grep -n -- '--output-format stream-json' | head -1 | cut -d: -f1)"
 if [ -n "$verbose_ln" ] && [ -n "$sjson_ln" ] && [ "$verbose_ln" -lt "$sjson_ln" ]; then
@@ -659,50 +825,31 @@ if [ -n "$verbose_ln" ] && [ -n "$sjson_ln" ] && [ "$verbose_ln" -lt "$sjson_ln"
 else
   bad "launch: --verbose precedes --output-format stream-json" "verbose@$verbose_ln sjson@$sjson_ln"
 fi
-# --park-limit defaults to 3 in the generated wrapper when omitted (the flag was
-# parsed by supervisor-check/-scan but never emitted by write-launch, so every
-# production wake silently used the default — asserted against the real wrapper).
-# Asserted PER LINE, never against the whole wrapper body: `--park-limit 7` also
-# appears on the supervisor-CHECK line, so a body-wide substring match cannot tell
-# the two emissions apart — drop the flag from the supervisor-SCAN printf alone and
-# a body-wide assertion still passes, blessing exactly half of the bug this task
-# exists to fix (and the half that matters most: supervisor-scan runs ABOVE the
-# gate, so it is the only park-storm alarm path on a gated wake).
+# Text, because no wrapper run reaches a park storm, so neither line's
+# --park-limit is observed. Asserted PER LINE, never against the whole body:
+# the flag appears on both the supervisor-scan and supervisor-check lines, so a
+# body-wide match passes with it dropped from either one (and supervisor-scan,
+# above the gate, is the only park-storm alarm path on a gated wake).
 lscan="$(printf '%s\n' "$lbody" | grep 'supervisor-scan' || true)"
 lchk="$(printf '%s\n' "$lbody" | grep 'supervisor-check' || true)"
 have "launch: supervisor-scan defaults --park-limit to 3" '--park-limit 3' "$lscan"
 have "launch: supervisor-check defaults --park-limit to 3" '--park-limit 3' "$lchk"
-# an explicit --park-limit is threaded into BOTH the supervisor-scan and
-# supervisor-check invocations in the generated wrapper.
+# Text, because no wrapper run waits out the 6h default pause-exempt cap.
+have "launch: supervisor-scan defaults --pause-exempt-max to 21600" '--pause-exempt-max 21600' "$lscan"
+# One render with both explicit values, asserted per line for the same reason.
+# --park-limit belongs on both lines; --pause-exempt-max only on supervisor-scan,
+# because the cap is enforced above the gate, where supervisor-check never runs.
 "$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
   --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.pl --claude-bin "$BIN" \
-  --path "$LAUNCH_PATH" --tmpdir "$BASE/root/wt/tmp" --park-limit 7 \
+  --path "$LAUNCH_PATH" --tmpdir "$BASE/root/wt/tmp" --park-limit 7 --pause-exempt-max 90 \
   --out-script "$BASE/pl.sh" --out-plist "$BASE/pl.plist" >/dev/null 2>&1
 plbody="$(cat "$BASE/pl.sh" 2>/dev/null)"
 pscan="$(printf '%s\n' "$plbody" | grep 'supervisor-scan' || true)"
 pchk="$(printf '%s\n' "$plbody" | grep 'supervisor-check' || true)"
 have "launch: --park-limit threaded into supervisor-scan" '--park-limit 7' "$pscan"
 have "launch: --park-limit threaded into supervisor-check" '--park-limit 7' "$pchk"
-# --pause-exempt-max defaults to 21600 (6h) in the generated wrapper when
-# omitted. It belongs ONLY on the supervisor-SCAN line — the cap is enforced
-# above the gate (a far-future paused_until means supervisor-check never runs
-# at all), so it must never be threaded onto supervisor-check the way
-# --park-limit/--no-progress-limit are. Asserted per line, same reasoning as
-# the --park-limit assertion above: a body-wide substring match cannot tell
-# "present on scan" from "present on check" apart.
-have "launch: supervisor-scan defaults --pause-exempt-max to 21600" '--pause-exempt-max 21600' "$lscan"
-lack "launch: supervisor-check never receives --pause-exempt-max" '--pause-exempt-max' "$lchk"
-# an explicit --pause-exempt-max is threaded into supervisor-scan, and ONLY
-# supervisor-scan.
-"$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
-  --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.pem --claude-bin "$BIN" \
-  --path "$LAUNCH_PATH" --tmpdir "$BASE/root/wt/tmp" --pause-exempt-max 90 \
-  --out-script "$BASE/pem.sh" --out-plist "$BASE/pem.plist" >/dev/null 2>&1
-pembody="$(cat "$BASE/pem.sh" 2>/dev/null)"
-pemscan="$(printf '%s\n' "$pembody" | grep 'supervisor-scan' || true)"
-pemchk="$(printf '%s\n' "$pembody" | grep 'supervisor-check' || true)"
-have "launch: --pause-exempt-max threaded into supervisor-scan" '--pause-exempt-max 90' "$pemscan"
-lack "launch: --pause-exempt-max never threaded into supervisor-check" '--pause-exempt-max' "$pemchk"
+have "launch: --pause-exempt-max threaded into supervisor-scan" '--pause-exempt-max 90' "$pscan"
+lack "launch: supervisor-check never receives --pause-exempt-max" '--pause-exempt-max' "$pchk"
 # fail-closed: garbage --pause-exempt-max is refused, and nothing is written.
 pembad="$("$SCRIPT" write-launch --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE/root/wt" \
   --log "$BASE/o.log" --prompt-file "$BASE/prompt.txt" --label com.autopilot.pembad --claude-bin "$BIN" \
@@ -871,18 +1018,111 @@ else
   bad "launch: smoke-test ordered before detach" "smoke@$smoke_ln detach@$detach_ln"
 fi
 
-# --- smoke_test invariant: must use the REAL flag set (--verbose + stream-json) -
-# so it can't green-light an invocation the real launch rejects. Grepped from
-# source since smoke-test execs claude for real and can't run offline here.
-smoke_src="$(sed -n '/^smoke_test()/,/^}/p' "$SCRIPT")"
-have "smoke-test: uses --verbose" '--verbose' "$smoke_src"
-have "smoke-test: uses --output-format stream-json" '--output-format stream-json' "$smoke_src"
-# The stream-json assertion must read $out with a here-string. Piped into a
-# `grep -q`, the early-exiting grep SIGPIPEs the writer once $out outgrows the
-# pipe buffer, and pipefail then fails a healthy smoke test as 141. Comments are
-# stripped first so the prose explaining that rule cannot trip the rule.
-smoke_code="$(grep -v '^[[:space:]]*#' <<<"$smoke_src")"
-lack "smoke-test: stream-json check does not pipe into grep" '| grep' "$smoke_code"
+# --- smoke_test: a turn spent on a tool call is not a dead credential ----------
+# `claude -p 'ok' --max-turns 1` exits 1 when the model spends its one turn on a
+# tool call, with a result line of subtype error_max_turns. That run had a live
+# credential: the API answered. A missing credential exits 1 too, but its result
+# line is subtype "success" with is_error true and "Not logged in" (captured from
+# claude with an empty HOME). Each stub prints those shapes and exits as the
+# real CLI did. The real result line has "subtype" before "type"; JSON key order
+# is not a contract, so maxturns uses the real order and maxturns_typefirst the
+# other one, and the smoke must pass both.
+SMK="$BASE/smoke-stubs"
+for case in maxturns maxturns_typefirst maxturns_otherexit noauth crash healthy argv large; do
+  mkdir -p "$SMK/$case"
+  printf '#!/bin/sh\nshift 2\nexec "$@"\n' >"$SMK/$case/sandbox-exec"
+done
+cat >"$SMK/maxturns/claude" <<'EOF'
+#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"s"}'
+printf '%s\n' '{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","name":"Bash"}]}}'
+printf '%s\n' '{"duration_api_ms":2853,"stop_reason":"tool_use","session_id":"s","is_error":true,"num_turns":2,"subtype":"error_max_turns","type":"result"}'
+exit 1
+EOF
+cat >"$SMK/maxturns_typefirst/claude" <<'EOF'
+#!/bin/sh
+printf '%s\n' '{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","name":"Bash"}]}}'
+printf '%s\n' '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":2}'
+exit 1
+EOF
+# The max-turns result, but an exit code claude does not use for the turn cap:
+# whatever failed, it was not claude stopping at its one turn.
+cat >"$SMK/maxturns_otherexit/claude" <<'EOF'
+#!/bin/sh
+printf '%s\n' '{"duration_api_ms":2853,"session_id":"s","is_error":true,"num_turns":2,"subtype":"error_max_turns","type":"result"}'
+exit 2
+EOF
+cat >"$SMK/noauth/claude" <<'EOF'
+#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"s"}'
+printf '%s\n' '{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Not logged in · Please run /login"}]}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}'
+exit 1
+EOF
+cat >"$SMK/crash/claude" <<'EOF'
+#!/bin/sh
+printf 'Error: something broke\n'
+exit 1
+EOF
+cat >"$SMK/healthy/claude" <<'EOF'
+#!/bin/sh
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+EOF
+# Records its argv one bracketed argument after another, so the smoke's flags
+# are read from the call claude actually received. The smoke must pass
+# --verbose and --output-format stream-json, as the real launch does, or it can
+# green-light an invocation the launch rejects.
+cat >"$SMK/argv/claude" <<EOF
+#!/bin/sh
+for a in "\$@"; do printf '[%s]' "\$a"; done >"$SMK/argv/argv.log"
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+EOF
+# Healthy stream-json far larger than a pipe buffer (64 KB on macOS), with the
+# matching line first. A check that pipes this into `grep -q` sees grep exit on
+# line one, the writer die of SIGPIPE, and pipefail fail the smoke as 141.
+cat >"$SMK/large/claude" <<'EOF'
+#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"s"}'
+pad=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+i=0
+while [ "$i" -lt 2560 ]; do
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$pad"
+  i=$((i + 1))
+done
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+EOF
+chmod +x "$SMK"/*/claude "$SMK"/*/sandbox-exec
+smoke_run() { # case — the smoke's output, then its exit code on the last line
+  local o c=0
+  o="$(PATH="$SMK/$1:$PATH" "$SCRIPT" smoke-test --profile "$BASE/cf.sb" --settings "$BASE/wl.json" --workdir "$BASE" 2>&1)" || c=$?
+  printf '%s\nexit=%s\n' "$o" "$c"
+}
+smk="$(smoke_run maxturns)"
+have "smoke-test: a turn spent on a tool call (error_max_turns) passes" 'exit=0' "$smk"
+have "smoke-test: the max-turns pass says why it passed" 'used its one turn' "$smk"
+smk="$(smoke_run maxturns_typefirst)"
+have "smoke-test: error_max_turns passes with type before subtype too" 'exit=0' "$smk"
+smk="$(smoke_run maxturns_otherexit)"
+lack "smoke-test: error_max_turns with an exit code other than 1 fails" 'exit=0' "$smk"
+have "smoke-test: that failure names the exit code" '(claude exit 2)' "$smk"
+smk="$(smoke_run noauth)"
+lack "smoke-test: a not-logged-in stream still fails" 'exit=0' "$smk"
+have "smoke-test: the not-logged-in failure blames the credential" 'auth smoke-test failed' "$smk"
+have "smoke-test: the failure names claude's exit code" '(claude exit 1)' "$smk"
+smk="$(smoke_run crash)"
+lack "smoke-test: a non-stream-json error exit still fails" 'exit=0' "$smk"
+have "smoke-test: the error exit refuses to detach" 'not detaching' "$smk"
+smk="$(smoke_run healthy)"
+have "smoke-test: a healthy exit-0 stream still passes" 'smoke-test OK' "$smk"
+lack "smoke-test: a healthy exit-0 pass carries no max-turns note" 'smoke-test OK (' "$smk"
+smk="$(smoke_run argv)"
+have "smoke-test: the argv-recording stub passes" 'smoke-test OK' "$smk"
+smk_argv="$(cat "$SMK/argv/argv.log" 2>/dev/null)"
+have "smoke-test: claude is called with --verbose" '[--verbose]' "$smk_argv"
+have "smoke-test: claude is called with --output-format stream-json" \
+  '[--output-format][stream-json]' "$smk_argv"
+smk="$(smoke_run large)"
+have "smoke-test: a healthy stream larger than a pipe buffer still passes" 'smoke-test OK' "$smk"
 
 # shellcheck source=scripts/lib/spawn-orchestrator-test-epilogue.sh
 . "$SO_LIB/spawn-orchestrator-test-epilogue.sh"

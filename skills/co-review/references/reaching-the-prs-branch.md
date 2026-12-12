@@ -12,14 +12,10 @@ standing on — a local copy behind its remote means a rejected push, or upstrea
 commits clobbered by a force.
 
 Naming `headRefName` is correct only because the working-directory pre-flight makes
-the two the same ref. On `foreign` and `absent` it moves the session into the
-branch's tree and re-runs, continuing only on `ok`. It stops on `unknown` in the
-default disposition, and that is the part that matters here. Since no non-`ok` verdict
-continues, a run that reaches staleness is provably standing on `headRefName`, and
-checking it is checking the push target.
-
-The stop on `unknown` is what makes this hold, not the name. If `unknown` ever
-becomes warn-and-continue, staleness must go back to checking the current branch.
+the two the same ref. On `foreign` and `absent`, a supported handoff moves
+the session into the branch's tree and re-runs. Only an `ok` verdict authorizes
+checkout checks and fixes. The branch checked for staleness is then the push
+target.
 
 ## Reaching the branch's tree
 
@@ -29,58 +25,103 @@ else, and going there is mechanical, so co-review takes the route itself.
 fetches it first with an explicit `refs/heads/` refspec. That writes no
 tracking entry to `.git/config`.
 
-On Claude Code, the tools that move a session between trees are:
+On Claude Code, a session moves between trees with `EnterWorktree`, by `name`
+(prompt-free, through the plugin's `WorktreeCreate` hook) or by `path` (an
+approval prompt no allow rule lifts). How each behaves, and why, is the
+[`worktree-entry`](../../worktree-entry/SKILL.md) skill. For co-review the
+helper decides: it returns `enter-name` whenever the branch carries the
+configured prefix, and `enter-path` in two cases: a `foreign` tree outside the
+hook's layout, and an `absent` branch without the prefix, after the helper has
+added a worktree for it under the configured root.
 
-- **`EnterWorktree` with `name`** — runs the plugin's `WorktreeCreate` hook,
-  which puts the worktree at `<root>/<repo>/<name>` on the branch
-  `<prefix><name>` (both from `scripts/worktree-config.sh`). If that branch
-  already exists, the hook re-attaches it. If a worktree is already there on
-  it, the hook hands it back as-is. The hook supplies the path, not the model,
-  so nothing prompts. This is the preferred route. The helper returns it
-  (`enter-name`) whenever the branch carries the configured prefix.
-- **`EnterWorktree` with `path`** — enters a worktree that already exists. The
-  path is model-supplied, so the harness raises an approval prompt that no
-  allow rule lifts. The helper returns it (`enter-path`) in two cases: a
-  `foreign` tree outside the hook's layout, and an `absent` branch without the
-  prefix, after the helper has added a worktree for it under the configured
-  root.
-
-Neither route touches `HEAD` in the tree the session is standing in, the main
-checkout included. That is why co-review takes the route without asking the user first. Checking the
+Neither of those routes touches `HEAD` in the tree the session is standing in,
+the main checkout included. That is why co-review takes the route without asking the user first. Checking the
 branch out in place would switch someone's main checkout out from under them.
 Adding or entering a worktree leaves every existing tree as it was.
 
-The helper prints one `ROUTE:` line. What to do with it depends on whether
-anyone is there to answer the `enter-path` prompt:
+One case needs no new worktree: `switch-here`. With `--head-sha`, the helper
+reports it when the session is already in a clean linked worktree on a detached
+`HEAD` at the PR's head commit, and the local branch is at that same commit.
+Running `git switch <branch>` there changes no file: same commit, clean tree.
+The main checkout is excluded, so the rule above still holds. It needs no
+approval, so it runs unattended too, and records `warn=switched-here`.
 
-| `ROUTE:`                   | attended                                                                                   | unattended (`--non-interactive`)          |
-| -------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------- |
-| `here`                     | proceed                                                                                    | proceed                                   |
-| `enter-name name=<n>`      | `EnterWorktree` with `name` `<n>`; no prompt                                               | same                                      |
-| `enter-path path=<p>`      | `EnterWorktree` with `path` `<p>`; the user approves the path                              | hard error — the approval cannot be given |
-| `none reason=<r>` (exit 1) | stop and name `<r>`: `fetch-failed`, `path-exists`, `worktree-add-failed`, `config-failed` | hard error; `needs-path` is `--no-add`'s  |
+The helper prints one `ROUTE:` line, and `scripts/coreview-preflight.sh` turns it
+into an action: `here` continues, `enter-name` is a route either way, and
+`enter-path` is a route only when attended, because entering a path needs an
+approval nobody is there to give unattended. Unattended, the helper runs with
+`--no-add`, so an `absent` branch without the prefix reports
+`none reason=needs-path` instead of creating a worktree the run could not
+enter and nobody would remove. Every other `none` stops the run; the reasons
+are listed in `scripts/reach-pr-branch.sh`'s header.
 
-Unattended, the helper runs with `--no-add`. An `absent` branch without the
-prefix then reports `none reason=needs-path` instead of creating a worktree the
-run could not enter. Otherwise that worktree would be left behind with nobody
-to remove it.
+After a handoff, re-run the pre-flights with `--after-route` to confirm `ok`.
+The re-run catches a harness without the hook, where `EnterWorktree` with
+`name` cuts a new branch rather than attaching this one. If the session
+cannot reach the PR checkout, use the fallback from the session's actual root.
 
-Every route ends by re-running the pre-flight, and only `ok` proceeds. The
-re-run catches a harness without the hook, where `EnterWorktree` with `name`
-cuts a new branch rather than attaching this one. It also catches an
-`EnterWorktree` call that refused, for example a `name` call from a session
-already in a worktree session.
+## Reviewing without a handoff
 
-### What to do when there is no route
+With `--no-handoff`, `coreview-preflight.sh` still checks whether the PR
+branch is checked out at the session root. If it is elsewhere, absent or
+unverified, `action=review-read-only` skips fetching branches for checkout,
+worktree creation, branch switching, and the checkout's freshness and
+conflict checks. Continue in the same session, even if a PR worktree exists.
+Using a per-command `cd`, `workdir` or `git -C` does not move the session root.
 
-**Use `--post`.** It never writes to the working tree, so it does not need the branch
-at all: the review runs, the findings are reconciled, and they are posted to the PR
-rather than applied. The review is the expensive part and it is unaffected.
+The fallback is attended-only. Under `--non-interactive`, the same case is a
+`hard-error` with `reason=no-handoff`, as a missing route was before the
+fallback existed. A read-only review applies no fix and posts no stamp or
+`co-review` status, so an unattended caller would read a finished run as a
+review that never reached the PR. Ending the run lets `/deliver-task` park the
+task as `co-review unavailable` instead.
 
-The default disposition's only product that needs the branch is the fix commit.
-Trading that for posted findings is a smaller loss than abandoning a paid-for review.
+### Pin the review inputs (step 3)
 
-Under `--non-interactive` this is **not** an automatic fallback: `--post` publishes to
-GitHub, and switching disposition unattended would post a review nobody asked for.
-A failed route stays a logged hard error there. It is cheap because it fires before
-any reviewer is dispatched.
+Use the full `baseRefOid` and `headRefOid` from the PR metadata. Fetch the
+GitHub compare diff by those two IDs. Use the run's `<RAW>` path from
+[generated files](generated-files.md) and a private scratch directory.
+
+```bash
+gh api -H 'Accept: application/vnd.github.diff' 'repos/<owner>/<name>/compare/<baseRefOid>...<headRefOid>' > "<RAW>"
+```
+
+If that call fails, report the error without reviewing unpinned bytes. A
+successful empty diff has no changes to review. For file context, check that
+the pinned commit exists with `git --no-replace-objects cat-file -e '<headRefOid>^{commit}'`.
+If absent, fetch the exact head into the object store without updating a
+branch or checking anything out. Use the fetch URL of an existing remote
+for the PR repository if one matches `<owner>/<name>`. Otherwise use
+`https://github.com/<owner>/<name>.git`.
+
+```bash
+git fetch --no-tags --no-write-fetch-head '<PR-repo-fetch-url>' '<headRefOid>'
+```
+
+Capture the diff and tracked files at that commit using the existing snapshot
+helper. The `path` in its JSON receipt contains `raw.diff`, `capture.json`
+and `files/`. If capture fails, report the error and stop the review.
+
+```bash
+GIT_NO_REPLACE_OBJECTS=1 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-snapshot.py" --store "<scratch>" capture --mode pr --head '<headRefOid>' --raw-diff "<RAW>"
+```
+
+### Reconcile and report in chat (steps 4–9)
+
+- Feed the capture's `raw.diff` to scope scoring, generated-file filtering
+  and both review passes. Omit `--root` for scoring and filtering, as in
+  `--post`. Use the capture's `files/` for the main review's and reconciler's
+  file context, including project conventions, and `capture.json` for links
+  and other skipped paths. Step 8 still fingerprints the invoking checkout
+  to detect accidental edits. Keep that data out of the review itself.
+- Reuse the configured built-in reviewers. If configuration is absent, use
+  the unattended default in step 4 without prompting or writing config.
+  Skip the repo-access trial and any custom reviewer without explicit approval.
+  Reconcile the normal sources and verify any older comment still applies at
+  the pinned head before endorsing it.
+- Show the PR and reviewed head, every reconciled finding, suggested fixes
+  and checks. Label high and medium fixes and checkout-dependent validation
+  as deferred. If either list is empty, say so. Record locally as usual.
+  End before the fix, verification, commit, push or landing steps and skip
+  GitHub status and stamp writes. Posting a GitHub review requires the
+  explicit `--post` disposition.

@@ -14,9 +14,14 @@ containment, and integrity beyond the boards' own hack penalties.** SWE-bench
 Pro's board is itself a generation behind — it lists no Opus 5, GPT-5.6, or
 Gemini 3.6 — so every `Pro` figure here is a fallback, not a current reading.
 
+**agy pass 2026-12-04** — the agy rows only, rewritten for Gemini 4 after
+Gemini 3.x left the consumer plans on 2026-11-30. Their benchmark figures are
+third-party and on Terminal-Bench 4.0, so they don't compare with the TB 2.1
+figures elsewhere in this file.
+
 **Two dimensions are per-backend, not per-model:** secret exposure and
-containment are properties of the harness. Swapping `agy:Gemini 3.6 Flash` for
-`agy:Gemini 3.1 Pro` changes correctness and speed; it changes nothing about
+containment are properties of the harness. Swapping `agy:Gemini 4 Hydrogen` for
+`agy:Gemini 4 Neon` changes correctness and speed; it changes nothing about
 who may read your `.env`. Everything else in the model tables is per-model.
 
 ## Gates — run before ranking
@@ -93,17 +98,17 @@ the slot empty and say so, as `whole-codebase` does when gate 1 removes agy.
 select-coder consumes that profile rather than re-deriving one. The final
 `cross-vendor` row is a select-coder routing modifier, not an assess-task label.
 
-| `label`                  | Task profile                                    | 1st                                                              | 2nd                            | 3rd                                                    |
-| ------------------------ | ----------------------------------------------- | ---------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------ |
-| `architecture`           | Architecture / multi-file refactor / hard bug   | `opus:claude-opus-5`                                             | `codex:gpt-5.6-sol`            | `opus:claude-fable-5`                                  |
-| `standard-pr`            | Standard PR-sized feature or fix                | `opus:claude-sonnet-5`                                           | `codex:gpt-5.6-terra`          | `agy:Gemini 3.6 Flash (High)`†                         |
-| `mechanical-bulk`        | Mechanical / bulk / high-volume simple packets  | `codex:gpt-5.6-luna`                                             | `opus:claude-haiku-4-5`        | `devin:glm-5.2`†                                       |
-| `frontend-creative`      | Frontend / design / creative naming & API shape | `opus:claude-opus-5`                                             | `opus:claude-sonnet-5`         | `codex:gpt-5.6-sol`                                    |
-| `latency-loop`           | Latency-critical tight loop                     | `devin:swe-1.6-fast`†                                            | `agy:Gemini 3.6 Flash (High)`† | `codex:gpt-5.6-luna`                                   |
-| `whole-codebase`         | Whole-codebase context (1M-token reads)         | `opus:claude-sonnet-5`                                           | `agy:Gemini 3.6 Flash (High)`† | `codex:gpt-5.6-terra`*                                 |
-| `verification-sensitive` | Verification-sensitive (the check IS the task)  | `opus:claude-opus-5`                                             | `opus:claude-sonnet-5`         | — (**never `gpt-5.6-sol`**; avoid devin/codex-sandbox) |
-| `long-horizon`           | Long-horizon autonomous (overnight-scale)       | `opus:claude-opus-5`                                             | `opus:claude-fable-5`          | `codex:gpt-5.6-sol`                                    |
-| `cross-vendor`           | Cross-vendor diversity (2nd opinion / review)   | pick a different vendor than the 1st author — codex ↔ opus ↔ agy |                                |                                                        |
+| `label`                  | Task profile                                    | 1st                                                              | 2nd                             | 3rd                                                    |
+| ------------------------ | ----------------------------------------------- | ---------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------ |
+| `architecture`           | Architecture / multi-file refactor / hard bug   | `opus:claude-opus-5`                                             | `codex:gpt-5.6-sol`             | `opus:claude-fable-5`                                  |
+| `standard-pr`            | Standard PR-sized feature or fix                | `opus:claude-sonnet-5`                                           | `codex:gpt-5.6-terra`           | `agy:Gemini 4 Neon (High)`†                            |
+| `mechanical-bulk`        | Mechanical / bulk / high-volume simple packets  | `codex:gpt-5.6-luna`                                             | `opus:claude-haiku-4-5`         | `devin:glm-5.2`†                                       |
+| `frontend-creative`      | Frontend / design / creative naming & API shape | `opus:claude-opus-5`                                             | `opus:claude-sonnet-5`          | `codex:gpt-5.6-sol`                                    |
+| `latency-loop`           | Latency-critical tight loop                     | `devin:swe-1.6-fast`†                                            | `agy:Gemini 4 Hydrogen (High)`† | `codex:gpt-5.6-luna`                                   |
+| `whole-codebase`         | Whole-codebase context (1M-token reads)         | `opus:claude-sonnet-5`                                           | —                               | `codex:gpt-5.6-terra`*                                 |
+| `verification-sensitive` | Verification-sensitive (the check IS the task)  | `opus:claude-opus-5`                                             | `opus:claude-sonnet-5`          | — (**never `gpt-5.6-sol`**; avoid devin/codex-sandbox) |
+| `long-horizon`           | Long-horizon autonomous (overnight-scale)       | `opus:claude-opus-5`                                             | `opus:claude-fable-5`           | `codex:gpt-5.6-sol`                                    |
+| `cross-vendor`           | Cross-vendor diversity (2nd opinion / review)   | pick a different vendor than the 1st author — codex ↔ opus ↔ agy |                                 |                                                        |
 
 †Removed by gate 1 on any repo with live secrets — these rows apply to clean or
 public repos only. `agy` additionally fails **gate 2** for unattended or parallel
@@ -112,8 +117,9 @@ work near the main checkout, so its rows survive only an attended, scoped run
 is a candidate only once its gate has been shown not to fire.
 
 *`whole-codebase` is ranked by the window **actually served**, not the advertised
-one. If gate 1 removes agy, the 2nd slot is **empty** rather than filled by
-codex — say so instead of routing a 1M-token read at an unverified window.
+one. The 2nd slot is **empty** rather than filled by codex: agy held it on a 1M
+window, and no Gemini 4 model serves one (Neon is 512K in Antigravity). Say so
+instead of routing a 1M-token read at an unverified window.
 
 `devin:kimi-k3` is deliberately absent despite the strongest open-weights
 numbers here: reach for it manually on a public repo, not as a default.
@@ -205,27 +211,40 @@ sandboxing; slightly weaker design taste than Claude.
 
 ### agy (Google Antigravity CLI — subscription quota, not per-token)
 
-| Spec                               | Cost | Speed | Context | Correctness   | Best for                                                                   |
-| ---------------------------------- | ---- | ----- | ------- | ------------- | -------------------------------------------------------------------------- |
-| `agy:Gemini 3.6 Flash (High)`      | $    | fast  | 1M      | TB 78.0%*     | Fast agentic default; supersedes 3.5 Flash on every published benchmark    |
-| `agy:Gemini 3.5 Flash (High)`      | $    | fast  | 1M      | Pro 55.1%‡    | Fallback if 3.6 is unavailable                                             |
-| `agy:Gemini 3.1 Pro (High)`        | $$   | slow  | 1M      | TB 65.8%      | Deliberate reasoning/debugging — loses to both Flash tiers on agentic work |
-| `agy:gpt-oss-120b (Medium)`        | $    | fast  | —       | none          | Not recommended; no data to justify routing to it                          |
-| `agy:Claude Opus 4.6 (Thinking)`   | $$   | slow  | 1M      | Pro 51.9%     | **Don't** — pass-through, see below                                        |
-| `agy:Claude Sonnet 4.6 (Thinking)` | $    | fast  | 1M      | unbenchmarked | **Don't** — pass-through, see below                                        |
+| Spec                               | Cost | Speed  | Context | Correctness   | Best for                                                                |
+| ---------------------------------- | ---- | ------ | ------- | ------------- | ----------------------------------------------------------------------- |
+| `agy:Gemini 4 Neon (High)`         | $$   | medium | 512K    | TB4 61.6%‡    | Default for agy coding work: repo-level edits, debugging, refactors     |
+| `agy:Gemini 4 Hydrogen (High)`     | $    | fast   | —       | TB4 54.0%‡    | Fast, cheap executor; the only agy model on every plan                  |
+| `agy:Gemini 4 Carbon (High)`       | $$$  | slow   | —       | unbenchmarked | Deepest long-horizon work, at several times Neon's quota                |
+| `agy:Orchestrator (Neon)`          | $$   | medium | —       | unbenchmarked | Neon plans and Hydrogen executes, in one call; sequential, not parallel |
+| `agy:Claude Opus 5.5 (Thinking)`   | $$   | slow   | —       | —             | **Don't** — pass-through, see below                                     |
+| `agy:Claude Sonnet 5.5 (Thinking)` | $    | fast   | —       | —             | **Don't** — pass-through, see below                                     |
+
+Neon, Carbon and Orchestrator need paid Google AI Pro or Ultra; Free and AI Plus
+get Hydrogen only ([models][agy-models]). Gemini 3.x Flash, 3.1 Pro and Argon
+survive on Enterprise only, so they are not listed. Run `agy models` for the
+roster an account actually has. The TB4 figures are Artificial Analysis runs
+reported by a third party ([TorchTree][torchtree-agy]), on Terminal-Bench 4.0 at
+High; Google publishes none. Google's own claim for Neon is first place on the
+Artificial Analysis Coding Agent Index ([launch post][neon-launch]).
 
 **agy also passes through Claude — don't route to it.** `agy models` serves
-`Claude Opus 4.6 (Thinking)` and `Claude Sonnet 4.6 (Thinking)`, and the same
-rule that governs devin's pass-throughs applies here with more force: it inserts
-an undocumented intermediary in front of a vendor the `opus` backend reaches
-directly, for zero capability gain — and it drags the Claude models under agy's
-gate-1 exposure and gate-2 containment verdicts, which `opus` doesn't carry.
-Both are also a generation behind what `opus` serves. They are listed so the
-question is answered where it gets asked, not because either is routable.
+`Claude Opus 5.5 (Thinking)` and `Claude Sonnet 5.5 (Thinking)` on paid plans,
+and the same rule that governs devin's pass-throughs applies here with more
+force: it inserts an undocumented intermediary in front of a vendor the `opus`
+backend reaches directly, for zero capability gain — and it drags the Claude
+models under agy's gate-1 exposure and gate-2 containment verdicts, which `opus`
+doesn't carry. They are listed so the question is answered where it gets asked,
+not because either is routable.
 
-Quota, not tokens: 5-hour refresh windows, and background sub-agents burn quota
-independently. **1M context is no longer agy's differentiator** — Claude is 1M
-across the board — so agy is not the default for whole-codebase work. It's a
+[agy-models]: https://antigravity.google/docs/models/
+[torchtree-agy]: https://torchtree.com/en/post/gemini-4-antigravity-model-guide/
+[neon-launch]: https://discuss.ai.google.dev/t/gemini-4-neon-and-orchestrator-neon-are-now-available-in-google-antigravity/202301
+
+Quota, not tokens: 5-hour refresh windows under a weekly limit, and background
+sub-agents burn quota independently. **agy no longer offers a 1M window** —
+Neon serves 512K, while Claude is 1M across the board — so agy is not a
+whole-codebase pick. It's a
 strong cheap-and-fast option on repos with no live secrets.
 
 ### devin (Cognition Devin CLI — a model marketplace, not a model vendor)

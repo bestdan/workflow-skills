@@ -89,14 +89,113 @@ run_br() {
 
 # ------------------------------------------------------------------- the gates
 
-@test "a branch that moved past its merged PR is kept" {
+@test "a branch whose tip is not its merged PR's head is kept" {
   mkbranch tipmoved
   gh_says 0 "0000000000000000000000000000000000000000 main"
   run_br "$REPO" tipmoved
   assert_failure 3
   assert has_branch tipmoved
-  assert_output --partial "moved past it"
+  assert_output --partial "different commit than this tip"
+  assert_output --partial "rebased or updated elsewhere"
+  assert_output --partial "merged head(s): 0000000000000000000000000000000000000000"
+  assert_output --partial "this tip:       $(tip_of tipmoved)"
   refute_output --partial "deleted branch"
+}
+
+@test "a tip behind its merged head says BEHIND" {
+  mkbranch behind
+  git -C "$REPO" commit -q --allow-empty -m extra
+  git -C "$REPO" branch ahead_head main
+  gh_says 0 "$(tip_of ahead_head) main"
+  run_br "$REPO" behind
+  assert_failure 3
+  assert has_branch behind
+  assert_output --partial "BEHIND merged head $(tip_of ahead_head)"
+  refute_output --partial "AHEAD"
+}
+
+@test "a tip ahead of its merged head says AHEAD and counts the commits" {
+  git -C "$REPO" branch aheadbase main
+  git -C "$REPO" checkout -q -b aheadtip main
+  git -C "$REPO" commit -q --allow-empty -m one
+  git -C "$REPO" commit -q --allow-empty -m two
+  git -C "$REPO" checkout -q main
+  gh_says 0 "$(tip_of aheadbase) main"
+  run_br "$REPO" aheadtip
+  assert_failure 3
+  assert_output --partial "AHEAD of merged head $(tip_of aheadbase) by 2 commit(s)"
+}
+
+@test "a tip on a sibling of its merged head says DIVERGED" {
+  git -C "$REPO" checkout -q -b divtip main
+  git -C "$REPO" commit -q --allow-empty -m mine
+  git -C "$REPO" checkout -q -b divhead main
+  git -C "$REPO" commit -q --allow-empty -m theirs
+  git -C "$REPO" checkout -q main
+  gh_says 0 "$(tip_of divhead) main"
+  run_br "$REPO" divtip
+  assert_failure 3
+  assert_output --partial "this tip and merged head $(tip_of divhead) have DIVERGED"
+}
+
+@test "a merged head that is not local adds no direction line" {
+  mkbranch absenthead
+  gh_says 0 "0000000000000000000000000000000000000000 main"
+  run_br "$REPO" absenthead
+  assert_failure 3
+  refute_output --partial "BEHIND"
+  refute_output --partial "AHEAD"
+  refute_output --partial "DIVERGED"
+}
+
+@test "multiple merged heads pick BEHIND over an earlier DIVERGED head regardless of order" {
+  git -C "$REPO" checkout -q -b multi-tip main
+  git -C "$REPO" commit -q --allow-empty -m shared
+  git -C "$REPO" checkout -q -b multi-ahead multi-tip
+  git -C "$REPO" commit -q --allow-empty -m merged-later
+  git -C "$REPO" checkout -q -b multi-div main
+  git -C "$REPO" commit -q --allow-empty -m unrelated
+  git -C "$REPO" checkout -q main
+  gh_says 0 "$(printf '%s main\n%s main\n' "$(tip_of multi-div)" "$(tip_of multi-ahead)")"
+  run_br "$REPO" multi-tip
+  assert_failure 3
+  assert_output --partial "BEHIND merged head $(tip_of multi-ahead)"
+  refute_output --partial "DIVERGED"
+}
+
+@test "multiple merged ancestor heads report the closest AHEAD distance" {
+  git -C "$REPO" branch old-head main
+  git -C "$REPO" checkout -q -b close-head main
+  git -C "$REPO" commit -q --allow-empty -m one
+  git -C "$REPO" commit -q --allow-empty -m two
+  git -C "$REPO" checkout -q -b ahead-multi close-head
+  git -C "$REPO" commit -q --allow-empty -m three
+  git -C "$REPO" checkout -q main
+  gh_says 0 "$(printf '%s main\n%s main\n' "$(tip_of old-head)" "$(tip_of close-head)")"
+  run_br "$REPO" ahead-multi
+  assert_failure 3
+  assert_output --partial "AHEAD of merged head $(tip_of close-head) by 1 commit(s)"
+}
+
+@test "--check --reason-code emits a machine-readable reason prefix on refusal" {
+  mkbranch unmerged
+  gh_says 0 ""
+  run "$SCRIPT" --check --reason-code unmerged "$REPO"
+  assert_failure 3
+  assert_line --index 0 "reason=no_merged_pr"
+  # Plain --check omits the prefix so existing callers see only prose.
+  run "$SCRIPT" --check unmerged "$REPO"
+  assert_failure 3
+  refute_output --partial "reason="
+}
+
+@test "a tip matching no default-base head says none merged into the default" {
+  mkbranch otherbase
+  gh_says 0 "0000000000000000000000000000000000000000 feature/parent"
+  run_br "$REPO" otherbase
+  assert_failure 3
+  assert has_branch otherbase
+  assert_output --partial "merged head(s): none into main"
 }
 
 @test "a branch with no merged PR is kept, and the message names that gate" {
@@ -129,7 +228,29 @@ run_br() {
   assert has_branch stacked
   assert_output --partial "merged into feature/parent"
   assert_output --partial "main (per origin/HEAD)"
-  refute_output --partial "moved past it"
+  refute_output --partial "different commit than this tip"
+}
+
+# Under --check the stderr becomes exit-worktree-guard's deny reason, which a
+# model reads, so the refusals that would advise a delete leave it out.
+@test "--check with gh unreachable refuses without the delete advice" {
+  mkbranch noghcheck
+  gh_says 1
+  run_br "$REPO" --check noghcheck
+  assert_failure 3
+  assert_output --partial "could not reach gh"
+  refute_output --partial "branch -D"
+  refute_output --partial "kept branch"
+}
+
+@test "--check on a PR merged into a parent refuses without the delete advice" {
+  mkbranch stackedcheck
+  gh_says 0 "$(tip_of stackedcheck) feature/parent"
+  run_br "$REPO" --check stackedcheck
+  assert_failure 3
+  assert_output --partial "merged into feature/parent"
+  refute_output --partial "branch -D"
+  refute_output --partial "kept branch"
 }
 
 @test "a parent-base PR at the tip plus an older default-base PR still keeps the branch" {
@@ -164,6 +285,69 @@ run_br() {
   assert has_branch nodefaultgone
   assert_output --partial "which branch is the"
   assert_output --partial "remote set-head origin -a"
+}
+
+# ------------------------------------------- already on the remote default branch
+
+# The fixture has no remote, so origin/main exists only where a case writes it.
+# Every other case relies on its absence: mkbranch starts each branch at main,
+# so with origin/main pointing there they would all take this path.
+on_origin_main() { git -C "$REPO" update-ref refs/remotes/origin/main "${1:-main}"; }
+
+@test "a branch with no commits past origin's default is deleted without asking gh" {
+  # gh stays at its failing default: the proof is ancestry alone, so a scratch
+  # branch that never had a PR is still spent (#1035).
+  on_origin_main
+  mkbranch scratch
+  run_br "$REPO" scratch
+  assert_success
+  refute has_branch scratch
+  assert_output --partial "deleted branch scratch — its tip is already on origin/main"
+  refute_output --partial "could not reach gh"
+}
+
+@test "--check reports a branch already on origin's default as landed, and keeps it" {
+  on_origin_main
+  mkbranch scratchcheck
+  run_br "$REPO" --check scratchcheck
+  assert_success
+  assert has_branch scratchcheck
+  assert_output --partial "landed — its tip is already on origin/main"
+}
+
+@test "a commit not on origin's default still needs a merged PR" {
+  on_origin_main
+  git -C "$REPO" switch -q -c ahead main
+  git -C "$REPO" commit -q --allow-empty -m work
+  git -C "$REPO" switch -q main
+  gh_says 0 ""
+  run_br "$REPO" ahead
+  assert_failure 3
+  assert has_branch ahead
+  assert_output --partial "no merged PR"
+}
+
+@test "a tip on the local default but not origin's is not proof" {
+  # Local main can hold commits that were never pushed. A branch at its tip is on
+  # main, but not anywhere a deleted worktree cannot take with it.
+  on_origin_main
+  git -C "$REPO" commit -q --allow-empty -m unpushed
+  mkbranch localonly
+  gh_says 0 ""
+  run_br "$REPO" localonly
+  assert_failure 3
+  assert has_branch localonly
+  assert_output --partial "no merged PR"
+}
+
+@test "a checked-out branch already on origin's default is still refused" {
+  on_origin_main
+  mkbranch heldscratch
+  git -C "$REPO" worktree add -q "$TEST_TMPDIR/heldscratch" heldscratch
+  run_br "$REPO" heldscratch
+  assert_failure 3
+  assert has_branch heldscratch
+  assert_output --partial "checked out at"
 }
 
 # ------------------------------------------------------------------ checked out

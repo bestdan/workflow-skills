@@ -34,26 +34,26 @@ than for bookkeeping. Route to the existing verbs:
   wants to work the issue themselves (or interactively with you) but still wants the
   board correct. Resume later with `/do-tasks <KEY> --no-claim`.
 
-The claim mechanics are the handler's, not this skill's: `commands/handlers/jira-claim.md`
-("Claim the issue"), `commands/handlers/linear-claim.md`, `commands/handlers/gh-issue-claim.md`.
-Each claims on a primitive that can elect one winner among sessions authenticated as the
-**same** tracker account, and each refuses to move an issue to a completed status —
-merge is the only completion signal.
+The claim mechanics are the handler's, not this skill's: `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-claim.md`
+("Claim the issue"), `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-claim.md`, `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-claim.md`.
+Each refuses to move an issue to a completed status — merge is the only completion
+signal.
 
-The primitive differs per handler, and reporting a claim means reporting which one held:
-jira and gh-issue create the claim ref through GitHub's create-ref API, which
-returns 422 rather than updating a ref that exists (a plain `git push` is **not** the
-lock — see `commands/handlers/claim-lock.md`), and linear runs a
-first-writer-wins election on a comment log carrying a unique per-session token. An
-assignee re-read is **not** a lock on any of them: it confirms only that the final
-assignee is your own account, which is identical for two sessions on the same account.
-In a branch-pinned environment that cannot create that ref, jira and gh-issue degrade
-to the same comment-token election and say so explicitly — never report an atomic claim
-the run did not make.
+The claim primitive differs per handler, and reporting a claim means reporting which one
+held. gh-issue creates the claim ref through GitHub's create-ref API, which returns 422
+rather than updating a ref that exists (a plain `git push` is **not** the lock — see
+`${CLAUDE_PLUGIN_ROOT}/commands/handlers/claim-lock.md`), and linear runs a first-writer-wins election on a
+comment log carrying a unique per-session token; both elect one winner even among
+sessions authenticated as the **same** tracker account. In a branch-pinned environment
+that cannot create that ref, gh-issue degrades to the same comment-token election and
+says so explicitly — never report an atomic claim the run did not make. jira claims on
+the **assignee** alone: unassigned, or on a named key already yours, proceeds; anyone else's is skipped.
+That cannot tell two sessions on the same account apart — an accepted tradeoff, since
+jira execution runs one ticket at a time, in exchange for a claim that lives entirely in
+Jira (see `jira-claim.md` → "Claim the issue").
 
-**Resolve the handler from the merged view** — `dev_docs/tasks/.task-config.yml`
-overlaid with the optional `dev_docs/tasks/.task-config.local.yml` — never from the
-committed file alone (see `commands/task-config.md` → "Resolving the handler"). If the
+**Resolve the handler** with `task-config-resolve.py handler` (see
+`commands/task-config.md` → "Resolving the handler"). If the
 resolved handler isn't the issue's tracker — including the missing-config case, which
 resolves to `repo-pr` rather than to "no handler" — say so and offer
 `/task-config jira` (or the right tracker) rather than editing the issue ad hoc over
@@ -86,26 +86,26 @@ auto_execute_max_size: 2 # optional — repo-pr batch auto-routing: auto-execute
 
 Resolution: file absent or no `handler:` → `repo-pr`; unknown value → `/add-task` stops and points to `/task-config`. Every handler receives the same drafted task (`title`, body, `priority`, `tags`, `source_branch`, `source_pr`, `is_blocked_by`, …) and returns the URL of what it created.
 
-`wip_limit` (default `3`) bounds in-flight work for `/do-tasks`. On the `repo-pr` file path it caps **batch** dispatch (`--all` / `-n N`) to `wip_limit - current_wip` so the human review bottleneck stays bounded; single-task dispatch is ungated. On the `gh-issue`, `jira`, and `linear` paths it's a **pre-claim gate** that runs on every claiming run, single ones included, and declines once in-flight work meets the limit (see the next paragraph for the one case that offers an override instead) — **except a `gh-issue` batch dispatch**, which takes the `repo-pr` shape above instead: the dispatcher reads the slack once and caps the batch, and the dispatched sessions run no **WIP** gate of their own (`commands/do-tasks.md` §4 step 5, which also says what that costs; they do re-check dependency readiness before claiming). How `current_wip` is counted: `commands/handlers/repo-pr-execute.md` (`repo-pr`), `commands/handlers/gh-issue-claim.md`, `commands/handlers/jira-claim.md`, and `commands/do-tasks.md` (`linear`).
+`wip_limit` (default `3`) bounds in-flight work for `/do-tasks`. On the `repo-pr` file path it caps **batch** dispatch (`--all` / `-n N`) to `wip_limit - current_wip` so the human review bottleneck stays bounded; single-task dispatch is ungated. On the `gh-issue`, `jira`, and `linear` paths it's a **pre-claim gate** that runs on every claiming run, single ones included, and declines once in-flight work meets the limit (see the next paragraph for the one case that offers an override instead) — **except a `gh-issue` batch dispatch**, which takes the `repo-pr` shape above instead: the dispatcher reads the slack once and caps the batch, and the dispatched sessions run no **WIP** gate of their own (`commands/do-tasks.md` §4 step 5, which also says what that costs; they do re-check dependency readiness before claiming). How `current_wip` is counted: `${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-execute.md` (`repo-pr`), `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-claim.md`, `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-claim.md`, and `commands/do-tasks.md` (`linear`).
 
-**When the limit is met, a batch is bounded and a present human is asked.** The gate always runs, but what it does at the limit depends on the action. A **batch** — `--all`, `-n N`, a `--claim-only` batch, any batch remote dispatch — is bounded or declined unconditionally: presence at dispatch says nothing about the pull requests that land later. (It is the batch, never the transport, that decides: `repo-pr` dispatches single tasks remotely and those stay ungated.) A **single** claim in an attended session gets a one-keystroke override, because the human the cap protects is right there and can see the queue. The gate is never simply skipped, so an unattended run that misjudges itself declines rather than flooding the queue. `commands/handlers/attendedness.md` owns the rule and the reasoning; `--non-interactive` declares a run unattended outright.
+**When the limit is met, a batch is bounded and a present human is asked.** The gate always runs, but what it does at the limit depends on the action. A **batch** — `--all`, `-n N`, a `--claim-only` batch, any batch remote dispatch — is bounded or declined unconditionally: presence at dispatch says nothing about the pull requests that land later. (It is the batch, never the transport, that decides: `repo-pr` dispatches single tasks remotely and those stay ungated.) A **single** claim in an attended session gets a one-keystroke override, because the human the cap protects is right there and can see the queue. The gate is never simply skipped, so an unattended run that misjudges itself declines rather than flooding the queue. `${CLAUDE_PLUGIN_ROOT}/commands/handlers/attendedness.md` owns the rule and the reasoning; `--non-interactive` declares a run unattended outright.
 
 **What counts as in-flight: this caller's own work, and only work that is actually moving.** Every tracker gate scopes its count to the claiming account (`assignee = currentUser()` in jira, `assignee:@me` in gh-issue, the viewer's id as `assignee` in linear) and drops parked issues (Jira's Impediment flag, and any status named in `jira.blocked_statuses`). A project-wide count is not a usable bound: on a shared team board other people's work alone exceeds any plausible limit, so the gate never opens and nothing is ever claimed. The trade is explicit — the limit budgets one operator, so N operators on one board hold N × `wip_limit` between them.
 
-`auto_execute_max_size` (default `2`, `repo-pr` only) size-gates **batch** auto-routing: after ranking and the WIP gate, tasks with `size <= auto_execute_max_size` are claimed and executed (headless); bigger ones are **reserved** (claimed but not executed, `--claim-only` semantics) for a human to resume with `/do-tasks <slug> --no-claim`. Single-task mode is never gated, and explicit `--claim-only` / `--no-claim` override it. See `commands/handlers/repo-pr-config.md`.
+`auto_execute_max_size` (default `2`, `repo-pr` only) size-gates **batch** auto-routing: after ranking and the WIP gate, tasks with `size <= auto_execute_max_size` are claimed and executed (headless); bigger ones are **reserved** (claimed but not executed, `--claim-only` semantics) for a human to resume with `/do-tasks <slug> --no-claim`. Single-task mode is never gated, and explicit `--claim-only` / `--no-claim` override it. See `${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-config.md`.
 
 Available handlers — each owns its own auth/preflight, config schema, prerequisites, and limitations:
 
-| Handler    | Lands the task as…                                              | Reference file                                                                                                                                                                     |
-| ---------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `repo-pr`  | a committed markdown file in `dev_docs/tasks/` via PR (default) | `commands/handlers/repo-pr.md`                                                                                                                                                     |
-| `gh-issue` | a GitHub Issue                                                  | `commands/handlers/gh-issue.md`                                                                                                                                                    |
-| `jira`     | a Jira work item under an epic                                  | `commands/handlers/jira.md` + per-verb `jira-claim.md` / `jira-promote.md` / `jira-archive.md`                                                                                     |
-| `linear`   | a Linear issue under a team                                     | `commands/handlers/linear-common.md` + per-verb `linear-add.md` / `linear-list.md` / `linear-claim.md` / `linear-complete.md` / `linear-sweep-complete.md` / `linear-reconcile.md` |
+| Handler    | Lands the task as…                                              | Reference file                                                                                                                                                                                           |
+| ---------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `repo-pr`  | a committed markdown file in `dev_docs/tasks/` via PR (default) | `${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr.md`                                                                                                                                                     |
+| `gh-issue` | a GitHub Issue                                                  | `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue.md`                                                                                                                                                    |
+| `jira`     | a Jira work item under an epic                                  | `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira.md` + per-verb `jira-claim.md` / `jira-promote.md` / `jira-archive.md`                                                                                     |
+| `linear`   | a Linear issue under a team                                     | `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-common.md` + per-verb `linear-add.md` / `linear-list.md` / `linear-claim.md` / `linear-complete.md` / `linear-sweep-complete.md` / `linear-reconcile.md` |
 
-Set the handler with `/task-config` (which dispatches to `commands/handlers/<handler>-config.md`).
+Set the handler with `/task-config` (which dispatches to `${CLAUDE_PLUGIN_ROOT}/commands/handlers/<handler>-config.md`).
 
-> Different handlers support different downstream commands. `/list-tasks` and `/do-tasks` dispatch to whichever handler is configured, but a handler may legitimately decline a verb. `/do-tasks` runs the file path for `repo-pr`, the tracker path for `linear`, the gh-issue path for `gh-issue`, and the jira path for `jira` (single only — needs `jira.ready_status` set). Of the reconciler verbs, `/complete-task` supports all four handlers (`linear`, `gh-issue`, `repo-pr`, and `jira`); `/sweep-for-complete` remains `linear`-only in v1, and `/reconcile-tasks` supports `linear` and `gh-issue` against a different rule table each — `linear` repairs PR-versus-column drift, `gh-issue` audits the `labels.yml` invariants. The handler files document what they do and don't support.
+> Different handlers support different downstream commands. `/list-tasks` and `/do-tasks` dispatch to whichever handler is configured, but a handler may legitimately decline a verb. `/do-tasks` runs the file path for `repo-pr`, the tracker path for `linear`, the gh-issue path for `gh-issue`, and the jira path for `jira` (single only — needs `jira.ready_status` set). Of the reconciler verbs, `/complete-task` supports all four handlers (`linear`, `gh-issue`, `repo-pr`, and `jira`); `/sweep-for-complete` supports `linear` and `jira` (`n/a` on `repo-pr` and `gh-issue`, where the merge already completes the task), and `/reconcile-tasks` supports `linear` and `gh-issue` against a different rule table each — `linear` repairs PR-versus-column drift, `gh-issue` audits the `labels.yml` invariants. The handler files document what they do and don't support.
 
 ### Promote (`/promote-tasks`)
 
@@ -116,7 +116,7 @@ Set the handler with `/task-config` (which dispatches to `commands/handlers/<han
 
 ### Execute (`/do-tasks`)
 
-`/do-tasks` is the **single execute verb** for turning ready tasks into PRs. It resolves the handler from `.task-config.yml` and dispatches like `/add-task` / `/list-tasks`, then runs the file path (`repo-pr`), the tracker path (`linear`), the gh-issue path (`gh-issue`), or the jira path (`jira`). See `commands/do-tasks.md`; the per-handler mechanics live in `commands/handlers/repo-pr-execute.md` (file path), `commands/handlers/linear-claim.md` (tracker path), `commands/handlers/gh-issue-claim.md` (gh-issue path), and `commands/handlers/jira-claim.md` (jira path).
+`/do-tasks` is the **single execute verb** for turning ready tasks into PRs. It resolves the handler from `.task-config.yml` and dispatches like `/add-task` / `/list-tasks`, then runs the file path (`repo-pr`), the tracker path (`linear`), the gh-issue path (`gh-issue`), or the jira path (`jira`). See `commands/do-tasks.md`; the per-handler mechanics live in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-execute.md` (file path), `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-claim.md` (tracker path), `${CLAUDE_PLUGIN_ROOT}/commands/handlers/gh-issue-claim.md` (gh-issue path), and `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-claim.md` (jira path).
 
 Flag matrix:
 
@@ -143,16 +143,16 @@ Per-handler support:
 | Selection         | Anything in `status: ready` whose dependencies are clear | Model-judged feasibility — "can I finish this in-session?"                                        |
 | WIP cap           | Batch dispatch bounded by `wip_limit`                    | Pre-claim gate: declines if **this caller's** in-flight work ≥ `wip_limit`                        |
 
-**File path (`repo-pr`).** See `commands/handlers/repo-pr-execute.md`.
+**File path (`repo-pr`).** See `${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-execute.md`.
 
 1. Scans `dev_docs/tasks/**/*.md` for tasks in `status: ready` and filters out ones still waiting on `is_blocked_by` (a task is dependency-ready only when **every** blocker is resolved); `is_blocked_by` may be a single slug or a list (`[a, b]`).
 2. For each selected task, dispatches a remote Claude session (or runs in-session with `--local`) that:
-   - Claims the task via the claim protocol — the lock is an open draft PR labeled `task-claim` naming the slug (see **Race conditions** and `commands/handlers/repo-pr-execute.md`).
+   - Claims the task via the claim protocol — the lock is an open draft PR labeled `task-claim` naming the slug (see **Race conditions** and `${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-execute.md`).
    - Does the work described in the Task section
    - Deletes the task file and **converts the claim PR into the review PR** — relabels it `task-claim` → `task-loop` and marks it ready (the open `task-loop` PR is the implicit `needs_review` signal; merge is the implicit `done` signal — neither is written back to the file because the file is gone by then)
 3. `--all` / `-n N` dispatch multiple dependency-ready tasks, each to its own cloud VM, bounded by `wip_limit` and then size-routed: tasks with `size <= auto_execute_max_size` (default `2`) execute, bigger ones are reserved (claimed, not executed) for a human. The executed and reserved groups are reported separately.
 
-**Tracker path (`linear`).** See `commands/handlers/linear-claim.md`. Pulls one tracker-side issue the current session can plausibly finish, claims it, branches, executes, and opens a PR — all in the foreground.
+**Tracker path (`linear`).** See `${CLAUDE_PLUGIN_ROOT}/commands/handlers/linear-claim.md`. Pulls one tracker-side issue the current session can plausibly finish, claims it, branches, executes, and opens a PR — all in the foreground.
 
 1. Asks the handler for unclaimed, small-enough candidates.
 2. Walks candidates in priority order and asks the model "can I finish this in this session without a human?" — first feasible candidate wins. Rejected candidates get a one-line skip comment in the tracker.
@@ -241,7 +241,7 @@ Why this exists. What you saw. Written for someone who has never seen this code.
 
 | Field                      | Required | Description                                                                                                                                                                                                                                |
 | -------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `title`                    | yes      | Imperative description, < 80 chars                                                                                                                                                                                                         |
+| `title`                    | yes      | Imperative, < 80 chars, naming the specific thing (the job, constant, or file) with the counts that define its scope, so it reads on a board with no body: `Drop unused retry_limit from 3 sync jobs`, not `Clean up sync config`          |
 | `priority`                 | yes      | `low` / `medium` / `high` / `urgent`                                                                                                                                                                                                       |
 | `assignee`                 | no       | Human or agent accountable for the task. Mirrors gh-issue/Linear assignee for handler parity                                                                                                                                               |
 | `size`                     | yes      | Fibonacci story points: `1` / `2` / `3` / `5`. Larger ⇒ split into sub-tasks. See **Task size**                                                                                                                                            |
@@ -258,10 +258,18 @@ Why this exists. What you saw. Written for someone who has never seen this code.
 | `expires`                  | yes      | ISO date. Default: 30 days from creation.                                                                                                                                                                                                  |
 | `tags`                     | no       | Freeform tags for filtering (e.g., `cleanup`, `tests`)                                                                                                                                                                                     |
 | `human_approval_requested` | no       | Forces card into `needs_refinement` until a human flips it back                                                                                                                                                                            |
+| `tier_forecast`            | no       | `auto` / `human` / `skipped`. Written by `/promote-tasks`: the merge tier the card's PR is forecast to need. See **Confidence check** → **Tier forecast and Intent**                                                                       |
 
 ### Body sections
 
-- **Context** (required) — Why this exists. What you saw.
+- **Context** (required) — Why this exists and what you saw, as durable facts the executor would otherwise rediscover. On a tracker handler (`gh-issue`, `jira`, `linear`), open with one or two plain-language sentences a teammate with no context can triage from: what is wrong and its user impact, stated even when there is none. Then, as they apply:
+  - the error string, with the file:line that raises it
+  - traps: a method, scope, or query that looks right but leaves the problem in place
+  - corrections to stale docs or runbooks, naming the current value
+  - explicit negatives ("no migration needed") that close off dead ends
+  - where missing information lives: a table, dashboard, or runbook section
+
+  Anchor each claim to a file:line, URL, query, or named artifact, and mark inference as inference ("appears to", "not confirmed"). Leave out what goes stale before the card is picked up (failing-row or alert counts, "as of" snapshots), scope history, the story of how it was found, and lists of related tickets.
 - **Task** (required) — Concrete steps. Specific enough for an agent to execute.
 - **Acceptance Criteria** (required, ≥ 1 bullet) — Definition of done. Missing or empty section blocks promotion to `ready`.
 - **Open Questions** / **TBD** (optional) — Presence of either with non-empty content blocks promotion to `ready`.
@@ -313,7 +321,7 @@ The seven `status` values form a kanban flow. Cards move between columns via spe
 
 > **`needs_review` and `done` are PR-derived for the `repo-pr` handler.** The task file is deleted as part of readying the review PR, so it cannot carry these statuses in the file system. `/list-tasks` populates these two columns by querying `gh pr list --label task-loop --state open` (needs_review) and `--state merged` (recent done). An in-flight **claim** uses the separate `task-claim` label (and keeps its `in_progress` file), so it does **not** appear in `needs_review` — the claim PR only becomes a `task-loop` PR once the work is done and the file is deleted. For external handlers (Linear, Jira, GH Issues) the external tool carries the state directly.
 >
-> For the `linear` handler specifically, `done` is not entered by a native merge integration in v1. The issue reaches `done` when `/sweep-for-complete` or `/reconcile-tasks` detects that issue's own linked PR merged and then drives `/complete-task`. The `repo-pr`, `gh-issue`, and `jira` paths keep their native merge-derived completion, with `/complete-task` as the explicit fallback when that auto-close doesn't fire — for `gh-issue` when `Closes #<n>` didn't close the issue, and for `jira` when its GitHub integration or smart commits aren't configured or didn't transition it. The jira **execute** path still deliberately never transitions an issue to a `Done`-category status itself (see `commands/handlers/jira-claim.md`); `/complete-task` → `commands/handlers/jira-complete.md` is the one place allowed to.
+> For the `linear` handler specifically, `done` is not entered by a native merge integration in v1. The issue reaches `done` when `/sweep-for-complete` or `/reconcile-tasks` detects that issue's own linked PR merged and then drives `/complete-task`. The `repo-pr`, `gh-issue`, and `jira` paths keep their native merge-derived completion, with `/complete-task` as the explicit fallback when that auto-close doesn't fire — for `gh-issue` when `Closes #<n>` didn't close the issue, and for `jira` when its GitHub integration or smart commits aren't configured or didn't transition it. The jira **execute** path still deliberately never transitions an issue to a `Done`-category status itself (see `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-claim.md`); `/complete-task` → `${CLAUDE_PLUGIN_ROOT}/commands/handlers/jira-complete.md` is the one place allowed to.
 
 ### Confidence check (used by `/promote-tasks`)
 
@@ -331,12 +339,26 @@ gate is needed. **Rejected alternative:** keep urgent human-only (status quo)
 — rejected because it inverted the priority signal (highest priority ⇒ least
 autonomous), for no benefit `human_approval_requested` didn't already provide.
 
-**Backfill (before scoring).** The promoter fills in a missing `priority` and `size` before it scores, so a card that lands in `needs_refinement` still arrives with its two cheapest fields answered. `commands/handlers/task-fill.md` is the single definition of that backfill — the static `medium` default, the model-produced Fibonacci estimate, the over-ceiling rule, reason precedence, provenance, the held-card exception, and the fact that a backfilled value is **fully trusted downstream** (eligible for `auto_execute_max_size` headless auto-execution, and read by the `max_estimate` gates, exactly like a human-set one). It also carries the per-handler adapters: which of the two fields each tracker can hold, how a symbolic priority encodes, and how a value is written. **Change a backfill rule there, not here.**
+**Backfill (before scoring).** The promoter fills in a missing `priority` and `size` before it scores, so a card that lands in `needs_refinement` still arrives with its two cheapest fields answered. `${CLAUDE_PLUGIN_ROOT}/commands/handlers/task-fill.md` is the single definition of that backfill — the static `medium` default, the model-produced Fibonacci estimate, the over-ceiling rule, reason precedence, provenance, the held-card exception, and the fact that a backfilled value is **fully trusted downstream** (eligible for `auto_execute_max_size` headless auto-execution, and read by the `max_estimate` gates, exactly like a human-set one). It also carries the per-handler adapters: which of the two fields each tracker can hold, how a symbolic priority encodes, and how a value is written. **Change a backfill rule there, not here.**
 
-- **HIGH** (→ `ready`): all required fields present (after backfill); `size` is one of `1` / `2` / `3` / `5` (after backfill); Acceptance Criteria section has ≥ 1 bullet; body contains no `Open Questions` / `TBD` section with content; and the promoter **judges** the described scope to plausibly fit within size `5` (~300 lines / ~5 files — see **Task size**), weighing the stated `size`, the `## Task` steps, and `related_files` breadth. This last gate is model judgment, not a keyword scan: a title merely containing "migrate"/"refactor" does not fail it, while one implying multi-file rework that exceeds size `5` does (reason: `scope exceeds size 5 — split into sub-tasks`).
-- **LOW** (→ `needs_refinement`, set `human_approval_requested: true`): any of the above fails, or `human_approval_requested` is already true.
+- **HIGH** (→ `ready`): every condition below passes.
+- **LOW** (→ `needs_refinement`, set `human_approval_requested: true`): any fails. Record the first failure's reason, verbatim — except where `task-fill.md`'s **reason precedence** gives the slot to `scope exceeds size 5 — split into sub-tasks`. The tracker handlers get that string from `${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/promote-reason.py`, which reads the table below, so keep its shape.
+
+| Name                           | HIGH condition                                                                                                                                                                                                             | LOW reason                                                |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `required_fields_present`      | All required fields present (after backfill)                                                                                                                                                                               | `missing a required field`                                |
+| `size_valid`                   | `size` is one of `1` / `2` / `3` / `5` (after backfill)                                                                                                                                                                    | `size '<n>' must be one of 1/2/3/5`                       |
+| `related_files_or_research`    | `related_files` has ≥ 1 entry, or `tags` includes `scope: research`                                                                                                                                                        | `related_files is empty and tags lacks 'scope: research'` |
+| `has_acceptance_criteria`      | Description has an `Acceptance Criteria` section with ≥ 1 bullet                                                                                                                                                           | `description missing acceptance criteria`                 |
+| `no_open_questions_or_tbd`     | No `Open Questions` / `TBD` section with content (an empty heading is fine)                                                                                                                                                | `unresolved open questions`                               |
+| `human_approval_not_requested` | `human_approval_requested` is unset or false                                                                                                                                                                               | `human_approval_requested is true`                        |
+| `scope_fits`                   | The promoter **judges** the scope plausibly fits size `5` (~300 lines / ~5 files — see **Task size**), weighing `size`, the `## Task` steps and `related_files` breadth. A title merely saying "migrate"/"refactor" passes | `scope exceeds size 5 — split into sub-tasks`             |
+
+The first six are `scripts/task-scan.py`'s `promote_gate` checks, by name; the scanner's `reasons` text is diagnostic, and the LOW reason a promoter records is this table's. These names and reason strings are what the tracker promote handlers and `/garden-backlog` cite. A tracker handler cites the rows that apply to it (`has_acceptance_criteria`, `no_open_questions_or_tbd`, `scope_fits`, and a title check as its `required_fields_present`), maps them onto its own fields, and adds only tracker-only checks; the frontmatter-only rows (`related_files_or_research`, `human_approval_not_requested`, and `size_valid` where the tracker has no estimate gate) do not apply there. A handler that restates a condition has drifted; cite this instead.
 
 The scope gate is judgment, not a deterministic rule — acceptable because `/promote-tasks` is not a blocking CI gate; a misjudged card waits in `needs_refinement` for a human rather than being lost. The other HIGH checks remain deterministic.
+
+**Tier forecast and Intent (after the checks above pass).** The promoter forecasts the task's merge tier from the paths it expects the task to change, against the repo's `.github/merge-policy.yml`. A task forecast `human` is promoted only once a fresh agent, neither its author nor the promoter, confirms its three-line `## Intent` block: Change, Premise, Finish. Otherwise it goes to `needs_refinement` with the confirmer's crux. In a repo with no policy the forecast is `skipped`: it is still recorded, but no Intent confirmation is needed. The procedure is [`references/intent-confirmation.md`](references/intent-confirmation.md). **The finish condition every task must carry is its `## Acceptance Criteria`**, which the HIGH check above already requires. The Intent block's `Finish:` names one of those criteria. Beyond the HIGH check, only the confirmer checks it, and only for `human` tasks.
 
 On the file path, `scripts/task-scan.py` computes `promote_gate` from the file **before** backfill and is not re-run after — so the promoter must re-evaluate `required_fields_present` and `size_valid` itself against the backfilled values rather than trusting `promote_gate.high` as-is; every other check in `promote_gate` is unaffected by backfill and stays trusted (see `commands/promote-tasks.md` step 2).
 
@@ -376,7 +398,7 @@ If a command finds a legacy `dev_docs/todos/` (task store) or `dev_docs/todo/` (
 
 ## Race conditions
 
-Each remote session gets an isolated VM with a fresh clone, so filesystem races are impossible. The only contention is **claiming the same `ready` task twice**. The claim lock is an **open draft PR labeled `task-claim` that names the slug** (body carries `Claims-task: <slug>`), queried via the GitHub API — _not_ the first push of `task/<slug>`. Because the lock is the PR and not the branch name, it works even in branch-pinned environments (e.g. Claude Code on the web, which forbids pushing off its fixed `claude/<session>` branch). Full mechanics: the **Claim protocol** in `commands/handlers/repo-pr-execute.md`.
+Each remote session gets an isolated VM with a fresh clone, so filesystem races are impossible. The only contention is **claiming the same `ready` task twice**. The claim lock is an **open draft PR labeled `task-claim` that names the slug** (body carries `Claims-task: <slug>`), queried via the GitHub API — _not_ the first push of `task/<slug>`. Because the lock is the PR and not the branch name, it works even in branch-pinned environments (e.g. Claude Code on the web, which forbids pushing off its fixed `claude/<session>` branch). Full mechanics: the **Claim protocol** in `${CLAUDE_PLUGIN_ROOT}/commands/handlers/repo-pr-execute.md`.
 
 The claim is acquired in four steps:
 

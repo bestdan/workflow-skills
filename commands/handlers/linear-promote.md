@@ -1,3 +1,9 @@
+---
+description: Handler procedure read by its dispatching command; not run directly.
+disable-model-invocation: true
+user-invocable: false
+---
+
 # Linear handler — /promote-tasks flow
 
 Invoked from `/promote-tasks` when `handler: linear` is configured. Scores the team's **backlog** issues against the same confidence check the file path uses, then applies the kanban transitions: HIGH → move to the `unstarted` state (`Todo`) and tag `auto-eligible`; LOW → leave the issue where it is and tag `human-approval-requested`.
@@ -5,6 +11,8 @@ Invoked from `/promote-tasks` when `handler: linear` is configured. Scores the t
 **Shared reference:** see `linear-common.md` for connection details, the full config schema, the preflight pattern, and the kanban mapping table this file applies.
 
 > **Hard rule: this path only ever touches `backlog`-type issues.** It never scores or transitions an issue already in `unstarted`/`started`/`completed`/`canceled` — those are past the `new` column and are out of the promoter's lane, exactly as the file path never touches tasks past `status: new`. If you are about to `save_issue` against a non-`backlog` issue, you have a bug — stop.
+
+> **`after=<id>[,<id>…]` replaces step 5's query and nothing else.** If `$ARGUMENTS` contains `after=`, skip step 4 (the ids are the scope; `all` has no effect and nothing is asked), and in step 5 read the candidates through **"`after=` candidates"** instead of `list_issues`. Step 5's set-asides, including the native-blocker hold, and steps 6–9 then run unchanged on what it returns, so a dependent with a second open blocker is held like any other.
 
 ## Steps
 
@@ -50,7 +58,25 @@ Also set aside (do **not** score) any candidate that is a **parent rollup** — 
 
 **Detecting parent rollups:** for each backlog candidate not already set aside as `already scored`, call `<linear-mcp>__list_issues` with `parentId` = candidate `id`, `limit: 1`, `includeArchived: false` (the `parentId` filter is server-side and takes exactly one id, so this is an exact per-candidate existence check that never truncates). A non-empty result means the candidate has at least one child — skip it as a `parent rollup`. Keep all identified parent rollups in the `skipped` list with reason `parent rollup`; they receive no `save_issue` call.
 
-Also set aside (do **not** score) any candidate that is **blocked** — a backlog candidate carrying the `blocked` label is **held** (left in Backlog, no `save_issue`, reason `blocked`), mirroring the file path's "hold blocked cards in Backlog" rule (see `commands/promote-tasks.md`) and using the same `blocked` reason string as the `Ready-candidate selection` gate (`commands/handlers/assets/_linear_rank.py`). Keep all identified blocked candidates in the `skipped` list with reason `blocked`; they receive no `save_issue` call. (Honoring native Linear "is blocked by" **relations** here — not only the `blocked` label — needs a per-candidate `<linear-mcp>__get_issue` with `includeRelations: true` (not currently in this command's allowed tools), where a `Canceled` blocker is **never-satisfiable** so only an absent or `Done`/`completed`-type blocker satisfies the dependency — see `commands/handlers/linear-reoptimize.md`. That is deferred. A promoted issue with an open blocker still is not claimed: the claim path applies the blocker gate (`commands/handlers/assets/_linear_rank.py`, via `linear-claim.md` "Find candidates" and "Pre-flight" step 6), so the cost is an issue sitting in the ready column early, not work started early.)
+Also set aside (do **not** score) any candidate that is **blocked** — a backlog candidate carrying the `blocked` label is **held** (left in Backlog, no `save_issue`, reason `blocked`), mirroring the file path's "hold blocked cards in Backlog" rule (see `commands/promote-tasks.md`) and using the same `blocked` reason string as the `Ready-candidate selection` gate (`commands/handlers/assets/_linear_rank.py`). Keep all identified blocked candidates in the `skipped` list with reason `blocked`; they receive no `save_issue` call.
+
+Also **hold** any candidate still standing that has an open native **"is blocked by" relation**, with or without the label: left in Backlog, no `save_issue`, kept in `skipped` with reason `waiting on <identifier>[, <identifier>…]`. The rule is the claim path's blocker gate (`commands/handlers/assets/_linear_rank.py`), so a promoted issue is one the claim path would not refuse for a blocker: only a `completed`-type blocker or one that no longer exists satisfies the dependency, a `canceled` blocker still holds (it needs a human to remove the link — `linear-reoptimize.md` Dimension 1), and a blocker in another project or team holds like any other. `linear-promote-blockers.py` makes the decision on both paths below, so the two cannot disagree:
+
+- **Fast path**, behind the gate in `linear-common.md` (its "Key resolution" step bridges the key). Pipe the surviving candidates (`[{"id": "<identifier>"}, …]`) to `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-promote-blockers.py" --fetch`. It reads every candidate's relations, with each blocker's state, in one GraphQL query per 50 candidates. A non-zero exit means fall back to the floor.
+- **MCP floor.** Build each candidate's `blockedBy` as `linear-claim.md` "Pre-flight" step 6 items 1–2 do (`<linear-mcp>__get_issue` with `includeRelations: true`, then one `get_issue` per blocker for its `statusType`, leaving a blocker out only when its read reports **not found**), with two exceptions: read each distinct blocker once, however many candidates it blocks, and do not read a blocker that this step collected from Backlog this run, whether or not it was set aside: it is in Backlog, so attach `statusType: "backlog"` and it holds. Pipe the candidates with `blockedBy` attached to the same script without `--fetch`. The cost is one call per surviving candidate (already bounded by the 500-candidate budget) plus one per distinct blocker this step did not collect. There is deliberately no further cap: the only safe behaviour past one is to hold the unread candidates, which would make a cost limit decide readiness, and promoting them unchecked would promote issues whose blockers are still open. A large keyless backlog is what the fast path is for, so prefer it whenever a key resolves.
+
+Either way the script prints `{"held": {"<identifier>": "waiting on …"}, "clear": [...]}`; hold every `held` entry with its reason as given and score only `clear`. Run this check last among the set-asides, so the relation reads are spent only on candidates nothing else has already removed.
+
+#### `after=` candidates
+
+Under `after=`, the candidates are the issues the given ids **block**, read by the same script in its `--dependents` mode with step 1's team id. It keeps only `backlog`-type dependents in that team, so nothing past the promoter's lane reaches a write:
+
+- **Fast path**, behind the same gate: pipe `[{"id": "<identifier>"}, …]` for the given ids to `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/linear-promote-blockers.py" --dependents --team-id <team id> --fetch`. A non-zero exit means fall back to the floor.
+- **MCP floor.** For each id, `<linear-mcp>__get_issue` with `includeRelations: true` and follow `relations.blocks`. Read each distinct dependent once with `get_issue` for its `statusType` and `teamId`, leaving it out only when the read reports **not found**, and keeping it with no `statusType` on any other failure. Pipe the ids with `blocks: [{"id", "teamId", "statusType"}, …]` attached to the same command without `--fetch`.
+
+Its `candidates` replace the `list_issues` result: read each in full with `get_issue` (step 6 needs the description and fields), then apply the set-asides above in order, so an already-scored, parent-rollup, `blocked`-label or still-blocked dependent is skipped or held exactly as on a full run. Its `foreign` entries (dependents in another team, whose labels and states are not this team's) go on the `skipped` list as `<identifier> (other team)`, its `unread` entries as `<identifier> (dependent read failed)`, and an id under `truncated` (more than 50 relations, read on the fast path only) earns a report line saying its later dependents were not seen. None of those is written to. Report and exit if `candidates` is empty, naming the ids.
+
+Under `after=` there is no project filter: a dependent in an unconfigured project, or in none, is still this team's backlog and is scored. The 500-candidate budget does not bind, because the fan-out is the given ids' dependents.
 
 ### 6. Score each candidate
 
@@ -62,18 +88,26 @@ If a relative path doesn't resolve, find it with **Glob** (`**/commands/handlers
 
 Then, for each candidate, run the **confidence check** from `skills/task/SKILL.md` — the **same judgment-based gate the file path uses** (`commands/promote-tasks.md` step 2), read against Linear fields rather than frontmatter, **using the backfilled `priority`/`estimate` values** from above:
 
-**HIGH (→ promote)** requires ALL of:
+**HIGH (→ promote)** requires the named conditions of the **Confidence check** in `skills/task/SKILL.md` — `has_acceptance_criteria`, `no_open_questions_or_tbd` and `scope_fits` — with their reason strings, read against this mapping, plus the Linear-only field checks:
 
-- `title` present and non-empty.
+- `title` present and non-empty (the `required_fields_present` analogue).
 - `priority` is set (Linear `priority` ≠ `0`). Linear's `none` (`0`) counts as "no priority set", but backfill above always sets it to `medium` first, so this check never fails in practice — it stays as a defensive check against a backfill bug rather than a live gate. `urgent` (`1`) is not excluded — it passes this check like any other priority.
 - `estimate` is set and is one of `1` / `2` / `3` / `5` (Linear's `estimate` is the same Fibonacci scale as our task `size` — see `linear-common.md`). An unset or out-of-scale estimate fails (the analogue of a missing/invalid `size`) — this only still fails when the honest backfill estimate exceeded `5` and was left unset.
-- `description` is non-empty and contains acceptance-style content — a concrete, checkable outcome (the analogue of the file path's `## Acceptance Criteria` requirement). A bare title with an empty or "investigate X" description fails.
-- `description` has no unresolved open-questions / TBD content.
-- **Scope fits estimate 5 (judgment, not keywords).** Assess whether the described scope plausibly fits within estimate `5` (~300 lines / ~5 files — see **Task size** in `skills/task/SKILL.md`), weighing the stated `estimate` against the breadth of the description. A word like "migrate" or "refactor" is not itself disqualifying; a description implying multi-module rework is. If the scope clearly exceeds `5`, score LOW with reason `scope exceeds estimate 5 — split into sub-issues`. The `break-down-task` skill (`skills/break-down-task/SKILL.md`) performs that split on the Linear path — convert the issue into a parent and create the components as child issues.
+- The description is `description`. An equivalent concrete, checkable outcome also satisfies `has_acceptance_criteria`; an empty or "investigate X" description does not.
+- `scope_fits` weighs the stated `estimate` against the description's breadth. On a failure, `break-down-task` (`skills/break-down-task/SKILL.md`) splits on the Linear path by converting the issue into a parent and creating the components as child issues.
 
-**LOW** if any HIGH condition fails. Record the first failed check as the reason (e.g. `no estimate set`, `description missing acceptance criteria`, `no priority set`) — **except** when backfill deliberately left `estimate` unset because the honest estimate exceeded `5`, where `task-fill.md`'s **reason precedence** gives the slot to `scope exceeds estimate 5 — split into sub-issues` instead.
+**LOW** if any HIGH condition fails. Do not write the reason yourself: pass the failed check names to the helper and record what it prints, verbatim. The title and `priority` checks fail as `required_fields_present`, the `estimate` check as `size_valid`. Pass the honest estimate as `--estimate`, including one backfill left unset because it exceeded `5`: the helper then applies `task-fill.md`'s **reason precedence** and records the split reason.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/promote-reason.py" \
+  [--estimate <n>] <failed check> [<failed check> …]
+```
+
+A gloss of your own goes in the step 8 comment, never in the reason. Same `$CLAUDE_PLUGIN_ROOT` fallback as the other assets: Glob `**/handlers/assets/promote-reason.py`.
 
 > **`max_estimate` is deliberately absent from the list above.** It is a claim-time bound on this handler (`linear-ready.py` / `_linear_rank.py`), not a promote-time one, and since v2.59 `gh-issue` matches — see `commands/handlers/task-fill.md` → "Where the estimate gate lives", which owns the rule for both. The scale check above is a different thing: it asks whether the estimate is a legal Fibonacci value, not whether it is under an operator's bound.
+
+**Forecast the tier, then confirm the Intent,** for each candidate still HIGH, as `skills/task/references/intent-confirmation.md` says. The paths come from the description; an issue has no `related_files`. A `human` issue the confirmer does not confirm at or above `consult_bar` turns LOW, with reason `intent not confirmed: <crux>`. What the step 8 comment records is the reference's "Where things are recorded". If a relative path doesn't resolve, Glob `**/skills/task/references/intent-confirmation.md`.
 
 As on the file path, this scope gate is **model judgment, not a deterministic rule** — acceptable because `/promote-tasks` is not a blocking CI gate: a misjudged issue lands tagged `human-approval-requested` for a human to confirm, never silently lost.
 
@@ -93,7 +127,7 @@ Linear's free plan caps a workspace at a fixed number of **non-archived issues o
    **Both halves of that are measured, not assumed** — probed 2026-09-16 against the live PreThink workspace. An unfiltered call with `includeArchived: false` returned issues of every state type, `completed` among them (132 issues, `hasNextPage: false`), so omitting the `state` filter does not silently narrow to active states. And `limit: 10` returned exactly 10 with `hasNextPage: true`, confirming the count saturates at `limit` — which is why step 3 renders a lower bound rather than an exact figure.
 3. **Report, and promote regardless.** Let `remaining = active_issue_quota - issue_count`.
    - `remaining > 0` → note the headroom in step 9's report and proceed.
-   - `remaining <= 0` → the workspace is at or over the cap. **Report it as a lower bound:** step 2's call is capped at `limit: <active_issue_quota>`, so `issue_count` saturates there and can never exceed it — render `≥<active_issue_quota>/<active_issue_quota>` whenever step 2 saw `hasNextPage: true`, never an exact-looking figure that understates. **Every HIGH candidate still promotes** — the transition is legal and costs nothing. Lead step 9's report with one of two lines, chosen by whether the configured threshold **is** Linear's cap. The domain allows any value `0`–`250`, so a sub-250 threshold is an operator's own early-warning line and must never be reported as a refusal Linear will not make:
+   - `remaining <= 0` → the workspace is at or over the cap. **Report it as a lower bound:** step 2's call is capped at `limit: <active_issue_quota>`, so `issue_count` saturates there and can never exceed it — render `≥<active_issue_quota>/<active_issue_quota>` whenever step 2 saw `hasNextPage: true`, never an exact-looking figure that understates. **Every HIGH candidate still promotes** — the transition is legal and costs nothing. End step 9's report with one of two lines, chosen by whether the configured threshold **is** Linear's cap. The domain allows any value `0`–`250`, so a sub-250 threshold is an operator's own early-warning line and must never be reported as a refusal Linear will not make:
 
      - `active_issue_quota` **is 250** (Linear's real cap) — the next `/add-task` or `/push-plan` **will** be refused, so say so:
 
@@ -106,7 +140,7 @@ Linear's free plan caps a workspace at a fixed number of **non-archived issues o
 
 ### 8. Apply
 
-If `$ARGUMENTS` contains `dry-run`, print the proposed transitions **and the intended backfills** (per the report shape below) and exit **without** calling `save_issue`. Include step 7's quota reading in the dry-run output too — it is a fact about the workspace worth surfacing whether or not anything is applied.
+If `$ARGUMENTS` contains `dry-run`, print the proposed transitions **and the intended backfills** (per the report shape below), with each forecast and any drafted Intent block, and exit **without** calling `save_issue`. Include step 7's quota reading in the dry-run output too — it is a fact about the workspace worth surfacing whether or not anything is applied.
 
 **Batch writes — never fire them all in parallel.** The Linear MCP transport has limited concurrency headroom; issuing `save_issue`/`save_comment` for every scored candidate at once (a "dozens of tool calls in one turn" pattern) has caused cascading timeouts and partial-state corruption in practice — some candidates land transitioned while their siblings silently fail mid-batch. Apply writes serially, or in small concurrent groups — 2–5 candidates at a time is a judgment call, not a measured limit, and what matters is that the fan-out is bounded (the incident behind this rule fired ~36 `save_issue` calls in a single turn). Wait for each group to finish before starting the next.
 
@@ -120,34 +154,40 @@ Otherwise, for each scored candidate call `<linear-mcp>__save_issue` with `id` =
 
 If a candidate had no other failed check but **did** get a backfill, still call `save_comment` to note what was auto-set (there is no failed-check reason in that case, just the backfill note) — mirrors the file path's provenance comment being appended even when the card is otherwise HIGH.
 
+A candidate that reached step 6's forecast likewise always gets the `save_comment`, HIGH with no backfill included, and the comment also carries the forecast and, for `human`, the Intent block and verdict (see the reference). Still one comment per issue.
+
 Never move an issue to a `completed`- or `canceled`-type state, and never touch a non-`backlog` issue.
 
 ### 9. Report
 
-Print the same summary shape as the file path (`commands/promote-tasks.md` step 4), keyed by Linear identifier, annotating any issue that got a backfill. Lead with the resolved scope from step 4 (`scope: project <name>` / `scope: all configured projects (<names>)` / `scope: whole backlog (no projects)`), and — if step 5's collection phase hit the shared 500-candidate budget — a prominent warning line **before** the summary (not a trailing footnote), naming the resolved scope and, for the all-configured union, which project the budget ran out on (candidates from later projects in the fixed query order were never collected). Because the budget is shared across the whole collection phase — never 500 per project — the `Promoted N of M candidates` line directly below always carries the true count: on a hit `M` **is** the budget, whatever the scope, so the warning states the truncation and the summary states the number. Neither repeats the other:
+Print the same summary shape as the file path (`commands/promote-tasks.md` step 4), keyed by Linear identifier, annotating any issue that got a backfill, and every issue that reached the forecast with its tier, as the file path does. Lead with the resolved scope from step 4 (`scope: project <name>` / `scope: all configured projects (<names>)` / `scope: whole backlog (no projects)`), and — if step 5's collection phase hit the shared 500-candidate budget — a prominent warning line **before** the summary (not a trailing footnote), naming the resolved scope and, for the all-configured union, which project the budget ran out on (candidates from later projects in the fixed query order were never collected). Because the budget is shared across the whole collection phase — never 500 per project — the `Promoted N of M candidates` line directly below always carries the true count: on a hit `M` **is** the budget, whatever the scope, so the warning states the truncation and the summary states the number. Neither repeats the other:
 
 ```
 scope: project Payments revamp
-⚠ workspace at ≥250/250 non-archived issues — Linear will refuse to CREATE new issues until you run /archive-tasks. Promotions are unaffected by this cap.
 ⚠ candidate query for project Payments revamp hit the 500-candidate cap — some backlog issues may not have been scored this run.
-Promoted 5 of 8 candidates:
+Promoted 5 of 9 candidates:
   ready (4):
     - PRE-12  Fix broken import  (backfilled: estimate)
     - PRE-15  Bump eslint config
     - PRE-18  Remove stale alias  (backfilled: priority, estimate)
     - PRE-22  Add retry to sync job
   needs_refinement (1):
-    - PRE-21  Restructure auth module  (scope exceeds estimate 5 — split into sub-issues)
-  skipped (3):
+    - PRE-21  Restructure auth module  (scope exceeds size 5 — split into sub-tasks)
+  skipped (4):
     - PRE-09  (already scored)
     - PRE-10  (parent rollup)
     - PRE-11  (blocked)
+    - PRE-14  (waiting on OPS-7)
 backfilled (2):
   - PRE-12  (estimate)
   - PRE-18  (priority, estimate)
+note: scored project Payments revamp only — backlog in other configured projects / unassigned was not scored. Pass `all` to score the union of all configured projects; the whole-team backlog (incl. unconfigured projects / unassigned) is scored only when no projects are configured.
+⚠ workspace at ≥250/250 non-archived issues — Linear will refuse to CREATE new issues until you run /archive-tasks. Promotions are unaffected by this cap.
 ```
 
-Skipped issues are reported with their reason — `already scored`, `parent rollup`, or `blocked`. **There is no `held (quota)` section**: a promotion spends no quota, so nothing is ever held for one (see step 7). When step 7 finds the workspace at or over the cap, its warning **leads** the report — the constraint is real, it just binds the next `/add-task` or `/push-plan` rather than this run. The 500-cap warning (if it applied) leads too; print both, quota first.
+Under `after=`, the scope line reads `dependents re-checked (N) after <identifiers>`, with `N` the count of every dependent the script returned: candidates, other-team and unread, and the out-of-scope note is omitted: the ids were the scope.
+
+Skipped issues are reported with their reason — `already scored`, `parent rollup`, `blocked`, `waiting on <identifier>[, …]`, or, under `after=`, `other team` and `dependent read failed`. **There is no `held (quota)` section**: a promotion spends no quota, so nothing is ever held for one (see step 7). When step 7 finds the workspace at or over the cap, its warning is the report's **last line**, below the out-of-scope note: it is the one line that asks the reader to act, and the constraint binds the next `/add-task` or `/push-plan` rather than this run. The 500-cap warning (if it applied) still leads, because it qualifies this run's counts rather than asking for an action.
 
 **Out-of-scope backlog note.** When the resolved scope is **narrower than the whole team** — a single project (step 4 cases 3–4), or the all-configured union (which still excludes unconfigured projects and unassigned issues) — append a one-line note that backlog outside the scored scope was **not** examined this run, so the run's success isn't mistaken for "the whole backlog is triaged". Make the remediation **scope-aware**, and note that the whole-team backlog has **no per-run override** — it is scored only when **no** projects are configured (step 4 cases 1–2), a config-level state, not a flag. For example:
 
