@@ -186,6 +186,14 @@ def _trial_module(name: str, filename: str) -> Any:
     return mod
 
 
+_NAMES_SPEC = importlib.util.spec_from_file_location(
+    "co_review_names", Path(__file__).resolve().parent / "co-review-names.py"
+)
+assert _NAMES_SPEC is not None and _NAMES_SPEC.loader is not None
+_names = importlib.util.module_from_spec(_NAMES_SPEC)
+_NAMES_SPEC.loader.exec_module(_names)
+canonical_reviewer = _names.canonical_reviewer
+
 trial_analysis = _trial_module("co_review_trial_analysis", "analysis.py")
 trial_records = _trial_module("co_review_trial_records", "records.py")
 trial_waits = _trial_module("co_review_trial_waits", "waits.py")
@@ -287,6 +295,9 @@ def load(
                 labels: Dict[str, str] = {}
                 for r in rec.get("reviewers") or []:
                     if isinstance(r, dict) and r.get("name"):
+                        # Fold old spellings of one reviewer into one row; the
+                        # ledger is read, never rewritten.
+                        r = {**r, "name": canonical_reviewer(r["name"])}
                         lbl = (
                             label(r["name"], r.get("model")) if by_model else r["name"]
                         )
@@ -307,11 +318,16 @@ def load(
             elif rec.get("type") == "finding" and key != dropping:
                 findings.setdefault(key, []).append(rec)
     findings = {k: v for k, v in findings.items() if k in runs}
-    if by_model:
-        for key, recs in findings.items():
-            labels = runs[key]["labels"]
-            for f in recs:
-                f["sources"] = [labels.get(s, s) for s in f.get("sources") or []]
+    for key, recs in findings.items():
+        labels = runs[key]["labels"]
+        for f in recs:
+            mapped = []
+            for s in f.get("sources") or []:
+                s = canonical_reviewer(s)
+                s = labels.get(s, s) if by_model else s
+                if s not in mapped:
+                    mapped.append(s)
+            f["sources"] = mapped
     return runs, findings, {"schema": skipped_schema, "torn": torn}
 
 
