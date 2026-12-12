@@ -5,7 +5,8 @@
 # dev_docs/co-review, from the main tree and from a linked worktree alike —
 # never the current worktree's, which never holds the git-ignored config.
 # Also covers --ensure-ignored (adds the entry once, keeps the last pattern
-# intact when .gitignore lacks a trailing newline), a bare repository, a
+# intact when .gitignore lacks a trailing newline, adds no blank line when it
+# has one or is absent, leaves a broader ignore alone), a bare repository, a
 # directory outside any repository, and a bad argument.
 #
 # Run directly: bash scripts/test-coreview-config-dir.sh
@@ -70,6 +71,25 @@ expect_eq "the linked tree's .gitignore is untouched" "absent" "$([ -e "$BASE/li
 
 (cd "$MAIN" && "$SCRIPT" --ensure-ignored >/dev/null)
 expect_eq "--ensure-ignored is idempotent" "1" "$(grep -c '^dev_docs/co-review/$' "$MAIN/.gitignore")"
+
+# No .gitignore at all: the file is exactly the entry, with no leading blank
+# line. (`$(cat)` strips trailing newlines, so compare a byte count too.)
+rm -f "$MAIN/.gitignore"
+(cd "$MAIN" && "$SCRIPT" --ensure-ignored >/dev/null)
+expect_eq "with no .gitignore it writes exactly the entry" "dev_docs/co-review/" "$(cat "$MAIN/.gitignore")"
+expect_eq "with no .gitignore it writes one line" "20" "$(wc -c <"$MAIN/.gitignore" | tr -d ' ')"
+
+# A newline-terminated .gitignore gets the entry on the next line, no blank.
+printf 'node_modules/\n' >"$MAIN/.gitignore"
+(cd "$MAIN" && "$SCRIPT" --ensure-ignored >/dev/null)
+expect_eq "a newline-terminated .gitignore gets no blank line" "node_modules/
+dev_docs/co-review/" "$(cat "$MAIN/.gitignore")"
+
+# Ignored by a broader pattern the script did not write: git decides, not a
+# search for the literal line, so the file is left alone.
+printf 'dev_docs/\n' >"$MAIN/.gitignore"
+(cd "$MAIN" && "$SCRIPT" --ensure-ignored >/dev/null)
+expect_eq "an already-ignored folder leaves .gitignore unchanged" "dev_docs/" "$(cat "$MAIN/.gitignore")"
 
 git init -q --bare "$BASE/bare.git"
 (cd "$BASE/bare.git" && "$SCRIPT" >/dev/null 2>&1)

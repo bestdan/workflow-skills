@@ -23,9 +23,11 @@
 #
 # Exit status:
 #   0  printed (and, with --ensure-ignored, the folder is ignored)
-#   1  no main working tree (not inside a git repository, or a bare one), or
-#      the .gitignore write failed; stdout is empty and stderr says which
+#   1  no main working tree: not inside a git repository, or a bare one
 #   2  usage error
+#   3  --ensure-ignored could not make sure the folder is ignored: the
+#      .gitignore write failed, or `git check-ignore` itself errored
+# On any non-zero exit stdout is empty and stderr says why.
 set -uo pipefail
 
 ensure=0
@@ -82,7 +84,7 @@ if [ "$ensure" -eq 1 ]; then
   rc=$?
   if [ "$rc" -gt 1 ]; then
     echo "coreview-config-dir: git check-ignore failed (exit $rc)" >&2
-    exit 1
+    exit 3
   fi
   if [ "$rc" -eq 1 ]; then
     gitignore="$main_root/.gitignore"
@@ -95,7 +97,7 @@ if [ "$ensure" -eq 1 ]; then
     fi
     if ! printf '%b%s\n' "$prefix" dev_docs/co-review/ >>"$gitignore"; then
       echo "coreview-config-dir: could not write $gitignore" >&2
-      exit 1
+      exit 3
     fi
   fi
 fi
