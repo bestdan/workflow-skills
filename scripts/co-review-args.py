@@ -5,9 +5,10 @@
 
 ARGV is the /co-review invocation as the user wrote it. --config names the
 `.co-review.yml` that `coreview-config-dir.sh` located; leave it out when that
-script exited 1, which reads as an absent config. --non-interactive says no one
-can be asked or written for: pass it for the read-only fallback. ARGV's own
-`--non-interactive` implies it.
+script exited 1. --non-interactive says no one can be asked or written for, so
+an absent config falls back to the built-in defaults and an unapproved custom
+reviewer is ignored. ARGV's own `--non-interactive` implies it. An
+--allow-command match approves a custom reviewer in either mode.
 
 Prints one JSON object: `mode` (`pr`, `local` or `post`, null when the flags
 conflict), `interactive`, `flags`, and then either
@@ -42,7 +43,9 @@ BUILTINS = ("codex", "agy", "devin", "copilot", "crush", "grok", "book")
 DEFAULT_AGENTS = ("codex", "agy", "devin", "copilot", "crush", "grok")
 CHEAP_SINGLE = ("codex", "agy")
 RETIRED = {"gemini": "retired: the Gemini CLI was sunset"}
-PR_URL = re.compile(r"^https://github\.com/[^/]+/[^/]+/pull/\d+/?$")
+PR_URL = re.compile(
+    r"^https://github\.com/[^/]+/[^/]+/pull/\d+(?:/[^\s?#]*)?(?:[?#]\S*)?$"
+)
 
 FLAGS = ("--local", "--remote", "--post", "--non-interactive")
 VALUED = ("--reviewer-set", "--reviewer-model", "--allow-command", "--base")
@@ -129,18 +132,37 @@ def check_reviewer_set(flags: Dict[str, Any]) -> None:
 # --- .co-review.yml -----------------------------------------------------------
 #
 # A deliberately small reader: only `local_reviewers`, as the skill documents
-# it. Consumers run this as bare python3, with no PyYAML to lean on.
+# it. Consumers run this as bare python3, with no PyYAML to lean on. As in
+# YAML, a quote opens a string only at the start of a value, and ` #` in an
+# unquoted value starts a comment. In double quotes only \" and \\ are
+# unescaped; any other backslash sequence is kept as written.
+
+
+def _opens_quote(text: str, i: int) -> bool:
+    before = text[:i].rstrip(" \t")
+    return not before or before[-1] in "-:[{,"
+
+
+def _scan(text: str):
+    """Yield (index, char) for each character outside a quoted string."""
+    quote, escaped = None, False
+    for i, ch in enumerate(text):
+        if escaped:
+            escaped = False
+        elif quote:
+            if quote == '"' and ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+        elif ch in "'\"" and _opens_quote(text, i):
+            quote = ch
+        else:
+            yield i, ch
 
 
 def _strip_comment(raw: str) -> str:
-    quote = None
-    for i, ch in enumerate(raw):
-        if quote:
-            if ch == quote:
-                quote = None
-        elif ch in "'\"":
-            quote = ch
-        elif ch == "#" and (i == 0 or raw[i - 1] in " \t"):
+    for i, ch in _scan(raw):
+        if ch == "#" and (i == 0 or raw[i - 1] in " \t"):
             return raw[:i].rstrip()
     return raw.rstrip()
 
@@ -149,19 +171,16 @@ def _scalar(text: str) -> str:
     text = text.strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
         body = text[1:-1]
-        return body.replace("''", "'") if text[0] == "'" else body
+        if text[0] == "'":
+            return body.replace("''", "'")
+        return re.sub(r'\\(["\\])', r"\1", body)
     return text
 
 
 def _split_flow(body: str) -> List[str]:
-    parts, quote, start, depth = [], None, 0, 0
-    for i, ch in enumerate(body):
-        if quote:
-            if ch == quote:
-                quote = None
-        elif ch in "'\"":
-            quote = ch
-        elif ch in "{[":
+    parts, start, depth = [], 0, 0
+    for i, ch in _scan(body):
+        if ch in "{[":
             depth += 1
         elif ch in "}]":
             depth -= 1
@@ -192,7 +211,7 @@ def read_reviewers(path: Path) -> Optional[List[Any]]:
     """`local_reviewers` as a list, or None when the file does not set it."""
     lines = [_strip_comment(raw) for raw in path.read_text().splitlines()]
     entries: Optional[List[Any]] = None
-    in_key = False
+    in_key = key_seen = False
     current: Optional[Dict[str, str]] = None
     dash_indent = -1
     for n, line in enumerate(lines, 1):
@@ -206,7 +225,8 @@ def read_reviewers(path: Path) -> Optional[List[Any]]:
             key, _, value = text.partition(":")
             if key.strip() != "local_reviewers":
                 continue
-            in_key, value = True, value.strip()
+            in_key = key_seen = True
+            value = value.strip()
             if value.startswith("[") and value.endswith("]"):
                 entries = [_item(p, where) for p in _split_flow(value[1:-1])]
                 in_key = False
@@ -216,7 +236,7 @@ def read_reviewers(path: Path) -> Optional[List[Any]]:
         if not in_key:
             continue
         if text == "-" or text.startswith("- "):
-            item = _item(text[1:].strip(), where)
+            item: Any = {} if text == "-" else _item(text[1:].strip(), where)
             entries = (entries or []) + [item]
             current = item if isinstance(item, dict) else None
             dash_indent = indent
@@ -227,6 +247,8 @@ def read_reviewers(path: Path) -> Optional[List[Any]]:
             raise ValueError(
                 f"{where}: unexpected line under local_reviewers: {text!r}"
             )
+    if key_seen and entries is None:
+        raise ValueError("local_reviewers is set but lists nothing")
     return entries
 
 

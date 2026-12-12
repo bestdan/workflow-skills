@@ -81,7 +81,7 @@ class Flags(unittest.TestCase):
 
     def test_pr_number_and_url(self) -> None:
         url = "https://github.com/o/n/pull/42"
-        for pr in ("42", url):
+        for pr in ("42", url, url + "/files", url + "?w=1", url + "#r1"):
             _, r = run([pr], config="local_reviewers: []\n")
             self.assertEqual(r["flags"]["pr"], pr)
             self.assertEqual(r["mode"], "pr")
@@ -132,7 +132,14 @@ class Flags(unittest.TestCase):
         self.assertEqual(r["flags"]["allow_commands"], ["a b", "c"])
 
     def test_unknown_flag_and_stray_argument_are_errors(self) -> None:
-        for argv in (["--fast"], ["12", "13"], ["main"], ["--base"]):
+        for argv in (
+            ["--fast"],
+            ["12", "13"],
+            ["main"],
+            ["--base"],
+            ["https://github.com/o/n/pull/42abc"],
+            ["--reviewer-model", "codex"],
+        ):
             rc, r = run(argv)
             self.assertEqual(rc, 1, argv)
             self.assertTrue(r["action"].startswith("error "), argv)
@@ -253,10 +260,31 @@ class Config(unittest.TestCase):
         self.assertIn("duplicate", r["ignored"][0]["reason"])
 
     def test_malformed_config_is_an_error(self) -> None:
-        for config in ("local_reviewers: codex\n", "local_reviewers:\n  codex\n"):
+        for config in (
+            "local_reviewers: codex\n",
+            "local_reviewers:\n  codex\n",
+            "local_reviewers:\n",
+            "local_reviewers: # none yet\nother: 1\n",
+        ):
             rc, r = run([], config=config)
             self.assertEqual(rc, 1, config)
             self.assertTrue(r["action"].startswith("error cannot read"), config)
+
+    def test_bare_dash_item_takes_the_indented_keys(self) -> None:
+        _, r = run([], config="local_reviewers:\n  -\n    name: devin\n    model: m\n")
+        self.assertEqual(
+            r["reviewers"], [{"name": "devin", "kind": "builtin", "model": "m"}]
+        )
+
+    def test_quotes_open_only_at_the_start_of_a_value(self) -> None:
+        _, r = run([], config="local_reviewers:\n  - codex # it's fast\n  - it's\n")
+        self.assertEqual(names(r), ["codex"])
+        self.assertEqual(r["ignored"][0]["name"], "it's")
+
+    def test_escaped_quote_keeps_the_command_whole(self) -> None:
+        config = 'local_reviewers:\n  - name: x\n    command: "a \\"b\\" # c"\n'
+        _, r = run([], config=config)
+        self.assertEqual(r["reviewers"][0]["command"], 'a "b" # c')
 
 
 if __name__ == "__main__":
