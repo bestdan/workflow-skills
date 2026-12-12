@@ -42,7 +42,8 @@ Run them in order; the first failure drops the item.
    `Held for your call:` line: on `jira` (`comment on <key> — <what to add>`),
    because a comment notifies people as a filing does, and on `repo-pr`
    (`add to <task path> — <what to add>`), which has no way to comment on a
-   task file. A match that is an open PR still takes the comment.
+   task file. A match that is an open PR still takes the comment
+   (`gh pr comment <n>`).
 3. **Worth more than it costs?** Count the cost of vetting, filing, triaging,
    doing and reviewing it, not just the benefit. A small benefit that costs an
    owner review round fails.
@@ -127,8 +128,8 @@ New work vetted this session:
 ```
 
 List every item since the last reconciliation, including drops. Omit the block
-only when nothing was spotted. The owner may overturn any line: a drop becomes
-`/add-task`, a filing becomes a close.
+only when nothing is new since the last reconciliation. The owner may overturn
+any line: a drop becomes `/add-task`, a filing becomes a close.
 
 ## Measuring it
 
