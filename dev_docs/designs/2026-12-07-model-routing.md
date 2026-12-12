@@ -9,14 +9,16 @@ Model choice is left to the default, and the default is the most expensive
 model. Sessions start on whatever model the last session used, every subagent
 inherits it, and the guidance asking agents to pick a cheaper tier is mostly
 ignored. This design moves the choice out of prose and into the harness, in
-five layers. Each layer is a requirement any coding-agent harness can meet;
-Claude Code is the first binding:
+five layers. Each layer is stated as a generic requirement so other harnesses
+can bind it; Claude Code is the first binding, and other harnesses are not yet
+checked:
 
 1. **Cheap default.** A static setting starts every session, interactive or
    headless, on the mid tier. No person picks a model at launch.
 2. **Escalation by delegation.** Work that needs deep reasoning goes to named
    subagents that pin the strong tier. Plan mode is the one other route.
-3. **Spawn-time router.** A hook sets every subagent's model from a tier table.
+3. **Spawn-time router.** A hook sets every spawned subagent's model from a
+   tier table; forks follow their parent.
    An agent's own choice can lower its tier, never raise it.
 4. **Pinned headless runs.** Unattended orchestrators name a model for each
    role.
@@ -89,7 +91,8 @@ Sources: [model configuration](https://code.claude.com/docs/en/model-config),
 The design is "cheap orchestrator, strong specialists". The main loop runs on
 the mid tier. The strong tier is reached by delegating to a small allowlist of
 named agents, or by the main loop entering plan mode under `opusplan`. A router
-enforces every subagent's tier at spawn time.
+enforces every spawned subagent's tier at spawn time, except forks, which
+follow their parent.
 
 ### The generic core and its bindings
 
@@ -102,7 +105,7 @@ vendor's models in one place.
 | 1. Cheap default        | A config value sets the main loop's starting model  | `model` setting, `opusplan`               |
 | 2. Escalation           | Named subagents pin their own model                 | Agent `model` frontmatter                 |
 | 3. Spawn-time router    | A hook sees each spawn and can set or cap its model | Mod `agent.spawn`; `PreToolUse` deny      |
-| 4. Pinned headless runs | A launch flag sets an unattended run's model        | `claude -p --model`, `PreModelSwitch`     |
+| 4. Pinned headless runs | A launch flag sets an unattended run's model        | `claude -p --model`                       |
 | 5. Measurement          | Usage records tokens by model and by agent          | Weekly usage report, router log, `/tasks` |
 
 Which of these capabilities Codex and neon expose is not yet checked. A harness
@@ -114,10 +117,14 @@ Most of the design ships in this plugin, so every install gets it:
 
 - **This plugin:** the escalation agents, the router (as an `agent.spawn` mod
   if this plugin can carry one, otherwise the `PreToolUse` fallback) and its
-  tier table, the headless pin in `scripts/spawn-orchestrator.sh`, the `PreModelSwitch` hook,
-  and the router log.
+  tier table, the headless pin in `scripts/spawn-orchestrator.sh`, and the
+  router log.
+- **Outside this repo:** the weekly usage report that layer 5 extends. Which
+  tool produces it is not named here; phase 1 needs it named.
 - **agent-guidance:** the "escalate when X" guidance that replaces the
-  cheaper-tier prose in `portable.md` and `portable-claude.md`.
+  cheaper-tier prose. The generic triggers go in `portable.md`; the
+  Claude Code bindings (the `workflow-skills:*` agent names and the `opusplan`
+  rule) go in `portable-claude.md`.
 - **User settings:** the main loop's default model and effort. A plugin is not
   known to be able to set these, so this repo documents the recommended values
   and each user sets them; the owner's go in dotfiles' `agents/settings.json`.
@@ -138,7 +145,10 @@ Most of the design ships in this plugin, so every install gets it:
 | `workflow-skills:deep-reasoner` (new)                                           | A hard-to-undo design choice; a bug that survived two fix attempts; a plan of more than about 3 tasks, but only while `opusplan` is off |
 | `workflow-skills:verifier` (new)                                                | Final review of a change touching auth, money, data deletion or concurrency                                                             |
 | `agent-guidance:consultant` (exists)                                            | A second opinion before asking the user; `consult` passes the next tier up                                                              |
-| `workflow-skills:co-review-reconciler`, `workflow-skills:fact-reviewer` (exist) | Frontmatter changes from `model: inherit` to `model: opus`; added to the strong-tier allowlist                                          |
+| `workflow-skills:co-review-reconciler`, `workflow-skills:fact-reviewer` (exist) | Always: co-review judging findings, or a fact review auditing a finished analysis                                                       |
+
+The two existing agents change their frontmatter from `model: inherit` to
+`model: opus`. All four agents form the strong-tier allowlist.
 
 The guidance changes from "please use a cheaper model", which asks an agent to
 give up quality, to "escalate when X", which asks it to gain quality. An
@@ -158,39 +168,49 @@ logs the decision:
 | Opus   | The layer 2 allowlist only, matched on the full plugin-scoped agent type                |
 
 1. A listed type never runs above its tier: the router uses the cheaper of the
-   requested tier and the table tier.
+   requested tier and the table tier. The requested tier is the Agent call's
+   `model`, else the agent definition's explicit `model` other than
+   `inherit`. When neither names one, a fresh spawn gets the table tier, not
+   the parent's model.
 2. An Opus request on a type outside the allowlist runs at its table tier
    (Sonnet for unlisted types), and the log records the request.
 3. Resumed subagents keep their model. Forks follow their parent, which is
-   Sonnet outside plan mode; a fork started in plan mode runs on Opus.
+   Sonnet outside plan mode; a fork started in plan mode runs on Opus. This
+   is an accepted gap: the router cannot cap a fork.
 
 Without mods, a fallback gives part of the effect: `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`
 without `_FORCE`, `model` frontmatter on the plugin agents, and a `PreToolUse`
 hook that denies an `Agent` call asking for `opus` outside the allowlist,
-naming the allowed escalation agents in its reason. It keeps the Sonnet tier
-but loses most of the Haiku tier: built-in agents have no frontmatter to edit,
-and the variable alone leaves `Explore` and `Plan` on the parent's model. Only a
-user-level agent of the same name set to Haiku moves a built-in, and it
-replaces the built-in's prompt too.
+naming the allowed escalation agents in its reason. It keeps the Sonnet tier,
+except for another plugin's agent whose own frontmatter names `opus`: a
+definition outranks the variable, and the deny sees only the call's `model`.
+It also loses most of the Haiku tier. Built-in agents have no frontmatter to
+edit, and the variable alone is reported to leave `Explore` and `Plan` on the
+parent's model, which holds only if their built-in definitions set their own
+`model`; that is not verified. If it holds, `Plan` runs on Opus while
+`opusplan` is in plan mode. Only a user-level agent of the same name set to
+Haiku moves a built-in, and it replaces the built-in's prompt too.
 
 ### Layer 4: pinned headless runs
 
 - The unattended orchestrator passes `--model sonnet` and writes `model` into
-  the ephemeral `--settings` JSON it already builds.
+  the ephemeral `--settings` JSON it already builds. The flag wins; the
+  settings value is a backstop for any relaunch path that drops the flag.
 - Each role in the delivery loop names a model: orchestrator and coders on
   Sonnet, verification of changes touching auth, money, data deletion or
   concurrency on Opus through `verifier`, retrieval on Haiku through the
   router.
-- In headless runs a `PreModelSwitch` hook denies explicit switch requests. It
-  does not gate a skill's `model` frontmatter or a switch Claude Code makes on
-  its own, so skills used in headless runs must not set a model, or must run
-  with `context: fork`, where the router applies.
+- Skills used in headless runs must not set a `model`: nothing gates a skill's
+  `model` frontmatter. No `PreModelSwitch` hook is shipped, because the
+  launcher has no channel (SDK control input, Remote Control) through which a
+  switch it covers could arrive.
 
 ### Layer 5: measurement
 
 - The weekly usage report adds three views: token share by model, main-loop
-  versus subagent tokens, and strong-tier tokens by agent type and escalation
-  reason. The router's log feeds the third.
+  versus subagent tokens, and strong-tier tokens by agent type and calling
+  agent. The router's log feeds the third. A breakdown by escalation reason
+  waits for a convention by which a spawn carries its reason.
 - Two cache metrics: hit rate per model (cache reads ÷ all input tokens), and
   Opus cache writes caused by plan-mode toggles.
 - `/tasks` shows each running subagent's model, enough for spot checks.
@@ -206,8 +226,9 @@ one setting, one revert, or one mod uninstall.
    (for the owner, a dotfiles PR); `--model sonnet` in the orchestrator launch. Check:
    a new session's `/model` shows the default, and an orchestrator dry run logs
    Sonnet.
-3. **Escalation agents.** Add `deep-reasoner` and `verifier`; rewrite the
-   cheaper-tier guidance as escalation triggers. Check: in a seeded task with a
+3. **Escalation agents.** Add `deep-reasoner` and `verifier`; change
+   `co-review-reconciler` and `fact-reviewer` frontmatter from `model: inherit`
+   to `model: opus`; rewrite the cheaper-tier guidance as escalation triggers. Check: in a seeded task with a
    planted hard bug, the main loop escalates after two failed fixes.
 4. **Router.** Ship the router log-only for a week, then enforce. Whether it
    ships as a mod or as the fallback depends on the packaging check under Not
@@ -247,15 +268,15 @@ tokens, cache read about $0.01, unconfirmed; cache writes 1.25× input at the
 5-minute TTL, 2× at 1 hour), and assuming a 100K parent context, a 20K subagent
 system prompt and tools, a 5K brief, and 2K output and 3K new context a turn:
 
-| Scenario                                         | Cost                                                                                    |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| Main loop switches Opus → Sonnet                 | $0.25–0.40 to re-write the context; about $0.04 saved a turn; ~7–11 turns to break even |
-| `opusplan` enters plan mode                      | $0.50–0.80 to re-write the context on Opus, then Opus prices per turn                   |
-| Escalate to an Opus subagent instead             | About $0.13 plus what it reads, whatever the parent's context size                      |
-| 30K of reads in an Opus main loop, 40 turns left | About $0.39                                                                             |
-| The same reads in a Sonnet main loop             | About $0.20                                                                             |
-| The same reads in a Sonnet subagent, ~10 turns   | About $0.19, a wash against the Sonnet main loop                                        |
-| The same reads in a Haiku subagent               | About $0.012, roughly a fifteenth of either Sonnet option                               |
+| Scenario                                         | Cost                                                                                                                               |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Main loop switches Opus → Sonnet                 | $0.25–0.40 to re-write the context; about $0.04 saved a turn; ~7–11 turns to break even                                            |
+| `opusplan` enters plan mode                      | $0.50–0.80 to re-write the context on Opus, then Opus prices per turn; up to $0.25–0.40 more on exit if Sonnet's cache has expired |
+| Escalate to an Opus subagent instead             | About $0.13 plus what it reads, whatever the parent's context size                                                                 |
+| 30K of reads in an Opus main loop, 40 turns left | About $0.39                                                                                                                        |
+| The same reads in a Sonnet main loop             | About $0.20                                                                                                                        |
+| The same reads in a Sonnet subagent, ~10 turns   | About $0.19, a wash against the Sonnet main loop                                                                                   |
+| The same reads in a Haiku subagent               | About $0.012, roughly a fifteenth of either Sonnet option                                                                          |
 
 Three things follow. Delegating reading to Haiku is the clear win. Same-tier
 delegation is roughly neutral, so agents that decline it are often right.
