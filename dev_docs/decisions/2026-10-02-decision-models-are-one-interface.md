@@ -33,21 +33,26 @@ the following:
 These are the vendor's own figures, read from the post on 2026-12-12. None was
 measured here.
 
-The five records split along one line. The three that proposed **replacing** a model
-judgment already in place were declined: tool routing, predictive `scope` and
-`assess-task`. The one adoption added a judgment the existing check could not make.
+The five records test four placements, and those split along one line. The three that
+proposed **replacing** a model judgment already in place were declined: tool routing,
+predictive `scope` and `assess-task`, which took two records, the comparison and its
+controls. The one adoption added a judgment the existing check could not make.
 [bestdan/workflow-skills#900](https://github.com/bestdan/workflow-skills/pull/900),
 merged on 2026-10-18, moved the convention's quick rule onto that line. That split depends on where a call
 sits, not on whose model answers it.
 
 The twelve rules in `typed-model-calls.md` mix two kinds of finding:
 
-- **Method**, true of any decision model: measure against the incumbent (rule 1),
-  check per-label spread (3), report leave-one-out (4), sample more than once (5),
-  print the slice's base rate (7), store the whole answer (8), score agreement and the
-  direction of misses (12).
-- **Instrument**, true of Jev at one version: `confidence` ran 16 points overconfident;
-  answers vary across runs; a `Score` is an expected index, not a value in `[0, 1]`.
+- **Method**, true of any decision model: measure against the incumbent (rule 1), let
+  cost break an agreement tie (2), check per-label spread (3), report leave-one-out
+  (4), sample more than once (5), print the slice's base rate (7), store the whole
+  answer (8), score the raw signal beside anything added to it (9), measure the input
+  the consumer sends (10), ask what the cheap side cannot see (11), score agreement and
+  the direction of misses (12).
+- **Instrument**, true of Jev at one version: `confidence` ran 16 points
+  overconfident, which is the whole of rule 6; answers vary across runs, the fact
+  behind rule 5; a `Score` is an expected index, not a value in `[0, 1]`, the fact
+  behind rule 8.
 
 Read as written, an instrument fact passes for a law of the class, and a Clef
 measurement would have to re-derive the method from scratch.
@@ -88,16 +93,20 @@ defensible only as a fast path that degrades to today's model judgment.
 - **Good, because** the `assess-task` verdict gets the right next question.
   [`2026-09-24-assess-task-stays-a-subagent.md`](2026-09-24-assess-task-stays-a-subagent.md)
   declined a call that was steady and one-sided: 32 of 32 `complexity` misses read
-  higher. A bias that consistent can be corrected by calibration in code or by
-  fine-tuning on the incumbent's labels; noise at the same rate could not be. A raw
-  re-run on a faster backend asks the wrong question; a calibrated one asks the right
-  one.
+  higher. A bias that consistent is worth trying to correct, by calibration in code or
+  by fine-tuning on the incumbent's labels, where noise at the same rate would not be.
+  It is a hypothesis to test, not a known fix:
+  [the controls](../research/2026-09-24-assess-task-comparison-controls/README.md)
+  refit the escalation cutoff on held-out cards, which helped `autonomy`,
+  `cost_sensitivity` and `creativity` but made `complexity` (−24) and
+  `verification_criticality` (−17) worse. A corrected re-run needs held-out
+  validation and reports the raw backend's result beside the corrected one (rule 9).
 - **Good, because** an open-weights backend changes Class B's cost. A user without a
   third-party key has a plausible route. A 9B local model is still a heavy dependency
   for a plugin user, so this widens the fallback options and removes no rule.
 - **Bad, because** the adapter and harness do not exist yet. Until they do, this
   record is a direction, and the next probe written by hand will drift from it.
-- **Bad, because** the harness turns an artifact into tooling. The 2026-09-19 record
+- **Bad, because** the harness turns an artifact into tooling. [The 2026-09-19 record](2026-09-19-no-tool-routing-call.md)
   kept its probe out of `scripts/` on purpose: evidence nobody maintains rather than
   code everybody must. A shared harness reverses that for the common part and has to
   earn its test pair and its place under `scripts/`.
