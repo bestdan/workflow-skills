@@ -13,13 +13,15 @@ five layers. Each layer is stated as a generic requirement so other harnesses
 can bind it; Claude Code is the first binding, and other harnesses are not yet
 checked:
 
-1. **Cheap default.** A static setting starts every session, interactive or
-   headless, on the mid tier. No person picks a model at launch.
+1. **Cheap default.** A static setting starts every interactive session on the
+   mid tier; headless runs are pinned by layer 4. No person picks a model at
+   launch.
 2. **Escalation by delegation.** Work that needs deep reasoning goes to named
    subagents that pin the strong tier. Plan mode is the one other route.
 3. **Spawn-time router.** A hook sets every spawned subagent's model from a
-   tier table; forks follow their parent.
-   An agent's own choice can lower its tier, never raise it.
+   tier table; forks follow their parent. Under the mod, an agent's own
+   choice can lower a fresh spawn's tier, never raise it. Without the mod, a
+   fallback gives part of the effect; layer 3 lists its gaps.
 4. **Pinned headless runs.** Unattended orchestrators name a model for each
    role.
 5. **Measurement.** A weekly report shows the token share on each model and
@@ -100,13 +102,13 @@ The policy is agent-agnostic; only the mechanisms that enforce it belong to one
 harness. The tier table names tiers (strong, mid, cheap) and maps them to each
 vendor's models in one place.
 
-| Layer                   | Generic requirement                                 | Claude Code binding                       |
-| ----------------------- | --------------------------------------------------- | ----------------------------------------- |
-| 1. Cheap default        | A config value sets the main loop's starting model  | `model` setting, `opusplan`               |
-| 2. Escalation           | Named subagents pin their own model                 | Agent `model` frontmatter                 |
-| 3. Spawn-time router    | A hook sees each spawn and can set or cap its model | Mod `agent.spawn`; `PreToolUse` deny      |
-| 4. Pinned headless runs | A launch flag sets an unattended run's model        | `claude -p --model`                       |
-| 5. Measurement          | Usage records tokens by model and by agent          | Weekly usage report, router log, `/tasks` |
+| Layer                   | Generic requirement                                 | Claude Code binding                                                                                                       |
+| ----------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| 1. Cheap default        | A config value sets the main loop's starting model  | `model` setting, `opusplan`                                                                                               |
+| 2. Escalation           | Named subagents pin their own model                 | Agent `model` frontmatter                                                                                                 |
+| 3. Spawn-time router    | A hook sees each spawn and can set or cap its model | Mod `agent.spawn`; partial fallback: `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` plus a `PreToolUse` deny of off-allowlist `opus` |
+| 4. Pinned headless runs | A launch flag sets an unattended run's model        | `claude -p --model`                                                                                                       |
+| 5. Measurement          | Usage records tokens by model and by agent          | Weekly usage report, router log; `/tasks` for spot checks only                                                            |
 
 Which of these capabilities Codex and neon expose is not yet checked. A harness
 without a spawn hook loses layer 3's enforcement unless it has an equivalent.
@@ -115,7 +117,8 @@ without a spawn hook loses layer 3's enforcement unless it has an equivalent.
 
 Most of the design ships in this plugin, so every install gets it:
 
-- **This plugin:** the escalation agents, the router (as an `agent.spawn` mod
+- **This plugin:** four of the five escalation agents (`agent-guidance:consultant`
+  lives in agent-guidance and needs no change), the router (as an `agent.spawn` mod
   if this plugin can carry one, otherwise the `PreToolUse` fallback) and its
   tier table, the headless pin in `scripts/spawn-orchestrator.sh`, and the
   router log.
@@ -147,8 +150,10 @@ Most of the design ships in this plugin, so every install gets it:
 | `agent-guidance:consultant` (exists)                                            | A second opinion before asking the user; `consult` passes the next tier up                                                              |
 | `workflow-skills:co-review-reconciler`, `workflow-skills:fact-reviewer` (exist) | Always: co-review judging findings, or a fact review auditing a finished analysis                                                       |
 
-The two existing agents change their frontmatter from `model: inherit` to
-`model: opus`. All four agents form the strong-tier allowlist.
+The two existing workflow-skills agents, `co-review-reconciler` and
+`fact-reviewer`, change their frontmatter from `model: inherit` to
+`model: opus`. `agent-guidance:consultant` names no model of its own: `consult`
+passes one per call. All five agents form the strong-tier allowlist.
 
 The guidance changes from "please use a cheaper model", which asks an agent to
 give up quality, to "escalate when X", which asks it to gain quality. An
@@ -181,9 +186,10 @@ logs the decision:
 Without mods, a fallback gives part of the effect: `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`
 without `_FORCE`, `model` frontmatter on the plugin agents, and a `PreToolUse`
 hook that denies an `Agent` call asking for `opus` outside the allowlist,
-naming the allowed escalation agents in its reason. It keeps the Sonnet tier,
-except for another plugin's agent whose own frontmatter names `opus`: a
-definition outranks the variable, and the deny sees only the call's `model`.
+naming the allowed escalation agents in its reason. It keeps the Sonnet tier
+for agents that name no model, except for another plugin's agent whose own
+frontmatter names `opus` (a definition outranks the variable, and the deny sees
+only the call's `model`) and possibly built-in `Plan` (below).
 It also loses most of the Haiku tier. Built-in agents have no frontmatter to
 edit, and the variable alone is reported to leave `Explore` and `Plan` on the
 parent's model, which holds only if their built-in definitions set their own
@@ -210,18 +216,23 @@ Haiku moves a built-in, and it replaces the built-in's prompt too.
 - The weekly usage report adds three views: token share by model, main-loop
   versus subagent tokens, and strong-tier tokens by agent type and calling
   agent. The router's log feeds the third. A breakdown by escalation reason
-  waits for a convention by which a spawn carries its reason.
+  waits for a convention by which a spawn carries its reason. The third view
+  needs subagent token records keyed to the router log's spawn entries, since
+  the report today counts subagent tokens toward the parent session; the
+  `PreToolUse` fallback must log spawns too.
 - Two cache metrics: hit rate per model (cache reads ÷ all input tokens), and
   Opus cache writes caused by plan-mode toggles.
 - `/tasks` shows each running subagent's model, enough for spot checks.
 
 ### Rollout
 
-Each phase runs for a week before the next starts. Rolling back any phase is
-one setting, one revert, or one mod uninstall.
+Each phase runs for a week before the next starts; phase 4 takes two, one
+log-only and one enforcing. Rolling back any phase is one setting, one mod
+uninstall, or one revert per affected repository.
 
-1. **Baseline.** Re-run the weekly report with the by-model view and the
-   main-loop versus subagent split.
+1. **Baseline.** Name the tool that produces the weekly report and add the
+   by-model view and the main-loop versus subagent split; then re-run it for
+   the baseline week.
 2. **Defaults and headless pinning.** `"model": "opusplan"` in user settings
    (for the owner, a dotfiles PR); `--model sonnet` in the orchestrator launch. Check:
    a new session's `/model` shows the default, and an orchestrator dry run logs
@@ -233,8 +244,9 @@ one setting, one revert, or one mod uninstall.
 4. **Router.** Ship the router log-only for a week, then enforce. Whether it
    ships as a mod or as the fallback depends on the packaging check under Not
    decided here, which has to be settled before this phase.
-   Check: `/tasks` shows the table's tier per type, and the log shows
-   downgraded Opus requests.
+   Check, as a mod: `/tasks` shows the table's tier per type, and the log
+   shows downgraded Opus requests. Check, as the fallback: `general-purpose`
+   runs on Sonnet, and off-allowlist `opus` calls are denied and logged.
 5. **Review.** Compare the model share and outcome measures (PRs merged,
    review rounds, reverts) against the baseline, and move agent types between
    tiers where the data says so.
@@ -337,12 +349,18 @@ caching like a gateway.
 - **What a plugin can ship.** Whether this plugin can carry the `agent.spawn`
   mod itself, or only the `PreToolUse` fallback, and whether a plugin can set
   the main loop's default model at all. Neither is checked.
+- **`diff_judgment_tier` once the orchestrator runs on Sonnet.**
+  `skills/deliver-task/SKILL.md` starts diff judgment on Sonnet under the
+  `less-claude` profile and refers to an Opus orchestrator. Whether the setting
+  stays or is retired, and how that wording changes, follows from layer 4.
 
 ## Graduation
 
-- Decision records: enforce model tiers in the harness, not in guidance;
-  escalate by subagent, not by switching; `opusplan` as the planning route;
-  the tier table as a ceiling; a spawn-time router over a forced single model.
+- Decision records: enforce model tiers in the harness, not in guidance; no
+  person picks a model at session start; escalate by subagent, not by
+  switching; `opusplan` as the planning route; the tier table as a ceiling; a
+  spawn-time router over a forced single model.
 - Conventions: a `dev_docs/model-routing.md` covering the tier table, the
-  router and the escalation agents; a README section with the recommended user
+  router, the escalation agents, the headless launcher pin and the rule that
+  skills used in headless runs set no `model`; a README section with the recommended user
   settings; and the escalation guidance in agent-guidance, filed there.
