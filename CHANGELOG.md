@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.288.1] - 2026-12-12
+
+### Fixes
+
+- resolve the config dir with a script, not an inline command [#945] (#1913) (1e7d1a85)
+
 ## [2.288.0] - 2026-12-12
 
 ### Features
