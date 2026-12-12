@@ -78,17 +78,22 @@ per item:
 This step overrides one row of consult's step-4 table on purpose. Consult
 counts anything published as hard to undo and sends it to the user; here the
 step-5 list is the owner's undo, since any filing it names can be closed.
+The override stops at Jira: a Jira filing notifies people and can start
+automation that closing it does not undo.
 
 Then, per item:
 
-- **Consultant says file, at 70% confidence or higher** → file it with
-  `/add-task`, without asking the owner. Its agreement stands in for
+- **Consultant says file, at 70% confidence or higher, and the handler is
+  `jira`** → do not file: list it as `held for your call: <item> —
+  <justification>` in step 5.
+- **Consultant says file, at 70% confidence or higher, on any other handler** →
+  file it with `/add-task`, without asking the owner. Its agreement stands in for
   `/add-task`'s confirmations: show the step-5 draft without waiting, and take
   your own step-4 size estimate (1, 2, 3 or 5) without asking. File at
   `status: new`, priority `low` unless the justification says otherwise, and
   put the test-1 justification in the task's Context. An estimate above 5, a
-  failed dependency check, and any prompt the handler itself requires (for
-  example a Jira epic with no default) still go to the owner.
+  failed dependency check, and any prompt the handler itself requires still go
+  to the owner.
 - **Consultant says drop, or is below 70%** → drop it, with the
   consultant's crux as the reason line.
 
