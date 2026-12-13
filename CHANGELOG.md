@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.291.7] - 2026-12-13
+
+### Fixes
+
+- harden the trial verification harness's setup and judges [#1808] (#1928) (4973d0f4)
+
 ## [2.291.6] - 2026-12-13
 
 ### Fixes
