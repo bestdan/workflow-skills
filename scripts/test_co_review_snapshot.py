@@ -643,6 +643,11 @@ class LocalMode(Fixture):
         self.assertEqual(self.manifest(clean)["unreproduced_submodules"], [])
         self.assertEqual(clean["unreproduced_submodules"], [])
         sub = self.repo / "sub"
+        # Untracked files alone: the live diff does not mark them, so no gap.
+        (sub / "scratch.txt").write_text("untracked\n")
+        self.assertNotIn(b"-dirty", self.live_reviewer_diff())
+        r = self.capture("--mode", "local", "--base", "main")
+        self.assertEqual(r["unreproduced_submodules"], [])
         (sub / "inner.txt").write_text("moved\n")
         subprocess.run(
             ["git", "commit", "-q", "--no-verify", "-am", "moved"], cwd=sub, check=True
@@ -679,6 +684,9 @@ class LocalMode(Fixture):
             "GIT_WORK_TREE": str(other),
             "GIT_INDEX_FILE": str(other / ".git" / "index"),
             "GIT_PREFIX": "nowhere/",
+            "GIT_COMMON_DIR": str(other / ".git"),
+            "GIT_OBJECT_DIRECTORY": str(other / ".git" / "objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(other / ".git" / "objects"),
         }
         want = self.live_reviewer_diff()
         plain = self.capture("--mode", "local", "--base", "main")

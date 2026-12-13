@@ -22,9 +22,12 @@ snapshot are both derived from it, so they cannot disagree.
   purge-captures --older-than <duration>      (e.g. 14d, 12h, 30m, 90s)
   purge-capture --capture <id>
 
-Never calls `gh` or the network. Every git child runs with GIT_DIR,
-GIT_WORK_TREE, GIT_INDEX_FILE and GIT_PREFIX cleared, so a caller's
-environment cannot point it at another repository or index. `--capture`
+Never calls `gh` or the network. A caller's GIT_DIR, GIT_WORK_TREE,
+GIT_INDEX_FILE, GIT_PREFIX, GIT_COMMON_DIR, GIT_OBJECT_DIRECTORY and
+GIT_ALTERNATE_OBJECT_DIRECTORIES are cleared from every git child's
+environment before the script adds its own (the temporary index and object
+directory `diff` uses), so the caller's environment cannot point it at
+another repository, index or object store. `--capture`
 takes a capture id, looked up in the store only (never the cwd), or, for
 `diff` and `export`, a path to a capture directory (it holds a `/`). Exit 0 ok; 1 capture failed (raw diff does
 not match `--head`, input changed during capture, unmerged paths, unreadable
@@ -89,8 +92,9 @@ Their metadata lets `diff` reproduce a changed symlink or gitlink exactly as
 `git diff` shows it, while the exported snapshot leaves them out. A local
 capture records gitlinks from the index, so it is an accepted gap that a
 submodule checked out at another commit than the index's, or holding
-tracked or untracked changes, renders differently live (its checked-out
-commit, `-dirty`). The capture is not refused: its manifest and receipt
+tracked changes, renders differently live (its checked-out commit,
+`-dirty`). Untracked files alone inside a submodule are not a gap: the live
+`git diff` does not mark them either. The capture is not refused: its manifest and receipt
 list each such submodule under `unreproduced_submodules` as {path,
 index_commit, reasons}, from `git status --porcelain=v2`, and the list is
 empty when none applies. An untracked
@@ -207,9 +211,18 @@ _SPEC.loader.exec_module(rd)
 RETENTION_DAYS = 14
 TEST_HOOK_ENV = "CO_REVIEW_SNAPSHOT_TEST_MID_CAPTURE"
 REGULAR = ("100644", "100755")
-# Cleared from every git child's environment, as co-review-ledger-sync.py does.
+# Cleared from every git child's environment: co-review-ledger-sync.py's four,
+# plus the variables that would move the object store or the common dir.
 GIT_LOCATION_ENV = frozenset(
-    {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"}
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_PREFIX",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    }
 )
 
 # The exposure policy: names omitted from every export at every depth. The one
@@ -794,7 +807,6 @@ def read_working(top: str, path: str, status: str, honour_x: bool, index: dict) 
 _SUBMODULE_STATES = (
     (1, "C", "checked-out commit differs from the index"),
     (2, "M", "tracked changes"),
-    (3, "U", "untracked files"),
 )
 
 
