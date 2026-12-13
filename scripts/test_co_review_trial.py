@@ -10,6 +10,7 @@ set, so the argparse and exit-code wiring is exercised for real.
 import builtins
 import contextlib
 import copy
+import errno
 import fcntl
 import hashlib
 import importlib.util
@@ -709,6 +710,15 @@ class KeyTests(TrialCase):
         self.assertEqual(self.run_main("keygen")[0], 0)
         self.assertEqual(len(key.read_bytes()), 32)
 
+    def test_keygen_with_an_uncreatable_state_dir_is_an_error(self):
+        blocker = self.tmp / "not-a-dir"
+        blocker.write_text("")
+        key = blocker / "state" / "hmac.key"
+        with mock.patch.object(trial, "key_path", return_value=key):
+            code, out = self.run_main("keygen")
+        self.assertEqual(code, 2)
+        self.assertIn("cannot create", out["error"])
+
     def test_check_key(self):
         code, out = self.run_main("check-key")
         self.assertEqual((code, out["key"]), (0, "match"))
@@ -821,6 +831,47 @@ class ReserveCliTests(TrialCase):
         self.assertEqual(code, 2)
         self.assertIn("pushurl", out["error"])
 
+    def test_the_key_checked_is_the_key_used(self):
+        # A key swapped on disk after the commitment check must not reach
+        # the HMAC: every read after the first sees the other key.
+        key_file = self.state / "hmac.key"
+        real = Path.read_bytes
+        reads = []
+
+        def read_bytes(path):
+            if path == key_file:
+                reads.append(path)
+                return KEY if len(reads) == 1 else b"swapped key"
+            return real(path)
+
+        spy = mock.patch.object(
+            trial.store.GitStore,
+            "reserve",
+            autospec=True,
+            return_value={"outcome": "contended"},
+        )
+        with mock.patch.object(Path, "read_bytes", read_bytes), spy as reserve:
+            code, out = self.reserve()
+        self.assertEqual((code, out["outcome"]), (4, "contended"))
+        self.assertEqual(reserve.call_args.args[-1], KEY)
+        self.assertEqual(len(reads), 1)
+
+    def test_a_malformed_reserve_event_in_the_store_is_an_error(self):
+        self.assertEqual(self.reserve()[0], 0)
+        # Another host's clone appends the same pair with no children.
+        other = trial.store.GitStore(self.tmp / "other-host", self.remote)
+        other.ensure_clone()
+        tip = other.fetch()
+        path = f"pairs/{VERSION}/codex.jsonl"
+        text = other.read(tip, path)
+        bad = json.loads(text.splitlines()[0])
+        del bad["children"]
+        sha = other.commit(tip, path, text + trial.store.dumps(bad) + "\n", "x")
+        self.assertIs(other.push(sha), True)
+        code, out = self.reserve()
+        self.assertEqual(code, 2)
+        self.assertIn("malformed", out["error"])
+
     def test_preconditions_are_errors(self):
         def proto(mutate):
             def apply():
@@ -845,6 +896,11 @@ class ReserveCliTests(TrialCase):
             (
                 "ledger remote",
                 lambda: os.environ.update(CO_REVIEW_LEDGER_REMOTE=self.remote),
+                {},
+            ),
+            (
+                "ledger remote spelled another way",
+                lambda: os.environ.update(CO_REVIEW_LEDGER_REMOTE=self.remote + "/"),
                 {},
             ),
             ("unenrolled", None, {"reviewer": "copilot"}),
@@ -973,6 +1029,27 @@ class StoreCheckTests(TrialCase):
         self.assertIn("distinct", line)
         self.assertIs(
             json.loads((self.state / "store.json").read_text())["reachable"], False
+        )
+
+    def test_ledger_remote_spelled_another_way_is_not_distinct(self):
+        ledger = "file://" + self.remote.removesuffix(".git") + "/"
+        with mock.patch.dict(os.environ, {"CO_REVIEW_LEDGER_REMOTE": ledger}):
+            code, line = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("distinct", line)
+
+    def test_remote_unset_with_queued_updates_warns(self):
+        trial.queue_child_update(PK, "diff", "launched")
+        (self.state / "outbox" / "rejected").mkdir()
+        (self.state / "outbox" / "rejected" / "x.json").write_text("{}")
+        self.proto["reservation_store"]["remote"] = None
+        self.save_protocol()
+        code, line = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            line,
+            "WARN  co-review trial store — off (reservation_store.remote unset),"
+            " but the outbox holds 1 queued, 1 rejected",
         )
 
     def test_a_differing_pushurl_warns_as_the_gate_closes(self):
@@ -1169,6 +1246,29 @@ class OutboxTests(LocalRemoteCase):
         self.assertEqual((code, out["outcome"]), (4, "contended"))
         self.assertEqual(len(self.queued()), 1)
 
+    def test_a_filesystem_without_flock_is_an_error_not_contended(self):
+        trial.queue_child_update(PK, "diff", "launched")
+        nolock = OSError(errno.ENOLCK, "No locks available")
+        started = time.monotonic()
+        with mock.patch.object(trial.fcntl, "flock", side_effect=nolock):
+            code, out = self.flush()
+        self.assertLess(time.monotonic() - started, trial.OUTBOX_LOCK_WAIT_SECONDS)
+        self.assertEqual((code, out["outcome"]), (2, "error"))
+        self.assertIn("No locks available", out["reason"])
+        self.assertEqual(len(self.queued()), 1)
+
+    def test_a_backward_clock_step_keeps_queue_order(self):
+        clock = iter([5_000, 4_000, 3_000, 2_000])
+        with mock.patch.object(trial.time, "time_ns", lambda: next(clock)):
+            with mock.patch.object(trial, "_last_outbox_ns", 0):
+                first = trial.queue_child_update(PK, "diff", "launched")
+                second = trial.queue_child_update(PK, "diff", "ran")
+                # A new process: no memory of its own, only the queued names.
+                trial._last_outbox_ns = 0
+                third = trial.queue_child_update(PK, "repo", "launched")
+        self.assertEqual(self.queued(), [first.name, second.name, third.name])
+        self.assertEqual([int(n[:20]) for n in self.queued()], [5_000, 5_001, 5_002])
+
     def test_flush_with_no_remote_is_an_error(self):
         trial.queue_child_update(PK, "diff", "launched")
         self.proto["reservation_store"]["remote"] = None
@@ -1210,6 +1310,52 @@ class OutboxTests(LocalRemoteCase):
             time.sleep(0.05)
         receipt = json.loads(log.read_text())
         self.assertEqual((receipt["outcome"], receipt["flushed"]), ("flushed", 1))
+
+
+class DetachedFlushFailureTests(LocalRemoteCase):
+    """The --detach paths that cannot run a real fork in-process: os.fork and
+    os._exit are patched, and _exit raises SystemExit so the test regains
+    control where the process would have ended."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = self.state / "last-flush.log"
+        patch = mock.patch.object(trial.os, "_exit", side_effect=SystemExit)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def flush_detached(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            trial.main(["flush", "--detach"])
+        self.assertEqual(out.getvalue(), "")
+        return json.loads(self.log.read_text())
+
+    def test_a_detach_failing_after_the_first_fork_leaves_an_error_receipt(self):
+        refused = PermissionError(1, "setsid refused")
+        with mock.patch.object(trial.os, "fork", return_value=0):
+            with mock.patch.object(trial.os, "setsid", side_effect=refused):
+                receipt = self.flush_detached()
+        self.assertEqual(receipt["outcome"], "error")
+        self.assertIn("detach failed", receipt["reason"])
+        self.assertIn("setsid refused", receipt["reason"])
+
+    def test_an_exception_in_the_detached_flush_leaves_an_error_receipt(self):
+        boom = RuntimeError("unexpected")
+        with mock.patch.object(trial, "detach", return_value="detached"):
+            with mock.patch.object(trial, "flush_outbox", side_effect=boom):
+                receipt = self.flush_detached()
+        self.assertEqual(receipt["outcome"], "error")
+        self.assertIn("flush failed: RuntimeError: unexpected", receipt["reason"])
+
+    def test_a_failed_first_fork_flushes_in_the_foreground(self):
+        self.assertEqual(self.reserve()[0], 0)
+        trial.queue_child_update(PK, "diff", "launched")
+        with mock.patch.object(trial.os, "fork", side_effect=OSError(11, "EAGAIN")):
+            code, out = self.run_main("flush", "--detach")
+        self.assertEqual((code, out["outcome"], out["flushed"]), (0, "flushed", 1))
+        self.assertNotIn("detached", out)
+        self.assertEqual(json.loads(self.log.read_text()), out)
 
 
 class PermanentRefusalTests(LocalRemoteCase):

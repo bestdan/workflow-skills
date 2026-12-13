@@ -3,7 +3,7 @@ an event list, and a git compare-and-swap backend that appends to it.
 
 co-review-trial.py loads this file by path (its directory has a hyphen). The
 design is dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md, "Eligibility
-and assignment" and "Recording and dispatch"; the issue is #1758.
+and assignment" and "Recording and dispatch".
 
 ## The store repo
 
@@ -21,7 +21,7 @@ compare-and-swap on `main` and commit order is global enrollment order.
 The pair key is {trial_version, host, run_id, reviewer}. Two event types:
 
 - reserve: {"type": "reserve", "pair_key", "position", "target",
-  "capture_digest" (sha256 hex of the frozen input, #1754), "reserved_at",
+  "capture_digest" (sha256 hex of the frozen input), "reserved_at",
   "slot_order", "children": {"diff"|"repo": {"condition", "deadline",
   "disposition": "reserved"}}}. Positions count reserve events in file order,
   never dispositions, so an aborted pair keeps its slot. A reserve whose
@@ -29,6 +29,12 @@ The pair key is {trial_version, host, run_id, reviewer}. Two event types:
 - child: {"type": "child", "pair_key", "child", "disposition", "at",
   "data"?}. `data` maps names to JSON scalars and is merged into the child's
   `data` in the fold.
+
+parse_events checks every line against these shapes (types, both children,
+a known disposition, slot_order a permutation of the children, data as
+check_data allows) and raises StoreError on the first that fails, so a
+malformed store is the `error` outcome and fold never sees an event it
+cannot fold.
 
 Dispositions only move forward: reserved < launched < one terminal of ran,
 failed, timed-out, abandoned, crossed-over. Repeating the current disposition
@@ -50,9 +56,40 @@ state_root/store-clone is a bare repo whose origin is the store remote, fetched
 cat-file the file at the fetched tip, hash-object the appended text, write a
 tree through a temporary index, commit-tree on the tip, and push
 `<sha>:refs/heads/main`. The clone is disposable: one whose origin URL is not
-the store remote is discarded and recreated. A `remote.origin.pushurl` that
-differs from the store remote is refused before every push. state_root/
-store.lock serializes runs on one host. git's own output never reaches stdout.
+the store remote is discarded and recreated. Before every fetch and every
+push the effective fetch and push URLs (`git remote get-url [--push] --all
+origin`, so a `remote.origin.pushurl` and any `url.<base>.insteadOf` or
+`pushInsteadOf` rewrite from any config file are applied) must each name the
+store remote by same_remote with ports compared, or the fetch or push is
+refused, so no outcome is decided from, and no event is read from, a repo a
+rewrite substituted. state_root/store.lock serializes runs on one host: a
+held lock is waited on for LOCK_TIMEOUT_S, then `contended`; any other flock
+failure (a filesystem without locks) is an `error` at once. git's own output
+never reaches stdout.
+
+## Push results
+
+A push that fails is classified by the reason on git's own
+` ! [remote rejected] <src> -> <dst> (<reason>)` status line first (a
+`remote:` sideband line that quotes one does not count):
+one of RACE_REASONS (git's own wording for a ref that moved under the push)
+is a lost race and is retried; any other reason, a hook's text included
+even when it quotes those words, is an `error`. With no `[remote rejected]`
+line, git's client-side REJECTED markers are a lost race, and anything else
+is `unreachable`.
+
+## Remote identity
+
+same_remote compares two remote URLs by host and path: the scheme, user,
+port, host case, a trailing slash and a trailing `.git` are ignored, so
+`git@host:o/r`, `ssh://git@host/o/r.git` and `https://Host/o/r/` are one
+repo. With `port=True`, which the fetch and push guard uses, a port other
+than the scheme's default (ssh 22, https 443, http 80, git 9418) must match
+too, since another port can be another service; the ledger check leaves
+ports out, because there matching too much only refuses. A bracketed IPv6
+host is read in scp-like form too (`git@[::1]:o/r`). A local path or file://
+URL is `local:` and its path, so a relative path never equals a host/path
+identity.
 """
 
 from __future__ import annotations
@@ -71,7 +108,7 @@ import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import IO, Any, Callable, Dict, List, Optional, Tuple
 
 CHILDREN = ("diff", "repo")
 RANK = {
@@ -99,21 +136,39 @@ AUTHOR = {
     "GIT_COMMITTER_NAME": "co-review-trial",
     "GIT_COMMITTER_EMAIL": "co-review-trial@localhost",
 }
-# A push another host won. A `[remote rejected]` line is not here: a
-# pre-receive hook or protected branch refuses every retry, so it is an
-# error, not a lost race. Everything else a push or fetch can say is
-# `unreachable`; git_env pins LC_ALL=C so these stay in English.
+# A push another host won, as git's client reports it when there is no
+# `[remote rejected]` line. git_env pins LC_ALL=C so these stay in English.
 REJECTED = (
     "[rejected]",
     "non-fast-forward",
     "fetch first",
-    "cannot lock ref",
-    "failed to update ref",
-    "failed to lock",
-    # Two first pushes to an empty remote: the loser's ref already exists.
-    "reference already exists",
-    "incorrect old value",
 )
+# The `[remote rejected]` reasons that mean the ref moved under the push.
+# Matched against the whole reason, never as a substring of it: a
+# pre-receive hook or protected branch refuses every retry, whatever words
+# its reason quotes, so any other reason is an error. git 2.53's local
+# transport says "incorrect old value provided" and, for two first pushes
+# to an empty remote, "reference already exists"; older receive-packs say
+# "failed to update ref" or "failed to lock".
+RACE_REASONS = frozenset(
+    (
+        "failed to update ref",
+        "failed to lock",
+        "reference already exists",
+        "incorrect old value provided",
+    )
+)
+# A hosted remote's lock failure, which names the ref and both values.
+RACE_REASON_RE = re.compile(
+    r"^cannot lock ref '[^'\n]+': "
+    r"(?:is at [0-9a-f]+ but expected [0-9a-f]+|reference already exists)$"
+)
+# git's own ref-status line, never a `remote:` sideband line that quotes one.
+REMOTE_REJECTED_LINE = r"^[ \t]*![ \t]+\[remote rejected\]"
+REMOTE_REJECTED_RE = re.compile(
+    REMOTE_REJECTED_LINE + r"[^\n]*?\(([^\n]*)\)[ \t]*$", re.M
+)
+REMOTE_REJECTED_ANY_RE = re.compile(REMOTE_REJECTED_LINE, re.M)
 
 Event = Dict[str, Any]
 PairKey = Dict[str, str]
@@ -177,7 +232,59 @@ def dumps(event: Event) -> str:
     return json.dumps(event, sort_keys=True, separators=(",", ":"))
 
 
+def _is_int(value: Any) -> bool:
+    return type(value) is int
+
+
+def _is_disposition(value: Any) -> bool:
+    return isinstance(value, str) and value in RANK
+
+
+def _check_reserve(event: Event) -> None:
+    """StoreError unless `event` has the reserve shape decide_reserve writes."""
+    if not _is_int(event.get("position")) or event["position"] < 1:
+        raise StoreError("position must be a positive integer")
+    if not _is_int(event.get("target")) or event["target"] < 0:
+        raise StoreError("target must be a non-negative integer")
+    digest = event.get("capture_digest")
+    if not isinstance(digest, str) or not SHA256_RE.match(digest):
+        raise StoreError("capture_digest must be sha256 hex")
+    if not isinstance(event.get("reserved_at"), str):
+        raise StoreError("reserved_at must be a string")
+    order = event.get("slot_order")
+    if not isinstance(order, list) or sorted(order, key=str) != sorted(CHILDREN):
+        raise StoreError(f"slot_order must order {', '.join(CHILDREN)}")
+    children = event.get("children")
+    if not isinstance(children, dict) or set(children) != set(CHILDREN):
+        raise StoreError(f"children must be exactly {', '.join(CHILDREN)}")
+    for name, child in children.items():
+        if not isinstance(child, dict):
+            raise StoreError(f"child {name} must be an object")
+        if child.get("condition") != name:
+            raise StoreError(f"child {name} has the wrong condition")
+        if not isinstance(child.get("deadline"), str):
+            raise StoreError(f"child {name} deadline must be a string")
+        # decide_reserve writes every child as reserved; a reserve that
+        # starts a child further on would skip its lifecycle.
+        if child.get("disposition") != "reserved":
+            raise StoreError(f"child {name} must start reserved")
+        check_data(child.get("data"))
+
+
+def _check_child(event: Event) -> None:
+    """StoreError unless `event` has the child shape decide_child_update
+    writes, apart from whether it is a forward step (fold skips one that is
+    not)."""
+    if event.get("child") not in CHILDREN:
+        raise StoreError(f"child must be one of {', '.join(CHILDREN)}")
+    if not _is_disposition(event.get("disposition")):
+        raise StoreError("unknown disposition")
+    check_data(event.get("data"))
+
+
 def parse_events(text: str) -> List[Event]:
+    """The store file's events; StoreError naming the line on the first one
+    whose shape fold could not take."""
     events = []
     for n, line in enumerate(text.splitlines(), 1):
         if not line.strip():
@@ -188,9 +295,78 @@ def parse_events(text: str) -> List[Event]:
             raise StoreError(f"store line {n} is not JSON")
         if not isinstance(event, dict) or event.get("type") not in ("reserve", "child"):
             raise StoreError(f"store line {n} is not a reserve or child event")
-        key_of(event.get("pair_key"))
+        try:
+            key_of(event.get("pair_key"))
+            if event["type"] == "reserve":
+                _check_reserve(event)
+            else:
+                _check_child(event)
+        except StoreError as exc:
+            raise StoreError(f"store line {n} is malformed: {exc}")
         events.append(event)
     return events
+
+
+# The port each scheme uses when a URL names none; naming it changes nothing.
+DEFAULT_PORTS = {"ssh": "22", "git+ssh": "22", "ssh+git": "22", "https": "443",
+                 "http": "80", "git": "9418"}  # fmt: skip
+
+
+def _split_remote(url: str) -> Tuple[str, str, str]:
+    """(host, port, path) of a remote URL. host is "" for a local path; port
+    is "" when the URL names none or names its scheme's default."""
+    found = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://([^/]*)(.*)$", url)
+    if found:
+        scheme, authority, path = found.groups()
+        scheme = scheme.lower()
+        if scheme == "file":
+            return "", "", path
+        host = authority.rpartition("@")[2]
+        if host.startswith("["):
+            end = host.find("]") + 1
+            host, port = host[:end], host[end:].lstrip(":")
+        else:
+            host, _, port = host.partition(":")
+        if port == DEFAULT_PORTS.get(scheme):
+            port = ""
+        return host.lower(), port, path
+    # git's scp-like syntax: a colon before any slash, the host optionally a
+    # bracketed IPv6 literal. It cannot name a port.
+    found = re.match(r"^(?:[^@/:]*@)?(\[[^\]]+\]|[^/:]+):(.*)$", url)
+    if found:
+        return found.group(1).lower(), "", found.group(2)
+    return "", "", url
+
+
+def remote_identity(url: str, port: bool = False) -> str:
+    """`remote:host/path` (or `local:<path>` for a local remote), with the
+    scheme, user, host case, slashes at either end and a trailing `.git`
+    dropped. With `port`, a port other than the scheme's default is kept as
+    `remote:host:port/path`. The one home of remote comparison."""
+    host, named_port, path = _split_remote(url.strip())
+    path = path.rstrip("/")
+    if path.endswith(".git"):
+        path = path[: -len(".git")].rstrip("/")
+    if not host:
+        return f"local:{path}"
+    if port and named_port:
+        host = f"{host}:{named_port}"
+    return f"remote:{host}/{path.lstrip('/')}"
+
+
+def same_remote(a: Any, b: Any, port: bool = False) -> bool:
+    """True when both are non-empty URLs naming the same host and path, and
+    with `port` the same non-default port. The push guard passes `port`: a
+    different port can be a different service. The ledger check does not:
+    there, matching too much only refuses, which is the safe side."""
+    if (
+        not isinstance(a, str)
+        or not isinstance(b, str)
+        or not a.strip()
+        or not b.strip()
+    ):
+        return False
+    return remote_identity(a, port) == remote_identity(b, port)
 
 
 def iso(moment: datetime) -> str:
@@ -372,6 +548,26 @@ def decide_child_update(
     return "new", None, event
 
 
+# --- pure: push results ---------------------------------------------------------
+
+
+def push_failure(stderr: str) -> bool:
+    """False for a lost race; StoreError for a refusal; _Unreachable for
+    anything else. The `[remote rejected]` reason is read first, so a hook's
+    reason that quotes a race marker is still a refusal."""
+    found = REMOTE_REJECTED_RE.search(stderr)
+    if found or REMOTE_REJECTED_ANY_RE.search(stderr):
+        # The reason is git's own words about the refusal; the URL is never
+        # in it, and never added here.
+        reason = found.group(1).strip() if found else "remote rejected"
+        if reason in RACE_REASONS or RACE_REASON_RE.match(reason):
+            return False
+        raise StoreError(f"the store remote refused the push: {reason}")
+    if any(m in stderr for m in REJECTED):
+        return False
+    raise _Unreachable()
+
+
 # --- git backend -----------------------------------------------------------------
 
 
@@ -471,13 +667,29 @@ class GitStore:
             return False
         return self.config("remote.origin.url") == [self.remote]
 
+    def url_problem(self) -> Optional[str]:
+        """None when every effective fetch and push URL of origin names the
+        store remote, else what differs. `git remote get-url` applies
+        pushurl and the insteadOf/pushInsteadOf rewrites of every config
+        file, which the raw remote.origin.* values do not show."""
+        for what, flags in (("fetch", ()), ("push", ("--push",))):
+            proc = self.git("remote", "get-url", *flags, "--all", "origin")
+            urls = proc.stdout.splitlines() if proc.returncode == 0 else []
+            if not urls or not all(
+                same_remote(u, self.remote, port=True) for u in urls
+            ):
+                return (
+                    f"the clone's {what} URL differs from the store remote"
+                    " (remote.origin.pushurl, or a url.<base>.insteadOf or"
+                    " pushInsteadOf rewrite)"
+                )
+        return None
+
     def origin_ok(self) -> bool:
         """Local git only: the clone exists, its origin is the store remote and
-        no pushurl sends a push elsewhere. The gate's check; no network."""
-        if not self.usable():
-            return False
-        pushurls = self.config("remote.origin.pushurl")
-        return not pushurls or pushurls == [self.remote]
+        no pushurl or URL rewrite sends a fetch or push elsewhere. The gate's
+        check; no network."""
+        return self.usable() and self.url_problem() is None
 
     def ls_remote(self) -> bool:
         """True when the remote answers `git ls-remote`, False on any failure."""
@@ -510,7 +722,12 @@ class GitStore:
         self.must("remote", "add", "origin", self.remote)
 
     def fetch(self) -> Optional[str]:
-        """The remote's main after a fetch, None when the remote is empty."""
+        """The remote's main after a fetch, None when the remote is empty.
+        StoreError when a pushurl or URL rewrite points origin elsewhere, so
+        nothing is read from, or decided on, a substituted repo."""
+        problem = self.url_problem()
+        if problem:
+            raise StoreError(problem)
         refspec = "+refs/heads/*:refs/remotes/origin/*"
         proc = self.git(
             "fetch", "-q", "--prune", "--no-tags", "--depth=1", "origin", refspec,
@@ -570,31 +787,26 @@ class GitStore:
 
     def push(self, sha: str) -> bool:
         """True when pushed, False when another host won the race."""
-        # Raw config values, read right before the push: a pushurl that
-        # differs from the store remote would send the reservation elsewhere.
+        # Read right before the push: a URL that differs from the store
+        # remote would send the reservation elsewhere.
         if self.config("remote.origin.url") != [self.remote]:
             raise StoreError("the clone's origin is not the store remote")
-        pushurls = self.config("remote.origin.pushurl")
-        if pushurls and pushurls != [self.remote]:
-            raise StoreError("remote.origin.pushurl differs from the store remote")
+        problem = self.url_problem()
+        if problem:
+            raise StoreError(problem)
         proc = self.git(
             "push", "-q", "origin", f"{sha}:refs/heads/{BRANCH}", network=True
         )
         if proc.returncode == 0:
             return True
-        if any(m in proc.stderr for m in REJECTED):
-            return False
-        if "[remote rejected]" in proc.stderr:
-            # The reason is git's own words about the refusal; the URL is
-            # never in it, and never added here.
-            found = re.search(r"\[remote rejected\][^\n]*?\(([^)\n]*)\)", proc.stderr)
-            reason = found.group(1) if found else "remote rejected"
-            raise StoreError(f"the store remote refused the push: {reason}")
-        raise _Unreachable()
+        return push_failure(proc.stderr)
 
     # the CAS loop ------------------------------------------------------------------
 
-    def locked(self):
+    def locked(self) -> Optional[IO[str]]:
+        """The held store.lock, or None when another run keeps it past
+        LOCK_TIMEOUT_S. Only a held lock is waited on: any other OSError (a
+        filesystem without flock) is raised at once."""
         self.root.mkdir(parents=True, exist_ok=True)
         fh = (self.root / "store.lock").open("a")
         deadline = time.monotonic() + LOCK_TIMEOUT_S
@@ -602,11 +814,14 @@ class GitStore:
             try:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return fh
-            except OSError:
+            except BlockingIOError:
                 if time.monotonic() >= deadline:
                     fh.close()
                     return None
                 time.sleep(0.05)
+            except OSError:
+                fh.close()
+                raise
 
     def _cas(
         self,
@@ -617,7 +832,13 @@ class GitStore:
         """Run `decide` on the fetched tip; when it returns an event, commit
         and push it, retrying on a lost race. `decide` returns
         (outcome, result, event-or-None)."""
-        lock = self.locked()
+        try:
+            lock = self.locked()
+        except OSError as exc:
+            return {
+                "outcome": "error",
+                "reason": f"cannot lock the reservation store: {exc}",
+            }
         if lock is None:
             return {"outcome": "contended", "reason": "another run holds store.lock"}
         with lock:
@@ -651,7 +872,10 @@ class GitStore:
         """The fetched event list, for get_pair/list_pairs. Raises StoreError,
         or StoreError("unreachable") when the fetch fails."""
         path = store_path(trial_version, reviewer)
-        lock = self.locked()
+        try:
+            lock = self.locked()
+        except OSError as exc:
+            raise StoreError(f"cannot lock the reservation store: {exc}")
         if lock is None:
             raise StoreError("another run holds store.lock")
         with lock:
@@ -682,7 +906,9 @@ class GitStore:
         except StoreError as exc:
             return {"outcome": "error", "reason": str(exc)}
 
-        def decide(events):
+        def decide(
+            events: List[Event],
+        ) -> Tuple[str, Dict[str, Any], Optional[Event]]:
             kind, pair, event = decide_reserve(
                 events, pk, target, capture_digest, deadline_seconds, key, self.now()
             )
@@ -694,10 +920,12 @@ class GitStore:
                     {"pair": None, "reserved": reserve_count(events)},
                     None,
                 )
+            if event is None:
+                raise StoreError("decide_reserve returned no event")
             new_pair = get_pair(events + [event], pk)
             return "reserved", {"pair": new_pair}, event
 
-        def message(event):
+        def message(event: Event) -> str:
             return f"reserve {pk['reviewer']} #{event['position']} {pk['host']} {pk['run_id']}"
 
         return self._cas(path, decide, message)
@@ -716,7 +944,9 @@ class GitStore:
         except StoreError as exc:
             return {"outcome": "error", "reason": str(exc)}
 
-        def decide(events):
+        def decide(
+            events: List[Event],
+        ) -> Tuple[str, Dict[str, Any], Optional[Event]]:
             kind, reason, event = decide_child_update(
                 events, pk, child, disposition, data, self.now()
             )
@@ -724,9 +954,11 @@ class GitStore:
                 return "rejected", {"reason": reason}, None
             if kind == "noop":
                 return "noop", {"pair": get_pair(events, pk)}, None
+            if event is None:
+                raise StoreError("decide_child_update returned no event")
             return "updated", {"pair": get_pair(events + [event], pk)}, event
 
-        def message(event):
+        def message(event: Event) -> str:
             return f"child {pk['reviewer']} {pk['host']} {pk['run_id']} {child} {disposition}"
 
         return self._cas(path, decide, message)
