@@ -191,6 +191,7 @@ CONSUMER_PYTHON=3.9
 # make diagnostics differ between a laptop and CI.
 DEV_FILES=(
   evals/ablation/ablate.py
+  evals/ablation/co-review-slim/check_probes.py
   scripts/build-copilot-instructions.py
   scripts/bump-version.py
   scripts/check-cache.py
