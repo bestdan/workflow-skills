@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.291.11] - 2026-12-13
+
+### Fixes
+
+- report an unverifiable trial settings rule as unverified [#1803] (#1935) (aa3aa65e)
+
 ## [2.291.10] - 2026-12-13
 
 ### Fixes
