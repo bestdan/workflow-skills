@@ -10,7 +10,7 @@ convention: ../../commands/handlers/linear-promote.md
 
 `after=` on `linear` needs each completed issue's dependents. `linear-promote-blockers.py` already reads native
 relations to make the blocker hold, and a second reader of the same graph could disagree with it about what is blocked.
-[#1468](https://github.com/bestdan/workflow-skills/pull/1468) added `after=` on `linear`.
+[PR #1468](https://github.com/bestdan/workflow-skills/pull/1468) added `after=` on `linear`.
 
 ## Decision
 
@@ -39,6 +39,7 @@ batch, passing only the issues this run completed.
 
 ## Alternatives
 
-- **A new dependents script for `linear`:** rejected as a fourth graph reader.
+- **A new dependents script for `linear`:** rejected as a second reader of the graph `linear-promote-blockers.py` already
+  reads, which could disagree with the hold about what is blocked.
 - **The tail in the `/sweep-for-complete` command:** rejected, because the callers that follow the handler file would
   miss it.

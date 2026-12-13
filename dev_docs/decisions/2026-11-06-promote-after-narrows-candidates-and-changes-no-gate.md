@@ -11,7 +11,7 @@ convention: ../../commands/promote-tasks.md
 The promoter holds a card in `new` while a blocker is unresolved, so completing a task leaves its dependents un-scored
 until someone runs `/promote-tasks` again. A full run is the wrong tool to chain onto a completion: it asks a scope
 question when several milestones, projects or epics are open, and it scores the whole backlog.
-[#1440](https://github.com/bestdan/workflow-skills/pull/1440) added the narrow mode.
+[PR #1440](https://github.com/bestdan/workflow-skills/pull/1440) added the narrow mode.
 
 ## Decision
 

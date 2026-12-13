@@ -10,7 +10,7 @@ convention: ../../commands/complete-task.md
 
 Three paths complete an item: `/complete-task`, `/sweep-for-complete` (which follows the handler files, not the
 command) and `/deliver-task`. A re-check in each handler file would run once per issue inside a sweep, on top of the
-sweep's batch call. [#1472](https://github.com/bestdan/workflow-skills/pull/1472) added the command's re-check.
+sweep's batch call. [PR #1472](https://github.com/bestdan/workflow-skills/pull/1472) added the command's re-check.
 
 ## Decision
 

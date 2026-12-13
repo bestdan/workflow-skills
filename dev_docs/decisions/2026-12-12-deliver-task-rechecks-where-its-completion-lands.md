@@ -10,7 +10,7 @@ convention: ../../skills/deliver-task/references/recheck-dependents.md
 
 A `repo-pr` completion is the deletion of the task file, which merges with the PR, and a promotion is an edit to another
 task file. On the tracker handlers the completion is a tracker write after the lander merges.
-[#1500](https://github.com/bestdan/workflow-skills/pull/1500) added the re-check to `/deliver-task`.
+[PR #1500](https://github.com/bestdan/workflow-skills/pull/1500) added the re-check to `/deliver-task`.
 
 ## Decision
 
