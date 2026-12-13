@@ -278,33 +278,45 @@ working directory, an environment or a remote URL from its caller.
 - `reserve` reserves the pair (trial_version, host, run_id, reviewer) in the
   reservation store (co-review-trial/store.py holds its layout), host being
   $CO_REVIEW_HOST or the hostname. It needs the reviewer enrolled,
-  reservation_store.remote set, distinct from $CO_REVIEW_LEDGER_REMOTE, and
-  T/hmac.key matching the key commitment. It prints {"outcome", "pair",
+  reservation_store.remote set, distinct from $CO_REVIEW_LEDGER_REMOTE (by
+  host and path, store.same_remote, so the same repo spelled as another URL
+  is refused too), and T/hmac.key matching the key commitment; the key is
+  read once, and the bytes checked are the bytes used. It prints {"outcome", "pair",
   "slot_order", "deadlines": {"diff", "repo"}, "position", "target"} and exits
   0 for `reserved` or `existing` (a retry of a pair already in the store,
   returned as it stands there: position, slot order and deadlines unchanged,
   child dispositions current), 1 for `refused` (target reached), 3 for
   `unreachable`,
   4 for `contended` (every push lost its race, or another run on this host
-  held the store lock), and 2 for any error, a push URL that differs from the
-  store remote included and a push the remote refuses for good (a pre-receive
-  hook, a protected branch). `reserve` never queues anything: an unreachable
+  held the store lock), and 2 for any error, a fetch or push URL that differs
+  from the store remote included (after pushurl and insteadOf/pushInsteadOf
+  rewrites), a push the remote refuses for good (a pre-receive hook, a
+  protected branch), a malformed store file, and a store lock the
+  filesystem cannot take. `reserve` never queues anything: an unreachable
   store is exit 3 and nothing is written. Before reserving it flushes a
   non-empty outbox inline and ignores that flush's result entirely.
 - `flush` sends the queued child updates (the outbox, below) to the store,
   oldest first, and prints {"outcome": "flushed"|"unreachable"|"contended"|
-  "error", "flushed", "rejected", "remaining", "reason"?}. Exit 0 flushed (the
-  queue is empty), 3 unreachable, 4 contended (another flush holds the outbox
-  lock), 2 error. `--detach` forks into its own session and returns at once
-  with {"detached": true, "log"}; the detached flush writes its own result
-  line to T/last-flush.log.
+  "error", "flushed", "rejected", "remaining", "reason"?}. Exit 0 flushed:
+  every update queued when the flush listed the outbox was sent or set aside;
+  one queued while it ran is not sent, stays queued for the next flush, and
+  is counted in `remaining`, the queue depth when the flush returned. Exit 3
+  unreachable, 4 contended (another flush holds the outbox lock), 2 error (a
+  lock the filesystem cannot take included). `--detach` forks into its own
+  session and returns at once with {"detached": true, "log"}; the detached
+  flush writes its own result line to T/last-flush.log, and
+  {"outcome": "error", "reason"} there when the flush raised or the detach
+  failed after its first fork. When the first fork itself fails, the flush
+  runs in the foreground instead: it prints the plain `flush` line and exits
+  as `flush` does, and writes the same line to T/last-flush.log.
 - `store-check` is what makes the `store` gate record hold. It reads the
   default protocol, builds T/store-clone for reservation_store.remote, runs a
   live `ls-remote` and writes T/store.json. Its one line is
   `PASS  co-review trial store — ...` (exit 0: the store is off because the
-  remote is unset, or the remote is reachable, the key matches and the outbox
-  is empty) or `WARN  ...` (exit 1, naming each problem). It never prints the
-  remote URL.
+  remote is unset and the outbox holds nothing, queued or rejected, or the
+  remote is reachable, the key matches and the outbox is empty) or
+  `WARN  ...` (exit 1, naming each problem; with the remote unset, the
+  queued and rejected counts). It never prints the remote URL.
 - `keygen` writes a new 32-byte T/hmac.key (mode 0600) and prints
   {"commitment": "<sha256 hex>", "path"}; it refuses (2) when a key exists.
 - `check-key` prints {"key": "match"|"mismatch"|"absent"|"no-commitment",
@@ -411,7 +423,9 @@ distort the historical reviewer scores.
   "remote": "<url>", "reachable": true, "checked_at": "<iso>"}. The `store`
   gate record holds only when `remote` equals the protocol's
   reservation_store.remote, `reachable` is true, T/store-clone exists with that
-  remote as its origin (and no differing pushurl), and the launch-slot key
+  remote as its origin (and no pushurl or url.<base>.insteadOf or
+  pushInsteadOf rewrite sends its fetch or push elsewhere), and the
+  launch-slot key
   matches its commitment. `gate` makes no network call itself.
 - T/hmac.key — the launch-slot key, written by `keygen`. Its commitment
   holds when sha256(key bytes) hex equals the protocol's
@@ -422,7 +436,10 @@ distort the historical reviewer scores.
 - T/store.lock — flock that keeps two runs on one host out of the clone at
   once.
 - T/outbox/ — child updates waiting for the store, one file each, named
-  <time_ns, 20 digits>-<pid>-<4 hex>.json so name order is queue order:
+  <ns, 20 digits>-<pid>-<4 hex>.json so name order is queue order. ns is
+  time_ns(), raised to one past both the last ns this process named and the
+  newest ns still queued (outbox_ns), so a backward clock step cannot sort
+  a later update ahead of an earlier one:
   {"pair_key", "child", "disposition", "data", "queued_at"}, mode 0600. Written
   by queue_child_update(), which never touches the network. Dot-prefixed files
   are half-written temps and are ignored. `flush` sends them in order and
@@ -433,7 +450,8 @@ distort the historical reviewer scores.
   and does not block the queue.
 - T/outbox.lock — flock held while a flush runs, so two flushes never send the
   same file.
-- T/last-flush.log — the last `flush --detach` receipt, overwritten each time.
+- T/last-flush.log — the last `flush --detach` receipt, overwritten each time:
+  the flush's result line, or {"outcome": "error", "reason"}.
 - T/children/ — the launcher's per-child workspaces, one random 0700
   directory each, removed when the run ends; the directory itself is 0300,
   so a child cannot list it to find its sibling's.
@@ -493,7 +511,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PROTOCOL = (
@@ -734,17 +752,31 @@ def key_path() -> Path:
     return state_root() / "hmac.key"
 
 
-def key_status(proto: Dict[str, Any]) -> str:
-    """match | mismatch | absent | no-commitment. The one home of the key
-    check: `gate` and `reserve` both call it. The key is not read when there
-    is no commitment to hold it to."""
+def read_key(proto: Dict[str, Any]) -> Tuple[str, Optional[bytes]]:
+    """(status, key bytes): status is match | mismatch | absent |
+    no-commitment, and the bytes are those the status was computed from,
+    read once, so a key swapped on disk afterwards cannot be used under
+    this check. The bytes are None unless the key was read. The one home of
+    the key check: `gate`, `check-key` and `reserve` all reach it. The key
+    is not read when there is no commitment to hold it to; an unreadable key
+    is a TrialError."""
     commitment = get(proto, "launch_slots", "key_commitment")
     if commitment is None:
-        return "no-commitment"
-    digest = sha256_file(key_path(), strict=True)
-    if digest is None:
-        return "absent"
-    return "match" if digest == commitment else "mismatch"
+        return "no-commitment", None
+    path = key_path()
+    try:
+        key = path.read_bytes()
+    except FileNotFoundError:
+        return "absent", None
+    except OSError as exc:
+        raise TrialError(f"{path}: unreadable: {exc}")
+    match = hashlib.sha256(key).hexdigest() == commitment
+    return ("match" if match else "mismatch"), key
+
+
+def key_status(proto: Dict[str, Any]) -> str:
+    """read_key's status alone, for the checks that never use the key."""
+    return read_key(proto)[0]
 
 
 def eligibility_reasons(args: argparse.Namespace, proto: Dict[str, Any]) -> List[str]:
@@ -893,7 +925,10 @@ def cmd_gate(args: argparse.Namespace) -> int:
 
 def cmd_keygen(args: argparse.Namespace) -> int:
     path = key_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise TrialError(f"{path.parent}: cannot create: {exc}")
     key = secrets.token_bytes(KEY_BYTES)
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -983,6 +1018,27 @@ def validate_update(
     return pk
 
 
+OUTBOX_NAME_RE = re.compile(r"^(\d{20})-")
+OUTBOX_NS_MAX = 10**20 - 1
+# The last timestamp this process put in an outbox name.
+_last_outbox_ns = 0
+
+
+def outbox_ns() -> int:
+    """The timestamp for the next outbox name: the wall clock, raised to one
+    past the last name this process used and one past the newest name still
+    queued, so a backward clock step never sorts a later update first. Only
+    queued names matter to queue order, so the floor needs no other record."""
+    global _last_outbox_ns
+    floor = _last_outbox_ns
+    for path in outbox_files():
+        found = OUTBOX_NAME_RE.match(path.name)
+        if found:
+            floor = max(floor, int(found.group(1)))
+    _last_outbox_ns = min(max(time.time_ns(), floor + 1), OUTBOX_NS_MAX)
+    return _last_outbox_ns
+
+
 def queue_child_update(
     pair_key: Dict[str, str],
     child: str,
@@ -1000,7 +1056,7 @@ def queue_child_update(
         "queued_at": store.iso(store.utcnow()),
     }
     box = outbox_dir()
-    name = f"{time.time_ns():020d}-{os.getpid()}-{secrets.token_hex(2)}.json"
+    name = f"{outbox_ns():020d}-{os.getpid()}-{secrets.token_hex(2)}.json"
     tmp = box / f".{name}.tmp"
     try:
         box.mkdir(parents=True, exist_ok=True)
@@ -1045,7 +1101,8 @@ def dead_letter(path: Path) -> None:
 
 def lock_outbox() -> Optional[Any]:
     """The held outbox lock, or None when another flush keeps it past a short
-    wait."""
+    wait. Only a held lock is waited on: any other OSError (a filesystem
+    without flock) is raised at once, which flush reports as `error`."""
     root = state_root()
     root.mkdir(parents=True, exist_ok=True)
     fh = (root / "outbox.lock").open("a")
@@ -1054,11 +1111,14 @@ def lock_outbox() -> Optional[Any]:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return fh
-        except OSError:
+        except BlockingIOError:
             if time.monotonic() >= deadline:
                 fh.close()
                 return None
             time.sleep(0.05)
+        except OSError:
+            fh.close()
+            raise
 
 
 def flush_outbox() -> Dict[str, Any]:
@@ -1108,11 +1168,14 @@ def _flush_locked(result: Dict[str, Any]) -> Dict[str, Any]:
     return dict(result, outcome="flushed")
 
 
-def detach() -> str:
+def detach(on_fail: Optional[Callable[[BaseException], None]] = None) -> str:
     """Fork into a new session: "detached" in the detached process, "parent"
-    in the caller, "inline" when fork fails. A new session keeps a kill of the
-    caller's process group from reaching the detached work, and it holds none
-    of the caller's descriptors."""
+    in the caller, "inline" when the first fork fails. A new session keeps a
+    kill of the caller's process group from reaching the detached work, and
+    it holds none of the caller's descriptors. When a step after the first
+    fork fails (setsid, the second fork, the redirect), the caller still
+    sees "parent" and nothing runs detached; `on_fail` is called with the
+    exception first, best effort, so the failure can leave a record."""
     sys.stdout.flush()
     try:
         pid = os.fork()
@@ -1131,30 +1194,64 @@ def detach() -> str:
         for fd in (0, 1, 2):
             os.dup2(null, fd)
         return "detached"
-    except BaseException:
-        os._exit(0)
+    except BaseException as exc:
+        try:
+            if on_fail is not None:
+                on_fail(exc)
+        finally:
+            os._exit(0)
 
 
 def write_receipt(log: Path, result: Dict[str, Any]) -> None:
+    log.parent.mkdir(parents=True, exist_ok=True)
     tmp = log.with_name(f".{log.name}.{os.getpid()}")
     tmp.write_text(json.dumps(result, separators=(",", ":")) + "\n", encoding="utf-8")
     os.replace(tmp, log)
 
 
+def write_receipt_safely(log: Path, result: Dict[str, Any]) -> None:
+    """write_receipt that never raises: when `result` cannot be written, an
+    error receipt naming why is tried instead, and then nothing."""
+    try:
+        write_receipt(log, result)
+    except Exception as exc:
+        try:
+            write_receipt(log, {"outcome": "error", "reason": f"receipt: {exc}"})
+        except Exception:
+            pass
+
+
+def error_receipt(why: str, exc: BaseException) -> Dict[str, Any]:
+    return {"outcome": "error", "reason": f"{why}: {type(exc).__name__}: {exc}"}
+
+
 def cmd_flush(args: argparse.Namespace) -> int:
     log = state_root() / "last-flush.log"
-    if args.detach:
-        role = detach()
-        if role == "detached":
+    if not args.detach:
+        result = flush_outbox()
+        emit(result)
+        return FLUSH_EXIT.get(result["outcome"], 2)
+
+    def detach_failed(exc: BaseException) -> None:
+        write_receipt_safely(log, error_receipt("detach failed", exc))
+
+    role = detach(on_fail=detach_failed)
+    if role == "parent":
+        emit({"detached": True, "log": str(log)})
+        return 0
+    if role == "detached":
+        try:
             try:
-                log.parent.mkdir(parents=True, exist_ok=True)
-                write_receipt(log, flush_outbox())
-            finally:
-                os._exit(0)
-        if role == "parent":
-            emit({"detached": True, "log": str(log)})
-            return 0
+                result = flush_outbox()
+            except BaseException as exc:
+                result = error_receipt("flush failed", exc)
+            write_receipt_safely(log, result)
+        finally:
+            os._exit(0)
+    # "inline": no fork, so the flush runs here and is reported as a plain
+    # flush, its receipt written as well.
     result = flush_outbox()
+    write_receipt_safely(log, result)
     emit(result)
     return FLUSH_EXIT.get(result["outcome"], 2)
 
@@ -1180,10 +1277,18 @@ def store_check_line() -> str:
     proto = load_protocol(DEFAULT_PROTOCOL)
     remote = get(proto, "reservation_store", "remote")
     if not isinstance(remote, str) or not remote:
+        queued, rejected = outbox_depth(), rejected_depth()
+        if queued or rejected:
+            # Updates queued for a store that is now switched off are never
+            # sent; that is worth a look, not a quiet PASS.
+            return (
+                f"WARN  {STORE_CHECK_NAME} — off (reservation_store.remote unset),"
+                f" but the outbox holds {queued} queued, {rejected} rejected"
+            )
         return f"PASS  {STORE_CHECK_NAME} — off (reservation_store.remote unset)"
     problems = []
     reachable = False
-    if remote == os.environ.get("CO_REVIEW_LEDGER_REMOTE"):
+    if is_ledger_remote(remote):
         problems.append(
             "reservation_store.remote is the co-review ledger remote; it must be distinct"
         )
@@ -1198,8 +1303,10 @@ def store_check_line() -> str:
         elif not gs.origin_ok():
             # gate checks this too, so a PASS here must mean the record holds.
             problems.append(
-                "T/store-clone pushes elsewhere (remote.origin.pushurl differs);"
-                " remove T/store-clone and re-run store-check"
+                "T/store-clone fetches or pushes elsewhere (remote.origin.pushurl"
+                " differs, or a url.<base>.insteadOf or pushInsteadOf rewrite"
+                " applies); fix that config, or remove T/store-clone and re-run"
+                " store-check"
             )
     write_store_record(proto, remote, reachable)
     key = key_status(proto)
@@ -1237,6 +1344,13 @@ def cmd_store_check(args: argparse.Namespace) -> int:
     return 0 if line.startswith("PASS") else 1
 
 
+def is_ledger_remote(remote: str) -> bool:
+    """True when `remote` names the same repo as $CO_REVIEW_LEDGER_REMOTE
+    (store.same_remote: host and path, so a URL spelled another way still
+    counts). The one home of that check: `reserve` and `store-check`."""
+    return store.same_remote(remote, os.environ.get("CO_REVIEW_LEDGER_REMOTE"))
+
+
 def resolve_host() -> str:
     return os.environ.get("CO_REVIEW_HOST") or socket.gethostname()
 
@@ -1256,10 +1370,10 @@ def cmd_reserve(args: argparse.Namespace) -> int:
     if not isinstance(remote, str) or not remote:
         raise TrialError("the protocol has no reservation_store.remote")
     # Runs read the trial store, and no run may read the findings ledger.
-    if remote == os.environ.get("CO_REVIEW_LEDGER_REMOTE"):
+    if is_ledger_remote(remote):
         raise TrialError("reservation_store.remote is the co-review ledger remote")
-    status = key_status(proto)
-    if status != "match":
+    status, key = read_key(proto)
+    if status != "match" or key is None:
         raise TrialError(f"launch-slot key: {status}; run keygen or check-key")
     target = get(proto, "allocation", "target_pairs", reviewer)
     deadline = get(proto, "deadlines", "shared_deadline_seconds")
@@ -1274,11 +1388,8 @@ def cmd_reserve(args: argparse.Namespace) -> int:
         pk = store.make_pair_key(
             proto["trial_version"], resolve_host(), args.run_id, reviewer
         )
-        key = key_path().read_bytes()
     except store.StoreError as exc:
         raise TrialError(str(exc))
-    except OSError as exc:
-        raise TrialError(f"{key_path()}: unreadable: {exc}")
     # An uncaught OSError would exit 1, which this command reserves for
     # `refused`, so a filesystem failure under the state root is an error.
     try:

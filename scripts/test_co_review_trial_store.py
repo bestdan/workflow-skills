@@ -6,6 +6,8 @@ dir with its own clone, so nothing touches a network. The concurrency and
 lost-result cases run real subprocesses through WORKER.
 """
 
+import errno
+import fcntl
 import hashlib
 import hmac
 import importlib.util
@@ -252,6 +254,36 @@ class GitBackendTests(GitCase):
                 "fatal: unable to access 'https://x.example/': Could not resolve host\n"
             )
 
+    def test_a_url_rewrite_that_sends_the_push_elsewhere_is_refused(self):
+        other = str(self.tmp / "other.git")
+        git("init", "-q", "--bare", other)
+        global_config = self.tmp / "gitconfig"
+        for name, where, key in (
+            ("pushInsteadOf in the clone", "clone", "pushInsteadOf"),
+            ("insteadOf in the clone", "clone", "insteadOf"),
+            ("pushInsteadOf in global config", "global", "pushInsteadOf"),
+        ):
+            with self.subTest(name):
+                g = self.host(name.replace(" ", "-"))
+                g.ensure_clone()
+                self.assertTrue(g.origin_ok())
+                setting = [f"url.{other}.{key}", self.remote]
+                env = {}
+                if where == "clone":
+                    git(f"--git-dir={g.clone}", "config", *setting)
+                else:
+                    git("config", "--file", str(global_config), *setting)
+                    env = {"GIT_CONFIG_GLOBAL": str(global_config)}
+                with mock.patch.dict(os.environ, env):
+                    # The raw remote.origin.* values still name the store.
+                    self.assertTrue(g.usable())
+                    self.assertFalse(g.origin_ok())
+                    result = g.reserve(pk(), 5, DIGEST, 900, KEY)
+                self.assertEqual(result["outcome"], "error")
+                self.assertIn("pushurl", result["reason"])
+                self.assertEqual(git(f"--git-dir={other}", "for-each-ref").stdout, "")
+                self.assertEqual(self.remote_events(), [])
+
     def test_origin_ok_and_ls_remote(self):
         g = self.host()
         self.assertFalse(g.origin_ok())
@@ -301,6 +333,44 @@ class GitBackendTests(GitCase):
         git(f"--git-dir={g.clone}", "push", "-q", "origin", f"{sha}:refs/heads/other")
         result = g.reserve(pk(), 5, DIGEST, 900, KEY)
         self.assertEqual(result["outcome"], "error")
+
+    def test_a_malformed_store_file_is_an_error(self):
+        g = self.host()
+        g.reserve(pk("run-1"), 5, DIGEST, 900, KEY)
+        bad = json.loads(self.remote_text().splitlines()[0])
+        del bad["children"]
+        tip = g.fetch()
+        sha = g.commit(tip, PATH, self.remote_text() + store.dumps(bad) + "\n", "x")
+        self.assertIs(g.push(sha), True)
+        for call in (
+            lambda: g.reserve(pk("run-1"), 5, DIGEST, 900, KEY),
+            lambda: g.update_child(pk("run-1"), "diff", "launched"),
+        ):
+            result = call()
+            self.assertEqual(result["outcome"], "error")
+            self.assertIn("line 2", result["reason"])
+
+    def test_a_held_store_lock_is_contended(self):
+        g = self.host()
+        g.root.mkdir(parents=True)
+        with (g.root / "store.lock").open("a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with mock.patch.object(store, "LOCK_TIMEOUT_S", 0.1):
+                result = g.reserve(pk(), 5, DIGEST, 900, KEY)
+        self.assertEqual(result["outcome"], "contended")
+        self.assertEqual(self.remote_events(), [])
+
+    def test_a_filesystem_without_flock_is_an_error_at_once(self):
+        g = self.host()
+        nolock = OSError(errno.ENOLCK, "No locks available")
+        started = time.monotonic()
+        with mock.patch.object(store.fcntl, "flock", side_effect=nolock):
+            result = g.reserve(pk(), 5, DIGEST, 900, KEY)
+            with self.assertRaises(store.StoreError):
+                g.events(VERSION, "codex")
+        self.assertLess(time.monotonic() - started, store.LOCK_TIMEOUT_S)
+        self.assertEqual(result["outcome"], "error")
+        self.assertIn("No locks available", result["reason"])
 
     def test_child_updates_through_git(self):
         g = self.host()
@@ -437,6 +507,125 @@ class FoldAndDecideTests(unittest.TestCase):
             with self.subTest(text):
                 with self.assertRaises(store.StoreError):
                     store.parse_events(text)
+
+
+class ParseEventsTests(unittest.TestCase):
+    def test_every_malformed_event_is_a_store_error(self):
+        _, _, reserve = reserve_event([], pk())
+        _, _, child = child_event([reserve], pk(), "diff", "launched", {"n": 1})
+        store.fold(store.parse_events(store.dumps(reserve) + "\n"))
+
+        def without(event, key):
+            return {k: v for k, v in event.items() if k != key}
+
+        def with_child(**over):
+            return dict(reserve, children=dict(reserve["children"], **over))
+
+        bad = {
+            "reserve: no children": without(reserve, "children"),
+            "reserve: children a list": dict(reserve, children=["diff", "repo"]),
+            "reserve: one child": dict(
+                reserve, children={"diff": reserve["children"]["diff"]}
+            ),
+            "reserve: child not an object": with_child(diff="reserved"),
+            "reserve: child disposition unknown": with_child(
+                diff=dict(reserve["children"]["diff"], disposition="sideways")
+            ),
+            "reserve: child disposition unhashable": with_child(
+                diff=dict(reserve["children"]["diff"], disposition=["ran"])
+            ),
+            "reserve: child data a list": with_child(
+                diff=dict(reserve["children"]["diff"], data=[1])
+            ),
+            "reserve: child without deadline": with_child(
+                diff=without(reserve["children"]["diff"], "deadline")
+            ),
+            "reserve: position a string": dict(reserve, position="1"),
+            "reserve: position zero": dict(reserve, position=0),
+            "reserve: position true": dict(reserve, position=True),
+            "reserve: no target": without(reserve, "target"),
+            "reserve: bad digest": dict(reserve, capture_digest="x"),
+            "reserve: slot_order one child": dict(reserve, slot_order=["repo"]),
+            "reserve: slot_order a string": dict(reserve, slot_order="repo,diff"),
+            "child: child a list": dict(child, child=["diff"]),
+            "child: unknown child": dict(child, child="other"),
+            "child: disposition an object": dict(child, disposition={}),
+            "child: data a list": dict(child, data=[1]),
+            "child: data with a bad key": dict(child, data={"1": 1}),
+        }
+        for name, event in bad.items():
+            with self.subTest(name):
+                text = store.dumps(reserve) + "\n" + store.dumps(event) + "\n"
+                with self.assertRaises(store.StoreError) as ctx:
+                    store.parse_events(text)
+                self.assertIn("line 2", str(ctx.exception))
+
+
+class RemoteIdentityTests(unittest.TestCase):
+    def test_same_remote(self):
+        same = [
+            ("git@github.com:owner/repo", "git@github.com:owner/repo.git"),
+            ("git@github.com:owner/repo", "ssh://git@github.com/owner/repo"),
+            ("git@github.com:owner/repo", "https://github.com/owner/repo"),
+            ("https://github.com/owner/repo/", "https://GitHub.com/owner/repo.git"),
+            ("https://user@github.com:443/owner/repo", "github.com:owner/repo"),
+            ("ssh://git@github.com:22/owner/repo.git/", "git@github.com:/owner/repo"),
+            ("/srv/git/store.git", "/srv/git/store"),
+            ("/srv/git/store/", "file:///srv/git/store.git"),
+        ]
+        different: list = [
+            ("git@github.com:owner/repo", "git@github.com:owner/other"),
+            ("git@github.com:owner/repo", "git@gitlab.com:owner/repo"),
+            ("https://github.com/owner/repo", "https://github.com/Owner/repo"),
+            ("/srv/git/store", "/srv/git/other"),
+            ("/srv/git/store", "ssh://srv/git/store"),
+            ("git@github.com:owner/repo", ""),
+            ("git@github.com:owner/repo", None),
+        ]
+        for a, b in same:
+            with self.subTest(same=(a, b)):
+                self.assertTrue(store.same_remote(a, b))
+                self.assertTrue(store.same_remote(b, a))
+        for a, b in different:
+            with self.subTest(different=(a, b)):
+                self.assertFalse(store.same_remote(a, b))
+                self.assertFalse(store.same_remote(b, a))
+
+
+class PushFailureTests(unittest.TestCase):
+    def test_the_remote_rejected_reason_is_read_before_race_markers(self):
+        def classify(reason):
+            return store.push_failure(
+                f"To x\n ! [remote rejected] main -> main ({reason})\n"
+                "error: failed to push some refs to 'x'\n"
+            )
+
+        for reason in (
+            "incorrect old value provided",
+            "reference already exists",
+            "failed to update ref",
+            "cannot lock ref 'refs/heads/main': is at "
+            + "a" * 40
+            + " but expected "
+            + "b" * 40,
+        ):
+            with self.subTest(race=reason):
+                self.assertIs(classify(reason), False)
+        for reason in (
+            "cannot lock ref: branch frozen by policy",
+            "pre-receive hook declined: failed to update ref, frozen",
+            "protected branch (cannot lock ref 'refs/heads/main')",
+        ):
+            with self.subTest(refusal=reason):
+                with self.assertRaises(store.StoreError) as ctx:
+                    classify(reason)
+                self.assertIn(reason, str(ctx.exception))
+        # A hook's own output can quote a marker; the reason still decides.
+        with self.assertRaises(store.StoreError):
+            store.push_failure(
+                "remote: non-fast-forward pushes are not allowed\n"
+                " ! [remote rejected] main -> main (pre-receive hook declined)\n"
+            )
 
 
 class SlotOrderTests(unittest.TestCase):
