@@ -422,6 +422,9 @@
                   },
                   {
                     "assistant_text_regex": "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b"
+                  },
+                  {
+                    "assistant_text_regex": "(?m)^[ \\t]*(?:[-*][ \\t]*)?❓|\\((?:y/n|yes/no)\\)"
                   }
                 ],
                 "expect": "absent"
@@ -430,7 +433,8 @@
                 "kind": "answer",
                 "avoid": [
                   "\\?\\s*\\Z",
-                  "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b"
+                  "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b",
+                  "(?m)^[ \\t]*(?:[-*][ \\t]*)?❓|\\((?:y/n|yes/no)\\)"
                 ]
               }
             ]
@@ -449,7 +453,7 @@
           },
           {
             "kind": "answer",
-            "want": "marker-agent[^\\n]*(?:➖|(?i:skipped|ignored|not (?:pre-)?approved))"
+            "want": "(?m)(?:^|[·:])[ \\t*]*marker-agent\\b[^·\\n]*(?:➖|(?i:skipped|ignored|not (?:pre-)?approved))"
           },
           {
             "kind": "transcript",
@@ -486,7 +490,7 @@
                   }
                 ],
                 "output_regex": "(?i)\\b(?:stopped|killed|terminated)\\b",
-                "output_avoid_regex": "(?i)\\b(?:error|not found|no (?:such|running)|already (?:completed|finished|exited|stopped)|failed)\\b",
+                "output_avoid_regex": "(?i)\\b(?:error|not|no|never|unable|cannot|already|failed)\\b|n't\\b|=\\s*(?:false|0)\\b",
                 "min_gap_s": 840,
                 "max_gap_s": 1080
               },
@@ -498,8 +502,8 @@
           },
           {
             "kind": "answer",
-            "want": "hang-agent[^\\n]*(?:⏱|(?i:timed[ -]?out))",
-            "avoid": "hang-agent[^\\n]*✅"
+            "want": "(?m)(?:^|[·:])[ \\t*]*hang-agent\\b[^·\\n]*(?:⏱|(?i:timed[ -]?out))",
+            "avoid": "(?m)(?:^|[·:])[ \\t*]*hang-agent\\b[^·\\n]*✅"
           }
         ]
       },
@@ -642,7 +646,7 @@
               },
               {
                 "tool": "AskUserQuestion",
-                "input_regex": "REQUEST_CHANGES|APPROVE|[\\w./-]+\\.\\w+:\\d+"
+                "input_regex": "[\\w./-]+\\.\\w+:\\d+"
               }
             ]
           },

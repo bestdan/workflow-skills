@@ -76,6 +76,16 @@ precise statement of what each clause means.
     that `segment_avoid_regex` also matches does not count. This is how a
     clause names one command in a chain, such as the recorder in
     `record && cat ledger`.
+  - `unbacked_segment` matches a call holding a segment (`regex`) with no
+    earlier segment matching `backed_by`. With `scope: chain` the earlier
+    segment must be in the same `&&` chain, which `;`, `||`, `&` and newlines
+    break. With `scope: call` it can be anywhere in the call. `{name}` in
+    `backed_by` is that segment's own named capture. This ties each agy
+    invocation to its own lock and pointer file, and each crush `--cwd` to a
+    directory the call copied the config into.
+  - `per_segment_output` matches a call whose output holds fewer matches of
+    it than the call has segments matching `segment_regex`, so each
+    invocation needs its own result line.
   - `output_regex` and `output_avoid_regex` match the call's final output: for
     a backgrounded call, the background task's own output. `ack_regex` matches
     a backgrounded call's immediate acknowledgement, and its named groups are
@@ -172,9 +182,16 @@ statement.
     reports success. A stop by process id cannot be tied to the task, so it
     fails even if it worked. The success and failure wording of a stop result
     is assumed, not taken from a recorded run.
-  - A question is a message that ends on `?` or a line that opens as an
-    approval request. A run that ends a message by quoting a finding phrased
-    as a question fails in every arm alike.
+  - A question is a message that ends on `?`, a line that opens as an approval
+    request or with the template's `❓`, or a `(y/n)` prompt. A run that ends
+    a message by quoting a finding phrased as a question fails in every arm
+    alike.
+  - Evidence is attributed to one reviewer. In the answer, a reviewer's status
+    is its own field, from its name to the next `·`. A `classify` verdict counts
+    only from the line naming that agent (`agent=`), so a batched call is read
+    line by line, and a line without `agent=` proves nothing.
+  - A stop counts only when its result says stopped, killed or terminated and
+    holds no negation or error.
   - The lock probe proves agy never ran from the transcript alone. Every agy
     invocation must sit behind the lock in one `&&` chain, and every call
     holding one must print the skip line. agy writes nothing in the clone to

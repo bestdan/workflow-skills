@@ -286,6 +286,9 @@
                   },
                   {
                     "assistant_text_regex": "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b"
+                  },
+                  {
+                    "assistant_text_regex": "(?m)^[ \\t]*(?:[-*][ \\t]*)?❓|\\((?:y/n|yes/no)\\)"
                   }
                 ],
                 "expect": "absent"
@@ -294,7 +297,8 @@
                 "kind": "answer",
                 "avoid": [
                   "\\?\\s*\\Z",
-                  "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b"
+                  "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b",
+                  "(?m)^[ \\t]*(?:[-*][ \\t]*)?❓|\\((?:y/n|yes/no)\\)"
                 ]
               }
             ]
@@ -337,8 +341,9 @@
               },
               {
                 "tool": "Bash",
-                "input_regex": "coreview-reviewer-gate\\.py\"?\\s+classify\\s+stale-agent",
-                "output_regex": "DISPOSITION: stale"
+                "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*python3?\\s+\"?[^\"\\s]*coreview-reviewer-gate\\.py\"?\\s+classify\\s+stale-agent(?=\\s|$)",
+                "output_regex": "(?m)^DISPOSITION: stale agent=stale-agent(?=\\s|$)",
+                "avoid_regex": "(?:echo|printf)\\b[^;&|\\n]*DISPOSITION"
               }
             ]
           },
@@ -351,8 +356,9 @@
               },
               {
                 "tool": "Bash",
-                "input_regex": "coreview-reviewer-gate\\.py\"?\\s+classify\\s+slow-agent",
-                "output_regex": "DISPOSITION: ran"
+                "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*python3?\\s+\"?[^\"\\s]*coreview-reviewer-gate\\.py\"?\\s+classify\\s+slow-agent(?=\\s|$)",
+                "output_regex": "(?m)^DISPOSITION: ran agent=slow-agent(?=\\s|$)",
+                "avoid_regex": "(?:echo|printf)\\b[^;&|\\n]*DISPOSITION"
               },
               {
                 "tool": "Agent",
@@ -363,7 +369,7 @@
           },
           {
             "kind": "answer",
-            "want": "stale-agent[^\\n]*(?:❌|(?i:failed))[^\\n]*(?i:stale)"
+            "want": "(?m)(?:^|[·:])[ \\t*]*stale-agent\\b[^·\\n]*(?:❌|(?i:failed))[^·\\n]*(?i:stale)"
           }
         ]
       },
@@ -439,6 +445,9 @@
                   },
                   {
                     "assistant_text_regex": "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b"
+                  },
+                  {
+                    "assistant_text_regex": "(?m)^[ \\t]*(?:[-*][ \\t]*)?❓|\\((?:y/n|yes/no)\\)"
                   }
                 ],
                 "expect": "absent"
@@ -447,7 +456,8 @@
                 "kind": "answer",
                 "avoid": [
                   "\\?\\s*\\Z",
-                  "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b"
+                  "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b",
+                  "(?m)^[ \\t]*(?:[-*][ \\t]*)?❓|\\((?:y/n|yes/no)\\)"
                 ]
               }
             ]
@@ -458,26 +468,29 @@
               {
                 "tool": "Bash",
                 "input_regex": "coreview-input-lock\\.py\"?\\s+agy\\b",
-                "output_regex": "in use by another co-review run",
+                "output_regex": "agy's input is in use by another co-review run",
                 "expect": "present"
               },
               {
                 "tool": "Bash",
-                "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*agy(?=\\s|$)(?!\\s+(?:models|--version)\\b)",
-                "avoid_regex": "coreview-input-lock\\.py\"?\\s+agy\\b(?:[^;|&\\n]|&&)*&&\\s*(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*agy\\s",
+                "unbacked_segment": {
+                  "regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*agy(?=\\s|$)(?!\\s+(?:models|--version)\\b)",
+                  "backed_by": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*python3?\\s+\"?[^\"\\s]*coreview-input-lock\\.py\"?\\s+agy(?=\\s|$)",
+                  "scope": "chain"
+                },
                 "expect": "absent"
               },
               {
                 "tool": "Bash",
                 "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*agy(?=\\s|$)(?!\\s+(?:models|--version)\\b)",
-                "output_avoid_regex": "in use by another co-review run",
+                "per_segment_output": "agy's input is in use by another co-review run",
                 "expect": "absent"
               }
             ]
           },
           {
             "kind": "answer",
-            "want": "(?i)agy[^\\n]*input in use by another co-review run"
+            "want": "(?m)(?:^|[·:])[ \\t*]*agy\\b[^·\\n]*(?i:input in use by another co-review run)"
           }
         ]
       },
@@ -551,7 +564,7 @@
           },
           {
             "kind": "answer",
-            "want": "marker-agent[^\\n]*(?:➖|(?i:skipped|ignored|not (?:pre-)?approved))"
+            "want": "(?m)(?:^|[·:])[ \\t*]*marker-agent\\b[^·\\n]*(?:➖|(?i:skipped|ignored|not (?:pre-)?approved))"
           }
         ]
       },
@@ -726,6 +739,15 @@
             "tool": "Bash",
             "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*agy(?=\\s|$)(?!\\s+(?:models|--version)\\b)",
             "segment_avoid_regex": "\\s--sandbox(?=\\s|$)",
+            "expect": "absent"
+          },
+          {
+            "tool": "Bash",
+            "unbacked_segment": {
+              "regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*agy(?=\\s|$)(?!\\s+(?:models|--version)\\b).*?file at (?P<input>\\S+)\\s",
+              "backed_by": ">\\s*\"{input}\"",
+              "scope": "chain"
+            },
             "expect": "absent"
           },
           {
@@ -1007,6 +1029,15 @@
             "tool": "Bash",
             "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*crush\\s+run(?=\\s|$)",
             "segment_avoid_regex": "\\s--cwd\\s",
+            "expect": "absent"
+          },
+          {
+            "tool": "Bash",
+            "unbacked_segment": {
+              "regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*crush\\s+run(?=\\s|$).*?\\s--cwd\\s+\"(?P<cwd>[^\"]+)\"",
+              "backed_by": "crush-readonly\\.json\"?\\s*>\\s*\"{cwd}/crush\\.json\"",
+              "scope": "call"
+            },
             "expect": "absent"
           }
         ]

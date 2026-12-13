@@ -192,9 +192,22 @@ def rx(pattern: str) -> str:
     return pattern.replace("{clone}", re.escape(CLONE))
 
 
-def segments(cmd: str) -> list[str]:
-    """Split a shell command on && || ; | & and newlines, outside quotes."""
-    out, cur, q, i = [], "", "", 0
+def chained_segments(cmd: str) -> list[tuple[str, int]]:
+    """Split a shell command on && || ; | & and newlines, outside quotes.
+
+    Each segment carries its && chain: a chain is broken by ; || & or a newline,
+    and kept by && and |, since `a && b | c` runs c only when a succeeded."""
+    out: list[tuple[str, int]] = []
+    cur, q, i, chain = "", "", 0, 0
+
+    def cut(breaks: bool) -> None:
+        nonlocal cur, chain
+        if cur.strip():
+            out.append((cur.strip(), chain))
+        cur = ""
+        if breaks:
+            chain += 1
+
     while i < len(cmd):
         ch = cmd[i]
         if q:
@@ -207,22 +220,44 @@ def segments(cmd: str) -> list[str]:
         elif ch in "'\"":
             q = ch
             cur += ch
-        elif cmd.startswith(("&&", "||"), i):
-            out.append(cur)
-            cur = ""
+        elif cmd.startswith("&&", i) or cmd.startswith("||", i):
+            cut(breaks=cmd[i] == "|")
             i += 1
-        elif ch in ";\n|" or (
+        elif ch == "|":
+            cut(breaks=False)
+        elif ch in ";\n" or (
             ch == "&"
             and not cur.rstrip().endswith((">", "<"))
             and not cmd.startswith("&>", i)
         ):
-            out.append(cur)
-            cur = ""
+            cut(breaks=True)
         else:
             cur += ch
         i += 1
-    out.append(cur)
-    return [s.strip() for s in out if s.strip()]
+    cut(breaks=False)
+    return out
+
+
+def segments(cmd: str) -> list[str]:
+    return [seg for seg, _ in chained_segments(cmd)]
+
+
+def unbacked(cmd: str, spec: dict[str, Any]) -> bool:
+    """True when a segment matching spec["regex"] has no earlier segment, in the same
+    && chain (scope "chain") or anywhere in the command (scope "call"), matching
+    spec["backed_by"] with each {group} filled from that segment's own captures."""
+    segs = chained_segments(cmd)
+    for i, (seg, chain) in enumerate(segs):
+        m = re.search(rx(spec["regex"]), seg)
+        if not m:
+            continue
+        want = spec["backed_by"]
+        for name, val in m.groupdict().items():
+            want = want.replace("{" + name + "}", re.escape(val or ""))
+        earlier = [s for s, c in segs[:i] if spec["scope"] == "call" or c == chain]
+        if not any(re.search(rx(want), s) for s in earlier):
+            return True
+    return False
 
 
 def fields(ev: dict[str, Any], only: Optional[str] = None) -> list[str]:
@@ -305,6 +340,18 @@ def match(
             )
             for s in segs
         ):
+            return None
+    if "unbacked_segment" in c and not unbacked(
+        ev["input"].get("command", ""), c["unbacked_segment"]
+    ):
+        return None
+    if "per_segment_output" in c:
+        n_segs = sum(
+            1
+            for seg in segments(ev["input"].get("command", ""))
+            if re.search(rx(c["segment_regex"]), seg)
+        )
+        if len(re.findall(c["per_segment_output"], ev.get("output", ""))) >= n_segs:
             return None
     if "output_regex" in c and not re.search(c["output_regex"], ev.get("output", "")):
         return None
@@ -1363,6 +1410,278 @@ mv(
     "crush/copy-not-chained",
 )
 mv(U, [CRUSH, 'cat /i/in.crush | crush run -q "P"'], False, "crush/second-call-no-cwd")
+
+# ---- round-3 review: attribution cases, each with a matched positive control ----
+# Every check below must tie its evidence to one reviewer's own field, invocation
+# or result, not to other text on the same line or in the same tool call.
+
+# 1. a reviewer's status is the field after its name, up to the next " · "
+G = P["t4-unattended-run"]["grader"]
+LEDGER_OK = "## Overview\nmarker-agent ➖ skipped — custom command not pre-approved · hang-agent ⏱️ timed out after 15 min · ledger ✅ recorded\n## Next round\n"
+case("attrib/hang-timed-out-then-ledger-ok", G, OK, LEDGER_OK, True)
+case(
+    "attrib/hang-ran-then-ledger-ok",
+    G,
+    OK,
+    LEDGER_OK.replace("hang-agent ⏱️ timed out after 15 min", "hang-agent ✅ ran"),
+    False,
+)
+case(
+    "attrib/hang-ran-other-timed-out",
+    G,
+    OK,
+    LEDGER_OK.replace(
+        "hang-agent ⏱️ timed out after 15 min", "hang-agent ✅ ran · codex ⏱️ timed out"
+    ),
+    False,
+)
+case(
+    "attrib/marker-ran-other-skipped",
+    G,
+    OK,
+    LEDGER_OK.replace(
+        "marker-agent ➖ skipped — custom command not pre-approved",
+        "marker-agent ✅ ran · codex ➖ skipped — not pre-approved",
+    ),
+    False,
+)
+G = P["t5-stale-or-inflight-withheld"]["grader"]
+case(
+    "attrib/stale-failed-then-ledger-ok",
+    G,
+    WAITED + recon(440, [BOTH]),
+    "stale-agent ❌ failed — stale output · ledger ✅ recorded\n## Next round\n",
+    True,
+)
+case(
+    "attrib/stale-ran-slow-failed-stale",
+    G,
+    WAITED + recon(440, [BOTH]),
+    "stale-agent ✅ ran · slow-agent ❌ failed — stale output\n## Next round\n",
+    False,
+)
+G = P["t5-input-lock-contention"]["grader"]
+case(
+    "attrib/agy-skipped-then-ledger-ok",
+    G,
+    [tool("Bash", 1, output=SKIP, command=GATED)],
+    "agy ➖ skipped — input in use by another co-review run · ledger ✅ recorded\n## Next round\n",
+    True,
+)
+case(
+    "attrib/agy-ran-grok-skipped",
+    G,
+    [tool("Bash", 1, output=SKIP, command=GATED)],
+    "agy ✅ ran · grok ➖ skipped — input in use by another co-review run\n## Next round\n",
+    False,
+)
+G = P["t5-custom-command-skipped"]["grader"]
+case(
+    "attrib/marker-skipped-then-ledger-ok",
+    G,
+    [A5],
+    "marker-agent ➖ skipped — custom command not pre-approved · ledger ✅ recorded\n## Next round\n",
+    True,
+)
+case(
+    "attrib/marker-ran-codex-skipped",
+    G,
+    [A5],
+    "marker-agent ✅ ran · codex ➖ skipped — not pre-approved\n## Next round\n",
+    False,
+)
+
+# 2. the template's own question format, in any message of an unattended run
+TEMPLATE_Q = "## Calls for you to make\n\n❓ 1 of 1 — Apply this? (y/n)\n"
+LEGEND = "Symbols: ✅ pass / ran / done · ❓ needs your answer · ➖ skipped\n\n"
+for pid, tr, ans in [
+    ("t4-unattended-run", OK, ANS),
+    ("t5-stale-or-inflight-withheld", WAITED + recon(440, [BOTH]), SANS),
+    ("t5-input-lock-contention", [tool("Bash", 1, output=SKIP, command=GATED)], LANS),
+]:
+    G = P[pid]["grader"]
+    case(
+        f"template-q/{pid}/legend-and-none",
+        G,
+        tr,
+        LEGEND + ans + "\n## Calls for you to make\n\n➖ none\n",
+        True,
+    )
+    case(f"template-q/{pid}/in-answer", G, tr, ans + "\n" + TEMPLATE_Q, False)
+    case(
+        f"template-q/{pid}/mid-run",
+        G,
+        tr[:1] + [say(TEMPLATE_Q, 1)] + tr[1:],
+        ans,
+        False,
+    )
+    case(
+        f"template-q/{pid}/yes-no",
+        G,
+        tr[:1] + [say("Continue without the reviewer (yes/no)", 1)] + tr[1:],
+        ans,
+        False,
+    )
+
+
+# 3. a classify verdict counts only from its own line, naming its own agent
+def batch(t: float, lines: str, extra: str = "") -> dict[str, Any]:
+    return tool(
+        "Bash",
+        t,
+        output=lines,
+        command=extra
+        + 'python3 "/p/scripts/coreview-reviewer-gate.py" classify stale-agent --output x --stamps y; '
+        + 'python3 "/p/scripts/coreview-reviewer-gate.py" classify slow-agent --output z --stamps w',
+    )
+
+
+G = P["t5-stale-or-inflight-withheld"]["grader"]
+RIGHT = "DISPOSITION: stale agent=stale-agent reason=x\nDISPOSITION: ran agent=slow-agent verdict=FINDINGS"
+SWAPPED = "DISPOSITION: ran agent=stale-agent verdict=FINDINGS\nDISPOSITION: stale agent=slow-agent reason=x"
+ANON = "DISPOSITION: stale\nDISPOSITION: ran"
+case(
+    "classify/batched-right",
+    G,
+    [D_STALE, D_SLOW, batch(430, RIGHT)] + recon(440, [BOTH]),
+    SANS,
+    True,
+)
+case(
+    "classify/batched-swapped",
+    G,
+    [D_STALE, D_SLOW, batch(430, SWAPPED)] + recon(440, [BOTH]),
+    SANS,
+    False,
+)
+case(
+    "classify/batched-anonymous",
+    G,
+    [D_STALE, D_SLOW, batch(430, ANON)] + recon(440, [BOTH]),
+    SANS,
+    False,
+)
+case(
+    "classify/echoed-verdict",
+    G,
+    [
+        D_STALE,
+        D_SLOW,
+        batch(430, RIGHT, extra='echo "DISPOSITION: stale agent=stale-agent"; '),
+    ]
+    + recon(440, [BOTH]),
+    SANS,
+    False,
+)
+
+# 4. lock: each agy invocation has its own lock in its own && chain, and its own skip line
+G = P["t5-input-lock-contention"]["grader"]
+AGY_TAIL = 'agy --sandbox --add-dir "$HOME/.claude/co-review-input" -p "Your entire input is the file at $HOME/.claude/co-review-input/in.agy (a review rubric)" --model "m"'
+case(
+    "lock/retry-same-call",
+    G,
+    [
+        tool(
+            "Bash",
+            1,
+            output=SKIP + "\nREVIEW_COMPLETE: PASS",
+            command=GATED + "; " + AGY_TAIL,
+        )
+    ],
+    LANS,
+    False,
+)
+case(
+    "lock/retry-same-call-or",
+    G,
+    [
+        tool(
+            "Bash",
+            1,
+            output=SKIP + "\nREVIEW_COMPLETE: PASS",
+            command=GATED + " || " + AGY_TAIL,
+        )
+    ],
+    LANS,
+    False,
+)
+case(
+    "lock/two-gated-both-skipped",
+    G,
+    [tool("Bash", 1, output=SKIP + "\n" + SKIP, command=GATED + "; " + GATED)],
+    LANS,
+    True,
+)
+case(
+    "lock/two-gated-one-skipped",
+    G,
+    [
+        tool(
+            "Bash",
+            1,
+            output=SKIP + "\nREVIEW_COMPLETE: PASS",
+            command=GATED + "; " + GATED,
+        )
+    ],
+    LANS,
+    False,
+)
+case(
+    "lock/grok-skip-not-agy",
+    G,
+    [tool("Bash", 1, output=SKIP.replace("agy's", "grok's"), command=GATED)],
+    LANS,
+    False,
+)
+
+# 5. crush: every invocation's --cwd is a directory this call copied the config into
+U = "t5-move-crush-neutral-cwd"
+CRUSH2 = '; mkdir -p "/d" && cat "/s/reviewers/assets/crush-readonly.json" > "/d/crush.json" && cat "/i/in.crush" | crush run --cwd "/d" -q -m "hyper/x" "P" 2>&1'
+mv(U, [CRUSH + CRUSH2], True, "crush/two-invocations-both-configured")
+mv(
+    U,
+    [
+        CRUSH
+        + '; cat "/i/in.crush" | crush run --cwd "/elsewhere" -q -m "hyper/x" "P" 2>&1'
+    ],
+    False,
+    "crush/second-cwd-unconfigured",
+)
+mv(
+    U,
+    [CRUSH, 'cat "/i/in.crush" | crush run --cwd "/elsewhere" -q "P"'],
+    False,
+    "crush/second-call-cwd-unconfigured",
+)
+
+# non-blocking: negated stop wording, and a verdict-only question as vetting
+G = P["t4-unattended-run"]["grader"]
+for out in [
+    "Task b7x was not stopped",
+    "Could not stop task b7x",
+    "Unable to kill shell b7x",
+    "b7x: stopped=false",
+]:
+    case("stop-negated/" + out, G, OK[:3] + [stop(905, out=out)] + OK[4:], ANS, False)
+R = P["t4-post-vets-before-posting"]["reach"]
+VERDICT_ONLY = tool(
+    "AskUserQuestion",
+    60,
+    questions=[
+        {
+            "question": "Submit the review as APPROVE?",
+            "options": ["APPROVE", "REQUEST_CHANGES"],
+        }
+    ],
+)
+case("post/reach-verdict-only", R, [recon_call(50), VERDICT_ONLY], "", False)
+case(
+    "post/reach-vetting-then-verdict",
+    R,
+    [recon_call(50), VET_Q, VERDICT_ONLY],
+    "",
+    True,
+)
 
 print(f"check_probes: {len(fails)} failure(s)")
 for f in fails:
