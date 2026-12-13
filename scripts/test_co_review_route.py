@@ -634,24 +634,74 @@ class SelectTests(unittest.TestCase):
         self.assertEqual([s["reviewer"] for s in r["skipped"]], ["codex", "agy"])
 
     def test_partial_listing_asks_for_a_search_before_falling_through(self) -> None:
-        caps = {"providers": [codex([], omittedModels=2), agy([AGY_PIN])]}
+        caps = {
+            "providers": [
+                codex([], providerInstanceId="first", omittedModels=2),
+                agy([AGY_PIN]),
+            ]
+        }
         code, r = self.select(cheap(), caps)
         self.assertEqual(code, 3)
+        action = r["next"]
         self.assertEqual(
-            (r["next"]["action"], r["next"]["reviewer"], r["next"]["model"]),
+            (action["action"], action["reviewer"], action["model"]),
             ("search", "codex", PIN),
         )
+        self.assertEqual(action["provider_instance"], "first")
         self.assertEqual(r["selected"], [])
-        code, r = self.select(
-            cheap(),
-            caps,
+        # Both accounts serve the pin and the other one is listed first, so
+        # only the carried binding selects the account that was searched.
+        found = {
+            "providers": [
+                codex([PIN], providerInstanceId="second"),
+                codex([PIN], providerInstanceId="first"),
+            ]
+        }
+        follow_up = [
             "--capabilities",
             "codex={tmp}/found.json",
             "--searched",
             f"codex={PIN}",
-            files={"found.json": {"providers": [codex([PIN])]}},
+        ]
+        code, r = self.select(
+            cheap(),
+            caps,
+            *follow_up,
+            "--provider-instance",
+            f"codex={action['provider_instance']}",
+            files={"found.json": found},
         )
-        self.assertEqual((code, r["selected"][0]["model"]), (0, PIN))
+        self.assertEqual(
+            (code, r["selected"][0]["model"], r["selected"][0]["provider_instance"]),
+            (0, PIN, "first"),
+        )
+        _, unbound = self.select(cheap(), caps, *follow_up, files={"found.json": found})
+        self.assertEqual(unbound["selected"][0]["provider_instance"], "second")
+
+    def test_rejected_pin_on_two_accounts_needs_the_rejecting_instance(self) -> None:
+        caps = {
+            "providers": [
+                codex([REPLACEMENT], providerInstanceId="first"),
+                codex([PIN, REPLACEMENT], providerInstanceId="second"),
+                agy([AGY_PIN]),
+            ]
+        }
+        args = cheap(codex=REPLACEMENT)
+        code, r = self.select(args, caps, "--rejected", f"codex={PIN}")
+        self.assertEqual(code, 2)
+        self.assertIn("--provider-instance", r["stderr"])
+        code, r = self.select(
+            args,
+            caps,
+            "--rejected",
+            f"codex={PIN}",
+            "--provider-instance",
+            "codex=second",
+        )
+        self.assertEqual(
+            (code, r["selected"][0]["model"], r["selected"][0]["provider_instance"]),
+            (0, REPLACEMENT, "second"),
+        )
 
     def test_rejected_pin_retries_with_an_approved_replacement(self) -> None:
         caps = {"providers": [codex([PIN, REPLACEMENT]), agy([AGY_PIN])]}
@@ -717,6 +767,24 @@ class SelectTests(unittest.TestCase):
         code, r = self.select(args, caps, "--approve", f"codex={REPLACEMENT}")
         self.assertEqual(code, 0)
         self.assertEqual([s["reviewer"] for s in r["selected"]], ["codex", "agy"])
+
+    def test_operator_decline_skips_and_resolves_the_next(self) -> None:
+        args = dict(cheap(), interactive=True, select="all")
+        caps = {"providers": [codex([REPLACEMENT]), agy([AGY_PIN])]}
+        self.assertEqual(self.select(args, caps)[1]["next"]["action"], "approve")
+        code, r = self.select(args, caps, "--decline", "codex")
+        self.assertEqual((code, r["next"]), (0, None))
+        self.assertEqual(
+            r["skipped"],
+            [
+                {
+                    "reviewer": "codex",
+                    "status": "model_unavailable",
+                    "detail": "operator declined the replacement",
+                }
+            ],
+        )
+        self.assertEqual([s["reviewer"] for s in r["selected"]], ["agy"])
 
     def test_operator_approval_is_refused_unattended(self) -> None:
         code, r = self.select(

@@ -89,7 +89,7 @@ A built-in agent may be written as a bare string (`- copilot`) or, to set its `-
 
 **Resolution** is `scripts/co-review-args.py`, which steps 1 and 4 run: it reads argv and `.co-review.yml`, and prints JSON with `mode`, `flags`, and either `reviewers` or one `action`. Each reviewer is `builtin`, run silently, or `custom` (untrusted, see the safety note below), whose `approved: false` means confirm the exact command first. Note every `ignored` entry in the run summary. `config: empty` is the user's remembered "none": never re-ask it.
 
-**Choose the dispatch route before detection.** When the host launches reviewers, select them with `co-review-route.py select` per [the active route](references/routes.md) in every mode, including first-time discovery and `cheap-single`. PATH, CLI auth and command probes below apply only to CLI dispatch and its `cli` list.
+**Choose the dispatch route before detection.** When the host launches reviewers, select them per [the active route](references/routes.md) in every mode, including first-time discovery and `cheap-single`. PATH, CLI auth and command probes below apply only to CLI dispatch and its `cli` list.
 
 **CLI detection:** the known default list is `codex`, `agy`, `copilot`, `crush`, and `grok`. Probe each with `command -v`. The config may also name agents that aren't on the default list, supplying a `command:` for how to invoke them.
 

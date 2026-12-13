@@ -16,13 +16,15 @@ dispatch, and `skipped` the terminal misses with their status and detail.
 
     search   look up `model` for `reviewer` and call again with that filtered
              listing as --capabilities REVIEWER=, --searched REVIEWER=MODEL,
-             and --provider-instance when the action names one
+             and --provider-instance REVIEWER=ID when the action names one
     approve  interactive only: ask the operator to pick from `eligible`, then
-             call again with --approve REVIEWER=MODEL
+             call again with --approve REVIEWER=MODEL, or --decline REVIEWER
+             to skip it and resolve the next candidate
 
 A launcher rejection with model_unavailable is a fact for the next call:
 --rejected REVIEWER=MODEL with the launcher's choices as --capabilities
-REVIEWER=. A rejected pin retries once with an approved served replacement;
+REVIEWER=, plus --provider-instance REVIEWER=ID naming the instance that
+rejected it. A rejected pin retries once with an approved served replacement;
 a rejected retry, or a rejection with none, is skipped.
 """
 
@@ -182,6 +184,7 @@ def select(args: argparse.Namespace) -> int:
     searched = keyed(args.searched, "--searched")
     instances = keyed(args.provider_instance, "--provider-instance")
     rejected = keyed(args.rejected, "--rejected")
+    declined = set(args.decline or ())
     caps_default, caps = per_reviewer(args.capabilities)
     if args.no_catalog and caps_default:
         raise InputError("--no-catalog takes only per-reviewer --capabilities")
@@ -250,12 +253,16 @@ def select(args: argparse.Namespace) -> int:
             status == "model_unavailable"
             and interactive
             and name not in approvals
+            and name not in declined
             and result.get("eligible")
         ):
             action = {"action": "approve", "eligible": result["eligible"]}
         if action is None:
+            detail = result.get("detail")
+            if status == "model_unavailable" and name in declined:
+                detail = "operator declined the replacement"
             out["skipped"].append(
-                {"reviewer": name, "status": status, "detail": result.get("detail")}
+                {"reviewer": name, "status": status, "detail": detail}
             )
             continue
         action.update(reviewer=name, result=result)
@@ -357,6 +364,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="append",
         metavar="REVIEWER=MODEL",
         help="the operator's replacement choice (interactive runs only)",
+    )
+    s.add_argument(
+        "--decline",
+        action="append",
+        metavar="REVIEWER",
+        help="the operator declined every replacement for REVIEWER",
     )
     s.add_argument(
         "--rejected",

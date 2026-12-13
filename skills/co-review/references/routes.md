@@ -22,7 +22,9 @@ Optional fields are `disabled`, `detail` (the provider's reason) and `partial`
 
 ## Selecting and dispatching reviewers
 
-Save step 4's `co-review-args.py` JSON as `<args>` and the initial listing as
+First-time discovery (`config: absent`) has no `reviewers` yet: probe each known
+agent with `co-review-route.py resolve --route <route> --reviewer <name> --pin "<model>"`
+and the listing flags above. Otherwise save step 4's `co-review-args.py` JSON as `<args>` and the initial listing as
 `<catalog>`. Pass each built-in's pin from its playbook and the actual route name.
 
 ```bash
@@ -41,13 +43,14 @@ Exit 3: take the one `next` action and call again with the new fact.
   when the action names one.
 - `approve` (interactive only): show `requested_model` and `eligible` from its
   `result`. Add `--approve <reviewer>=<model>` only if the operator selects that
-  replacement for this run.
+  replacement for this run, or `--decline <reviewer>` to skip it and go on.
 
 Send the assembled review input, including the diff for `--local`, and request
 a read-only review. Apply the completion rule in SKILL.md step 5. A provider
 rejection before a child starts is a skip. If the launcher rejects a model with
 `model_unavailable`, call again adding `--rejected <reviewer>=<model>` and the
-provider's refreshed choices as `--capabilities <reviewer>=<snapshot>`, and
+provider's refreshed choices as `--capabilities <reviewer>=<snapshot>` with
+`--provider-instance <reviewer>=<instance>` naming the instance that rejected it, and
 dispatch only what was not already dispatched. It retries once with an approved
 served replacement, else skips that reviewer.
 
