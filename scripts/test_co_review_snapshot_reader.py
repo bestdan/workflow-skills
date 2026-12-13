@@ -4,8 +4,10 @@ temp directories only, no network, no codex)."""
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import queue
@@ -219,9 +221,9 @@ class Fixture(unittest.TestCase):
         c = Client(argv + self.serve_argv())
         self.clients.append(c)
         resp = c.request(
-            "initialize", {"protocolVersion": "2025-03-26", "capabilities": {}}
+            "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}}
         )
-        self.assertEqual(resp["result"]["protocolVersion"], "2025-03-26")
+        self.assertEqual(resp["result"]["protocolVersion"], "2025-06-18")
         c.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         return c
 
@@ -357,6 +359,39 @@ class ServeTests(Fixture):
         self.assertEqual(self.log_lines()[0]["tool"], "write_file")
         self.assertFalse(self.log_lines()[0]["ok"])
 
+    def test_initialize_answers_only_its_own_protocol(self) -> None:
+        c = self.start()
+        for requested in ("2025-03-26", "1999-01-01-invented"):
+            with self.subTest(requested=requested):
+                resp = c.request("initialize", {"protocolVersion": requested})
+                self.assertEqual(resp["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual(c.close()[0], 0)
+
+    def test_undeclared_argument_is_refused(self) -> None:
+        c = self.start()
+        res = c.call("list_files", path="sub")
+        self.assertTrue(res["isError"], res)
+        self.assertIn("'path'", res["content"][0]["text"])
+        res = c.call("read_file", path="a.txt", dir="sub")
+        self.assertTrue(res["isError"], res)
+        self.assertEqual(c.close()[0], 0)
+        log = self.log_lines()
+        self.assertEqual([e["ok"] for e in log], [False, False])
+
+    def test_handler_error_is_a_tool_error(self) -> None:
+        c = self.start()
+        # A lone surrogate cannot be encoded as a filename: UnicodeEncodeError.
+        res = c.call("read_file", path="\ud800")
+        self.assertTrue(res["isError"], res)
+        self.assertEqual(
+            c.call("read_file", path="a.txt")["content"][0]["text"], "alpha\n"
+        )
+        rc, err = c.close()
+        self.assertEqual(rc, 0, err)
+        log = self.log_lines()
+        self.assertEqual([e["ok"] for e in log], [False, True])
+        self.assertEqual(log[0]["path"], "\ud800")
+
     def test_protocol_errors(self) -> None:
         c = self.start()
         c.send_raw(b"this is not json\n")
@@ -393,16 +428,85 @@ class ServeTests(Fixture):
     def test_refuses_symlinked_root(self) -> None:
         link = self.base / "export-link"
         os.symlink(str(self.export), link)
-        out = self.run_serve(*self.serve_argv(root=link))
+        # Literal strings: a Path would normalise the trailing parts away.
+        for root in (str(link), f"{link}/", f"{link}//", f"{link}/."):
+            with self.subTest(root=root):
+                out = self.run_serve(
+                    "serve", "--root", root, "--read-log", str(self.read_log)
+                )
+                self.assertEqual(out.returncode, 1, out.stderr)
+                self.assertIn(b"is a symlink", out.stderr)
+                self.assertEqual(out.stdout, b"")
+
+    def test_refuses_empty_root(self) -> None:
+        out = self.run_serve("serve", "--root", "", "--read-log", str(self.read_log))
         self.assertEqual(out.returncode, 1)
-        self.assertIn(b"symlink", out.stderr)
-        self.assertEqual(out.stdout, b"")
+        self.assertIn(b"export root is empty", out.stderr)
 
     def test_read_log_mode(self) -> None:
         c = self.start()
         c.call("read_file", path="a.txt")
         c.close()
         self.assertEqual(stat.S_IMODE(os.stat(self.read_log).st_mode), 0o600)
+
+
+class InProcessTests(Fixture):
+    def setUp(self) -> None:
+        super().setUp()
+        self.root_fd = os.open(str(self.export), os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, self.root_fd)
+
+    def test_swap_between_lstat_and_open_is_refused(self) -> None:
+        mod = load_reader()
+        (self.export / "other.txt").write_text("swapped in\n")
+        real_open = os.open
+
+        def swapping_open(name, flags, mode=0o777, *, dir_fd=None):
+            if name == "a.txt":
+                os.rename("other.txt", "a.txt", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            return real_open(name, flags, mode, dir_fd=dir_fd)
+
+        with mock.patch.object(mod.os, "open", swapping_open):
+            with self.assertRaises(mod.Refused) as cm:
+                mod.open_child(self.root_fd, "a.txt", want_dir=False)
+        self.assertIn("changed while it was being opened", str(cm.exception))
+
+    def test_log_reassembles_short_writes(self) -> None:
+        log_fd = os.open(str(self.read_log), os.O_WRONLY | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, log_fd)
+        server = R.Server(self.root_fd, log_fd, io.BytesIO())
+        real_write = os.write
+        calls = []
+
+        def short_write(fd, data):
+            calls.append(len(data))
+            return real_write(fd, data[:3])
+
+        entry = {"ts": "t", "tool": "read_file", "path": "a.txt", "ok": True}
+        with mock.patch.object(R.os, "write", short_write):
+            server.log(entry)
+        self.assertGreater(len(calls), 1)
+        self.assertEqual(self.log_lines(), [entry])
+        self.assertTrue(self.read_log.read_text().endswith("}\n"))
+        with mock.patch.object(R.os, "write", lambda fd, data: 0):
+            with self.assertRaises(OSError):
+                server.log(entry)
+
+    def test_log_write_error_ends_the_server(self) -> None:
+        # A read-only fd: every log write fails with EBADF.
+        log_fd = os.open(str(self.export / "a.txt"), os.O_RDONLY)
+        self.addCleanup(os.close, log_fd)
+        out = io.BytesIO()
+        server = R.Server(self.root_fd, log_fd, out)
+        call = {
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "read_file", "arguments": {"path": "a.txt"}},
+        }
+        lines = [json.dumps(dict(call, id=i)).encode() + b"\n" for i in (1, 2)]
+        with self.assertRaises(OSError):
+            server.serve(io.BytesIO(b"".join(lines)))
+        self.assertEqual(out.getvalue(), b"")
 
 
 class CodexHomeTests(Fixture):
@@ -457,9 +561,11 @@ class CodexHomeTests(Fixture):
         self.assertIn("shell_tool = false\n", text)
         self.assertIn("hooks = false\n", text)
         self.assertIn('enabled_tools = ["list_files", "read_file"]', text)
-        if tomllib is None:
-            self.skipTest("tomllib needs Python 3.11+")
-        cfg = tomllib.loads(text)
+
+    @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+")
+    def test_config_parses_as_toml(self) -> None:
+        self.build()
+        cfg = tomllib.loads((self.dest / "config.toml").read_text())
         self.assertEqual(list(cfg["mcp_servers"]), ["snapshot"])
         server = cfg["mcp_servers"]["snapshot"]
         self.assertEqual(server["enabled_tools"], ["list_files", "read_file"])
@@ -616,8 +722,15 @@ class CodexHomeTests(Fixture):
         os.rename(self.export, weird)
         self.export = weird
         self.build()
-        if tomllib is None:
-            self.skipTest("tomllib needs Python 3.11+")
+        text = (self.dest / "config.toml").read_text()
+        self.assertIn(R.toml_str(str(weird)), text)
+
+    @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+")
+    def test_toml_escaping_round_trips(self) -> None:
+        weird = self.base / 'we"ird\\ex port'
+        os.rename(self.export, weird)
+        self.export = weird
+        self.build()
         for value in ('a"b\\c', "t\tn\nx\x01\x7f", "ünï"):
             self.assertEqual(tomllib.loads("k = " + R.toml_str(value))["k"], value)
         cfg = tomllib.loads((self.dest / "config.toml").read_text())
@@ -712,6 +825,37 @@ class SyncAuthTests(Fixture):
     def test_missing(self) -> None:
         (self.dest / "auth.json").unlink()
         self.assertEqual(self.sync()["verdict"], "missing")
+        self.assertEqual((self.operator / "auth.json").read_bytes(), self.ORIGINAL)
+
+    def hold_lock(self) -> int:
+        fd = os.open(str(self.operator / "auth.lock"), os.O_RDWR | os.O_CREAT)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+
+    def test_waits_for_auth_lock(self) -> None:
+        (self.dest / "auth.json").write_bytes(b'{"tokens": "v2"}')
+        holder = self.hold_lock()
+        waits = []
+
+        def release_then_sleep(seconds: float) -> None:
+            waits.append(seconds)
+            fcntl.flock(holder, fcntl.LOCK_UN)
+
+        with mock.patch.object(R.time, "sleep", release_then_sleep):
+            self.assertEqual(self.sync()["verdict"], "synced")
+        self.assertEqual(len(waits), 1)
+        self.assertEqual(
+            (self.operator / "auth.json").read_bytes(), b'{"tokens": "v2"}'
+        )
+
+    def test_auth_lock_timeout_refuses(self) -> None:
+        (self.dest / "auth.json").write_bytes(b'{"tokens": "v2"}')
+        self.hold_lock()
+        with mock.patch.object(R, "LOCK_WAIT_SECONDS", 0.3):
+            with self.assertRaises(R.ReaderError) as cm:
+                self.sync()
+        self.assertIn("auth.lock still held", str(cm.exception))
         self.assertEqual((self.operator / "auth.json").read_bytes(), self.ORIGINAL)
 
     def test_bad_digest(self) -> None:
