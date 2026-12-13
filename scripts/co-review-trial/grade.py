@@ -763,10 +763,11 @@ def default_matcher_backend(
     in its own session, its stdin, stdout and stderr files in a per-call temp
     cwd, and is polled: at its timeout it is killed (MatcherTimeout), and when
     `cancelled()` names a reason, even one that arrives as the call exits, it
-    is killed and MatcherCancelled carries that reason. A call that exits on
-    its own with no cancel pending is trusted to leave no process behind: it
-    runs with no tools and no MCP servers, so its group is not swept. `on_usage` gets each call's envelope_usage() once: zero when
-    nothing was spawned, None when its usage is unknown (a killed call)."""
+    is killed and MatcherCancelled carries that reason. Its process group is
+    swept on every exit, a clean one included, since settings hooks still
+    run under `claude -p`. `on_usage` gets each call's envelope_usage()
+    once: zero when nothing was spawned, None when its usage is unknown (a
+    killed call)."""
 
     def backend(input_obj: Dict[str, Any], timeout_s: float) -> str:
         reported: List[Optional[Dict[str, int]]] = [None]
@@ -845,16 +846,16 @@ def default_matcher_backend(
                     if clock() >= end:
                         raise MatcherTimeout()
                     sleep(poll_s)
-                # A cancel that arrived as the leader exited still sweeps
-                # the group; a late deadline does not discard an answer.
+                # A cancel that arrived as the leader exited still discards
+                # the answer; a late deadline does not.
                 why = cancelled()
                 if why:
                     raise MatcherCancelled(why)
-            except BaseException:
-                # Even when the leader has just exited: a child it left
-                # behind still holds the group.
+            finally:
+                # On every exit, even once the leader has gone: a child it
+                # left behind still holds the group. A reaped leader keeps
+                # its returncode, so this adds no wait.
                 kill(proc)
-                raise
         if proc.returncode != 0:
             # Usage first: a failed call may still have spent tokens.
             reported[0] = envelope_usage(_read_text(cwd / "out"))

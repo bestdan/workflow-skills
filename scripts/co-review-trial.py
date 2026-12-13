@@ -175,8 +175,9 @@ working directory, an environment or a remote URL from its caller.
   missing or invalid, 2 on error; a failed append, or an appendix.json
   that cannot be written, is exit 2 with the full line plus "error". An
   exit 2 after grading ran is final: its rows may already be in R, so the
-  caller (#1768's `submit` and `appendix`) must never re-run `grade` for
-  that run, which would append a second set under a new grading_id. On
+  caller (the `submit` and `appendix` subcommands) must never re-run
+  `grade` for that run, which would append a second set under a new
+  grading_id. On
   exit 0 the grading's content is purged at once (`purge`, below) and
   "purge" is {"capture": "purged"|"absent"|"shared",
   "packets": "purged"|"absent"} or {"error"}: "shared" means another

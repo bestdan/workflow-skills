@@ -1553,7 +1553,8 @@ class DefaultMatcher(unittest.TestCase):
 
     def kill(self, proc):
         self.kills.append(proc)
-        proc.returncode = -9
+        if proc.returncode is None:  # a reaped leader keeps its code
+            proc.returncode = -9
 
     def advance(self, s):
         self.now[0] += s
@@ -1603,7 +1604,7 @@ class DefaultMatcher(unittest.TestCase):
         self.assertEqual(json.loads(self.inputs[0]), {"a": [], "b": []})
         self.assertTrue(kw["start_new_session"])
         self.assertEqual(self.now[0], 100.75)  # polled to exit, within 5s
-        self.assertEqual(self.kills, [])
+        self.assertEqual(len(self.kills), 1)  # the group is swept anyway
         self.assertFalse(Path(kw["cwd"]).exists())
 
     def test_the_schema_checked_answer_wins_over_the_result_text(self):
@@ -1792,6 +1793,32 @@ class DefaultMatcher(unittest.TestCase):
             with self.assertRaises(grade.MatcherCancelled):
                 backend({"a": [], "b": []}, 30.0)
             self.assertLess(time.monotonic() - start, 5.0)
+            kid = int(pids.read_text())
+            deadline = time.monotonic() + 2.0
+            while pid_alive(kid) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertFalse(pid_alive(kid))
+
+    def test_a_clean_exit_still_sweeps_what_the_call_left_behind(self):
+        """A stand-in that answers and exits, leaving a grandchild asleep in
+        its group: the answer is kept and the grandchild is killed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pids = Path(tmp) / "pids"
+            out = json.dumps({"type": "result", "is_error": False, "result": "OK"})
+            script = (
+                "import subprocess, sys\n"
+                "kid = subprocess.Popen([sys.executable, '-c',"
+                " 'import time; time.sleep(60)'])\n"
+                f"open({str(pids)!r}, 'w').write(str(kid.pid))\n"
+                f"sys.stdout.write({out!r})\n"
+            )
+            backend = grade.default_matcher_backend(
+                "m-1",
+                self.digest,
+                command=lambda _m, _p: [sys.executable, "-c", script],
+                poll_s=0.01,
+            )
+            self.assertEqual(backend({"a": [], "b": []}, 30.0), "OK")
             kid = int(pids.read_text())
             deadline = time.monotonic() + 2.0
             while pid_alive(kid) and time.monotonic() < deadline:
