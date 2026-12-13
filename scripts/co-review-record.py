@@ -16,7 +16,7 @@ contents — that silence is the firewall.
 
 Usage:
   uv run scripts/co-review-record.py --run <meta.json> --findings <recon.json> \
-    --mapping <map.json> [--ledger <path>]
+    --mapping <map.json> [--ledger <path>] [--check]
 
 Exit 0 on a full write or a duplicate run_id; exit 1 on invalid input or a
 failed write, having written nothing; exit 3 when the run was written but one or
@@ -24,6 +24,8 @@ more findings were rejected. A finding is rejected, and only that finding
 dropped, when a source label is not a string or not in the mapping; the first
 such label of each rejected finding is reported on stderr as
 "findings[<i>]: source <label> is not in the mapping, finding not recorded".
+With --check, exit 0 on valid inputs or 3 on rejected findings without
+opening the ledger. Invalid input still exits 1.
 Every other validation failure stays all-or-nothing, including a mapping
 `context` outside "diff", "repo" or null and a malformed readiness field
 (`ready_at`, `ready_disposition`, `prereqs_ready_at`) or timing field
@@ -294,6 +296,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--findings", required=True)
     ap.add_argument("--mapping", required=True)
     ap.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
+    ap.add_argument(
+        "--check",
+        action="store_true",
+        help="validate inputs without opening the ledger",
+    )
     args = ap.parse_args(argv)
     try:
         run = validate_run(load_json(args.run, "run"))
@@ -304,21 +311,25 @@ def main(argv: list[str] | None = None) -> int:
     except InputError as exc:
         print(f"co-review-record: {exc}", file=sys.stderr)
         return 1
-    try:
-        written = append(args.ledger, run, records)
-    except OSError as exc:
-        print(f"co-review-record: cannot write {args.ledger}: {exc}", file=sys.stderr)
-        return 1
-    if not written:
-        print("RECORDED: duplicate, skipped")
-    else:
-        print(
-            f"RECORDED: {len(records)} findings, "
-            f"{len(run.get('reviewers', []))} reviewers"
-        )
+    written = False
+    if not args.check:
+        try:
+            written = append(args.ledger, run, records)
+        except OSError as exc:
+            print(
+                f"co-review-record: cannot write {args.ledger}: {exc}", file=sys.stderr
+            )
+            return 1
+        if not written:
+            print("RECORDED: duplicate, skipped")
+        else:
+            print(
+                f"RECORDED: {len(records)} findings, "
+                f"{len(run.get('reviewers', []))} reviewers"
+            )
     for line in rejections:
         print(f"co-review-record: {line}", file=sys.stderr)
-    return 3 if written and rejections else 0
+    return 3 if rejections and (args.check or written) else 0
 
 
 if __name__ == "__main__":

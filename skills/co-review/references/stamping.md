@@ -95,56 +95,54 @@ the record and keeps it in the same comment as a hidden block after the
 summary line. A commit status cannot carry it, because its description holds
 only 140 characters.
 
-Write the file with the Write tool under
-`$HOME/.claude/co-review-input/record/<run_id>.evidence.json`, beside the
-recording files, and fill it from this round's final state, after the fixes
-and the user's answers:
+After fixes and user answers, save the final findings array as
+`$HOME/.claude/co-review-input/record/<run_id>.final-findings.json`. Update the
+step 9 roll-up entries to their actual dispositions and include each
+reconciler verdict. Save only `verdict`, `disposition` and `decoration`.
+For example, a deferred medium finding looks like this.
 
 ```json
-{
-  "head": "<headRefOid>",
-  "unresolved_findings": 0,
-  "verification_open": 0,
-  "post_release": 1,
-  "consult_calls": [{ "confidence": 85, "kind": "technical" }],
-  "next_round": "no further round"
-}
+[{
+  "verdict": "medium",
+  "disposition": "deferred",
+  "decoration": "non-blocking"
+}]
 ```
 
-- `head` is step 3's `headRefOid`, the same sha as `--head`; the script
-  refuses a mismatch.
-- `unresolved_findings` counts every high or medium finding not applied by
-  the end of the round: a deferred judgment call, an open question, an item the
-  user declined. Skipped verdicts (wrong, not-applicable, out-of-scope) are not
-  unresolved.
-- `verification_open` counts `pre-merge` verification items left for the
-  user, not yet run, or run and inconclusive. The lander holds the PR on any.
-- `post_release` counts `post-release` items: checks that can run only once
-  the change is merged, released and installed. The lander never holds on
-  them, since they cannot close before the merge it would be waiting on; it
-  names the count in its would-land verdict instead (a held verdict lists only
-  its hold reasons). The example shows a round with one;
-  omit the key when there are none.
-- `consult_calls` has one entry per medium call settled or left provisional
-  without the owner: each item step 9's consult decided without asking, and
-  each stack-reaching call left provisional under `--non-interactive`. For a
-  consult decision, `confidence` is the integer percent it reported (a
-  low-stakes call decided without a consultant is `100`), and `kind` is
-  `technical`, or `preference` for a call that came down to taste. A
-  provisional stack call has `kind: stack` and `confidence: 0`, since no
-  consultant decided it. The lander holds the PR on that kind and never
-  reads its confidence.
-- `next_round` is step 12's recommendation, `another round` or
-  `no further round`.
-- `generated_omitted` is the `omitted` array from step 5's reviewer diff,
-  copied unchanged: one entry per generated file the reviewers saw only as a
-  stub, with its `path`, `additions`, `deletions`, the `sha256` of the section
-  withheld and its head `blob`. It ties the round to the exact bytes no
-  reviewer read ([`generated-files.md`](generated-files.md)). Omit the key when
-  nothing was omitted.
-- `carried_from` is never written by hand. `co-review-carry.py` adds it, with
-  the reviewed head, when it moves the record to the round's fix commit; a
-  record without it describes a head that was reviewed.
+- Verdicts are `high`, `medium`, `wrong`, `not-applicable` and `out-of-scope`.
+- Dispositions are `fixed` (actually applied), `deferred`, `posted` and
+  `dropped`. Every high or medium finding outside `fixed` counts as
+  unresolved, including a declined finding marked `dropped`.
+- Decorations are `blocking`, `non-blocking` and `if-minor`.
+
+Save consult calls in `<run_id>.consult-calls.json` in the same directory.
+Use `[]` when there are none. Include each medium call settled or left
+provisional without the owner. Each entry has `confidence` (integer percent,
+or `100` for a low-stakes call decided without a consultant) and `kind`
+(`technical` or `preference`). For provisional stack decisions use
+`{"confidence": 0, "kind": "stack"}`. The lander holds on stack decisions.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-evidence.py" build \
+  --head <headRefOid> --findings <final-findings.json> --consult-calls <consult-calls.json> \
+  --verification-open <n> --next-round "<recommendation>" --out <evidence.json> \
+  [--post-release <n>] [--reviewer-diff <reviewer-diff.json>]
+```
+
+- Use the reviewed head and the same SHA for the stamp.
+- Count pre-merge checks left for the user, still unrun, or inconclusive in
+  `--verification-open`. Provide `0` when all are closed.
+- Pass step 12's `another round` or `no further round` recommendation.
+- Pass `--post-release` for checks that need a release. The lander reports
+  the count without holding the PR.
+- When step 5 succeeds, save the JSON it printed to stdout as
+  `<run_id>.reviewer-diff.json` beside the other inputs and pass it with
+  `--reviewer-diff`. The builder copies its `omitted` array when nonempty.
+  Step 5's `--out` file holds the diff text ([`generated-files.md`](generated-files.md)).
+- Set `--out` to
+  `$HOME/.claude/co-review-input/record/<run_id>.evidence.json`. Use this file
+  with `--evidence` only after the builder exits 0. A failed build leaves any
+  previous file intact. Only the carry script adds `carried_from`.
 
 A run that never reaches the end of step 12 leaves the step-8 stamp, which
 carries no record, so the lander reads "no evidence" and holds the PR. That is

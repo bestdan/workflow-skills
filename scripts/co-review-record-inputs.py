@@ -1,0 +1,660 @@
+#!/usr/bin/env python3
+"""Build co-review-record.py's three input files from saved run decisions.
+
+The agent used to write <run_id>.run.json, .findings.json and .mapping.json by
+hand, and the recorder rejected what the prose led it to write (#1904). This
+script builds them instead. Each subcommand saves one explicit decision for
+one run, and `build` turns the saved decisions into the three files.
+
+Usage:
+  co-review-record-inputs.py mint
+  co-review-record-inputs.py init --run-id <id> --repo <owner/name> \
+      --head-sha <sha> --reconciler-model <m> \
+      (--pr <n> --metadata <gh-pr-view.json> | --local --base-sha <sha> --diff-lines <n>) \
+      [--post] [--non-interactive] [--invoked-at <epoch>]
+  co-review-record-inputs.py reviewer --run-id <id> --name <reviewer> \
+      [--disposition ran|skipped|timed-out|failed] [--reason <r>] [--model <m>] \
+      [--command <tail>] [--duration-s <s> | --stamps <file>] [--route <r>] \
+      [--requested-model <m>] [--ready-at <epoch>] \
+      [--ready-disposition ran|failed|timed-out] [--replace]
+  co-review-record-inputs.py label --run-id <id> --label "Reviewer A" \
+      (--reviewer <name> | --human) [--context diff|repo|null]
+  co-review-record-inputs.py findings --run-id <id> --findings <reconciler.json> [--replace]
+  co-review-record-inputs.py timing --run-id <id> [--prereqs-ready-at <epoch>] \
+      [--reconciled-at <epoch>] [--replace]
+  co-review-record-inputs.py build --run-id <id> --head-sha <sha>
+
+Every subcommand takes --dir (default ~/.claude/co-review-input/record).
+
+What it derives, and from what. The run's identity is pinned once, by `init`:
+`ts` comes from the run id, `pr`, `base_sha`, `head_sha` and `diff_lines` from
+step 3's saved `gh pr view` JSON (`--metadata`), and `co_review_version` from
+the plugin's own manifest. --head-sha must equal the metadata's headRefOid, and
+`build` takes it again and refuses a head other than the pinned one, so the
+files never describe a head the run did not review. Nothing is filled in by
+guessing: a reviewer's model, reason and timing are what the caller passes, and
+an unmeasured duration is null.
+
+Blinding. The reconciler sees only neutral labels. The label -> identity
+mapping is saved apart from the reconciler's array, and `findings` refuses an
+array whose sources are anything but "Reviewer <letters>" labels, since a
+reviewer's name there means the grade was not blind. `label` refuses to point
+one label at two identities.
+
+Saved state lives in <dir>/<run_id>.inputs/ and is written under a per-run
+lock, by atomic replace. Re-running a subcommand with the same values is a
+no-op, so a resumed run recovers the same inputs. A different value for a saved
+decision is refused (exit 1) unless --replace is given, so a resume never
+silently loses one; the pinned identity and labels cannot be replaced at all.
+Nothing outside this run's own paths is read or written.
+
+`build` checks completeness before it writes: every finding source must be in
+the mapping, and every agent the mapping names must have a `ran` reviewer
+entry. It then validates the result with co-review-record.py's own validator
+and writes the three files beside the state. It never opens the ledger:
+recording stays co-review-record.py's job.
+
+Exit 0 on success, 1 on invalid input, a conflict or a mismatched head (with
+nothing written), 2 on a usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import copy
+import datetime as dt
+import fcntl
+import importlib.util
+import json
+import math
+import os
+import re
+import secrets
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Iterator
+
+SCRIPTS = Path(__file__).resolve().parent
+PLUGIN_ROOT = SCRIPTS.parent
+DEFAULT_DIR = Path.home() / ".claude" / "co-review-input" / "record"
+
+# Loaded by path: the filename has a hyphen. The recorder's validator is the
+# one `build` checks against, so the files cannot pass here and fail there.
+_SPEC = importlib.util.spec_from_file_location(
+    "co_review_record", SCRIPTS / "co-review-record.py"
+)
+assert _SPEC is not None and _SPEC.loader is not None
+_record = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_record)
+
+RUN_ID_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})Z-[0-9a-f]{4}$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+LABEL_RE = re.compile(r"^Reviewer [A-Z]{1,2}$")
+DISPOSITIONS = ("ran", "skipped", "timed-out", "failed")
+TIMING_FIELDS = ("invoked_at", "prereqs_ready_at", "reconciled_at")
+
+
+class InputError(Exception):
+    pass
+
+
+# --- state -----------------------------------------------------------------
+
+
+def state_dir(base: Path, run_id: str) -> Path:
+    return base / f"{run_id}.inputs"
+
+
+def read_json(path: Path, default: Any = None) -> Any:
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return default
+    except (OSError, json.JSONDecodeError) as exc:
+        raise InputError(f"cannot read {path}: {exc}") from exc
+
+
+def write_json(path: Path, value: Any) -> None:
+    """Replace path atomically, so an interrupted write leaves the old file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(value, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+@contextlib.contextmanager
+def locked(base: Path, run_id: str) -> Iterator[Path]:
+    """Hold this run's lock: parallel reviewers may record at once."""
+    sdir = state_dir(base, run_id)
+    sdir.mkdir(parents=True, exist_ok=True)
+    with (sdir / ".lock").open("a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield sdir
+
+
+def merge(
+    target: dict, updates: dict, where: str, replace: bool, fillable: tuple = ()
+) -> bool:
+    """Set each update on target; refuse to change a saved value unless replace.
+
+    A key in fillable may replace a saved null: that null records a measurement
+    not yet taken, not a decision. Returns whether anything changed, so a
+    repeated call writes nothing.
+    """
+    for key, value in updates.items():
+        filling = key in fillable and target.get(key) is None
+        if key in target and target[key] != value and not (replace or filling):
+            raise InputError(
+                f"{where}: {key} is already saved as {target[key]!r}, not "
+                f"{value!r}; pass --replace to change a saved decision"
+            )
+    changed = any(target.get(k, object()) != v for k, v in updates.items())
+    target.update(updates)
+    return changed
+
+
+def load_meta(sdir: Path, run_id: str) -> dict:
+    meta = read_json(sdir / "meta.json")
+    if meta is None:
+        raise InputError(f"run {run_id} has no saved identity; run `init` first")
+    return meta
+
+
+# --- argument checks -------------------------------------------------------
+
+
+def run_id_ts(run_id: str) -> str:
+    m = RUN_ID_RE.match(run_id)
+    if not m:
+        raise InputError(
+            f"run id {run_id!r} must look like 2026-07-14T15-02-11Z-a3f9 "
+            "(use the `mint` subcommand)"
+        )
+    return f"{m.group(1)}T{m.group(2)}:{m.group(3)}:{m.group(4)}Z"
+
+
+def full_sha(value: Any, what: str) -> str:
+    if not isinstance(value, str) or not SHA_RE.match(value):
+        raise InputError(f"{what} must be a full 40-character lowercase hex sha")
+    return value
+
+
+def epoch(value: str) -> float | int:
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not epoch seconds: {value!r}") from exc
+    if not math.isfinite(number) or number < 0:
+        raise argparse.ArgumentTypeError(f"not epoch seconds: {value!r}")
+    return int(number) if number.is_integer() else number
+
+
+def stamps_duration(path: str) -> float | int | None:
+    """Last stamp minus first, or None when the file has fewer than two."""
+    try:
+        lines = [ln.strip() for ln in Path(path).read_text().splitlines()]
+    except OSError as exc:
+        raise InputError(f"--stamps: cannot read {path}: {exc}") from exc
+    values = [ln for ln in lines if ln]
+    if len(values) < 2:
+        return None
+    try:
+        first, last = float(values[0]), float(values[-1])
+    except ValueError as exc:
+        raise InputError(f"--stamps: {path} holds a non-numeric stamp") from exc
+    if last < first:
+        raise InputError(f"--stamps: {path} ends before it starts")
+    duration = last - first
+    return int(duration) if duration.is_integer() else duration
+
+
+def plugin_version(root: Path) -> str:
+    manifest = read_json(root / ".claude-plugin" / "plugin.json")
+    version = manifest.get("version") if isinstance(manifest, dict) else None
+    if not isinstance(version, str) or not version:
+        raise InputError(f"no version in {root}/.claude-plugin/plugin.json")
+    return version
+
+
+# --- subcommands -----------------------------------------------------------
+
+
+def cmd_mint(args: argparse.Namespace) -> str:
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
+    return f"{now}-{secrets.token_hex(2)}"
+
+
+def pinned_identity(args: argparse.Namespace) -> dict:
+    ts = run_id_ts(args.run_id)
+    head = full_sha(args.head_sha, "--head-sha")
+    if args.local:
+        if args.pr is not None or args.metadata or args.post:
+            raise InputError("--local takes no --pr, --metadata or --post")
+        if args.base_sha is None or args.diff_lines is None:
+            raise InputError("--local needs --base-sha and --diff-lines")
+        base, pr, diff_lines = (
+            full_sha(args.base_sha, "--base-sha"),
+            None,
+            args.diff_lines,
+        )
+    else:
+        if args.pr is None or not args.metadata:
+            raise InputError("a PR run needs --pr and --metadata (step 3's gh pr view)")
+        if args.base_sha is not None or args.diff_lines is not None:
+            raise InputError(
+                "a PR run reads base_sha and diff_lines from --metadata, not flags"
+            )
+        meta = read_json(Path(args.metadata))
+        if not isinstance(meta, dict):
+            raise InputError(f"--metadata: {args.metadata} is not a JSON object")
+        pinned = full_sha(meta.get("headRefOid"), "--metadata headRefOid")
+        if pinned != head:
+            raise InputError(
+                f"mismatched head: the pinned review is at {pinned}, not {head}"
+            )
+        # `number` is optional: step 3's field list does not ask for it today.
+        # The headRefOid match above is what binds the metadata to this run.
+        if "number" in meta and meta["number"] != args.pr:
+            raise InputError(f"--metadata is PR {meta['number']!r}, not --pr {args.pr}")
+        base = full_sha(meta.get("baseRefOid"), "--metadata baseRefOid")
+        sizes = [meta.get("additions"), meta.get("deletions")]
+        if not all(
+            isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in sizes
+        ):
+            raise InputError("--metadata needs non-negative additions and deletions")
+        pr, diff_lines = args.pr, int(sizes[0]) + int(sizes[1])  # type: ignore[arg-type]
+    return {
+        "run_id": args.run_id,
+        "ts": ts,
+        "repo": args.repo,
+        "pr": pr,
+        "base_sha": base,
+        "head_sha": head,
+        "mode": {
+            "local": bool(args.local),
+            "post": bool(args.post),
+            "non_interactive": bool(args.non_interactive),
+        },
+        "diff_lines": diff_lines,
+        "co_review_version": plugin_version(Path(args.plugin_root)),
+        "reconciler_model": args.reconciler_model,
+    }
+
+
+def cmd_init(args: argparse.Namespace) -> str:
+    if not re.match(r"^[^/\s]+/[^/\s]+$", args.repo):
+        raise InputError("--repo must be <owner>/<name>")
+    if args.diff_lines is not None and args.diff_lines < 0:
+        raise InputError("--diff-lines must be non-negative")
+    identity = pinned_identity(args)
+    with locked(args.dir, args.run_id) as sdir:
+        saved = read_json(sdir / "meta.json")
+        if saved is None:
+            saved = {**identity, "reviewers": [], "timing": {}}
+            if args.invoked_at is not None:
+                saved["timing"]["invoked_at"] = args.invoked_at
+            write_json(sdir / "meta.json", saved)
+            return f"INPUTS: initialised {args.run_id}"
+        if saved.get("head_sha") != identity["head_sha"]:
+            raise InputError(
+                f"mismatched head: run {args.run_id} is pinned to "
+                f"{saved.get('head_sha')}, not {identity['head_sha']}"
+            )
+        # The plugin may update between sessions; the run keeps the version
+        # it started under.
+        for key, value in identity.items():
+            if key != "co_review_version" and saved.get(key) != value:
+                raise InputError(
+                    f"run {args.run_id} is pinned with {key}={saved.get(key)!r}, "
+                    f"not {value!r}; a different review needs a new run id"
+                )
+        changed = False
+        if args.invoked_at is not None:
+            changed = merge(
+                saved["timing"],
+                {"invoked_at": args.invoked_at},
+                "timing",
+                replace=False,
+            )
+        if changed:
+            write_json(sdir / "meta.json", saved)
+        return f"INPUTS: resumed {args.run_id}"
+
+
+def reviewer_updates(args: argparse.Namespace) -> dict:
+    updates: dict = {}
+    if args.disposition is not None:
+        updates["disposition"] = args.disposition
+    for flag in (
+        "reason",
+        "model",
+        "command",
+        "route",
+        "requested_model",
+        "ready_at",
+        "ready_disposition",
+    ):
+        value = getattr(args, flag)
+        if value is not None:
+            updates[flag] = value
+    if args.stamps is not None:
+        updates["duration_s"] = stamps_duration(args.stamps)
+    elif args.duration_s is not None:
+        updates["duration_s"] = args.duration_s
+    return updates
+
+
+def check_reviewer(entry: dict, name: str) -> None:
+    disposition = entry.get("disposition")
+    if disposition is None:
+        raise InputError(f"reviewer {name}: the first record needs --disposition")
+    if disposition in ("skipped", "failed") and not entry.get("reason"):
+        raise InputError(f"reviewer {name}: a {disposition} reviewer needs --reason")
+    if disposition == "skipped":
+        if entry.get("duration_s") is not None:
+            raise InputError(
+                f"reviewer {name}: a skipped reviewer was never dispatched, "
+                "so it has no duration"
+            )
+        if entry.get("ready_at") is not None or entry.get("ready_disposition"):
+            raise InputError(f"reviewer {name}: a skipped reviewer has no readiness")
+
+
+def cmd_reviewer(args: argparse.Namespace) -> str:
+    name = _record.canonical_reviewer(args.name)
+    updates = reviewer_updates(args)
+    with locked(args.dir, args.run_id) as sdir:
+        meta = load_meta(sdir, args.run_id)
+        entry = next((r for r in meta["reviewers"] if r["name"] == name), None)
+        fresh = entry is None
+        candidate = copy.deepcopy(entry) if entry else {"name": name}
+        # A killed reviewer's stamp file can gain its closing stamp after a
+        # first record saved duration_s as null (recording.md), so the
+        # measurement may fill that null.
+        changed = merge(
+            candidate,
+            updates,
+            f"reviewer {name}",
+            args.replace,
+            fillable=("duration_s",),
+        )
+        if candidate.get("disposition") == "skipped":
+            candidate.setdefault("duration_s", None)
+        check_reviewer(candidate, name)
+        if fresh:
+            meta["reviewers"].append(candidate)
+        elif changed:
+            meta["reviewers"] = [
+                candidate if r["name"] == name else r for r in meta["reviewers"]
+            ]
+        if fresh or changed:
+            write_json(sdir / "meta.json", meta)
+        verb = "saved" if fresh or changed else "unchanged"
+        return f"INPUTS: reviewer {name} {verb}"
+
+
+def cmd_label(args: argparse.Namespace) -> str:
+    if not LABEL_RE.match(args.label):
+        raise InputError(
+            f"label {args.label!r} must be a neutral 'Reviewer <A-Z>' label"
+        )
+    if args.human:
+        identity: dict = {"kind": "human"}
+    else:
+        identity = {"name": _record.canonical_reviewer(args.reviewer), "kind": "agent"}
+    if args.context is not None:
+        identity["context"] = None if args.context == "null" else args.context
+    with locked(args.dir, args.run_id) as sdir:
+        load_meta(sdir, args.run_id)
+        mapping = read_json(sdir / "mapping.json", {})
+        saved = mapping.get(args.label)
+        if saved is not None and saved != identity:
+            raise InputError(
+                f"ambiguous mapping: {args.label} already stands for "
+                f"{describe(saved)}, not {describe(identity)}"
+            )
+        if saved is None:
+            mapping[args.label] = identity
+            write_json(sdir / "mapping.json", mapping)
+            return f"INPUTS: {args.label} saved"
+        return f"INPUTS: {args.label} unchanged"
+
+
+def describe(identity: dict) -> str:
+    who = identity.get("name") if identity.get("kind") == "agent" else "a human"
+    if "context" in identity:
+        return f"{who} (context {identity['context']!r})"
+    return str(who)
+
+
+def check_blind(findings: Any) -> None:
+    if not isinstance(findings, list):
+        raise InputError("findings: expected the reconciler's JSON array")
+    for i, finding in enumerate(findings):
+        if not isinstance(finding, dict):
+            raise InputError(f"findings[{i}]: expected an object")
+        sources = finding.get("sources")
+        if not isinstance(sources, list) or not sources:
+            raise InputError(f"findings[{i}]: sources must be a non-empty list")
+        for source in sources:
+            if not isinstance(source, str) or not LABEL_RE.match(source):
+                raise InputError(
+                    f"findings[{i}]: source {source!r} is not a neutral label; "
+                    "the reconciler must grade labels only"
+                )
+
+
+def cmd_findings(args: argparse.Namespace) -> str:
+    findings = read_json(Path(args.findings))
+    if findings is None:
+        raise InputError(f"--findings: {args.findings} does not exist")
+    check_blind(findings)
+    with locked(args.dir, args.run_id) as sdir:
+        load_meta(sdir, args.run_id)
+        saved = read_json(sdir / "findings.json")
+        if saved is not None and saved != findings and not args.replace:
+            raise InputError(
+                "findings: a different reconciler array is already saved for "
+                f"{args.run_id}; pass --replace to change it"
+            )
+        if saved != findings:
+            write_json(sdir / "findings.json", findings)
+            return f"INPUTS: {len(findings)} findings saved"
+        return f"INPUTS: {len(findings)} findings unchanged"
+
+
+def cmd_timing(args: argparse.Namespace) -> str:
+    updates = {
+        k: getattr(args, k) for k in TIMING_FIELDS if getattr(args, k) is not None
+    }
+    if not updates:
+        raise InputError(
+            "timing: pass at least one of "
+            + ", ".join(f"--{k.replace('_', '-')}" for k in TIMING_FIELDS)
+        )
+    with locked(args.dir, args.run_id) as sdir:
+        meta = load_meta(sdir, args.run_id)
+        if merge(meta["timing"], updates, "timing", args.replace):
+            write_json(sdir / "meta.json", meta)
+            return "INPUTS: timing saved"
+        return "INPUTS: timing unchanged"
+
+
+def assemble(meta: dict, mapping: dict, findings: list) -> dict:
+    """The recorder's run object, after checking the decisions are complete."""
+    problems: list[str] = []
+    if not mapping:
+        problems.append(
+            "no labels saved; run `label` for every reviewer the reconciler saw"
+        )
+    missing = sorted({s for f in findings for s in f["sources"] if s not in mapping})
+    for label in missing:
+        problems.append(f"findings name {label}, which has no saved label")
+    ran = {r["name"] for r in meta["reviewers"] if r.get("disposition") == "ran"}
+    for label, ident in sorted(mapping.items()):
+        if ident["kind"] == "agent" and ident["name"] not in ran:
+            problems.append(
+                f"{label} stands for {ident['name']}, which has no `ran` reviewer entry"
+            )
+    if problems:
+        raise InputError("incomplete: " + "; ".join(problems))
+    run = {k: v for k, v in meta.items() if k not in ("reviewers", "timing")}
+    run["reviewers"] = [{"duration_s": None, **r} for r in meta["reviewers"]]
+    run.update(meta["timing"])
+    return run
+
+
+def cmd_build(args: argparse.Namespace) -> str:
+    head = full_sha(args.head_sha, "--head-sha")
+    with locked(args.dir, args.run_id) as sdir:
+        meta = load_meta(sdir, args.run_id)
+        if meta["head_sha"] != head:
+            raise InputError(
+                f"mismatched head: run {args.run_id} reviewed {meta['head_sha']}, "
+                f"not {head}"
+            )
+        findings = read_json(sdir / "findings.json")
+        if findings is None:
+            raise InputError("incomplete: no reconciler array saved; run `findings`")
+        mapping = read_json(sdir / "mapping.json", {})
+        run = assemble(meta, mapping, findings)
+        # The recorder's validator mutates what it checks (it fills `host`), so
+        # it gets copies: the files carry only what was decided here.
+        try:
+            checked_run = _record.validate_run(copy.deepcopy(run))
+            checked_map = _record.validate_mapping(copy.deepcopy(mapping))
+            _, rejections = _record.join_findings(
+                copy.deepcopy(findings),
+                checked_map,
+                checked_run["run_id"],
+                checked_run["host"],
+            )
+        except _record.InputError as exc:
+            raise InputError(f"co-review-record would refuse it: {exc}") from exc
+        if rejections:
+            raise InputError("co-review-record would reject: " + "; ".join(rejections))
+        outputs = {
+            "run": args.dir / f"{args.run_id}.run.json",
+            "findings": args.dir / f"{args.run_id}.findings.json",
+            "mapping": args.dir / f"{args.run_id}.mapping.json",
+        }
+        write_json(outputs["run"], run)
+        write_json(outputs["findings"], findings)
+        write_json(outputs["mapping"], mapping)
+    flags = " ".join(f'--{k} "{v}"' for k, v in outputs.items())
+    return (
+        f"INPUTS: built {args.run_id} ({len(findings)} findings, "
+        f"{len(run['reviewers'])} reviewers)\n"
+        f'RECORD: python3 "{SCRIPTS / "co-review-record.py"}" {flags}'
+    )
+
+
+# --- CLI -------------------------------------------------------------------
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="SHAs must be full 40-character lowercase hex. Dispositions: "
+        + ", ".join(DISPOSITIONS)
+        + ".",
+    )
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def add(name: str, help_: str, run_id: bool = True) -> argparse.ArgumentParser:
+        p = sub.add_parser(name, help=help_)
+        p.add_argument("--dir", type=Path, default=DEFAULT_DIR)
+        if run_id:
+            p.add_argument("--run-id", required=True)
+        return p
+
+    add("mint", "print a new run id", run_id=False)
+
+    p = add("init", "pin the run's identity from step 3's metadata")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--head-sha", required=True)
+    p.add_argument("--reconciler-model", required=True)
+    p.add_argument("--pr", type=int)
+    p.add_argument("--metadata", help="step 3's saved `gh pr view` JSON")
+    p.add_argument("--local", action="store_true")
+    p.add_argument("--base-sha")
+    p.add_argument("--diff-lines", type=int)
+    p.add_argument("--post", action="store_true")
+    p.add_argument("--non-interactive", action="store_true")
+    p.add_argument("--invoked-at", type=epoch)
+    p.add_argument("--plugin-root", default=str(PLUGIN_ROOT), help=argparse.SUPPRESS)
+
+    p = add("reviewer", "save one reviewer's disposition and measurements")
+    p.add_argument("--name", required=True)
+    p.add_argument("--disposition", choices=DISPOSITIONS)
+    p.add_argument("--reason")
+    p.add_argument("--model")
+    p.add_argument("--command")
+    timing = p.add_mutually_exclusive_group()
+    timing.add_argument("--duration-s", type=epoch)
+    timing.add_argument("--stamps", help="the reviewer's <INPUT>.<run_id>.time file")
+    p.add_argument("--route")
+    p.add_argument("--requested-model")
+    p.add_argument("--ready-at", type=epoch)
+    p.add_argument("--ready-disposition", choices=("ran", "failed", "timed-out"))
+    p.add_argument("--replace", action="store_true")
+
+    p = add("label", "save which identity a neutral label stands for")
+    p.add_argument("--label", required=True)
+    who = p.add_mutually_exclusive_group(required=True)
+    who.add_argument("--reviewer")
+    who.add_argument("--human", action="store_true")
+    p.add_argument("--context", choices=("diff", "repo", "null"))
+
+    p = add("findings", "save the reconciler's array as it returned it")
+    p.add_argument("--findings", required=True)
+    p.add_argument("--replace", action="store_true")
+
+    p = add("timing", "save run-level readiness and timing stamps")
+    for field in TIMING_FIELDS:
+        p.add_argument(f"--{field.replace('_', '-')}", type=epoch)
+    p.add_argument("--replace", action="store_true")
+
+    p = add("build", "check the saved decisions and write the recorder's inputs")
+    p.add_argument("--head-sha", required=True)
+    return ap
+
+
+COMMANDS = {
+    "mint": cmd_mint,
+    "init": cmd_init,
+    "reviewer": cmd_reviewer,
+    "label": cmd_label,
+    "findings": cmd_findings,
+    "timing": cmd_timing,
+    "build": cmd_build,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        if args.cmd != "mint":
+            run_id_ts(args.run_id)
+        print(COMMANDS[args.cmd](args))
+    except InputError as exc:
+        print(f"co-review-record-inputs: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"co-review-record-inputs: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

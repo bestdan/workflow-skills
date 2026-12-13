@@ -89,6 +89,11 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 OPTIONAL_KEYS = (CARRIED_FROM, POST_RELEASE, GENERATED_OMITTED)
 CALL_KINDS = ("technical", "preference", "stack")
 NEXT_ROUNDS = ("another round", "no further round")
+FULL_SHA_HELP = "full 40-character lowercase hex commit SHA"
+EVIDENCE_ENUM_HELP = (
+    f"next_round: {', '.join(NEXT_ROUNDS)}. "
+    f"consult_calls kind: {', '.join(CALL_KINDS)}."
+)
 
 
 def validate_evidence(record, head):
@@ -296,9 +301,14 @@ def parse_args(argv):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--repo", required=True, help="owner/name")
     p.add_argument("--pr", required=True, type=int)
-    p.add_argument("--head", required=True, help="the 40-hex head the run reviewed")
+    p.add_argument(
+        "--head", required=True, help=f"{FULL_SHA_HELP} of the reviewed head"
+    )
     p.add_argument("--summary", required=True, help="one human-readable line")
-    p.add_argument("--evidence", help="a JSON file holding the round's evidence record")
+    p.add_argument(
+        "--evidence",
+        help=f"JSON file holding the round's evidence record. {EVIDENCE_ENUM_HELP}",
+    )
     args = p.parse_args(argv)
     if not SHA_RE.match(args.head):
         p.error("--head must be a full 40-character lowercase hex sha")

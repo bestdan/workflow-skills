@@ -102,6 +102,29 @@ class FakeGh(ThreadFake):
         return super().run_gh(args, stdin)
 
 
+class HelpTests(unittest.TestCase):
+    def test_cli_help_describes_full_shas_and_supported_enums(self):
+        stamp = stamp_tests.stamp_mod
+        for cli in (stamp, carry, reader):
+            with self.subTest(cli=cli.__name__):
+                out = io.StringIO()
+                with (
+                    contextlib.redirect_stdout(out),
+                    self.assertRaises(SystemExit) as exit_,
+                ):
+                    cli.main(["--help"])
+                self.assertEqual(exit_.exception.code, 0)
+                help_text = " ".join(out.getvalue().split())
+                self.assertIn("full 40-character lowercase hex commit SHA", help_text)
+                for label, choices in (
+                    ("next_round", stamp.NEXT_ROUNDS),
+                    ("consult_calls kind", stamp.CALL_KINDS),
+                ):
+                    self.assertIn(f"{label}: {', '.join(choices)}", help_text)
+                if cli is carry:
+                    self.assertIn("{" + ",".join(carry.VERDICTS) + "}", help_text)
+
+
 class CarryTests(unittest.TestCase):
     def setUp(self):
         owners = carry.status_mod.OWNERS_ENV
@@ -295,7 +318,13 @@ class CarryTests(unittest.TestCase):
         self.assert_refused("blocking", applied_blocking="1")
 
     def test_another_round_is_refused(self):
-        self.assert_refused("another round", rec=record(next_round="another round"))
+        self.assert_refused(
+            "the round recommends another round. "
+            "Retrying with unchanged evidence will be refused again. "
+            "Run a new co-review on the fix commit.",
+            rec=record(next_round="another round"),
+        )
+        self.assertEqual(self.fake.calls, [])
 
     def test_an_unresolved_finding_is_refused_even_on_pass(self):
         self.assert_refused(

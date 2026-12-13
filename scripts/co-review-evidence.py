@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the co-review evidence record for one head of a pull request.
+"""Read or build the co-review evidence record for one pull request head.
 
 The record is what the merge lander demotes on: unresolved findings, open
 verification items, consult-decided calls with their confidence and kind, and
@@ -28,6 +28,8 @@ Roll up a review without reading or writing its stamp:
 Stdin holds an array of objects with decoration and disposition. Stage 9
 counts unresolved findings after planned fixes. Stage 11 counts only the
 final comments. The JSON result includes a proposed event when using --post.
+
+Build a stamp record offline with `build --help`.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ import argparse
 import importlib.util
 import json
 import sys
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -47,6 +50,32 @@ stamp = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(stamp)
 
 ABSENT = 3
+DISPOSITIONS = ("fixed", "deferred", "posted", "dropped")
+DECORATIONS = ("blocking", "non-blocking", "if-minor")
+ACTIONABLE_VERDICTS = ("high", "medium")
+VERDICTS = ACTIONABLE_VERDICTS + ("wrong", "not-applicable", "out-of-scope")
+REMAINING = ("deferred", "posted")
+
+
+def validate_findings(data: object, *, final: bool = False) -> list[dict[str, str]]:
+    if not isinstance(data, list):
+        raise ValueError("expected an array of findings")
+    for index, finding in enumerate(data, start=1):
+        if not isinstance(finding, dict):
+            raise ValueError(f"finding {index}: expected an object")
+        if (
+            finding.get("disposition") not in DISPOSITIONS
+            or finding.get("decoration") not in DECORATIONS
+        ):
+            raise ValueError(f"finding {index}: invalid disposition or decoration")
+        if final:
+            if finding.keys() != {"verdict", "disposition", "decoration"}:
+                raise ValueError(
+                    f"finding {index}: expected only verdict, disposition and decoration"
+                )
+            if finding["verdict"] not in VERDICTS:
+                raise ValueError(f"finding {index}: invalid verdict")
+    return data
 
 
 def roll_up(argv: list[str]) -> int:
@@ -57,26 +86,13 @@ def roll_up(argv: list[str]) -> int:
     parser.add_argument("--stage", choices=("9", "11"), required=True)
     parser.add_argument("--post", action="store_true")
     args = parser.parse_args(argv)
-    dispositions = ("fixed", "deferred", "posted", "dropped")
-    included = ("deferred", "posted") if args.stage == "9" else ("posted",)
-    decorations = ("blocking", "non-blocking", "if-minor")
+    included = REMAINING if args.stage == "9" else ("posted",)
     try:
-        findings = json.load(sys.stdin)
-        if not isinstance(findings, list):
-            raise ValueError("expected an array of findings")
-        remaining = []
-        for index, finding in enumerate(findings, start=1):
-            if not isinstance(finding, dict):
-                raise ValueError(f"finding {index}: expected an object")
-            disposition = finding.get("disposition")
-            decoration = finding.get("decoration")
-            if disposition not in dispositions or decoration not in decorations:
-                raise ValueError(f"finding {index}: invalid disposition or decoration")
-            if disposition in included:
-                remaining.append(decoration)
+        findings = validate_findings(json.load(sys.stdin))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
+    remaining = [f["decoration"] for f in findings if f["disposition"] in included]
     blocking = "blocking" in remaining
     verdict = "pass with suggestions" if remaining else "pass"
     if blocking:
@@ -85,6 +101,89 @@ def roll_up(argv: list[str]) -> int:
     if args.post:
         result["event"] = "REQUEST_CHANGES" if blocking else "APPROVE"
     print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+def read_build_input(path: Path) -> object:
+    def unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate key {key!r}")
+            result[key] = value
+        return result
+
+    try:
+        return json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys
+        )
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+
+
+def build(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="co-review-evidence.py build",
+        description="Build a stamp record from saved round decisions.",
+        epilog=stamp.EVIDENCE_ENUM_HELP,
+    )
+    parser.add_argument("--head", required=True, help=stamp.FULL_SHA_HELP)
+    parser.add_argument(
+        "--findings", type=Path, required=True, help="final findings JSON array"
+    )
+    parser.add_argument("--verification-open", type=int, required=True)
+    parser.add_argument(
+        "--consult-calls", type=Path, required=True, help="consult calls JSON array"
+    )
+    parser.add_argument("--next-round", choices=stamp.NEXT_ROUNDS, required=True)
+    parser.add_argument("--post-release", type=int, default=0)
+    parser.add_argument(
+        "--reviewer-diff", type=Path, help="saved reviewer-diff --json output"
+    )
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if not stamp.SHA_RE.fullmatch(args.head):
+        parser.error("--head must be a full 40-character lowercase hex sha")
+
+    try:
+        findings = validate_findings(read_build_input(args.findings), final=True)
+        # A declined actionable finding still holds the stamp even when it
+        # was dropped from the overview or will never become a PR comment.
+        record = {
+            "head": args.head,
+            "unresolved_findings": sum(
+                f["verdict"] in ACTIONABLE_VERDICTS and f["disposition"] != "fixed"
+                for f in findings
+            ),
+            "verification_open": args.verification_open,
+            "consult_calls": read_build_input(args.consult_calls),
+            "next_round": args.next_round,
+        }
+        if args.post_release:
+            record[stamp.POST_RELEASE] = args.post_release
+        if args.reviewer_diff is not None:
+            metadata = read_build_input(args.reviewer_diff)
+            if not isinstance(metadata, dict) or not isinstance(
+                metadata.get("omitted"), list
+            ):
+                raise ValueError("reviewer-diff metadata must contain an omitted array")
+            if metadata["omitted"]:
+                record[stamp.GENERATED_OMITTED] = metadata["omitted"]
+        stamp.validate_evidence(record, args.head)
+        payload = json.dumps(record, sort_keys=True) + "\n"
+
+        stream = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=args.out.parent, delete=False
+        )
+        temp = Path(stream.name)
+        try:
+            with stream:
+                stream.write(payload)
+            temp.replace(args.out)
+        finally:
+            temp.unlink(missing_ok=True)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     return 0
 
 
@@ -124,10 +223,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         argv = sys.argv[1:]
     if argv[:1] == ["roll-up"]:
         return roll_up(argv[1:])
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    if argv[:1] == ["build"]:
+        return build(argv[1:])
+    p = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], epilog=stamp.EVIDENCE_ENUM_HELP
+    )
     p.add_argument("--repo", required=True, help="owner/name")
     p.add_argument("--pr", required=True, type=int)
-    p.add_argument("--head", required=True, help="the 40-hex head to read evidence for")
+    p.add_argument(
+        "--head", required=True, help=f"{stamp.FULL_SHA_HELP} to read evidence for"
+    )
     args = p.parse_args(argv)
     if not stamp.SHA_RE.match(args.head):
         p.error("--head must be a full 40-character lowercase hex sha")

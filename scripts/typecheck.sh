@@ -85,7 +85,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # coreview-reviewer-gate.py the same way by skills/co-review/SKILL.md step 5,
 # and grok-telemetry-gate.py, which that script runs for the grok gate,
 # co-review-record.py is the reviewer-ledger write /co-review invokes the
-# same way, coreview-input-lock.py the same way by
+# same way, co-review-record-inputs.py, which builds that write's inputs and
+# loads it, the same way, coreview-input-lock.py the same way by
 # skills/co-review/SKILL.md and its agy/grok reviewer files,
 # co-review-ledger-sync.py the same way by commands/co-review-stats.md and
 # commands/doctor.md, co-review-stamp.py the same way by
@@ -135,6 +136,7 @@ CONSUMER_FILES=(
   scripts/grok-telemetry-gate.py
   scripts/coreview-reviewer-gate.py
   scripts/co-review-record.py
+  scripts/co-review-record-inputs.py
   scripts/co-review-names.py
   scripts/co-review-stamp.py
   scripts/co-review-evidence.py
@@ -190,6 +192,7 @@ CONSUMER_PYTHON=3.9
 # make diagnostics differ between a laptop and CI.
 DEV_FILES=(
   evals/ablation/ablate.py
+  evals/ablation/co-review-slim/check_probes.py
   scripts/build-copilot-instructions.py
   scripts/bump-version.py
   scripts/check-cache.py

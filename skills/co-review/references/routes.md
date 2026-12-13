@@ -45,14 +45,15 @@ Exit 3: take the one `next` action and call again with the new fact.
   `result`. Add `--approve <reviewer>=<model>` only if the operator selects that
   replacement for this run, or `--decline <reviewer>` to skip it and go on.
 
-Send the file `coreview-dispatch.py command --route <route>` names as `input`, and request
-a read-only review. Apply the completion rule in SKILL.md step 5. A provider
-rejection before a child starts is a skip. If the launcher rejects a model with
-`model_unavailable`, call again adding `--rejected <reviewer>=<model>` and the
+Send the file `coreview-dispatch.py command --route <route>` names as `input` and
+request a read-only review. Apply the completion rule in SKILL.md step 5. For pre-start
+provider rejections other than `model_unavailable`, call again with
+`--failed <reviewer>=<status>` to skip that reviewer and continue the walk.
+For `model_unavailable`, call again adding `--rejected <reviewer>=<model>` and the
 provider's refreshed choices as `--capabilities <reviewer>=<snapshot>` with
-`--provider-instance <reviewer>=<instance>` naming the instance that rejected it, and
-dispatch only what was not already dispatched. It retries once with an approved
-served replacement, else skips that reviewer.
+`--provider-instance <reviewer>=<instance>` naming the instance that rejected it.
+It retries once with an approved served replacement, else skips that reviewer.
+After calling again, dispatch only what was not already dispatched.
 
 ## Recording the outcome
 

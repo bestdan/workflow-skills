@@ -46,7 +46,7 @@ class RecorderCase(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_recorder(self, run, mapping, findings=None):
+    def run_recorder(self, run, mapping, findings=None, *, check=False):
         paths = {}
         inputs = (
             ("run", run),
@@ -72,6 +72,7 @@ class RecorderCase(unittest.TestCase):
                     paths["mapping"],
                     "--ledger",
                     str(self.ledger),
+                    *(["--check"] if check else []),
                 ]
             )
         return code, out.getvalue(), err.getvalue()
@@ -87,6 +88,34 @@ class OldShape(RecorderCase):
         self.assertEqual(out, "RECORDED: 2 findings, 3 reviewers\n")
         expected = (FIXTURES / "expected-old-shape.jsonl").read_bytes()
         self.assertEqual(self.ledger.read_bytes(), expected)
+
+
+class CheckMode(RecorderCase):
+    def test_check_never_creates_or_changes_the_ledger(self):
+        run = fixture("run.json")
+        mapping = fixture("mapping.json")
+        bad_findings = fixture("findings.json")
+        bad_findings[0]["sources"] = ["A1"]
+        self.ledger = self.tmp / "ledger" / "findings.jsonl"
+        for findings, expected_code in ((None, 0), (bad_findings, 3)):
+            with self.subTest(code=expected_code, existing=False):
+                code, out, err = self.run_recorder(run, mapping, findings, check=True)
+                self.assertEqual(code, expected_code)
+                self.assertEqual(out, "")
+                if expected_code:
+                    self.assertIn("source 'A1' is not in the mapping", err)
+                else:
+                    self.assertEqual(err, "")
+                self.assertFalse(self.ledger.parent.exists())
+
+        # Even an already-recorded run still reports unmapped findings.
+        self.run_recorder(run, mapping)
+        original = self.ledger.read_bytes()
+        for findings, expected_code in ((None, 0), (bad_findings, 3)):
+            with self.subTest(code=expected_code, existing=True):
+                code, _, _ = self.run_recorder(run, mapping, findings, check=True)
+                self.assertEqual(code, expected_code)
+                self.assertEqual(self.ledger.read_bytes(), original)
 
 
 class NewFields(RecorderCase):

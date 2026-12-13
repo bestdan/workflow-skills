@@ -26,6 +26,8 @@ A launcher rejection with model_unavailable is a fact for the next call:
 REVIEWER=, plus --provider-instance REVIEWER=ID naming the instance that
 rejected it. A rejected pin retries once with an approved served replacement;
 a rejected retry, or a rejection with none, is skipped.
+For other pre-start launcher rejections, --failed REVIEWER=STATUS skips the
+reviewer with that status before model resolution.
 """
 
 from __future__ import annotations
@@ -184,6 +186,7 @@ def select(args: argparse.Namespace) -> int:
     searched = keyed(args.searched, "--searched")
     instances = keyed(args.provider_instance, "--provider-instance")
     rejected = keyed(args.rejected, "--rejected")
+    failed = keyed(args.failed, "--failed")
     declined = set(args.decline or ())
     caps_default, caps = per_reviewer(args.capabilities)
     if args.no_catalog and caps_default:
@@ -213,6 +216,15 @@ def select(args: argparse.Namespace) -> int:
 
     for entry in routed:
         name = entry["name"]
+        if name in failed:
+            out["skipped"].append(
+                {
+                    "reviewer": name,
+                    "status": failed[name],
+                    "detail": "the launcher rejected the reviewer before start",
+                }
+            )
+            continue
         if name not in pins:
             raise InputError(
                 f"--pin {name}=<model> is required on the {args.route} route"
@@ -376,6 +388,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="append",
         metavar="REVIEWER=MODEL",
         help="the launcher rejected MODEL with model_unavailable",
+    )
+    s.add_argument(
+        "--failed",
+        action="append",
+        metavar="REVIEWER=STATUS",
+        help="pre-start launcher rejection other than model_unavailable",
     )
     args = ap.parse_args(argv)
     try:

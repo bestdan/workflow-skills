@@ -201,3 +201,8 @@ block of `AGENTS.md` change what an agent does? It runs each task in
 several `AGENTS.md` variants and grades the result with a deterministic check.
 Opt-in and paid, like the rest of this directory. The first run and what it
 found: [the 2026-12-05 audit](../dev_docs/research/2026-12-05-prose-audit/).
+
+[`ablation/co-review-slim/`](ablation/co-review-slim/) holds probes in the
+newer [ablation-record](https://github.com/bestdan/agent-guidance/blob/9b51d8b/dev_docs/designs/2026-12-06-ablation-records.md)
+format, for co-review's restated rules. `ablate.py` cannot run them; they wait
+on the generalized harness.
