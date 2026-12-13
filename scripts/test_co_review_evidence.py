@@ -133,11 +133,136 @@ class EvidenceTests(unittest.TestCase):
     def write(self, rec, head=HEAD_A, summary="claude ✅ — 1 finding"):
         path = self.tmp / "evidence.json"
         path.write_text(json.dumps(rec))
+        return self.write_file(path, head, summary)
+
+    def write_file(self, path, head=HEAD_A, summary="claude ✅ — 1 finding"):
         out, err = io.StringIO(), io.StringIO()
         argv = ["--repo", REPO, "--pr", str(PR), "--head", head, "--summary", summary]
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = stamp_mod.main([*argv, "--evidence", str(path)])
         return code, out.getvalue(), err.getvalue()
+
+    def build(self, findings, *, calls=None, extra=()):
+        findings_path = self.tmp / "findings.json"
+        findings_path.write_text(json.dumps(findings))
+        calls_path = self.tmp / "consult-calls.json"
+        calls_path.write_text(json.dumps([] if calls is None else calls))
+        return subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "co-review-evidence.py"),
+                "build",
+                "--head",
+                HEAD_A,
+                "--findings",
+                str(findings_path),
+                "--consult-calls",
+                str(calls_path),
+                "--verification-open",
+                "2",
+                "--next-round",
+                "another round",
+                "--out",
+                str(self.tmp / "evidence.json"),
+                *extra,
+            ],
+            text=True,
+            capture_output=True,
+        )
+
+    def test_build_stamp_round_trip(self):
+        metadata = self.tmp / "reviewer-diff.json"
+        metadata.write_text(
+            json.dumps({"omitted": [OMITTED], "kept": 1, "out": "diff"})
+        )
+        findings = [
+            {"verdict": verdict, "disposition": disposition, "decoration": "blocking"}
+            for verdict, disposition in [
+                ("high", "fixed"),
+                ("medium", "deferred"),
+                ("medium", "dropped"),
+                ("wrong", "dropped"),
+                ("high", "posted"),
+            ]
+        ]
+        calls = [{"confidence": 0, "kind": "stack"}]
+        result = self.build(
+            findings,
+            calls=calls,
+            extra=("--reviewer-diff", str(metadata), "--post-release", "1"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.write_file(self.tmp / "evidence.json")[0], 0)
+        self.assertEqual(
+            reader_mod.read_evidence(REPO, PR, HEAD_A),
+            record(
+                unresolved_findings=3,
+                verification_open=2,
+                consult_calls=calls,
+                next_round="another round",
+                post_release=1,
+                generated_omitted=[OMITTED],
+            ),
+        )
+
+    def test_build_omits_empty_optional_fields(self):
+        for extra in (
+            (),
+            ("--reviewer-diff", str(self.tmp / "empty.json"), "--post-release", "0"),
+        ):
+            (self.tmp / "empty.json").write_text('{"omitted": []}')
+            result = self.build([], extra=extra)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                json.loads((self.tmp / "evidence.json").read_text()),
+                record(
+                    unresolved_findings=0,
+                    verification_open=2,
+                    consult_calls=[],
+                    next_round="another round",
+                ),
+            )
+
+    def test_bad_build_inputs_preserve_previous_evidence(self):
+        output = self.tmp / "evidence.json"
+        output.write_text("previous record")
+        metadata = self.tmp / "invalid.json"
+        metadata.write_text('{"omitted": null}')
+        invalid_entry = self.tmp / "invalid-entry.json"
+        invalid_entry.write_text('{"omitted": [{}]}')
+        malformed = self.tmp / "malformed.json"
+        malformed.write_text("[")
+        duplicate = self.tmp / "duplicate.json"
+        duplicate.write_text(
+            '[{"verdict":"high","decoration":"blocking","disposition":"deferred","disposition":"fixed"}]'
+        )
+        finding = {
+            "verdict": "medium",
+            "decoration": "blocking",
+            "disposition": "deferred",
+        }
+        for findings, calls, extra in [
+            ({}, [], ()),
+            ([dict(finding, verdict=[])], [], ()),
+            ([dict(finding, decoration="other")], [], ()),
+            ([dict(finding, disposition="other")], [], ()),
+            ([dict(finding, reviewer="agent")], [], ()),
+            ([{"decoration": "blocking", "disposition": "fixed"}], [], ()),
+            ([], {}, ()),
+            ([], [{"confidence": True, "kind": "technical"}], ()),
+            ([], [], ("--findings", str(malformed))),
+            ([], [], ("--findings", str(duplicate))),
+            ([], [], ("--head", "abc")),
+            ([], [], ("--verification-open", "-1")),
+            ([], [], ("--post-release", "-1")),
+            ([], [], ("--next-round", "maybe")),
+            ([], [], ("--reviewer-diff", str(metadata))),
+            ([], [], ("--reviewer-diff", str(invalid_entry))),
+        ]:
+            with self.subTest(findings=findings, calls=calls, extra=extra):
+                result = self.build(findings, calls=calls, extra=extra)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(output.read_text(), "previous record")
 
     def read(self, head=HEAD_A):
         out, err = io.StringIO(), io.StringIO()
