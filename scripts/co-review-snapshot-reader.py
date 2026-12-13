@@ -41,7 +41,9 @@ only MCP server: the repo-access trial's treatment home. Without, the home
 has no MCP server at all: the control home, identical otherwise, so both of a
 pair's codex arms share one launch configuration. It prints a JSON receipt:
 codex_home, config, mcp_server (null without --export), auth_copied,
-auth_digest, model_catalog (null without --catalog).
+auth_digest, model_catalog (null without --catalog). `auth_copied: false`
+means the operator had no auth.json: the home has none either, auth_digest is
+null, and codex launched in it is unauthenticated.
 
 `apply_patch` is removed through the model catalog. codex-cli 0.174.0 adds
 that tool whenever the model's catalog entry names an apply_patch tool type
@@ -87,6 +89,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import PurePosixPath
 from typing import Any, BinaryIO
 
 SERVER_NAME = "co-review-snapshot-reader"
@@ -123,7 +126,7 @@ CODEX_DISABLED_FEATURES = (
     "skill_mcp_dependency_install",
 )
 
-TOOLS = [
+TOOLS: list[dict[str, Any]] = [
     {
         "name": "list_files",
         "description": (
@@ -162,6 +165,7 @@ TOOLS = [
         },
     },
 ]
+TOOL_ARGS = {t["name"]: set(t["inputSchema"]["properties"]) for t in TOOLS}
 
 
 class ReaderError(Exception):
@@ -321,6 +325,12 @@ def inside(child: str, parent: str) -> bool:
 
 
 def open_root(root: str) -> int:
+    if not root:
+        raise ReaderError("export root is empty")
+    # O_NOFOLLOW covers only the last component, so `link/` or `link/.` would
+    # open a symlink's target. PurePosixPath drops those trailing parts without
+    # folding `..` lexically, as os.path.abspath would.
+    root = str(PurePosixPath(root))
     try:
         return os.open(
             root,
@@ -360,7 +370,14 @@ class Server:
         self.out.flush()
 
     def log(self, entry: dict) -> None:
-        os.write(self.log_fd, json.dumps(entry).encode() + b"\n")
+        # Write errors propagate and end the server: an unlogged read is
+        # worse than a dead server.
+        data = json.dumps(entry).encode() + b"\n"
+        while data:
+            n = os.write(self.log_fd, data)
+            if n <= 0:
+                raise OSError(errno.EIO, "read log write made no progress")
+            data = data[n:]
 
     def error(self, mid: Any, code: int, message: str) -> None:
         self.send(
@@ -399,11 +416,11 @@ class Server:
             self.error(mid, -32602, "invalid params: expected an object")
             return
         if method == "initialize":
-            requested = params.get("protocolVersion")
+            # Always 2025-06-18, whatever the client asks for: it is the only
+            # revision whose rules this server follows (2025-03-26 requires
+            # accepting JSON-RPC batches, which it rejects), and codex sends it.
             result: dict = {
-                "protocolVersion": (
-                    requested if isinstance(requested, str) else DEFAULT_PROTOCOL
-                ),
+                "protocolVersion": DEFAULT_PROTOCOL,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             }
@@ -426,20 +443,25 @@ class Server:
         self.send({"jsonrpc": "2.0", "id": mid, "result": result})
 
     def call_tool(self, name: str, args: dict) -> dict:
-        entry: dict = {"ts": utc_now(), "tool": name}
+        entry: dict = {"ts": utc_now(), "tool": name, "path": None}
         try:
+            if name not in TOOL_ARGS:
+                raise Refused(f"unknown tool {name!r}")
+            undeclared = sorted(set(args) - TOOL_ARGS[name])
+            if undeclared:
+                names = ", ".join(repr(k) for k in undeclared)
+                raise Refused(f"{name} does not take {names}")
             if name == "list_files":
                 entry["path"] = args.get("dir", ".")
                 text, _ = list_files(self.root_fd, entry["path"])
                 texts = [text]
-            elif name == "read_file":
+            else:  # read_file
                 entry["path"] = args.get("path")
                 texts, n = read_file(self.root_fd, entry["path"])
                 entry["bytes"] = n
-            else:
-                entry["path"] = None
-                raise Refused(f"unknown tool {name!r}")
-        except Refused as e:
+        # The log write stays outside the try: its failure must end the server.
+        # UnicodeEncodeError (a lone surrogate in a path) is a ValueError.
+        except (Refused, OSError, ValueError) as e:
             entry.update(ok=False, reason=str(e))
             self.log(entry)
             return {"content": [{"type": "text", "text": str(e)}], "isError": True}
