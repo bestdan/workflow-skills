@@ -173,7 +173,7 @@ class TrialCase(unittest.TestCase):
             "repo": REPO,
             "mode": "interactive",
             "reconciler_model": "claude-opus-5-5",
-            "model": "gpt-5.6-terra",
+            "model": "gpt-6.1-terra",
             "own_repo": True,
             "selected": True,
             "skipped": False,
@@ -510,7 +510,7 @@ class ShippedProtocolTests(TrialCase):
         )
         self.assertEqual(
             p["models"]["reviewers"],
-            {"codex": "gpt-5.6-terra", "agy": "Gemini 4 Hydrogen (High)"},
+            {"codex": "gpt-6.1-terra", "agy": "Gemini 4 Hydrogen (High)"},
         )
         self.assertEqual(p["models"]["grader"], "claude-opus-5-5")
         self.assertEqual(p["eligibility"]["reconciler_model"], "claude-opus-5-5")
@@ -1418,7 +1418,7 @@ class SubprocessTests(unittest.TestCase):
                 "--reconciler-model",
                 "claude-opus-5-5",
                 "--model",
-                "gpt-5.6-terra",
+                "gpt-6.1-terra",
                 "--own-repo",
                 "--selected",
             ]

@@ -32,7 +32,7 @@
 #      say so in the run summary
 #
 # The paths are read here, before dispatch, rather than by a script segment
-# inside the dispatch line, on purpose. agy's and devin's assembly is chained
+# inside the dispatch line, on purpose. agy's and grok's assembly is chained
 # with `&&`, so a segment that exited 3 there would cancel the dispatch — the
 # opposite of failing soft — and a segment that always exited 0 could no longer
 # tell a misconfigured override apart from an absent plugin.

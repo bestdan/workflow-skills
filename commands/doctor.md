@@ -502,7 +502,7 @@ How the scripts are approved instead, and where that grant stops, is in
 
 Exit `0` → `PASS`. When the report also lists DEAD rules, keep the `PASS` and
 append a non-blocking prompt to prune them, counted per reviewer
-(`PASS  co-review allow-rules — 29 stale rules (agy 10, devin 11, …); prune when
+(`PASS  co-review allow-rules — 29 stale rules (agy 10, grok 11, …); prune when
 convenient`). Exit `1` (a configured reviewer, or the shared rules, has a missing
 rule) → `WARN`, quoting the script's own lines. Exit `2` → `WARN`: the
 check could not run. It prints the reason on **stderr**, so capture that
@@ -538,7 +538,7 @@ runs, for three independent reasons, each sufficient:
 
 1. The repair needs literal absolute paths only the operator knows — `<NEUTRAL>`
    in particular is deliberately never documented as a fixed value (see
-   `skills/co-review/reviewers/devin.md`) — so there is no mechanical edit to
+   `skills/co-review/reviewers/codex.md`) — so there is no mechanical edit to
    apply.
 2. **A settings file is frequently generated or dotfiles-synced, not
    hand-edited.** Writing to it in place would be undone at the next sync, and
@@ -698,7 +698,7 @@ the tally, where the reader is left.
   FAIL  Schema drift — 1 file missing `expires` (defaultable)
   WARN  Hygiene — 2 expired tasks; 1 orphan task/ branch
   WARN  Archive — `archive_after` unset; /archive-tasks is dry-run-only
-  WARN  co-review allow-rules — agy: 2 missing; devin: 3 missing (3 stale rules; prune when convenient)
+  WARN  co-review allow-rules — agy: 2 missing; grok: 3 missing (3 stale rules; prune when convenient)
   WARN  teardown allow-rules — worktree-remove.sh: 1 dead (pinned to 2.70.4; installed is 2.76.0)
   WARN  Worktree config — branch_prefix=jane/ from default (git user.email)
 

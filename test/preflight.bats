@@ -5,7 +5,7 @@ teardown() { teardown_test; }
 load test_helper
 
 probe() {
-  make_stub fake-probe "cat <<'YAML'" 'availability:' '  probed_at: 2026-01-01' '  opus:' '    models: []' '  codex:' '    installed: true' '    default_model: test' '  agy:' "    installed: $1" "    logged_in: $2" '  devin:' '    installed: true' '    logged_in: true' '    tier: pro' 'YAML'
+  make_stub fake-probe "cat <<'YAML'" 'availability:' '  probed_at: 2026-01-01' '  opus:' '    models: []' '  codex:' '    installed: true' '    default_model: test' '  agy:' "    installed: $1" "    logged_in: $2" 'YAML'
 }
 
 @test "always emits a verdict and rejects missing source" {

@@ -113,7 +113,7 @@ Each probe runs **through the sandbox wrapper** the orchestrator will use (per
 interactive-only or failing auth **BLOCKS LAUNCH**, naming the dependency.
 
 While probing, capture the **environment fingerprint** — which coder/tool
-binaries exist on `PATH` (`codex`, `devin`, `agy`, `op`, `gh`) and the resulting
+binaries exist on `PATH` (`codex`, `agy`, `op`, `gh`) and the resulting
 **environment class** (`local-full` = CLIs on `PATH`; `claude-web` = cloud/web,
 no local CLIs, narrower permission surface). **Detect** the facts (a
 `command -v` probe can't lie) rather than trusting a declared class. Record it
@@ -149,7 +149,7 @@ so nothing prompts when no human can answer:
   (bounded per-reviewer timeouts; the reviewer prompt is never asked mid-run).
   For a **time-boxed run** (`--until` set), default to a **fast reviewer set**
   (codex + Claude + reconciler) over one that includes the slower cloud
-  reviewers (`devin` / `agy`); cloud reviewers are **optional/skippable** in
+  reviewers (`agy` / `copilot` / `grok`); cloud reviewers are **optional/skippable** in
   this set — a skipped reviewer is never fatal and is recorded (`REPORT.md`
   review classes). Then run
   `"${CLAUDE_PLUGIN_ROOT}/scripts/min-task-budget.sh"` with the resolved

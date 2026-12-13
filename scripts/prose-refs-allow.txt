@@ -92,8 +92,6 @@ skills/auto-pilot/references/run-state.md PRE-460 placeholder
 skills/co-review/references/shadow-landing.md bestdan/workflow-skills#1317 open-work
 skills/co-review/reviewers/agy.md #657 open-work
 skills/co-review/reviewers/agy.md bestdan/workflow-skills#657 open-work
-skills/co-review/reviewers/devin.md #657 open-work
-skills/co-review/reviewers/devin.md bestdan/workflow-skills#657 open-work
 skills/co-review/reviewers/grok.md amElnagdy/delegate-skills#119 vendor-evidence upstream PR showing the read-only test
 skills/deliver-task/SKILL.md #818 open-work
 skills/deliver-task/SKILL.md PRE-12 placeholder

@@ -411,7 +411,7 @@ proved.
 
 Default-deny; the launch pre-flight **narrows the allowlist to the tools this
 run actually uses** (resolved coder config + the work source), so a linear+codex
-run never opens devin's or agy's endpoints. The full set of allowable
+run never opens agy's endpoints. The full set of allowable
 purposes → hosts:
 
 | Purpose                          | Hosts                                                                                                                                                                                                   |
@@ -422,7 +422,6 @@ purposes → hosts:
 | `/add-task` follow-up filing     | the pre-flight-resolved add-task destination host, passed to `render-settings` via `--add-task-host` regardless of work source — a plan-source run's `/add-task` handler may still route to Linear/Jira |
 | npm (verify/build installs)      | `registry.npmjs.org`                                                                                                                                                                                    |
 | Coder CLI — codex                | `api.openai.com`                                                                                                                                                                                        |
-| Coder CLI — devin                | `api.devin.ai`, `server.codeium.com`                                                                                                                                                                    |
 | Coder CLI — agy                  | The concrete Antigravity endpoint host(s), **resolved and recorded at pre-flight** — never a `*.googleapis.com` wildcard (too broad); fail closed if the host can't be resolved                         |
 | MCP endpoints the tasks touch    | resolved per-run at pre-flight; added explicitly, never wildcarded                                                                                                                                      |
 | Local tooling                    | loopback `127.0.0.1` / `localhost` only                                                                                                                                                                 |
@@ -436,12 +435,12 @@ Every credential must be reachable **non-interactively** from inside the jail;
 anything that would prompt (a biometric `op signin`, a browser OAuth) is a
 **launch blocker** (pre-flight step 2), because it can't be satisfied when no human can answer.
 
-| Credential              | Non-interactive path                                                                                                                    |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| 1Password (`op`)        | An `OP_SERVICE_ACCOUNT_TOKEN` in the orchestrator env — **not** an interactive `op signin` session, which needs biometrics.             |
-| GitHub (`gh`)           | The stored `~/.config/gh` token (or `GH_TOKEN` in env); config mounted read-only.                                                       |
-| Anthropic (`claude -p`) | The launching user's `~/.claude` credentials, reused by the detached process (smoke-tested at launch).                                  |
-| Coder CLIs              | Each CLI's own credential file (`~/.codex`, `~/.local/share/devin/credentials.toml`, `~/.gemini/antigravity-cli/…`), mounted read-only. |
+| Credential              | Non-interactive path                                                                                                        |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 1Password (`op`)        | An `OP_SERVICE_ACCOUNT_TOKEN` in the orchestrator env — **not** an interactive `op signin` session, which needs biometrics. |
+| GitHub (`gh`)           | The stored `~/.config/gh` token (or `GH_TOKEN` in env); config mounted read-only.                                           |
+| Anthropic (`claude -p`) | The launching user's `~/.claude` credentials, reused by the detached process (smoke-tested at launch).                      |
+| Coder CLIs              | Each CLI's own credential file (`~/.codex`, `~/.gemini/antigravity-cli/…`), mounted read-only.                              |
 
 **File-RO vs state-RW — the credential file and its state dir are different
 scopes.** A long orchestrator (and its coders) must **write** their own tool
@@ -529,9 +528,9 @@ Full Disk Access can still block a path the inventory does not enumerate.
 
 ### 4. Worker-CLI composition
 
-`/deliver-task` workers (codex/devin/…) are spawned **by** the orchestrator, in
+`/deliver-task` workers (codex/agy/…) are spawned **by** the orchestrator, in
 their **own** worktrees, and need their own network (codex→OpenAI,
-devin→Codeium). Rather than nest a fresh sandbox per worker — `sandbox-exec`
+agy→Antigravity). Rather than nest a fresh sandbox per worker — `sandbox-exec`
 does not nest cleanly, and per-worker profiles multiply the surface — the
 orchestrator runs under **one sandbox scoped to its whole process tree**: a
 seatbelt profile permitting `exec` of the coder binaries (the FS/process layer),

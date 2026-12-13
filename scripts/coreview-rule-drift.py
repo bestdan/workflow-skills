@@ -85,7 +85,7 @@ EXEMPT_PLACEHOLDERS = {"<NEUTRAL>"}
 # absolute path here, written either `/`-rooted or `$HOME`-rooted, so anything
 # starting with neither is not a substitution of this template — which is what
 # stops a general-purpose `Bash(cd "$(git rev-parse --show-toplevel)")` from
-# being read as devin's neutral-cwd rule.
+# being read as codex's neutral-cwd rule.
 #
 # The `$HOME` form is the portable one, and the reviewer files require it for a
 # home-rooted path: neither the rule nor the command is expanded before the
@@ -302,7 +302,7 @@ def analyze(reviewers_dir, allow_rules):
             rx, ph_names = template_to_regex(template)
             live = []
             # Coverage is asked of every allow rule, not just the owned ones:
-            # devin's `mkdir -p` / `cd` segments are satisfied by whatever rule
+            # codex's `mkdir -p` / `cd` segments are satisfied by whatever rule
             # covers them, generic or not. Deadness is asked only of the owned
             # ones, below.
             for rule in allow_rules:

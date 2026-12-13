@@ -82,7 +82,7 @@ usage_deltas: [] # rolling Claude-orchestrator consumption intervals: [{percent:
 ```
 
 - `coder` is the `<backend>` launch step 3 resolved for this task (`select-coder`
-  per task); `opus`, `codex`, `agy`, `devin`, or `cao` (the generic marker for a
+  per task); `opus`, `codex`, `agy`, or `cao` (the generic marker for a
   less-claude task dispatched through the CAO fleet — which named `cao-*` entry
   actually runs it is a run-level detail in `cao_coder_mapping`, not a per-task
   one). Empty (`—`) means not yet resolved. This is the column the scout

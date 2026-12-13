@@ -45,7 +45,7 @@ arms = trial.arms
 
 CATALOG = {
     "models": [
-        {"slug": "gpt-5.6-terra", "apply_patch_tool_type": "freeform", "x": 1},
+        {"slug": "gpt-6.1-terra", "apply_patch_tool_type": "freeform", "x": 1},
         {"slug": "gpt-6.2-sol", "apply_patch_tool_type": "freeform"},
     ]
 }
@@ -270,7 +270,7 @@ class CodexSpecs(ArmCase):
                 "--sandbox",
                 "read-only",
                 "--model",
-                "gpt-5.6-terra",
+                "gpt-6.1-terra",
                 "--json",
                 "-o",
                 "<WS>/last-message.txt",
@@ -318,10 +318,10 @@ class CodexSpecs(ArmCase):
             self.assertLess(text.index("model_catalog_json"), text.index("\n["))
             catalog = json.loads(Path(m.group(1)).read_text())
             slugs = {e["slug"]: e for e in catalog["models"]}
-            self.assertIn("gpt-5.6-terra", slugs)
+            self.assertIn("gpt-6.1-terra", slugs)
             for entry in catalog["models"]:
                 self.assertNotIn("apply_patch_tool_type", entry)
-            self.assertEqual(slugs["gpt-5.6-terra"]["x"], 1)
+            self.assertEqual(slugs["gpt-6.1-terra"]["x"], 1)
             self.assertFalse((ctx.workspace / "catalog-home").exists())
 
     def test_no_operator_auth_refuses_dispatch(self):

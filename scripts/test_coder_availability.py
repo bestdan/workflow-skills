@@ -45,15 +45,11 @@ PROBE_BLOCK = f"""availability:
     models: []
   codex:
     installed: true
-    default_model: gpt-5.6-sol
+    default_model: gpt-6.1-sol
     auth: chatgpt
   agy:
     installed: false
     logged_in: false
-  devin:
-    installed: false
-    logged_in: false
-    tier: unknown
 """
 GOOD_OLD_BLOCK = PROBE_BLOCK.replace(TODAY, "2026-10-01")
 LEGACY_BLOCK = """availability:
@@ -307,8 +303,12 @@ class Decide(unittest.TestCase):
         return reason
 
     def test_missing_backend_is_malformed(self) -> None:
-        text = PROBE_BLOCK.replace("  devin:\n", "  other:\n")
+        text = PROBE_BLOCK.replace("  agy:\n", "  other:\n")
         self.assertEqual(self.decide(text), "malformed")
+
+    def test_a_cached_devin_entry_from_an_older_probe_is_tolerated(self) -> None:
+        text = PROBE_BLOCK + "  devin:\n    installed: false\n    logged_in: false\n"
+        self.assertEqual(self.decide(text), "cached")
 
     def test_no_probed_at_is_malformed(self) -> None:
         text = PROBE_BLOCK.replace(f"  probed_at: {TODAY}\n", "")

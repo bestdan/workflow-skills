@@ -51,7 +51,6 @@ availability:
       claude-fable-5-2,
       claude-sonnet-5-5,
       claude-haiku-5-5,
-      claude-opus-5,
     ]
   codex:
     installed: true
@@ -60,19 +59,11 @@ availability:
   agy:
     installed: true
     logged_in: true # script-probed via `agy models` (free); false when the token is dead
-  devin:
-    installed: true
-    logged_in: true # script-probed via `devin auth status`; false when creds are dead
-    tier: pro # free tier is limited; pro unlocks the full marketplace (37 model families)
 ```
 
-The probe still reports `devin`, but it is no longer a ranked backend
-(`matrix.md` → routing table): never recommend it.
-
 **Ensure the cache first — every invocation, before reading it.** One call
-decides whether to probe and writes the block back (unsandboxed if agy or
-devin is installed; `devin auth status` and `agy models` touch the network —
-both are cheap auth probes, no quota):
+decides whether to probe and writes the block back (unsandboxed if agy is
+installed; `agy models` touches the network — a cheap auth probe, no quota):
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/coder-availability.py" [--non-interactive] [--refresh]
@@ -93,9 +84,8 @@ so a linked worktree — every `/deliver-task` run — never inherits one. That 
 not missing config: the script probes and creates it.
 
 The probe itself is `scripts/probe-coders.sh` (the script calls it; it writes
-nothing on its own). It auth-probes **both** cloud coders — `devin auth status`
-and `agy models` (a free metadata list, no inference/quota) — so
-`agy.logged_in` and `devin.logged_in` are trustworthy. This matters most for
+nothing on its own). It auth-probes the cloud coder with `agy models` (a free
+metadata list, no inference/quota), so `agy.logged_in` is trustworthy. This matters most for
 agy: over SSH it falls back to a file-based token store that GUI logins don't
 refresh, so a present-but-dead agy is common and worth catching before
 dispatch (it's the same probe co-review's pre-flight uses — keep the two in
@@ -104,10 +94,6 @@ in yourself:
 
 - `opus.models` — the probe writes `[]`; populate from the session's
   `availableModels` (opus itself is always available).
-
-A devin `tier: unknown` resolves with `devin models list`, which enumerates
-exactly what the account can reach; an `/upgrade to access this model` error on
-a listed model means the tier is gated below it.
 
 The script keeps the file's other keys (orchestrate-coders' `default_coder:` /
 `coders:`, which it treats as absent while the file holds only

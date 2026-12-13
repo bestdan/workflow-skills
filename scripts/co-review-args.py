@@ -37,12 +37,15 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-BUILTINS = ("codex", "agy", "devin", "copilot", "crush", "grok", "book")
+BUILTINS = ("codex", "agy", "copilot", "crush", "grok", "book")
 # The default list an absent config falls back to. `book` is a bundled
 # subagent, not an agent the setup prompt offers, so it is configured only.
-DEFAULT_AGENTS = ("codex", "agy", "devin", "copilot", "crush", "grok")
+DEFAULT_AGENTS = ("codex", "agy", "copilot", "crush", "grok")
 CHEAP_SINGLE = ("codex", "agy")
-RETIRED = {"gemini": "retired: the Gemini CLI was sunset"}
+RETIRED = {
+    "gemini": "retired: the Gemini CLI was sunset",
+    "devin": "retired: devin is no longer a built-in reviewer",
+}
 PR_URL = re.compile(
     r"^https://github\.com/[^/]+/[^/]+/pull/\d+(?:/[^\s?#]*)?(?:[?#]\S*)?$"
 )

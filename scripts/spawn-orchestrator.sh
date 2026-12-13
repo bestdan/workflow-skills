@@ -38,7 +38,7 @@
 #       --out <file> [--template <file>]
 #   spawn-orchestrator.sh render-settings \
 #       --source <linear|plan|gh-issue> \
-#       [--coder <codex|devin|agy> ...] [--agy-host <host>] \
+#       [--coder <codex|agy> ...] [--agy-host <host>] \
 #       [--mcp-host <host> ...] [--add-task-host <host> ...] [--npm] \
 #       [--jail <seatbelt|nono>] --out <file>
 #   spawn-orchestrator.sh render-nono-profile --tmpdir <dir> \
@@ -1208,7 +1208,7 @@ $(emit_allow "file-write*" ${rw_c[@]+"${rw_c[@]}"})"
 
 # Build the narrowed egress host set (sorted, unique), fail-closed. The set is
 # narrowed to the run's resolved coders + source so a linear+codex run never
-# opens devin's or agy's endpoints. Args are parsed by render_settings below.
+# opens agy's endpoints. Args are parsed by render_settings below.
 #
 # THIS ENFORCES NOTHING HERE. It feeds `claude -p`'s own sandbox.network
 # allowlist, and that sandbox cannot initialize inside this jail (nested
@@ -1268,7 +1268,6 @@ render_network_allowlist() {
   for c in ${coders[@]+"${coders[@]}"}; do
     case "$c" in
       codex) hosts+=(api.openai.com) ;;
-      devin) hosts+=(api.devin.ai server.codeium.com) ;;
       agy)
         [ -n "$agy_host" ] || die "coder 'agy' requires --agy-host <resolved Antigravity host> (fail-closed): install/re-route or resolve the host at pre-flight"
         case "$agy_host" in

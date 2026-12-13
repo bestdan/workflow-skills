@@ -22,8 +22,8 @@ cr = importlib.util.module_from_spec(spec)
 sys.modules["co_review_route"] = cr
 spec.loader.exec_module(cr)
 
-PIN = "gpt-5.6-terra"
-REPLACEMENT = "gpt-6.1-terra"
+PIN = "gpt-6.1-terra"
+REPLACEMENT = "gpt-6.2-sol"
 
 
 def codex(models: list, **extra: Any) -> Dict[str, Any]:
@@ -424,16 +424,19 @@ class CliAndInputTests(unittest.TestCase):
             [
                 "resolve",
                 "--reviewer",
-                "devin",
+                "copilot",
                 "--pin",
-                "swe-2-high",
+                "auto",
                 "--route",
                 "cli",
                 "--override",
-                "swe-2-max",
+                "claude-sonnet-5-5",
             ]
         )
-        self.assertEqual((r["requested_model"], r["model"]), ("swe-2-max", "swe-2-max"))
+        self.assertEqual(
+            (r["requested_model"], r["model"]),
+            ("claude-sonnet-5-5", "claude-sonnet-5-5"),
+        )
 
     def test_host_without_catalog_checks_policy_before_attempting_the_pin(self) -> None:
         args = [

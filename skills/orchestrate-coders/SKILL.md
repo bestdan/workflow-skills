@@ -1,6 +1,6 @@
 ---
 name: orchestrate-coders
-description: Use when the user wants the current session to act as an orchestrator that farms coding work out to other coder agents — e.g. "delegate this to codex", "have opus implement these", "orchestrate/supervise coders", or /orchestrate-coders. The orchestrator decomposes the task into packets, dispatches each to a configured coder backend (opus subagent, codex, agy, devin, or a custom CLI), verifies the results, and integrates them. The coder backend and its model are selectable per run.
+description: Use when the user wants the current session to act as an orchestrator that farms coding work out to other coder agents — e.g. "delegate this to codex", "have opus implement these", "orchestrate/supervise coders", or /orchestrate-coders. The orchestrator decomposes the task into packets, dispatches each to a configured coder backend (opus subagent, codex, agy, or a custom CLI), verifies the results, and integrates them. The coder backend and its model are selectable per run.
 ---
 
 # orchestrate-coders — supervise a fleet of coder agents
@@ -14,7 +14,7 @@ external CLI; everything else is driven the same way through a shell contract.
 
 Important distinction for Claude Code sessions: the `Agent` tool only reaches
 registered Claude subagents. Do not treat that as the availability boundary for
-this workflow. `codex`, `agy`, `devin`, and custom coders are valid delegates
+this workflow. `codex`, `agy`, and custom coders are valid delegates
 when their CLIs are installed; dispatch them with `Bash` using the CLI contract
 instead of trying to spawn them through `Agent`.
 
@@ -22,17 +22,17 @@ instead of trying to spawn them through `Agent`.
 
 A coder is named as `<backend>[:<model>]`:
 
-- `opus` — native Claude subagent (default model `claude-opus-5`). The
+- `opus` — native Claude subagent (default model `claude-opus-5-5`). The
   special case: dispatched with the Agent tool, no external process. Mechanics:
   [`backends/opus.md`](backends/opus.md).
-- `codex`, `agy`, `devin` — known external coder CLIs, driven through the
+- `codex`, `agy` — known external coder CLIs, driven through the
   shared shell contract. Mechanics: [`backends/cli-coders.md`](backends/cli-coders.md).
 - any other name — must come from config with an explicit `command:`
   (untrusted; see Safety).
 
 The optional `:<model>` suffix pins the model **that backend** runs, passed
 through in whatever form the backend understands (an Anthropic model ID for
-`opus`, a `--model` value for a CLI coder). Examples: `opus:claude-sonnet-5`,
+`opus`, a `--model` value for a CLI coder). Examples: `opus:claude-sonnet-5-5`, `codex:gpt-6.2-sol`,
 `agy:Gemini 4 Neon (High)`. A model suffix containing spaces must be quoted
 on invocation — `--coder "agy:Gemini 4 Neon (High)"` — or the tail bleeds
 into the task description.
@@ -88,7 +88,7 @@ per pinned backend/model pair. The wrapper ships with this repository at
 ```yaml
 coders:
   - name: cao-codex
-    command: "scripts/cao-coder.sh {SPEC} {WORKTREE} codex:gpt-5.6-terra"
+    command: "scripts/cao-coder.sh {SPEC} {WORKTREE} codex:gpt-6.2-sol"
   - name: cao-agy
     command: "scripts/cao-coder.sh {SPEC} {WORKTREE} 'agy:Gemini 4 Hydrogen (High)'"
 ```
@@ -125,7 +125,7 @@ not content failures.
 
 **Resolution when no `--coder` is passed:**
 
-- File absent → probe `PATH` (`command -v`) for `codex`, `agy`, `devin`; `opus`
+- File absent → probe `PATH` (`command -v`) for `codex`, `agy`; `opus`
   is always available. Ask the user which to use and what the default should
   be, then write the config so it isn't asked again.
 - File present **with `default_coder`** → use it. A file lacking
@@ -137,7 +137,7 @@ not content failures.
 - **Non-interactive callers** — `--non-interactive`, or a caller that already
   supplies a resolved config — never hit the two "ask" branches above. Missing
   `default_coder` falls back to the first available known backend in
-  probe-order `codex`, `agy`, `devin`, `opus`; a named coder that isn't in
+  probe-order `codex`, `agy`, `opus`; a named coder that isn't in
   `coders:` and isn't a known backend is skipped, not asked about. Custom
   `command:` backends are only ever used if they already appear in the
   supplied `coders:` list — this flow never invents one. Every automatic
@@ -232,7 +232,7 @@ not content failures.
 - **CLI coders get real autonomy flags only inside their own worktree.** A
   full-auto coder in the user's checkout can destroy uncommitted work; the
   worktree boundary is the containment, not the coder's own sandbox.
-- **Network-bound coders (`agy`, `devin`) run unsandboxed** in the Bash tool —
+- **The network-bound coder (`agy`) runs unsandboxed** in the Bash tool —
   a network failure there is the sandbox, not the coder; don't retry inside it.
 - A coder that errors, times out, or produces an empty diff is reported and its
   packet re-dispatched to a different coder at most once — never fatal to the

@@ -89,6 +89,19 @@ zips_built() {
   assert_output --partial 'auth: chatgpt'
 }
 
+@test "coder probe does not report devin, which is no longer a backend" {
+  make_stub date 'echo 2026-01-01'
+  make_stub sed 'exec /usr/bin/sed "$@"'
+  make_stub head 'exec /usr/bin/head "$@"'
+  make_stub cat 'exec /bin/cat "$@"'
+  make_stub devin 'echo "Logged in (Pro)"'
+  PATH="$BIN_DIR:/bin:/usr/bin"
+  run bash "$REPO_ROOT/scripts/probe-coders.sh"
+  assert_success
+  assert_output --partial 'agy:'
+  refute_output --partial 'devin'
+}
+
 @test "pr-fix-guard check: open PR is safe to push" {
   make_stub gh 'echo OPEN'
   PATH="$BIN_DIR:/bin:/usr/bin"

@@ -17,7 +17,7 @@ Read the shared dispatch contract in [`../SKILL.md`](../SKILL.md) — single-she
 
 The failure is silent and looks like a co-review success. Given a stdin-worded pointer, `agy` receives only the pointer — no rubric, no diff — dutifully hits its `If there is no input … output exactly NO INPUT` clause, and prints **`NO INPUT`** even when `<INPUT>` is 62KB and the `[ -s "<INPUT>" ]` guard passed. Without that clause it does something worse: it goes looking for the input it was told to expect, wandering its own conversation SQLite store and the filesystem for a diff that was never handed to it, then dies on `Error: timeout waiting for response` (observed 2026-07-13). The old "empty stdin makes `agy` fabricate from a prior conversation" lore was a **misdiagnosis of this same bug** — stdin was never empty, it was never read.
 
-**Fix: `agy` is the one reviewer whose pointer names the input _file_** and lets `agy` read it (it is agentic; under `--sandbox` that read is read-only). This is the same shape `devin` already uses via `--prompt-file "<INPUT>"` — file-handoff is the house pattern here, not a workaround.
+**Fix: `agy` is the one reviewer whose pointer names the input _file_** and lets `agy` read it (it is agentic; under `--sandbox` that read is read-only). This is the same shape `grok` uses via `--prompt-file "<INPUT>"` — file-handoff is the house pattern here, not a workaround.
 
 **Do not inline the input into `-p` instead** (`-p "<POINTER>\n\n$(cat "<INPUT>")"`). It looks like the obvious fix and it is a trap, for two independent reasons:
 

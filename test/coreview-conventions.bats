@@ -5,7 +5,7 @@
 # a throwaway HOME. The second half runs each reviewer's DOCUMENTED assembly
 # line — copied from skills/co-review/reviewers/*.md, --local shape — against
 # stub binaries that record what they were handed, and asserts the conventions
-# landed after the rubric and before the diff. agy and devin come first and are
+# landed after the rubric and before the diff. agy and grok come first and are
 # the point: they do not read stdin, so a segment wired into the pipe reaches
 # codex/copilot/crush and silently misses them.
 
@@ -69,9 +69,9 @@ stub_reviewers() {
     'f="${p#*file at }"; f="${f%% (a review*}"' \
     "cat \"\$f\" >\"$SAW/agy\"" \
     'echo "REVIEW_COMPLETE: PASS"'
-  make_stub devin \
+  make_stub grok \
     'f=""; while [ $# -gt 0 ]; do case "$1" in --prompt-file) shift; f="$1" ;; esac; shift; done' \
-    "cat \"\$f\" >\"$SAW/devin\"" \
+    "cat \"\$f\" >\"$SAW/grok\"" \
     'echo "REVIEW_COMPLETE: PASS"'
   make_stub codex \
     "cat >\"$SAW/codex\"" \
@@ -100,13 +100,13 @@ agy_line() {
   local in="$INPUT_DIR/co-review-input.agy"
   printf '%s' "cat \"$SKILL/review_prompt.md\"$CONV > \"$in\" && git diff HEAD >> \"$in\" && agy --sandbox --add-dir \"$INPUT_DIR\" -p \"Your entire input is the file at $in (a review rubric followed by a diff). Read that file and review ONLY it. Do NOT explore any other file, run commands, or retrieve any prior conversation or memory. If that file is missing or empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\" --model \"Gemini 4 Hydrogen (High)\""
 }
-devin_line() {
-  local in="$INPUT_DIR/co-review-input.devin"
-  printf '%s' "cat \"$SKILL/review_prompt.md\"$CONV > \"$in\" && git diff HEAD >> \"$in\" && [ -s \"$in\" ] && mkdir -p \"$NEUTRAL\" && cd \"$NEUTRAL\" && devin -p --prompt-file \"$in\" --permission-mode auto --respect-workspace-trust false --model \"swe-2-high\""
+grok_line() {
+  local in="$NEUTRAL/in.grok"
+  printf '%s' "mkdir -p \"$NEUTRAL\" && cat \"$SKILL/review_prompt.md\"$CONV > \"$in\" && git diff HEAD >> \"$in\" && [ -s \"$in\" ] && grok --cwd \"$NEUTRAL\" --sandbox strict --permission-mode auto --tools read_file --prompt-file \"$in\" --model \"grok-4.6\" 2>&1"
 }
 codex_line() {
   local in="$INPUT_DIR/co-review-input.codex"
-  printf '%s' "cat \"$SKILL/review_prompt.md\"$CONV > \"$in\"; git diff HEAD >> \"$in\"; mkdir -p \"$NEUTRAL\" && cd \"$NEUTRAL\" && cat \"$in\" | codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-5.6-terra\" \"Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\""
+  printf '%s' "cat \"$SKILL/review_prompt.md\"$CONV > \"$in\"; git diff HEAD >> \"$in\"; mkdir -p \"$NEUTRAL\" && cd \"$NEUTRAL\" && cat \"$in\" | codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-6.1-terra\" \"Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\""
 }
 
 dispatch() { run bash -c "cd \"$FIX\" && $1"; }
@@ -172,15 +172,15 @@ dispatch() { run bash -c "cd \"$FIX\" && $1"; }
   assert_assembled "$SAW/agy"
 }
 
-@test "devin's <INPUT> carries the conventions between rubric and diff" {
+@test "grok's <INPUT> carries the conventions between rubric and diff" {
   mkroot "$TEST_TMPDIR/plugin" writing_about_code.md reviewing.md
   mkfixture
   stub_reviewers
   CONV="$(conv_args AGENT_GUIDANCE_DIR="$TEST_TMPDIR/plugin")"
-  dispatch "$(devin_line)"
+  dispatch "$(grok_line)"
   assert_success
   assert_output --partial 'REVIEW_COMPLETE: PASS'
-  assert_assembled "$SAW/devin"
+  assert_assembled "$SAW/grok"
 }
 
 @test "a stdin reviewer's <INPUT> carries the conventions too" {
@@ -203,10 +203,10 @@ dispatch() { run bash -c "cd \"$FIX\" && $1"; }
   dispatch "$(agy_line)"
   assert_success
   assert_output --partial 'REVIEW_COMPLETE: PASS'
-  dispatch "$(devin_line)"
+  dispatch "$(grok_line)"
   assert_success
   assert_output --partial 'REVIEW_COMPLETE: PASS'
-  for r in agy devin; do
+  for r in agy grok; do
     [ "$(line_of "$SAW/$r" '# co-review reviewer rubric')" -lt "$(line_of "$SAW/$r" '+MARK-DIFF')" ]
     run grep -c 'MARK-writing_about_code.md\|MARK-reviewing.md' "$SAW/$r"
     assert_output "0"

@@ -60,7 +60,7 @@ with an explicitly approved eligible model. Record a refused retry as a skip.
 Record the route name, requested model, and the model that returned the review.
 Use the completed child's execution metadata when available. On a skip record
 the status and detail and leave the actual model null. Show substitutions on
-the reviewer line, for example `codex: t3, gpt-5.6-terra requested, gpt-6.1-terra ran`.
+the reviewer line, for example `codex: t3, gpt-6.1-terra requested, gpt-6.2-sol ran`.
 See [the run record](recording.md).
 
 Only returned reviews count toward the two-reviewer minimum.

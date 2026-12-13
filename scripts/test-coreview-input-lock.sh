@@ -138,7 +138,7 @@ release
 
 new_dir
 hold
-try 0 devin
+try 0 grok
 assert_eq "different reviewers do not share a lock" 0 "$?"
 release
 
