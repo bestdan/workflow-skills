@@ -104,8 +104,10 @@ STRICT_FILES=(scripts/research-spike.py)
 # and robustness checks, and co-review-trial/descriptive.py, its grader noise
 # and overlap of high findings, the same way,
 # co-review-trial-verify.py, its CLI verification harness, which the owner
-# runs as bare python3 on each host, co-review-snapshot.py, the trial's
-# frozen reviewed input, the same way by the trial driver,
+# runs as bare python3 on each host, co-review-trial-race-check.py, its
+# store race check, which the owner runs the same way,
+# co-review-snapshot.py, the trial's frozen reviewed input, the same way by
+# the trial driver,
 # co-review-snapshot-reader.py, the only file tool a trial reviewer gets, by
 # the trial launcher and, through the MCP config it writes, by codex,
 # final-head-check.py, which loads co-review-evidence.py, the same way by
@@ -141,6 +143,7 @@ CONSUMER_FILES=(
   scripts/final-head-check.py
   scripts/co-review-trial.py
   scripts/co-review-trial-verify.py
+  scripts/co-review-trial-race-check.py
   scripts/co-review-trial/store.py
   scripts/co-review-trial/launcher.py
   scripts/co-review-trial/grade.py
