@@ -92,9 +92,10 @@ working directory, an environment or a remote URL from its caller.
   Each `launch_dir` is that pair's `launch` run dir. Exit 2 (nothing graded)
   when the file is malformed, from another trial, names an enrolled label
   that is not a live label, repeats a label or reviewer, has a pair_key that
-  is not this review's, a launch_dir that is not an existing absolute path,
-  or a capture that is not a capture id. It waits for every enrolled child
-  to be terminal (bounded by the shared deadline plus a margin), starts the
+  is not this review's, has a launch_dir that is not an existing absolute
+  path with a readable launch.json object for that pair, or has a capture
+  that is not a capture id. It waits for every enrolled child to be
+  terminal (bounded by the shared deadline plus a margin), starts the
   grading deadline when the wait ends, then grades the base packet and one
   swap packet per reviewer whose repo child reached a `.done` and left a
   `.out` against a `--purpose grader` export of the capture. One function renders packets,
@@ -108,6 +109,7 @@ working directory, an environment or a remote URL from its caller.
        "seed", "packet": "base"|"swap", "target": <reviewer>|null,
        "dispatch_index": <int>|null, "status":
        "graded"|"missing"|"invalid"|"no-input", "reason"?,
+       "stderr_tail": <name>|null,
        "pair_keys": {reviewer: pair_key}, "source_contexts": {label:
        "diff"|"repo"|null}, "sources", "file", "line", "verdict", "issue",
        "recommended_fix", "rationale", "omitted_path", "base_matches_live",
@@ -117,6 +119,9 @@ working directory, an environment or a remote URL from its caller.
 
   A graded run whose grader returned no verdict objects gets one row with
   every verdict field null, so every dispatched run leaves at least one row.
+  `stderr_tail` names the run-dir file holding the last 8 KiB of the grader's
+  stderr. It is set on an invalid row when the grader emitted stderr and
+  grading had a run dir.
   A recovery's rows (`recover`, below) repeat the original's grading_id,
   seed, packet, target, dispatch_index, pair_keys, base_matches_live and
   diff_no_output, and add `"recovered": true`; a row without the field is
