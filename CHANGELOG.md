@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.291.14] - 2026-12-13
+
+### Fixes
+
+- harden the trial pair launcher after #1760 [#1793] (#1937) (dbc03dfb)
+
 ## [2.291.13] - 2026-12-13
 
 ### Fixes
