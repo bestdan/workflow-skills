@@ -76,7 +76,9 @@ working directory, an environment or a remote URL from its caller.
   The check passes on the SKILL.md grant alone. `settings_rule` is reported
   and recorded but never required, and is not among `missing`: the grant
   covers co-review run as its command, and only a model-invoked co-review,
-  which no command grant covers, needs the settings rule. Exit
+  which no command grant covers, needs the settings rule (measured in
+  skills/co-review/references/permissions.md, "A model-invoked skill's grant
+  is never applied"). Exit
   1 when any part fails; for an enrolled reviewer that also removes its
   existing record, so an earlier pass cannot keep the gate open. A name the
   protocol does not enroll touches no file.

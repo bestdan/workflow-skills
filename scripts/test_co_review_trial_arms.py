@@ -647,6 +647,8 @@ class PermissionsCheck(ArmCase):
         real = trial.load_drift()
         settings = self.home / "settings.json"
         wild = 'Bash(python3 "/x/workflow-skills/workflow-skills/*/scripts/co-review-trial.py":*)'
+        dead = 'Bash(python3 "/x/workflow-skills/workflow-skills/0.0.1/scripts/co-review-trial.py":*)'
+        live = f'Bash(python3 "{ROOT}/scripts/co-review-trial.py":*)'
 
         class OnlyThese:
             load_allow_rules = staticmethod(real.load_allow_rules)
@@ -656,7 +658,12 @@ class PermissionsCheck(ArmCase):
             def default_settings_paths():
                 return [settings]
 
-        for allow, want in (([], "missing"), ([wild], "unverified")):
+        for allow, want in (
+            ([], "missing"),
+            ([wild], "unverified"),
+            ([dead], "dead"),
+            ([live], "live"),
+        ):
             with self.subTest(want=want):
                 settings.write_text(json.dumps({"permissions": {"allow": allow}}))
                 with mock.patch.object(trial, "load_drift", return_value=OnlyThese):
@@ -769,6 +776,12 @@ class DriftTrial(unittest.TestCase):
                         (code, out["trial"]["settings_rule"]), (1, "unverified")
                     )
                     self.assertEqual(out["trial"]["unverified"], [wild])
+
+            # The exact rule still wins over a wildcard beside it.
+            settings.write_text(json.dumps({"permissions": {"allow": [rule, wild]}}))
+            code, out = self.drift(settings)
+            self.assertEqual((code, out["trial"]["settings_rule"]), (0, "live"))
+            self.assertEqual(out["trial"]["unverified"], [wild])
 
     def test_reports_a_skill_without_the_grant(self):
         drift = trial.load_drift()
