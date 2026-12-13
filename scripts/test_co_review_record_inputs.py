@@ -444,6 +444,26 @@ class ResumeTests(InputsCase):
         out = self.ok("reviewer", "--name", "codex", "--ready-at", "1765666920")
         self.assertIn("unchanged", out)
 
+    def test_a_closing_stamp_fills_an_unmeasured_duration(self):
+        self.init()
+        self.ok(
+            "reviewer",
+            "--name",
+            "codex",
+            "--disposition",
+            "timed-out",
+            "--stamps",
+            str(FIXTURES / "codex-killed.time"),
+        )
+        self.ok(
+            "reviewer", "--name", "codex", "--stamps", str(FIXTURES / "claude.time")
+        )
+        code, _, err = self.cli("reviewer", "--name", "codex", "--duration-s", "5")
+        self.assertEqual(code, 1)
+        self.assertIn("already saved as 94", err)
+        meta = json.loads((self.dir / f"{RUN}.inputs" / "meta.json").read_text())
+        self.assertEqual(meta["reviewers"][0]["duration_s"], 94)
+
     def test_resume_survives_a_plugin_update(self):
         self.init()
         root = self.tmp / "plugin"

@@ -141,13 +141,18 @@ def locked(base: Path, run_id: str) -> Iterator[Path]:
         yield sdir
 
 
-def merge(target: dict, updates: dict, where: str, replace: bool) -> bool:
+def merge(
+    target: dict, updates: dict, where: str, replace: bool, fillable: tuple = ()
+) -> bool:
     """Set each update on target; refuse to change a saved value unless replace.
 
-    Returns whether anything changed, so a repeated call writes nothing.
+    A key in fillable may replace a saved null: that null records a measurement
+    not yet taken, not a decision. Returns whether anything changed, so a
+    repeated call writes nothing.
     """
     for key, value in updates.items():
-        if key in target and target[key] != value and not replace:
+        filling = key in fillable and target.get(key) is None
+        if key in target and target[key] != value and not (replace or filling):
             raise InputError(
                 f"{where}: {key} is already saved as {target[key]!r}, not "
                 f"{value!r}; pass --replace to change a saved decision"
@@ -256,6 +261,8 @@ def pinned_identity(args: argparse.Namespace) -> dict:
             raise InputError(
                 f"mismatched head: the pinned review is at {pinned}, not {head}"
             )
+        # `number` is optional: step 3's field list does not ask for it today.
+        # The headRefOid match above is what binds the metadata to this run.
         if "number" in meta and meta["number"] != args.pr:
             raise InputError(f"--metadata is PR {meta['number']!r}, not --pr {args.pr}")
         base = full_sha(meta.get("baseRefOid"), "--metadata baseRefOid")
@@ -370,7 +377,16 @@ def cmd_reviewer(args: argparse.Namespace) -> str:
         entry = next((r for r in meta["reviewers"] if r["name"] == name), None)
         fresh = entry is None
         candidate = copy.deepcopy(entry) if entry else {"name": name}
-        changed = merge(candidate, updates, f"reviewer {name}", args.replace)
+        # A killed reviewer's stamp file can gain its closing stamp after a
+        # first record saved duration_s as null (recording.md), so the
+        # measurement may fill that null.
+        changed = merge(
+            candidate,
+            updates,
+            f"reviewer {name}",
+            args.replace,
+            fillable=("duration_s",),
+        )
         if candidate.get("disposition") == "skipped":
             candidate.setdefault("duration_s", None)
         check_reviewer(candidate, name)
