@@ -774,6 +774,13 @@ def default_matcher_backend(
             if on_usage is not None:
                 on_usage(reported[0])
 
+    def setup_failed(
+        exc: OSError, reported: List[Optional[Dict[str, int]]]
+    ) -> MatcherError:
+        """A failure before any spawn: nothing ran, so its usage is zero."""
+        reported[0] = dict(ZERO_USAGE)
+        return MatcherError(f"setup: {exc}")
+
     def call(
         input_obj: Dict[str, Any],
         timeout_s: float,
@@ -784,9 +791,15 @@ def default_matcher_backend(
         except MatcherError:
             reported[0] = dict(ZERO_USAGE)
             raise
-        cwd = Path(tempfile.mkdtemp(prefix="co-review-match-"))
         try:
-            (cwd / "input.json").write_text(json.dumps(input_obj), encoding="utf-8")
+            cwd = Path(tempfile.mkdtemp(prefix="co-review-match-"))
+        except OSError as exc:
+            raise setup_failed(exc, reported)
+        try:
+            try:
+                (cwd / "input.json").write_text(json.dumps(input_obj), encoding="utf-8")
+            except OSError as exc:
+                raise setup_failed(exc, reported)
             stdout = run(command(model, data.decode("utf-8")), cwd, timeout_s, reported)
         finally:
             shutil.rmtree(cwd, ignore_errors=True)
@@ -803,9 +816,12 @@ def default_matcher_backend(
         goes to files, so a large answer never blocks on a full pipe."""
         end = clock() + max(timeout_s, 0.0)
         with contextlib.ExitStack() as files:
-            fin = files.enter_context((cwd / "input.json").open("rb"))
-            fout = files.enter_context((cwd / "out").open("wb"))
-            ferr = files.enter_context((cwd / "err").open("wb"))
+            try:
+                fin = files.enter_context((cwd / "input.json").open("rb"))
+                fout = files.enter_context((cwd / "out").open("wb"))
+                ferr = files.enter_context((cwd / "err").open("wb"))
+            except OSError as exc:
+                raise setup_failed(exc, reported)
             try:
                 proc = spawn(
                     argv,
@@ -827,9 +843,11 @@ def default_matcher_backend(
                     if clock() >= end:
                         raise MatcherTimeout()
                     sleep(poll_s)
-            finally:
-                if proc.poll() is None:
-                    kill(proc)
+            except BaseException:
+                # Even when the leader has just exited: a child it left
+                # behind still holds the group.
+                kill(proc)
+                raise
         if proc.returncode != 0:
             # Usage first: a failed call may still have spent tokens.
             reported[0] = envelope_usage(_read_text(cwd / "out"))

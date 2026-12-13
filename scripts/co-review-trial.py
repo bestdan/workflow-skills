@@ -217,8 +217,8 @@ working directory, an environment or a remote URL from its caller.
   Each finding is a survivor's verdict fields, once per merged finding,
   `raised_by` sorted. A skip or failure at any step skips the whole
   appendix; the matcher must finish inside the grading deadline, checked
-  once more after the last comparison. The appendix rows record the
-  appendix appendix.json delivered, and reach R in the same append as the
+  once more after the last comparison. The appendix rows record what
+  appendix.json delivered, and reach R in the same append as the
   grading rows: one row per finding, {"schema", "trial_version", "host",
   "run_id", "grading_id", "seed", "pair_keys", "base_matches_live",
   "diff_no_output" as on the grading rows, "appendix": true, "raised_by",

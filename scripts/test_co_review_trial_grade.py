@@ -1700,6 +1700,39 @@ class DefaultMatcher(unittest.TestCase):
         self.assertEqual(seen, [None])
         self.assertFalse(Path(self.runs[0][1]["cwd"]).exists())
 
+    def test_a_cancel_kills_the_group_even_once_the_leader_has_exited(self):
+        """The leader exits between the loop's poll and the cancel's kill: a
+        child it left behind still holds the group, so it is killed anyway."""
+        backend = self.backend(
+            self.digest,
+            self.spawner(polls=1),  # running at the first poll, exited after
+            cancelled=lambda: "cancelled (SIGTERM)",
+        )
+        with self.assertRaises(grade.MatcherCancelled):
+            backend({"a": [], "b": []}, 60.0)
+        self.assertEqual(len(self.kills), 1)
+
+    def test_a_setup_failure_before_any_spawn_reports_zero_usage(self):
+        real_open = Path.open
+
+        def open_fails_for_the_call_files(path, *a, **kw):
+            if path.name in ("input.json", "out", "err"):
+                raise OSError("no tmp")
+            return real_open(path, *a, **kw)
+
+        failures = (
+            mock.patch.object(grade.tempfile, "mkdtemp", side_effect=OSError("no tmp")),
+            mock.patch.object(Path, "write_text", side_effect=OSError("no tmp")),
+            mock.patch.object(Path, "open", open_fails_for_the_call_files),
+        )
+        for failure in failures:
+            seen: list = []
+            backend = self.backend(self.digest, self.spawner(), on_usage=seen.append)
+            with failure, self.assertRaisesRegex(grade.MatcherError, "^setup: no tmp$"):
+                backend({"a": [], "b": []}, 1.0)
+            self.assertEqual(seen, [grade.ZERO_USAGE])
+        self.assertEqual(self.runs, [])
+
     def test_a_cancelled_call_skips_the_match_with_the_cancel_reason(self):
         records: list = []
 
@@ -1729,7 +1762,10 @@ class DefaultMatcher(unittest.TestCase):
                 "import subprocess, sys, time\n"
                 "kid = subprocess.Popen([sys.executable, '-c',"
                 " 'import time; time.sleep(60)'])\n"
-                f"open({str(pids)!r}, 'w').write(str(kid.pid))\n"
+                # Written aside, then renamed: `pids` never exists empty.
+                "import os\n"
+                f"open({str(pids) + '.tmp'!r}, 'w').write(str(kid.pid))\n"
+                f"os.replace({str(pids) + '.tmp'!r}, {str(pids)!r})\n"
                 "time.sleep(60)\n"
             )
             backend = grade.default_matcher_backend(
