@@ -82,3 +82,19 @@ cp "$snapshot" "$fixture/before-failure"
 PATH="$fixture/bin:$PATH" expect_exit 2 "$script" snapshot "$snapshot"
 PATH="$fixture/bin:$PATH" expect_exit 2 "$script" verify "$snapshot"
 cmp "$snapshot" "$fixture/before-failure"
+
+# Combined Git diffs omit the resolution bytes for unmerged binary files.
+git reset -q --hard HEAD
+git switch -qc other
+printf 'binary\0other' > binary
+git commit -qam other
+git switch -qc current HEAD^
+printf 'binary\0current' > binary
+git commit -qam current
+expect_exit 1 git merge --no-edit other
+"$script" snapshot "$snapshot"
+expect_exit 0 "$script" verify "$snapshot"
+status=$(git status --porcelain)
+printf 'binary\0resolution' > binary
+[[ $(git status --porcelain) == "$status" && $status == *'UU binary'* ]]
+expect_exit 1 "$script" verify "$snapshot"

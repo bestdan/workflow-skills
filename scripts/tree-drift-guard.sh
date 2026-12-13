@@ -34,7 +34,11 @@ staged=$(diff_read --cached --binary | git_read hash-object --stdin) ||
   die "cannot fingerprint staged changes"
 unstaged=$(diff_read --binary | git_read hash-object --stdin) ||
   die "cannot fingerprint unstaged changes"
-fingerprint=$(printf '%s\0' "$root" "$head" "$status" "$staged" "$unstaged" |
+# An unmerged binary can have an identical combined diff after its bytes change.
+# The diff against HEAD uses an ordinary binary patch for that worktree file.
+against_head=$(diff_read --binary HEAD | git_read hash-object --stdin) ||
+  die "cannot fingerprint worktree changes against HEAD"
+fingerprint=$(printf '%s\0' "$root" "$head" "$status" "$staged" "$unstaged" "$against_head" |
   git_read hash-object --stdin) || die "cannot fingerprint worktree"
 
 if [[ $mode == verify ]]; then
