@@ -502,7 +502,7 @@ have "settings: loopback bind off by default" '"allowLocalBinding":false' "$sbod
 have "settings: {codex,linear} has openai" 'api.openai.com' "$sbody"
 have "settings: {codex,linear} has linear" 'api.linear.app' "$sbody"
 have "settings: always has anthropic" 'api.anthropic.com' "$sbody"
-lack "settings: codex run omits other coders' hosts" 'api.devin.ai' "$sbody"
+lack "settings: the retired devin host never returns" 'api.devin.ai' "$sbody"
 lack "settings: no broad googleapis" 'googleapis' "$sbody"
 if command -v python3 >/dev/null 2>&1; then
   if python3 -m json.tool "$sj" >/dev/null 2>&1; then ok "settings: valid JSON"; else bad "settings: valid JSON"; fi

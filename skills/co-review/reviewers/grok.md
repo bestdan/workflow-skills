@@ -1,6 +1,6 @@
 # co-review reviewer — `grok` (xAI Grok Build CLI)
 
-`grok` is a built-in default reviewer. It is xAI's official terminal coding agent ([`xai-org/grok-build`](https://github.com/xai-org/grok-build), Apache-2.0), pinned here to **`grok-4.6`** — so its voice is xAI's, distinct from Claude (the main agent), OpenAI (`codex`), Gemini (`agy`), GitHub-routed (`copilot`), and open-weight Kimi (`crush`). It is the sixth vendor lineage in the pool, which is the whole reason it earns a slot.
+`grok` is a built-in default reviewer. It is xAI's official terminal coding agent ([`xai-org/grok-build`](https://github.com/xai-org/grok-build), Apache-2.0), pinned here to **`grok-4.6`** — so its voice is xAI's, distinct from Claude (the main agent), OpenAI (`codex`), Gemini (`agy`), GitHub-routed (`copilot`), and open-weight DeepSeek (`crush`). It is the sixth vendor lineage in the pool, which is the whole reason it earns a slot.
 
 Read the shared dispatch contract in [`../SKILL.md`](../SKILL.md) — single-shell-call, the `<INPUT>` / `<REQUESTS>` / `<POINTER>` placeholders, per-agent paths — before using the gates and invocation below.
 
@@ -130,7 +130,7 @@ The trailing `2>&1` folds stderr into the captured output. grok exits `0` on suc
 Two failures worth naming before you reach for the pin or the config:
 
 - **Exit 1 with narration but no verdict line** means `--permission-mode auto` is missing, not that grok refused the review: the model reached for a tool the default mode wanted approval for, and headless has no way to grant it. See the driving rule above.
-- **grok's context window is 500K**, the largest in the pool, so an oversized `<INPUT>` is a less likely diagnosis here than it is for `crush` (262K). Whether grok truncates or fails closed on an over-window request is untested — so, as everywhere else, never read an oversize failure as a passing review. The missing `REVIEW_COMPLETE` line already settles that.
+- **grok's context window is 500K**, so an oversized `<INPUT>` is an unlikely diagnosis here. Whether grok truncates or fails closed on an over-window request is untested — so, as everywhere else, never read an oversize failure as a passing review. The missing `REVIEW_COMPLETE` line already settles that.
 
 ## Permission allow-rules (exact-match, approve once)
 

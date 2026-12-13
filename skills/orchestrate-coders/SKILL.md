@@ -134,6 +134,9 @@ not content failures.
   into the existing file. A `--coder` flag always overrides.
 - A named coder that isn't in `coders:` and isn't a known backend → stop and
   ask rather than guess.
+- `devin` is retired as a coder backend: never dispatch a `devin` entry or
+  `default_coder: devin`; offer to drop it from `.coders.yml`. Non-interactive
+  callers skip it and log the skip.
 - **Non-interactive callers** — `--non-interactive`, or a caller that already
   supplies a resolved config — never hit the two "ask" branches above. Missing
   `default_coder` falls back to the first available known backend in
