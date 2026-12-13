@@ -434,8 +434,13 @@ def from_rules(reviewer: str, rules: List[str]) -> Dict[str, List[str]]:
             if not m:
                 continue
             for name, value in zip(names, m.groups()):
-                if value not in found.setdefault(name, []):
-                    found[name].append(value)
+                # A synced settings file carries other machines' rules too; a
+                # path whose parent is not on this machine is one of those.
+                if not os.path.isdir(os.path.dirname(expand(value).rstrip("/"))):
+                    continue
+                seen = found.setdefault(name, [])
+                if expand(value) not in [expand(v) for v in seen]:
+                    seen.append(value)
     return found
 
 

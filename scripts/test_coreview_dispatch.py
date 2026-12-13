@@ -187,6 +187,25 @@ class CommandShapes(Base):
         line = self.render("codex", "--settings", str(settings))
         self.assertIn('cd "$HOME/my-neutral" && ', line)
 
+    def test_another_machines_rule_is_ignored(self):
+        settings = Path(self.tmp.name) / "settings.json"
+        rules = ['Bash(cd "/Users/elsewhere/n")', 'Bash(cd "$HOME/mine")']
+        settings.write_text(json.dumps({"permissions": {"allow": rules}}))
+        inp = self.write_input()
+        p = self.run_script(
+            "command",
+            "codex",
+            "--input",
+            str(inp),
+            "--run",
+            "R1",
+            "--settings",
+            str(settings),
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('cd "$HOME/mine" && ', p.stdout)
+        self.assertEqual(p.stderr, "")
+
     def test_a_repository_settings_file_is_never_read(self):
         repo = Path(self.tmp.name) / "repo"
         (repo / ".claude").mkdir(parents=True)
