@@ -1470,6 +1470,15 @@ def load_pair(path: Path, proto: Dict[str, Any]) -> Dict[str, Any]:
             launcher.parse_deadline(deadline)
         except launcher.SetupError:
             raise TrialError(f"{path}: child {c} has no readable deadline")
+        # A retried reserve returns the pair as `existing`, with whatever
+        # dispositions the store holds. Launching it again would spend two
+        # runs whose updates the store then rejects as moving backwards.
+        disposition = get(children, c, "disposition")
+        if disposition != "reserved":
+            raise TrialError(
+                f"{path}: child {c} is {disposition!r}, not 'reserved';"
+                " this pair has already launched"
+            )
     return pair
 
 
@@ -1559,6 +1568,11 @@ def cmd_launch(args: argparse.Namespace) -> int:
     if role == "parent":
         emit({"detached": True, "run_dir": str(run_dir)})
         return 0
+    if role == "inline":
+        # The first fork failed. Running the pair here would hold the caller
+        # for both children's whole run, past the diff child's .done it waits
+        # on; refuse instead, so the caller dispatches its reviewers ordinarily.
+        raise TrialError("cannot detach the launcher: fork failed")
     try:
         launcher.run_pair(
             pair,
@@ -1572,10 +1586,8 @@ def cmd_launch(args: argparse.Namespace) -> int:
         )
         opportunistic_purge(proto)
     finally:
-        if role == "detached":
-            os._exit(0)
-    emit({"detached": False, "run_dir": str(run_dir)})
-    return 0
+        # Only the detached process reaches here: never return into main().
+        os._exit(0)
 
 
 # --- permissions-check ---------------------------------------------------------
