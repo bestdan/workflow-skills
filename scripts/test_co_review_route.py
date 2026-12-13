@@ -719,6 +719,17 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(r["skipped"][0]["reviewer"], "codex")
         self.assertEqual(r["selected"][0]["reviewer"], "agy")
 
+    def test_pre_start_provider_failure_falls_through(self) -> None:
+        caps = {"providers": [codex([PIN]), agy([AGY_PIN])]}
+        code, r = self.select(cheap(), caps, "--failed", "codex=provider_unavailable")
+        self.assertEqual(code, 0, r)
+        self.assertIsNone(r["next"])
+        self.assertEqual(
+            [(s["reviewer"], s["status"]) for s in r["skipped"]],
+            [("codex", "provider_unavailable")],
+        )
+        self.assertEqual([s["reviewer"] for s in r["selected"]], ["agy"])
+
     def test_rejected_retry_falls_through(self) -> None:
         caps = {"providers": [codex([PIN, REPLACEMENT]), agy([AGY_PIN])]}
         code, r = self.select(
