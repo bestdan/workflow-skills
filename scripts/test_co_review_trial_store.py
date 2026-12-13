@@ -284,6 +284,28 @@ class GitBackendTests(GitCase):
                 self.assertEqual(git(f"--git-dir={other}", "for-each-ref").stdout, "")
                 self.assertEqual(self.remote_events(), [])
 
+    def test_a_fetch_rewrite_to_a_populated_repo_reads_nothing_from_it(self):
+        # The substitute already holds this pair, so a decision made from its
+        # events would be `existing` and never reach the push-time check.
+        other = str(self.tmp / "other.git")
+        git("init", "-q", "--bare", other)
+        self.assertEqual(
+            self.host("seed", remote=other).reserve(pk(), 5, DIGEST, 900, KEY)[
+                "outcome"
+            ],
+            "reserved",
+        )
+        g = self.host()
+        g.ensure_clone()
+        git(f"--git-dir={g.clone}", "config", f"url.{other}.insteadOf", self.remote)
+        result = g.reserve(pk(), 5, DIGEST, 900, KEY)
+        self.assertEqual(result["outcome"], "error")
+        self.assertIn("fetch URL", result["reason"])
+        self.assertEqual(g.update_child(pk(), "diff", "launched")["outcome"], "error")
+        with self.assertRaises(store.StoreError):
+            g.events(VERSION, "codex")
+        self.assertEqual(self.remote_events(), [])
+
     def test_origin_ok_and_ls_remote(self):
         g = self.host()
         self.assertFalse(g.origin_ok())
@@ -528,6 +550,9 @@ class ParseEventsTests(unittest.TestCase):
                 reserve, children={"diff": reserve["children"]["diff"]}
             ),
             "reserve: child not an object": with_child(diff="reserved"),
+            "reserve: child starts past reserved": with_child(
+                diff=dict(reserve["children"]["diff"], disposition="ran")
+            ),
             "reserve: child disposition unknown": with_child(
                 diff=dict(reserve["children"]["diff"], disposition="sideways")
             ),
@@ -579,6 +604,8 @@ class RemoteIdentityTests(unittest.TestCase):
             ("https://github.com/owner/repo", "https://github.com/Owner/repo"),
             ("/srv/git/store", "/srv/git/other"),
             ("/srv/git/store", "ssh://srv/git/store"),
+            ("host/repo", "ssh://host/repo"),
+            ("2222/repo", "ssh://local:2222/repo"),
             ("git@github.com:owner/repo", ""),
             ("git@github.com:owner/repo", None),
         ]
@@ -590,6 +617,37 @@ class RemoteIdentityTests(unittest.TestCase):
             with self.subTest(different=(a, b)):
                 self.assertFalse(store.same_remote(a, b))
                 self.assertFalse(store.same_remote(b, a))
+        # The push guard compares ports, the scheme's default aside; every
+        # pair above means the same with ports compared.
+        port_only = [
+            ("ssh://host:2222/o/r", "ssh://host/o/r"),
+            ("ssh://host:443/o/r", "ssh://host/o/r"),
+            ("https://host:8443/o/r", "https://host/o/r"),
+            ("ssh://git@[::1]:2222/o/r", "ssh://[::1]/o/r"),
+        ]
+        for a, b in same:
+            with self.subTest(same_with_port=(a, b)):
+                self.assertTrue(store.same_remote(a, b, port=True))
+        for a, b in different:
+            with self.subTest(different_with_port=(a, b)):
+                self.assertFalse(store.same_remote(a, b, port=True))
+        for a, b in port_only:
+            with self.subTest(port_only=(a, b)):
+                self.assertTrue(store.same_remote(a, b))
+                self.assertFalse(store.same_remote(a, b, port=True))
+                self.assertFalse(store.same_remote(b, a, port=True))
+
+    def test_the_push_guard_refuses_a_rewrite_to_another_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g = store.GitStore(Path(tmp), "ssh://store.example/o/r")
+            g.ensure_clone()
+            self.assertIsNone(g.url_problem())
+            git(
+                f"--git-dir={g.clone}", "config",
+                "url.ssh://store.example:2222/o/r.pushInsteadOf",
+                "ssh://store.example/o/r",
+            )  # fmt: skip
+            self.assertIn("push URL", g.url_problem() or "")
 
 
 class PushFailureTests(unittest.TestCase):
@@ -625,6 +683,18 @@ class PushFailureTests(unittest.TestCase):
             store.push_failure(
                 "remote: non-fast-forward pushes are not allowed\n"
                 " ! [remote rejected] main -> main (pre-receive hook declined)\n"
+            )
+        # Only git's own status line is read: a sideband line quoting a race
+        # reason, or the bare marker, is not one.
+        with self.assertRaises(store.StoreError) as ctx:
+            store.push_failure(
+                "remote: ! [remote rejected] main -> main (failed to lock)\n"
+                " ! [remote rejected] main -> main (pre-receive hook declined)\n"
+            )
+        self.assertIn("pre-receive hook declined", str(ctx.exception))
+        with self.assertRaises(store._Unreachable):
+            store.push_failure(
+                "remote: previous [remote rejected] note\nfatal: the remote hung up\n"
             )
 
 

@@ -56,18 +56,21 @@ state_root/store-clone is a bare repo whose origin is the store remote, fetched
 cat-file the file at the fetched tip, hash-object the appended text, write a
 tree through a temporary index, commit-tree on the tip, and push
 `<sha>:refs/heads/main`. The clone is disposable: one whose origin URL is not
-the store remote is discarded and recreated. Before every push the effective
-fetch and push URLs (`git remote get-url [--push] --all origin`, so a
+the store remote is discarded and recreated. Before every fetch and every
+push the effective fetch and push URLs (`git remote get-url [--push] --all origin`, so a
 `remote.origin.pushurl` and any `url.<base>.insteadOf` or `pushInsteadOf`
 rewrite from any config file are applied) must each name the store remote
-by same_remote, or the push is refused. state_root/store.lock serializes
+by same_remote with ports compared, or the fetch or push is refused, so no outcome is decided
+from, and no event is read from, a repo a rewrite substituted. state_root/store.lock serializes
 runs on one host: a held lock is waited on for LOCK_TIMEOUT_S, then
 `contended`; any other flock failure (a filesystem without locks) is an
 `error` at once. git's own output never reaches stdout.
 
 ## Push results
 
-A push that fails is classified by the `[remote rejected]` reason first:
+A push that fails is classified by the reason on git's own
+` ! [remote rejected] <src> -> <dst> (<reason>)` status line first (a
+`remote:` sideband line that quotes one does not count):
 one of RACE_REASONS (git's own wording for a ref that moved under the push)
 is a lost race and is retried; any other reason, a hook's text included
 even when it quotes those words, is an `error`. With no `[remote rejected]`
@@ -79,7 +82,11 @@ is `unreachable`.
 same_remote compares two remote URLs by host and path: the scheme, user,
 port, host case, a trailing slash and a trailing `.git` are ignored, so
 `git@host:o/r`, `ssh://git@host/o/r.git` and `https://Host/o/r/` are one
-repo. A local path or file:// URL is its path.
+repo. With `port=True`, which the fetch and push guard uses, a port other
+than the scheme's default (ssh 22, https 443, http 80, git 9418) must match
+too, since another port can be another service; the ledger check leaves
+ports out, because there matching too much only refuses. A local path or file:// URL is `local:` and its path, so a relative
+path never equals a host/path identity.
 """
 
 from __future__ import annotations
@@ -153,7 +160,12 @@ RACE_REASON_RE = re.compile(
     r"^cannot lock ref '[^'\n]+': "
     r"(?:is at [0-9a-f]+ but expected [0-9a-f]+|reference already exists)$"
 )
-REMOTE_REJECTED_RE = re.compile(r"\[remote rejected\][^\n]*?\(([^\n]*)\)[ \t]*$", re.M)
+# git's own ref-status line, never a `remote:` sideband line that quotes one.
+REMOTE_REJECTED_LINE = r"^[ \t]*![ \t]+\[remote rejected\]"
+REMOTE_REJECTED_RE = re.compile(
+    REMOTE_REJECTED_LINE + r"[^\n]*?\(([^\n]*)\)[ \t]*$", re.M
+)
+REMOTE_REJECTED_ANY_RE = re.compile(REMOTE_REJECTED_LINE, re.M)
 
 Event = Dict[str, Any]
 PairKey = Dict[str, str]
@@ -249,8 +261,10 @@ def _check_reserve(event: Event) -> None:
             raise StoreError(f"child {name} has the wrong condition")
         if not isinstance(child.get("deadline"), str):
             raise StoreError(f"child {name} deadline must be a string")
-        if not _is_disposition(child.get("disposition")):
-            raise StoreError(f"child {name} has an unknown disposition")
+        # decide_reserve writes every child as reserved; a reserve that
+        # starts a child further on would skip its lifecycle.
+        if child.get("disposition") != "reserved":
+            raise StoreError(f"child {name} must start reserved")
         check_data(child.get("data"))
 
 
@@ -290,41 +304,57 @@ def parse_events(text: str) -> List[Event]:
     return events
 
 
-def _split_remote(url: str) -> Tuple[str, str]:
-    """(host, path) of a remote URL; host is "" for a local path."""
+# The port each scheme uses when a URL names none; naming it changes nothing.
+DEFAULT_PORTS = {"ssh": "22", "git+ssh": "22", "ssh+git": "22", "https": "443",
+                 "http": "80", "git": "9418"}  # fmt: skip
+
+
+def _split_remote(url: str) -> Tuple[str, str, str]:
+    """(host, port, path) of a remote URL. host is "" for a local path; port
+    is "" when the URL names none or names its scheme's default."""
     found = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://([^/]*)(.*)$", url)
     if found:
         scheme, authority, path = found.groups()
-        if scheme.lower() == "file":
-            return "", path
+        scheme = scheme.lower()
+        if scheme == "file":
+            return "", "", path
         host = authority.rpartition("@")[2]
         if host.startswith("["):
-            host = host[: host.find("]") + 1]
+            end = host.find("]") + 1
+            host, port = host[:end], host[end:].lstrip(":")
         else:
-            host = host.partition(":")[0]
-        return host.lower(), path
-    # git's scp-like syntax: a colon before any slash.
+            host, _, port = host.partition(":")
+        if port == DEFAULT_PORTS.get(scheme):
+            port = ""
+        return host.lower(), port, path
+    # git's scp-like syntax: a colon before any slash. It cannot name a port.
     found = re.match(r"^(?:[^@/:]*@)?([^/:]+):(.*)$", url)
     if found:
-        return found.group(1).lower(), found.group(2)
-    return "", url
+        return found.group(1).lower(), "", found.group(2)
+    return "", "", url
 
 
-def remote_identity(url: str) -> str:
-    """`host/path` (or the bare path for a local remote), with the scheme,
-    user, port, host case, slashes at either end and a trailing `.git`
-    dropped. The one home of remote comparison."""
-    host, path = _split_remote(url.strip())
+def remote_identity(url: str, port: bool = False) -> str:
+    """`remote:host/path` (or `local:<path>` for a local remote), with the
+    scheme, user, host case, slashes at either end and a trailing `.git`
+    dropped. With `port`, a port other than the scheme's default is kept as
+    `remote:host:port/path`. The one home of remote comparison."""
+    host, named_port, path = _split_remote(url.strip())
     path = path.rstrip("/")
     if path.endswith(".git"):
         path = path[: -len(".git")].rstrip("/")
-    if host:
-        return f"{host}/{path.lstrip('/')}"
-    return path
+    if not host:
+        return f"local:{path}"
+    if port and named_port:
+        host = f"{host}:{named_port}"
+    return f"remote:{host}/{path.lstrip('/')}"
 
 
-def same_remote(a: Any, b: Any) -> bool:
-    """True when both are non-empty URLs naming the same host and path."""
+def same_remote(a: Any, b: Any, port: bool = False) -> bool:
+    """True when both are non-empty URLs naming the same host and path, and
+    with `port` the same non-default port. The push guard passes `port`: a
+    different port can be a different service. The ledger check does not:
+    there, matching too much only refuses, which is the safe side."""
     if (
         not isinstance(a, str)
         or not isinstance(b, str)
@@ -332,7 +362,7 @@ def same_remote(a: Any, b: Any) -> bool:
         or not b.strip()
     ):
         return False
-    return remote_identity(a) == remote_identity(b)
+    return remote_identity(a, port) == remote_identity(b, port)
 
 
 def iso(moment: datetime) -> str:
@@ -522,7 +552,7 @@ def push_failure(stderr: str) -> bool:
     anything else. The `[remote rejected]` reason is read first, so a hook's
     reason that quotes a race marker is still a refusal."""
     found = REMOTE_REJECTED_RE.search(stderr)
-    if found or "[remote rejected]" in stderr:
+    if found or REMOTE_REJECTED_ANY_RE.search(stderr):
         # The reason is git's own words about the refusal; the URL is never
         # in it, and never added here.
         reason = found.group(1).strip() if found else "remote rejected"
@@ -641,7 +671,9 @@ class GitStore:
         for what, flags in (("fetch", ()), ("push", ("--push",))):
             proc = self.git("remote", "get-url", *flags, "--all", "origin")
             urls = proc.stdout.splitlines() if proc.returncode == 0 else []
-            if not urls or not all(same_remote(u, self.remote) for u in urls):
+            if not urls or not all(
+                same_remote(u, self.remote, port=True) for u in urls
+            ):
                 return (
                     f"the clone's {what} URL differs from the store remote"
                     " (remote.origin.pushurl, or a url.<base>.insteadOf or"
@@ -686,7 +718,12 @@ class GitStore:
         self.must("remote", "add", "origin", self.remote)
 
     def fetch(self) -> Optional[str]:
-        """The remote's main after a fetch, None when the remote is empty."""
+        """The remote's main after a fetch, None when the remote is empty.
+        StoreError when a pushurl or URL rewrite points origin elsewhere, so
+        nothing is read from, or decided on, a substituted repo."""
+        problem = self.url_problem()
+        if problem:
+            raise StoreError(problem)
         refspec = "+refs/heads/*:refs/remotes/origin/*"
         proc = self.git(
             "fetch", "-q", "--prune", "--no-tags", "--depth=1", "origin", refspec,
