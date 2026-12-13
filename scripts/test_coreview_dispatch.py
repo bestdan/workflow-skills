@@ -445,6 +445,43 @@ class RuleResolution(Base):
             self.assertEqual(p.returncode, 2, p.stdout)
             self.assertIn("run files", p.stderr)
 
+    def test_agy_never_trusts_run_files_through_custom_dirs_or_aliases(self):
+        # A custom --dir, the assembled input's own directory, and a symlink
+        # to the default run-file directory are all run-file directories.
+        custom = self.home / "runs"
+        custom.mkdir()
+        p = self.command(
+            "agy", "--dir", str(custom), "--fixed-input", str(custom / "in.agy")
+        )
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertIn("run files", p.stderr)
+        elsewhere = self.home / "elsewhere"
+        elsewhere.mkdir()
+        inp = elsewhere / "co-review-input.R1"
+        inp.write_text("RUBRIC\nDIFF\n")
+        p = self.run_script(
+            "command",
+            "agy",
+            "--input",
+            str(inp),
+            "--run",
+            "R1",
+            "--fixed-input",
+            str(elsewhere / "in.agy"),
+        )
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertIn("run files", p.stderr)
+        alias = self.home / "alias"
+        alias.symlink_to(self.dir)
+        p = self.command("agy", "--fixed-input", str(alias / "in.agy"))
+        self.assertEqual(p.returncode, 2, p.stdout)
+        rule = AGY_TAIL.format(d="$HOME/alias", i="$HOME/alias/in.agy")
+        p = self.command("agy", "--settings", self.settings(rule))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("alias", p.stdout)
+        self.assertIn('--add-dir "$HOME/.claude/co-review-agy" ', p.stdout)
+        self.assertIn("run files", p.stderr)
+
     def test_agy_fixed_input_flag_sets_its_dir(self):
         p = self.command("agy", "--fixed-input", str(self.home / "f" / "in.agy"))
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -590,6 +627,58 @@ class CommandRuns(Base):
             stat.S_IMODE((agy_dir / "co-review-input.agy").stat().st_mode), 0o600
         )
 
+    def test_legacy_agy_grant_and_a_fresh_machine_dispatch_end_to_end(self):
+        old = "$HOME/.claude/co-review-input"
+        settings = Path(self.tmp.name) / "legacy.json"
+        rule = AGY_TAIL.format(d=old, i=f"{old}/co-review-input.agy")
+        settings.write_text(json.dumps({"permissions": {"allow": [rule]}}))
+        self.fake("agy", FAKES["agy"])
+        inp = self.write_input("RUBRIC\nDIFF-BYTES\n")
+        p = self.run_script(
+            "command",
+            "agy",
+            "--input",
+            str(inp),
+            "--run",
+            "R1",
+            "--settings",
+            str(settings),
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("co-review-agy/co-review-input.agy", p.stderr)
+        self.assertNotIn(f'--add-dir "{old}"', p.stdout)
+        run = subprocess.run(
+            ["bash", "-c", p.stdout], capture_output=True, text=True, env=self.env
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        agy_dir = self.home / ".claude" / "co-review-agy"
+        self.assertEqual(stat.S_IMODE(agy_dir.stat().st_mode), 0o700)
+        self.assertIn("DIFF-BYTES", (self.dir / "agy.R1.out").read_text())
+        # The legacy input path was never written.
+        self.assertFalse((self.dir / "co-review-input.agy").exists())
+
+    def test_the_capture_directory_is_made_private(self):
+        # .time and .out are written by the shell's redirects, with the
+        # umask's mode: the directory holding them is what keeps them private.
+        self.dir.chmod(0o755)
+        p = self.run_script(
+            "command", "codex", "--input", str(self.write_input()), "--run", "R1"
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(stat.S_IMODE(self.dir.stat().st_mode), 0o700)
+        p = self.run_script(
+            "command",
+            "codex",
+            "--input",
+            str(self.write_input()),
+            "--run",
+            "R1",
+            "--dir",
+            str(self.home),
+        )
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertEqual(stat.S_IMODE(self.home.stat().st_mode) & 0o700, 0o700)
+
     def test_codex_runs_from_its_neutral_cwd(self):
         self.run_line("codex")
         self.assertEqual(
@@ -680,7 +769,7 @@ class Input(Base):
             "--run",
             "R1",
             "--dir",
-            "out",
+            "../../out",
             "--config",
             "local.yml",
             cwd=sub,
@@ -688,12 +777,86 @@ class Input(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         obj = json.loads(p.stdout)
         # Output stays where the caller asked, relative to the caller.
-        self.assertEqual(obj["input"], str(sub / "out" / "co-review-input.R1"))
+        self.assertEqual(
+            obj["input"], str(Path(self.tmp.name) / "out" / "co-review-input.R1")
+        )
         text = Path(obj["input"]).read_text()
         # Untracked files above and inside the subdirectory, named from the root.
         self.assertIn("diff --git a/new.txt b/new.txt", text)
         self.assertIn("diff --git a/sub/inner.txt b/sub/inner.txt", text)
         self.assertIn("+INNER-FILE", text)
+        self.assertIn("two-TRACKED", text)
+
+    def test_local_refuses_a_run_directory_inside_the_checkout(self):
+        # Run files inside the checkout are untracked files: the next --local
+        # run would review them, another reviewer's requests included.
+        repo, head = self.make_repo()
+        req = Path(self.tmp.name) / "req.txt"
+        req.write_text("PRIVATE-REQUEST\n")
+        inside = repo / "co-review-out"
+        inside.mkdir()
+        (inside / "keep.txt").write_text("KEEP\n")
+        alias = Path(self.tmp.name) / "alias"
+        alias.symlink_to(inside)
+        for d in (inside, alias, repo):
+            with self.subTest(dir=str(d)):
+                p = self.run_script(
+                    "input",
+                    "--local",
+                    "--head",
+                    head,
+                    "--run",
+                    "R1",
+                    "--dir",
+                    str(d),
+                    "--requests",
+                    f"codex={req}",
+                    cwd=repo,
+                )
+                self.assertEqual(p.returncode, 2, p.stdout)
+                self.assertIn("inside the checkout", p.stderr)
+        # Nothing written or removed there.
+        self.assertEqual(sorted(x.name for x in inside.iterdir()), ["keep.txt"])
+        # Two runs with the default directory: the second reviews none of the
+        # first's files, and still reviews the checkout's own untracked file.
+        for run in ("R1", "R2"):
+            p = self.run_script(
+                "input",
+                "--local",
+                "--head",
+                head,
+                "--run",
+                run,
+                "--requests",
+                f"codex={req}",
+                cwd=repo,
+            )
+            self.assertEqual(p.returncode, 0, p.stderr)
+        text = Path(json.loads(p.stdout)["input"]).read_text()
+        self.assertNotIn("PRIVATE-REQUEST", text)
+        self.assertNotIn("co-review-input.R1", text)
+        self.assertIn("UNTRACKED-FILE", text)
+
+    def test_local_diff_is_plain_whatever_the_color_config(self):
+        # Colored output hides the file headers the generated-file stub keys
+        # on, so a lockfile would reach the reviewer whole.
+        repo, head = self.make_repo()
+        (repo / "package-lock.json").write_text('{"lock": "LOCKFILE-BODY"}\n')
+        self.git(repo, "add", "package-lock.json")
+        self.git(repo, "commit", "-q", "-m", "lock")
+        head = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        self.git(repo, "config", "color.ui", "always")
+        self.git(repo, "config", "color.diff", "always")
+        p = self.run_script("input", "--local", "--head", head, "--run", "R1", cwd=repo)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        text = Path(json.loads(p.stdout)["input"]).read_text()
+        self.assertNotIn("\x1b[", text)
+        self.assertNotIn("LOCKFILE-BODY", text)
+        self.assertIn("package-lock.json", text)
         self.assertIn("two-TRACKED", text)
 
     def test_run_files_are_private_under_a_permissive_umask(self):
