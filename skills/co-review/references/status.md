@@ -93,6 +93,14 @@ only when step 12 pushed a fix commit:
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py" --repo <owner>/<name> --pr <n> --reviewed <headRefOid> --head <fix sha> --verdict "<pass|pass with suggestions|blocking>" --applied-blocking <n> --applied-behavioural <n> --unresolved-high <n> --evidence <the evidence file> --summary "<the stamp's summary>" --target-url <PR url>
 ```
 
+The carry CLI also accepts `--findings <final-findings.json>` from the
+[evidence build](stamping.md#the-evidence-record) in place of `--verdict`,
+`--applied-blocking` and `--unresolved-high`. It derives the verdict with the
+overview roll-up and uses the evidence builder's unresolved set to check
+high findings and refuse dropped blockers. Supply the matching evidence
+and keep the explicit `--applied-behavioural` judgment. Before writing the
+stamp and status, carry reports the verdict and the rule that allowed it.
+
 `--verdict` is section 1's verdict word, `--applied-blocking` counts the
 applied fixes decorated `(blocking)`, `--applied-behavioural` counts the
 applied fixes that change behaviour (anything but a code comment, a

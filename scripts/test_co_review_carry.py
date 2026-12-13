@@ -142,13 +142,25 @@ class CarryTests(unittest.TestCase):
         self.tmp = Path(tmp.name)
 
     def run_main(
-        self, rec=None, verdict="pass", applied_blocking="0", head=FIX, extra=()
+        self,
+        rec=None,
+        verdict="pass",
+        applied_blocking="0",
+        head=FIX,
+        extra=(),
+        findings=None,
     ):
         path = self.tmp / "evidence.json"
         path.write_text(json.dumps(record() if rec is None else rec))
+        if findings is None:
+            inputs = ["--verdict", verdict, "--applied-blocking", applied_blocking]
+        else:
+            saved = self.tmp / "final-findings.json"
+            saved.write_text(json.dumps(findings))
+            inputs = ["--findings", str(saved)]
         argv = [
             "--repo", REPO, "--pr", str(PR), "--reviewed", REVIEWED, "--head", head,
-            "--verdict", verdict, "--applied-blocking", applied_blocking,
+            *inputs,
             "--evidence", str(path), "--summary", "claude ✅ · codex ✅ — 4 fixes",
             "--target-url", f"https://github.com/{REPO}/pull/{PR}", *extra,
         ]  # fmt: skip
@@ -167,6 +179,102 @@ class CarryTests(unittest.TestCase):
         self.assertIn(reason, out)
         self.assertEqual(self.fake.posted, [])
         self.assertEqual(self.fake.stamps(), [])
+
+    def test_saved_applied_blocking_fix_refuses_carry(self):
+        self.assert_refused(
+            "1 applied fix(es) were blocking",
+            findings=[
+                {"verdict": "high", "disposition": "fixed", "decoration": "blocking"}
+            ],
+        )
+
+    def test_saved_unresolved_high_refuses_carry(self):
+        medium = {
+            "verdict": "medium",
+            "disposition": "deferred",
+            "decoration": "non-blocking",
+        }
+        for disposition in ("deferred", "dropped"):
+            with self.subTest(disposition=disposition):
+                self.assert_refused(
+                    "1 high finding(s) unresolved",
+                    rec=record(unresolved_findings=2),
+                    findings=[
+                        medium,
+                        {**medium, "verdict": "high", "disposition": disposition},
+                    ],
+                    extra=("--applied-behavioural", "0"),
+                )
+
+    def test_saved_deferred_medium_carries_with_explicit_behavioural_judgment(self):
+        findings = [
+            {
+                "verdict": "medium",
+                "disposition": "deferred",
+                "decoration": "non-blocking",
+            }
+        ]
+        rec = record(unresolved_findings=1)
+        self.assert_refused("needs --applied-behavioural", rec=rec, findings=findings)
+        self.assert_refused(
+            "changed behaviour",
+            rec=rec,
+            findings=findings,
+            extra=("--applied-behavioural", "1"),
+        )
+        self.fake.files = ["docs/guide.md"]
+        code, out, err = self.run_main(
+            rec=rec, findings=findings, extra=("--applied-behavioural", "1")
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("eligible (pass with suggestions)", err)
+        self.assertEqual(reader.read_evidence(REPO, PR, FIX)["unresolved_findings"], 1)
+
+    def test_saved_dropped_blocker_refuses_even_with_a_deferred_suggestion(self):
+        self.assert_refused(
+            "1 dropped blocking finding(s) unresolved",
+            rec=record(unresolved_findings=2),
+            findings=[
+                {
+                    "verdict": "medium",
+                    "disposition": "dropped",
+                    "decoration": "blocking",
+                },
+                {
+                    "verdict": "medium",
+                    "disposition": "deferred",
+                    "decoration": "non-blocking",
+                },
+            ],
+            extra=("--applied-behavioural", "0"),
+        )
+
+    def test_saved_findings_reject_mixed_inputs_before_github(self):
+        for extra in (
+            ("--verdict", "pass"),
+            ("--applied-blocking", "0"),
+            ("--unresolved-high", "0"),
+        ):
+            with self.subTest(extra=extra):
+                code, _, err = self.run_main(findings=[], extra=extra)
+                self.assertEqual(code, 2)
+                self.assertIn("cannot be combined", err)
+                self.assertEqual(self.fake.calls, [])
+
+    def test_saved_findings_reject_invalid_or_inconsistent_inputs_before_github(self):
+        for findings, rec, message in (
+            (
+                [{"disposition": "fixed", "decoration": "blocking"}],
+                record(),
+                "expected only",
+            ),
+            ([], record(unresolved_findings=1), "unresolved count differs"),
+        ):
+            with self.subTest(message=message):
+                code, _, err = self.run_main(findings=findings, rec=rec)
+                self.assertEqual(code, 2)
+                self.assertIn(message, err)
+                self.assertEqual(self.fake.calls, [])
 
     def test_a_passing_round_carries_success_and_evidence_to_the_fix(self):
         code, out, _ = self.run_main()

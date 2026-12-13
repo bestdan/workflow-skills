@@ -78,6 +78,26 @@ def validate_findings(data: object, *, final: bool = False) -> list[dict[str, st
     return data
 
 
+def unresolved_findings(findings: list[dict[str, str]]) -> list[dict[str, str]]:
+    # A declined actionable finding still holds the stamp even when it
+    # was dropped from the overview or will never become a PR comment.
+    return [
+        finding
+        for finding in findings
+        if finding["verdict"] in ACTIONABLE_VERDICTS
+        and finding["disposition"] != "fixed"
+    ]
+
+
+def rolled_verdict(
+    findings: list[dict[str, str]], included: tuple[str, ...] = REMAINING
+) -> str:
+    remaining = [f["decoration"] for f in findings if f["disposition"] in included]
+    if "blocking" in remaining:
+        return "blocking"
+    return "pass with suggestions" if remaining else "pass"
+
+
 def roll_up(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="co-review-evidence.py roll-up",
@@ -92,14 +112,10 @@ def roll_up(argv: list[str]) -> int:
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
-    remaining = [f["decoration"] for f in findings if f["disposition"] in included]
-    blocking = "blocking" in remaining
-    verdict = "pass with suggestions" if remaining else "pass"
-    if blocking:
-        verdict = "blocking"
+    verdict = rolled_verdict(findings, included)
     result = {"verdict": verdict}
     if args.post:
-        result["event"] = "REQUEST_CHANGES" if blocking else "APPROVE"
+        result["event"] = "REQUEST_CHANGES" if verdict == "blocking" else "APPROVE"
     print(json.dumps(result, sort_keys=True))
     return 0
 
@@ -147,14 +163,9 @@ def build(argv: list[str]) -> int:
 
     try:
         findings = validate_findings(read_build_input(args.findings), final=True)
-        # A declined actionable finding still holds the stamp even when it
-        # was dropped from the overview or will never become a PR comment.
         record = {
             "head": args.head,
-            "unresolved_findings": sum(
-                f["verdict"] in ACTIONABLE_VERDICTS and f["disposition"] != "fixed"
-                for f in findings
-            ),
+            "unresolved_findings": len(unresolved_findings(findings)),
             "verification_open": args.verification_open,
             "consult_calls": read_build_input(args.consult_calls),
             "next_round": args.next_round,
