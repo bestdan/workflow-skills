@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.291.9] - 2026-12-13
+
+### Fixes
+
+- probe coder availability when the worktree has no cache [N/A] (#1891) (868f6b3c)
+
 ## [2.291.8] - 2026-12-13
 
 ### Fixes
