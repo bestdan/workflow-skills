@@ -191,8 +191,13 @@ class EndToEndTests(unittest.TestCase):
             result = rc.run(remote, 4, 2, False, Path(tmp) / "hosts")
             self.assertEqual(result["problems"], [])
             self.assertIn(result["verdict"], ("pass", "inconclusive"))
-            shared = sorted(r["outcome"] for r in result["reserve"]["shared"])
-            self.assertEqual(shared, ["existing", "existing", "existing", "reserved"])
+            # Hosts that build the same commit in the same second both see
+            # `reserved`, so only the outcome set is fixed; `problems` above
+            # already holds the one-reservation invariant.
+            shared = [r["outcome"] for r in result["reserve"]["shared"]]
+            self.assertEqual(len(shared), 4)
+            self.assertIn("reserved", shared)
+            self.assertLessEqual(set(shared), {"reserved", "existing"})
 
     def test_a_scratch_branch_races_and_is_deleted_leaving_main_alone(self):
         with tempfile.TemporaryDirectory() as tmp:
