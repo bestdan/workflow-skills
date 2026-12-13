@@ -129,7 +129,7 @@ select-coder consumes that profile rather than re-deriving one. The final
 | `label`                  | Task profile                                    | 1st                                                              | 2nd                      | 3rd                                              |
 | ------------------------ | ----------------------------------------------- | ---------------------------------------------------------------- | ------------------------ | ------------------------------------------------ |
 | `architecture`           | Architecture / multi-file refactor / hard bug   | `opus:claude-opus-5-5`                                           | `codex:gpt-6.3-astra`    | `opus:claude-fable-5-2`                          |
-| `standard-pr`            | Standard PR-sized feature or fix                | `opus:claude-sonnet-5-5`                                         | `codex:gpt-6.2-sol`      | `agy:Gemini 4 Neon (High)`†                      |
+| `standard-pr`            | Standard PR-sized feature or fix                | `codex:gpt-6.2-sol`                                              | `opus:claude-sonnet-5-5` | `agy:Gemini 4 Neon (High)`†                      |
 | `mechanical-bulk`        | Mechanical / bulk / high-volume simple packets  | `opus:claude-haiku-5-5`                                          | `codex:gpt-6.1-terra`    | `agy:Gemini 4 Hydrogen (High)`†                  |
 | `frontend-creative`      | Frontend / design / creative naming & API shape | `opus:claude-opus-5-5`                                           | `opus:claude-sonnet-5-5` | `codex:gpt-6.3-astra`                            |
 | `latency-loop`           | Latency-critical tight loop                     | `agy:Gemini 4 Hydrogen (High)`†                                  | `codex:gpt-6.2-sol`      | `opus:claude-haiku-5-5`                          |
@@ -143,6 +143,11 @@ public repos only. `agy` additionally fails **gate 2** for unattended or paralle
 work near the main checkout, so its rows survive only an attended, scoped run
 (or a `--cao-fleet` dispatch). Run the gates before reading a rank: a marked row
 is a candidate only once its gate has been shown not to fire.
+
+`standard-pr` leads with `codex:gpt-6.2-sol` on FrontierCode: 43.8% at $1.29 a
+task against Sonnet 5.5's 36.5% at $3.32 (`xhigh`). Sonnet still edges it on
+TB 4.1 (63.9% to 61.5%), so take Sonnet first when the packet is mostly
+terminal work rather than a change to land.
 
 *`whole-codebase` is ranked by the window **actually served**, not the advertised
 one. Every Claude model here serves 1M, Haiku 5.5 included. Codex serves 500K at
@@ -209,7 +214,7 @@ Cost tiers by list output price per Mtok, in USD: `$` up to 2.50, `$$` 5 to 15, 
 | ------------------------ | ---- | ------ | ------- | ------ | --------------------- | --------------------------------------------------------------------------------------------------- |
 | `opus:claude-opus-5-5`   | $$$  | medium | 1M      | 65.8%  | 47.3% (max, $12.82)   | **Default for hard packets.** Architecture, long-horizon, agentic; ties Fable 5.2 at half its price |
 | `opus:claude-fable-5-2`  | $$$  | slow   | 1M      | 65.8%  | 50.2% (xhigh, $17.73) | The hardest problems; top FC score of any model. Ask before selecting unless hard-but-small         |
-| `opus:claude-sonnet-5-5` | $$   | fast   | 1M      | 63.9%  | 42.2% (max, $19.94)   | Default PR-sized implementation, at `xhigh` — see below                                             |
+| `opus:claude-sonnet-5-5` | $$   | fast   | 1M      | 63.9%  | 42.2% (max, $19.94)   | PR-sized implementation when codex is out, at `xhigh` — see below                                   |
 | `opus:claude-haiku-5-5`  | $    | fast   | 1M      | 40.0%  | 28.9% (max, $0.37)    | Mechanical edits, renames, config churn, high-volume simple packets; cheapest 1M window             |
 | `opus:claude-opus-5`     | $$$  | medium | 1M      | 53.3%  | 28.1% (high, $8.36)   | Fallback only — Opus 5.5 dominates it at a lower price                                              |
 
