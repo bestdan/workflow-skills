@@ -721,9 +721,7 @@ class SelectTests(unittest.TestCase):
 
     def test_pre_start_provider_failure_falls_through(self) -> None:
         caps = {"providers": [codex([PIN]), agy([AGY_PIN])]}
-        code, r = self.select(
-            cheap(), caps, "--failed", "codex=provider_unavailable"
-        )
+        code, r = self.select(cheap(), caps, "--failed", "codex=provider_unavailable")
         self.assertEqual(code, 0, r)
         self.assertIsNone(r["next"])
         self.assertEqual(
