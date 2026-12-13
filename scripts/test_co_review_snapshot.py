@@ -17,6 +17,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 SNAPSHOT = HERE / "co-review-snapshot.py"
@@ -283,6 +284,76 @@ class PRMode(Fixture):
         )
         self.assertIn({"path": "gone.txt", "kind": "symlink"}, r["skipped"])
 
+    def test_c_quoted_paths_are_resolved(self) -> None:
+        # git C-quotes a path with a quote, a TAB or non-ASCII bytes, in the
+        # `diff --git` line and in ---/+++; validation must unquote all three.
+        quoted_del = "dél.txt"
+        self.write(quoted_del, "to delete\n")
+        self.commit("quoted base")
+        self.base_sha = self.rev("HEAD")
+        self.git("checkout", "-q", "-b", "feature")
+        (self.repo / quoted_del).unlink()
+        names = ['naïve "q".txt', "tab\there.txt"]
+        for name in names:
+            self.write(name, f"{name}\n")
+        self.commit("quoted")
+        head = self.rev("HEAD")
+        raw = self.git(
+            "diff", "--src-prefix=a/", "--dst-prefix=b/", self.base_sha, head
+        )
+        for needle in (
+            b'"b/na\\303\\257ve \\"q\\".txt"',
+            b'"b/tab\\there.txt"',
+            b'--- "a/d\\303\\251l.txt"',
+        ):
+            self.assertIn(needle, raw)
+        raw_path = self.scratch / "raw.diff"
+        raw_path.write_bytes(raw)
+        r = self.capture("--mode", "pr", "--head", head, "--raw-diff", str(raw_path))
+        for name in names:
+            self.assertEqual(
+                (Path(r["path"]) / "files" / name).read_text(), f"{name}\n"
+            )
+        self.assertFalse((Path(r["path"]) / "files" / quoted_del).exists())
+        # The unquoted path is the one checked: a wrong blob id on it is caught.
+        oid = self.rev(f"{head}:tab\there.txt")[:7]
+        bad = raw.replace(f"..{oid}".encode(), b"..1234567", 1)
+        self.assertNotEqual(bad, raw)
+        raw_path.write_bytes(bad)
+        p = self.snap(
+            "capture", "--mode", "pr", "--head", head, "--raw-diff", str(raw_path)
+        )
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("tab\there.txt: raw diff post-image", p.stderr)
+
+    def test_deletion_still_present_at_head_is_refused(self) -> None:
+        feature = self.make_feature()
+        raw = self.git(
+            "diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            self.base_sha,
+            feature,
+            "--",
+            "gone.txt",
+        )
+        self.assertIn(b"deleted file mode", raw)
+        raw_path = self.scratch / "raw.diff"
+        raw_path.write_bytes(raw)
+        # gone.txt is deleted in the diff but still present at the base.
+        p = self.snap(
+            "capture",
+            "--mode",
+            "pr",
+            "--head",
+            self.base_sha,
+            "--raw-diff",
+            str(raw_path),
+        )
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("gone.txt: deleted in the raw diff but present at head", p.stderr)
+        self.store_is_empty()
+
     def test_raw_diff_changing_during_capture_discards_it(self) -> None:
         feature = self.make_feature()
         raw_path = self.scratch / "raw.diff"
@@ -534,6 +605,133 @@ class LocalMode(Fixture):
         r = self.capture("--mode", "local", "--base", "main")
         self.assertEqual(len(r["head"]), 64)
         self.assertEqual(self.snapshot_diff(r)[1], want)
+
+    def test_unmerged_paths_are_refused(self) -> None:
+        self.git("checkout", "-q", "-b", "other")
+        self.write("keep.txt", "other side\n")
+        self.commit("other")
+        self.git("checkout", "-q", "work")
+        self.write("keep.txt", "work side\n")
+        self.commit("work side")
+        merged = subprocess.run(
+            ["git", "merge", "-q", "other"], cwd=self.repo, capture_output=True
+        )
+        self.assertNotEqual(merged.returncode, 0, "the merge was meant to conflict")
+        p = self.snap("capture", "--mode", "local", "--base", "main")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("unmerged path keep.txt", p.stderr)
+        self.store_is_empty()
+
+    def test_untracked_executable_without_filemode_is_the_index_view(self) -> None:
+        # core.fileMode=false: `git add` would record 100644, so must the capture.
+        self.git("config", "core.fileMode", "false")
+        tool = self.repo / "tool.sh"
+        self.write("tool.sh", "#!/bin/sh\n")
+        tool.chmod(0o644)
+        plain = self.capture("--mode", "local", "--base", "main")
+        tool.chmod(0o755)
+        want = self.live_reviewer_diff()
+        r = self.capture("--mode", "local", "--base", "main")
+        entry = next(e for e in self.manifest(r)["entries"] if e["path"] == "tool.sh")
+        self.assertEqual(entry["mode"], "100644")
+        self.assertEqual(r["digest"], plain["digest"])
+        self.assertEqual(self.snapshot_diff(r)[1], want)
+
+    def test_unreproduced_submodules_are_named_in_the_manifest(self) -> None:
+        oid = self.add_submodule()
+        clean = self.capture("--mode", "local", "--base", "main")
+        self.assertEqual(self.manifest(clean)["unreproduced_submodules"], [])
+        self.assertEqual(clean["unreproduced_submodules"], [])
+        sub = self.repo / "sub"
+        (sub / "inner.txt").write_text("moved\n")
+        subprocess.run(
+            ["git", "commit", "-q", "--no-verify", "-am", "moved"], cwd=sub, check=True
+        )
+        (sub / "inner.txt").write_text("dirty\n")
+        r = self.capture("--mode", "local", "--base", "main")
+        want = [
+            dict(
+                path="sub",
+                index_commit=oid,
+                reasons=[
+                    "checked-out commit differs from the index",
+                    "tracked changes",
+                ],
+            )
+        ]
+        self.assertEqual(self.manifest(r)["unreproduced_submodules"], want)
+        self.assertEqual(r["unreproduced_submodules"], want)
+        # The gap itself: the rebuilt diff shows the index's gitlink.
+        self.assertIn(f"+Subproject commit {oid}\n".encode(), self.snapshot_diff(r)[1])
+
+    def test_caller_git_location_env_is_ignored(self) -> None:
+        self.local_state()
+        other = self.scratch / "other"
+        other.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=other, check=True)
+        (other / "x.txt").write_text("x\n")
+        subprocess.run(["git", "add", "-A"], cwd=other, check=True)
+        subprocess.run(
+            ["git", "commit", "-q", "--no-verify", "-m", "x"], cwd=other, check=True
+        )
+        hostile = {
+            "GIT_DIR": str(other / ".git"),
+            "GIT_WORK_TREE": str(other),
+            "GIT_INDEX_FILE": str(other / ".git" / "index"),
+            "GIT_PREFIX": "nowhere/",
+        }
+        want = self.live_reviewer_diff()
+        plain = self.capture("--mode", "local", "--base", "main")
+        r = self.capture("--mode", "local", "--base", "main", env=hostile)
+        self.assertEqual(r["head"], self.rev("HEAD"))
+        self.assertEqual(r["digest"], plain["digest"])
+        out = self.scratch / "hostile.diff"
+        p = self.snap(
+            "diff", "--capture", r["capture_id"], "--out", str(out), env=hostile
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(out.read_bytes(), want)
+        # The other repository's index was neither read nor written.
+        self.assertEqual(
+            subprocess.run(
+                ["git", "status", "--porcelain"], cwd=other, capture_output=True
+            ).stdout,
+            b"",
+        )
+
+    def test_capture_id_is_read_from_the_store_not_the_cwd(self) -> None:
+        self.write("keep.txt", "keep, edited\n")
+        want = self.live_reviewer_diff()
+        r = self.capture("--mode", "local", "--base", "main")
+        # A decoy in the cwd, named like the capture id, holding another diff.
+        decoy = self.scratch / r["capture_id"]
+        decoy.mkdir()
+        raw = b"diff --git a/decoy b/decoy\nnew file mode 100644\n"
+        (decoy / "raw.diff").write_bytes(raw)
+        (decoy / "capture.json").write_text(
+            json.dumps(dict(mode="pr", raw_diff_sha256=hashlib.sha256(raw).hexdigest()))
+        )
+        got = self.snapshot_diff(r)[1]  # runs with the scratch dir as cwd
+        self.assertEqual(got, want)
+        self.assertNotIn(b"decoy", got)
+        # An id is never a path: a traversal is refused as usage.
+        p = self.snap("diff", "--capture", "..", "--out", str(self.scratch / "x"))
+        self.assertEqual(p.returncode, 2, p.stderr)
+
+    def test_a_file_swapped_after_its_lstat_is_refused(self) -> None:
+        snapshot = load_snapshot_module()
+        seen = os.lstat(self.repo / "keep.txt")
+        os.symlink("keep.txt", self.repo / "swapped_link")
+        os.mkfifo(self.repo / "swapped_fifo")
+        self.write("swapped_file", "a different file\n")
+        for name in ("swapped_link", "swapped_fifo", "swapped_file"):
+            with mock.patch.object(snapshot.os, "lstat", return_value=seen):
+                with self.assertRaisesRegex(
+                    snapshot.CaptureError, f"{name}: changed while being captured"
+                ):
+                    snapshot.read_working(str(self.repo), name, "untracked", True, {})
+        got = snapshot.read_working(str(self.repo), "keep.txt", "changed", True, {})
+        self.assertEqual(got["data"], b"keep\n")
 
     def test_digest_is_stable_and_sensitive(self) -> None:
         self.local_state()

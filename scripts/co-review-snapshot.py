@@ -8,7 +8,7 @@
 A review that reads the live repository can read something other than what
 was reviewed: the PR head moves, or a `--local` working tree changes under the
 builder. A capture fixes the input once; the reviewer diff and the reviewer
-snapshot (#1755) are both derived from it, so they cannot disagree.
+snapshot are both derived from it, so they cannot disagree.
 
   capture --mode pr --head <sha> --raw-diff <path> [--repo <dir>]
   capture --mode local --base <ref> [--repo <dir>]
@@ -22,7 +22,11 @@ snapshot (#1755) are both derived from it, so they cannot disagree.
   purge-captures --older-than <duration>      (e.g. 14d, 12h, 30m, 90s)
   purge-capture --capture <id>
 
-Never calls `gh` or the network. Exit 0 ok; 1 capture failed (raw diff does
+Never calls `gh` or the network. Every git child runs with GIT_DIR,
+GIT_WORK_TREE, GIT_INDEX_FILE and GIT_PREFIX cleared, so a caller's
+environment cannot point it at another repository or index. `--capture`
+takes a capture id, looked up in the store only (never the cwd), or, for
+`diff` and `export`, a path to a capture directory (it holds a `/`). Exit 0 ok; 1 capture failed (raw diff does
 not match `--head`, input changed during capture, unmerged paths, unreadable
 or corrupt capture), or an export, release or purge could not be done; 2
 usage. `diff` passes coreview-reviewer-diff.py's own exit code through (3:
@@ -35,8 +39,10 @@ stability check passes, so a failed capture leaves no capture directory:
 
   <capture_id>/capture.json   manifest: mode, repo, head, base, merge_base,
                               digest, created_at, expires_at (created + 14
-                              days, for the purge in #1755), entries, skipped,
-                              untracked, raw_diff_sha256
+                              days, for the purge), entries, skipped,
+                              untracked, raw_diff_sha256; local mode adds
+                              unreproduced_submodules (see LINKS AND
+                              SUBMODULES)
   <capture_id>/raw.diff       PR mode: the raw diff bytes, unchanged
   <capture_id>/files/<path>   PR mode: every regular file at --head, read from
                               the object store; local mode: only the changed
@@ -54,7 +60,13 @@ a path that exists, with its `new mode` if given. Any mismatch is exit 1.
 
 LOCAL MODE stores HEAD's sha plus the final working bytes of every path
 `git diff HEAD` reports (staged and unstaged; a rename is a deletion plus an
-addition) and every non-ignored untracked file. Unchanged tracked files are
+addition) and every non-ignored untracked file. Each working file is opened
+with O_NOFOLLOW (and O_NONBLOCK) and must still be the regular file its lstat
+saw, so a path swapped for a symlink or FIFO mid-capture fails the capture
+(only the final component is checked; the parents are the repository's own
+directories). Under core.fileMode=false a file's mode is the index's view, as
+`git add` would take it: the index entry's regular mode, else 100644, so an
+untracked executable is 100644. Unchanged tracked files are
 not copied: they are the blobs at HEAD. The review diff is never rebuilt by
 applying the merge-base diff to HEAD, which would replay committed changes;
 `diff` instead writes the captured final tree into a temporary index and
@@ -66,14 +78,22 @@ the untracked files as `--untracked` would render them.
 Caveats of that rebuild: captured bytes are hashed with `--no-filters`, so a
 repo with clean filters or eol conversion can show a different diff than the
 live `git diff <merge-base>`; a gitlink is taken from the index, so a
-submodule checked out at another commit, or dirty, is not reproduced; and
+submodule checked out at another commit, or dirty, is not reproduced (the
+manifest's unreproduced_submodules names each one); and
 `.gitattributes` diff drivers are read from the checkout when `diff` runs.
 
 LINKS AND SUBMODULES. Only regular files are captured as files. A symlink is
 recorded, never followed, as `skipped` with its target; a gitlink (160000) as
 `skipped` with its commit; anything else on disk as `skipped`, kind `other`.
 Their metadata lets `diff` reproduce a changed symlink or gitlink exactly as
-`git diff` shows it, while the exported snapshot leaves them out. An untracked
+`git diff` shows it, while the exported snapshot leaves them out. A local
+capture records gitlinks from the index, so it is an accepted gap that a
+submodule checked out at another commit than the index's, or holding
+tracked or untracked changes, renders differently live (its checked-out
+commit, `-dirty`). The capture is not refused: its manifest and receipt
+list each such submodule under `unreproduced_submodules` as {path,
+index_commit, reasons}, from `git status --porcelain=v2`, and the list is
+empty when none applies. An untracked
 symlink or nested repository is listed but not rendered, since rendering it
 would mean following it.
 
@@ -187,6 +207,10 @@ _SPEC.loader.exec_module(rd)
 RETENTION_DAYS = 14
 TEST_HOOK_ENV = "CO_REVIEW_SNAPSHOT_TEST_MID_CAPTURE"
 REGULAR = ("100644", "100755")
+# Cleared from every git child's environment, as co-review-ledger-sync.py does.
+GIT_LOCATION_ENV = frozenset(
+    {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"}
+)
 
 # The exposure policy: names omitted from every export at every depth. The one
 # copy; `cites_omitted_path` and the export both read it.
@@ -239,7 +263,11 @@ class Repo:
     """One repository, every git call run at its top level (or git dir)."""
 
     def __init__(self, where: str, extra_env: dict | None = None):
-        self.env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+        # A caller's GIT_DIR-family variables would point every call below
+        # at another repository or index than `where`. Stripped here, before
+        # local_diff_text adds its own GIT_INDEX_FILE on top of this env.
+        self.env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV}
+        self.env["GIT_OPTIONAL_LOCKS"] = "0"
         self.env.update(extra_env or {})
         self.cwd = where
         self.git_dir = self.run("rev-parse", "--absolute-git-dir").strip().decode()
@@ -673,7 +701,6 @@ def observe_local(repo: Repo) -> tuple[str, list[dict]]:
             index[fsdec(raw_path)] = (mode, oid)
     filemode = repo._try("config", "--bool", "core.fileMode")
     honour_x = filemode is None or filemode.strip() != b"false"
-    head_tree = repo.tree(head)
 
     fields = repo.run(
         "diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "HEAD"
@@ -705,7 +732,7 @@ def observe_local(repo: Repo) -> tuple[str, list[dict]]:
                 dict(path=path, status="deleted", kind="file", mode=None, data=None)
             )
             continue
-        items.append(read_working(top, path, "changed", honour_x, index, head_tree))
+        items.append(read_working(top, path, "changed", honour_x, index))
     for rec in repo.run("ls-files", "--others", "--exclude-standard", "-z").split(
         b"\0"
     ):
@@ -723,7 +750,7 @@ def observe_local(repo: Repo) -> tuple[str, list[dict]]:
                 )
             )
             continue
-        items.append(read_working(top, path, "untracked", True, index, head_tree))
+        items.append(read_working(top, path, "untracked", honour_x, index))
     # A path dropped from the index but left on disk (`git rm --cached`) is
     # both a change against HEAD and untracked. Keep the untracked item only:
     # `diff` then shows the deletion plus the new file, as the live review does.
@@ -734,9 +761,7 @@ def observe_local(repo: Repo) -> tuple[str, list[dict]]:
     return head, items
 
 
-def read_working(
-    top: str, path: str, status: str, honour_x: bool, index: dict, head_tree: dict
-) -> dict:
+def read_working(top: str, path: str, status: str, honour_x: bool, index: dict) -> dict:
     full = os.path.join(top, path)
     try:
         st = os.lstat(full)
@@ -756,14 +781,65 @@ def read_working(
         return dict(path=path, status="deleted", kind="file", mode=None, data=None)
     if not stat.S_ISREG(st.st_mode):
         return dict(path=path, status=status, kind="other", mode=None, data=None)
-    with open(full, "rb") as fh:
-        data = fh.read()
+    data = read_regular(full, path, st)
     mode = "100755" if st.st_mode & 0o100 else "100644"
     if not honour_x:
-        # As git does: keep a regular previous mode, else a plain file.
-        prev = (index.get(path) or head_tree.get(path) or ("100644",))[0]
+        # The index's view, as `git add` takes it: a regular index mode is
+        # kept; anything else, an untracked path included, is a plain file.
+        prev = (index.get(path) or ("100644",))[0]
         mode = prev if prev in REGULAR else "100644"
     return dict(path=path, status=status, kind="file", mode=mode, data=data)
+
+
+_SUBMODULE_STATES = (
+    (1, "C", "checked-out commit differs from the index"),
+    (2, "M", "tracked changes"),
+    (3, "U", "untracked files"),
+)
+
+
+def unreproduced_submodules(repo: Repo) -> list[dict]:
+    """Submodules whose working state a local capture does not reproduce: it
+    takes each gitlink from the index, while the live `git diff` shows the
+    checked-out commit and a `-dirty` mark (see LINKS AND SUBMODULES)."""
+    out = []
+    for rec in repo.run(
+        "status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=no"
+    ).split(b"\0"):
+        if not rec.startswith(b"1 "):
+            continue
+        fields = rec.split(b" ", 8)
+        sub = fields[2].decode()
+        if not sub.startswith("S"):
+            continue
+        reasons = [why for i, flag, why in _SUBMODULE_STATES if sub[i] == flag]
+        if reasons:
+            out.append(
+                dict(
+                    path=fsdec(fields[8]),
+                    index_commit=fields[7].decode(),
+                    reasons=reasons,
+                )
+            )
+    return sorted(out, key=lambda r: fsenc(r["path"]))
+
+
+def read_regular(full: str, path: str, seen: os.stat_result) -> bytes:
+    """The bytes of the regular file `seen` describes. Opened without
+    following a final symlink, and without blocking on a FIFO, so a path
+    swapped since the lstat is refused rather than read through."""
+    try:
+        fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise CaptureError(f"{path}: changed while being captured ({exc.strerror})")
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (
+            seen.st_dev,
+            seen.st_ino,
+        ):
+            raise CaptureError(f"{path}: changed while being captured")
+        return fh.read()
 
 
 def fingerprint(head: str, items: list[dict]) -> list:
@@ -786,6 +862,7 @@ def capture_local(args: argparse.Namespace, store: Path) -> int:
     if not repo.toplevel:
         return usage("--mode local needs a repository with a working tree")
     head, items = observe_local(repo)
+    gaps = unreproduced_submodules(repo)
     base = args.base
     merge_base = repo.run("merge-base", "--end-of-options", base, head).strip().decode()
     head_tree = repo.tree(head)
@@ -865,6 +942,7 @@ def capture_local(args: argparse.Namespace, store: Path) -> int:
             entries=entries,
             skipped=skipped,
             untracked=untracked,
+            unreproduced_submodules=gaps,
         )
         receipt = dict(
             mode="local",
@@ -874,6 +952,7 @@ def capture_local(args: argparse.Namespace, store: Path) -> int:
             skipped=[dict(path=s["path"], kind=s["kind"]) for s in skipped],
             base=base,
             merge_base=merge_base,
+            unreproduced_submodules=gaps,
         )
         return finish(store, tmp, manifest, receipt)
     except BaseException:
@@ -885,7 +964,12 @@ def capture_local(args: argparse.Namespace, store: Path) -> int:
 
 
 def load_capture(ref: str, store: Path) -> tuple[Path, dict]:
-    path = Path(ref) if os.sep in ref or Path(ref).is_dir() else store / ref
+    """A path (it holds a separator) is read where it points; anything else
+    is a capture id and is looked up in the store only, never in the cwd."""
+    if os.sep in ref or "/" in ref:
+        path = Path(ref)
+    else:
+        path = store / check_id(ref, "capture")
     try:
         return path, json.loads((path / "capture.json").read_text())
     except (OSError, ValueError) as exc:

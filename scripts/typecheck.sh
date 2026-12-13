@@ -105,9 +105,9 @@ STRICT_FILES=(scripts/research-spike.py)
 # and overlap of high findings, the same way,
 # co-review-trial-verify.py, its CLI verification harness, which the owner
 # runs as bare python3 on each host, co-review-snapshot.py, the trial's
-# frozen reviewed input, the same way once #1768 wires it in,
+# frozen reviewed input, the same way by the trial driver,
 # co-review-snapshot-reader.py, the only file tool a trial reviewer gets, by
-# the trial launcher (#1760) and, through the MCP config it writes, by codex,
+# the trial launcher and, through the MCP config it writes, by codex,
 # final-head-check.py, which loads co-review-evidence.py, the same way by
 # skills/deliver-task/SKILL.md step 7,
 # pr-complexity.py the same way by
