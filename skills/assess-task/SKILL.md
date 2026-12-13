@@ -78,9 +78,9 @@ Why this order: each label selects a row of candidates in select-coder's
 `matrix.md`, so the order ranks rows by what a wrong route costs: a model
 exclusion first, then capability needs, then the cheap and fast rows.
 `verification-sensitive` is first because its row alone excludes a model
-(`gpt-5.6-sol`) that three rows below it rank. `whole-codebase` sits over
-`latency-loop` and `mechanical-bulk`, whose rows include 200K windows
-(`swe-1.6-fast`, Haiku). The cheap and fast rows, `latency-loop` and
+(`gpt-5.6-sol`) that other rows could otherwise reach. `whole-codebase` sits over
+`latency-loop` and `mechanical-bulk`, whose rows include windows under 1M
+(agy's Gemini 4 models, codex). The cheap and fast rows, `latency-loop` and
 `mechanical-bulk`, win only when nothing more demanding fired. Rows 1–4 share a
 first pick; row 1 is placed by its exclusion, so only the order of rows 2–4 is
 unmeasured.

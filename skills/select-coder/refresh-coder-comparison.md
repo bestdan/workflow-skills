@@ -27,7 +27,7 @@ routing off one that predates a model generation is not.
 ## Run this on a local machine
 
 Not from a remote/web session. Two of the slices below need the coder CLIs
-themselves (`devin`, `agy`, `codex`), and a managed remote environment's egress
+themselves (`agy`, `codex`), and a managed remote environment's egress
 policy will block most of the source hosts outright — a dry run from Claude Code
 on the web reached `code.claude.com` and nothing else, with `tbench.ai`,
 `artificialanalysis.ai`, `metr.org`, and `antigravity.google` all refused at the
@@ -40,7 +40,7 @@ proxy. Discover that at the start, not four slices in.
 | Agentic correctness     | `tbench.ai/leaderboard/terminal-bench/<version>` — **not** `/leaderboard`, which is an index; Artificial Analysis Coding Agent Index                         | One comparable figure per model, harness named                            |
 | Multi-file correctness  | SWE-bench Pro leaderboard at `labs.scale.com` (`scale.com` 308s to it); aggregators when it lags                                                             | A fallback figure where no agentic score exists                           |
 | Pricing, tiers, context | Each vendor's pricing page and model cards — but for the **Claude** rows use the `claude-api` skill, which is authoritative on model ids, pricing and limits | The cost tier and the context window                                      |
-| Model rosters           | `devin models list`, `agy models`, `~/.codex/config.toml`, the session's `availableModels`                                                                   | Models that appeared or disappeared since the last refresh                |
+| Model rosters           | `agy models`, `codex debug models` (also the windows codex serves), the session's `availableModels`                                                          | Models that appeared or disappeared since the last refresh                |
 | Integrity / safety      | METR evaluations, vendor system cards, Terminal-Bench's per-run **Hacks** column and its `tbench.ai/news` integrity posts                                    | Anything that makes a coder's self-report untrustworthy                   |
 | Secret exposure         | Each vendor's ToS, privacy policy, security/data-usage docs; CVE and incident search                                                                         | Who may read what the agent reads, and how durably                        |
 | Containment             | Each CLI's sandboxing docs and open issues; our own pilot-run behavior                                                                                       | Whether the workspace boundary is OS-enforced, prompt-enforced, or absent |

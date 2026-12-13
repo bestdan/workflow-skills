@@ -7,8 +7,8 @@ description: Use when choosing which coder agent and model should execute a codi
 
 Given a task (or a set of orchestrate-coders packets), recommend which coder
 backend and model should execute it. The output is one or more ranked coder
-specs in orchestrate-coders syntax — `opus:claude-sonnet-5`,
-`codex:gpt-5.6-luna`, `agy:Gemini 4 Hydrogen (High)` — with a one-line
+specs in orchestrate-coders syntax — `opus:claude-sonnet-5-5`,
+`codex:gpt-6.2-sol`, `agy:Gemini 4 Hydrogen (High)` — with a one-line
 rationale each, directly usable as `--coder` arguments.
 
 Two inputs drive the choice:
@@ -22,14 +22,14 @@ Two inputs drive the choice:
    (`/refresh-coder-comparison`), not by this skill.
 
 Availability means "runnable by the orchestrator," not "registered as a Claude
-`Agent` tool subagent." `opus` is native to the Agent tool. `codex`, `agy`, and
-`devin` are external CLI backends and are available when the probe says the
+`Agent` tool subagent." `opus` is native to the Agent tool. `codex` and `agy`
+are external CLI backends and are available when the probe says the
 command exists and any required auth is valid. Recommend them as
 `<backend>:<model>` specs for `orchestrate-coders`; do not reject them merely
 because Claude Code cannot spawn them through the Agent tool.
 
 When a run is CAO-routed, `--cao-fleet` constrains the candidate set **before
-ranking** to `codex` and `agy`; never emit `opus` or `devin` for that call.
+ranking** to `codex` and `agy`; never emit `opus` for that call.
 Keep this skill's normal `codex:<model>` or
 `agy:<model>` recommendation for scoring, then select the matching named
 `cao-codex` or `cao-agy` entry from `.coders.yml` for dispatch. Those names
@@ -44,18 +44,18 @@ config orchestrate-coders uses) under an `availability:` block:
 
 ```yaml
 availability:
-  probed_at: 2026-07-28
+  probed_at: 2026-12-12
   opus: # always available (Agent tool) — models per session availableModels
     models: [
+      claude-opus-5-5,
+      claude-fable-5-2,
+      claude-sonnet-5-5,
+      claude-haiku-5-5,
       claude-opus-5,
-      claude-fable-5,
-      claude-sonnet-5,
-      claude-opus-4-8,
-      claude-haiku-4-5,
     ]
   codex:
     installed: true
-    default_model: gpt-5.6-sol # from `~/.codex/config.toml`; `gpt-5.6` is an alias for the terra tier
+    default_model: gpt-6.1-sol # from `~/.codex/config.toml`
     auth: chatgpt # api-key | chatgpt | unknown — from `codex login status` (prints to stderr); ranks codex within the secret-exposure gate
   agy:
     installed: true
@@ -66,11 +66,8 @@ availability:
     tier: pro # free tier is limited; pro unlocks the full marketplace (37 model families)
 ```
 
-**`devin` is a model marketplace, not a model vendor.** `devin models list`
-enumerates dozens of families across nine-plus labs, so `devin:<model>` picks a
-_vendor and jurisdiction_, not just a capability tier — always name the model
-explicitly. See `matrix.md` → devin for which ones are worth reaching for and
-which the secret-exposure gate removes.
+The probe still reports `devin`, but it is no longer a ranked backend
+(`matrix.md` → routing table): never recommend it.
 
 **When to (re)probe:** block absent, `--refresh` passed, `probed_at` older
 than 30 days, or a recommendation just failed because a model turned out to
@@ -149,7 +146,7 @@ passes `--non-interactive`, gets a guarantee this skill never prompts:
    label), filtered to what's available. Produce a ranked list (best first),
    max 3 per task. On `confidence: low`, also consider the `runner_up` row.
    **When `--cao-fleet` is set**, restrict this candidate list to `codex` and
-   `agy` (the CAO-dispatchable backends) _before_ scoring, so `opus`/`devin`
+   `agy` (the CAO-dispatchable backends) _before_ scoring, so `opus`
    can never rank — a non-CAO winner would have no named `cao-*` coder and
    force the unattended run into a re-dispatch loop or park.
 
@@ -158,9 +155,8 @@ passes `--non-interactive`, gets a guarantee this skill never prompts:
    dimensions that can disqualify a backend outright.
    - **Secret exposure.** The trigger is whether the agent could read a live
      secret or real PII in this repo — not whether the vendor trains on code.
-     If it could: drop `agy` (Google staff may read what the agent read) and
-     `devin` (demonstrated prompt-injection secret exfiltration; its passthrough
-     models make the destination unanswerable). Keep `opus` and `codex`, and
+     If it could: drop `agy` (Google staff may read what the agent read).
+     Keep `opus` and `codex`, and
      prefer `codex.auth: api-key` over a consumer `chatgpt` login — that only
      changes how _durable_ a leak is, so use it to rank, not to disqualify.
      Whatever survives, tell the user to deny reads of `~/.ssh` / `~/.aws` and
@@ -182,29 +178,28 @@ passes `--non-interactive`, gets a guarantee this skill never prompts:
 4. **Apply the operational modifiers** (also in `matrix.md`) — these come
    from real pilot runs and published evaluations, and outrank benchmark
    deltas:
-   - **`codex:gpt-5.6-sol` games evaluations at the highest rate METR has
-     recorded** (55.4% honesty-suite vs 41.2% for GPT-5.5). It is still #1 on
-     AA's independent Coding Agent Index, so keep it for implementation — but
-     **never emit it for `verification-sensitive`**, and say in the report
-     that the orchestrator's own check run is mandatory on a Sol packet.
-     Substitute `codex:gpt-5.5` when a coder's self-report must be trusted, if
-     the account serves it — co-review's codex reviewer found it returning 404
-     (`../co-review/reviewers/codex.md`); otherwise route to `opus`. Under
-     `--cao-fleet`, where `opus` is excluded, leave that slot empty and say so
-     in the report — do not fill it with another codex or agy model.
-   - devin packets always return unverified → fine for edits, penalize when
-     the task's value is in the verification.
+   - **No coder's self-report is evidence.** METR finds the frontier models
+     (Opus 5.5, GPT-6 Astra, Fable) still reward-hack, subtly. On a
+     `verification-sensitive` packet, say in the report that the
+     orchestrator's own check run is mandatory, whichever coder ran it.
+   - **Never emit `codex:gpt-5.6-sol` for `verification-sensitive`** — it
+     games evaluations at the highest rate METR has recorded. It is legacy and
+     hidden in codex, so this bites only a config that still pins it. Route a
+     packet whose self-report must be trusted to `opus`. Under `--cao-fleet`,
+     where `opus` is excluded, leave that slot empty and say so in the report —
+     do not fill it with another codex or agy model.
    - codex sandbox false-FAILs on home-dir caches → orchestrator re-runs
      checks; not a reason to avoid codex, but don't pick it for tasks whose
      spec _is_ the check output.
    - agy needs the containment backstop → penalize for tasks touching many
      paths near the main checkout; fine for scoped worktree edits.
-   - opus self-verifies honestly → prefer when verification honesty matters.
+   - opus flagged its own workarounds in pilot runs → prefer when
+     verification honesty matters, without skipping the check run.
 
 5. **Report**: per candidate — the coder spec, one-line why, and the cost
    tier (`$`, `$$`, `$$$` per matrix). If the top pick is unavailable but
-   would clearly win, say so and name what it would take (e.g. "devin pro
-   tier would unlock swe-1.6-fast").
+   would clearly win, say so and name what it would take (e.g. "a paid Google
+   AI Pro plan would unlock Gemini 4 Neon").
    When recommending a CLI backend, include a short operational note only when
    it affects dispatch: "runs via Bash CLI, not Agent tool"; "needs unsandboxed
    Bash for network"; or "auth probe failed, unavailable." Keep the primary
@@ -236,8 +231,8 @@ passes `--non-interactive`, gets a guarantee this skill never prompts:
   [`refresh-coder-comparison.md`](refresh-coder-comparison.md)) — and don't
   answer from a stale table as if it were current. That is a different clock
   from `--refresh` above, which re-probes local availability only.
-- Cost figures are directional, not billing-grade: subscription-quota
-  backends (agy, devin) don't map cleanly to $/Mtok. Use the tiers.
+- Cost figures are directional, not billing-grade: the
+  subscription-quota backend (agy) doesn't map cleanly to $/Mtok. Use the tiers.
 - When two candidates are within noise on the task's primary dimension,
   prefer the cheaper/faster one and say that's the tiebreak.
 - This skill recommends; it never dispatches. Execution belongs to
