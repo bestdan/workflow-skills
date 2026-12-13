@@ -629,7 +629,7 @@ class Purge(Case):
 
     def test_gate_purges_an_expired_capture_without_changing_its_output(self):
         def gate():
-            return self.cli("gate", "codex", "--protocol", str(trial.DEFAULT_PROTOCOL))
+            return self.cli("gate", "codex")
 
         with mock.patch.object(trial, "now_s", return_value=CREATED + DAY):
             baseline = gate()

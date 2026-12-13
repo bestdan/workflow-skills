@@ -253,7 +253,7 @@ def candidates(
     selected: Dict[str, str],
     root: Path,
 ) -> Result:
-    """`eligible`, then `gate` with no --protocol, for every reviewer the
+    """`eligible`, then `gate`, for every reviewer the
     protocol enrolls. Exit 0 when any reviewer is a candidate, else 1."""
     unknown = sorted(set(selected) - set(env.proto["reviewers"]))
     if unknown:

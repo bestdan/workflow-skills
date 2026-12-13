@@ -163,7 +163,8 @@ class TrialCase(unittest.TestCase):
         return code, json.loads(lines[0])
 
     def gate(self, reviewer="codex"):
-        return self.run_main("gate", reviewer, "--protocol", str(self.protocol_path))
+        with mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path):
+            return self.run_main("gate", reviewer)
 
     def eligible(self, **over):
         opts = {
@@ -461,6 +462,14 @@ class GateTests(TrialCase):
         code, out = self.gate("copilot")
         self.assertEqual(code, 2)
         self.assertIn("error", out)
+
+    def test_gate_takes_no_protocol_option(self):
+        code, out = self.run_main(
+            "gate", "codex", "--protocol", str(self.protocol_path)
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("error", out)
+        self.assertIn("--protocol", out["error"])
 
 
 class ShippedProtocolTests(TrialCase):

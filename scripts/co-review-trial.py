@@ -6,7 +6,7 @@ Usage:
   co-review-trial.py eligible <reviewer> --repo OWNER/NAME
       --mode {interactive,unattended,post} --reconciler-model M --model M
       [--own-repo] [--selected] [--skipped] [--protocol PATH]
-  co-review-trial.py gate <reviewer> [--protocol PATH]
+  co-review-trial.py gate <reviewer>
   co-review-trial.py reserve --reviewer R --run-id ID --capture-digest SHA256
   co-review-trial.py keygen
   co-review-trial.py check-key
@@ -35,10 +35,12 @@ unreadable or malformed protocol or state file), when the line is
 `{"error": "<reason>"}`. `reserve` and `flush` also exit 3 and 4, described
 below. `store-check` prints one plain /doctor line instead and exits 0 (PASS)
 or 1 (WARN); it never exits 2.
+`-h` and `--help` are the exception: argparse prints its usage text to stdout
+and exits 0, with no JSON line.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
 `eligible` does not evaluate the gate: the skill calls both.
 
-`reserve`, `check-key`, `flush`, `store-check`, `launch`, `grade`,
+`gate`, `reserve`, `check-key`, `flush`, `store-check`, `launch`, `grade`,
 `permissions-check`, `audit`, `recover` and `purge` always read the default
 protocol, `keygen` reads none, and no subcommand takes a command, a
 working directory, an environment or a remote URL from its caller.
@@ -320,7 +322,7 @@ running out first, `{"pending": true}`, with nothing stamped or recorded, so
 calling again resumes the wait.
 
 - `candidates` runs `eligible` (with --own-repo --selected) and then, on exit
-  0, `gate` without --protocol, for each protocol reviewer. A reviewer not
+  0, `gate`, for each protocol reviewer. A reviewer not
   named by --reviewer NAME=MODEL is not selected. Under --mode local with no
   --repo, the repo is origin's OWNER/NAME read in --root; no GitHub origin
   means no candidate. Prints {"mode", "repo", "candidates": [{"reviewer",
@@ -714,7 +716,9 @@ def pins_hold(pins: Any, root: Path) -> bool:
     for rel, digest in pins.items():
         if not isinstance(digest, str) or not SHA256_RE.match(digest):
             return False
-        # A pin must name a file inside the plugin, never one it escapes to.
+        # A pin names a relative path without `..`. Resolution follows
+        # symlinks, so the file may live outside the plugin; what the pin
+        # guarantees is that its content matches the pinned sha256.
         pure = PurePosixPath(rel)
         if pure.is_absolute() or ".." in pure.parts:
             return False
@@ -830,7 +834,9 @@ def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
         and verification.get("reviewer") == reviewer
         and verification.get("passed") is True
         and verification.get("cli_version") == pin
-        # Run last: the CLI is only invoked once everything else holds.
+        # Run last in this check: the CLI is only invoked once the pin and
+        # this reviewer's verification record hold. `permissions` and
+        # `frozen` are separate checks and may still be missing.
         and installed_version(get(proto, "cli", reviewer, "version_command")) == pin
     )
 
@@ -867,7 +873,7 @@ def cmd_eligible(args: argparse.Namespace) -> int:
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
-    proto = load_protocol(args.protocol)
+    proto = load_protocol(DEFAULT_PROTOCOL)
     if args.reviewer not in proto["reviewers"]:
         raise TrialError(
             f"reviewer {args.reviewer!r} is not enrolled in {proto['trial_version']}"
@@ -1824,13 +1830,11 @@ def build_parser() -> Parser:
     sub = parser.add_subparsers(dest="command", parser_class=Parser)
     sub.required = True
 
-    def with_common(name: str, help_text: str) -> Parser:
-        p = sub.add_parser(name, help=help_text)
-        p.add_argument("reviewer")
-        p.add_argument("--protocol", type=Path, default=DEFAULT_PROTOCOL)
-        return p
-
-    p = with_common("eligible", "is this review eligible to enroll this reviewer")
+    p = sub.add_parser(
+        "eligible", help="is this review eligible to enroll this reviewer"
+    )
+    p.add_argument("reviewer")
+    p.add_argument("--protocol", type=Path, default=DEFAULT_PROTOCOL)
     p.add_argument("--repo", required=True, help="OWNER/NAME")
     p.add_argument("--mode", required=True, choices=MODES)
     p.add_argument("--reconciler-model", required=True)
@@ -1842,7 +1846,10 @@ def build_parser() -> Parser:
     )
     p.set_defaults(func=cmd_eligible)
 
-    p = with_common("gate", "are all of this reviewer's pre-enrollment gates present")
+    p = sub.add_parser(
+        "gate", help="are all of this reviewer's pre-enrollment gates present"
+    )
+    p.add_argument("reviewer")
     p.set_defaults(func=cmd_gate)
 
     p = sub.add_parser("reserve", help="reserve a pair in the reservation store")
