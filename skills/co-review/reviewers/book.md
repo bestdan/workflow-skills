@@ -21,7 +21,7 @@ apply to it.
 
 ## Dispatch
 
-Dispatch it in step 5, in parallel with the CLI reviewers, once `<REVIEWER-DIFF>` is written.
+Dispatch it in step 5, in parallel with the CLI reviewers, once `coreview-dispatch.py input` has written `<REVIEWER-DIFF>` (its `reviewer_diff`).
 Use `subagent_type: workflow-skills:co-review-book-reviewer` and run it in the background. Its
 prompt holds only:
 

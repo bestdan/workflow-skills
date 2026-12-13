@@ -25,49 +25,41 @@ result. `date +%s` gives whole seconds, the only resolution macOS `date` has,
 and enough for reviews that take minutes. The stamps are taken while the run
 happens, at step 5 and step 7, so read this section before step 5.
 
-**A CLI reviewer** is stamped inside its own dispatch call. Put a start stamp
-first and an end stamp last, and leave the reviewer's assemble-and-dispatch
-line between them exactly as its file under [`../reviewers/`](../reviewers/)
-gives it:
+**A CLI reviewer** is stamped inside its own dispatch call: the line
+`coreview-dispatch.py command` prints opens with a start stamp and closes with
+an end stamp, around the reviewer's chain:
 
 ```bash
-date +%s > "<INPUT>.<run_id>.time"; <the reviewer's line, byte-for-byte>; date +%s >> "<INPUT>.<run_id>.time"
+date +%s > "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"; <the reviewer's chain>; date +%s >> "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"
 ```
 
 - `<run_id>` is the run's id from [The three input files](#the-three-input-files).
   Mint it **before the first dispatch**, not at step 8, and reuse it there. The
   stamp file must be per-run, not only per-agent — see
   [Why the stamp file carries the run id](#why-the-stamp-file-carries-the-run-id).
-- `<INPUT>.<run_id>.time` sits beside that reviewer's own `<INPUT>`, so its
-  directory already exists. **`grok` is the one exception to the position:** its
-  `<INPUT>` lives inside `<NEUTRAL>`, which its leading `mkdir -p "<NEUTRAL>"`
-  creates, so its start stamp goes right after that segment and ahead of the
-  input lock, which keeps lock-wait time inside the measured interval as for
-  every other reviewer: `mkdir -p "<NEUTRAL>" && date +%s >
-  "<INPUT>.<run_id>.time" && <the rest of its chain, from the lock>; date +%s >>
-  "<INPUT>.<run_id>.time"`.
+- The start stamp comes before the input lock, so lock-wait time is inside the
+  measured interval.
 - The end stamp is joined with `;`, so it lands whether the dispatch succeeded,
   failed, or was skipped by an `&&` gate. A backgrounded dispatch stamps itself
   when the reviewer exits, however late you notice.
-- The reviewer's command is untouched, so its exact-match rule still matches:
-  each `;`-separated segment is matched on its own, and redirection is
-  transparent to matching. The stamps need `Bash(date:*)`. SKILL.md's
-  `allowed-tools` grants it when `/co-review` opens the turn; otherwise it is a
-  shared settings rule in [`permissions.md`](permissions.md). It is not
-  optional: a call is approved only when every segment is, so a denied stamp
-  takes the reviewer's dispatch down with it.
+- Each `;`-separated segment is matched on its own and redirection is
+  transparent to matching, so the reviewer's exact-match rule still matches.
+  The stamps need `Bash(date:*)`. SKILL.md's `allowed-tools` grants it when
+  `/co-review` opens the turn; otherwise it is a shared settings rule in
+  [`permissions.md`](permissions.md). It is not optional: a call is approved
+  only when every segment is, so a denied stamp takes the reviewer's dispatch
+  down with it.
 - The trailing stamp makes the call's exit status the stamp's, not the
   reviewer's. Judge the reviewer with `coreview-reviewer-gate.py classify`, as
   SKILL.md step 5 requires.
-- Read `<INPUT>.<run_id>.time` (`cat "<INPUT>.<run_id>.time"`) once the
-  dispatch has finished. `duration_s` is the last line minus the first. A
-  killed reviewer can leave a third line (below), and the last one is still the
-  moment the wait ended.
+- Read the stamp file once the dispatch has finished. `duration_s` is the last
+  line minus the first. A killed reviewer can leave a third line (below), and
+  the last one is still the moment the wait ended.
 
 **For a host-managed child,** record the coordinator time immediately before
 dispatch and when the completed result arrives, the child fails, or the wait
-expires, appending each as `date +%s >> "<INPUT>.<run_id>.time"` (the first
-with `>`) so step 5's `classify` can read it as `--stamps`. For `duration_s` use that interval, or the host's request-to-terminal
+expires, appending each as `date +%s >> "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"`
+(the first with `>`) so step 5's `classify` can read it as `--stamps`. For `duration_s` use that interval, or the host's request-to-terminal
 timestamps from one clock. If the interval is unavailable, record null. Save
 the completed review text to the reviewer's own output file and run step 5's
 `classify` on it. A launch rejected before child creation is a skip. A child
@@ -76,7 +68,7 @@ cancellation if supported and record `timed-out`. Both carry a null actual model
 
 **A timed-out CLI reviewer** (the `--non-interactive` 15-minute bound) never
 reaches its end stamp. When you stop waiting and kill it, append the stamp
-yourself, `date +%s >> "<INPUT>.<run_id>.time"`, so its duration is how long it was
+yourself, `date +%s >> "<its .time file>"`, so its duration is how long it was
 waited on — a lower bound on how long it would have taken. Killing only the
 reviewer process lets the dispatch's own end stamp run too; the extra line is
 harmless, since the duration reads first to last.
@@ -98,8 +90,8 @@ transcript; subtract.
 ### Why the stamp file carries the run id
 
 A path named only for the agent is the same file for **every** co-review run
-on the machine, in any repo and any session. That is why `<INPUT>` carries the
-run id or is held under a lock (SKILL.md's Built-in invocations). A stamp file
+on the machine, in any repo and any session. That is why the reviewer input carries the
+run id, and why a fixed `<INPUT>` is held under a lock (SKILL.md, **Reviewer input and commands**). A stamp file
 named only for the agent would be shared the same way: a second run's start
 stamp truncates it and its end stamp appends to it, while the first run is
 still waiting. The
@@ -117,7 +109,7 @@ file, not the agent or the shell.
 
 Two rules follow, and the second holds whatever the file is named:
 
-- Name the stamp file for the run (`<INPUT>.<run_id>.time`), so no other run
+- Name the stamp file for the run (`<reviewer>.<run_id>.time`), so no other run
   can write to it.
 - Judge a reviewer only after **its own** dispatch has finished: the Bash call
   returned, or for a backgrounded dispatch, its background task completed.
@@ -127,7 +119,7 @@ Two rules follow, and the second holds whatever the file is named:
 
 The output file needs the same care, and `coreview-reviewer-gate.py classify`
 enforces it from the stamp file (`--stamps`). Capture to
-`<INPUT>.<run_id>.out`, never a fixed path: a dispatch's redirect opens the
+`<reviewer>.<run_id>.out`, as the rendered line does, never a fixed path: a dispatch's redirect opens the
 file only when the reviewer starts, after the input lock, so until then a
 fixed path holds an earlier run's complete review. The symptom is a reviewer
 whose findings name files the diff never touches, read while its dispatch was

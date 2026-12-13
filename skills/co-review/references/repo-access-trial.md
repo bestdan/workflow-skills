@@ -25,21 +25,21 @@ input opens, and `appendix` about 35 minutes after grading starts.
 
 ## Step 5: `start`, then `wait-diff`
 
-After the pre-flight gates, run `start` in place of the ordinary
-`<REVIEWER-DIFF>` write: one `--candidate` per candidate whose gate passed,
-the ordinary writer's `--config`, `--root` and, in PR mode, `<RAW>`, and
-one `--input-part` per `<CONVENTIONS>` path, in order, then any
-`<REQUESTS>`. Input parts apply to every candidate: when candidates'
-requests differ, enroll one. When no candidate passed its pre-flight gate,
-skip `start` and write `<REVIEWER-DIFF>` the ordinary way.
+After the pre-flight gates and `coreview-dispatch.py input`, run `start`:
+one `--candidate` per candidate whose gate passed, `input`'s
+`reviewer_diff` as `<REVIEWER-DIFF>`, its `--config`, `--root` and, in PR
+mode, its `raw` as `<RAW>`, and one `--input-part` per
+`conventions.files` path, in order, then any `<REQUESTS>`. Input parts
+apply to every candidate: when candidates' requests differ, enroll one.
+When no candidate passed its pre-flight gate, skip `start`.
 
 ```bash
 <TRIAL> start --run-id <run_id> --mode <pr|local> --reviewer-diff "<REVIEWER-DIFF>" [--input-part "<CONVENTIONS path>"]... [--input-part "<REQUESTS>"] (--head <headRefOid> --raw-diff "<RAW>" | --base <merge-base>) --config "<config>" --root "<checkout>" --candidate <reviewer> [--candidate <reviewer>]...
 ```
 
 - `reviewer_diff.exit` 3 → the diff is empty. Check it first: `written` is
-  false then too. Otherwise `written` false, or exit 2 → write
-  `<REVIEWER-DIFF>` the ordinary way.
+  false then too. Otherwise `written` false, or exit 2 → dispatch every
+  candidate the ordinary way, from `input`'s file.
 - Each `reviewers[]` entry: `enrolled` → no ordinary dispatch; `fallback`
   (every candidate, on exit 2) → dispatch it ordinarily, noting `reason`.
 

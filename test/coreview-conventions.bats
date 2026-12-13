@@ -215,11 +215,9 @@ dispatch() { run bash -c "cd \"$FIX\" && $1"; }
 
 # -------------------------------------------------------- the documented shape
 
-@test "every reviewer's assembling cat carries <CONVENTIONS>" {
-  for f in "$SKILL"/reviewers/*.md; do
-    # book is a bundled subagent with its own output contract; it assembles no <INPUT>.
-    [ "$(basename "$f")" = book.md ] && continue
-    assert_doc_contains "$f" 'cat "<this skill dir>/review_prompt.md" <CONVENTIONS>'
-  done
-  assert_doc_contains "$SKILL/SKILL.md" 'scripts/coreview-conventions.sh'
+# The bytes are checked by scripts/test_coreview_dispatch.py (test_local_input:
+# rubric, then both conventions in order, then the diff); this holds the wiring.
+@test "the reviewer input is built with the conventions" {
+  assert_doc_contains "$REPO_ROOT/scripts/coreview-dispatch.py" 'coreview-conventions.sh'
+  assert_doc_contains "$SKILL/SKILL.md" 'scripts/coreview-dispatch.py" input'
 }

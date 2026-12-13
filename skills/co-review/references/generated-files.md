@@ -9,48 +9,15 @@ check those files yourself.
 
 ## Write the reviewer diff once, before the first dispatch
 
-In step 5, before any reviewer is dispatched, fetch the diff once and write
-the reviewers' copy of it. `<RAW>` and `<REVIEWER-DIFF>` are
-`$HOME/.claude/co-review-input/co-review-diff.<run_id>.raw` and
-`…/co-review-diff.<run_id>.reviewer`, beside the reviewers' own `<INPUT>`
-files, with `<run_id>` minted as
-[`recording.md`](recording.md#timing-every-reviewer) says; `<config>` and
-`<checkout>` are what [`complexity.md`](complexity.md) passes to
-`pr-complexity.py`. It takes two Bash calls. Run the first unsandboxed, since
-`gh` needs the network:
-
-```bash
-gh pr diff <n> --repo <owner>/<name> > "<RAW>"
-```
-
-Then, only if that exited 0:
-
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-diff.py" --config "<config>" --root "<checkout>" --json --out "<REVIEWER-DIFF>" < "<RAW>"
-```
-
-Keep them apart. In a linked worktree `<config>` is in the main checkout, and
-the plugin's `guard-foreign-worktree.py` hook refuses a command that writes a
-file and feeds it to an interpreter on stdin, counting every path in it as a
-write. Joined with `&&`, the main checkout's `.co-review.yml` reads as a
-write there, and the call is denied.
-
-Type the script's path as SKILL.md renders `${CLAUDE_PLUGIN_ROOT}`: the
-variable is substituted there, not in this file.
-
-- **`--local`:** swap `gh pr diff …` for
-  `git diff --src-prefix=a/ --dst-prefix=b/ <merge-base>`, with the merge-base
-  from its own call as [`complexity.md`](complexity.md) does it, and pass each
-  untracked file as `--untracked <path>`. The untracked files then reach the
-  reviewers through `<REVIEWER-DIFF>` too, under the same rule, so no reviewer chain
-  appends them separately.
-- **`--post`:** drop `--root`. The checkout's `.gitattributes` is not the
-  PR's, so only the path and header rules apply, as in the complexity score.
-- **Read-only fallback:** skip the `gh pr diff` call. Step 3 already wrote
-  `<RAW>` from the pinned compare diff, and its capture's `raw.diff` holds the
-  same bytes, so run only the Python call, still reading `<RAW>`, and
-  drop `--root`: the checkout is not the PR's head. See
-  [the pinned review inputs](reaching-the-prs-branch.md#pin-the-review-inputs-step-3).
+Step 5's `coreview-dispatch.py input` writes it, before any reviewer is
+dispatched: it fetches the diff to `<RAW>`
+(`$HOME/.claude/co-review-input/co-review-diff.<run_id>.raw`), runs
+`coreview-reviewer-diff.py` over it with the `--config` and `--root` it was
+given, and writes `<REVIEWER-DIFF>` (`…/co-review-diff.<run_id>.reviewer`),
+which goes into the reviewer input after the rubric, the conventions and any
+requests. Its JSON names both paths and carries the `omitted` list. Under
+`--local` the diff is against the merge-base, and each untracked file is
+passed as `--untracked`, so it reaches the reviewers under the same rule.
 
 The rule for what counts as generated is `pr-complexity.py`'s, loaded from that
 file, so the score and the reviewer input never disagree: its default path
@@ -60,17 +27,11 @@ exclusions, the `complexity.exclude` list in `.co-review.yml`,
 marks it `linguist-generated`; that also collapses it in GitHub's own diff
 view.
 
-**If either call exits non-zero, dispatch no reviewer.** After a failed diff
-command, do not run the script, so no `<REVIEWER-DIFF>` is
-written. Exit `3` is the case where the diff command succeeded but printed
-nothing; the script then removes any `<REVIEWER-DIFF>` at that path. Record every local reviewer as ➖ skipped — `reviewer diff not
-written: <stderr line>`, and carry on with your own review. Never fatal.
-
-Each reviewer chain then `cat`s `<REVIEWER-DIFF>` into its `<INPUT>` after the rubric,
-the conventions and any requests, as its file under [`../reviewers/`](../reviewers/)
-shows. `<REVIEWER-DIFF>` carries the run id, so another run cannot overwrite it, and it
-sits under `$HOME`, which names the same file on both sides of the sandbox
-boundary.
+**If `input` exits non-zero, dispatch no reviewer.** Exit `3` is a diff that
+was fetched but empty; exit `4` is a diff or head that could not be read. No
+input file is left either way. Record every local reviewer as ➖ skipped —
+`reviewer diff not written: <stderr line>`, and carry on with your own
+review. Never fatal.
 
 ## What the reviewers see
 

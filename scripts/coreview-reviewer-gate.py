@@ -40,7 +40,7 @@ captured output and prints one line:
 
 Exit 0 is ran, 1 is failed, 3 is pending or stale.
 
-`--stamps` is the dispatch's own stamp file, `<INPUT>.<run_id>.time`. Before
+`--stamps` is the dispatch's own stamp file, `<reviewer>.<run_id>.time`. Before
 the output is read, it must prove the output belongs to this dispatch:
 
   pending  The stamp file has no closing line yet, so the dispatch is still
@@ -51,7 +51,7 @@ the output is read, it must prove the output belongs to this dispatch:
            finished, the reviewer produced nothing for this run.
 
 Neither is a verdict on the reviewer, so neither may be recorded as one. A
-reviewer captured to `<INPUT>.<run_id>.out` cannot go stale, because no other
+reviewer captured to `<reviewer>.<run_id>.out` cannot go stale, because no other
 run writes that name; the check exists for a path that was reused anyway. The
 stamps are whole seconds, so it catches only output written before the
 dispatch began, not output another run wrote to a reused path after that.
@@ -310,7 +310,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     cls.add_argument(
         "--stamps",
         required=True,
-        help="the dispatch's own stamp file, <INPUT>.<run_id>.time",
+        help="the dispatch's own stamp file, <reviewer>.<run_id>.time",
     )
     args = ap.parse_args(argv)
 

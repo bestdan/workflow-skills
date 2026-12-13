@@ -171,6 +171,7 @@ CONSUMER_FILES=(
   scripts/revert-landing.py
   scripts/tier-forecast.py
   scripts/coreview-input-lock.py
+  scripts/coreview-dispatch.py
   scripts/co-review-stats.py
   scripts/co-review-ledger-sync.py
   scripts/worktree-teardown-reminder.py

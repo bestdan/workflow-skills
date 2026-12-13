@@ -6,7 +6,7 @@
 # are held to have to travel inside <INPUT>. Those conventions live in the
 # agent-guidance plugin, which is installed separately; agent-guidance-dir.sh
 # (beside this script) finds it, and this script turns that root into the list
-# of files the assembling `cat` takes as extra arguments.
+# of files coreview-dispatch.py puts into the reviewer input.
 #
 # Usage:
 #   scripts/coreview-conventions.sh
@@ -15,9 +15,9 @@
 # one per line, in the order they are to be concatenated:
 #   1. writing_about_code.md
 #   2. reviewing.md
-# and nothing else on stdout. The caller pastes these paths, double-quoted,
-# into the `cat` that assembles <INPUT> — never into the reviewer's own command
-# tail, which the exact-match allow rules pin byte-for-byte.
+# and nothing else on stdout. coreview-dispatch.py's `input` writes these
+# files into the reviewer input after the rubric, so they never reach a
+# reviewer's command, which the exact-match allow rules pin byte-for-byte.
 #
 # Exit status:
 #   0  at least one file is listed. A file the installed copy lacks (an older

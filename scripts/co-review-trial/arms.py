@@ -87,13 +87,16 @@ TREATMENT_CLAUSE = (
     "explore the filesystem any other way or retrieve any prior conversation or memory."
 )
 
-# SKILL.md's <POINTER>, byte for byte (a test holds it to the file).
-CODEX_POINTER = (
-    "Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, "
-    "run commands, or retrieve any prior conversation or memory. If stdin is "
-    "empty, output exactly NO INPUT and stop. Output findings as file:line, the "
-    "issue, and a suggested fix. Read only."
+# The ordinary dispatch's pointers come from coreview-dispatch.py, which owns
+# the reviewer commands (#1908), so the control arm cannot drift from them.
+_DISPATCH_PATH = Path(__file__).resolve().parents[1] / "coreview-dispatch.py"
+_DISPATCH_SPEC = importlib.util.spec_from_file_location(
+    "coreview_dispatch", _DISPATCH_PATH
 )
+assert _DISPATCH_SPEC is not None and _DISPATCH_SPEC.loader is not None
+_DISPATCH = importlib.util.module_from_spec(_DISPATCH_SPEC)
+_DISPATCH_SPEC.loader.exec_module(_DISPATCH)
+CODEX_POINTER: str = _DISPATCH.POINTER
 CODEX_REPO_POINTER = (
     "Review ONLY the rubric and diff on stdin, plus files of the reviewed "
     "repository read through the snapshot tools (list_files, read_file), and "
@@ -102,14 +105,7 @@ CODEX_REPO_POINTER = (
     "or memory. If stdin is empty, output exactly NO INPUT and stop. Output "
     "findings as file:line, the issue, and a suggested fix. Read only."
 )
-# reviewers/agy.md's <AGY-POINTER>, byte for byte.
-AGY_POINTER = (
-    "Your entire input is the file at <INPUT> (a review rubric followed by a "
-    "diff). Read that file and review ONLY it. Do NOT explore any other file, "
-    "run commands, or retrieve any prior conversation or memory. If that file "
-    "is missing or empty, output exactly NO INPUT and stop. Output findings as "
-    "file:line, the issue, and a suggested fix. Read only."
-)
+AGY_POINTER: str = _DISPATCH.AGY_POINTER
 AGY_REPO_POINTER = (
     "Your entire input is the file at <INPUT> (a review rubric followed by a "
     "diff). Review ONLY that file, plus files under <EXPORT>, a read-only "

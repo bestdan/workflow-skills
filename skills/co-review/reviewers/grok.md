@@ -2,7 +2,7 @@
 
 `grok` is a built-in default reviewer. It is xAI's official terminal coding agent ([`xai-org/grok-build`](https://github.com/xai-org/grok-build), Apache-2.0), pinned here to **`grok-4.6`** — so its voice is xAI's, distinct from Claude (the main agent), OpenAI (`codex`), Gemini (`agy`), GitHub-routed (`copilot`), and open-weight DeepSeek (`crush`). It is the sixth vendor lineage in the pool, which is the whole reason it earns a slot.
 
-Read the shared dispatch contract in [`../SKILL.md`](../SKILL.md) — single-shell-call, the `<INPUT>` / `<REQUESTS>` / `<POINTER>` placeholders, per-agent paths — before using the gates and invocation below.
+Its dispatch line is rendered by `scripts/coreview-dispatch.py command grok` ([`../SKILL.md`](../SKILL.md), **Reviewer input and commands**); this file says why that line has the shape it has, including its gates.
 
 If `grok` errors or isn't runnable, note it and skip — a missing reviewer is never fatal.
 
@@ -105,21 +105,15 @@ It is still a **configuration** check, not a wire check. It proves the file says
 >
 > **No profile confines grok's own network egress on macOS** — child-process network blocking is a documented no-op there. The telemetry pin is the only thing standing between a read file and xAI's trace channel, which is why gate 1 is a skip rather than a warning.
 
-## Invocation (assemble + dispatch in one shell call)
+## Invocation
 
-- **GitHub mode, with requests** → `mkdir -p "<NEUTRAL>" && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-input-lock.py" grok && cat "<this skill dir>/review_prompt.md" <CONVENTIONS> "<REQUESTS>" "<REVIEWER-DIFF>" > "<INPUT>" && [ -s "<INPUT>" ] && grok --cwd "<NEUTRAL>" --sandbox strict --permission-mode auto --tools read_file --prompt-file "<INPUT>" --model "grok-4.6" 2>&1`
-- **GitHub mode, no requests** → drop the `"<REQUESTS>"` argument: `mkdir -p "<NEUTRAL>" && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-input-lock.py" grok && cat "<this skill dir>/review_prompt.md" <CONVENTIONS> "<REVIEWER-DIFF>" > "<INPUT>" && [ -s "<INPUT>" ] && grok --cwd "<NEUTRAL>" --sandbox strict --permission-mode auto --tools read_file --prompt-file "<INPUT>" --model "grok-4.6" 2>&1`
-- **`--local` mode** → the chain is unchanged: `<REVIEWER-DIFF>` already holds the local diff and its untracked files, per the shared `--local` rule in SKILL.md. Keep the `--prompt-file "<INPUT>"` tail — there is no `cat "<INPUT>" |` pipe for grok — and keep the trailing `2>&1`.
+`mkdir -p "<NEUTRAL>" && python3 "<plugin root>/scripts/coreview-input-lock.py" grok && cat "<input>" > "<INPUT>" && [ -s "<INPUT>" ] && grok --cwd "<NEUTRAL>" --sandbox strict --permission-mode auto --tools read_file --prompt-file "<INPUT>" --model "grok-4.6" 2>&1`, with `<INPUT>` grok's fixed path **inside** `<NEUTRAL>`, because its `strict` sandbox confines reads to the working directory.
 
-**Type the input lock's path as SKILL.md's Built-in invocations renders it**, the absolute plugin path. `${CLAUDE_PLUGIN_ROOT}` is not expanded in this file or in the Bash tool, so a literal copy runs `/scripts/coreview-input-lock.py`, exits `2`, and the `&&` chain drops the reviewer.
+There is **no pointer argument**: `--prompt-file` carries the whole input, and the rubric itself carries the read-only instruction. The `[ -s "<INPUT>" ] &&` guard keeps an empty prompt file from an agentic reviewer.
 
-There is **no `-p "<POINTER>"` argument**: `--prompt-file` carries the whole assembled `rubric + conventions + requests + diff`, and the rubric itself carries the read-only instruction. The `[ -s "<INPUT>" ] &&` empty-input guard is the same one `agy` and `copilot` use — never hand an agentic reviewer an empty prompt file.
+**The whole chain is `&&`, not `;`.** A failed `mkdir` would otherwise leave `<INPUT>` unwritable and dispatch grok against a stale or missing file. `--model` stays last, the convention `agy` follows. `--cwd` retargets grok alone, not the shell, which is why grok needs no `cd` segment where `codex` does.
 
-**The whole chain is `&&`, not `;`.** A failed `mkdir` would otherwise leave `<INPUT>` unwritable and dispatch grok against a stale or missing file, and a missing `<REVIEWER-DIFF>` would produce a confident review of a rubric with no diff attached (the `[ -s ]` guard cannot catch that — the rubric is written first, so `<INPUT>` is non-empty either way). `&&` is in the matcher's splitter set, so the approve-once rules are unaffected.
-
-`--model` stays last, the convention `agy` follows. `--cwd` retargets grok alone, not the shell, which is why grok needs no `cd` segment where `codex` does.
-
-The trailing `2>&1` folds stderr into the captured output. grok exits `0` on success and `1` on an auth, network, or runtime error; which stream carries a given failure is **unverified here**, so take the redirection as precautionary and consistent with `copilot` and `crush` rather than as evidence about grok. The redirection is transparent to the permission matcher.
+The trailing `2>&1` folds stderr into the captured output. grok exits `0` on success and `1` on an auth, network, or runtime error; which stream carries a given failure is **unverified here**, so take the redirection as precautionary and consistent with `copilot` and `crush` rather than as evidence about grok.
 
 ## Reading the result
 

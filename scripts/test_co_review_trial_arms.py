@@ -28,6 +28,7 @@ FIXTURES = ROOT / "scripts" / "co-review-trial" / "fixtures" / "usage"
 RUBRIC = ROOT / "skills" / "co-review" / "review_prompt.md"
 SKILL = ROOT / "skills" / "co-review" / "SKILL.md"
 AGY_DOC = ROOT / "skills" / "co-review" / "reviewers" / "agy.md"
+CODEX_DOC = ROOT / "skills" / "co-review" / "reviewers" / "codex.md"
 
 
 def load(name, path):
@@ -219,7 +220,8 @@ class Rubric(unittest.TestCase):
             arms.treatment_rubric(twice)
 
     def test_pointers_match_the_shipped_dispatch(self):
-        self.assertIn(arms.CODEX_POINTER, SKILL.read_text())
+        # The pointers are coreview-dispatch.py's, and its playbooks' allow-rules carry them.
+        self.assertIn(arms.CODEX_POINTER, CODEX_DOC.read_text())
         self.assertIn(arms.AGY_POINTER, AGY_DOC.read_text())
         for pointer in (arms.CODEX_REPO_POINTER, arms.AGY_REPO_POINTER):
             self.assertIn("run commands", pointer)
