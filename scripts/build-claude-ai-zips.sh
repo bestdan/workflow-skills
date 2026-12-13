@@ -128,6 +128,14 @@ EOF
   zip_skill research-spike-tutorial
 }
 
+bundle_co_review() {
+  local dest
+  dest="$(stage_skill co-review)"
+  mkdir -p "$dest/scripts"
+  cp scripts/tree-drift-guard.sh "$dest/scripts/"
+  zip_skill co-review
+}
+
 bundle_default() {
   # Skill with no extra bundling — just zip what's in skills/<name>/.
   local name="$1"
@@ -145,6 +153,7 @@ for skill_dir in skills/*/; do
   case "$name" in
     review-facts) bundle_review_facts ;;
     task) bundle_task ;;
+    co-review) bundle_co_review ;;
     research-spike) bundle_research_spike ;;
     research-spike-tutorial) bundle_research_spike_tutorial ;;
     *) bundle_default "$name" ;;
