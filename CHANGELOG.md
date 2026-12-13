@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.291.4] - 2026-12-13
+
+### Fixes
+
+- stop the trial gate from taking a protocol path [#1778] (#1924) (8778db4b)
+
 ## [2.291.3] - 2026-12-12
 
 ### Fixes
