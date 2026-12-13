@@ -184,8 +184,9 @@ passes `--non-interactive`, gets a guarantee this skill never prompts:
      orchestrator's own check run is mandatory, whichever coder ran it.
    - **Never emit `codex:gpt-5.6-sol` for `verification-sensitive`** — it
      games evaluations at the highest rate METR has recorded. It is legacy and
-     hidden in codex, so this bites only a config that still pins it. Route a
-     packet whose self-report must be trusted to `opus`. Under `--cao-fleet`,
+     hidden in codex, so this bites only a config that still pins it. Prefer
+     `opus` for a verification-sensitive packet; the orchestrator's own check
+     run is still mandatory. Under `--cao-fleet`,
      where `opus` is excluded, leave that slot empty and say so in the report —
      do not fill it with another codex or agy model.
    - codex sandbox false-FAILs on home-dir caches → orchestrator re-runs
