@@ -27,7 +27,7 @@ routing off one that predates a model generation is not.
 ## Run this on a local machine
 
 Not from a remote/web session. Two of the slices below need the coder CLIs
-themselves (`devin`, `agy`, `codex`), and a managed remote environment's egress
+themselves (`agy`, `codex`), and a managed remote environment's egress
 policy will block most of the source hosts outright — a dry run from Claude Code
 on the web reached `code.claude.com` and nothing else, with `tbench.ai`,
 `artificialanalysis.ai`, `metr.org`, and `antigravity.google` all refused at the
@@ -35,15 +35,16 @@ proxy. Discover that at the start, not four slices in.
 
 ## What to re-check, and where
 
-| Slice                   | Sources                                                                                                                                                      | What you're after                                                         |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| Agentic correctness     | `tbench.ai/leaderboard/terminal-bench/<version>` — **not** `/leaderboard`, which is an index; Artificial Analysis Coding Agent Index                         | One comparable figure per model, harness named                            |
-| Multi-file correctness  | SWE-bench Pro leaderboard at `labs.scale.com` (`scale.com` 308s to it); aggregators when it lags                                                             | A fallback figure where no agentic score exists                           |
-| Pricing, tiers, context | Each vendor's pricing page and model cards — but for the **Claude** rows use the `claude-api` skill, which is authoritative on model ids, pricing and limits | The cost tier and the context window                                      |
-| Model rosters           | `devin models list`, `agy models`, `~/.codex/config.toml`, the session's `availableModels`                                                                   | Models that appeared or disappeared since the last refresh                |
-| Integrity / safety      | METR evaluations, vendor system cards, Terminal-Bench's per-run **Hacks** column and its `tbench.ai/news` integrity posts                                    | Anything that makes a coder's self-report untrustworthy                   |
-| Secret exposure         | Each vendor's ToS, privacy policy, security/data-usage docs; CVE and incident search                                                                         | Who may read what the agent reads, and how durably                        |
-| Containment             | Each CLI's sandboxing docs and open issues; our own pilot-run behavior                                                                                       | Whether the workspace boundary is OS-enforced, prompt-enforced, or absent |
+| Slice                        | Sources                                                                                                                                                                                    | What you're after                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| Agentic correctness          | `tbench.ai/leaderboard/terminal-bench/<version>` — **not** `/leaderboard`, which is an index; Artificial Analysis Coding Agent Index                                                       | One comparable figure per model, harness named                            |
+| Mergeable-change correctness | FrontierCode 2.0: `cognition.com/data/frontier-code-2.0/data.json` (every model, harness and effort, no scraping needed); cross-check `artificialanalysis.ai/evaluations/frontiercode-2-0` | One FC figure per row at its best effort, with that effort and its cost   |
+| Long-horizon (cross-check)   | Epoch MirrorCode, `epoch.ai/benchmarks/mirrorcode`                                                                                                                                         | Whether a long-horizon pick holds up on a model-only run                  |
+| Pricing, tiers, context      | Each vendor's pricing page and model cards — but for the **Claude** rows use the `claude-api` skill, which is authoritative on model ids, pricing and limits                               | The cost tier and the context window                                      |
+| Model rosters                | `agy models`, `codex debug models` (also the windows codex serves), the session's `availableModels`                                                                                        | Models that appeared or disappeared since the last refresh                |
+| Integrity / safety           | METR evaluations, vendor system cards, Terminal-Bench's per-run **Hacks** column and its `tbench.ai/news` integrity posts                                                                  | Anything that makes a coder's self-report untrustworthy                   |
+| Secret exposure              | Each vendor's ToS, privacy policy, security/data-usage docs; CVE and incident search                                                                                                       | Who may read what the agent reads, and how durably                        |
+| Containment                  | Each CLI's sandboxing docs and open issues; our own pilot-run behavior                                                                                                                     | Whether the workspace boundary is OS-enforced, prompt-enforced, or absent |
 
 Fetching: `firecrawl` (CLI) or WebFetch for pages that block plain fetches;
 WebSearch to catch entrants nobody thought to look for. When a host is refused
@@ -51,8 +52,9 @@ at the proxy rather than by the page, WebSearch is the only path left — and wh
 it returns is aggregator evidence, which the next section says you may not set a
 number from.
 
-**The correctness slice needs firecrawl specifically**, and firecrawl bills per
-call — so raise the spend at the start, not four slices in. Both leaderboards
+**Terminal-Bench needs firecrawl specifically**, and firecrawl bills per
+call — so raise the spend at the start, not four slices in. FrontierCode
+doesn't: its raw JSON is a plain `curl` (unsandboxed). The HTML boards
 render client-side: WebFetch returns navigation chrome and reads as an empty
 board rather than erroring, which is the failure mode that invites an
 aggregator number. The working recipe is `firecrawl map <site> --search
@@ -64,16 +66,15 @@ the path doesn't work — plausible spellings 404, and a 404 is easy to misread 
 
 - **Coverage is not disagreement.** Absence from a leaderboard means the vendor
   didn't submit — never that the model is weak or unmeasured. Terminal-Bench and
-  SWE-bench Pro both have known coverage gaps, so check **Artificial Analysis**
+  FrontierCode both have coverage gaps, so check **Artificial Analysis**
   (`artificialanalysis.ai` — Coding Agent Index for agentic work, Intelligence
   Index otherwise) before concluding a missing model is unranked. It is the
   independent index that most often covers what the two boards skip.
 - **Check each board for staleness separately.** A leaderboard that lists no
   current-generation model is stale, not authoritative, however official it
-  looks — and staleness is per-board, not per-refresh. As of the last pass
-  Terminal-Bench was current while SWE-bench Pro was a full generation behind,
-  so a `Pro` figure and a `TB` figure fetched the same afternoon are not equally
-  fresh. Mark the stale board's column, don't average across them.
+  looks — and staleness is per-board, not per-refresh. SWE-bench Pro was
+  retired as a source on 2026-12-12 for exactly this: it was a full generation
+  behind while Terminal-Bench was current. Mark the stale board's column, don't average across them.
 - **Vendor self-reports are upper bounds.** Mark them in the matrix (`*`) and
   prefer an independent run when both exist. Where a vendor publishes only
   relative deltas, the row is unbenchmarked — say so rather than implying a number.
@@ -82,8 +83,15 @@ the path doesn't work — plausible spellings 404, and a 404 is easy to misread 
   When the board names a _different_ harness than the row you're filling, the
   number does not transfer — it's evidence about the weights. Mark the row, or
   leave it unbenchmarked.
-- **Never break a tie on a SWE-bench Pro delta alone** — the harness isn't
-  pinned across aggregators and part of the public split is reported broken.
+- **FrontierCode is vendor-owned; check it against the independent run.**
+  Cognition built it and runs it, and its own Devin models are on the board.
+  Set rows from Cognition's per-harness data, and flag any row where Artificial
+  Analysis's run, in AA's own Stirrup harness, disagrees by more than a few
+  points. Never break a tie on an AA FrontierCode figure alone: its harness is
+  not the row's.
+- **Record the effort, not just the score.** FrontierCode publishes every
+  effort level, and some models (Sonnet 5.5) lose most of their score below
+  `xhigh`. A best-effort figure is an upper bound for the effort we run at.
 - **Aggregator-only evidence flags a row; it never sets one.** When the primary
   board is unreachable and all you have is a search summary or an SEO round-up,
   you have learned that a row may be stale — not what its number is. Record it as
@@ -97,7 +105,7 @@ the path doesn't work — plausible spellings 404, and a 404 is easy to misread 
 
 ## Writing the results back
 
-matrix.md is decisions only — tier, one score, one line. Anything you learn that
+matrix.md is decisions only — tier, one score per board, one line. Anything you learn that
 doesn't change a routing choice doesn't go in it, and doesn't come back here
 either. Update in this order:
 
