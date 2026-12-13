@@ -77,6 +77,8 @@ is a lost race and is retried; any other reason, a hook's text included
 even when it quotes those words, is an `error`. With no `[remote rejected]`
 line, git's client-side REJECTED markers are a lost race, and anything else
 is `unreachable`.
+scripts/co-review-trial-race-check.py checks this split against a real
+remote, by racing pushes and reservations from several simulated hosts.
 
 ## Remote identity
 
