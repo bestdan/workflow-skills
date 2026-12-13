@@ -9,8 +9,8 @@ die() {
   exit 2
 }
 
-[[ $# == 2 && ( $1 == snapshot || $1 == verify ) && -n $2 ]] ||
-  die "usage: tree-drift-guard.sh snapshot|verify <file>"
+[[ $# == 2 && ($1 == snapshot || $1 == verify) && -n $2 ]] \
+  || die "usage: tree-drift-guard.sh snapshot|verify <file>"
 mode=$1
 snapshot=$2
 case "$snapshot" in
@@ -28,18 +28,18 @@ diff_read() {
 
 root=$(git_read rev-parse --show-toplevel) || die "cannot locate worktree"
 head=$(git_read rev-parse --verify HEAD) || die "cannot read HEAD"
-status=$(git_read status --porcelain --untracked-files=all --ignore-submodules=none) ||
-  die "cannot read porcelain status"
-staged=$(diff_read --cached --binary | git_read hash-object --stdin) ||
-  die "cannot fingerprint staged changes"
-unstaged=$(diff_read --binary | git_read hash-object --stdin) ||
-  die "cannot fingerprint unstaged changes"
+status=$(git_read status --porcelain --untracked-files=all --ignore-submodules=none) \
+  || die "cannot read porcelain status"
+staged=$(diff_read --cached --binary | git_read hash-object --stdin) \
+  || die "cannot fingerprint staged changes"
+unstaged=$(diff_read --binary | git_read hash-object --stdin) \
+  || die "cannot fingerprint unstaged changes"
 # An unmerged binary can have an identical combined diff after its bytes change.
 # The diff against HEAD uses an ordinary binary patch for that worktree file.
-against_head=$(diff_read --binary HEAD | git_read hash-object --stdin) ||
-  die "cannot fingerprint worktree changes against HEAD"
-fingerprint=$(printf '%s\0' "$root" "$head" "$status" "$staged" "$unstaged" "$against_head" |
-  git_read hash-object --stdin) || die "cannot fingerprint worktree"
+against_head=$(diff_read --binary HEAD | git_read hash-object --stdin) \
+  || die "cannot fingerprint worktree changes against HEAD"
+fingerprint=$(printf '%s\0' "$root" "$head" "$status" "$staged" "$unstaged" "$against_head" \
+  | git_read hash-object --stdin) || die "cannot fingerprint worktree"
 
 if [[ $mode == verify ]]; then
   [[ -f $snapshot && -r $snapshot ]] || die "cannot read snapshot: $snapshot"
@@ -58,7 +58,7 @@ unstaged_stat=$(diff_read --stat) || die "cannot read unstaged diff stat"
 [[ ! -d $snapshot ]] || die "snapshot path is a directory: $snapshot"
 temp=$(mktemp "${snapshot}.XXXXXX") || die "cannot create snapshot: $snapshot"
 trap 'rm -f "$temp"' EXIT
-printf '%s\n' "$fingerprint" > "$temp" || die "cannot write snapshot: $snapshot"
+printf '%s\n' "$fingerprint" >"$temp" || die "cannot write snapshot: $snapshot"
 mv -f "$temp" "$snapshot" || die "cannot publish snapshot: $snapshot"
 printf 'Porcelain status\n%s\nStaged diff stat\n%s\nUnstaged diff stat\n%s\n' \
   "$status" "$staged_stat" "$unstaged_stat"
