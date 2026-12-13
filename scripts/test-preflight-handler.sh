@@ -87,8 +87,6 @@ echo "  codex:"
 echo "    installed: false"
 echo "  agy:"
 echo "    installed: false"
-echo "  devin:"
-echo "    installed: false"
 exit 0
 CODERS
 

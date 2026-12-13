@@ -502,7 +502,7 @@ have "settings: loopback bind off by default" '"allowLocalBinding":false' "$sbod
 have "settings: {codex,linear} has openai" 'api.openai.com' "$sbody"
 have "settings: {codex,linear} has linear" 'api.linear.app' "$sbody"
 have "settings: always has anthropic" 'api.anthropic.com' "$sbody"
-lack "settings: codex run omits devin" 'api.devin.ai' "$sbody"
+lack "settings: the retired devin host never returns" 'api.devin.ai' "$sbody"
 lack "settings: no broad googleapis" 'googleapis' "$sbody"
 if command -v python3 >/dev/null 2>&1; then
   if python3 -m json.tool "$sj" >/dev/null 2>&1; then ok "settings: valid JSON"; else bad "settings: valid JSON"; fi
@@ -541,6 +541,7 @@ sfc() { # <name> <want-substr> <args...>
 sfc "agy needs --agy-host" "requires --agy-host" --source plan --coder agy
 sfc "agy rejects wildcard" "never a wildcard" --source plan --coder agy --agy-host '*.googleapis.com'
 sfc "unknown source" "unknown --source" --source bogus --coder codex
+sfc "devin is no longer a coder" "unknown --coder" --source plan --coder devin
 # host-value injection: a per-run --mcp-host must not smuggle a bare wildcard or JSON
 sfc "mcp bare wildcard" "invalid egress host" --source plan --coder codex --mcp-host '*'
 sfc "mcp JSON injection" "invalid egress host" --source plan --coder codex --mcp-host 'x","*'

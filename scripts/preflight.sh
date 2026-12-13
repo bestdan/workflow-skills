@@ -396,11 +396,8 @@ codex_installed="$(yaml_field codex installed)"
 codex_model="$(yaml_field codex default_model)"
 agy_installed="$(yaml_field agy installed)"
 agy_logged_in="$(yaml_field agy logged_in)"
-devin_installed="$(yaml_field devin installed)"
-devin_logged_in="$(yaml_field devin logged_in)"
 echo "PREFLIGHT CODER codex: installed=${codex_installed:-unknown} default_model=${codex_model:-unknown}"
 echo "PREFLIGHT CODER agy: installed=${agy_installed:-unknown} logged_in=${agy_logged_in:-unknown}"
-echo "PREFLIGHT CODER devin: installed=${devin_installed:-unknown} logged_in=${devin_logged_in:-unknown}"
 
 # Installed-but-logged-out is a hard blocker: the run resolved that coder as
 # available and would silently fail auth mid-flight. codex has no logged_in
@@ -412,9 +409,6 @@ echo "PREFLIGHT CODER devin: installed=${devin_installed:-unknown} logged_in=${d
 # the mid-flight auth failure this check exists to catch.
 if [ "$agy_installed" = "true" ] && [ "$agy_logged_in" != "true" ]; then
   blockers+=("coder 'agy' is installed but not confirmed logged in (logged_in=${agy_logged_in:-unknown}) — run: agy login (or refresh the SSH file-store token)")
-fi
-if [ "$devin_installed" = "true" ] && [ "$devin_logged_in" != "true" ]; then
-  blockers+=("coder 'devin' is installed but not confirmed logged in (logged_in=${devin_logged_in:-unknown}) — run: devin auth login")
 fi
 
 # --- 2. Base freshness ----------------------------------------------------

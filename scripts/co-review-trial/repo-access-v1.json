@@ -38,7 +38,7 @@
   },
   "models": {
     "reviewers": {
-      "codex": "gpt-5.6-terra",
+      "codex": "gpt-6.1-terra",
       "agy": "Gemini 4 Hydrogen (High)"
     },
     "grader": "claude-opus-5-5",

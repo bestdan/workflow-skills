@@ -99,7 +99,7 @@ class Flags(unittest.TestCase):
     def test_cheap_single_skips_config(self) -> None:
         rc, r = run(
             ["--non-interactive", "--reviewer-set", "cheap-single"],
-            config="local_reviewers: [devin]\n",
+            config="local_reviewers: [grok]\n",
         )
         self.assertEqual(rc, 0)
         self.assertEqual(names(r), ["codex", "agy"])
@@ -183,17 +183,17 @@ class Config(unittest.TestCase):
             "local_reviewers:\n"
             "  - codex # comment\n"
             '  - "agy"\n'
-            "  - name: devin\n"
-            "    model: swe-2-max\n"
+            "  - name: grok\n"
+            "    model: grok-x\n"
             "  - {name: copilot, model: m1}\n"
         )
         rc, r = run([], config=config)
         self.assertEqual(rc, 0)
         self.assertEqual(r["config"], "entries")
-        self.assertEqual(names(r), ["codex", "agy", "devin", "copilot"])
+        self.assertEqual(names(r), ["codex", "agy", "grok", "copilot"])
         self.assertEqual(
             r["reviewers"][2],
-            {"name": "devin", "kind": "builtin", "model": "swe-2-max"},
+            {"name": "grok", "kind": "builtin", "model": "grok-x"},
         )
         self.assertEqual(r["reviewers"][3]["model"], "m1")
 
@@ -209,6 +209,16 @@ class Config(unittest.TestCase):
             self.assertEqual(names(r), ["codex"])
             self.assertEqual(r["ignored"][0]["name"], "gemini")
             self.assertIn("retired", r["ignored"][0]["reason"])
+
+    def test_retired_devin_is_ignored(self) -> None:
+        for config in (
+            "local_reviewers: [devin, codex]\n",
+            "local_reviewers:\n  - {name: devin, model: swe-2-max}\n  - codex\n",
+        ):
+            _, r = run([], config=config)
+            self.assertEqual(names(r), ["codex"], config)
+            self.assertEqual(r["ignored"][0]["name"], "devin", config)
+            self.assertIn("retired", r["ignored"][0]["reason"], config)
 
     def test_unknown_reviewer_without_command_is_ignored(self) -> None:
         for ni in (False, True):
@@ -264,8 +274,8 @@ class Config(unittest.TestCase):
             self.assertEqual(r["reviewers"][0]["approved"], approved, repr(allowed))
 
     def test_duplicate_entry_keeps_the_first(self) -> None:
-        _, r = run([], config="local_reviewers: [devin, {name: devin, model: x}]\n")
-        self.assertEqual(r["reviewers"], [{"name": "devin", "kind": "builtin"}])
+        _, r = run([], config="local_reviewers: [grok, {name: grok, model: x}]\n")
+        self.assertEqual(r["reviewers"], [{"name": "grok", "kind": "builtin"}])
         self.assertIn("duplicate", r["ignored"][0]["reason"])
 
     def test_malformed_config_is_an_error(self) -> None:
@@ -280,18 +290,18 @@ class Config(unittest.TestCase):
             self.assertTrue(r["action"].startswith("error cannot read"), config)
 
     def test_bare_dash_item_takes_the_indented_keys(self) -> None:
-        _, r = run([], config="local_reviewers:\n  -\n    name: devin\n    model: m\n")
+        _, r = run([], config="local_reviewers:\n  -\n    name: grok\n    model: m\n")
         self.assertEqual(
-            r["reviewers"], [{"name": "devin", "kind": "builtin", "model": "m"}]
+            r["reviewers"], [{"name": "grok", "kind": "builtin", "model": "m"}]
         )
 
     def test_bare_dash_item_at_the_keys_own_indent(self) -> None:
         for config in (
-            "local_reviewers:\n-\n  name: devin\n",
-            "local_reviewers:\n- codex\n-\n  name: devin\n",
+            "local_reviewers:\n-\n  name: grok\n",
+            "local_reviewers:\n- codex\n-\n  name: grok\n",
         ):
             _, r = run([], config=config)
-            self.assertEqual(names(r)[-1], "devin", config)
+            self.assertEqual(names(r)[-1], "grok", config)
 
     def test_quotes_open_only_at_the_start_of_a_value(self) -> None:
         config = "local_reviewers:\n  - codex # it's fast\n  - it's\n  - it-'s # x\n"

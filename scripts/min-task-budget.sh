@@ -14,19 +14,19 @@
 #   term(codex)   = 2    # measured: stateless, sandboxed, ~1-2 min
 #   term(agy)     = 15   # cloud reviewer; --non-interactive waits the 15-min
 #                          # CLI bound
-#   term(devin)   = 15   # same
 #   term(copilot) = 15   # same
 #   term(crush)   = 15   # cloud (Charm Hyper), unmeasured; same 15-min bound
 #   term(grok)    = 15   # cloud (xAI), unmeasured; same 15-min bound
 #   term(gemini)  = ignored (retired; co-review silently skips it)
+#   term(devin)   = ignored (retired; co-review silently skips it)
 #   no reviewers  = Claude-only set (main agent + reconciler are in-session,
 #                    already inside OVERHEAD) -> max term 0
 #
 # Usage:
 #   scripts/min-task-budget.sh [<reviewer> ...]
 #
-#   <reviewer>  a resolved `local_reviewers` name (codex, agy, devin,
-#               copilot, crush, grok, gemini), lowercase, one per argument.
+#   <reviewer>  a resolved `local_reviewers` name (codex, agy,
+#               copilot, crush, grok, gemini, devin), lowercase, one per argument.
 #               Zero args means the Claude-only set.
 #
 # Prints exactly one line "<N>m" on stdout — a value
@@ -56,9 +56,9 @@ esac
 max_term=0
 for reviewer in "$@"; do
   case "$reviewer" in
-    gemini) continue ;;
+    gemini | devin) continue ;;
     codex) term=2 ;;
-    agy | devin | copilot | crush | grok) term=15 ;;
+    agy | copilot | crush | grok) term=15 ;;
     *)
       echo "min-task-budget: unknown reviewer '$reviewer'" >&2
       exit 2

@@ -13,8 +13,6 @@ and do not dispatch that reviewer. The gates:
 
     agy      auth probe    `agy models` exits 0. A dead token otherwise costs a
                            30s OAuth timeout on every dispatch.
-    devin    auth probe    `devin auth status` exits 0. It proves login, not
-                           entitlement; `classify` catches the entitlement miss.
     crush    version       `crush --version` equals CRUSH_VERSION byte for byte.
                            Its read-only posture is a denylist written against
                            one release, so another release fails open.
@@ -29,7 +27,7 @@ and do not dispatch that reviewer. The gates:
 
 The probe binaries run directly, with no `timeout` wrapper, so a missing
 wrapper can never read as a failed login. Each is bounded by PROBE_TIMEOUT_S.
-agy and devin need network: run `pre` unsandboxed.
+agy needs network: run `pre` unsandboxed.
 
 `classify <agent> --output <file> --stamps <file>` reads a finished dispatch's
 captured output and prints one line:
@@ -69,12 +67,10 @@ read. The rules, in order:
   1. A line that is only `REVIEW_COMPLETE: PASS` or `REVIEW_COMPLETE: FINDINGS`
      (markdown emphasis allowed) means it ran. The last such line is the
      verdict.
-  2. An auth, policy or entitlement error means failed with class=auth: the
-     first non-empty line matches AUTH_FIRST_LINE (copilot's policy and login
-     errors, devin's unauthorized and organization-policy errors, agy's OAuth
-     timeout, crush's out-of-credits) and is not itself a `path:line` finding,
-     or a line that is not itself a `path:line` finding holds devin's
-     `/upgrade to access this model`.
+  2. An auth or policy error means failed with class=auth: the first
+     non-empty line matches AUTH_FIRST_LINE (copilot's policy and login
+     errors, a bare unauthorized or organization-policy error, agy's OAuth
+     timeout, crush's out-of-credits) and is not itself a `path:line` finding.
   3. Output that is exactly `NO INPUT` means failed (class=error).
   4. A crash or transport error (a Go or Rust panic, a Python traceback,
      `dial tcp`) means failed (class=error), whatever paths its trace names.
@@ -103,11 +99,10 @@ from typing import List, Optional, Tuple
 CRUSH_VERSION = "crush version v0.105.0"
 GROK_VERSION = "1.0.34"
 
-# The auth probes. scripts/probe-coders.sh runs the same two commands for
+# The auth probes. scripts/probe-coders.sh runs the same command for
 # select-coder's availability cache.
 AUTH_PROBES = {
     "agy": ["agy", "models"],
-    "devin": ["devin", "auth", "status"],
 }
 
 # Probes that prove a local CLI runs, not that anyone is logged in.
@@ -144,7 +139,6 @@ AUTH_FIRST_LINE = re.compile(
     r"|out of credits",
     re.IGNORECASE,
 )
-DEVIN_ENTITLEMENT = "/upgrade to access this model"
 FINDING_RE = re.compile(r"[\w./-]+\.[A-Za-z0-9]+:\d+")
 # A URL's host:port is not a path:line, so URLs are dropped before matching.
 URL_RE = re.compile(r"https?://\S+")
@@ -262,8 +256,6 @@ def classify(text: str) -> Tuple[bool, str]:
     first = lines[0] if lines else ""
     if AUTH_FIRST_LINE.search(first) and not _is_finding(first):
         return False, f"class=auth reason={_short(first)}"
-    if any(DEVIN_ENTITLEMENT in line and not _is_finding(line) for line in lines):
-        return False, f"class=auth reason=model not entitled: {DEVIN_ENTITLEMENT}"
     if lines == ["NO INPUT"]:
         return False, "class=error reason=NO INPUT"
     crash = next((line for line in lines if CRASH_RE.search(line)), None)

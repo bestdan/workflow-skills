@@ -3,7 +3,7 @@
 #
 # Replaces the ad-hoc `command -v` / config-grep probes the select-coder
 # skill would otherwise re-derive each time. Probes the coder CLI backends
-# (codex, agy, devin) and emits a ready-to-merge `availability:` YAML block
+# (codex, agy) and emits a ready-to-merge `availability:` YAML block
 # on stdout. It does NOT write any file — the caller merges the block into
 # dev_docs/orchestrate-coders/.coders.yml.
 #
@@ -15,9 +15,9 @@
 #   scripts/probe-coders.sh
 #
 # Exit status: always 0 (a missing coder is data, not an error).
-# Network: `devin auth status` and `agy models` touch the network (both are
-# cheap auth probes — no inference, no quota); everything else is local. Run
-# unsandboxed if agy or devin is installed.
+# Network: `agy models` touches the network (a cheap auth probe — no
+# inference, no quota); everything else is local. Run unsandboxed if agy is
+# installed.
 
 set -u
 
@@ -69,22 +69,6 @@ if command -v agy >/dev/null 2>&1; then
   agy models >/dev/null 2>&1 && agy_logged_in=true
 fi
 
-devin_installed=false
-devin_logged_in=false
-devin_tier=unknown
-if command -v devin >/dev/null 2>&1; then
-  devin_installed=true
-  auth=$(devin auth status 2>/dev/null)
-  case "$auth" in
-    *"Logged in"*) devin_logged_in=true ;;
-  esac
-  # Tier is not printed directly; infer from model gating if reported.
-  case "$auth" in
-    *[Ff]ree*) devin_tier=free ;;
-    *[Pp]ro* | *[Tt]eam* | *[Mm]ax*) devin_tier=pro ;;
-  esac
-fi
-
 cat <<EOF
 availability:
   probed_at: $probed_at
@@ -97,8 +81,4 @@ availability:
   agy:
     installed: $agy_installed
     logged_in: $agy_logged_in # false when the token is dead (e.g. stale file-store over SSH)
-  devin:
-    installed: $devin_installed
-    logged_in: $devin_logged_in
-    tier: $devin_tier # unknown → verify with 'devin models list'; /upgrade error on a listed model → free
 EOF

@@ -52,7 +52,7 @@ from pathlib import Path
 
 CACHE_REL = Path("dev_docs") / "orchestrate-coders" / ".coders.yml"
 _EXCLUDE_LINE = "dev_docs/orchestrate-coders/"
-BACKENDS = ("opus", "codex", "agy", "devin")
+BACKENDS = ("opus", "codex", "agy")
 DEFAULT_MAX_AGE_DAYS = 30
 DEFAULT_PROBE = Path(__file__).resolve().parents[3] / "scripts" / "probe-coders.sh"
 

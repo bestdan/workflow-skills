@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """coreview-input-lock.py — hold one co-review reviewer's fixed <INPUT> for a dispatch.
 
-`agy`, `devin` and `grok` read their assembled review input from a FIXED path,
+`agy` and `grok` read their assembled review input from a FIXED path,
 because that path is part of the exact-match allow-rule that approves their
 command (skills/co-review/references/permissions.md). A fixed path is shared by
 every co-review run on the machine, so two runs dispatching the same reviewer at

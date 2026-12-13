@@ -22,10 +22,10 @@ make_worktree() {
   write_fixture "$spec" 'make a small change'
   make_stub cao-run 'printf "profile=%s model=%s worktree=%s task=%s\\n" "$@"'
 
-  run "$REPO_ROOT/scripts/cao-coder.sh" "$spec" "$worktree" codex:gpt-5.6-terra
+  run "$REPO_ROOT/scripts/cao-coder.sh" "$spec" "$worktree" codex:gpt-6.2-sol
 
   assert_success
-  assert_output "profile=dev-codex model=gpt-5.6-terra worktree=$worktree task=@$spec"
+  assert_output "profile=dev-codex model=gpt-6.2-sol worktree=$worktree task=@$spec"
 }
 
 @test "cao-coder rejects backends outside the CAO fleet" {
@@ -50,7 +50,7 @@ make_worktree() {
   write_fixture "$spec" task
   make_stub cao-run 'echo should-not-run; exit 99'
 
-  run "$REPO_ROOT/scripts/cao-coder.sh" "$spec" "$TEST_TMPDIR/absent" codex:gpt-5.6-terra
+  run "$REPO_ROOT/scripts/cao-coder.sh" "$spec" "$TEST_TMPDIR/absent" codex:gpt-6.2-sol
 
   assert_failure 2
   assert_output --partial 'must already exist; refusing to create one'
@@ -63,7 +63,7 @@ make_worktree() {
   write_fixture "$spec" task
   make_stub cao-run 'echo should-not-run; exit 99'
 
-  run "$REPO_ROOT/scripts/cao-coder.sh" "$spec" "$bare_repo" codex:gpt-5.6-terra
+  run "$REPO_ROOT/scripts/cao-coder.sh" "$spec" "$bare_repo" codex:gpt-6.2-sol
 
   assert_failure 2
   assert_output --partial "worktree '$bare_repo' is not a git worktree"
@@ -74,7 +74,7 @@ make_worktree() {
   missing_spec="$TEST_TMPDIR/missing.md"
   make_worktree "$worktree"
 
-  run "$REPO_ROOT/scripts/cao-coder.sh" "$missing_spec" "$worktree" codex:gpt-5.6-terra
+  run "$REPO_ROOT/scripts/cao-coder.sh" "$missing_spec" "$worktree" codex:gpt-6.2-sol
 
   assert_failure 2
   assert_output --partial "spec file '$missing_spec' not found"
@@ -104,7 +104,7 @@ make_worktree() {
   make_worktree "$worktree"
   write_fixture "$spec" task
 
-  run env PATH="$isolated_bin" "$REPO_ROOT/scripts/cao-coder.sh" "$spec" "$worktree" codex:gpt-5.6-terra
+  run env PATH="$isolated_bin" "$REPO_ROOT/scripts/cao-coder.sh" "$spec" "$worktree" codex:gpt-6.2-sol
 
   assert_failure 1
   assert_output --partial 'cao-run is required but not found in PATH'

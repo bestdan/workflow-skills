@@ -700,14 +700,17 @@ fi
 # exact-match rule and added the shared mkdir/cd segments. The fixture copies
 # the shipped reviewer file, so these cases check the real templates: the new
 # rule set is clean, and an operator still holding the pre-#1618 codex rule is
-# told the new one is MISSING and the old one is DEAD — both beside devin's
-# shared mkdir/cd rules and, for a codex-only setup, without them.
+# told the new one is MISSING and the old one is DEAD — both beside the
+# shared mkdir/cd rules and, for a codex-only setup, without them. The same
+# holds for the neutral-cwd rule that pinned gpt-5.6-terra, which codex 0.177
+# hides as retiring.
 
 CPLUGIN="$BASE/cplugin"
 mkdir -p "$CPLUGIN/skills/co-review/reviewers"
 cp "$ROOT/skills/co-review/reviewers/codex.md" "$CPLUGIN/skills/co-review/reviewers/codex.md"
 CODEX_PTR='Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.'
-CODEX_NEW="Bash(codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-5.6-terra\" \"$CODEX_PTR\")"
+CODEX_NEW="Bash(codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-6.1-terra\" \"$CODEX_PTR\")"
+CODEX_PREV="Bash(codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model \"gpt-5.6-terra\" \"$CODEX_PTR\")"
 CODEX_OLD="Bash(codex exec --sandbox read-only --model \"gpt-5.6-terra\" \"$CODEX_PTR\")"
 CODEX_CWD=("Bash(mkdir -p \"$REAL_DIR/neutral\")" "Bash(cd \"$REAL_DIR/neutral\")")
 
@@ -735,7 +738,17 @@ else
   fail "codex: the old-rule-only setup was misclassified (rc=$RC): $OUT"
 fi
 
-# A codex-only operator never needed devin's mkdir/cd rules, so all three
+make_settings "$BASE/codex-prev.json" "${CODEX_CWD[@]}" "$CODEX_PREV"
+run_codex "$BASE/codex-prev.json"
+if [ "$RC" -eq 1 ] && [ "$(count codex missing)" = "1" ] && [ "$(count codex dead)" = "1" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .missing[0]')" = "$CODEX_NEW" ] \
+  && [ "$(printf '%s' "$OUT" | jq -r '.reviewers[] | select(.reviewer == "codex") | .dead[0]')" = "$CODEX_PREV" ]; then
+  pass "codex: the gpt-5.6-terra neutral-cwd rule reports the gpt-6.1-terra rule MISSING and itself DEAD"
+else
+  fail "codex: the gpt-5.6-terra setup was misclassified (rc=$RC): $OUT"
+fi
+
+# A codex-only operator never needed another reviewer's mkdir/cd rules, so all three
 # shipped codex rules are missing and the old one is dead.
 make_settings "$BASE/codex-old-only.json" "$CODEX_OLD"
 run_codex "$BASE/codex-old-only.json"

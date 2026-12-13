@@ -1,4 +1,4 @@
-# CLI coder backends — codex, agy, devin, custom
+# CLI coder backends — codex, agy, custom
 
 Every external coder is driven through the same shell contract; only the
 invocation line differs. The orchestrator never trusts a coder's self-report —
@@ -120,58 +120,6 @@ agy** — in the pilot it edited the user's main checkout despite a correct
 spec's constraints, and rely on the mandatory main-checkout check (SKILL.md
 step 5) as the backstop. (Open: whether agy exposes a workspace/root flag that
 would enforce this — prompt-level declaration is the current lever.)
-
-**devin** — driven as a **local CLI** (the installed 2026.x edits files
-directly in the worktree cwd; the older cloud-session model below is a
-fallback). Canonical invocation, cwd `<dir>`:
-
-```sh
-[ -s "<dir>/.packet-spec.md" ] && devin -p --prompt-file "<dir>/.packet-spec.md" --permission-mode accept-edits --respect-workspace-trust false --model swe-1.6
-```
-
-Use `--prompt-file`, **not** piped stdin — `devin -p` with piped stdin panics.
-Pass `--respect-workspace-trust false` or the packet dies before the model:
-devin refuses an untrusted workspace, `-p` cannot show its trust prompt, and
-`<dir>` is a fresh worktree, which is exactly what a trusted-path prefix does
-not cover unless its parent happens to be trusted. Verified — without the flag
-the dispatch returns `Refusing to run in an untrusted workspace: <dir>`.
-Unlike the co-review reviewer, this coder **must** run with `<dir>` as cwd, so
-the neutral-cwd guard used there does not apply: the packet's own repo config
-(`.windsurf/rules/*.md`, `.devin/skills/<name>/SKILL.md`) reaches a coder that
-holds `accept-edits`. That is your own worktree of your own repo, so the
-exposure is the code you already chose to work on — but do not extend this
-invocation to a repo you would not run unreviewed.
-Under `accept-edits`, devin makes edits but **cannot run the verify command**
-(permission restrictions), so **devin packets always return unverified** — the
-orchestrator's check run (SKILL.md step 5) is the verification, not optional.
-(Open: whether a permission mode grants worktree verify access.)
-
-**Always pin `--model` explicitly on devin.** As of 2026-07 the CLI exposes a
-**model marketplace** — 37 families across Anthropic, OpenAI, Google, xAI,
-Moonshot, Zhipu, DeepSeek, NVIDIA, and Thinking Machines — so the model suffix
-selects a _vendor and jurisdiction_, not merely a capability tier. Two traps
-that follow from that:
-
-- **The bare `swe` alias now resolves to `swe-1.7-lightning`, which is billed
-  ($2.50/$12.50 per Mtok), not to a free tier.** Relying on the alias silently
-  moves a "cheap" packet onto a paid model. `swe-1.6` (pinned above) and
-  `swe-1.7` are the free ones on Pro; `swe-1.7` is newer but **beta** and
-  carries no published absolute benchmark, which is why the pin stays at
-  `swe-1.6` — changing it would also re-prompt the exact-match approval.
-- **Routing a frontier model through devin is the wrong call.** Devin passes
-  through `claude-opus-5`, `gpt-5.6-*`, and `gemini-3.6-flash` at roughly
-  native list price, so there is no economic argument for it — it just inserts
-  an undocumented intermediary in front of a vendor you can reach directly.
-  Use the native backend.
-
-Which passthroughs are worth reaching for, and which the secret-exposure gate
-removes, is in [`select-coder/matrix.md`](../../select-coder/matrix.md) → devin.
-
-Fallback — cloud session: if only a remote/API surface is installed, create a
-session from the packet spec against the repo, poll to completion, and fetch
-the branch/PR it produced as the harvested diff. Prefer an explicit `command:`
-in `.coders.yml` for that mode; if neither a `devin` CLI nor a configured
-command exists, report it unavailable rather than guessing an API call.
 
 **Custom `command:`** — from `.coders.yml`, with `{SPEC}` and `{WORKTREE}`
 placeholders substituted. Untrusted: show the exact command and confirm

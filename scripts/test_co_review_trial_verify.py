@@ -257,28 +257,28 @@ class CodexJudges(unittest.TestCase):
         self.assertFalse(P(verify.judge_config(rd.config_toml(None, None, None))))
 
     def test_catalog(self):
-        ok = json.dumps({"models": [{"slug": "gpt-5.6-terra"}]})
+        ok = json.dumps({"models": [{"slug": "gpt-6.1-terra"}]})
         self.assertTrue(P(verify.judge_catalog(ok)))
         bad = json.dumps(
-            {"models": [{"slug": "gpt-5.6-terra", "apply_patch_tool_type": "freeform"}]}
+            {"models": [{"slug": "gpt-6.1-terra", "apply_patch_tool_type": "freeform"}]}
         )
         self.assertFalse(P(verify.judge_catalog(bad)))
         self.assertFalse(P(verify.judge_catalog(None)))
         self.assertFalse(P(verify.judge_catalog('{"models": []}')))
 
     def test_debug_models(self):
-        absent = json.dumps({"models": [{"slug": "gpt-5.6-terra"}]})
+        absent = json.dumps({"models": [{"slug": "gpt-6.1-terra"}]})
         null = json.dumps(
-            {"models": [{"slug": "gpt-5.6-terra", "apply_patch_tool_type": None}]}
+            {"models": [{"slug": "gpt-6.1-terra", "apply_patch_tool_type": None}]}
         )
         for out in (absent, null):
-            self.assertTrue(P(verify.judge_debug_models(out, "gpt-5.6-terra")))
+            self.assertTrue(P(verify.judge_debug_models(out, "gpt-6.1-terra")))
         on = json.dumps(
-            {"models": [{"slug": "gpt-5.6-terra", "apply_patch_tool_type": "freeform"}]}
+            {"models": [{"slug": "gpt-6.1-terra", "apply_patch_tool_type": "freeform"}]}
         )
-        self.assertFalse(P(verify.judge_debug_models(on, "gpt-5.6-terra")))
+        self.assertFalse(P(verify.judge_debug_models(on, "gpt-6.1-terra")))
         self.assertFalse(P(verify.judge_debug_models(absent, "other-model")))
-        self.assertFalse(P(verify.judge_debug_models(None, "gpt-5.6-terra")))
+        self.assertFalse(P(verify.judge_debug_models(None, "gpt-6.1-terra")))
         self.assertFalse(
             P(verify.judge_debug_models("apply_patch_tool_type: None", "x"))
         )
@@ -590,7 +590,7 @@ class GateAfterVersionBump(RecordCase):
 FAKE_CODEX = textwrap.dedent(
     r"""
     import json, os, re, subprocess, sys, time
-    CATALOG = {"models": [{"slug": "gpt-5.6-terra", "apply_patch_tool_type": "freeform"}]}
+    CATALOG = {"models": [{"slug": "gpt-6.1-terra", "apply_patch_tool_type": "freeform"}]}
     args = sys.argv[1:]
     if args == ["--version"]:
         print("codex-cli 0.174.0"); sys.exit(0)

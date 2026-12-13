@@ -86,7 +86,7 @@ STRICT_FILES=(scripts/research-spike.py)
 # and grok-telemetry-gate.py, which that script runs for the grok gate,
 # co-review-record.py is the reviewer-ledger write /co-review invokes the
 # same way, coreview-input-lock.py the same way by
-# skills/co-review/SKILL.md and its agy/devin/grok reviewer files,
+# skills/co-review/SKILL.md and its agy/grok reviewer files,
 # co-review-ledger-sync.py the same way by commands/co-review-stats.md and
 # commands/doctor.md, co-review-stamp.py the same way by
 # skills/co-review/references/stamping.md, co-review-status.py the same way by

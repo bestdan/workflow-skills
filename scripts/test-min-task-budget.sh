@@ -46,7 +46,10 @@ out="$("$SCRIPT" codex agy)"
 assert_eq "codex agy: prints 63m" 63m "$out"
 
 out="$("$SCRIPT" devin)"
-assert_eq "devin: prints 63m" 63m "$out"
+assert_eq "devin alone (retired): prints 18m" 18m "$out"
+
+out="$("$SCRIPT" devin codex)"
+assert_eq "devin codex (devin adds nothing): prints 24m" 24m "$out"
 
 out="$("$SCRIPT" agy codex)"
 assert_eq "agy codex (order-independent): prints 63m" 63m "$out"

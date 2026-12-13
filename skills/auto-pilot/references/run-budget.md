@@ -436,8 +436,8 @@ reviewer set's** latency, and is produced by running
 `"${CLAUDE_PLUGIN_ROOT}/scripts/min-task-budget.sh" <resolved local_reviewers…>`.
 The formula and the per-reviewer terms live in that script's header comment
 and are not restated here. Two anchor results: the **fast set** (codex +
-Claude + reconciler) → `24m`; **any cloud reviewer** (`agy` / `devin` /
-`copilot` / `crush` / `grok`) → `63m`.
+Claude + reconciler) → `24m`; **any cloud reviewer** (`agy` / `copilot` /
+`crush` / `grok`) → `63m`.
 
 Because it is coupled to that set, `min_task_budget` is **computed at launch from
 the resolved reviewer set** (Launch step 3) and recorded in `RUN.md`'s front

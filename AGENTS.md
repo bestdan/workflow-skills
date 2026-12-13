@@ -12,7 +12,7 @@ deeper is one link away.
 | Cut a release, fix a failed one, land a stack of PRs               | [`dev_docs/releasing.md`](dev_docs/releasing.md)                                                 |
 | Interpret a skipped test, or add a host-dependent one              | [`dev_docs/testing.md`](dev_docs/testing.md)                                                     |
 | Speed the gate up, or add concurrency to it                        | [`dev_docs/gate-performance.md`](dev_docs/gate-performance.md)                                   |
-| Call codex/agy/devin from a workflow                               | [`dev_docs/external-agents.md`](dev_docs/external-agents.md)                                     |
+| Call codex/agy from a workflow                                     | [`dev_docs/external-agents.md`](dev_docs/external-agents.md)                                     |
 | Change what the nightly routine does to the board                  | [`dev_docs/nightly-gh-issue-routine.md`](dev_docs/nightly-gh-issue-routine.md)                   |
 | Change what the nightly test tidy-up does to the tests             | [`dev_docs/routines/test-tidy-up.md`](dev_docs/routines/test-tidy-up.md)                         |
 | Understand secret/API-key resolution                               | [`dev_docs/auth_key_access.md`](dev_docs/auth_key_access.md)                                     |

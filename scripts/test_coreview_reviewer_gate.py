@@ -65,13 +65,13 @@ class Gate(unittest.TestCase):
         self.assertEqual((rc, out), (0, "GATE: pass agent=agy gate=auth-probe"))
 
     def test_auth_probe_skips_with_the_probes_first_line(self) -> None:
-        self.stub("devin", "Error: not authenticated", rc=1)
-        rc, out = self.run_gate("pre", "devin")
+        self.stub("agy", "Error: not authenticated", rc=1)
+        rc, out = self.run_gate("pre", "agy")
         self.assertEqual(rc, 1)
         self.assertEqual(
             out,
-            "GATE: skip agent=devin gate=auth-probe "
-            "reason=devin auth status exited 1: Error: not authenticated",
+            "GATE: skip agent=agy gate=auth-probe "
+            "reason=agy models exited 1: Error: not authenticated",
         )
 
     def test_missing_binary_is_named_not_read_as_an_auth_failure(self) -> None:
@@ -251,27 +251,6 @@ class Classify(unittest.TestCase):
             "reason=no REVIEW_COMPLETE line and no findings",
         )
 
-    def test_a_finding_quoting_the_entitlement_string_is_a_finding(self) -> None:
-        quote = 'scripts/x.py:114 quotes "/upgrade to access this model"\n'
-        self.assertEqual(
-            self.classify(quote)[1], "DISPOSITION: ran agent=codex verdict=missing"
-        )
-        # The reply itself still fails, whatever paths follow it.
-        rc, out = self.classify(
-            "/upgrade to access this model\nsrc/a.py:3 x\n", "devin"
-        )
-        self.assertEqual(rc, 1, out)
-        self.assertIn("class=auth", out)
-
-    def test_an_echoed_entitlement_string_is_not_an_auth_failure(self) -> None:
-        text = (
-            '+DEVIN_ENTITLEMENT = "/upgrade to access this model"\n'
-            "</stdin>\nsrc/a.py:3 bug\n"
-        )
-        self.assertEqual(
-            self.classify(text)[1], "DISPOSITION: ran agent=codex verdict=missing"
-        )
-
     def test_findings_without_the_sentinel_still_ran(self) -> None:
         rc, out = self.classify("scripts/x.py:12 — off by one; use <=\n")
         self.assertEqual((rc, out), (0, "DISPOSITION: ran agent=codex verdict=missing"))
@@ -281,7 +260,7 @@ class Classify(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("class=auth reason=Access denied by policy settings", out)
 
-    def test_devin_unauthorized_and_policy_errors_are_auth_failures(self) -> None:
+    def test_unauthorized_and_policy_errors_are_auth_failures(self) -> None:
         for text in (
             "Error: unauthorized\n",
             "Error: 401 Unauthorized\n",
@@ -290,7 +269,7 @@ class Classify(unittest.TestCase):
             "session/set_mode failed: Mode 'autonomous' is restricted by your "
             "organization's policy\n",
         ):
-            rc, out = self.classify(text, "devin")
+            rc, out = self.classify(text, "grok")
             self.assertEqual(rc, 1, text)
             self.assertIn("class=auth", out)
 
@@ -299,8 +278,8 @@ class Classify(unittest.TestCase):
             "Allows unauthorized access to admin routes",
             "Unauthorized access is possible in the admin routes:",
         ):
-            out = self.classify(f"{first}\nsrc/a.py:3 missing check\n", "devin")[1]
-            self.assertEqual(out, "DISPOSITION: ran agent=devin verdict=missing")
+            out = self.classify(f"{first}\nsrc/a.py:3 missing check\n", "grok")[1]
+            self.assertEqual(out, "DISPOSITION: ran agent=grok verdict=missing")
 
     def test_a_url_with_a_port_is_not_a_finding(self) -> None:
         rc, out = self.classify(
@@ -312,13 +291,6 @@ class Classify(unittest.TestCase):
     def test_a_finding_about_auth_is_not_an_auth_failure(self) -> None:
         rc, out = self.classify("src/auth.py:12 returns 200 when not authenticated\n")
         self.assertEqual((rc, out), (0, "DISPOSITION: ran agent=codex verdict=missing"))
-
-    def test_devin_entitlement_reply_is_an_auth_failure(self) -> None:
-        rc, out = self.classify(
-            "Model locked.\n/upgrade to access this model\n", "devin"
-        )
-        self.assertEqual(rc, 1)
-        self.assertIn("class=auth reason=model not entitled", out)
 
     def test_crush_out_of_credits_is_an_auth_failure(self) -> None:
         text = (

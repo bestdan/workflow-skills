@@ -160,7 +160,7 @@ files between the write and the call.
 ```json
 {
   "Reviewer A": { "name": "claude", "kind": "agent" },
-  "Reviewer B": { "name": "devin", "kind": "agent" },
+  "Reviewer B": { "name": "grok", "kind": "agent" },
   "Reviewer C": {
     "name": "bot:copilot-pull-request-reviewer",
     "kind": "agent"
@@ -170,8 +170,8 @@ files between the write and the call.
 ```
 
 - Your own review is `claude`.
-- A local CLI reviewer is its config name (`codex`, `agy`, `devin`, `copilot`,
-  `crush`, `grok`, or a custom agent's `name:`). The `book` subagent is `book`.
+- A local CLI reviewer is its config name (`codex`, `agy`, `copilot`, `crush`,
+  `grok`, or a custom agent's `name:`). The `book` subagent is `book`.
 - A GitHub bot is `bot:<login>`, with any `[bot]` suffix dropped, so the review
   read and the inline-comment read give one name. A bot is a login ending
   `[bot]`, or `user.type` `Bot` in the API. The GitHub Copilot bot and the local
@@ -214,9 +214,9 @@ script: a rejected finding stays unrecorded, and the warning says why.
       "duration_s": 94
     },
     {
-      "name": "devin",
+      "name": "grok",
       "disposition": "ran",
-      "model": "swe-2-high",
+      "model": "grok-4.6",
       "command": "<its dispatch tail>",
       "duration_s": 212
     },
