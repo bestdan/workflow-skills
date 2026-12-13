@@ -58,6 +58,13 @@ def seed(tmp: Path, remote: str, path: str) -> None:
     git("-C", str(work), "push", "-q", remote, "main")
 
 
+def heads(remote: str) -> str:
+    return subprocess.run(
+        ["git", "--git-dir", remote, "for-each-ref", "refs/heads"],
+        check=True, capture_output=True, text=True,
+    ).stdout  # fmt: skip
+
+
 class ClassifyLossTests(unittest.TestCase):
     def test_where_git_saw_the_loss_and_how_the_store_reads_it(self):
         cases = [
@@ -161,10 +168,23 @@ class EndToEndTests(unittest.TestCase):
             shared = sorted(r["outcome"] for r in result["reserve"]["shared"])
             self.assertEqual(shared, ["existing", "existing", "existing", "reserved"])
 
+    def test_a_scratch_branch_races_and_is_deleted_leaving_main_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            remote = bare(Path(tmp))
+            seed(Path(tmp), remote, "README.md")
+            before = heads(remote)
+            result = rc.run(remote, 3, 2, False, Path(tmp) / "hosts", scratch=True)
+            self.assertEqual(result["problems"], [])
+            self.assertTrue(result["branch"].startswith("race-check/race-check-"))
+            self.assertIsNone(result["branch_not_deleted"])
+            self.assertEqual(heads(remote), before)
+            self.assertEqual(rc.store.BRANCH, "main")
+            self.assertEqual(rc.store.TIP, "refs/remotes/origin/main")
+
     def test_exit_codes_follow_the_verdict(self):
         for verdict, code in (("pass", 0), ("fail", 1), ("inconclusive", 3)):
             fake = {
-                "verdict": verdict, "remote": "r", "workers": 2, "rounds": 1,
+                "verdict": verdict, "branch": "main", "remote": "r", "workers": 2, "rounds": 1,
                 "tag": "t", "server_losses": 0, "client_losses": 0,
                 "problems": [], "push": [],
             }  # fmt: skip

@@ -2,7 +2,8 @@
 """Race real pushes at a reservation-store remote and check that the store
 reads every lost race as a race.
 
-  co-review-trial-race-check.py --remote URL [--workers N] [--rounds R]
+  co-review-trial-race-check.py --remote URL [--scratch-branch]
+                                [--workers N] [--rounds R]
                                 [--allow-nonempty] [--keep] [--json]
 
 The store retries a push only when git reports that another host won: a
@@ -15,7 +16,22 @@ before the trial counts on it. Run it unsandboxed on a host that can push
 to the remote.
 
 Each simulated host is its own state root under a temp dir, with its own
-clone and store.lock, so the hosts race exactly as separate machines do.
+clone and store.lock, so the hosts race exactly as separate machines do. A
+host keeps its clone across rounds and phases.
+
+## Where it races
+
+By default on the remote's `main`, the store's own branch, so the remote
+should be a scratch repo or the store repo before the trial uses it.
+
+With `--scratch-branch` it races on a new branch, `race-check/<stamp>`, in
+any repo the host can push to, and deletes that branch at the end, pass or
+fail. The repo's `main` and its other branches are never written. GitHub's
+race wording does not depend on the repo, so this answers the question
+without a repo of its own. Two costs: every host's first fetch takes a
+shallow copy of every branch, as the store's fetch does, and a push to the
+branch runs any workflow the repo triggers on pushes to that branch. The
+script points store.BRANCH at the scratch branch for its own process only.
 
 ## Phases
 
@@ -34,10 +50,10 @@ clone and store.lock, so the hosts race exactly as separate machines do.
   the store must then hold exactly N+1 reserve events.
 
 Everything is written under `pairs/race-check-<stamp>/`, with a random HMAC
-key, so nothing it writes is a trial pair. It refuses a remote whose `main`
-holds any other path (a store already in use) unless `--allow-nonempty`, and
-the co-review ledger remote ($CO_REVIEW_LEDGER_REMOTE) always. Its commits
-stay in the remote's history.
+key, so nothing it writes is a trial pair. Without `--scratch-branch` it
+refuses a remote whose `main` holds any other path (a store already in use)
+unless `--allow-nonempty`, and its commits stay in `main`'s history. It
+refuses the co-review ledger remote ($CO_REVIEW_LEDGER_REMOTE) always.
 
 ## Exit codes
 
@@ -120,11 +136,15 @@ def host(tmp: Path, name: str, remote: str) -> Any:
     return store.GitStore(tmp / name, remote)
 
 
+def refuse_ledger(remote: str) -> None:
+    if store.same_remote(remote, os.environ.get("CO_REVIEW_LEDGER_REMOTE")):
+        raise SetupError("the remote is the co-review ledger remote; refusing")
+
+
 def preflight(tmp: Path, remote: str, allow_nonempty: bool) -> None:
     """SetupError unless the remote is reachable, not the ledger, and holds
     only earlier race-check files (or --allow-nonempty)."""
-    if store.same_remote(remote, os.environ.get("CO_REVIEW_LEDGER_REMOTE")):
-        raise SetupError("the remote is the co-review ledger remote; refusing")
+    refuse_ledger(remote)
     g = host(tmp, "preflight", remote)
     try:
         g.ensure_clone()
@@ -150,7 +170,7 @@ def push_round(tmp: Path, remote: str, tag: str, rnd: int, n: int) -> Dict[str, 
     """One round of n hosts pushing commits built on the same tip."""
 
     def work(i: int, barrier: threading.Barrier) -> Dict[str, Any]:
-        g = host(tmp, f"push-{rnd}-{i}", remote)
+        g = host(tmp, f"host-{i}", remote)
         try:
             g.ensure_clone()
             tip = g.fetch()
@@ -161,7 +181,9 @@ def push_round(tmp: Path, remote: str, tag: str, rnd: int, n: int) -> Dict[str, 
             text = g.read(tip, path) + f"round {rnd} host {i}\n"
             sha = g.commit(tip, path, text, f"race-check round {rnd} host {i}")
             barrier.wait()
-            proc = g.git("push", "-q", "origin", f"{sha}:refs/heads/main", network=True)
+            proc = g.git(
+                "push", "-q", "origin", f"{sha}:refs/heads/{store.BRANCH}", network=True
+            )
         except threading.BrokenBarrierError:
             return {"host": i, "won": False, "setup_error": "another host failed"}
         except (store.StoreError, store._Unreachable) as exc:
@@ -186,7 +208,7 @@ def reserve_all(
     target = 10 * len(keys)
 
     def work(i: int, barrier: threading.Barrier) -> Dict[str, Any]:
-        g = host(tmp, f"{phase}-{i}", remote)
+        g = host(tmp, f"host-{i}", remote)
         try:
             g.ensure_clone()
         except store.StoreError as exc:
@@ -260,12 +282,71 @@ def judge_reserve(
     return problems
 
 
+def use_branch(name: str) -> None:
+    """Point the store at branch `name`, in this process only."""
+    store.BRANCH = name
+    store.TIP = f"refs/remotes/origin/{name}"
+
+
+def git_tail(stderr: str) -> str:
+    lines = [line for line in stderr.splitlines() if line.strip()]
+    return lines[-1].strip() if lines else "no output"
+
+
+def open_scratch(tmp: Path, remote: str, branch: str, tag: str) -> None:
+    """Create `branch` on the remote with one root commit, so every host
+    then fetches a tip. The store's fetch refuses a remote whose branch is
+    missing while others exist."""
+    g = host(tmp, "host-0", remote)
+    try:
+        g.ensure_clone()
+        problem = g.url_problem()
+        if problem:
+            raise SetupError(problem)
+        sha = g.commit(None, f"pairs/{tag}/push-race.txt", "seed\n", "race-check seed")
+    except store.StoreError as exc:
+        raise SetupError(f"cannot prepare the scratch branch: {exc}")
+    proc = g.git("push", "-q", "origin", f"{sha}:refs/heads/{branch}", network=True)
+    if proc.returncode != 0:
+        raise SetupError(f"cannot create {branch}: {git_tail(proc.stderr)}")
+
+
+def close_scratch(tmp: Path, remote: str, branch: str) -> Optional[str]:
+    """Delete `branch` on the remote; None when deleted, else why not."""
+    g = host(tmp, "host-0", remote)
+    proc = g.git("push", "-q", "origin", "--delete", branch, network=True)
+    return None if proc.returncode == 0 else git_tail(proc.stderr)
+
+
 def run(
-    remote: str, workers: int, rounds: int, allow_nonempty: bool, tmp: Path
+    remote: str,
+    workers: int,
+    rounds: int,
+    allow_nonempty: bool,
+    tmp: Path,
+    scratch: bool = False,
 ) -> Dict[str, Any]:
     tag = "race-check-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     tag += "-" + secrets.token_hex(2)
-    preflight(tmp, remote, allow_nonempty)
+    if not scratch:
+        preflight(tmp, remote, allow_nonempty)
+        return race(tmp, remote, tag, workers, rounds)
+    refuse_ledger(remote)
+    branch = f"race-check/{tag}"
+    saved = store.BRANCH
+    use_branch(branch)
+    try:
+        open_scratch(tmp, remote, branch, tag)
+        try:
+            result = race(tmp, remote, tag, workers, rounds)
+        finally:
+            not_deleted = close_scratch(tmp, remote, branch)
+    finally:
+        use_branch(saved)
+    return dict(result, branch=branch, branch_not_deleted=not_deleted)
+
+
+def race(tmp: Path, remote: str, tag: str, workers: int, rounds: int) -> Dict[str, Any]:
     push = [push_round(tmp, remote, tag, r, workers) for r in range(1, rounds + 1)]
     key = secrets.token_bytes(32)
     run_id = secrets.token_hex(4)
@@ -290,6 +371,8 @@ def run(
         "verdict": verdict,
         "tag": tag,
         "remote": remote,
+        "branch": store.BRANCH,
+        "branch_not_deleted": None,
         "workers": workers,
         "rounds": rounds,
         "server_losses": server,
@@ -308,7 +391,7 @@ EXIT = {"pass": 0, "fail": 1, "inconclusive": 3}
 def report(result: Dict[str, Any]) -> str:
     lines = [
         f"race-check {result['verdict'].upper()} on {result['remote']}"
-        f" ({result['workers']} hosts, {result['rounds']} push rounds, files under"
+        f" branch {result['branch']} ({result['workers']} hosts, {result['rounds']} push rounds, files under"
         f" pairs/{result['tag']}/)",
         f"  push: {result['server_losses']} server-side losses,"
         f" {result['client_losses']} client-side",
@@ -318,10 +401,18 @@ def report(result: Dict[str, Any]) -> str:
         for h in r["hosts"]:
             if h.get("seen") in ("server", "client"):
                 found = re.search(r"\(([^\n]*)\)\s*$", h["status"])
-                why = f"{h['seen']}: {found.group(1) if found else h['status']}"
+                text = found.group(1) if found else h["status"]
+                text = re.sub(r"\b[0-9a-f]{40,64}\b", "<sha>", text)
+                text = text.replace(result["branch"], "<branch>")
+                why = f"{h['seen']}: {text}"
                 reasons[why] = reasons.get(why, 0) + 1
     lines += [f"    {count} x {why}" for why, count in sorted(reasons.items())]
     lines += [f"  problem: {p}" for p in result["problems"]]
+    if result.get("branch_not_deleted"):
+        lines.append(
+            f"  warning: {result['branch']} was not deleted"
+            f" ({result['branch_not_deleted']}); delete it by hand"
+        )
     if result["verdict"] == "inconclusive":
         lines.append(
             "  no push lost on the server side, so the remote's own race wording"
@@ -335,6 +426,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--remote", required=True, help="the store remote URL to race")
     ap.add_argument("--workers", type=int, default=6, help="simulated hosts (2-32)")
     ap.add_argument("--rounds", type=int, default=5, help="push rounds (1-50)")
+    ap.add_argument(
+        "--scratch-branch",
+        action="store_true",
+        help="race on a new race-check/<stamp> branch, deleted afterwards",
+    )
     ap.add_argument("--allow-nonempty", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep the temp dir")
     ap.add_argument("--json", action="store_true")
@@ -344,7 +440,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     tmp = Path(tempfile.mkdtemp(prefix="race-check-"))
     try:
-        result = run(args.remote, args.workers, args.rounds, args.allow_nonempty, tmp)
+        result = run(
+            args.remote,
+            args.workers,
+            args.rounds,
+            args.allow_nonempty,
+            tmp,
+            scratch=args.scratch_branch,
+        )
     except SetupError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
