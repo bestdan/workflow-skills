@@ -263,8 +263,8 @@ paths are absolute, and left with `ExitWorktree` (`keep`) when the task ends: [`
    (`repo-pr`) or the issue description (tracker) — and pass _that_ (not the bare
    slug/id, which carries no signal) to `select-coder --non-interactive` (via the
    `Skill` tool) to pick the coder backend/model. The non-interactive path never
-   prompts and reads the resolved `.coders.yml` (`/auto-pilot`'s launch phase
-   populates it). Route mechanical work cheap, judgment-heavy work strong. If
+   prompts. A worktree has no `.coders.yml` (git-ignored); select-coder probes
+   and writes it. Route mechanical work cheap, judgment-heavy work strong. If
    the same `--run-state` says `run_profile: less-claude`, invoke
    `select-coder --cao-fleet --non-interactive`, then map its `codex:*` result
    to the recorded `cao-codex` or its `agy:*` result to `cao-agy`; set
