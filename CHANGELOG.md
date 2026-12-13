@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.293.0] - 2026-12-13
+
+### Features
+
+- script route-aware reviewer selection [#1873] (#1939) (a6ccb7b5)
+
 ## [2.292.1] - 2026-12-13
 
 ### Fixes
