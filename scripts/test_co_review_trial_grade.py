@@ -991,6 +991,14 @@ class Appendix(GradeCase):
         for key in ("raised_by", "file", "line", "issue", "recommended_fix"):
             self.assertIsNone(rows[0][key])
 
+    def assert_empty_row(self):
+        """An appendix that ran and kept nothing is one all-null row."""
+        rows = self.appendix_rows()
+        self.assertEqual(len(rows), 1)
+        for key in ("skipped", "raised_by", "file", "line", "issue"):
+            self.assertIsNone(rows[0][key])
+        self.assertIsNone(rows[0]["recommended_fix"])
+
     # -- matching
 
     def test_drops_what_the_live_report_names_and_keeps_the_rest(self):
@@ -1072,7 +1080,7 @@ class Appendix(GradeCase):
         self.assertEqual(code, 0, result)
         self.assertEqual(self.appendix()["findings"], [])
         self.assertEqual(self.mcalls, [])
-        self.assertEqual(self.appendix_rows(), [])
+        self.assert_empty_row()
 
     def test_a_high_with_nothing_in_its_file_makes_no_call(self):
         self.write_input(
@@ -1102,6 +1110,61 @@ class Appendix(GradeCase):
         )
         for entry in self.matcher_log():
             self.assertEqual(len(entry["input"]["b"]), 1)
+        self.assert_empty_row()
+
+    def test_a_digit_string_line_reaches_the_matcher_as_a_number(self):
+        view = grade._finding_view
+        for line, want in (
+            (" 42 ", 42),
+            ("7", 7),
+            (3, 3),
+            (True, None),
+            ("4a", None),
+            ("", None),
+            ("-1", None),
+            ("\u00b2", None),
+            (None, None),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(view({"file": "f", "line": line}, 0)["line"], want)
+
+    # -- the default matcher's prompt
+
+    def real_digest(self):
+        return hashlib.sha256(grade.MATCHER_PROMPT.read_bytes()).hexdigest()
+
+    def no_call_input(self):
+        # Neither swap high has anything in its file: no comparison calls.
+        self.write_input(
+            codex=("1. src/a.py:1 prints b\n", "@issue:x @file:src/x.py\n"),
+            agy=("- a.py looks fine\n", "@issue:y @file:src/y.py\n"),
+        )
+        self.write_live([live_item(issue="x")])
+
+    def test_the_prompt_digest_is_checked_when_no_call_is_made(self):
+        self.no_call_input()
+        result, code = self.grade_with_appendix(matcher_backend=None)
+        self.assertEqual(code, 0, result)
+        self.assert_skipped("matcher failed: prompt digest mismatch")
+        self.assertEqual(self.matcher_log(), [])
+
+    def test_an_unreadable_prompt_skips_when_no_call_is_made(self):
+        self.no_call_input()
+        self.frozen["models"]["matcher_prompt_sha256"] = self.real_digest()
+        with mock.patch.object(grade, "MATCHER_PROMPT", self.tmp / "gone.md"):
+            result, code = self.grade_with_appendix(matcher_backend=None)
+        self.assertEqual(code, 0, result)
+        self.assertTrue(
+            self.appendix()["skipped"].startswith("matcher failed: prompt unreadable:")
+        )
+
+    def test_the_default_matcher_with_its_digest_and_no_call_delivers(self):
+        self.no_call_input()
+        self.frozen["models"]["matcher_prompt_sha256"] = self.real_digest()
+        result, code = self.grade_with_appendix(matcher_backend=None)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(len(self.appendix()["findings"]), 2)
+        self.assertEqual(len(self.appendix_rows()), 2)
 
     # -- skips
 
@@ -1144,6 +1207,21 @@ class Appendix(GradeCase):
             fail=late, clock=lambda: time.time() + offset[0]
         )
         self.assert_skipped("grading deadline", calls=1)
+
+    def test_the_deadline_passing_after_the_last_comparison_skips(self):
+        # Both comparisons finish in time; the clock passes the deadline
+        # once the second is recorded, with no call left to notice it.
+        self.write_input()
+        self.write_live([])
+
+        def clock():
+            late = len(self.matcher_log()) >= 2
+            return time.time() + (10.0**6 if late else 0.0)
+
+        result, code = self.grade_with_appendix(clock=clock)
+        self.assertEqual(code, 0, result)
+        self.assert_skipped("grading deadline", calls=2)
+        self.assertEqual([e.get("error") for e in self.matcher_log()], [None, None])
 
     def test_matcher_calls_that_report_no_usage_are_unknown(self):
         """The injected fake matcher reports no usage, so once it is called
@@ -1236,6 +1314,45 @@ class Appendix(GradeCase):
         self.assertEqual(code, 1)
         self.assert_skipped("cancelled (SIGTERM)")
 
+    def test_sigterm_during_a_matcher_call_kills_it_and_skips(self):
+        """The real backend, its `claude` swapped for a sleeping stand-in:
+        a SIGTERM mid-call kills it promptly, not at the grading deadline."""
+        self.write_input()
+        self.write_live([])
+        self.frozen["models"]["matcher_prompt_sha256"] = self.real_digest()
+        real = grade.default_matcher_backend
+        sent: list = []
+
+        def sleep(s):
+            if not sent:
+                sent.append(1)
+                os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(s)
+
+        def factory(*a, **kw):
+            return real(
+                *a,
+                command=lambda _m, _p: [
+                    sys.executable,
+                    "-c",
+                    "import time; time.sleep(60)",
+                ],
+                sleep=sleep,
+                poll_s=0.01,
+                **kw,
+            )
+
+        start = time.monotonic()
+        with mock.patch.object(grade, "default_matcher_backend", factory):
+            result, code = self.grade_with_appendix(matcher_backend=None)
+        self.assertLess(time.monotonic() - start, 10.0)
+        self.assertEqual(sent, [1])
+        self.assertEqual(code, 0, result)
+        self.assert_skipped("cancelled (SIGTERM)")
+        log = self.matcher_log()
+        self.assertEqual([e["error"] for e in log], ["cancelled (SIGTERM)"])
+        self.assertIsNone(log[0]["output"])
+
     def test_appendix_json_is_written_when_the_append_fails(self):
         self.write_input()
         self.write_live([])
@@ -1254,6 +1371,23 @@ class Appendix(GradeCase):
         self.assertEqual(code, 2, result)
         self.assertIn("appendix.json: cannot write", result["error"])
         self.assertTrue(self.rows(), "the grading rows still append")
+
+    def test_an_unwritten_appendix_rows_no_findings(self):
+        """Appendix rows record what appendix.json delivered: when it was not
+        written, one row says so in place of the matched findings."""
+        self.write_input(
+            codex=("1. src/a.py:1 prints b\n", "@issue:nullderef\n"),
+            agy=("- a.py looks fine\n", "@issue:leak @file:src/c.py\n"),
+        )
+        self.write_live([live_item(issue="nullderef")])
+        (self.grade_dir / "appendix.json").mkdir()
+        result, code = self.grade_with_appendix()
+        self.assertEqual(code, 2, result)
+        rows = self.appendix_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["skipped"], "appendix.json not written")
+        for key in ("raised_by", "file", "line", "issue", "recommended_fix"):
+            self.assertIsNone(rows[0][key])
 
     def test_no_run_dir_writes_no_appendix(self):
         self.write_input()
@@ -1382,32 +1516,69 @@ class Ledger(GradeCase):
         self.assertEqual(path.read_bytes(), previous)
 
 
+class FakeProc:
+    """A matcher process that exits after `polls` polls, or never (None)."""
+
+    def __init__(self, returncode=0, polls=0):
+        self.code, self.polls, self.returncode = returncode, polls, None
+
+    def poll(self):
+        if self.returncode is None and self.polls is not None:
+            if self.polls <= 0:
+                self.returncode = self.code
+            self.polls -= 1
+        return self.returncode
+
+
 class DefaultMatcher(unittest.TestCase):
     def setUp(self):
         self.prompt = grade.MATCHER_PROMPT
         self.digest = hashlib.sha256(self.prompt.read_bytes()).hexdigest()
         self.runs: list = []
+        self.inputs: list = []
+        self.kills: list = []
+        self.now = [100.0]
 
-    def runner(self, stdout="", returncode=0, exc=None):
-        def run(argv, **kw):
+    def spawner(self, stdout="", returncode=0, polls=0, exc=None):
+        def spawn(argv, **kw):
             self.runs.append((argv, kw))
+            self.inputs.append(kw["stdin"].read().decode())
             if exc is not None:
                 raise exc
-            return subprocess.CompletedProcess(argv, returncode, stdout, "")
+            kw["stdout"].write(stdout.encode())
+            kw["stdout"].flush()
+            return FakeProc(returncode, polls)
 
-        return run
+        return spawn
+
+    def kill(self, proc):
+        self.kills.append(proc)
+        proc.returncode = -9
+
+    def advance(self, s):
+        self.now[0] += s
+
+    def backend(self, digest, spawn, **kw):
+        kw.setdefault("clock", lambda: self.now[0])
+        return grade.default_matcher_backend(
+            "m-1",
+            digest,
+            spawn=spawn,
+            sleep=self.advance,
+            poll_s=0.25,
+            kill=self.kill,
+            **kw,
+        )
 
     def test_a_prompt_digest_mismatch_fails_without_spawning(self):
-        backend = grade.default_matcher_backend("m-1", "0" * 64, runner=self.runner())
+        backend = self.backend("0" * 64, self.spawner())
         with self.assertRaisesRegex(grade.MatcherError, "^prompt digest mismatch$"):
             backend({"a": [], "b": []}, 5.0)
         self.assertEqual(self.runs, [])
 
     def test_the_command_is_headless_and_toolless(self):
         out = json.dumps({"type": "result", "is_error": False, "result": "ANSWER"})
-        backend = grade.default_matcher_backend(
-            "m-1", self.digest, runner=self.runner(out)
-        )
+        backend = self.backend(self.digest, self.spawner(out, polls=3))
         self.assertEqual(backend({"a": [], "b": []}, 5.0), "ANSWER")
         argv, kw = self.runs[0]
         self.assertEqual(
@@ -1429,8 +1600,10 @@ class DefaultMatcher(unittest.TestCase):
                 self.prompt.read_text(),
             ],
         )
-        self.assertEqual(json.loads(kw["input"]), {"a": [], "b": []})
-        self.assertEqual(kw["timeout"], 5.0)
+        self.assertEqual(json.loads(self.inputs[0]), {"a": [], "b": []})
+        self.assertTrue(kw["start_new_session"])
+        self.assertEqual(self.now[0], 100.75)  # polled to exit, within 5s
+        self.assertEqual(self.kills, [])
         self.assertFalse(Path(kw["cwd"]).exists())
 
     def test_the_schema_checked_answer_wins_over_the_result_text(self):
@@ -1444,11 +1617,23 @@ class DefaultMatcher(unittest.TestCase):
                 "structured_output": {"pairs": [[0, 0]]},
             }
         )
-        backend = grade.default_matcher_backend(
-            "m-1", self.digest, runner=self.runner(out)
-        )
+        backend = self.backend(self.digest, self.spawner(out))
         answer = backend({"a": [], "b": []}, 5.0)
         self.assertEqual(grade.parse_matcher_output(answer, 1, 1), [(0, 0)])
+
+    def test_the_schema_checked_answer_needs_no_result_string(self):
+        for result in ({}, {"result": None}, {"result": 3}):
+            with self.subTest(result=result):
+                out = json.dumps(
+                    dict(result, is_error=False, structured_output={"pairs": []})
+                )
+                backend = self.backend(self.digest, self.spawner(out))
+                self.assertEqual(backend({"a": [], "b": []}, 5.0), '{"pairs": []}')
+        # An error envelope is refused even with an answer in it.
+        out = json.dumps({"is_error": True, "structured_output": {"pairs": []}})
+        backend = self.backend(self.digest, self.spawner(out))
+        with self.assertRaisesRegex(grade.MatcherError, "reported an error"):
+            backend({"a": [], "b": []}, 5.0)
 
     def test_each_call_reports_its_usage_once(self):
         """Parsed usage after a spawn, even a failed one; zero when refused
@@ -1456,40 +1641,113 @@ class DefaultMatcher(unittest.TestCase):
         seen: list = []
         out = json.dumps({"type": "result", "is_error": False, "result": "x",
                           "usage": {"input_tokens": 3, "output_tokens": 2}})  # fmt: skip
-        for digest, runner in (
-            (self.digest, self.runner(out)),
-            (self.digest, self.runner(out, 1)),
-            ("0" * 64, self.runner(out)),
-            (self.digest, self.runner(exc=subprocess.TimeoutExpired(["c"], 1))),
-            (self.digest, self.runner(json.dumps({"result": "x"}))),
+        for digest, spawn in (
+            (self.digest, self.spawner(out)),
+            (self.digest, self.spawner(out, 1)),
+            ("0" * 64, self.spawner(out)),
+            (self.digest, self.spawner(out, polls=None)),
+            (self.digest, self.spawner(json.dumps({"result": "x"}))),
+            (self.digest, self.spawner(exc=FileNotFoundError("claude"))),
         ):
-            backend = grade.default_matcher_backend(
-                "m-1", digest, runner=runner, on_usage=seen.append
-            )
+            backend = self.backend(digest, spawn, on_usage=seen.append)
             try:
                 backend({"a": [], "b": []}, 1.0)
             except (grade.MatcherError, grade.MatcherTimeout):
                 pass
         known = {"input_tokens": 3, "output_tokens": 2}
-        self.assertEqual(seen, [known, known, grade.ZERO_USAGE, None, None])
+        zero = grade.ZERO_USAGE
+        self.assertEqual(seen, [known, known, zero, None, None, zero])
 
     def test_failures_and_timeouts(self):
-        timeout = subprocess.TimeoutExpired(["claude"], 1)
-        backend = grade.default_matcher_backend(
-            "m-1", self.digest, runner=self.runner(exc=timeout)
-        )
+        backend = self.backend(self.digest, self.spawner(polls=None))
         with self.assertRaises(grade.MatcherTimeout):
             backend({"a": [], "b": []}, 1.0)
+        self.assertEqual(len(self.kills), 1)
+        self.assertEqual(self.now[0], 101.0)
         for stdout, code, why in (
             ("", 1, "exit 1"),
             ("nope", 0, "output is not JSON"),
+            ("[1]", 0, "output has no result string"),
+            (json.dumps({"is_error": False}), 0, "output has no result string"),
             (json.dumps({"is_error": True, "result": "x"}), 0, "reported an error"),
         ):
-            backend = grade.default_matcher_backend(
-                "m-1", self.digest, runner=self.runner(stdout, code)
-            )
+            backend = self.backend(self.digest, self.spawner(stdout, code))
             with self.assertRaisesRegex(grade.MatcherError, why):
                 backend({"a": [], "b": []}, 1.0)
+        backend = self.backend(self.digest, self.spawner(exc=OSError("no claude")))
+        with self.assertRaisesRegex(grade.MatcherError, "^spawn: no claude$"):
+            backend({"a": [], "b": []}, 1.0)
+
+    def test_a_cancel_mid_call_kills_it_at_once(self):
+        seen: list = []
+        polls = [0]
+
+        def cancelled():
+            polls[0] += 1
+            return "cancelled (SIGTERM)" if polls[0] >= 3 else None
+
+        backend = self.backend(
+            self.digest,
+            self.spawner(polls=None),
+            cancelled=cancelled,
+            on_usage=seen.append,
+        )
+        with self.assertRaises(grade.MatcherCancelled) as cm:
+            backend({"a": [], "b": []}, 60.0)
+        self.assertEqual(cm.exception.reason, "cancelled (SIGTERM)")
+        self.assertEqual(len(self.kills), 1)
+        self.assertEqual(self.now[0], 100.5)  # two polls, not the 60s timeout
+        self.assertEqual(seen, [None])
+        self.assertFalse(Path(self.runs[0][1]["cwd"]).exists())
+
+    def test_a_cancelled_call_skips_the_match_with_the_cancel_reason(self):
+        records: list = []
+
+        def backend(_input, _timeout):
+            raise grade.MatcherCancelled("cancelled (SIGINT)")
+
+        a = [{"file": "x.py", "line": 1, "issue": "i"}]
+        with self.assertRaises(grade.AppendixSkip) as cm:
+            grade.match(
+                a,
+                a,
+                backend,
+                lambda *r: records.append(r),
+                time.time() + 60,
+                time.time,
+                "cross",
+            )
+        self.assertEqual(cm.exception.reason, "cancelled (SIGINT)")
+        self.assertEqual(records[0][2:], (None, "cancelled (SIGINT)"))
+
+    def test_a_real_matcher_group_is_killed_quickly(self):
+        """A stand-in that forks a grandchild and sleeps: a cancel kills the
+        whole group, not just the leader, within the kill grace."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pids = Path(tmp) / "pids"
+            script = (
+                "import subprocess, sys, time\n"
+                "kid = subprocess.Popen([sys.executable, '-c',"
+                " 'import time; time.sleep(60)'])\n"
+                f"open({str(pids)!r}, 'w').write(str(kid.pid))\n"
+                "time.sleep(60)\n"
+            )
+            backend = grade.default_matcher_backend(
+                "m-1",
+                self.digest,
+                command=lambda _m, _p: [sys.executable, "-c", script],
+                cancelled=lambda: "cancelled (SIGTERM)" if pids.exists() else None,
+                poll_s=0.01,
+            )
+            start = time.monotonic()
+            with self.assertRaises(grade.MatcherCancelled):
+                backend({"a": [], "b": []}, 30.0)
+            self.assertLess(time.monotonic() - start, 5.0)
+            kid = int(pids.read_text())
+            deadline = time.monotonic() + 2.0
+            while pid_alive(kid) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertFalse(pid_alive(kid))
 
 
 class Input(GradeCase):

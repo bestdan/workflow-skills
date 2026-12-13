@@ -46,8 +46,10 @@ review and blinded grading"; the issue is #1761.
    the survivors are matched across reviewers and merged, one entry per
    finding with every reviewer that raised it. Matching is a same-file
    prefilter, then one recorded matcher call per comparison that has any
-   candidate, all inside the grading deadline. Any skip or failure skips the
-   whole appendix. `appendix.json` is written to run_dir on every path.
+   candidate, all inside the grading deadline; a cancel or the deadline
+   kills a running matcher call. Any skip or failure skips the whole
+   appendix. `appendix.json` is written to run_dir on every path, and the
+   appendix rows record what it delivered.
 9. Every row of the grading, appendix rows included, is appended under one
    lock, each stamped with this attempt's grading usage (attempt_usage()).
    The rows file is only ever appended to: nothing here reads it, or
@@ -530,6 +532,15 @@ class MatcherError(Exception):
     """The matcher call failed; the message is the short reason."""
 
 
+class MatcherCancelled(Exception):
+    """The grading was cancelled during the matcher call; `reason` is the
+    cancel's literal, e.g. "cancelled (SIGTERM)"."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 class AppendixSkip(Exception):
     """The appendix is skipped; `reason` is the literal appendix.json gives."""
 
@@ -586,6 +597,9 @@ def _finding_view(item: Dict[str, Any], local_id: int) -> Dict[str, Any]:
     """Finding text and location only: what the matcher model sees."""
     line = item.get("line")
     issue = item.get("issue")
+    if isinstance(line, str):
+        digits = line.strip()
+        line = int(digits) if digits.isascii() and digits.isdigit() else None
     return {
         "id": local_id,
         "file": _norm_file(item.get("file")),
@@ -665,6 +679,9 @@ def match(
     except MatcherTimeout:
         record(purpose, input_obj, None, "grading deadline")
         raise AppendixSkip("grading deadline")
+    except MatcherCancelled as exc:
+        record(purpose, input_obj, None, exc.reason)
+        raise AppendixSkip(exc.reason)
     except Exception as exc:
         reason = "matcher failed: " + (_clip(str(exc)) or type(exc).__name__)
         record(purpose, input_obj, None, reason)
@@ -712,17 +729,42 @@ def matcher_argv(model: str, prompt: str) -> List[str]:
     ]
 
 
+def check_matcher_prompt(prompt_path: Path, prompt_sha256: str) -> bytes:
+    """The frozen matcher prompt's bytes; raises MatcherError when it cannot
+    be read or its sha256 is not `prompt_sha256`."""
+    try:
+        data = prompt_path.read_bytes()
+    except OSError as exc:
+        raise MatcherError(f"prompt unreadable: {exc}")
+    if hashlib.sha256(data).hexdigest() != prompt_sha256:
+        raise MatcherError("prompt digest mismatch")
+    return data
+
+
+def _kill_matcher(proc: Any) -> None:
+    _launcher().kill_group(proc, _launcher().KILL_GRACE_S)
+
+
 def default_matcher_backend(
     model: str,
     prompt_sha256: str,
     prompt_path: Path = MATCHER_PROMPT,
-    runner: Callable[..., Any] = subprocess.run,
     on_usage: Optional[Callable[[Optional[Dict[str, int]]], None]] = None,
+    cancelled: Callable[[], Optional[str]] = lambda: None,
+    spawn: Callable[..., Any] = subprocess.Popen,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    poll_s: float = POLL_S,
+    kill: Callable[[Any], None] = _kill_matcher,
+    command: Callable[[str, str], List[str]] = matcher_argv,
 ) -> MatcherBackend:
     """The real matcher: `claude -p` with the frozen prompt, refused before
-    any spawn when the prompt's digest is not the protocol's. `on_usage` gets
-    each call's envelope_usage() once: zero when it was refused before any
-    spawn, None when its usage is unknown."""
+    any spawn when the prompt's digest is not the protocol's. The call runs
+    in its own session, its stdin and stdout files in a per-call temp cwd,
+    and is polled: at its timeout it is killed (MatcherTimeout), and when
+    `cancelled()` names a reason it is killed and MatcherCancelled carries
+    that reason. `on_usage` gets each call's envelope_usage() once: zero when
+    nothing was spawned, None when its usage is unknown (a killed call)."""
 
     def backend(input_obj: Dict[str, Any], timeout_s: float) -> str:
         reported: List[Optional[Dict[str, int]]] = [None]
@@ -738,48 +780,88 @@ def default_matcher_backend(
         reported: List[Optional[Dict[str, int]]],
     ) -> str:
         try:
-            data = prompt_path.read_bytes()
-        except OSError as exc:
+            data = check_matcher_prompt(prompt_path, prompt_sha256)
+        except MatcherError:
             reported[0] = dict(ZERO_USAGE)
-            raise MatcherError(f"prompt unreadable: {exc}")
-        if hashlib.sha256(data).hexdigest() != prompt_sha256:
-            reported[0] = dict(ZERO_USAGE)
-            raise MatcherError("prompt digest mismatch")
-        cwd = tempfile.mkdtemp(prefix="co-review-match-")
+            raise
+        cwd = Path(tempfile.mkdtemp(prefix="co-review-match-"))
         try:
-            proc = runner(
-                matcher_argv(model, data.decode("utf-8")),
-                input=json.dumps(input_obj),
-                capture_output=True,
-                text=True,
-                timeout=max(timeout_s, 0.001),
-                cwd=cwd,
-            )
-        except subprocess.TimeoutExpired:
-            raise MatcherTimeout()
+            (cwd / "input.json").write_text(json.dumps(input_obj), encoding="utf-8")
+            stdout = run(command(model, data.decode("utf-8")), cwd, timeout_s, reported)
         finally:
             shutil.rmtree(cwd, ignore_errors=True)
-        reported[0] = envelope_usage(proc.stdout)
+        reported[0] = envelope_usage(stdout)
+        return answer(stdout)
+
+    def run(
+        argv: List[str],
+        cwd: Path,
+        timeout_s: float,
+        reported: List[Optional[Dict[str, int]]],
+    ) -> str:
+        """Spawn, poll to exit, deadline or cancel; the stdout text. Output
+        goes to files, so a large answer never blocks on a full pipe."""
+        end = clock() + max(timeout_s, 0.0)
+        with contextlib.ExitStack() as files:
+            fin = files.enter_context((cwd / "input.json").open("rb"))
+            fout = files.enter_context((cwd / "out").open("wb"))
+            ferr = files.enter_context((cwd / "err").open("wb"))
+            try:
+                proc = spawn(
+                    argv,
+                    cwd=str(cwd),
+                    stdin=fin,
+                    stdout=fout,
+                    stderr=ferr,
+                    start_new_session=True,
+                    close_fds=True,
+                )
+            except OSError as exc:
+                reported[0] = dict(ZERO_USAGE)
+                raise MatcherError(f"spawn: {exc}")
+            try:
+                while proc.poll() is None:
+                    why = cancelled()
+                    if why:
+                        raise MatcherCancelled(why)
+                    if clock() >= end:
+                        raise MatcherTimeout()
+                    sleep(poll_s)
+            finally:
+                if proc.poll() is None:
+                    kill(proc)
         if proc.returncode != 0:
+            # Usage first: a failed call may still have spent tokens.
+            reported[0] = envelope_usage(_read_text(cwd / "out"))
             raise MatcherError(f"exit {proc.returncode}")
+        return _read_text(cwd / "out")
+
+    def answer(stdout: str) -> str:
         try:
-            envelope = json.loads(proc.stdout)
+            envelope = json.loads(stdout)
         except ValueError:
             raise MatcherError("output is not JSON")
-        if not isinstance(envelope, dict) or not isinstance(
-            envelope.get("result"), str
-        ):
+        if not isinstance(envelope, dict):
             raise MatcherError("output has no result string")
         if envelope.get("is_error") is True:
             raise MatcherError("the matcher reported an error")
         # With --json-schema the validated answer is `structured_output`;
-        # `result` may wrap the same JSON in a fence and prose.
+        # `result` may wrap the same JSON in a fence and prose, or be absent.
         structured = envelope.get("structured_output")
         if isinstance(structured, dict):
             return json.dumps(structured, sort_keys=True)
+        if not isinstance(envelope.get("result"), str):
+            raise MatcherError("output has no result string")
         return envelope["result"]
 
     return backend
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 def _write_json_atomic(path: Path, obj: Any) -> None:
@@ -1095,6 +1177,8 @@ class Grading:
         self.diff_no_output: List[str] = []
         self.run_dir = run_dir
         self.matcher_backend = matcher_backend
+        # The default backend's prompt; its digest is checked up front.
+        self.matcher_prompt = MATCHER_PROMPT
         self.deadline = float("inf")
         self.base_matches_live = True
         # A recovery re-runs an earlier grading's runs; its rows say so.
@@ -1347,11 +1431,13 @@ class Grading:
         errors: List[str] = []
         if self.run_dir is not None:
             appendix = self.matched_appendix(runs, deadline_hit)
-            rows += self._appendix_rows(appendix, self.base_matches_live)
+            # Appendix rows record what appendix.json delivered.
             try:
                 _write_json_atomic(self.run_dir / APPENDIX, appendix)
             except OSError as exc:
                 errors.append(_clip(f"{APPENDIX}: cannot write: {exc}"))
+                appendix = {"skipped": f"{APPENDIX} not written"}
+            rows += self._appendix_rows(appendix, self.base_matches_live)
         usage = dict(
             attempt_usage(
                 [(r.proc is not None, r.usage) for r in runs],
@@ -1577,11 +1663,13 @@ class Grading:
         self, appendix: Dict[str, Any], base_matches_live: bool
     ) -> List[Dict[str, Any]]:
         common = dict(self._common(base_matches_live), appendix=True)
-        if "skipped" in appendix:
+        # A skip, or an appendix that ran and kept nothing, is one row with
+        # the finding fields null, so the rows tell it from one never run.
+        if "skipped" in appendix or not appendix["findings"]:
             return [
                 dict(
                     common,
-                    skipped=appendix["skipped"],
+                    skipped=appendix.get("skipped"),
                     raised_by=None,
                     file=None,
                     line=None,
@@ -1664,9 +1752,22 @@ class Grading:
             raise AppendixSkip("matcher not frozen")
         if not isinstance(digest, str) or not _HEX64_RE.match(digest):
             raise AppendixSkip("matcher not frozen")
-        inner = self.matcher_backend or default_matcher_backend(
-            model, digest, on_usage=self.matcher_usage.append
-        )
+        inner: MatcherBackend
+        if self.matcher_backend is not None:
+            inner = self.matcher_backend
+        else:
+            # Checked here too, so a grading that makes no call still checks.
+            try:
+                check_matcher_prompt(self.matcher_prompt, digest)
+            except MatcherError as exc:
+                raise AppendixSkip(_clip(f"matcher failed: {exc}"))
+            inner = default_matcher_backend(
+                model,
+                digest,
+                prompt_path=self.matcher_prompt,
+                on_usage=self.matcher_usage.append,
+                cancelled=self._cancel_reason,
+            )
 
         def backend(input_obj: Dict[str, Any], timeout_s: float) -> str:
             # Counted, so a call that reported no usage reads as unknown.
@@ -1729,6 +1830,10 @@ class Grading:
                         # The earlier node stays the root: the representative.
                         lo, hi = sorted((ra, rb))
                         parent[hi] = lo
+        # The last comparison may have ended on the deadline or a cancel.
+        why = self._stop(self.deadline)
+        if why:
+            raise AppendixSkip(why)
         raised: Dict[Tuple[int, int], List[str]] = {}
         for n in nodes:
             raised.setdefault(find(n), []).append(survivors[n[0]][0])

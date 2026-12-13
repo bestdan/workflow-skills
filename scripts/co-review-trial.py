@@ -173,7 +173,10 @@ working directory, an environment or a remote URL from its caller.
   the grading deadline hit or the grade was cancelled. Exit 0 when every
   dispatched run graded (a no-input run does not count), 1 when any is
   missing or invalid, 2 on error; a failed append, or an appendix.json
-  that cannot be written, is exit 2 with the full line plus "error". On
+  that cannot be written, is exit 2 with the full line plus "error". An
+  exit 2 after grading ran is final: its rows may already be in R, so the
+  caller (#1768's `submit` and `appendix`) must never re-run `grade` for
+  that run, which would append a second set under a new grading_id. On
   exit 0 the grading's content is purged at once (`purge`, below) and
   "purge" is {"capture": "purged"|"absent"|"shared",
   "packets": "purged"|"absent"} or {"error"}: "shared" means another
@@ -191,9 +194,12 @@ working directory, an environment or a remote URL from its caller.
   same-file prefilter (file stripped, a leading "./" dropped), then one
   `claude -p` call per comparison with any candidate, on models.matcher
   with the prompt co-review-trial/matcher-prompt.md, whose sha256 must
-  equal models.matcher_prompt_sha256; a comparison with no candidate makes
-  no call. The model sees only each finding's id, file, line and issue,
-  and answers {"pairs": [[a_id, b_id]]}. Every call is appended to
+  equal models.matcher_prompt_sha256 (checked before any comparison, so a
+  grading that makes no call checks it too); a comparison with no
+  candidate makes no call. Each call runs in its own process group, which
+  is killed at the grading deadline or on a cancel. The model sees only
+  each finding's id, file, line (a digit string read as its number) and
+  issue, and answers {"pairs": [[a_id, b_id]]}. Every call is appended to
   DIR/matcher.jsonl as {"grading_id", "call", "purpose": "live:<reviewer>"|
   "cross", "model", "prompt_sha256", "input", "output": <text>|null,
   "error"?}, failed calls included. DIR/appendix.json is then written,
@@ -210,13 +216,17 @@ working directory, an environment or a remote URL from its caller.
 
   Each finding is a survivor's verdict fields, once per merged finding,
   `raised_by` sorted. A skip or failure at any step skips the whole
-  appendix; the matcher must finish inside the grading deadline. The
-  appendix reaches R in the same append as the grading rows: one row per
-  finding, {"schema", "trial_version", "host", "run_id", "grading_id",
-  "seed", "pair_keys", "base_matches_live", "diff_no_output" as on the
-  grading rows, "appendix": true, "raised_by",
-  "file", "line", "issue", "recommended_fix", "skipped": null}, or on a
-  skip one row with "skipped": "<reason>" and those five fields null.
+  appendix; the matcher must finish inside the grading deadline, checked
+  once more after the last comparison. The appendix rows record the
+  appendix appendix.json delivered, and reach R in the same append as the
+  grading rows: one row per finding, {"schema", "trial_version", "host",
+  "run_id", "grading_id", "seed", "pair_keys", "base_matches_live",
+  "diff_no_output" as on the grading rows, "appendix": true, "raised_by",
+  "file", "line", "issue", "recommended_fix", "skipped": null}; with no
+  finding, one row with "skipped": null and those five fields null; on a
+  skip, one row with "skipped": "<reason>" and those five fields null.
+  When appendix.json cannot be written (exit 2), the one row is "skipped":
+  "appendix.json not written", a reason only R carries.
   Stdout's `appendix.swap_high` is unchanged by any of this.
 - `audit` (owner-run) accounts for every pair and grading of this trial. It
   fetches every enrolled reviewer's pairs from the reservation store and
