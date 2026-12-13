@@ -35,7 +35,8 @@ points. The link is removed and never followed. Anything else that is not a
 regular file, a file with more than one hard link (a write through it lands
 in another name too), or a directory above it inside a git checkout once
 symlinks are resolved, is refused (exit 2), which skips the reviewer. A
-regular file left by an earlier run stays and is truncated by the `>`. The
+regular file of the caller's left by an earlier run stays, is made 0600
+through the checked descriptor, and is truncated by the `>`. The
 path is opened without following links, created private if it is missing,
 and checked by its descriptor.
 
@@ -166,7 +167,9 @@ def prepare_input(path: str) -> str:
     if st is not None and not stat.S_ISREG(st.st_mode):
         return f"{path} is not a regular file"
     try:
-        fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fd = os.open(
+            leaf, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600
+        )
     except OSError as err:
         return f"cannot open {path}: {err}"
     try:
@@ -175,6 +178,14 @@ def prepare_input(path: str) -> str:
             return f"{path} is not a regular file"
         if st.st_nlink > 1:
             return f"{path} has {st.st_nlink} hard links; remove the others"
+        if st.st_uid != os.geteuid():
+            return f"{path} is not yours; remove it"
+        # An input left by an earlier run keeps its old mode through the
+        # `>`, so it is made private here, through the checked descriptor.
+        if stat.S_IMODE(st.st_mode) != 0o600:
+            os.fchmod(fd, 0o600)
+    except OSError as err:
+        return f"cannot make {path} private: {err}"
     finally:
         os.close(fd)
     return ""

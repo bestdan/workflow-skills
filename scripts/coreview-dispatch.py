@@ -388,26 +388,65 @@ def refuse_in_checkout(out_dir: str) -> None:
 
 
 def private_dir(path: str) -> None:
-    """Make `path` a directory only its owner can enter: missing directories
-    are created 0700, and an existing one of the caller's is narrowed to
-    0700, so the shell-written .time and .out captures inside are private
-    whatever the umask. A directory owned by someone else, or the home
-    directory or one above it, is refused."""
-    real = os.path.realpath(path)
+    """Make sure `path` is a directory only its owner can enter, so the
+    shell-written .time and .out captures inside it are private whatever the
+    umask. Missing directories are created 0700. An existing path is used
+    only when it is already a private directory of the caller's: nothing that
+    exists is chmodded, deleted or written, with one exception, the migration
+    below. Refused, with what to do: a symlink, anything that is not a
+    directory, a directory of someone else's, one others can enter, and the
+    home directory or one above it.
+
+    MIGRATION. Earlier releases created the default run directory with the
+    umask's mode (usually 0755). That one directory, exactly as earlier
+    releases made it (a real directory of the caller's, no setgid, setuid or
+    sticky bit), is narrowed to 0700 once, through its descriptor."""
+    absolute = os.path.abspath(path)
     h = os.path.realpath(home())
+    real = os.path.realpath(absolute)
     if real == h or h.startswith(real.rstrip("/") + "/"):
         raise Refused(
             f"{path} is the home directory or above it; use a directory of its own"
         )
     try:
-        mkdir_private(path)
-        st = os.stat(path)
-        if st.st_uid != os.geteuid():
-            raise Refused(f"{path} is not owned by you; use a directory of your own")
-        if stat.S_IMODE(st.st_mode) & 0o077:
-            os.chmod(path, 0o700)
+        if not os.path.lexists(absolute):
+            mkdir_private(absolute)
+        st = os.lstat(absolute)
     except OSError as exc:
         raise Refused(f"run directory {path}: {exc}")
+    if stat.S_ISLNK(st.st_mode):
+        raise Refused(
+            f"run directory {path} is a symlink; pass the directory itself "
+            f"({os.path.realpath(absolute)}), once it is private (chmod 700)"
+        )
+    if not stat.S_ISDIR(st.st_mode):
+        raise Refused(f"run directory {path} is not a directory; name a directory")
+    if st.st_uid != os.geteuid():
+        raise Refused(f"run directory {path} is not yours; use a directory of your own")
+    mode = stat.S_IMODE(st.st_mode)
+    if not mode & 0o077:
+        return
+    # Plain permission bits only: a setgid or sticky directory was shared
+    # on purpose, never made by an earlier release, and is refused.
+    legacy = absolute == os.path.abspath(default_dir()) and not mode & ~0o777
+    if not legacy:
+        raise Refused(
+            f"run directory {path} is mode {mode:04o}, so others can read the "
+            "review files in it; make it private (chmod 700) or use another "
+            "directory. Nothing was changed."
+        )
+    try:
+        fd = os.open(absolute, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            again = os.fstat(fd)
+            if (again.st_dev, again.st_ino) != (st.st_dev, st.st_ino):
+                raise Refused(f"run directory {path} changed while it was checked")
+            os.fchmod(fd, 0o700)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise Refused(f"run directory {path}: {exc}")
+    warn(f"made the run directory {path} private (0700), as it is now created")
 
 
 def mkdir_private(path: str) -> None:
@@ -757,17 +796,17 @@ def resolve_pair(
         for m in matches
         if m["_kind"] == reviewer and inside(m["<INPUT>"], m[dkey])
     ]
-    if reviewer == "agy":
-        # A grant to the run-artifact directory (the old default) would let
-        # agy read every run's diffs and requests: ignored, never followed.
-        for d0, _ in [p for p in pairs if trusts_artifacts(p[0], args)]:
-            warn(
-                f"agy: ignoring the rule whose --add-dir is {d0}, which holds "
-                "co-review's run files; give agy its own directory: change "
-                f"both agy rules to {DEFAULT_FIXED_INPUT['agy']} and its "
-                "directory (reviewers/agy.md)"
-            )
-        pairs = [p for p in pairs if not trusts_artifacts(p[0], args)]
+    # agy trusts its whole <INPUT-DIR>, and grok reads its whole <NEUTRAL>:
+    # a rule naming a directory with co-review's run files in it would let
+    # either read every run's diffs and requests. Ignored, never followed.
+    for d0, _ in [p for p in pairs if trusts_artifacts(p[0], args)]:
+        warn(
+            f"{reviewer}: ignoring the rule whose {dkey} is {d0}, which holds "
+            f"co-review's run files; give {reviewer} its own directory: change "
+            f"its rules to {DEFAULT_FIXED_INPUT[reviewer]} and its directory "
+            f"(reviewers/{reviewer}.md)"
+        )
+    pairs = [p for p in pairs if not trusts_artifacts(p[0], args)]
     if flag_in:
         inp = flag_path(flag_in, "--fixed-input")
         d = flag_path(flag_dir, "--neutral") if flag_dir else os.path.dirname(inp)
@@ -786,10 +825,10 @@ def resolve_pair(
         raise Refused(
             f"{reviewer}'s <INPUT> ({inp}) must sit directly inside {dkey} ({d})"
         )
-    if reviewer == "agy" and trusts_artifacts(d, args):
+    if trusts_artifacts(d, args):
         raise Refused(
-            f"agy's {dkey} ({d}) would trust co-review's run files; "
-            "give agy a directory of its own"
+            f"{reviewer}'s {dkey} ({d}) would expose co-review's run files; "
+            f"give {reviewer} a directory of its own"
         )
     return need_isolated(d, dkey), inp
 

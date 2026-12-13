@@ -94,6 +94,8 @@ class Base(unittest.TestCase):
         )
         self.dir = self.home / ".claude" / "co-review-input"
         self.dir.mkdir(parents=True)
+        # As this release creates it; the legacy modes have their own tests.
+        self.dir.chmod(0o700)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -449,7 +451,8 @@ class RuleResolution(Base):
         # A custom --dir, the assembled input's own directory, and a symlink
         # to the default run-file directory are all run-file directories.
         custom = self.home / "runs"
-        custom.mkdir()
+        custom.mkdir(mode=0o700)
+        custom.chmod(0o700)
         p = self.command(
             "agy", "--dir", str(custom), "--fixed-input", str(custom / "in.agy")
         )
@@ -481,6 +484,34 @@ class RuleResolution(Base):
         self.assertNotIn("alias", p.stdout)
         self.assertIn('--add-dir "$HOME/.claude/co-review-agy" ', p.stdout)
         self.assertIn("run files", p.stderr)
+
+    def test_grok_never_reads_run_files_through_its_neutral(self):
+        # grok reads its whole <NEUTRAL>: the same overlap check as agy's,
+        # through rules, flags, custom run directories and aliases.
+        old = "$HOME/.claude/co-review-input"
+        p = self.command(
+            "grok",
+            "--settings",
+            self.settings(GROK_TAIL.format(n=old, i=f"{old}/in.grok")),
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('--cwd "$HOME/.claude/co-review-cwd-grok" ', p.stdout)
+        self.assertIn("run files", p.stderr)
+        alias = self.home / "galias"
+        alias.symlink_to(self.dir)
+        custom = self.home / "gruns"
+        custom.mkdir(mode=0o700)
+        custom.chmod(0o700)
+        for extra in (
+            ["--neutral", str(self.dir)],
+            ["--neutral", str(alias)],
+            ["--fixed-input", str(self.dir / "in.grok")],
+            ["--dir", str(custom), "--neutral", str(custom)],
+        ):
+            with self.subTest(extra=extra):
+                p = self.command("grok", *extra)
+                self.assertEqual(p.returncode, 2, p.stdout)
+                self.assertIn("run files", p.stderr)
 
     def test_agy_fixed_input_flag_sets_its_dir(self):
         p = self.command("agy", "--fixed-input", str(self.home / "f" / "in.agy"))
@@ -657,15 +688,33 @@ class CommandRuns(Base):
         # The legacy input path was never written.
         self.assertFalse((self.dir / "co-review-input.agy").exists())
 
-    def test_the_capture_directory_is_made_private(self):
+    def test_the_legacy_default_run_directory_is_narrowed_once(self):
         # .time and .out are written by the shell's redirects, with the
         # umask's mode: the directory holding them is what keeps them private.
-        self.dir.chmod(0o755)
+        # Earlier releases made the default with the umask's mode.
+        for legacy in (0o755, 0o775):
+            self.dir.chmod(legacy)
+            (self.dir / "earlier.out").write_text("EARLIER\n")
+            (self.dir / "earlier.out").chmod(0o644)
+            p = self.run_script(
+                "command", "codex", "--input", str(self.write_input()), "--run", "R1"
+            )
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(stat.S_IMODE(self.dir.stat().st_mode), 0o700)
+            self.assertIn("private", p.stderr)
+            # Only the directory: what was in it keeps its mode and bytes.
+            self.assertEqual(
+                stat.S_IMODE((self.dir / "earlier.out").stat().st_mode), 0o644
+            )
+            self.assertEqual((self.dir / "earlier.out").read_text(), "EARLIER\n")
+        # A shared (setgid) default was made on purpose: refused, unchanged.
+        self.dir.chmod(0o2775)
         p = self.run_script(
             "command", "codex", "--input", str(self.write_input()), "--run", "R1"
         )
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(stat.S_IMODE(self.dir.stat().st_mode), 0o700)
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertEqual(stat.S_IMODE(self.dir.stat().st_mode), 0o2775)
+        self.dir.chmod(0o700)
         p = self.run_script(
             "command",
             "codex",
@@ -678,6 +727,83 @@ class CommandRuns(Base):
         )
         self.assertEqual(p.returncode, 2, p.stdout)
         self.assertEqual(stat.S_IMODE(self.home.stat().st_mode) & 0o700, 0o700)
+
+    def test_both_verbs_refuse_unsafe_run_directories_without_touching_them(self):
+        rd = Path(self.tmp.name) / "trial.reviewer"
+        rd.write_text("diff --git a/x b/x\n+X\n")
+        inp = self.write_input()
+        verbs = {
+            "input": [
+                "input",
+                "--reviewer-diff",
+                str(rd),
+                "--head",
+                "a" * 40,
+                "--run",
+                "R1",
+            ],
+            "command": ["command", "codex", "--input", str(inp), "--run", "R1"],
+        }
+        base = Path(self.tmp.name) / "dirs"
+        base.mkdir()
+        shared = base / "shared"
+        shared.mkdir()
+        shared.chmod(0o2775)
+        (shared / "theirs.txt").write_text("THEIRS\n")
+        broad = base / "broad"
+        broad.mkdir()
+        broad.chmod(0o755)
+        a_file = base / "file"
+        a_file.write_text("FILE\n")
+        a_file.chmod(0o644)
+        private = base / "private"
+        private.mkdir()
+        private.chmod(0o700)
+        alias = base / "alias"
+        alias.symlink_to(private)
+        cases = [
+            (shared, 0o2775, "chmod 700"),
+            (broad, 0o755, "chmod 700"),
+            (a_file, 0o644, "not a directory"),
+            (alias, None, "symlink"),
+        ]
+        for verb, argv in verbs.items():
+            for path, mode, says in cases:
+                with self.subTest(verb=verb, path=path.name):
+                    before = sorted(x.name for x in base.rglob("*"))
+                    p = self.run_script(*argv, "--dir", str(path))
+                    self.assertEqual(p.returncode, 2, p.stdout)
+                    self.assertIn(says, p.stderr)
+                    self.assertNotIn("Traceback", p.stderr)
+                    if mode is not None:
+                        self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
+                    self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o700)
+                    self.assertEqual(sorted(x.name for x in base.rglob("*")), before)
+                    self.assertEqual((shared / "theirs.txt").read_text(), "THEIRS\n")
+                    self.assertEqual(a_file.read_text(), "FILE\n")
+            with self.subTest(verb=verb, path="private"):
+                p = self.run_script(*argv, "--dir", str(private))
+                self.assertEqual(p.returncode, 0, p.stderr)
+            with self.subTest(verb=verb, path="fresh"):
+                fresh = base / f"fresh-{verb}" / "runs"
+                p = self.run_script(*argv, "--dir", str(fresh))
+                self.assertEqual(p.returncode, 0, p.stderr)
+                for d in (fresh.parent, fresh):
+                    self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700)
+
+    def test_a_reused_fixed_input_is_made_private(self):
+        # An input an earlier release left 0644 keeps that mode through the
+        # shell's `>` unless the lock narrows it.
+        agy_dir = self.home / ".claude" / "co-review-agy"
+        agy_dir.mkdir(mode=0o700)
+        agy_dir.chmod(0o700)
+        old = agy_dir / "co-review-input.agy"
+        old.write_text("EARLIER RUN\n")
+        old.chmod(0o644)
+        self.run_line("agy")
+        self.assertTrue((self.home / "called.agy").exists())
+        self.assertEqual(stat.S_IMODE(old.stat().st_mode), 0o600)
+        self.assertIn("DIFF-BYTES", old.read_text())
 
     def test_codex_runs_from_its_neutral_cwd(self):
         self.run_line("codex")

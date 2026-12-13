@@ -273,6 +273,31 @@ class Config(unittest.TestCase):
             _, r = run(["--allow-command", allowed], config=self.CUSTOM)
             self.assertEqual(r["reviewers"][0]["approved"], approved, repr(allowed))
 
+    def test_custom_name_must_be_a_safe_file_name_even_when_approved(self) -> None:
+        # The name builds <name>.<run_id>.time and .out: a path in it would
+        # put the capture elsewhere, approval of the command or not.
+        for bad in ("../../x", "a/b", "Mine", "a b", "x.y", "$HOME"):
+            config = (
+                "local_reviewers:\n"
+                f"  - name: {json.dumps(bad)}\n"
+                '    command: "my-agent review --stdin"\n'
+            )
+            for argv in (
+                ["--non-interactive", "--allow-command", "my-agent review --stdin"],
+                ["--allow-command", "my-agent review --stdin"],
+                [],
+            ):
+                _, r = run(argv, config=config)
+                self.assertEqual(r["reviewers"], [], (bad, argv))
+                self.assertIn("safe file name", r["ignored"][0]["reason"], bad)
+        # A valid name keeps its byte-exact approval.
+        _, r = run(
+            ["--non-interactive", "--allow-command", "my-agent review --stdin"],
+            config='local_reviewers:\n  - name: my-agent-2\n    command: "my-agent review --stdin"\n',
+        )
+        self.assertEqual(names(r), ["my-agent-2"])
+        self.assertTrue(r["reviewers"][0]["approved"])
+
     def test_duplicate_entry_keeps_the_first(self) -> None:
         _, r = run([], config="local_reviewers: [grok, {name: grok, model: x}]\n")
         self.assertEqual(r["reviewers"], [{"name": "grok", "kind": "builtin"}])
