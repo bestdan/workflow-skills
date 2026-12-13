@@ -4,7 +4,7 @@ description: Use when the user wants a collaborative review of a PR — their ow
 allowed-tools:
   - Bash(date:*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-evidence.py" roll-up:*)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-evidence.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-stamp.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-status.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py":*)
