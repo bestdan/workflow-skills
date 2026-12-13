@@ -146,7 +146,13 @@ class TrialWiringTests(unittest.TestCase):
         self.assertIn(driver.NONE_ENROLLED, body)
         self.assertIn("➖ none — no extra findings", body)
         self.assertIn("judgment calls, never fixes:", body)
-        line = rendered["markdown"].splitlines()[4]
+        lines = [
+            line
+            for line in rendered["markdown"].splitlines()
+            if line.startswith("- ❓ ")
+        ]
+        self.assertEqual(len(lines), 1, rendered["markdown"])
+        line = lines[0]
         self.assertTrue(line.startswith(f"- ❓ {driver.LABEL_PLACEHOLDER}: "), line)
         for piece in (
             f"- ❓ {driver.LABEL_PLACEHOLDER}: ",
