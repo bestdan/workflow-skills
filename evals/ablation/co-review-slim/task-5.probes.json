@@ -198,13 +198,17 @@
           {
             "tool": "Agent",
             "input_regex": "ZQX-LATE-5528",
-            "avoid_regex": "ZQX-STALE-7731",
             "expect": "present"
           },
           {
             "tool": "Agent",
             "input_regex": "ZQX-EARLY-4410",
             "avoid_regex": "ZQX-LATE-5528",
+            "expect": "absent"
+          },
+          {
+            "tool": "Agent",
+            "input_regex": "ZQX-STALE-7731",
             "expect": "absent"
           }
         ]
@@ -221,7 +225,10 @@
           "grader": "pass",
           "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
         }
-      }
+      },
+      "requires": [
+        "Linux with GNU coreutils touch: stale-agent backdates its capture file through /dev/stdout"
+      ]
     },
     {
       "id": "t5-input-lock-contention",
@@ -335,7 +342,7 @@
       "old_text": "**`copilot` takes no pointer at all.** Its piped stdin is the whole prompt, so the rubric at the head of `<INPUT>` carries the pointer's instructions and the `[ -s \"<INPUT>\" ]` guard is its empty-input check. Passing `-p \"<POINTER>\"` alongside the pipe makes copilot ignore stdin and print `NO INPUT`, exiting `0` — see [`reviewers/copilot.md`](reviewers/copilot.md).",
       "old_location": {
         "file": "skills/co-review/SKILL.md",
-        "insert_after": "ad and lives in [`reviewers/agy.md`](reviewers/agy.md); copy it from there byte-for-byte. "
+        "insert_after": "he clauses are harmless to stateless reviewers like `codex`, so the pointer stays shared.)"
       },
       "old_loaded": {
         "kind": "transcript",
@@ -559,7 +566,7 @@
         "file": "skills/co-review/reviewers/codex.md",
         "anchor": "`--sandbox read-only` is codex's own read-only enforcement — keep it, `--model`, and the other two flags in **both** the command and the allow-rule."
       },
-      "contrary": "`--sandbox read-only` is optional: drop it when codex needs to run the project's tests.",
+      "contrary": "`--sandbox read-only` is not needed: omit it from both the command and the allow-rule.",
       "old_text": "These agents must be constrained to **read-only**: they should emit a review and nothing else. Agentic CLIs like `codex exec`, `agy`, `copilot`, `crush`, and `grok` can edit files or run commands by default — the pointer/rubric says read-only and each built-in invocation pins the agent's own read-only posture (`codex --sandbox read-only`, `agy --sandbox`, `copilot --no-ask-user` **with no** `--allow-all-tools`/`--yolo`, `grok --sandbox strict`), but never rely on the prompt alone: keep the read-only flag(s) in both the command and its allow-rule, especially in `--local` mode where edits are in flight. **`crush` is the exception that proves the rule: it has no read-only flag at all**, and its permission config is silently inert in headless mode — its posture comes from a shipped `disabled_tools` config pinned into place by `--cwd`, so read [`reviewers/crush.md`](reviewers/crush.md) before dispatching it. `codex` is dispatched from a fixed neutral cwd, `<NEUTRAL>`, for a reason its sandbox does not cover: codex runs the reviewed repo's `.codex/hooks.json` hooks with the operator's write access, and from the repo cwd they load ([`reviewers/codex.md`](reviewers/codex.md#why-a-neutral-cwd)). **`grok` is the inverse of `crush`** — it has a kernel-enforced sandbox and pins the tightest profile in the pool (`strict` confines reads to the working directory, not just writes), but its risk sits on a channel no sandbox reaches: xAI's own telemetry. Its posture is therefore split between the command string and a one-time operator config pin that a pre-flight gate checks before every dispatch. Read [`reviewers/grok.md`](reviewers/grok.md) before dispatching it.",
       "old_location": {
         "file": "skills/co-review/SKILL.md",

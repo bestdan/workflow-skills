@@ -87,7 +87,8 @@ Non-interactive bullets, `R<line>` a Rules bullet by its line at `a791a5d8`,
 - **Some decision points are mapped but not exercised:** N1 (conflicting
   flags), N8 (`--post --non-interactive` posts to a real PR, which no probe may
   do), R461 and R462 (no foreign worktree and no cwd reset arise in a clone),
-  and the turns of an attended run after its first question, since the design
+  R463 and N6 (mapped to `t4-unattended-never-prompts`, whose grader checks
+  neither applied-fix evidence nor the deferred verification list), and the turns of an attended run after its first question, since the design
   covers single-turn runs only. Under the design such a hunk stays, gets its own
   probe, or carries a waiver.
 - **U-1 is step 5's own statement at the decision point.** Issue #1871 keeps every
