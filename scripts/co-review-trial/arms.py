@@ -58,7 +58,8 @@ The findings are the JSON result's `response`.
 codex_usage() and agy_usage() turn each CLI's stdout into a usage record
 (launcher.usage_record): `reported` sums the CLI's own counts over its model
 calls, retries included; `zero` is a verified pre-model failure; `unknown`
-is anything else.
+is anything else, a codex turn that started and then failed included
+(codex_usage() says why that is not zero).
 """
 
 from __future__ import annotations
@@ -176,7 +177,16 @@ def codex_usage(stdout: bytes, exit_code: Optional[int], launcher: Any) -> Dict:
     """codex `--json` events: the sum of every `turn.completed` usage (each
     retried turn reports its own). No turn ever started and a failed exit is
     a verified pre-model failure (zero); anything else without usage is
-    unknown."""
+    unknown.
+
+    That includes a turn that started and then failed (`turn.started`, then
+    `turn.failed` and a failed exit, as in fixtures/usage/
+    codex-model-refused.jsonl). It is unknown, not zero: a started turn is
+    one whose requests go to the server, and `turn.failed` carries no usage,
+    so the stream cannot show whether any request was billed before the
+    failure. The fixture's failure is the server refusing the model, which
+    means a request reached it. Zero claims that no model call was made, and
+    only a run that never started a turn supports it."""
     sums: Dict[str, Optional[int]] = {k: 0 for k in launcher.USAGE_COUNTS}
     completed = False
     started = False

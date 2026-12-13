@@ -71,8 +71,14 @@ working directory, an environment or a remote URL from its caller.
   treatment dispatch permission rule (coreview-rule-drift.py --trial reads
   it). It then writes T/permissions/<reviewer>.json and prints {"reviewer",
   "passed", "missing": [...], "settings_rule"}, where `settings_rule` is
-  live, dead or missing: whether a settings rule for the
-  installed script exists, which only a model-invoked co-review needs. Exit
+  live, unverified, dead or missing: whether a settings rule covers the
+  installed script (coreview-rule-drift.py analyze_trial ranks them).
+  The check passes on the SKILL.md grant alone. `settings_rule` is reported
+  and recorded but never required, and is not among `missing`: the grant
+  covers co-review run as its command, and only a model-invoked co-review,
+  which no command grant covers, needs the settings rule (measured in
+  skills/co-review/references/permissions.md, "A model-invoked skill's grant
+  is never applied"). Exit
   1 when any part fails; for an enrolled reviewer that also removes its
   existing record, so an earlier pass cannot keep the gate open. A name the
   protocol does not enroll touches no file.
@@ -493,7 +499,8 @@ distort the historical reviewer scores.
   submit.json and the grade/ dir (co-review-trial/driver.py lays it out).
 - T/permissions/<reviewer>.json — treatment permission check, written by
   `permissions-check`: {"trial_version": ..., "reviewer": ..., "passed":
-  true, "checked_at": "<iso>", "settings_rule": "live"|"dead"|"missing"}.
+  true, "checked_at": "<iso>", "settings_rule":
+  "live"|"unverified"|"dead"|"missing"}.
 
 A record carrying a trial_version other than the protocol's counts as
 missing, so a stale record from an earlier trial can never open a new one.

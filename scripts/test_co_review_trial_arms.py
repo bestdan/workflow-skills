@@ -462,6 +462,7 @@ class RunPair(ArmCase):
                 os.chmod(workspaces, 0o700)
 
         self.addCleanup(unlock)
+        self.exporter = FakeExporter(self.export)
         return launcher.run_pair(
             make_pair(reviewer),
             self.run_dir,
@@ -469,7 +470,7 @@ class RunPair(ArmCase):
             lambda pk, c, d, data: self.updates.append((c, d, data)),
             lambda: None,
             workspaces,
-            exporter=FakeExporter(self.export),
+            exporter=self.exporter,
             kill_grace=0.5,
             review_input=self.review_input,
         )
@@ -559,6 +560,57 @@ class RunPair(ArmCase):
                 self.assertNotIn("slot", done["repo"])
                 self.tearDownRun()
 
+    def hooked(self, collect=None, cleanup=None):
+        """Builders whose children run a stub that prints one event line, with
+        the given hooks on the repo child only."""
+        fake = self.tmp / "ok.py"
+        fake.write_text("print('event')\n")
+
+        def good(ctx):
+            return launcher.ChildSpec(argv=[sys.executable, str(fake)])
+
+        def hooked(ctx):
+            return launcher.ChildSpec(
+                argv=[sys.executable, str(fake)], collect=collect, cleanup=cleanup
+            )
+
+        return {"diff": good, "repo": hooked}
+
+    def errors(self):
+        return json.loads((self.run_dir / "launch.json").read_text())["errors"]
+
+    def test_a_raising_collect_hook_leaves_usage_unknown_and_the_child_ran(self):
+        def collect(stdout, exit_code):
+            raise RuntimeError("collect blew up")
+
+        done = self.run_pair("codex", self.hooked(collect=collect))
+        self.assertEqual(done["repo"]["disposition"], "ran", done["repo"])
+        # A spawned child whose usage could not be read is unknown, never zero.
+        self.assertEqual(done["repo"]["usage"], launcher.UNKNOWN_USAGE)
+        # Its raw stdout is still kept, and no findings file is published.
+        self.assertEqual((self.run_dir / "repo.events").read_text(), "event\n")
+        self.assertFalse((self.run_dir / "repo.out").exists())
+        self.assertTrue((self.run_dir / "repo.done").is_file())
+        self.assertIn("repo collect: collect blew up", self.errors())
+        # The sibling is untouched.
+        self.assertEqual(done["diff"]["disposition"], "ran")
+        self.assertEqual((self.run_dir / "diff.out").read_text(), "event\n")
+
+    def test_a_raising_cleanup_hook_is_noted_and_the_child_still_finishes(self):
+        def cleanup():
+            raise RuntimeError("cleanup blew up")
+
+        done = self.run_pair("codex", self.hooked(cleanup=cleanup))
+        self.assertEqual(done["repo"]["disposition"], "ran", done["repo"])
+        self.assertIn("repo cleanup: cleanup blew up", self.errors())
+        # Everything after the hook still ran: the export lease was released,
+        # the .done record written and the terminal update queued.
+        self.assertEqual(self.exporter.released, ["export-1"])
+        done_record = json.loads((self.run_dir / "repo.done").read_text())
+        self.assertEqual(done_record["disposition"], "ran")
+        self.assertIn(("repo", "ran"), [(c, d) for c, d, _ in self.updates])
+        self.assertEqual(done["diff"]["disposition"], "ran")
+
     def tearDownRun(self):
         for p in self.run_dir.iterdir():
             p.unlink()
@@ -586,8 +638,48 @@ class PermissionsCheck(ArmCase):
             ).read_text()
         )
         self.assertEqual(record["reviewer"], "codex")
-        self.assertIn(record["settings_rule"], ("live", "dead", "missing"))
+        self.assertIn(
+            record["settings_rule"], ("live", "unverified", "dead", "missing")
+        )
         self.assertNotIn("permissions", trial.gate_missing("codex", proto, ROOT))
+
+    def test_passes_on_the_skill_grant_whatever_the_settings_rule(self):
+        real = trial.load_drift()
+        settings = self.home / "settings.json"
+        wild = 'Bash(python3 "/x/workflow-skills/workflow-skills/*/scripts/co-review-trial.py":*)'
+        dead = 'Bash(python3 "/x/workflow-skills/workflow-skills/0.0.1/scripts/co-review-trial.py":*)'
+        live = f'Bash(python3 "{ROOT}/scripts/co-review-trial.py":*)'
+
+        class OnlyThese:
+            load_allow_rules = staticmethod(real.load_allow_rules)
+            analyze_trial = staticmethod(real.analyze_trial)
+
+            @staticmethod
+            def default_settings_paths():
+                return [settings]
+
+        for allow, want in (
+            ([], "missing"),
+            ([wild], "unverified"),
+            ([dead], "dead"),
+            ([live], "live"),
+        ):
+            with self.subTest(want=want):
+                settings.write_text(json.dumps({"permissions": {"allow": allow}}))
+                with mock.patch.object(trial, "load_drift", return_value=OnlyThese):
+                    code, out = self.run_cmd("permissions-check", "codex")
+                self.assertEqual((code, out["missing"]), (0, []), out)
+                self.assertEqual(out["settings_rule"], want)
+                record = json.loads(
+                    (
+                        self.home
+                        / ".claude"
+                        / "co-review-trial"
+                        / "permissions"
+                        / "codex.json"
+                    ).read_text()
+                )
+                self.assertEqual(record["settings_rule"], want)
 
     def test_a_missing_grant_or_builder_writes_nothing(self):
         real = trial.load_drift()
@@ -672,6 +764,24 @@ class DriftTrial(unittest.TestCase):
             settings.write_text(json.dumps({"permissions": {"allow": [dead]}}))
             code, out = self.drift(settings)
             self.assertEqual((code, out["trial"]["settings_rule"]), (1, "dead"))
+
+            # A rule this cannot check is unverified, not missing, and it
+            # outranks a dead one: it may cover the script, a dead one cannot.
+            wild = 'Bash(python3 "/x/workflow-skills/workflow-skills/*/scripts/co-review-trial.py":*)'
+            for allow in ([wild], [dead, wild]):
+                with self.subTest(allow=allow):
+                    settings.write_text(json.dumps({"permissions": {"allow": allow}}))
+                    code, out = self.drift(settings)
+                    self.assertEqual(
+                        (code, out["trial"]["settings_rule"]), (1, "unverified")
+                    )
+                    self.assertEqual(out["trial"]["unverified"], [wild])
+
+            # The exact rule still wins over a wildcard beside it.
+            settings.write_text(json.dumps({"permissions": {"allow": [rule, wild]}}))
+            code, out = self.drift(settings)
+            self.assertEqual((code, out["trial"]["settings_rule"]), (0, "live"))
+            self.assertEqual(out["trial"]["unverified"], [wild])
 
     def test_reports_a_skill_without_the_grant(self):
         drift = trial.load_drift()

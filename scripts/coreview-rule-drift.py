@@ -546,7 +546,12 @@ def trial_template(plugin_root):
 
 def analyze_trial(plugin_root, allow_rules):
     """The trial grant: is it in SKILL.md, and which settings rules name the
-    launcher. `settings_rule` is live, dead or missing."""
+    launcher. `settings_rule` is the strongest verdict any of those rules
+    earns: live (one is the installed script's exact rule), unverified (one
+    names the script under a path this cannot check, such as a wildcard
+    version, so it may cover it), dead (every one is pinned to another
+    version) or missing (none names the script). Unverified ranks above dead
+    because a rule that may cover the script outweighs one that cannot."""
     root = Path(plugin_root)
     installed = root.name
     want = trial_template(root)
@@ -562,13 +567,21 @@ def analyze_trial(plugin_root, allow_rules):
             dead.append({"rule": rule, "version": m.group(1)})
         else:
             unverified.append(rule)
+    if live:
+        settings_rule = "live"
+    elif unverified:
+        settings_rule = "unverified"
+    elif dead:
+        settings_rule = "dead"
+    else:
+        settings_rule = "missing"
     return {
         "plugin_root": str(root),
         "grant": TRIAL_GRANT,
         "skill_grant": TRIAL_GRANT in skill_allowed_tools(root)
         and (root / "scripts" / TRIAL_SCRIPT).is_file(),
         "configured": bool(live or dead or unverified),
-        "settings_rule": "live" if live else ("dead" if dead else "missing"),
+        "settings_rule": settings_rule,
         "live": live,
         "dead": dead,
         "unverified": unverified,
