@@ -455,10 +455,12 @@ class Server:
                 entry["path"] = args.get("dir", ".")
                 text, _ = list_files(self.root_fd, entry["path"])
                 texts = [text]
-            else:  # read_file
+            elif name == "read_file":
                 entry["path"] = args.get("path")
                 texts, n = read_file(self.root_fd, entry["path"])
                 entry["bytes"] = n
+            else:
+                raise Refused(f"unknown tool {name!r}")
         # The log write stays outside the try: its failure must end the server.
         # UnicodeEncodeError (a lone surrogate in a path) is a ValueError.
         except (Refused, OSError, ValueError) as e:
