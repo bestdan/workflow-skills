@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.291.10] - 2026-12-13
+
+### Fixes
+
+- harden the trial store's failure modes [#1782] (#1927) (9fbd882a)
+
 ## [2.291.9] - 2026-12-13
 
 ### Fixes
