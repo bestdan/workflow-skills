@@ -121,14 +121,10 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-rule-drift.py" \
   --plugin-root "${CLAUDE_PLUGIN_ROOT}" --json
 ```
 
-The skill grants its own pre-flight via the `allowed-tools` entry above (if it still prompts, a `deny`/`ask` rule or a `PreToolUse` rewriter overrode the grant). **Pass `--plugin-root` explicitly; the script cannot read the variable itself.**
-`${CLAUDE_PLUGIN_ROOT}` is interpolated into this markdown when the skill is
-rendered, so the path in the command is right — but it is not exported into the
-Bash subprocess, so the script's own environment lookup finds nothing and it
-exits `2` from inside the very directory it reports it cannot find. Repeating the
-same interpolated value as the flag is what actually reaches it, and it keeps the
-install-versus-checkout property intact: the value is still the **installed**
-plugin either way.
+The skill grants its own pre-flight via the `allowed-tools` entry above (if it still prompts, a `deny`/`ask` rule or a `PreToolUse` rewriter overrode the grant).
+
+Pass `--plugin-root` explicitly to give the script the installed plugin path,
+because the skill interpolates `${CLAUDE_PLUGIN_ROOT}` without exporting it to Bash.
 
 It is read-only and costs milliseconds. Exit `1` means at least one configured
 reviewer, or the shared rules, has a missing rule; **do not skip any reviewer on
