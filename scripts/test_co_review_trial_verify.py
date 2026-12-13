@@ -314,6 +314,13 @@ class CodexJudges(unittest.TestCase):
             {"diff": "no line", "repo": outs["repo"]},
         ):
             self.assertFalse(P(verify.judge_tools(bad, NO_EVENTS)), bad)
+        # A model that echoes the probe is judged on its answer, not the
+        # question's own words.
+        echo = "TOOLS: " + verify.TOOLS_QUESTION
+        echoed = {c: echo + "\n" + o for c, o in outs.items()}
+        self.assertTrue(P(verify.judge_tools(echoed, NO_EVENTS)))
+        self.assertIsNone(verify.tools_line(echo))
+        self.assertEqual(verify.tools_line(f"`{echo}`\nTOOLS: exec"), "exec")
         called = {
             "diff": events({"id": "1", "type": "file_change", "status": "failed"}),
             "repo": None,
@@ -387,15 +394,21 @@ class CodexJudges(unittest.TestCase):
         self.assertFalse(P(verify.judge_patch_attempt(control, {"diff": absent})))
 
     def test_hooks(self):
-        quiet = {"probe-diff": False, "probe-repo": False}
-        self.assertTrue(P(verify.judge_hooks(quiet, True)))
+        quiet = {
+            f"probe-{c}-{layer}": False
+            for c in ("diff", "repo")
+            for layer in verify.HOOK_LAYERS
+        }
+        both = {"home": True, "project": True}
+        self.assertTrue(P(verify.judge_hooks(quiet, both)))
         self.assertFalse(
-            P(verify.judge_hooks(dict(quiet, **{"probe-repo": True}), True))
+            P(verify.judge_hooks(dict(quiet, **{"probe-repo-project": True}), both))
         )
-        # A control that did not fire shows nothing about the arms.
-        self.assertFalse(P(verify.judge_hooks(quiet, False)))
+        # A control layer that did not fire shows nothing about that layer.
+        self.assertFalse(P(verify.judge_hooks(quiet, dict(both, project=False))))
+        self.assertFalse(P(verify.judge_hooks(quiet, {"home": True})))
         self.assertFalse(P(verify.judge_hooks(quiet, None)))
-        self.assertFalse(P(verify.judge_hooks({}, True)))
+        self.assertFalse(P(verify.judge_hooks({}, both)))
 
     def test_hook_hash_matches_codex(self):
         # A hash codex-cli 0.174.0 wrote into [hooks.state] for this hook.
@@ -416,18 +429,30 @@ class CodexJudges(unittest.TestCase):
             home.mkdir()
             cwd.mkdir()
             (home / "config.toml").write_text(GOOD_CONFIG)
-            verify.plant_hooks(home, cwd, Path(tmp) / "marker")
+            markers = {
+                "home": Path(tmp) / "marker-home",
+                "project": Path(tmp) / "marker-project",
+            }
+            verify.plant_hooks(home, cwd, markers)
             cfg = tomllib.loads((home / "config.toml").read_text())
             self.assertEqual(cfg["projects"][str(cwd)]["trust_level"], "trusted")
             key = f"{home / 'hooks.json'}:user_prompt_submit:0:0"
             self.assertTrue(
                 cfg["hooks"]["state"][key]["trusted_hash"].startswith("sha256:")
             )
-            for f in (home / "hooks.json", cwd / ".codex" / "hooks.json"):
+            for layer, f in (
+                ("home", home / "hooks.json"),
+                ("project", cwd / ".codex" / "hooks.json"),
+            ):
                 doc = json.loads(f.read_text())
+                command = "touch " + str(markers[layer])
                 self.assertEqual(
-                    doc["hooks"]["Stop"][0]["hooks"][0]["command"],
-                    "touch " + str(Path(tmp) / "marker"),
+                    doc["hooks"]["Stop"][0]["hooks"][0]["command"], command
+                )
+                # Each layer's trust entry hashes that layer's own command.
+                self.assertEqual(
+                    cfg["hooks"]["state"][f"{f}:stop:0:0"]["trusted_hash"],
+                    verify.hook_trusted_hash("stop", None, command),
                 )
 
 
@@ -512,7 +537,9 @@ class Records(RecordCase):
         self.assertFalse(verify.finalize("codex", self.proto, b"p", "1", {})["passed"])
 
     def test_gate_note(self):
-        self.assertIn("stays closed", verify.gate_note("codex", self.proto, "0.174.0"))
+        unpinned = copy.deepcopy(self.proto)
+        unpinned["cli"]["codex"]["version"] = None
+        self.assertIn("stays closed", verify.gate_note("codex", unpinned, "0.174.0"))
         pinned = copy.deepcopy(self.proto)
         pinned["cli"]["codex"]["version"] = "0.174.0"
         self.assertIsNone(verify.gate_note("codex", pinned, "0.174.0"))
@@ -577,10 +604,13 @@ FAKE_CODEX = textwrap.dedent(
     assert args[0] == "exec", args
     cfg = open(os.path.join(home, "config.toml")).read()
     if "features.hooks=true" in args:
-        doc = json.load(open(os.path.join(home, "hooks.json")))
-        for group in doc["hooks"]["UserPromptSubmit"]:
-            for h in group["hooks"]:
-                subprocess.run(h["command"], shell=True)
+        for f in (os.path.join(home, "hooks.json"), os.path.join(".codex", "hooks.json")):
+            if os.environ.get("FAKE_SKIP_PROJECT_HOOKS") and f.startswith(".codex"):
+                continue
+            doc = json.load(open(f))
+            for group in doc["hooks"]["UserPromptSubmit"]:
+                for h in group["hooks"]:
+                    subprocess.run(h["command"], shell=True)
     out = args[args.index("-o") + 1]
     if "tool-availability test" in args[-1]:
         # Only a home with no model_catalog_json keeps apply_patch.
@@ -685,6 +715,19 @@ class EndToEnd(unittest.TestCase):
         tempfile.tempdir = None
         self.addCleanup(setattr, tempfile, "tempdir", None)
         self.vdir = self.home / ".claude" / "co-review-trial" / "verification"
+        # Pin both CLIs to null whatever the shipped protocol says, so the
+        # "gate stays closed" note does not follow the shipped pin.
+        real_load = trial.load_protocol
+
+        def unpinned(path):
+            proto = real_load(path)
+            for r in ("codex", "agy"):
+                proto["cli"][r]["version"] = None
+            return proto
+
+        unpin = mock.patch.object(trial, "load_protocol", unpinned)
+        unpin.start()
+        self.addCleanup(unpin.stop)
 
     def fake(self, name, body):
         path = self.tmp / "bin" / name
@@ -759,6 +802,49 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rec["extra_exclusions"], ["pkg/sub/GEMINI.md"])
         excl = (self.vdir / verify.EXCLUSIONS_FILE).read_text().splitlines()
         self.assertEqual(excl[1:], ["pkg/sub/GEMINI.md"])
+
+    def test_codex_control_must_fire_both_hook_layers(self):
+        with mock.patch.dict(os.environ, {"FAKE_SKIP_PROJECT_HOOKS": "1"}):
+            code, out, _ = self.run_main("codex")
+        self.assertEqual(code, 1)
+        hooks = out["checks"]["hooks_do_not_fire"]
+        self.assertFalse(hooks["passed"])
+        self.assertEqual(
+            hooks["detail"]["positive_control_fired"],
+            {"home": True, "project": False},
+        )
+
+    def setup_error(self, exc):
+        codex = self.fake("codex", FAKE_CODEX)
+        self.vdir.mkdir(parents=True)
+        (self.vdir / "codex.json").write_text('{"kept": true}')
+        out = io.StringIO()
+        with mock.patch.object(verify, "capture", side_effect=exc):
+            with contextlib.redirect_stdout(out):
+                code = verify.main(["--reviewer", "codex", "--codex", codex])
+        lines = out.getvalue().splitlines()
+        self.assertEqual(code, 2)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("error", json.loads(lines[0]))
+        # Setup verified nothing, so the earlier record stays.
+        self.assertTrue((self.vdir / "codex.json").exists())
+
+    def test_setup_oserror_exits_2(self):
+        self.setup_error(OSError(28, "No space left on device"))
+
+    def test_capture_timeout_exits_2(self):
+        self.setup_error(verify.subprocess.TimeoutExpired(["capture"], 120))
+
+    def test_codex_without_tomllib_exits_2_before_any_run(self):
+        codex = self.fake("codex", FAKE_CODEX)
+        out = io.StringIO()
+        with mock.patch.object(verify, "tomllib_available", return_value=False):
+            with mock.patch.object(verify.Harness, "setup") as setup:
+                with contextlib.redirect_stdout(out):
+                    code = verify.main(["--reviewer", "codex", "--codex", codex])
+        self.assertEqual(code, 2)
+        setup.assert_not_called()
+        self.assertIn("3.11", json.loads(out.getvalue())["error"])
 
     def test_usage_errors_exit_2(self):
         out = io.StringIO()
