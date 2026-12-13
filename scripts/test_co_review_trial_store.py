@@ -597,6 +597,7 @@ class RemoteIdentityTests(unittest.TestCase):
             ("ssh://git@github.com:22/owner/repo.git/", "git@github.com:/owner/repo"),
             ("/srv/git/store.git", "/srv/git/store"),
             ("/srv/git/store/", "file:///srv/git/store.git"),
+            ("git@[::1]:o/r", "ssh://git@[::1]/o/r.git"),
         ]
         different: list = [
             ("git@github.com:owner/repo", "git@github.com:owner/other"),
@@ -606,6 +607,7 @@ class RemoteIdentityTests(unittest.TestCase):
             ("/srv/git/store", "ssh://srv/git/store"),
             ("host/repo", "ssh://host/repo"),
             ("2222/repo", "ssh://local:2222/repo"),
+            ("git@[::1]:o/r", "git@[::2]:o/r"),
             ("git@github.com:owner/repo", ""),
             ("git@github.com:owner/repo", None),
         ]

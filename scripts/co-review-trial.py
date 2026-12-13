@@ -439,7 +439,10 @@ distort the historical reviewer scores.
   <ns, 20 digits>-<pid>-<4 hex>.json so name order is queue order. ns is
   time_ns(), raised to one past both the last ns this process named and the
   newest ns still queued (outbox_ns), so a backward clock step cannot sort
-  a later update ahead of an earlier one:
+  a later update ahead of an earlier one. That order holds within a process
+  and after any update already queued; two processes queuing at the same
+  moment can tie on ns and fall back to pid order, which is harmless since
+  each pair's updates all come from its one launcher process:
   {"pair_key", "child", "disposition", "data", "queued_at"}, mode 0600. Written
   by queue_child_update(), which never touches the network. Dot-prefixed files
   are half-written temps and are ignored. `flush` sends them in order and
@@ -1028,7 +1031,9 @@ def outbox_ns() -> int:
     """The timestamp for the next outbox name: the wall clock, raised to one
     past the last name this process used and one past the newest name still
     queued, so a backward clock step never sorts a later update first. Only
-    queued names matter to queue order, so the floor needs no other record."""
+    queued names matter to queue order, so the floor needs no other record.
+    Two processes reading the floor at once can tie; that order does not
+    matter, because each pair's updates come from one process."""
     global _last_outbox_ns
     floor = _last_outbox_ns
     for path in outbox_files():

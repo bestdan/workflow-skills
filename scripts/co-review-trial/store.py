@@ -57,14 +57,15 @@ cat-file the file at the fetched tip, hash-object the appended text, write a
 tree through a temporary index, commit-tree on the tip, and push
 `<sha>:refs/heads/main`. The clone is disposable: one whose origin URL is not
 the store remote is discarded and recreated. Before every fetch and every
-push the effective fetch and push URLs (`git remote get-url [--push] --all origin`, so a
-`remote.origin.pushurl` and any `url.<base>.insteadOf` or `pushInsteadOf`
-rewrite from any config file are applied) must each name the store remote
-by same_remote with ports compared, or the fetch or push is refused, so no outcome is decided
-from, and no event is read from, a repo a rewrite substituted. state_root/store.lock serializes
-runs on one host: a held lock is waited on for LOCK_TIMEOUT_S, then
-`contended`; any other flock failure (a filesystem without locks) is an
-`error` at once. git's own output never reaches stdout.
+push the effective fetch and push URLs (`git remote get-url [--push] --all
+origin`, so a `remote.origin.pushurl` and any `url.<base>.insteadOf` or
+`pushInsteadOf` rewrite from any config file are applied) must each name the
+store remote by same_remote with ports compared, or the fetch or push is
+refused, so no outcome is decided from, and no event is read from, a repo a
+rewrite substituted. state_root/store.lock serializes runs on one host: a
+held lock is waited on for LOCK_TIMEOUT_S, then `contended`; any other flock
+failure (a filesystem without locks) is an `error` at once. git's own output
+never reaches stdout.
 
 ## Push results
 
@@ -85,8 +86,10 @@ port, host case, a trailing slash and a trailing `.git` are ignored, so
 repo. With `port=True`, which the fetch and push guard uses, a port other
 than the scheme's default (ssh 22, https 443, http 80, git 9418) must match
 too, since another port can be another service; the ledger check leaves
-ports out, because there matching too much only refuses. A local path or file:// URL is `local:` and its path, so a relative
-path never equals a host/path identity.
+ports out, because there matching too much only refuses. A bracketed IPv6
+host is read in scp-like form too (`git@[::1]:o/r`). A local path or file://
+URL is `local:` and its path, so a relative path never equals a host/path
+identity.
 """
 
 from __future__ import annotations
@@ -327,8 +330,9 @@ def _split_remote(url: str) -> Tuple[str, str, str]:
         if port == DEFAULT_PORTS.get(scheme):
             port = ""
         return host.lower(), port, path
-    # git's scp-like syntax: a colon before any slash. It cannot name a port.
-    found = re.match(r"^(?:[^@/:]*@)?([^/:]+):(.*)$", url)
+    # git's scp-like syntax: a colon before any slash, the host optionally a
+    # bracketed IPv6 literal. It cannot name a port.
+    found = re.match(r"^(?:[^@/:]*@)?(\[[^\]]+\]|[^/:]+):(.*)$", url)
     if found:
         return found.group(1).lower(), "", found.group(2)
     return "", "", url
