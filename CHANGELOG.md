@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.292.0] - 2026-12-13
+
+### Features
+
+- add a race check for the trial store's remote (#1934) (b131e8fa)
+
 ## [2.291.14] - 2026-12-13
 
 ### Fixes
