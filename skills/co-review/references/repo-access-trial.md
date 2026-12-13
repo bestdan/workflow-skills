@@ -8,7 +8,9 @@ the user's path, whose extra high findings return as an appendix
 `<TRIAL>` is `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py"`,
 typed out in full; each subcommand's JSON line is in its docstring. Exit 2
 is `{"error"}` and never fatal. Exit 3 means `--max-wait` ran out (540 keeps
-a call inside the Bash timeout): run the same command again.
+a call inside the Bash timeout): run the same command again. The retries
+end on their own: `wait-diff` stops about 16 minutes after the reviewer's
+input opens, and `appendix` about 35 minutes after grading starts.
 
 ## Invariants
 
@@ -28,14 +30,16 @@ After the pre-flight gates, run `start` in place of the ordinary
 the ordinary writer's `--config`, `--root` and, in PR mode, `<RAW>`, and
 one `--input-part` per `<CONVENTIONS>` path, in order, then any
 `<REQUESTS>`. Input parts apply to every candidate: when candidates'
-requests differ, enroll one.
+requests differ, enroll one. When no candidate passed its pre-flight gate,
+skip `start` and write `<REVIEWER-DIFF>` the ordinary way.
 
 ```bash
-<TRIAL> start --run-id <run_id> --mode <pr|local> --reviewer-diff "<REVIEWER-DIFF>" [--input-part "<CONVENTIONS path>"]... [--input-part "<REQUESTS>"] (--head <headRefOid> --raw-diff "<RAW>" | --base <merge-base>) --config "<config>" --root "<checkout>" --candidate <reviewer>
+<TRIAL> start --run-id <run_id> --mode <pr|local> --reviewer-diff "<REVIEWER-DIFF>" [--input-part "<CONVENTIONS path>"]... [--input-part "<REQUESTS>"] (--head <headRefOid> --raw-diff "<RAW>" | --base <merge-base>) --config "<config>" --root "<checkout>" --candidate <reviewer> [--candidate <reviewer>]...
 ```
 
-- `reviewer_diff.written` false, or exit 2 → write `<REVIEWER-DIFF>` the
-  ordinary way; `reviewer_diff.exit` 3 → the diff is empty.
+- `reviewer_diff.exit` 3 → the diff is empty. Check it first: `written` is
+  false then too. Otherwise `written` false, or exit 2 → write
+  `<REVIEWER-DIFF>` the ordinary way.
 - Each `reviewers[]` entry: `enrolled` → no ordinary dispatch; `fallback`
   (every candidate, on exit 2) → dispatch it ordinarily, noting `reason`.
 
@@ -56,7 +60,8 @@ Paste each `output` file into the reconciler verbatim under its neutral
 label, like any other source. After recording the run, write the sources the
 reconciler got, in label order, as `[{"label", "findings", "reviewer"?}]`:
 `findings` is that source's text as a string, exactly as the reconciler got
-it, and `reviewer` is set only on an `output`. Pass the full diff the reconciler
+it, and `reviewer` names the enrolled reviewer whose `output` that source
+is; leave it out of every other source. Pass the full diff the reconciler
 got as `--diff`: without it, `submit` reads the stubbed `<REVIEWER-DIFF>`.
 
 ```bash
@@ -74,7 +79,7 @@ Whatever it exits, `appendix` reports the outcome; never run `submit` twice.
 Print its `markdown` (on exit 2, the section is `➖ skipped — <error>`),
 replacing each `<label>` per `SKILL.md`'s **Comment style** as for a high
 finding: `issue` for a defect, `suggestion` for an improvement. These are
-judgment calls, never auto-fixes: interactively, put each to the user in
-turn, as step 9 does; under `--non-interactive`, record each as a deferred
-judgment call in the run summary. An accepted fix goes in a separate
-follow-up commit, after the round's commit and evidence record.
+judgment calls, never applied by this round: interactively, put each to the
+user in turn, as step 9 does; under `--non-interactive`, record each as a
+deferred judgment call in the run summary. An accepted fix goes in a
+separate follow-up commit, after the round's commit and evidence record.
