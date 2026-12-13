@@ -79,7 +79,7 @@ Whatever it exits, `appendix` reports the outcome; never run `submit` twice.
 Print its `markdown` (on exit 2, the section is `➖ skipped — <error>`),
 replacing each `<label>` per `SKILL.md`'s **Comment style** as for a high
 finding: `issue` for a defect, `suggestion` for an improvement. These are
-judgment calls, never applied by this round: interactively, put each to the user in
-turn, as step 9 does; under `--non-interactive`, record each as a deferred
-judgment call in the run summary. An accepted fix goes in a separate
-follow-up commit, after the round's commit and evidence record.
+judgment calls, never applied by this round: interactively, put each to the
+user in turn, as step 9 does; under `--non-interactive`, record each as a
+deferred judgment call in the run summary. An accepted fix goes in a
+separate follow-up commit, after the round's commit and evidence record.
