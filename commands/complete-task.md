@@ -88,8 +88,7 @@ release. (If the item was already complete, the dry run is exact.)
 
 `/sweep-for-complete` calls the handler files directly, not this command, and
 runs one re-check for its whole batch, so this step never runs twice for one
-completion. Design: `dev_docs/designs/2026-11-06-promote-after-complete.md`,
-part 2.
+completion. Decision: `dev_docs/decisions/2026-11-11-complete-task-owns-the-recheck.md`.
 
 ## 3. Report
 

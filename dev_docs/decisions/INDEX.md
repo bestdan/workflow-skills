@@ -4,11 +4,15 @@
 
 | Date       | Decision                                                                                                                                                           |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-12 | [`/deliver-task` re-checks dependents where its completion lands](2026-12-12-deliver-task-rechecks-where-its-completion-lands.md)                                  |
 | 2026-12-01 | [A raw key in the local config is the last rung, read by the helper and warned about, not refused](2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md)     |
 | 2026-12-01 | [A key file outside the checkout is named by a `file://` pointer, not read as a rung of its own](2026-12-01-auth-key-key-file-is-a-file-pointer.md)                |
 | 2026-12-01 | [The environment beats the config on every rung, and the helper reads every rung itself](2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md) |
 | 2026-11-12 | [Preview draws mermaid fences inside a sandboxed iframe](2026-11-12-local-review-mermaid-in-a-sandboxed-frame.md)                                                  |
+| 2026-11-11 | [`/complete-task` owns the dependents re-check, so a completion is re-checked once](2026-11-11-complete-task-owns-the-recheck.md)                                  |
+| 2026-11-10 | [The `linear` dependents read is a mode of the hold script](2026-11-10-linear-dependents-read-reuses-the-hold-script.md)                                           |
 | 2026-11-10 | [The merge audit labels a bypass by its actor](2026-11-10-audit-labels-a-bypass-by-its-actor.md)                                                                   |
+| 2026-11-06 | [`/promote-tasks after=` narrows the candidate set and changes no gate](2026-11-06-promote-after-narrows-candidates-and-changes-no-gate.md)                        |
 | 2026-11-06 | [`_secret_resolve.py` reads the config pointer and resolver itself, not only through the agent's bridge](2026-11-06-auth-key-helper-reads-config-rungs.md)         |
 | 2026-10-02 | [Decision models are one interface with interchangeable backends](2026-10-02-decision-models-are-one-interface.md)                                                 |
 | 2026-09-24 | [`assess-task` stays a subagent: the typed profile is not adopted](2026-09-24-assess-task-stays-a-subagent.md)                                                     |
