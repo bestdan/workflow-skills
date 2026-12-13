@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.292.1] - 2026-12-13
+
+### Fixes
+
+- harden the snapshot reader [#1792] (#1938) (48ccfb76)
+
 ## [2.292.0] - 2026-12-13
 
 ### Features
