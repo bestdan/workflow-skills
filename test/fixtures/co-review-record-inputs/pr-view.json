@@ -1,0 +1,10 @@
+{
+  "number": 42,
+  "title": "fixture PR",
+  "additions": 30,
+  "deletions": 12,
+  "baseRefName": "main",
+  "baseRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "headRefName": "bestdan/fixture",
+  "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}

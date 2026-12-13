@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""Hermetic tests for scripts/co-review-record-inputs.py.
+
+Builds the recorder's three input files from the fixtures under
+test/fixtures/co-review-record-inputs/ in a temp directory, then hands them to
+the real co-review-record.py --check (#1947) as a subprocess. No network; the
+only ledger touched is a temp path, and the check must not create it.
+"""
+
+import contextlib
+import importlib.util
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "test" / "fixtures" / "co-review-record-inputs"
+RECORDER = ROOT / "scripts" / "co-review-record.py"
+
+spec = importlib.util.spec_from_file_location(
+    "co_review_record_inputs", ROOT / "scripts" / "co-review-record-inputs.py"
+)
+assert spec is not None and spec.loader is not None
+inputs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(inputs)
+
+RUN = "2026-12-13T15-02-11Z-a3f9"
+OTHER = "2026-12-13T15-02-11Z-0bb0"
+HEAD = "b" * 40
+BASE = "a" * 40
+
+
+class InputsCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.dir = self.tmp / "record"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def cli(self, *argv, run_id=RUN):
+        args = [argv[0], "--dir", str(self.dir)]
+        if run_id is not None:
+            args += ["--run-id", run_id]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = inputs.main([*args, *argv[1:]])
+        return code, out.getvalue(), err.getvalue()
+
+    def ok(self, *argv, run_id=RUN):
+        code, out, err = self.cli(*argv, run_id=run_id)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def init(self, run_id=RUN, metadata=None, *extra):
+        return self.ok(
+            "init",
+            "--repo",
+            "bestdan/workflow-skills",
+            "--pr",
+            "42",
+            "--metadata",
+            str(metadata or FIXTURES / "pr-view.json"),
+            "--head-sha",
+            HEAD,
+            "--reconciler-model",
+            "claude-opus-5-5",
+            "--non-interactive",
+            "--invoked-at",
+            "1765666700",
+            *extra,
+            run_id=run_id,
+        )
+
+    def decide(self, run_id=RUN):
+        """Every decision a run makes, in the order a run makes them."""
+        self.init(run_id)
+        self.ok(
+            "reviewer",
+            "--name",
+            "claude",
+            "--disposition",
+            "ran",
+            "--model",
+            "claude-opus-5-5",
+            "--stamps",
+            str(FIXTURES / "claude.time"),
+            run_id=run_id,
+        )
+        self.ok(
+            "reviewer",
+            "--name",
+            "codex",
+            "--disposition",
+            "ran",
+            "--model",
+            "gpt-5.5",
+            "--duration-s",
+            "120",
+            "--ready-at",
+            "1765666920",
+            "--ready-disposition",
+            "ran",
+            run_id=run_id,
+        )
+        self.ok(
+            "reviewer",
+            "--name",
+            "agy",
+            "--disposition",
+            "skipped",
+            "--reason",
+            "auth probe failed",
+            run_id=run_id,
+        )
+        self.ok("label", "--label", "Reviewer A", "--reviewer", "claude", run_id=run_id)
+        self.ok(
+            "label",
+            "--label",
+            "Reviewer B",
+            "--reviewer",
+            "codex",
+            "--context",
+            "diff",
+            run_id=run_id,
+        )
+        self.ok("label", "--label", "Reviewer C", "--human", run_id=run_id)
+        self.ok(
+            "findings", "--findings", str(FIXTURES / "reconciler.json"), run_id=run_id
+        )
+        self.ok("timing", "--reconciled-at", "1765667000", run_id=run_id)
+
+    def outputs(self, run_id=RUN):
+        return {
+            k: self.dir / f"{run_id}.{k}.json" for k in ("run", "findings", "mapping")
+        }
+
+    def record(self, run_id=RUN, *extra):
+        out = self.outputs(run_id)
+        return subprocess.run(
+            [
+                sys.executable,
+                str(RECORDER),
+                "--run",
+                str(out["run"]),
+                "--findings",
+                str(out["findings"]),
+                "--mapping",
+                str(out["mapping"]),
+                "--ledger",
+                str(self.tmp / "ledger.jsonl"),
+                *extra,
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+
+class BuildTests(InputsCase):
+    def test_fixture_builds_files_the_recorder_check_accepts(self):
+        self.decide()
+        printed = self.ok("build", "--head-sha", HEAD)
+        self.assertIn("RECORD: python3", printed)
+        checked = self.record(RUN, "--check")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertFalse((self.tmp / "ledger.jsonl").exists())
+
+        run = json.loads(self.outputs()["run"].read_text())
+        self.assertEqual(run["ts"], "2026-12-13T15:02:11Z")
+        self.assertEqual(
+            (run["pr"], run["head_sha"], run["base_sha"]), (42, HEAD, BASE)
+        )
+        self.assertEqual(run["diff_lines"], 42)
+        manifest = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
+        self.assertEqual(run["co_review_version"], manifest["version"])
+        self.assertEqual(run["invoked_at"], 1765666700)
+        self.assertEqual(run["reconciled_at"], 1765667000)
+        self.assertNotIn("host", run)
+        by_name = {r["name"]: r for r in run["reviewers"]}
+        self.assertEqual(by_name["claude"]["duration_s"], 94)
+        self.assertEqual(by_name["codex"]["duration_s"], 120)
+        self.assertIsNone(by_name["agy"]["duration_s"])
+        self.assertEqual(
+            json.loads(self.outputs()["findings"].read_text()),
+            json.loads((FIXTURES / "reconciler.json").read_text()),
+        )
+
+    def test_built_files_record_once_and_a_retry_is_a_duplicate(self):
+        self.decide()
+        self.ok("build", "--head-sha", HEAD)
+        first = self.record()
+        self.assertEqual(
+            (first.returncode, first.stdout.strip()),
+            (0, "RECORDED: 2 findings, 3 reviewers"),
+        )
+        again = self.record()
+        self.assertEqual(again.stdout.strip(), "RECORDED: duplicate, skipped")
+
+    def test_local_run_builds_from_explicit_base_and_size(self):
+        self.ok(
+            "init",
+            "--repo",
+            "bestdan/workflow-skills",
+            "--local",
+            "--head-sha",
+            HEAD,
+            "--base-sha",
+            BASE,
+            "--diff-lines",
+            "7",
+            "--reconciler-model",
+            "claude-opus-5-5",
+        )
+        self.ok("reviewer", "--name", "claude", "--disposition", "ran")
+        self.ok("label", "--label", "Reviewer A", "--reviewer", "claude")
+        (self.tmp / "f.json").write_text(
+            json.dumps([{"verdict": "high", "sources": ["Reviewer A"], "summary": "x"}])
+        )
+        self.ok("findings", "--findings", str(self.tmp / "f.json"))
+        self.ok("build", "--head-sha", HEAD)
+        run = json.loads(self.outputs()["run"].read_text())
+        self.assertEqual(
+            (run["pr"], run["diff_lines"], run["mode"]["local"]), (None, 7, True)
+        )
+        self.assertEqual(self.record(RUN, "--check").returncode, 0)
+
+    def test_short_stamp_file_records_null_not_a_guess(self):
+        self.decide()
+        self.ok(
+            "reviewer",
+            "--name",
+            "copilot",
+            "--disposition",
+            "timed-out",
+            "--stamps",
+            str(FIXTURES / "codex-killed.time"),
+        )
+        self.ok("build", "--head-sha", HEAD)
+        run = json.loads(self.outputs()["run"].read_text())
+        copilot = next(r for r in run["reviewers"] if r["name"] == "copilot")
+        self.assertIsNone(copilot["duration_s"])
+
+
+class RefusalTests(InputsCase):
+    def assert_refused(self, fragment, *argv, run_id=RUN):
+        code, _, err = self.cli(*argv, run_id=run_id)
+        self.assertEqual(code, 1, err)
+        self.assertIn(fragment, err)
+
+    def test_metadata_for_another_head_is_refused_before_any_state(self):
+        meta = json.loads((FIXTURES / "pr-view.json").read_text())
+        meta["headRefOid"] = "c" * 40
+        (self.tmp / "m.json").write_text(json.dumps(meta))
+        self.assert_refused(
+            "mismatched head",
+            "init",
+            "--repo",
+            "o/n",
+            "--pr",
+            "42",
+            "--metadata",
+            str(self.tmp / "m.json"),
+            "--head-sha",
+            HEAD,
+            "--reconciler-model",
+            "m",
+        )
+        self.assertFalse(self.dir.exists())
+
+    def test_build_for_another_head_writes_nothing(self):
+        self.decide()
+        self.assert_refused("mismatched head", "build", "--head-sha", "c" * 40)
+        self.assertFalse(any(p.exists() for p in self.outputs().values()))
+
+    def test_reinit_on_another_head_keeps_the_pinned_one(self):
+        self.init()
+        meta = json.loads((FIXTURES / "pr-view.json").read_text())
+        meta["headRefOid"] = "c" * 40
+        (self.tmp / "m.json").write_text(json.dumps(meta))
+        self.assert_refused(
+            "mismatched head",
+            "init",
+            "--repo",
+            "bestdan/workflow-skills",
+            "--pr",
+            "42",
+            "--metadata",
+            str(self.tmp / "m.json"),
+            "--head-sha",
+            "c" * 40,
+            "--reconciler-model",
+            "claude-opus-5-5",
+        )
+        saved = json.loads((self.dir / f"{RUN}.inputs" / "meta.json").read_text())
+        self.assertEqual(saved["head_sha"], HEAD)
+
+    def test_short_sha_and_bad_run_id_are_refused(self):
+        self.assert_refused("full 40-character", "build", "--head-sha", "bbbbbbb")
+        self.assert_refused(
+            "must look like", "build", "--head-sha", HEAD, run_id="../escape"
+        )
+
+    def test_unmapped_source_fails_before_recording(self):
+        self.init()
+        self.ok("reviewer", "--name", "claude", "--disposition", "ran")
+        self.ok("label", "--label", "Reviewer A", "--reviewer", "claude")
+        self.ok("findings", "--findings", str(FIXTURES / "reconciler.json"))
+        self.assert_refused(
+            "Reviewer B, which has no saved label", "build", "--head-sha", HEAD
+        )
+        self.assertFalse(any(p.exists() for p in self.outputs().values()))
+        self.assertFalse((self.tmp / "ledger.jsonl").exists())
+
+    def test_label_for_an_agent_that_did_not_run_fails(self):
+        self.decide()
+        self.ok("label", "--label", "Reviewer D", "--reviewer", "agy")
+        self.assert_refused(
+            "agy, which has no `ran` reviewer entry", "build", "--head-sha", HEAD
+        )
+
+    def test_one_label_for_two_identities_is_ambiguous(self):
+        self.init()
+        self.ok("label", "--label", "Reviewer A", "--reviewer", "claude")
+        self.assert_refused(
+            "ambiguous mapping", "label", "--label", "Reviewer A", "--reviewer", "codex"
+        )
+        self.assert_refused(
+            "ambiguous mapping",
+            "label",
+            "--label",
+            "Reviewer A",
+            "--reviewer",
+            "claude",
+            "--context",
+            "repo",
+        )
+        mapping = json.loads((self.dir / f"{RUN}.inputs" / "mapping.json").read_text())
+        self.assertEqual(mapping, {"Reviewer A": {"name": "claude", "kind": "agent"}})
+
+    def test_conflicting_contexts_for_one_agent_fail_in_the_recorder_check(self):
+        self.decide()
+        self.ok(
+            "label", "--label", "Reviewer D", "--reviewer", "codex", "--context", "repo"
+        )
+        self.assert_refused("conflicting contexts", "build", "--head-sha", HEAD)
+
+    def test_a_named_source_is_not_blind(self):
+        self.init()
+        (self.tmp / "f.json").write_text(
+            json.dumps([{"verdict": "high", "sources": ["codex"], "summary": "x"}])
+        )
+        self.assert_refused(
+            "not a neutral label", "findings", "--findings", str(self.tmp / "f.json")
+        )
+        self.assert_refused(
+            "neutral 'Reviewer <A-Z>' label",
+            "label",
+            "--label",
+            "codex",
+            "--reviewer",
+            "codex",
+        )
+
+    def test_recorder_validation_errors_surface_at_build(self):
+        self.decide()
+        (self.tmp / "f.json").write_text(
+            json.dumps(
+                [{"verdict": "great", "sources": ["Reviewer A"], "summary": "x"}]
+            )
+        )
+        self.ok("findings", "--findings", str(self.tmp / "f.json"), "--replace")
+        self.assert_refused("unknown verdict", "build", "--head-sha", HEAD)
+
+    def test_skipped_reviewer_takes_no_duration_and_needs_a_reason(self):
+        self.init()
+        self.assert_refused(
+            "needs --reason", "reviewer", "--name", "agy", "--disposition", "skipped"
+        )
+        self.assert_refused(
+            "no duration",
+            "reviewer",
+            "--name",
+            "agy",
+            "--disposition",
+            "skipped",
+            "--reason",
+            "r",
+            "--duration-s",
+            "3",
+        )
+
+    def test_decisions_need_an_initialised_run(self):
+        self.assert_refused(
+            "run `init` first", "reviewer", "--name", "claude", "--disposition", "ran"
+        )
+
+
+class ResumeTests(InputsCase):
+    def test_replaying_the_decisions_rebuilds_identical_files(self):
+        self.decide()
+        self.ok("build", "--head-sha", HEAD)
+        first = {k: p.read_bytes() for k, p in self.outputs().items()}
+        self.decide()  # a resumed session re-runs what it can see it did
+        self.ok("build", "--head-sha", HEAD)
+        self.assertEqual({k: p.read_bytes() for k, p in self.outputs().items()}, first)
+
+    def test_a_conflicting_decision_is_refused_and_the_saved_one_kept(self):
+        self.decide()
+        code, _, err = self.cli(
+            "reviewer", "--name", "codex", "--disposition", "failed", "--reason", "x"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("pass --replace", err)
+        code, _, err = self.cli("findings", "--findings", str(self.tmp / "none.json"))
+        self.assertEqual(code, 1)
+        (self.tmp / "f.json").write_text("[]")
+        code, _, err = self.cli("findings", "--findings", str(self.tmp / "f.json"))
+        self.assertEqual(code, 1)
+        self.assertIn("already saved", err)
+        self.ok("build", "--head-sha", HEAD)
+        run = json.loads(self.outputs()["run"].read_text())
+        codex = next(r for r in run["reviewers"] if r["name"] == "codex")
+        self.assertEqual(codex["disposition"], "ran")
+        self.assertEqual(len(json.loads(self.outputs()["findings"].read_text())), 3)
+
+    def test_replace_changes_one_decision_only(self):
+        self.decide()
+        self.ok("reviewer", "--name", "codex", "--model", "gpt-5.6", "--replace")
+        self.ok("build", "--head-sha", HEAD)
+        run = json.loads(self.outputs()["run"].read_text())
+        codex = next(r for r in run["reviewers"] if r["name"] == "codex")
+        self.assertEqual((codex["model"], codex["duration_s"]), ("gpt-5.6", 120))
+
+    def test_a_later_measurement_adds_to_the_saved_entry(self):
+        self.init()
+        self.ok("reviewer", "--name", "codex", "--disposition", "ran")
+        out = self.ok("reviewer", "--name", "codex", "--ready-at", "1765666920")
+        self.assertIn("saved", out)
+        out = self.ok("reviewer", "--name", "codex", "--ready-at", "1765666920")
+        self.assertIn("unchanged", out)
+
+    def test_resume_survives_a_plugin_update(self):
+        self.init()
+        root = self.tmp / "plugin"
+        (root / ".claude-plugin").mkdir(parents=True)
+        (root / ".claude-plugin" / "plugin.json").write_text('{"version": "9.9.9"}')
+        out = self.init(RUN, None, "--plugin-root", str(root))
+        self.assertIn("resumed", out)
+        saved = json.loads((self.dir / f"{RUN}.inputs" / "meta.json").read_text())
+        self.assertNotEqual(saved["co_review_version"], "9.9.9")
+
+    def test_another_run_is_left_untouched(self):
+        self.decide(OTHER)
+        self.ok("build", "--head-sha", HEAD, run_id=OTHER)
+        before = {p: p.read_bytes() for p in self.dir.rglob("*") if p.is_file()}
+        self.decide(RUN)
+        self.ok("reviewer", "--name", "codex", "--model", "x", "--replace")
+        self.ok("build", "--head-sha", HEAD)
+        after = {p: p.read_bytes() for p in self.dir.rglob("*") if p.is_file()}
+        for path, data in before.items():
+            self.assertEqual(after[path], data, path)
+
+
+class MintTests(InputsCase):
+    def test_minted_ids_are_accepted_and_distinct(self):
+        a = self.ok("mint", run_id=None).strip()
+        b = self.ok("mint", run_id=None).strip()
+        self.assertNotEqual(a, b)
+        inputs.run_id_ts(a)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
