@@ -157,7 +157,8 @@ working directory, an environment or a remote URL from its caller.
   Before any grader starts, `grade` writes the grading record,
   T/gradings/<grading_id>/ (State records, below). Stdout is one line
   {"grading_id", "seed", "order": [{"packet", "target"}], "runs":
-  [{"packet", "target", "dispatch_index", "status", "reason"?}],
+  [{"packet", "target", "dispatch_index", "status", "reason"?,
+  "stderr_tail"?}],
   "deadline_hit",
   "base_matches_live", "diff_no_output", "omitted": {"base": n,
   "swap:<reviewer>": n},

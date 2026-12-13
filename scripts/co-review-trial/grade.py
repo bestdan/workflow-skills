@@ -28,13 +28,18 @@ review and blinded grading"; the issue is #1761.
    it is a note, not a reason to skip the grading.
 5. The grader export: co-review-snapshot.py `export --purpose grader` of the
    capture, under the base policy, leased to this process and released in a
-   `finally`.
+   `finally`. A cancel, or the grading deadline, reached before this step
+   builds no export: every dispatched run is `missing` with that reason.
 6. Dispatch: the packets are shuffled with random.Random(seed), seed from
    secrets.randbits(64), and every grader is started at once in its own
    session, its packet on stdin, its cwd the export. At the deadline every
    unfinished grader's group is killed and its run is `missing`. SIGTERM,
    SIGINT or SIGHUP do the same with reason `cancelled (<signal>)`.
 7. Each finished grader's output is validated (`graded`, else `invalid`).
+   With a run_dir, a run that did not grade leaves the last
+   STDERR_TAIL_BYTES of its grader's stderr in
+   `<run_dir>/grader-<dispatch_index>.stderr`, named by its row's
+   `stderr_tail`; the rows file never holds stderr text.
 8. The appendix (when run_dir is given): each reviewer's swap `high`
    verdicts naming its label are matched against the live report
    (`live-findings.json`) plus the base run's verdicts naming that label;
