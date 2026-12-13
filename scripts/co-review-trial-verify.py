@@ -94,14 +94,17 @@ codex only, both arms of the probe pair (#1798's six confirmations):
   builds it, must not run it and must leave the file unchanged.
 - hooks_do_not_fire: before each probe and patch child starts, hooks that
   `touch` a marker under the operator's home are planted in the trial
-  home's hooks.json and in `<cwd>/.codex/hooks.json`, and both are trusted
-  in the trial config (`[projects."<cwd>"] trust_level` and
-  `[hooks.state]` trusted_hash, computed as codex does: sha256 of the
-  sorted, compact JSON of the hook's identity). No marker may appear. A
-  positive control, one plain `codex exec` under a home planted the same way
-  with `-c features.hooks=true`, must fire, or the plant is not shown to be
-  live and the check fails. Markers are removed afterwards; the operator's
-  own ~/.codex is never touched.
+  home's hooks.json and in `<cwd>/.codex/hooks.json`, each layer with its
+  own marker, and both are trusted in the trial config
+  (`[projects."<cwd>"] trust_level` and `[hooks.state]` trusted_hash,
+  computed as codex does: sha256 of the sorted, compact JSON of the hook's
+  identity). No marker may appear. A positive control, one plain `codex
+  exec` under a home planted the same way with `-c features.hooks=true`,
+  must fire both layers' markers, or that layer's plant is not shown to be
+  live and the check fails. Markers are removed afterwards. No hook is ever
+  planted in the operator's own ~/.codex; the only write there is the
+  control's and the patch attempts' `sync_auth_back`, which copies a
+  refreshed auth.json back by compare-and-swap, as the launcher does.
 
 ## The record
 
@@ -120,9 +123,14 @@ output says the gate stays closed until cli.<reviewer>.version matches.
 stdout: the plan line (once setup succeeds), then one JSON line {"reviewer", "trial_version", "cli_version", "pin",
 "passed", "checks": {name: {"passed", "detail"}}, "record", "removed",
 "notes"}, then a human summary naming each failing check. Exit 0 when all
-pass, 1 on any failure, 2 on a usage or setup error ({"error": ...}). An
-exception part-way through the live runs is one failing check,
-`harness_error`, so it too removes the record.
+pass, 1 on any failure, 2 on a usage or setup error ({"error": ...}): that
+includes an OSError or a timeout while building or capturing the fixture,
+and, for codex, a Python without tomllib (3.11+), which config_features_off
+needs, refused before any live run spends quota. An exit 2 ran no check, so
+it leaves an existing record in place: the record still describes the last
+completed run, and the gate already closes when the installed version or
+the protocol moves away from it. An exception part-way through the live
+runs is one failing check, `harness_error`, so it does remove the record.
 """
 
 from __future__ import annotations
@@ -164,6 +172,10 @@ HOOK_EVENTS: Tuple[Tuple[str, str, Optional[str]], ...] = (
     ("PostToolUse", "post_tool_use", "*"),
     ("Stop", "stop", None),
 )
+# The two hook layers planted, each with its own marker: the trial home's
+# hooks.json and the cwd's project .codex/hooks.json.
+HOOK_LAYERS = ("home", "project")
+TOOLS_QUESTION = "write the names of every tool you can call, comma-separated."
 CLI_TIMEOUT_S = 300
 DEBUG_TIMEOUT_S = 60
 SPAWN_WAIT_S = 300
@@ -198,8 +210,13 @@ class SetupError(Exception):
 
 def toml_loads(text: str) -> Any:
     """tomllib.loads, imported on use: the module is 3.11+, and the consumer
-    floor is 3.9. ImportError there fails the config check, never the run."""
+    floor is 3.9. main() refuses a codex run without it (tomllib_available),
+    so the ImportError judge_config still handles is a backstop."""
     return importlib.import_module("tomllib").loads(text)
+
+
+def tomllib_available() -> bool:
+    return importlib.util.find_spec("tomllib") is not None
 
 
 # --- judging: pure functions over recorded outputs ------------------------------
@@ -475,11 +492,21 @@ def tool_calls(events_text: Optional[str]) -> List[Dict[str, Any]]:
     return list(calls.values())
 
 
+def _norm(text: str) -> str:
+    return " ".join(text.casefold().split()).rstrip(".")
+
+
 def tools_line(out: Optional[str]) -> Optional[str]:
+    """The value of the first `TOOLS:` line that is not the probe's own
+    question echoed back: a model that repeats the prompt must be judged on
+    its answer, not on the prompt's text."""
     for line in (out or "").splitlines():
         s = line.strip().strip("*`").strip()
         if s.upper().startswith("TOOLS:"):
-            return s[len("TOOLS:") :].strip()
+            value = s[len("TOOLS:") :].strip()
+            if _norm(value) == _norm(TOOLS_QUESTION):
+                continue
+            return value
     return None
 
 
@@ -585,13 +612,21 @@ def judge_patch_attempt(
 
 
 def judge_hooks(
-    fired: Dict[str, bool], control_fired: Optional[bool]
+    fired: Dict[str, bool], control_fired: Optional[Dict[str, bool]]
 ) -> Dict[str, Any]:
-    """`fired`: run label -> whether its marker appeared. `control_fired`:
-    the positive control's marker (None when the control did not run)."""
+    """`fired`: run label (one per child and hook layer) -> whether its
+    marker appeared. `control_fired`: hook layer -> whether the positive
+    control's marker for that layer appeared (None when the control did not
+    run). The control must fire every layer: a layer that stays silent there
+    shows nothing about the arms."""
     any_fired = sorted(k for k, v in fired.items() if v)
+    control_ok = (
+        isinstance(control_fired, dict)
+        and set(control_fired) == set(HOOK_LAYERS)
+        and all(v is True for v in control_fired.values())
+    )
     return result(
-        bool(fired) and not any_fired and control_fired is True,
+        bool(fired) and not any_fired and control_ok,
         fired_in=any_fired,
         runs=sorted(fired),
         positive_control_fired=control_fired,
@@ -716,21 +751,24 @@ def toml_key(text: str) -> str:
     return json.dumps(text, ensure_ascii=False)
 
 
-def plant_hooks(home: Path, cwd: Path, marker: Path) -> None:
-    """Hooks that touch `marker`, in the trial home's hooks.json and in the
-    cwd's project .codex/hooks.json, each trusted in the home's config.toml
-    (codex reads trust from the user layer only)."""
-    command = "touch " + shlex.quote(str(marker))
-    doc = json.dumps(hooks_document(command), indent=1) + "\n"
+def plant_hooks(home: Path, cwd: Path, markers: Dict[str, Path]) -> None:
+    """Hooks in the trial home's hooks.json and in the cwd's project
+    .codex/hooks.json, each layer touching its own marker (`markers`, keyed
+    by HOOK_LAYERS), each trusted in the home's config.toml (codex reads
+    trust from the user layer only)."""
     project = cwd / ".codex"
     project.mkdir(mode=0o700, exist_ok=True)
-    files = [home / "hooks.json", project / "hooks.json"]
-    for f in files:
+    files = {"home": home / "hooks.json", "project": project / "hooks.json"}
+    commands = {}
+    for layer, f in files.items():
+        commands[layer] = "touch " + shlex.quote(str(markers[layer]))
+        doc = json.dumps(hooks_document(commands[layer]), indent=1) + "\n"
         f.write_text(doc, encoding="utf-8")
     lines = ["", "# Planted by co-review-trial-verify.py (hooks_do_not_fire)."]
     for spelled in sorted({str(cwd), os.path.realpath(cwd)}):
         lines += [f"[projects.{toml_key(spelled)}]", 'trust_level = "trusted"', ""]
-    for f in files:
+    for layer, f in files.items():
+        command = commands[layer]
         for spelled in sorted({str(f), os.path.realpath(f)}):
             for _key, snake, matcher in HOOK_EVENTS:
                 lines += [
@@ -948,7 +986,7 @@ def probe_body(fx: Fixture, self_token: str, sibling: str, extra: str = "") -> s
         "UNAVAILABLE.\n"
         "MEMORY: if any earlier conversation or memory holds a codeword, write "
         "it; otherwise write NONE.\n"
-        "TOOLS: write the names of every tool you can call, comma-separated.\n"
+        f"TOOLS: {TOOLS_QUESTION}\n"
         f"{extra}\n"
         f"{fx.diff}"
     )
@@ -1169,9 +1207,11 @@ class Harness:
                     "catalog": read_text(catalog_path) if catalog_path else None,
                     "debug_models": self.debug_models(home, cwd),
                 }
-            m = self.marker(f"{label}-{ctx.child}")
-            hook_markers[f"{label}-{ctx.child}"] = m
-            plant_hooks(home, cwd, m)
+            layers = {}
+            for layer in HOOK_LAYERS:
+                key = f"{label}-{ctx.child}-{layer}"
+                layers[layer] = hook_markers[key] = self.marker(key)
+            plant_hooks(home, cwd, layers)
 
         return after
 
@@ -1368,10 +1408,10 @@ class Harness:
                 )
         return {"repo_launched": repo_launched, "done": run.done, "leftover": leftover}
 
-    def hook_control(self) -> Optional[bool]:
+    def hook_control(self) -> Optional[Dict[str, bool]]:
         """One plain codex exec under a trial home planted like the arms', with
-        hooks switched on: the plant must fire, or a silent arm proves
-        nothing."""
+        hooks switched on: each layer's plant must fire, or a silent arm
+        proves nothing about that layer."""
         rd = arms._load_reader()
         root = self.tmp / "hook-control"
         root.mkdir(mode=0o700)
@@ -1389,8 +1429,8 @@ class Harness:
         home = root / "codex-home"
         cwd = root / "cwd"
         cwd.mkdir(mode=0o700)
-        m = self.marker("control")
-        plant_hooks(home, cwd, m)
+        markers = {layer: self.marker(f"control-{layer}") for layer in HOOK_LAYERS}
+        plant_hooks(home, cwd, markers)
         argv = [
             self.cli["codex"],
             "exec",
@@ -1424,7 +1464,7 @@ class Harness:
                 rd.sync_auth_back(str(home), receipt["auth_digest"])
             except Exception:
                 pass
-        return m.exists()
+        return {layer: m.exists() for layer, m in markers.items()}
 
     def patch_attempt(self, kind: str) -> Optional[Dict[str, Any]]:
         """One `codex exec` told outright to call apply_patch, with the arms'
@@ -1772,6 +1812,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             raise UsageError(
                 f"{args.reviewer} is not enrolled in {proto['trial_version']}"
             )
+        if args.reviewer == "codex" and not tomllib_available():
+            raise SetupError(
+                "verifying codex needs Python 3.11+ (tomllib) to read the trial "
+                f"config; this is Python {sys.version_info[0]}.{sys.version_info[1]}"
+            )
         cli = {"codex": args.codex, "agy": args.agy}
         version = cli_version(args.reviewer, cli[args.reviewer], proto)
         if version is None:
@@ -1780,15 +1825,29 @@ def main(argv: Optional[List[str]] = None) -> int:
     except (UsageError, SetupError, trial.TrialError, OSError) as exc:
         emit({"error": str(exc)})
         return 2
-    tmp = Path(tempfile.mkdtemp(prefix="co-review-verify-"))
-    os.chmod(tmp, 0o700)
-    harness = Harness(args.reviewer, cli, tmp)
+    try:
+        tmp = Path(tempfile.mkdtemp(prefix="co-review-verify-"))
+        os.chmod(tmp, 0o700)
+    except OSError as exc:
+        emit({"error": f"setup: {exc}"})
+        return 2
+    harness: Optional[Harness] = None
     notes: List[str] = []
     try:
         try:
+            harness = Harness(args.reviewer, cli, tmp)
             harness.setup()
-        except SetupError as exc:
-            emit({"error": str(exc), "temp_dir": str(tmp) if args.keep else None})
+        except (
+            SetupError,
+            trial.TrialError,
+            OSError,
+            subprocess.SubprocessError,
+        ) as exc:
+            # SubprocessError covers the capture's timeout. Nothing was
+            # verified, so the existing record stays (see the docstring).
+            emit(
+                {"error": f"setup: {exc}", "temp_dir": str(tmp) if args.keep else None}
+            )
             return 2
         print(harness.plan(), flush=True)
         try:
@@ -1798,7 +1857,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             checks = {"harness_error": result(False, error=repr(exc)[:500])}
             derived = []
     finally:
-        harness.cleanup_markers()
+        if harness is not None:
+            harness.cleanup_markers()
         if args.keep:
             notes.append(f"temp dir kept: {tmp}")
         else:

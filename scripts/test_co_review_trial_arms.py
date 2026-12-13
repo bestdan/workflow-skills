@@ -226,7 +226,7 @@ class Rubric(unittest.TestCase):
             self.assertIn("prior conversation or memory", pointer)
 
     def test_agy_treatment_pointer_folds_the_export_into_only(self):
-        # #1767: "review ONLY" must cover the export from the start, as the
+        # "review ONLY" must cover the export from the start, as the
         # codex treatment pointer folds the snapshot into its ONLY; a pointer
         # that says "review ONLY it" and widens afterwards contradicts itself.
         p = arms.AGY_REPO_POINTER
