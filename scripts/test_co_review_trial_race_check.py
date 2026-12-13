@@ -7,6 +7,7 @@ against the local remote.
 """
 
 import importlib.util
+import io
 import os
 import subprocess
 import tempfile
@@ -137,6 +138,12 @@ class JudgeReserveTests(unittest.TestCase):
         same_commit = [pair(4), pair(4), pair(4, "existing")]
         self.assertEqual(rc.judge_reserve(distinct, same_commit, events), [])
         self.assertTrue(rc.judge_reserve(distinct, same_commit, events + events[:1]))
+        # A shared pair that reuses a distinct pair's slot is wrong even when
+        # every host agrees and the event count holds.
+        reused = [pair(1), pair(1, "existing"), pair(1, "existing")]
+        self.assertTrue(
+            any("not 4" in p for p in rc.judge_reserve(distinct, reused, events))
+        )
         none = [pair(4, "existing")] * 3
         self.assertTrue(rc.judge_reserve(distinct, none, events))
         errored = distinct[:2] + [{"outcome": "error", "reason": "boom"}]
@@ -199,6 +206,20 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(heads(remote), before)
             self.assertEqual(rc.store.BRANCH, "main")
             self.assertEqual(rc.store.TIP, "refs/remotes/origin/main")
+
+    def test_an_interrupted_race_still_reports_a_branch_it_left(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            remote = bare(Path(tmp))
+            seed(Path(tmp), remote, "README.md")
+            with (
+                mock.patch.object(rc, "race", side_effect=KeyboardInterrupt),
+                mock.patch.object(rc, "close_scratch", return_value="delete denied"),
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err,
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    rc.run(remote, 2, 1, False, Path(tmp) / "hosts", scratch=True)
+            self.assertIn("was not deleted (delete denied)", err.getvalue())
+            self.assertEqual(rc.store.BRANCH, "main")
 
     def test_exit_codes_follow_the_verdict(self):
         for verdict, code in (("pass", 0), ("fail", 1), ("inconclusive", 3)):

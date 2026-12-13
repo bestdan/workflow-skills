@@ -24,7 +24,8 @@ host keeps its clone across rounds and phases.
 By default on the remote's `main`, the store's own branch, so the remote
 should be a scratch repo or the store repo before the trial uses it.
 
-With `--scratch-branch` it races on a new branch, `race-check/<stamp>`, in
+With `--scratch-branch` it races on a new branch,
+`race-check/race-check-<stamp>-<hex>`, in
 any repo the host can push to, and deletes that branch at the end, pass or
 fail. The repo's `main` and its other branches are never written. GitHub's
 race wording does not depend on the repo, so this answers the question
@@ -302,6 +303,9 @@ def judge_reserve(
         spots = {r["pair"]["position"] for r in shared}
         if len(spots) != 1:
             problems.append(f"reserve shared: positions {sorted(spots)} differ")
+        elif not bad and spots != {n + 1}:
+            # The shared pair follows the n distinct ones in the same file.
+            problems.append(f"reserve shared: position {min(spots)}, not {n + 1}")
     reserves = sum(1 for e in events if e.get("type") == "reserve")
     if reserves != n + 1:
         problems.append(f"store: {reserves} reserve events, not {n + 1}")
@@ -378,8 +382,16 @@ def run(
         open_scratch(tmp, remote, branch, tag)
         try:
             result = race(tmp, remote, tag, workers, rounds)
-        finally:
-            not_deleted = close_scratch(tmp, remote, branch)
+        except BaseException:
+            # The raise skips the report, so say here if the branch is left.
+            reason = close_scratch(tmp, remote, branch)
+            if reason:
+                print(
+                    f"warning: {branch} was not deleted ({reason}); delete it by hand",
+                    file=sys.stderr,
+                )
+            raise
+        not_deleted = close_scratch(tmp, remote, branch)
     finally:
         use_branch(saved)
     return dict(result, branch=branch, branch_not_deleted=not_deleted)
@@ -473,7 +485,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument(
         "--scratch-branch",
         action="store_true",
-        help="race on a new race-check/<stamp> branch, deleted afterwards",
+        help="race on a new race-check/race-check-<stamp>-<hex> branch,"
+        " deleted afterwards",
     )
     ap.add_argument("--allow-nonempty", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep the temp dir")
