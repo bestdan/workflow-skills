@@ -164,10 +164,16 @@ class CommandShapes(Base):
     def test_agy_and_grok_take_the_input_lock(self):
         for reviewer in ("agy", "grok"):
             line = self.render(reviewer)
-            self.assertIn(
-                f'python3 "{ROOT}/scripts/coreview-input-lock.py" {reviewer} && cat ',
+            # The lock names the fixed input it makes safe, and that input is
+            # the path the line's `>` then writes.
+            m = re.search(
+                rf'python3 "{re.escape(str(ROOT))}/scripts/coreview-input-lock.py" '
+                rf'{reviewer} --input ("[^"]+") && cat "[^"]+" > ("[^"]+") && ',
                 line,
             )
+            self.assertIsNotNone(m, line)
+            assert m is not None
+            self.assertEqual(m.group(1), m.group(2))
         for reviewer in ("codex", "copilot", "crush"):
             self.assertNotIn("coreview-input-lock", self.render(reviewer))
 
@@ -423,6 +429,32 @@ class RuleResolution(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn('--cwd "$HOME/g3" ', p.stdout)
 
+    def test_grok_neutral_flag_refuses_two_inputs_for_that_dir(self):
+        rules = [
+            GROK_TAIL.format(n="$HOME/g1", i="$HOME/g1/a.grok"),
+            GROK_TAIL.format(n="$HOME/g1", i="$HOME/g1/b.grok"),
+        ]
+        p = self.command(
+            "grok",
+            "--neutral",
+            str(self.home / "g1"),
+            "--settings",
+            self.settings(*rules),
+        )
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertIn("conflicting", p.stderr)
+        # One of them naming the default input name settles it.
+        rules.append(GROK_TAIL.format(n="$HOME/g1", i="$HOME/g1/co-review-input.grok"))
+        p = self.command(
+            "grok",
+            "--neutral",
+            str(self.home / "g1"),
+            "--settings",
+            self.settings(*rules),
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('--prompt-file "$HOME/g1/co-review-input.grok" ', p.stdout)
+
     def test_a_dotdot_path_is_refused(self):
         p = self.command("crush", "--neutral", "$HOME/../elsewhere")
         self.assertEqual(p.returncode, 2, p.stdout)
@@ -565,6 +597,29 @@ class Input(Base):
         self.assertIn("diff --git a/link.txt b/link.txt\nnew file mode 120000\n", text)
         self.assertIn(f"+{secret}\n", text)
         self.assertIn("UNTRACKED-FILE", text)
+
+    def test_an_untracked_name_starting_with_a_dash_is_reviewed(self):
+        repo, head = self.make_repo()
+        (repo / "-dash.txt").write_text("DASH-FILE\n")
+        p = self.run_script("input", "--local", "--head", head, "--run", "R1", cwd=repo)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        text = Path(json.loads(p.stdout)["input"]).read_text()
+        self.assertIn("diff --git a/-dash.txt b/-dash.txt", text)
+        self.assertIn("+DASH-FILE", text)
+
+    def test_a_failed_cleanup_keeps_exit_4_and_touches_nothing_else(self):
+        # The input path is a directory someone left: removing it fails, and
+        # that failure must neither mask exit 4 nor reach other entries.
+        repo, head = self.make_repo()
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "co-review-input.R1").mkdir()
+        other = self.dir / "co-review-input.R2"
+        other.write_text("ANOTHER RUN\n")
+        p = self.run_script("input", "--local", "--head", head, "--run", "R1", cwd=repo)
+        self.assertEqual(p.returncode, 4, p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertTrue((self.dir / "co-review-input.R1").is_dir())
+        self.assertEqual(other.read_text(), "ANOTHER RUN\n")
 
     def test_unreadable_input_parts_exit_4_without_a_traceback(self):
         if os.geteuid() == 0:

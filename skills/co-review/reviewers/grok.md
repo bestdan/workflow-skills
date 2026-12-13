@@ -107,7 +107,7 @@ It is still a **configuration** check, not a wire check. It proves the file says
 
 ## Invocation
 
-`mkdir -p "<NEUTRAL>" && python3 "<plugin root>/scripts/coreview-input-lock.py" grok && cat "<input>" > "<INPUT>" && [ -s "<INPUT>" ] && grok --cwd "<NEUTRAL>" --sandbox strict --permission-mode auto --tools read_file --prompt-file "<INPUT>" --model "grok-4.6" 2>&1`, with `<INPUT>` grok's fixed path **inside** `<NEUTRAL>`, because its `strict` sandbox confines reads to the working directory.
+`mkdir -p "<NEUTRAL>" && python3 "<plugin root>/scripts/coreview-input-lock.py" grok --input "<INPUT>" && cat "<input>" > "<INPUT>" && [ -s "<INPUT>" ] && grok --cwd "<NEUTRAL>" --sandbox strict --permission-mode auto --tools read_file --prompt-file "<INPUT>" --model "grok-4.6" 2>&1`, with `<INPUT>` grok's fixed path **inside** `<NEUTRAL>`, because its `strict` sandbox confines reads to the working directory.
 
 There is **no pointer argument**: `--prompt-file` carries the whole input, and the rubric itself carries the read-only instruction. The `[ -s "<INPUT>" ] &&` guard keeps an empty prompt file from an agentic reviewer.
 

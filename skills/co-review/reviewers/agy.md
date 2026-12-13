@@ -56,7 +56,7 @@ It persists every session to a per-conversation SQLite store and keeps cross-ses
 
 ## Invocation
 
-`python3 "<plugin root>/scripts/coreview-input-lock.py" agy && cat "<input>" > "<INPUT>" && agy --sandbox --add-dir "<INPUT-DIR>" -p "<AGY-POINTER>" --model "Gemini 4 Hydrogen (High)"` — `&&` between every step, so the dispatch happens only if the input landed at agy's fixed `<INPUT>`, which the lock keeps to one co-review run at a time.
+`python3 "<plugin root>/scripts/coreview-input-lock.py" agy --input "<INPUT>" && cat "<input>" > "<INPUT>" && agy --sandbox --add-dir "<INPUT-DIR>" -p "<AGY-POINTER>" --model "Gemini 4 Hydrogen (High)"` — `&&` between every step, so the dispatch happens only if the input landed at agy's fixed `<INPUT>`, which the lock keeps to one co-review run at a time.
 
 `--sandbox` enables `agy`'s read-only terminal restrictions. `--add-dir "<INPUT-DIR>"` (the directory holding `<INPUT>`) trusts the input's workspace so headless `read_file` auto-allows while `write_file` stays gated — **omit it and every headless dispatch auto-denies with "no output produced"** (see the read_file-gate section above). `--model "Gemini 4 Hydrogen (High)"` pins a non-Claude model for genuine reviewer diversity at low quota cost — `command --model "Gemini 4 Neon (High)"` gives a deeper (higher-consumption) review; both are pre-approved via their own exact-match allow-rule below, so switching between the two does not re-prompt (see the note under the allow-rules for why the tail is **not** wildcarded). `agy` needs network + an Antigravity login, so the line runs **unsandboxed**.
 

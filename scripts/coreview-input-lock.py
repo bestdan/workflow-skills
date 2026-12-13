@@ -25,14 +25,28 @@ stale one safely needs a compare-and-swap the filesystem does not have. An
 flock is released by the kernel when its last holder exits, so the only thing
 to get right is which process holds it.
 
+--input names that fixed <INPUT>. Once the lock is held, and so after anything
+that could have changed the path since the command was rendered, the script
+makes sure the line's `cat ... > "<INPUT>"` writes a plain file where it
+says. A symlink there, dangling or not, is removed: the shell's `>` follows
+one, so a link would send the review input, the reviewed diff included, to
+wherever it points. The link is removed and never followed. Anything else
+that is not a regular file, or a directory above it inside a git checkout
+once symlinks are resolved, is refused (exit 2), which skips the reviewer. A
+regular file left by an earlier run stays and is truncated by the `>`. The
+path is then opened without following links and created if it is missing,
+so the `>` opens that same regular file.
+
 --max-hold bounds the hold in case the parent is not the dispatch line's shell
 (a shell can exec its final command, which makes the parent something
 long-lived). The default is the --non-interactive reviewer bound plus margin.
 
 Usage:
-  scripts/coreview-input-lock.py <agent> [--wait S] [--max-hold S] [--dir DIR]
+  scripts/coreview-input-lock.py <agent> [--input PATH] [--wait S] [--max-hold S] [--dir DIR]
 
   <agent>      reviewer name: lowercase letters, digits and '-'
+  --input      the reviewer's fixed <INPUT>, made safe to write once the lock
+               is held (above)
   --wait       seconds to wait for another run to finish (default 600, under
                co-review's 15-minute reviewer bound so a busy lock is reported
                as a skip rather than a timeout)
@@ -41,7 +55,8 @@ Usage:
 
 Exit status:
   0  lock held until this script's parent shell exits
-  2  usage error, or the lock file could not be opened
+  2  usage error, the lock file could not be opened, or --input is not safe
+     to write (not a regular file, or inside a git checkout)
   3  another co-review run held the lock for the whole --wait; skip the reviewer
 """
 
@@ -49,6 +64,7 @@ import argparse
 import fcntl
 import os
 import re
+import stat
 import sys
 import time
 
@@ -78,9 +94,63 @@ def hold(fd: int, shell_pid: int, max_hold: float) -> None:
     os._exit(0)
 
 
+def is_checkout(d: str) -> bool:
+    """Git's own test: a .git directory with HEAD, or a gitdir: file."""
+    dot = os.path.join(d, ".git")
+    try:
+        if os.path.isdir(dot):
+            return os.path.exists(os.path.join(dot, "HEAD"))
+        if os.path.isfile(dot):
+            with open(dot, "rb") as fh:
+                return fh.read(8) == b"gitdir: "
+    except OSError:
+        return True
+    return False
+
+
+def prepare_input(path: str) -> str:
+    """Make `path` a regular file the dispatch line's `>` can write. Returns
+    an error message, or "" when it is ready."""
+    parent = os.path.realpath(os.path.dirname(os.path.abspath(path)))
+    d = parent
+    while True:
+        if is_checkout(d):
+            return f"{path} is inside a git checkout ({d})"
+        up = os.path.dirname(d)
+        if up == d:
+            break
+        d = up
+    leaf = os.path.join(parent, os.path.basename(path))
+    try:
+        st = os.lstat(leaf)
+    except FileNotFoundError:
+        st = None
+    except OSError as err:
+        return f"cannot inspect {path}: {err}"
+    if st is not None and stat.S_ISLNK(st.st_mode):
+        try:
+            os.unlink(leaf)
+        except OSError as err:
+            return f"cannot remove the symlink at {path}: {err}"
+        st = None
+    if st is not None and not stat.S_ISREG(st.st_mode):
+        return f"{path} is not a regular file"
+    try:
+        fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError as err:
+        return f"cannot open {path}: {err}"
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return f"{path} is not a regular file"
+    finally:
+        os.close(fd)
+    return ""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("agent")
+    parser.add_argument("--input")
     parser.add_argument("--wait", type=float, default=600.0)
     parser.add_argument("--max-hold", type=float, default=1200.0)
     parser.add_argument(
@@ -118,6 +188,16 @@ def main() -> int:
                 )
                 return 3
             time.sleep(POLL_S)
+
+    if args.input:
+        problem = prepare_input(args.input)
+        if problem:
+            print(
+                f"coreview-input-lock: refusing {args.agent}'s input: {problem}",
+                file=sys.stderr,
+            )
+            os.close(fd)
+            return 2
 
     # Who holds it, for a person inspecting the file. Nothing reads it back.
     os.ftruncate(fd, 0)

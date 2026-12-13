@@ -61,7 +61,9 @@ stamp, with the stamps at <dir>/<reviewer>.<run>.time and the output at
 <dir>/<reviewer>.<run>.out. Each reviewer's tail is byte-for-byte the
 exact-match allow-rule its playbook documents (a test holds them together).
 agy and grok copy the input to their fixed path under coreview-input-lock.py,
-whose exit 3 skips the reviewer.
+whose exit 3 skips the reviewer. The lock is given that path (--input) and,
+once held, makes it a regular file outside any checkout before the line's `>`
+writes it, so a symlink planted there after rendering is never followed.
 
 `<NEUTRAL>` and the fixed `<INPUT>` are the operator's: an explicit flag wins,
 then the value the operator's own allow-rules in ~/.claude/settings.json name
@@ -315,6 +317,13 @@ def ends_line(part: bytes) -> bytes:
     return part if not part or part.endswith(b"\n") else part + b"\n"
 
 
+def assemble(rubric: bytes, parts: Sequence[bytes], diff: bytes) -> bytes:
+    """A review input: the rubric, then each part (conventions, then any
+    requests), each ending a line, then the diff. The repo-access trial
+    assembles its inputs here too, so both cut the parts at the same place."""
+    return b"".join(ends_line(b) for b in [rubric, *parts]) + diff
+
+
 def write_whole(path: str, data: bytes) -> None:
     tmp = f"{path}.tmp.{os.getpid()}"
     with open(tmp, "wb") as fh:
@@ -350,24 +359,33 @@ def cmd_input(args: argparse.Namespace) -> int:
     requests = parse_requests(args.requests)
     out_dir = args.dir or default_dir()
     base_in = os.path.join(out_dir, f"co-review-input.{args.run}")
+    written: List[str] = []
     try:
         os.makedirs(out_dir, exist_ok=True)
         for stale in [base_in] + [f"{base_in}.{r}" for r in requests]:
-            if os.path.exists(stale):
+            if os.path.lexists(stale):
                 os.remove(stale)
-        return build_input(args, out_dir, base_in, requests)
+        return build_input(args, out_dir, base_in, requests, written)
     except (OSError, ValueError) as exc:
         # Unreadable files, undecodable output and a malformed report are all
-        # "could not read" (exit 4), never a traceback.
+        # "could not read" (exit 4), never a traceback. Only the inputs this
+        # call wrote are taken back, and a failure to remove one is a warning,
+        # so it can neither mask exit 4 nor touch anything else.
         warn(str(exc))
-        for partial in [base_in] + [f"{base_in}.{r}" for r in requests]:
-            if os.path.exists(partial):
+        for partial in written:
+            try:
                 os.remove(partial)
+            except OSError as err:
+                warn(f"could not remove partial input {partial}: {err}")
         return EXIT_READ
 
 
 def build_input(
-    args: argparse.Namespace, out_dir: str, base_in: str, requests: Dict[str, bytes]
+    args: argparse.Namespace,
+    out_dir: str,
+    base_in: str,
+    requests: Dict[str, bytes],
+    written: List[str],
 ) -> int:
     if args.reviewer_diff:
         # A reviewer diff already written (the repo-access trial's one
@@ -375,7 +393,7 @@ def build_input(
         rdiff = args.reviewer_diff
         if os.path.getsize(rdiff) == 0:
             return EXIT_EMPTY
-        return write_inputs(args, base_in, requests, rdiff, None, {})
+        return write_inputs(args, base_in, requests, rdiff, None, {}, written)
 
     raw_path = os.path.join(out_dir, f"co-review-diff.{args.run}.raw")
     rdiff = os.path.join(out_dir, f"co-review-diff.{args.run}.reviewer")
@@ -395,7 +413,7 @@ def build_input(
     if args.root:
         argv += ["--root", args.root]
     for u in untracked:
-        argv += ["--untracked", u]
+        argv.append(f"--untracked={u}")
     p = run_cmd(argv, input=raw)
     sys.stderr.write(p.stderr.decode(errors="replace"))
     if p.returncode == EXIT_EMPTY:
@@ -405,7 +423,9 @@ def build_input(
     report = json.loads(p.stdout.decode())
     if not isinstance(report, dict):
         raise ValueError("coreview-reviewer-diff.py printed no report object")
-    return write_inputs(args, base_in, requests, rdiff, args.raw or raw_path, report)
+    return write_inputs(
+        args, base_in, requests, rdiff, args.raw or raw_path, report, written
+    )
 
 
 def write_inputs(
@@ -415,15 +435,18 @@ def write_inputs(
     rdiff: str,
     raw: Optional[str],
     report: Dict[str, Any],
+    written: List[str],
 ) -> int:
     conv, conv_bytes = conventions()
-    head = b"".join(ends_line(b) for b in [RUBRIC.read_bytes(), *conv_bytes])
+    rubric = RUBRIC.read_bytes()
     diff = Path(rdiff).read_bytes()
-    write_whole(base_in, head + diff)
+    write_whole(base_in, assemble(rubric, conv_bytes, diff))
+    written.append(base_in)
     inputs = {}
     for name, text in requests.items():
         inputs[name] = f"{base_in}.{name}"
-        write_whole(inputs[name], head + ends_line(text) + diff)
+        write_whole(inputs[name], assemble(rubric, [*conv_bytes, text], diff))
+        written.append(inputs[name])
 
     print(
         json.dumps(
@@ -631,8 +654,10 @@ def resolve_pair(
         d = flag_path(flag_dir, "--neutral") if flag_dir else os.path.dirname(inp)
     elif flag_dir:
         d = flag_path(flag_dir, "--neutral")
-        same = [p for p in pairs if canon(p[0]) == canon(d)]
-        inp = spell(same[0][1], "<INPUT>") if same else f"{d}/co-review-input.grok"
+        fallback = f"{d}/co-review-input.grok"
+        same = [(p[1],) for p in pairs if canon(p[0]) == canon(d)]
+        picked_in = choose(same, (fallback,), "<INPUT> in --neutral")
+        inp = spell(picked_in[0], "<INPUT>") if picked_in else fallback
     else:
         default_in = DEFAULT_FIXED_INPUT[reviewer]
         default = (os.path.dirname(default_in), default_in)
@@ -708,7 +733,7 @@ def chain(
         else []
     )
     lock_tail = f" --wait {args.lock_wait:g}" if args.lock_wait is not None else ""
-    lock = f"python3 {q(str(LOCK))} {reviewer}{lock_tail}"
+    lock_head = f"python3 {q(str(LOCK))} {reviewer}{lock_tail}"
 
     if reviewer == "codex":
         n = resolve_neutral("codex", args, matches)
@@ -718,6 +743,7 @@ def chain(
         )
     if reviewer == "agy":
         d, fixed = resolve_pair("agy", args, matches)
+        lock = f"{lock_head} --input {q(fixed)}"
         pointer = AGY_POINTER.replace("<INPUT>", fixed)
         return (
             f"{lock} && cat {q(inp)} > {q(fixed)} && "
@@ -734,6 +760,7 @@ def chain(
         )
     # grok
     n, fixed = resolve_pair("grok", args, matches)
+    lock = f"{lock_head} --input {q(fixed)}"
     return (
         f"mkdir -p {q(n)} && {lock} && cat {q(inp)} > {q(fixed)} && [ -s {q(fixed)} ] && "
         f"grok --cwd {q(n)} --sandbox strict --permission-mode auto --tools read_file "

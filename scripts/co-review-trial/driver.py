@@ -39,6 +39,7 @@ Under T/runs/<run_id>/ (T is co-review-trial.py's state root), 0700:
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -49,6 +50,16 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Pattern, Tuple
+
+# The ordinary input is assembled by coreview-dispatch.py; the trial uses the
+# same function so its parts end where the ordinary input's do (#1908).
+_DISPATCH_SPEC = importlib.util.spec_from_file_location(
+    "coreview_dispatch_for_driver",
+    Path(__file__).resolve().parents[1] / "coreview-dispatch.py",
+)
+assert _DISPATCH_SPEC is not None and _DISPATCH_SPEC.loader is not None
+_DISPATCH = importlib.util.module_from_spec(_DISPATCH_SPEC)
+_DISPATCH_SPEC.loader.exec_module(_DISPATCH)
 
 GRACE_S = 60
 POLL_S = 1.0
@@ -522,10 +533,11 @@ def _start_one(
     try:
         write_atomic(pair_file, (json.dumps(line) + "\n").encode())
         write_atomic(stamps, f"{int(env.now())}\n".encode())
-        data = env.review_prompt.read_bytes()
-        for part in input_parts:
-            data += part.read_bytes()
-        data += reviewer_diff.read_bytes()
+        data = _DISPATCH.assemble(
+            env.review_prompt.read_bytes(),
+            [part.read_bytes() for part in input_parts],
+            reviewer_diff.read_bytes(),
+        )
         write_atomic(input_file, data)
     except OSError as exc:
         e.update(stage="input", reason=f"input: {exc}")
