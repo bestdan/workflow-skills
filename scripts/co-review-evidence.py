@@ -21,6 +21,13 @@ Exit 0 prints the record as one JSON line. Exit 3 means there is no record for
 that head: no stamp, a stamp without a record, or a record for another head.
 Exit 1 is a `gh` failure or a record that does not parse or validate; a lander
 must treat it as no evidence too. A usage error exits 2.
+
+Roll up a review without reading or writing its stamp:
+  python3 scripts/co-review-evidence.py roll-up --stage {9,11} [--post]
+
+Stdin holds an array of objects with decoration and disposition. Stage 9
+counts unresolved findings after planned fixes. Stage 11 counts only the
+final comments. The JSON result includes a proposed event when using --post.
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from typing import Optional
 
 _SPEC = importlib.util.spec_from_file_location(
     "co_review_stamp", Path(__file__).resolve().parent / "co-review-stamp.py"
@@ -39,6 +47,45 @@ stamp = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(stamp)
 
 ABSENT = 3
+
+
+def roll_up(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="co-review-evidence.py roll-up",
+        description="Roll up a JSON array of findings from stdin.",
+    )
+    parser.add_argument("--stage", choices=("9", "11"), required=True)
+    parser.add_argument("--post", action="store_true")
+    args = parser.parse_args(argv)
+    dispositions = ("fixed", "deferred", "posted", "dropped")
+    included = ("deferred", "posted") if args.stage == "9" else ("posted",)
+    decorations = ("blocking", "non-blocking", "if-minor")
+    try:
+        findings = json.load(sys.stdin)
+        if not isinstance(findings, list):
+            raise ValueError("expected an array of findings")
+        remaining = []
+        for index, finding in enumerate(findings, start=1):
+            if not isinstance(finding, dict):
+                raise ValueError(f"finding {index}: expected an object")
+            disposition = finding.get("disposition")
+            decoration = finding.get("decoration")
+            if disposition not in dispositions or decoration not in decorations:
+                raise ValueError(f"finding {index}: invalid disposition or decoration")
+            if disposition in included:
+                remaining.append(decoration)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+
+    blocking = "blocking" in remaining
+    verdict = "pass with suggestions" if remaining else "pass"
+    if blocking:
+        verdict = "blocking"
+    result = {"verdict": verdict}
+    if args.post:
+        result["event"] = "REQUEST_CHANGES" if blocking else "APPROVE"
+    print(json.dumps(result, sort_keys=True))
+    return 0
 
 
 def trusted_logins(repo):
@@ -72,7 +119,11 @@ def read_evidence(repo, pr, head):
     return None
 
 
-def main(argv=None):
+def main(argv: Optional[list[str]] = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv[:1] == ["roll-up"]:
+        return roll_up(argv[1:])
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--repo", required=True, help="owner/name")
     p.add_argument("--pr", required=True, type=int)
