@@ -1712,6 +1712,19 @@ class DefaultMatcher(unittest.TestCase):
             backend({"a": [], "b": []}, 60.0)
         self.assertEqual(len(self.kills), 1)
 
+    def test_a_cancel_pending_as_the_leader_exits_still_sweeps_the_group(self):
+        """The leader has exited by the first poll, so the loop never checks
+        for a cancel; the check after it still kills the group."""
+        backend = self.backend(
+            self.digest,
+            self.spawner(json.dumps({"result": "x"}), polls=0),
+            cancelled=lambda: "cancelled (SIGHUP)",
+        )
+        with self.assertRaises(grade.MatcherCancelled) as cm:
+            backend({"a": [], "b": []}, 60.0)
+        self.assertEqual(cm.exception.reason, "cancelled (SIGHUP)")
+        self.assertEqual(len(self.kills), 1)
+
     def test_a_setup_failure_before_any_spawn_reports_zero_usage(self):
         real_open = Path.open
 

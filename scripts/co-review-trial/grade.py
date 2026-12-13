@@ -760,10 +760,12 @@ def default_matcher_backend(
 ) -> MatcherBackend:
     """The real matcher: `claude -p` with the frozen prompt, refused before
     any spawn when the prompt's digest is not the protocol's. The call runs
-    in its own session, its stdin and stdout files in a per-call temp cwd,
-    and is polled: at its timeout it is killed (MatcherTimeout), and when
-    `cancelled()` names a reason it is killed and MatcherCancelled carries
-    that reason. `on_usage` gets each call's envelope_usage() once: zero when
+    in its own session, its stdin, stdout and stderr files in a per-call temp
+    cwd, and is polled: at its timeout it is killed (MatcherTimeout), and when
+    `cancelled()` names a reason, even one that arrives as the call exits, it
+    is killed and MatcherCancelled carries that reason. A call that exits on
+    its own with no cancel pending is trusted to leave no process behind: it
+    runs with no tools and no MCP servers, so its group is not swept. `on_usage` gets each call's envelope_usage() once: zero when
     nothing was spawned, None when its usage is unknown (a killed call)."""
 
     def backend(input_obj: Dict[str, Any], timeout_s: float) -> str:
@@ -843,6 +845,11 @@ def default_matcher_backend(
                     if clock() >= end:
                         raise MatcherTimeout()
                     sleep(poll_s)
+                # A cancel that arrived as the leader exited still sweeps
+                # the group; a late deadline does not discard an answer.
+                why = cancelled()
+                if why:
+                    raise MatcherCancelled(why)
             except BaseException:
                 # Even when the leader has just exited: a child it left
                 # behind still holds the group.
