@@ -43,7 +43,9 @@ noted in launch.json's `errors` and never fails the child or its sibling.
    `diff.done` and never on the repo child.
 6. At exit, in a `finally`: any child still open is killed and ended
    `abandoned`, every export is released, every workspace is removed, and the
-   outbox flush is started (`flush --detach`).
+   outbox flush is started (`flush --detach`). launch.json is written `done`
+   before the flush starts, so a caller never waits on it, and written again
+   when the flush fails, so its `errors` name the failure.
 
 ## The run dir
 
@@ -83,6 +85,24 @@ in a child's argv, cwd or environment names its sibling's workspace. This
 stops a child from finding its sibling's input by path, not a same-user
 process that learns the path another way (/proc/<pid>/cmdline): the
 reviewers' own file-tool confinement is that boundary.
+
+The same holds for the repo child's export. The exports root is 0700, not
+0300: `co-review-trial-verify.py` lists it to find leftover trees, and the
+grader's exports share it. So the diff child, a process of the same user,
+could list the root and read the repo child's export, whose id is not secret.
+Nothing in the diff child's argv, cwd or environment names the exports root,
+and its reviewer cannot browse for it: codex's diff arm has no file tool at
+all (shell off and no reader, #1756), and agy's is given only its input
+directory through `--add-dir` (arms.py). That confinement is the boundary,
+accepted here as it is for the workspaces (#1793).
+
+## Preconditions
+
+run_pair() takes the pair as `launch` checked it (co-review-trial.py
+load_pair): both children `reserved`, a slot order over both, and a readable
+deadline for each. A deadline it cannot read raises SetupError before any
+child is set up and before launch.json is written; a deadline already past
+is not an error, and ends that child `timed-out`.
 
 ## Timings
 
@@ -287,8 +307,7 @@ class SnapshotExporter:
             while proc.poll() is None:
                 why = stop()
                 if why:
-                    proc.terminate()
-                    proc.wait()
+                    stop_export(proc)
                     raise SetupError(f"export {why}")
                 time.sleep(POLL_S)
             out.seek(0)
@@ -310,6 +329,19 @@ class SnapshotExporter:
 
 
 # --- helpers -----------------------------------------------------------------
+
+
+def stop_export(proc: subprocess.Popen) -> None:
+    """SIGTERM an export build, so the snapshot cleans up its partial tree;
+    SIGKILL it if it has not exited within KILL_GRACE_S. A build that ignores
+    SIGTERM must not hold the launcher past the child's deadline; `reclaim`
+    removes what a killed build leaves."""
+    proc.terminate()
+    try:
+        proc.wait(timeout=KILL_GRACE_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
 
 
 def parse_deadline(text: Any) -> float:
@@ -748,7 +780,10 @@ class _Run:
             try:
                 self.flush()
             except Exception as exc:
+                # launch.json was written above; write it again so the
+                # failure reaches the file, not only this process's memory.
                 self.note(f"flush: {exc}")
+                self.write_state("done")
         return {c: self.done_record(ch) for c, ch in self.children.items()}
 
 

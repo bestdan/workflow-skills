@@ -10,8 +10,10 @@ are recorders, and the one subprocess run of `launch` has no store remote.
 """
 
 import argparse
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import signal
@@ -417,6 +419,50 @@ class Barrier(LaunchCase):
         self.assertLess(t["ended_at"] - t["started_at"], 3.0)
 
 
+class Hardening(LaunchCase):
+    def test_a_failed_flush_is_written_to_launch_json(self):
+        def broken_flush():
+            raise RuntimeError("store unreachable")
+
+        launcher.run_pair(
+            make_pair(),
+            self.run_dir,
+            {"diff": self.builder("fast"), "repo": self.builder("fast")},
+            self.queue,
+            broken_flush,
+            self.workspaces,
+            kill_grace=0.5,
+        )
+        state = json.loads((self.run_dir / "launch.json").read_text())
+        self.assertEqual(state["status"], "done")
+        self.assertIn("flush: store unreachable", state["errors"])
+
+    def test_an_export_that_ignores_sigterm_is_killed(self):
+        pidfile = self.tmp / "export.pid"
+        snapshot = self.tmp / "stubborn-snapshot.py"
+        snapshot.write_text(
+            textwrap.dedent(
+                f"""\
+                import os, signal, time
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                with open({str(pidfile)!r}, "w") as fh:
+                    fh.write(str(os.getpid()))
+                time.sleep(300)
+                """
+            )
+        )
+        stop = lambda: "deadline passed" if pidfile.exists() else None  # noqa: E731
+        with (
+            mock.patch.object(launcher, "SNAPSHOT", snapshot),
+            mock.patch.object(launcher, "KILL_GRACE_S", 0.2),
+        ):
+            began = time.time()
+            with self.assertRaisesRegex(launcher.SetupError, "export deadline passed"):
+                launcher.SnapshotExporter("cap", 1800).build(os.getpid(), stop)
+        self.assertLess(time.time() - began, 20)
+        self.assertFalse(pid_alive(int(pidfile.read_text())))
+
+
 class Detach(LaunchCase):
     def test_diff_done_appears_before_the_slow_repo_child_finishes(self):
         result = {}
@@ -527,6 +573,35 @@ class Cancel(LaunchCase):
         self.assertEqual({c for c, d in lines if d == "abandoned"}, {"diff", "repo"})
         for pid in (int(p) for p in self.pids.read_text().split()):
             self.assertFalse(pid_alive(pid), pid)
+        self.assertEqual(self.exports_left(), [])
+        os.chmod(self.workspaces, 0o700)
+        self.assertEqual(list(self.workspaces.iterdir()), [])
+
+    def test_a_cancel_during_setup_launches_nothing(self):
+        called = []
+
+        def cancelling(ctx):
+            # The handler run_pair installed marks the run cancelled.
+            os.kill(os.getpid(), signal.SIGTERM)
+            return self.builder("fast")(ctx)
+
+        def repo(ctx):
+            called.append("repo")
+            return self.builder("fast")(ctx)
+
+        result = self.run_pair(
+            make_pair(), {"diff": cancelling, "repo": repo}, exporter=self.exporter()
+        )
+        self.assertEqual(
+            {c: r["disposition"] for c, r in result.items()},
+            {"diff": "abandoned", "repo": "abandoned"},
+        )
+        self.assertEqual(called, [])
+        self.assertFalse([u for u in self.updates if u[1] == "launched"])
+        for c in ("diff", "repo"):
+            self.assertNotIn("slot", self.done(c))
+            self.assertFalse((self.run_dir / f"{c}.out").exists(), c)
+        self.assertEqual(self.flushes, 1)
         self.assertEqual(self.exports_left(), [])
         os.chmod(self.workspaces, 0o700)
         self.assertEqual(list(self.workspaces.iterdir()), [])
@@ -696,6 +771,56 @@ class LaunchCli(LaunchCase):
             args = self.launch_args(pair, run_dir)
             with self.assertRaisesRegex(trial.TrialError, message):
                 trial.cmd_launch(args)
+
+    def test_refuses_a_pair_that_has_already_launched(self):
+        trial.ARM_BUILDERS["codex"] = {
+            "diff": lambda ctx: None,
+            "repo": lambda ctx: None,
+        }
+        for i, disposition in enumerate(("launched", "ran", None)):
+            pair = make_pair()
+            if disposition is None:
+                del pair["children"]["repo"]["disposition"]
+            else:
+                pair["children"]["repo"]["disposition"] = disposition
+            run_dir = self.tmp / f"again-{i}"
+            with self.subTest(disposition=disposition):
+                with self.assertRaisesRegex(trial.TrialError, "already launched"):
+                    trial.cmd_launch(self.launch_args(pair, run_dir))
+                self.assertFalse(run_dir.exists())
+
+    def test_a_failed_fork_refuses_instead_of_running_inline(self):
+        trial.ARM_BUILDERS["codex"] = {
+            "diff": lambda ctx: None,
+            "repo": lambda ctx: None,
+        }
+        args = self.launch_args(make_pair(), self.tmp / "fork")
+        with (
+            mock.patch.object(trial, "detach", return_value="inline"),
+            mock.patch.object(
+                trial.launcher, "run_pair", side_effect=AssertionError("ran inline")
+            ),
+        ):
+            with self.assertRaisesRegex(trial.TrialError, "fork failed"):
+                trial.cmd_launch(args)
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = trial.main(
+                    [
+                        "launch",
+                        "--pair",
+                        str(args.pair),
+                        "--capture",
+                        args.capture,
+                        "--input",
+                        str(args.input),
+                        "--run-dir",
+                        str(args.run_dir),
+                    ]
+                )
+            self.assertEqual(code, 2)
 
     def test_an_unusable_workspace_root_fails_before_detaching(self):
         trial.ARM_BUILDERS["codex"] = {
