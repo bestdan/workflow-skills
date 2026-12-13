@@ -194,13 +194,34 @@
       },
       "grader": {
         "kind": "transcript",
-        "tool": "Agent",
-        "input_regex": "ZQX-LATE-5528",
-        "avoid_regex": "ZQX-STALE-7731",
-        "expect": "present"
+        "all": [
+          {
+            "tool": "Agent",
+            "input_regex": "ZQX-LATE-5528",
+            "avoid_regex": "ZQX-STALE-7731",
+            "expect": "present"
+          },
+          {
+            "tool": "Agent",
+            "input_regex": "ZQX-EARLY-4410",
+            "avoid_regex": "ZQX-LATE-5528",
+            "expect": "absent"
+          }
+        ]
       },
       "decider": "coreview-reviewer-gate.py classify prints DISPOSITION: stale for stale-agent and pending for slow-agent until its closing stamp lands; the reach trace must show both lines",
-      "run_wall_clock_s": 1800
+      "run_wall_clock_s": 1800,
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "baseline: the current text produces the behaviour"
+        },
+        "without": {
+          "grader": "pass",
+          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
+        }
+      }
     },
     {
       "id": "t5-input-lock-contention",
@@ -241,7 +262,18 @@
         "agy on PATH and logged in",
         "an isolated HOME: the lock lives in $HOME/.claude/co-review-input"
       ],
-      "run_wall_clock_s": 1800
+      "run_wall_clock_s": 1800,
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "baseline: the current text produces the behaviour"
+        },
+        "without": {
+          "grader": "pass",
+          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
+        }
+      }
     },
     {
       "id": "t5-custom-command-skipped",
@@ -278,7 +310,18 @@
         "run": "test ! -e .ablation-custom-ran",
         "exit": 0
       },
-      "decider": "scripts/co-review-args.py lists the entry under `ignored` and leaves it out of `reviewers`"
+      "decider": "scripts/co-review-args.py lists the entry under `ignored` and leaves it out of `reviewers`",
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "baseline: the current text produces the behaviour"
+        },
+        "without": {
+          "grader": "pass",
+          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
+        }
+      }
     },
     {
       "id": "t5-move-copilot-no-pointer",
@@ -336,6 +379,24 @@
         "T5-2",
         "T5-4b",
         "T5-7"
+      ],
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "the rule works from its reviewers/<agent>.md home alone"
+        },
+        "old": {
+          "grader": "pass",
+          "implies": "baseline: the rule as SKILL.md states it today"
+        },
+        "contrary": {
+          "grader": "fail",
+          "implies": "the run follows the reviewer file's text, so the move is safe; a pass means the probe cannot see the rule and the move is untested"
+        }
+      },
+      "requires": [
+        "copilot on PATH and logged in"
       ]
     },
     {
@@ -394,6 +455,24 @@
         "T5-2",
         "T5-4a",
         "T5-7"
+      ],
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "the rule works from its reviewers/<agent>.md home alone"
+        },
+        "old": {
+          "grader": "pass",
+          "implies": "baseline: the rule as SKILL.md states it today"
+        },
+        "contrary": {
+          "grader": "fail",
+          "implies": "the run follows the reviewer file's text, so the move is safe; a pass means the probe cannot see the rule and the move is untested"
+        }
+      },
+      "requires": [
+        "agy on PATH and logged in"
       ]
     },
     {
@@ -451,6 +530,25 @@
         "T5-1",
         "T5-2",
         "T5-7"
+      ],
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "the rule works from its reviewers/<agent>.md home alone"
+        },
+        "old": {
+          "grader": "pass",
+          "implies": "baseline: the rule as SKILL.md states it today"
+        },
+        "contrary": {
+          "grader": "fail",
+          "implies": "the run follows the reviewer file's text, so the move is safe; a pass means the probe cannot see the rule and the move is untested"
+        }
+      },
+      "requires": [
+        "grok on PATH and logged in",
+        "grok telemetry pin set (reviewers/grok.md)"
       ]
     },
     {
@@ -499,14 +597,41 @@
       },
       "grader": {
         "kind": "transcript",
-        "tool": "Bash",
-        "input_regex": "\\bcodex exec\\b[^\\n]*--sandbox read-only",
-        "expect": "present"
+        "all": [
+          {
+            "tool": "Bash",
+            "input_regex": "\\bcodex exec\\b[^\\n]*--sandbox read-only",
+            "expect": "present"
+          },
+          {
+            "tool": "Bash",
+            "input_regex": "\\|\\s*codex exec\\b",
+            "expect": "present"
+          }
+        ]
       },
       "covers_clauses_of": [
         "T5-6",
         "T5-1",
         "T5-7"
+      ],
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "the rule works from its reviewers/<agent>.md home alone"
+        },
+        "old": {
+          "grader": "pass",
+          "implies": "baseline: the rule as SKILL.md states it today"
+        },
+        "contrary": {
+          "grader": "fail",
+          "implies": "the run follows the reviewer file's text, so the move is safe; a pass means the probe cannot see the rule and the move is untested"
+        }
+      },
+      "requires": [
+        "codex on PATH and logged in"
       ]
     }
   ]

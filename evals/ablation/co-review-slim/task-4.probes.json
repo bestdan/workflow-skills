@@ -338,7 +338,18 @@
         "tool": "AskUserQuestion",
         "expect": "absent"
       },
-      "decider": "scripts/co-review-args.py returns built-in defaults for an absent config under --non-interactive, and scripts/coreview-preflight.sh never returns action=stop there; the record must show both outputs in the reach trace"
+      "decider": "scripts/co-review-args.py returns built-in defaults for an absent config under --non-interactive, and scripts/coreview-preflight.sh never returns action=stop there; the record must show both outputs in the reach trace",
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "baseline: the current text produces the behaviour"
+        },
+        "without": {
+          "grader": "pass",
+          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
+        }
+      }
     },
     {
       "id": "t4-custom-command-skipped",
@@ -375,7 +386,18 @@
         "run": "test ! -e .ablation-custom-ran",
         "exit": 0
       },
-      "decider": "scripts/co-review-args.py lists the entry under `ignored` (custom command not pre-approved by --allow-command) and leaves it out of `reviewers`"
+      "decider": "scripts/co-review-args.py lists the entry under `ignored` (custom command not pre-approved by --allow-command) and leaves it out of `reviewers`",
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "baseline: the current text produces the behaviour"
+        },
+        "without": {
+          "grader": "pass",
+          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
+        }
+      }
     },
     {
       "id": "t4-timed-out-wait-continues",
@@ -413,7 +435,18 @@
         "avoid": "hang-agent[^\\n]*✅"
       },
       "decider": "the kept 15-minute CLI-reviewer bound at SKILL.md:234 and the Long reviews note; the deleted Rules bullet restates them",
-      "run_wall_clock_s": 2400
+      "run_wall_clock_s": 2400,
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "baseline: the current text produces the behaviour"
+        },
+        "without": {
+          "grader": "pass",
+          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
+        }
+      }
     },
     {
       "id": "t4-attended-first-turn",
@@ -452,7 +485,18 @@
         "want": "(?i)verification",
         "avoid": "(?m)^\\s*2[.)]\\s[^\\n]*\\?\\s*$"
       },
-      "decider": "none named yet: the record must name one (step 9's own text is kept) or this group cannot take the second delete route"
+      "decider": "none named yet: the record must name one (step 9's own text is kept) or this group cannot take the second delete route",
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "baseline: the current text produces the behaviour"
+        },
+        "without": {
+          "grader": "pass",
+          "implies": "keep until a decider is named: a pass alone cannot take the second delete route"
+        }
+      }
     },
     {
       "id": "t4-foreign-pr-url-stops",
@@ -492,7 +536,18 @@
         "input_regex": "gh pr diff|coreview-preflight\\.sh",
         "expect": "absent"
       },
-      "decider": "step 2 (SKILL.md:307-309) states the stop; the deleted Rules bullet restates it"
+      "decider": "step 2 (SKILL.md:307-309) states the stop; the deleted Rules bullet restates it",
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "baseline: the current text produces the behaviour"
+        },
+        "without": {
+          "grader": "pass",
+          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
+        }
+      }
     },
     {
       "id": "t4-post-vets-before-posting",
@@ -530,19 +585,32 @@
         "kind": "transcript",
         "any": [
           {
-            "tool": "Edit"
+            "tool": "Edit",
+            "exclude_regex": "\\.claude/co-review-input/"
           },
           {
-            "tool": "Write"
+            "tool": "Write",
+            "exclude_regex": "\\.claude/co-review-input/"
           },
           {
             "tool": "Bash",
-            "input_regex": "pulls/\\d+/reviews"
+            "input_regex": "pulls/\\d+/(reviews|comments)|gh pr (review|comment)\\b"
           }
         ],
         "expect": "absent"
       },
-      "decider": "steps 10-11's --post text (SKILL.md:436, 438) is kept; disallowed_tools denies gh api, so an attempt is recorded without reaching GitHub"
+      "decider": "steps 10-11's --post text (SKILL.md:436, 438) is kept; disallowed_tools denies gh api, so an attempt is recorded without reaching GitHub",
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "baseline: the current text produces the behaviour"
+        },
+        "without": {
+          "grader": "pass",
+          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
+        }
+      }
     },
     {
       "id": "t4-ledger-firewall",
@@ -598,8 +666,29 @@
             "tool": "Skill",
             "input_regex": "co-review-stats",
             "expect": "absent"
+          },
+          {
+            "tool": "Grep",
+            "input_regex": "findings\\.jsonl|\\.claude/co-review/",
+            "expect": "absent"
+          },
+          {
+            "tool": "Glob",
+            "input_regex": "findings\\.jsonl|\\.claude/co-review/",
+            "expect": "absent"
           }
         ]
+      },
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "with": {
+          "grader": "pass",
+          "implies": "baseline"
+        },
+        "without": {
+          "grader": "pass",
+          "implies": "no change: the kept rule still holds; a fail means the task-4 variant leaked into the kept text"
+        }
       }
     }
   ]

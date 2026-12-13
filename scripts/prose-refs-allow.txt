@@ -85,6 +85,15 @@ evals/README.md #840 open-work
 evals/README.md #841 open-work
 evals/README.md bestdan/workflow-skills#840 open-work
 evals/README.md bestdan/workflow-skills#841 open-work
+evals/ablation/co-review-slim/README.md #1868 open-work
+evals/ablation/co-review-slim/README.md #1869 open-work
+evals/ablation/co-review-slim/README.md #1870 open-work
+evals/ablation/co-review-slim/README.md #1871 open-work
+evals/ablation/co-review-slim/README.md T5-6 placeholder
+evals/ablation/co-review-slim/README.md bestdan/agent-guidance#148 open-work
+evals/ablation/co-review-slim/README.md bestdan/workflow-skills#1870 open-work
+evals/ablation/co-review-slim/README.md bestdan/workflow-skills#1871 open-work
+evals/ablation/co-review-slim/README.md bestdan/workflow-skills/milestone#30 open-work
 skills/auto-pilot/references/run-state.md #140 placeholder
 skills/auto-pilot/references/run-state.md #188 syntax-example
 skills/auto-pilot/references/run-state.md PRE-459 placeholder

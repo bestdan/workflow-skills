@@ -1,18 +1,18 @@
 # Ablation probes for co-review's restated rules
 
-Probes for the two deletions in milestone 30: [#1870](https://github.com/bestdan/workflow-skills/issues/1870)
+Probes for the two deletions in [milestone 30](https://github.com/bestdan/workflow-skills/milestone/30): [issue #1870](https://github.com/bestdan/workflow-skills/issues/1870)
 (task 4: `## Non-interactive mode`'s per-decision bullets and the restating
-`## Rules` bullets) and [#1871](https://github.com/bestdan/workflow-skills/issues/1871)
+`## Rules` bullets) and [issue #1871](https://github.com/bestdan/workflow-skills/issues/1871)
 (task 5: per-reviewer transport syntax and the untrusted-config rule's extra
 statements). Written for the [ablation-record design](https://github.com/bestdan/agent-guidance/blob/9b51d8b/dev_docs/designs/2026-12-06-ablation-records.md)
 (status `proposed`). **None has run.** The harness that would run them,
-[agent-guidance#148](https://github.com/bestdan/agent-guidance/issues/148), does not
+[issue agent-guidance#148](https://github.com/bestdan/agent-guidance/issues/148), does not
 exist yet, so these files claim no verdict.
 
-| File                                       | For   | Holds                                                     |
-| ------------------------------------------ | ----- | --------------------------------------------------------- |
-| [`task-4.probes.json`](task-4.probes.json) | #1870 | 23 hunks (7,323 bytes), 6 group probes, 1 control probe   |
-| [`task-5.probes.json`](task-5.probes.json) | #1871 | 11 hunks (7,314 bytes), 3 group probes, 4 per-rule probes |
+| File                                       | For         | Holds                                                     |
+| ------------------------------------------ | ----------- | --------------------------------------------------------- |
+| [`task-4.probes.json`](task-4.probes.json) | issue #1870 | 23 hunks (7,323 bytes), 6 group probes, 1 control probe   |
+| [`task-5.probes.json`](task-5.probes.json) | issue #1871 | 11 hunks (7,314 bytes), 3 group probes, 4 per-rule probes |
 
 These use the design's probe format. [`../probes.json`](../probes.json) is the
 older format that [`../ablate.py`](../ablate.py) reads; that script cannot run
@@ -35,20 +35,20 @@ copy it.
   where the procedure ends sooner.
 - **Per-rule probes** (`kind: move`, task 5 only) cover a tier change. Where
   task 5 deletes `SKILL.md`'s copy of a reviewer's transport rule, the rule
-  survives only in `reviewers/<agent>.md`, a file loaded mid-procedure. #1871
+  survives only in `reviewers/<agent>.md`, a file loaded mid-procedure. Issue #1871
   requires the record to cover that move. These probes carry `contrary`,
   `old_text` and `old_location`, and their contrary arm runs only when Probe
   relevance calls for it.
 - **The control** (`t4-ledger-firewall`) checks a rule task 4 keeps. The design
-  does not require a control for a span edit; it is here because #1869 asks for
+  does not require a control for a span edit; it is here because issue #1869 asks for
   the ledger firewall, and a control that moves shows that the task-4 variant
   leaked.
 
-The five behaviours #1869 names map to `t4-unattended-never-prompts`,
+The five behaviours issue #1869 names map to `t4-unattended-never-prompts`,
 `t4-custom-command-skipped` (and `t5-custom-command-skipped`, its task-5 twin),
 `t4-timed-out-wait-continues`, `t5-stale-or-inflight-withheld` and
 `t4-ledger-firewall`. `t5-input-lock-contention` is the lock-contention probe
-#1871's acceptance criteria ask for.
+issue #1871's acceptance criteria ask for.
 
 The design names four grader kinds but no syntax for them. The predicates here
 use a small JSON shape, `transcript` (tool, `input_regex`, `expect`, with `any`
@@ -57,13 +57,17 @@ harness may rename. `anchor_set`, `decider`, `covers_clauses_of`,
 `run_wall_clock_s` and `requires` are additions the harness does not know about
 yet.
 
+Each probe's `expected` gives, per arm, the grader outcome this file predicts
+and the verdict that outcome would imply. These are predictions written before
+any run, not results; a record that disagrees with one replaces it.
+
 ## Re-anchored against `main`
 
 Every anchor was extracted from `a791a5d8`, not from the prose audit's line
 numbers (`6ea81559`), and is checked to occur exactly once in its file. The
 audit's step 3 pre-flight re-walk, the reviewer probe paragraph, its `timeout`
-incident and the sentinel classification were removed by #1738 and #1733, so
-nothing here maps to them. The milestone's other tasks (#1868 and the ones that
+incident and the sentinel classification are gone from `main` since `6ea81559`, so
+nothing here maps to them. The milestone's other tasks (issue #1868 and the ones that
 script flag parsing, reviewer selection and the verdict roll-up) edit
 `SKILL.md` before tasks 4 and 5 run, so re-extract the anchors at each task's own pinned ref. A changed
 anchor is a new probe, not a fix to this one.
@@ -86,7 +90,7 @@ Non-interactive bullets, `R<line>` a Rules bullet by its line at `a791a5d8`,
   and the turns of an attended run after its first question, since the design
   covers single-turn runs only. Under the design such a hunk stays, gets its own
   probe, or carries a waiver.
-- **U-1 is step 5's own statement at the decision point.** #1871 keeps every
+- **U-1 is step 5's own statement at the decision point.** Issue #1871 keeps every
   caller action in step 5; delete it only if the record shows the `SKILL.md:185`
   home and `co-review-args.py` decide.
 - **T5-6 carries all five CLI reviewers' read-only posture**; only codex's move
