@@ -101,8 +101,8 @@ accepted here as it is for the workspaces (#1793).
 run_pair() takes the pair as `launch` checked it (co-review-trial.py
 load_pair): both children `reserved`, a slot order over both, and a readable
 deadline for each. A deadline it cannot read raises SetupError before any
-child is set up, the one failure that leaves no launch.json; a deadline
-already past is not an error, and ends that child `timed-out`.
+child is set up and before launch.json is written; a deadline already past
+is not an error, and ends that child `timed-out`.
 
 ## Timings
 

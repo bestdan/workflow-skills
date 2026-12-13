@@ -807,20 +807,20 @@ class LaunchCli(LaunchCase):
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
-                code = trial.main(["launch", *self.argv_of(args)])
+                code = trial.main(
+                    [
+                        "launch",
+                        "--pair",
+                        str(args.pair),
+                        "--capture",
+                        args.capture,
+                        "--input",
+                        str(args.input),
+                        "--run-dir",
+                        str(args.run_dir),
+                    ]
+                )
             self.assertEqual(code, 2)
-
-    def argv_of(self, args):
-        return [
-            "--pair",
-            str(args.pair),
-            "--capture",
-            args.capture,
-            "--input",
-            str(args.input),
-            "--run-dir",
-            str(self.tmp / "fork-2"),
-        ]
 
     def test_an_unusable_workspace_root_fails_before_detaching(self):
         trial.ARM_BUILDERS["codex"] = {
