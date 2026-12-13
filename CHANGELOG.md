@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.293.4] - 2026-12-13
+
+### Fixes
+
+- harden the appendix matcher's cancel, digest and row paths [#1805] (#1940) (19ba9884)
+
 ## [2.293.3] - 2026-12-13
 
 ### Fixes
