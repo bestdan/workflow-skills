@@ -45,9 +45,14 @@ script points store.BRANCH at the scratch branch for its own process only.
   remote's wording, so a run with none is inconclusive, not a pass.
 - reserve: N hosts reserve N different pairs at once through
   GitStore.reserve, then all N reserve one shared pair at once. The first
-  must give N `reserved` outcomes at positions 1..N; the second one
-  `reserved` and N-1 `existing`, all at the same position. A fresh read of
-  the store must then hold exactly N+1 reserve events.
+  must give N `reserved` outcomes at positions 1..N; the second only
+  `reserved` and `existing`, all at the same position. More than one host
+  can see `reserved` there: hosts that build the same reservation on the
+  same tip in the same second make the same commit, and the later push
+  succeeds as a no-op. A fresh read of
+  the store must then hold exactly N+1 reserve events. N is capped at
+  store.MAX_ATTEMPTS: a host loses at most N-1 races, so with more hosts a
+  reservation could give up as `contended` under the check's own load.
 
 Everything is written under `pairs/race-check-<stamp>/`, with a random HMAC
 key, so nothing it writes is a trial pair. Without `--scratch-branch` it
@@ -59,7 +64,8 @@ refuses the co-review ledger remote ($CO_REVIEW_LEDGER_REMOTE) always.
 
 0 pass. 1 fail: a loser was not read as a race, a round did not have
 exactly one winner, or the store ended inconsistent. 2 usage or setup
-error, including a refused remote. 3 inconclusive: nothing failed, but no
+error, including a refused remote, or a pass whose scratch branch could
+not be deleted. 3 inconclusive: nothing failed, but no
 round produced a `server` loss; raise --workers or --rounds and run again.
 """
 
@@ -84,6 +90,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 STORE = Path(__file__).resolve().parent / "co-review-trial" / "store.py"
 STATUS_RE = re.compile(r"^[ \t]*![ \t]+\[(remote rejected|rejected)\][^\n]*$", re.M)
 BARRIER_TIMEOUT_S = 300.0
+# The only paths a run writes: its push file, and the reservations of the
+# `codex` pairs it makes, under its own `race-check-<stamp>-<hex>` tag.
+OWN_PATH_RE = re.compile(
+    r"pairs/race-check-\d{8}T\d{6}Z-[0-9a-f]{4}/(?:push-race\.txt|codex\.jsonl)"
+)
 
 
 def load_store() -> Any:
@@ -121,15 +132,25 @@ def classify_loss(stderr: str) -> Dict[str, Any]:
     except store.StoreError as exc:
         out["store"], out["reason"] = "error", str(exc)
     except store._Unreachable:
-        out["store"] = "unreachable"
+        out["store"], out["reason"] = "unreachable", git_tail(stderr)
     return out
 
 
 def run_all(n: int, work: Callable[[int, threading.Barrier], Any]) -> List[Any]:
-    """work(i, barrier) for i in 0..n-1 on n threads, results in order."""
+    """work(i, barrier) for i in 0..n-1 on n threads, results in order. An
+    exception work does not handle breaks the barrier, so the other threads
+    stop waiting at once rather than after BARRIER_TIMEOUT_S."""
     barrier = threading.Barrier(n, timeout=BARRIER_TIMEOUT_S)
+
+    def guarded(i: int) -> Any:
+        try:
+            return work(i, barrier)
+        except BaseException:
+            barrier.abort()
+            raise
+
     with ThreadPoolExecutor(max_workers=n) as pool:
-        return list(pool.map(lambda i: work(i, barrier), range(n)))
+        return list(pool.map(guarded, range(n)))
 
 
 def host(tmp: Path, name: str, remote: str) -> Any:
@@ -159,7 +180,7 @@ def preflight(tmp: Path, remote: str, allow_nonempty: bool) -> None:
     if proc.returncode != 0:
         raise SetupError("cannot list the remote's main")
     for path in proc.stdout.splitlines():
-        if not path.startswith("pairs/race-check-"):
+        if not OWN_PATH_RE.fullmatch(path):
             raise SetupError(
                 f"the remote's main holds {path}, so it may be a store in use;"
                 " use a scratch repo, or pass --allow-nonempty"
@@ -264,13 +285,18 @@ def judge_reserve(
         positions = sorted(r["pair"]["position"] for r in distinct)
         if positions != list(range(1, n + 1)):
             problems.append(f"reserve distinct: positions {positions}, not 1..{n}")
-    outcomes = sorted(r.get("outcome", "") for r in shared)
-    want = sorted(["reserved"] + ["existing"] * (n - 1))
-    if outcomes != want:
+    # More than one `reserved` is allowed: the store's commits carry a fixed
+    # identity and an HMAC slot order, so hosts reserving one pair on one
+    # tip in the same second build the same commit, and the later push
+    # succeeds as a no-op. The store then holds one reservation, which the
+    # position and event-count checks confirm.
+    outcomes = [r.get("outcome", "") for r in shared]
+    others = sorted({o for o in outcomes if o not in ("reserved", "existing")})
+    if "reserved" not in outcomes or others:
         reasons = "; ".join(r.get("reason", "") for r in shared if r.get("reason"))
         problems.append(
-            f"reserve shared: outcomes {outcomes}, not one reserved and"
-            f" {n - 1} existing{': ' + reasons if reasons else ''}"
+            f"reserve shared: outcomes {sorted(outcomes)}, not reserved and"
+            f" existing only{': ' + reasons if reasons else ''}"
         )
     else:
         spots = {r["pair"]["position"] for r in shared}
@@ -306,7 +332,15 @@ def open_scratch(tmp: Path, remote: str, branch: str, tag: str) -> None:
         sha = g.commit(None, f"pairs/{tag}/push-race.txt", "seed\n", "race-check seed")
     except store.StoreError as exc:
         raise SetupError(f"cannot prepare the scratch branch: {exc}")
-    proc = g.git("push", "-q", "origin", f"{sha}:refs/heads/{branch}", network=True)
+    try:
+        proc = g.git("push", "-q", "origin", f"{sha}:refs/heads/{branch}", network=True)
+    except store._Unreachable:
+        raise SetupError(
+            f"cannot create {branch}: the push timed out; it may have landed,"
+            " so check for the branch and delete it by hand"
+        )
+    except store.StoreError as exc:
+        raise SetupError(f"cannot create {branch}: {exc}")
     if proc.returncode != 0:
         raise SetupError(f"cannot create {branch}: {git_tail(proc.stderr)}")
 
@@ -314,7 +348,12 @@ def open_scratch(tmp: Path, remote: str, branch: str, tag: str) -> None:
 def close_scratch(tmp: Path, remote: str, branch: str) -> Optional[str]:
     """Delete `branch` on the remote; None when deleted, else why not."""
     g = host(tmp, "host-0", remote)
-    proc = g.git("push", "-q", "origin", "--delete", branch, network=True)
+    try:
+        proc = g.git("push", "-q", "origin", "--delete", branch, network=True)
+    except store._Unreachable:
+        return "the push timed out"
+    except store.StoreError as exc:
+        return str(exc)
     return None if proc.returncode == 0 else git_tail(proc.stderr)
 
 
@@ -424,7 +463,12 @@ def report(result: Dict[str, Any]) -> str:
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--remote", required=True, help="the store remote URL to race")
-    ap.add_argument("--workers", type=int, default=6, help="simulated hosts (2-32)")
+    ap.add_argument(
+        "--workers",
+        type=int,
+        default=6,
+        help=f"simulated hosts (2-{store.MAX_ATTEMPTS})",
+    )
     ap.add_argument("--rounds", type=int, default=5, help="push rounds (1-50)")
     ap.add_argument(
         "--scratch-branch",
@@ -435,8 +479,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--keep", action="store_true", help="keep the temp dir")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
-    if not 2 <= args.workers <= 32 or not 1 <= args.rounds <= 50:
-        print("error: --workers must be 2-32 and --rounds 1-50", file=sys.stderr)
+    if not 2 <= args.workers <= store.MAX_ATTEMPTS or not 1 <= args.rounds <= 50:
+        print(
+            f"error: --workers must be 2-{store.MAX_ATTEMPTS} and --rounds 1-50",
+            file=sys.stderr,
+        )
         return 2
     tmp = Path(tempfile.mkdtemp(prefix="race-check-"))
     try:
@@ -457,7 +504,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             shutil.rmtree(tmp, ignore_errors=True)
     print(json.dumps(result, indent=2) if args.json else report(result))
-    return EXIT[result["verdict"]]
+    code = EXIT[result["verdict"]]
+    # A pass that left its scratch branch behind needs the owner's hand.
+    if code == 0 and result.get("branch_not_deleted"):
+        return 2
+    return code
 
 
 if __name__ == "__main__":

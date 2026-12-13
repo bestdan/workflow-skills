@@ -10,6 +10,7 @@ import importlib.util
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -82,6 +83,8 @@ class ClassifyLossTests(unittest.TestCase):
             with self.subTest(stderr=stderr):
                 got = rc.classify_loss(stderr)
                 self.assertEqual((got["seen"], got["store"]), (seen, verdict))
+                if verdict != "race":
+                    self.assertTrue(got["reason"])
 
 
 def loser(host: int, seen: str = "server", verdict: str = "race") -> dict:
@@ -129,6 +132,13 @@ class JudgeReserveTests(unittest.TestCase):
         self.assertTrue(rc.judge_reserve(distinct, shared, events[:3]))
         twice = [pair(4), pair(5), pair(4, "existing")]
         self.assertTrue(rc.judge_reserve(distinct, twice, events))
+        # Hosts that built the same commit both see `reserved`; one
+        # reservation, so the same position and the event count still hold.
+        same_commit = [pair(4), pair(4), pair(4, "existing")]
+        self.assertEqual(rc.judge_reserve(distinct, same_commit, events), [])
+        self.assertTrue(rc.judge_reserve(distinct, same_commit, events + events[:1]))
+        none = [pair(4, "existing")] * 3
+        self.assertTrue(rc.judge_reserve(distinct, none, events))
         errored = distinct[:2] + [{"outcome": "error", "reason": "boom"}]
         self.assertTrue(
             any("boom" in p for p in rc.judge_reserve(errored, shared, events))
@@ -147,8 +157,17 @@ class PreflightTests(unittest.TestCase):
     def test_earlier_race_check_files_are_fine(self):
         with tempfile.TemporaryDirectory() as tmp:
             remote = bare(Path(tmp))
-            seed(Path(tmp), remote, "pairs/race-check-x/push-race.txt")
+            seed(
+                Path(tmp), remote, "pairs/race-check-20261213T051315Z-0e9f/codex.jsonl"
+            )
             rc.preflight(Path(tmp) / "a", remote, False)
+
+    def test_a_trial_version_that_only_looks_like_one_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            remote = bare(Path(tmp))
+            seed(Path(tmp), remote, "pairs/race-check-production/codex.jsonl")
+            with self.assertRaises(rc.SetupError):
+                rc.preflight(Path(tmp) / "a", remote, False)
 
     def test_the_ledger_remote_is_always_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -194,8 +213,60 @@ class EndToEndTests(unittest.TestCase):
             ):
                 with mock.patch("builtins.print"):
                     self.assertEqual(rc.main(["--remote", "r"]), code)
+        left = dict(fake, verdict="pass", branch_not_deleted="timed out")
+        with mock.patch.object(rc, "run", return_value=left):
+            with mock.patch("builtins.print"):
+                self.assertEqual(rc.main(["--remote", "r", "--scratch-branch"]), 2)
+        too_many = str(rc.store.MAX_ATTEMPTS + 1)
         with mock.patch("builtins.print"):
-            self.assertEqual(rc.main(["--remote", "r", "--workers", "1"]), 2)
+            for workers in ("1", too_many):
+                self.assertEqual(rc.main(["--remote", "r", "--workers", workers]), 2)
+
+
+class RunAllTests(unittest.TestCase):
+    def test_an_unhandled_error_releases_the_other_hosts_at_once(self):
+        def work(i, barrier):
+            if i == 0:
+                raise OSError("disk full")
+            barrier.wait()
+
+        start = time.monotonic()
+        with self.assertRaises(OSError):
+            rc.run_all(3, work)
+        self.assertLess(time.monotonic() - start, 30)
+
+
+class ScratchBranchFailureTests(unittest.TestCase):
+    """A scratch-branch push that times out or cannot run is reported, never
+    a traceback."""
+
+    def test_a_create_that_times_out_is_a_setup_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            remote = bare(Path(tmp))
+            real = rc.store.GitStore.git
+
+            def git(self, *args, **kw):
+                if args[0] == "push":
+                    raise rc.store._Unreachable()
+                return real(self, *args, **kw)
+
+            with mock.patch.object(rc.store.GitStore, "git", git):
+                with self.assertRaisesRegex(rc.SetupError, "timed out"):
+                    rc.open_scratch(Path(tmp), remote, "race-check/x", "race-check-x")
+
+    def test_a_delete_that_fails_returns_why(self):
+        for exc, why in (
+            (rc.store._Unreachable(), "timed out"),
+            (rc.store.StoreError("cannot run git"), "cannot run git"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                remote = bare(Path(tmp))
+                with (
+                    self.subTest(why=why),
+                    mock.patch.object(rc.store.GitStore, "git", side_effect=exc),
+                ):
+                    got = rc.close_scratch(Path(tmp), remote, "race-check/x")
+                    self.assertIn(why, got or "")
 
 
 if __name__ == "__main__":
