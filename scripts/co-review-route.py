@@ -1,10 +1,38 @@
 #!/usr/bin/env python3
-"""Apply co-review policy to host model resolution and count returned reviews."""
+"""Apply co-review policy to host model resolution and count returned reviews.
+
+    resolve  one reviewer's model on a route (see references/routes.md)
+    select   walk co-review-args.py's candidates in order, resolving each on
+             the route, and print the selected set or the one host action
+             the caller must take before calling again
+    count    returned reviews toward the two-reviewer minimum
+
+select prints {route, select, route_resolution, cli, selected, skipped, next}.
+On the cli route route_resolution is false and `cli` lists every candidate for
+PATH/gate detection. Otherwise `cli` lists the candidates the route never
+resolves (`book`, custom commands), `selected` holds resolve results to
+dispatch, and `skipped` the terminal misses with their status and detail.
+`next` is null when selection is final (exit 0), else one action (exit 3):
+
+    search   look up `model` for `reviewer` and call again with that filtered
+             listing as --capabilities REVIEWER=, --searched REVIEWER=MODEL,
+             and --provider-instance REVIEWER=ID when the action names one
+    approve  interactive only: ask the operator to pick from `eligible`, then
+             call again with --approve REVIEWER=MODEL, or --decline REVIEWER
+             to skip it and resolve the next candidate
+
+A launcher rejection with model_unavailable is a fact for the next call:
+--rejected REVIEWER=MODEL with the launcher's choices as --capabilities
+REVIEWER=, plus --provider-instance REVIEWER=ID naming the instance that
+rejected it. A rejected pin retries once with an approved served replacement;
+a rejected retry, or a rejection with none, is skipped.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, List, Optional
@@ -44,16 +72,28 @@ def read_providers(
     return [provider] if instance is None or provider.instance == instance else []
 
 
-def resolve(args: argparse.Namespace) -> int:
-    requested = args.override or args.pin
-    if args.route == "cli":
+def resolve_one(
+    route: str,
+    reviewer: str,
+    requested: str,
+    *,
+    capabilities: Optional[str] = None,
+    catalog: Optional[str] = None,
+    no_catalog: bool = False,
+    approve: Optional[str] = None,
+    searched: Optional[str] = None,
+    pin_rejected: bool = False,
+    provider_instance: Optional[str] = None,
+) -> dict[str, Any]:
+    """Resolve one reviewer's model on `route`; the `resolve` subcommand's core."""
+    if route == "cli":
         result: dict[str, Any] = {
             "requested_model": requested,
             "model": requested,
             "status": "ok",
             "verified": False,
         }
-    elif args.reviewer == "grok":
+    elif reviewer == "grok":
         result = {
             "requested_model": requested,
             "model": None,
@@ -62,29 +102,176 @@ def resolve(args: argparse.Namespace) -> int:
         }
     else:
         providers = None
-        catalog = []
-        if args.capabilities:
-            providers = read_providers(
-                args.capabilities, args.route, args.reviewer, args.provider_instance
-            )
-            if args.catalog:
-                catalog = read_providers(
-                    args.catalog, args.route, args.reviewer, args.provider_instance
-                )
-        elif not args.no_catalog or args.route == "t3":
-            raise InputError(f"--capabilities is required for the {args.route} route")
+        listing: list[Provider] = []
+        if capabilities:
+            providers = read_providers(capabilities, route, reviewer, provider_instance)
+            if catalog:
+                listing = read_providers(catalog, route, reviewer, provider_instance)
+        elif not no_catalog or route == "t3":
+            raise InputError(f"--capabilities is required for the {route} route")
         result = resolve_model(
             requested,
             providers,
-            approved=args.approve,
-            searched=args.searched,
-            catalog=catalog,
-            pin_rejected=args.pin_rejected,
-            excluded=("gpt-5.6-sol",) if args.reviewer == "codex" else (),
+            approved=approve,
+            searched=searched,
+            catalog=listing,
+            pin_rejected=pin_rejected,
+            excluded=("gpt-5.6-sol",) if reviewer == "codex" else (),
         )
-    result.update(route=args.route, reviewer=args.reviewer)
+    result.update(route=route, reviewer=reviewer)
+    return result
+
+
+def resolve(args: argparse.Namespace) -> int:
+    result = resolve_one(
+        args.route,
+        args.reviewer,
+        args.override or args.pin,
+        capabilities=args.capabilities,
+        catalog=args.catalog,
+        no_catalog=args.no_catalog,
+        approve=args.approve,
+        searched=args.searched,
+        pin_rejected=args.pin_rejected,
+        provider_instance=args.provider_instance,
+    )
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] in ("ok", "replaced") else 3
+
+
+# Reviewers the route never resolves: `book` is a bundled subagent and a custom
+# command runs locally, so both keep CLI detection on every route.
+UNROUTED = ("book",)
+KEYED = re.compile(r"^([a-z][a-z0-9_-]*)=(.+)$")
+
+
+def keyed(values: Optional[List[str]], flag: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for value in values or ():
+        m = KEYED.match(value)
+        if not m:
+            raise InputError(f"{flag} wants <reviewer>=<value>, got {value!r}")
+        out[m.group(1)] = m.group(2)
+    return out
+
+
+def per_reviewer(values: Optional[List[str]]) -> tuple[Optional[str], dict[str, str]]:
+    """Split [REVIEWER=]PATH values into a default path and per-reviewer paths."""
+    default: Optional[str] = None
+    paths: dict[str, str] = {}
+    for value in values or ():
+        m = KEYED.match(value)
+        if m:
+            paths[m.group(1)] = m.group(2)
+        else:
+            default = value
+    return default, paths
+
+
+def select(args: argparse.Namespace) -> int:
+    run = load_json(args.args, "args")
+    if not isinstance(run, dict) or not isinstance(run.get("reviewers"), list):
+        raise InputError("args: expected co-review-args.py output with `reviewers`")
+    first_only = run.get("select") == "first-available"
+    interactive = bool(run.get("interactive"))
+    flags = run.get("flags") or {}
+    approvals = dict(flags.get("reviewer_models") or {})
+    operator = keyed(args.approve, "--approve")
+    if operator and not interactive:
+        raise InputError("--approve needs an interactive run; use --reviewer-model")
+    approvals.update(operator)
+    pins = keyed(args.pin, "--pin")
+    searched = keyed(args.searched, "--searched")
+    instances = keyed(args.provider_instance, "--provider-instance")
+    rejected = keyed(args.rejected, "--rejected")
+    declined = set(args.decline or ())
+    caps_default, caps = per_reviewer(args.capabilities)
+    if args.no_catalog and caps_default:
+        raise InputError("--no-catalog takes only per-reviewer --capabilities")
+    catalog_default, catalogs = per_reviewer(args.catalog)
+
+    out: dict[str, Any] = {
+        "route": args.route,
+        "select": run.get("select"),
+        "selected": [],
+        "skipped": [],
+        "next": None,
+    }
+    routed = [
+        r
+        for r in run["reviewers"]
+        if r.get("kind") == "builtin" and r.get("name") not in UNROUTED
+    ]
+    unrouted = [r["name"] for r in run["reviewers"] if r not in routed]
+    if args.route == "cli":
+        # CLI detection (PATH probe and gate, in list order) selects; no
+        # route resolution is needed.
+        out.update(route_resolution=False, cli=[r["name"] for r in run["reviewers"]])
+        print(json.dumps(out, sort_keys=True))
+        return 0
+    out.update(route_resolution=True, cli=unrouted)
+
+    for entry in routed:
+        name = entry["name"]
+        if name not in pins:
+            raise InputError(
+                f"--pin {name}=<model> is required on the {args.route} route"
+            )
+        requested = entry.get("model") or pins[name]
+        refused = rejected.get(name)
+        if refused is not None and refused != requested:
+            out["skipped"].append(
+                {
+                    "reviewer": name,
+                    "status": "launch_rejected",
+                    "detail": f"the launcher also rejected the retry with {refused}",
+                }
+            )
+            continue
+        result = resolve_one(
+            args.route,
+            name,
+            requested,
+            capabilities=caps.get(name, caps_default),
+            catalog=catalogs.get(name, catalog_default),
+            no_catalog=args.no_catalog and name not in caps,
+            approve=approvals.get(name),
+            searched=searched.get(name),
+            pin_rejected=refused is not None,
+            provider_instance=instances.get(name),
+        )
+        status = result["status"]
+        action: Optional[dict[str, Any]] = None
+        if status in ("ok", "replaced"):
+            out["selected"].append(result)
+            if first_only:
+                break
+            continue
+        if status == "model_unconfirmed" and result.get("search"):
+            action = {"action": "search", "model": result["search"]}
+        elif (
+            status == "model_unavailable"
+            and interactive
+            and name not in approvals
+            and name not in declined
+            and result.get("eligible")
+        ):
+            action = {"action": "approve", "eligible": result["eligible"]}
+        if action is None:
+            detail = result.get("detail")
+            if status == "model_unavailable" and name in declined:
+                detail = "operator declined the replacement"
+            out["skipped"].append(
+                {"reviewer": name, "status": status, "detail": detail}
+            )
+            continue
+        action.update(reviewer=name, result=result)
+        if result.get("provider_instance"):
+            action["provider_instance"] = result["provider_instance"]
+        out["next"] = action
+        break
+    print(json.dumps(out, sort_keys=True))
+    return 3 if out["next"] else 0
 
 
 def count(args: argparse.Namespace) -> int:
@@ -159,10 +346,43 @@ def main(argv: Optional[List[str]] = None) -> int:
     r.add_argument("--provider-instance", help="providerInstanceId to use")
     c = sub.add_parser("count")
     c.add_argument("--run", required=True)
+    s = sub.add_parser("select")
+    s.add_argument("--args", required=True, help="co-review-args.py output, or -")
+    s.add_argument("--route", required=True)
+    s.add_argument("--pin", action="append", metavar="REVIEWER=MODEL")
+    s.add_argument(
+        "--no-catalog",
+        action="store_true",
+        help="the host lists no models; a reviewer's own --capabilities still applies",
+    )
+    s.add_argument("--capabilities", action="append", metavar="[REVIEWER=]PATH")
+    s.add_argument("--catalog", action="append", metavar="[REVIEWER=]PATH")
+    s.add_argument("--searched", action="append", metavar="REVIEWER=MODEL")
+    s.add_argument("--provider-instance", action="append", metavar="REVIEWER=ID")
+    s.add_argument(
+        "--approve",
+        action="append",
+        metavar="REVIEWER=MODEL",
+        help="the operator's replacement choice (interactive runs only)",
+    )
+    s.add_argument(
+        "--decline",
+        action="append",
+        metavar="REVIEWER",
+        help="the operator declined every replacement for REVIEWER",
+    )
+    s.add_argument(
+        "--rejected",
+        action="append",
+        metavar="REVIEWER=MODEL",
+        help="the launcher rejected MODEL with model_unavailable",
+    )
     args = ap.parse_args(argv)
     try:
         if args.cmd == "count":
             return count(args)
+        if args.cmd == "select":
+            return select(args)
         return resolve(args)
     except (InputError, ValueError) as exc:
         print(f"co-review-route: {exc}", file=sys.stderr)

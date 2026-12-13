@@ -527,5 +527,313 @@ class CountTests(unittest.TestCase):
             self.assertEqual((r["failed"], r["minimum_met"]), (1, True))
 
 
+AGY_PIN = "Gemini 4 Hydrogen (High)"
+
+
+def agy(models: list, **extra: Any) -> Dict[str, Any]:
+    return codex(
+        models, providerInstanceId="antigravity", driverKind="antigravity", **extra
+    )
+
+
+def cheap(**models: str) -> Dict[str, Any]:
+    """co-review-args.py output for `--non-interactive --reviewer-set cheap-single`."""
+    return {
+        "interactive": False,
+        "flags": {"reviewer_models": models},
+        "select": "first-available",
+        "reviewers": [
+            {"name": "codex", "kind": "builtin"},
+            {"name": "agy", "kind": "builtin"},
+        ],
+    }
+
+
+class SelectTests(unittest.TestCase):
+    def select(
+        self,
+        args: dict,
+        caps: Optional[dict] = None,
+        *extra: str,
+        route: str = "t3",
+        files: Optional[Dict[str, Any]] = None,
+    ) -> tuple:
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ["select", "--route", route, "--args", f"{tmp}/args.json"]
+            argv += ["--pin", f"codex={PIN}", "--pin", f"agy={AGY_PIN}"]
+            Path(tmp, "args.json").write_text(json.dumps(args))
+            for name, body in (files or {}).items():
+                Path(tmp, name).write_text(json.dumps(body))
+            argv += [a.replace("{tmp}", tmp) for a in extra]
+            return run(argv, caps)
+
+    def assert_falls_through(self, codex_provider: dict, status: str) -> None:
+        caps = {"providers": [codex_provider, agy([AGY_PIN])]}
+        code, r = self.select(cheap(), caps)
+        self.assertEqual(code, 0)
+        self.assertEqual([s["reviewer"] for s in r["selected"]], ["agy"])
+        self.assertEqual(r["skipped"][0]["reviewer"], "codex")
+        self.assertEqual(r["skipped"][0]["status"], status)
+        self.assertIsNone(r["next"])
+
+    def test_first_served_candidate_is_the_only_one_selected(self) -> None:
+        caps = {"providers": [codex([PIN]), agy([AGY_PIN])]}
+        code, r = self.select(cheap(), caps)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [(s["reviewer"], s["model"]) for s in r["selected"]], [("codex", PIN)]
+        )
+        self.assertEqual(r["skipped"], [])
+
+    def test_provider_unavailable_falls_through(self) -> None:
+        self.assert_falls_through(
+            codex([PIN], canRunChildTask=False), "provider_unavailable"
+        )
+
+    def test_unconfirmed_without_a_search_falls_through(self) -> None:
+        caps = {"providers": [codex([], omittedModels=2), agy([AGY_PIN])]}
+        code, r = self.select(cheap(), caps, "--searched", f"codex={PIN}")
+        self.assertEqual(code, 0)
+        self.assertEqual(r["skipped"][0]["status"], "model_unconfirmed")
+        self.assertEqual(r["selected"][0]["reviewer"], "agy")
+
+    def test_unapproved_missing_pin_falls_through(self) -> None:
+        self.assert_falls_through(codex([REPLACEMENT]), "model_unavailable")
+
+    def test_refused_pin_falls_through(self) -> None:
+        caps = {"providers": [codex(["gpt-5.6-sol"]), agy([AGY_PIN])]}
+        code, r = self.select(cheap(), caps, "--pin", "codex=gpt-5.6-sol")
+        self.assertEqual((code, r["skipped"][0]["status"]), (0, "model_refused"))
+        self.assertEqual(r["selected"][0]["reviewer"], "agy")
+
+    def test_refused_replacement_falls_through(self) -> None:
+        caps = {"providers": [codex(["gpt-5.6-sol"]), agy([AGY_PIN])]}
+        code, r = self.select(cheap(codex="gpt-5.6-sol"), caps)
+        self.assertEqual(r["skipped"][0]["status"], "replacement_refused")
+        self.assertEqual(r["selected"][0]["reviewer"], "agy")
+
+    def test_approved_replacement_is_selected(self) -> None:
+        caps = {"providers": [codex([REPLACEMENT]), agy([AGY_PIN])]}
+        code, r = self.select(cheap(codex=REPLACEMENT), caps)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [(s["reviewer"], s["status"], s["model"]) for s in r["selected"]],
+            [("codex", "replaced", REPLACEMENT)],
+        )
+
+    def test_unserved_approved_replacement_falls_through(self) -> None:
+        caps = {"providers": [codex(["other"]), agy([AGY_PIN])]}
+        code, r = self.select(cheap(codex=REPLACEMENT), caps)
+        self.assertEqual(r["skipped"][0]["status"], "model_unavailable")
+        self.assertIn(REPLACEMENT, r["skipped"][0]["detail"])
+        self.assertEqual(r["selected"][0]["reviewer"], "agy")
+
+    def test_none_available_selects_nothing(self) -> None:
+        code, r = self.select(cheap(), {"providers": []})
+        self.assertEqual((code, r["selected"], r["next"]), (0, [], None))
+        self.assertEqual([s["reviewer"] for s in r["skipped"]], ["codex", "agy"])
+
+    def test_partial_listing_asks_for_a_search_before_falling_through(self) -> None:
+        caps = {
+            "providers": [
+                codex([], providerInstanceId="first", omittedModels=2),
+                agy([AGY_PIN]),
+            ]
+        }
+        code, r = self.select(cheap(), caps)
+        self.assertEqual(code, 3)
+        action = r["next"]
+        self.assertEqual(
+            (action["action"], action["reviewer"], action["model"]),
+            ("search", "codex", PIN),
+        )
+        self.assertEqual(action["provider_instance"], "first")
+        self.assertEqual(r["selected"], [])
+        # Both accounts serve the pin and the other one is listed first, so
+        # only the carried binding selects the account that was searched.
+        found = {
+            "providers": [
+                codex([PIN], providerInstanceId="second"),
+                codex([PIN], providerInstanceId="first"),
+            ]
+        }
+        follow_up = [
+            "--capabilities",
+            "codex={tmp}/found.json",
+            "--searched",
+            f"codex={PIN}",
+        ]
+        code, r = self.select(
+            cheap(),
+            caps,
+            *follow_up,
+            "--provider-instance",
+            f"codex={action['provider_instance']}",
+            files={"found.json": found},
+        )
+        self.assertEqual(
+            (code, r["selected"][0]["model"], r["selected"][0]["provider_instance"]),
+            (0, PIN, "first"),
+        )
+        _, unbound = self.select(cheap(), caps, *follow_up, files={"found.json": found})
+        self.assertEqual(unbound["selected"][0]["provider_instance"], "second")
+
+    def test_rejected_pin_on_two_accounts_needs_the_rejecting_instance(self) -> None:
+        caps = {
+            "providers": [
+                codex([REPLACEMENT], providerInstanceId="first"),
+                codex([PIN, REPLACEMENT], providerInstanceId="second"),
+                agy([AGY_PIN]),
+            ]
+        }
+        args = cheap(codex=REPLACEMENT)
+        code, r = self.select(args, caps, "--rejected", f"codex={PIN}")
+        self.assertEqual(code, 2)
+        self.assertIn("--provider-instance", r["stderr"])
+        code, r = self.select(
+            args,
+            caps,
+            "--rejected",
+            f"codex={PIN}",
+            "--provider-instance",
+            "codex=second",
+        )
+        self.assertEqual(
+            (code, r["selected"][0]["model"], r["selected"][0]["provider_instance"]),
+            (0, REPLACEMENT, "second"),
+        )
+
+    def test_rejected_pin_retries_with_an_approved_replacement(self) -> None:
+        caps = {"providers": [codex([PIN, REPLACEMENT]), agy([AGY_PIN])]}
+        code, r = self.select(
+            cheap(codex=REPLACEMENT), caps, "--rejected", f"codex={PIN}"
+        )
+        self.assertEqual(
+            (code, r["selected"][0]["reviewer"], r["selected"][0]["model"]),
+            (0, "codex", REPLACEMENT),
+        )
+
+    def test_rejected_pin_without_approval_falls_through(self) -> None:
+        caps = {"providers": [codex([PIN, REPLACEMENT]), agy([AGY_PIN])]}
+        code, r = self.select(cheap(), caps, "--rejected", f"codex={PIN}")
+        self.assertEqual(r["skipped"][0]["reviewer"], "codex")
+        self.assertEqual(r["selected"][0]["reviewer"], "agy")
+
+    def test_rejected_retry_falls_through(self) -> None:
+        caps = {"providers": [codex([PIN, REPLACEMENT]), agy([AGY_PIN])]}
+        code, r = self.select(
+            cheap(codex=REPLACEMENT), caps, "--rejected", f"codex={REPLACEMENT}"
+        )
+        self.assertEqual(r["skipped"][0]["status"], "launch_rejected")
+        self.assertEqual(r["selected"][0]["reviewer"], "agy")
+
+    def test_host_without_catalog_uses_the_launchers_choices(self) -> None:
+        snapshot = {"instance": "ws", "runnable": True, "models": [REPLACEMENT]}
+        files = {"launcher.json": snapshot}
+        args = cheap(codex=REPLACEMENT)
+        code, r = self.select(args, None, "--no-catalog", route="editor")
+        self.assertEqual(
+            (r["selected"][0]["model"], r["selected"][0]["verified"]), (PIN, False)
+        )
+        code, r = self.select(
+            args,
+            None,
+            "--no-catalog",
+            "--rejected",
+            f"codex={PIN}",
+            "--capabilities",
+            "codex={tmp}/launcher.json",
+            route="editor",
+            files=files,
+        )
+        self.assertEqual(
+            (r["selected"][0]["reviewer"], r["selected"][0]["model"]),
+            ("codex", REPLACEMENT),
+        )
+        code, r = self.select(
+            cheap(), None, "--no-catalog", "--rejected", f"codex={PIN}", route="editor"
+        )
+        self.assertEqual(r["skipped"][0]["status"], "model_unavailable")
+        self.assertEqual(r["selected"][0]["reviewer"], "agy")
+
+    def test_interactive_run_asks_the_operator_to_approve(self) -> None:
+        args = dict(cheap(), interactive=True, select="all")
+        caps = {"providers": [codex([REPLACEMENT]), agy([AGY_PIN])]}
+        code, r = self.select(args, caps)
+        self.assertEqual(code, 3)
+        self.assertEqual(
+            (r["next"]["action"], r["next"]["eligible"]), ("approve", [REPLACEMENT])
+        )
+        code, r = self.select(args, caps, "--approve", f"codex={REPLACEMENT}")
+        self.assertEqual(code, 0)
+        self.assertEqual([s["reviewer"] for s in r["selected"]], ["codex", "agy"])
+
+    def test_operator_decline_skips_and_resolves_the_next(self) -> None:
+        args = dict(cheap(), interactive=True, select="all")
+        caps = {"providers": [codex([REPLACEMENT]), agy([AGY_PIN])]}
+        self.assertEqual(self.select(args, caps)[1]["next"]["action"], "approve")
+        code, r = self.select(args, caps, "--decline", "codex")
+        self.assertEqual((code, r["next"]), (0, None))
+        self.assertEqual(
+            r["skipped"],
+            [
+                {
+                    "reviewer": "codex",
+                    "status": "model_unavailable",
+                    "detail": "operator declined the replacement",
+                }
+            ],
+        )
+        self.assertEqual([s["reviewer"] for s in r["selected"]], ["agy"])
+
+    def test_operator_approval_is_refused_unattended(self) -> None:
+        code, r = self.select(
+            cheap(), {"providers": []}, "--approve", f"codex={REPLACEMENT}"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("--reviewer-model", r["stderr"])
+
+    def test_unmanaged_route_needs_no_resolution(self) -> None:
+        code, r = self.select(cheap(), None, route="cli")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            (r["route_resolution"], r["cli"], r["selected"]),
+            (False, ["codex", "agy"], []),
+        )
+
+    def test_book_and_custom_reviewers_keep_cli_detection(self) -> None:
+        args = {
+            "interactive": False,
+            "flags": {},
+            "select": "all",
+            "reviewers": [
+                {"name": "codex", "kind": "builtin"},
+                {"name": "book", "kind": "builtin"},
+                {"name": "mine", "kind": "custom", "command": "mine", "approved": True},
+            ],
+        }
+        code, r = self.select(args, {"providers": [codex([PIN])]})
+        self.assertEqual((code, r["cli"]), (0, ["book", "mine"]))
+        self.assertEqual([s["reviewer"] for s in r["selected"]], ["codex"])
+
+    def test_config_override_is_the_requested_model(self) -> None:
+        args = dict(
+            cheap(),
+            reviewers=[{"name": "codex", "kind": "builtin", "model": REPLACEMENT}],
+        )
+        _, r = self.select(args, {"providers": [codex([REPLACEMENT])]})
+        self.assertEqual(r["selected"][0]["requested_model"], REPLACEMENT)
+
+    def test_missing_pin_is_a_usage_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "args.json").write_text(json.dumps(cheap()))
+            code, r = run(
+                ["select", "--route", "t3", "--args", f"{tmp}/args.json"],
+                {"providers": []},
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("--pin codex=", r["stderr"])
+
+
 if __name__ == "__main__":
     unittest.main()
