@@ -7,12 +7,25 @@ Decision reference only: which coder to use, and what disqualifies one.
 **Cached: 2026-12-12.** Refresh when this is older than ~2 months, or when a
 model in play isn't listed. Don't answer from a stale table as if it were current. If we are within one week of needing a refresh, let the user know.
 
-Every correctness figure is from **Terminal-Bench 4.1** ([board][tb41]). The
-board names the harness and effort of each run. Claude Code and Codex runs are at
-`max`, and Antigravity runs at `high` or `xhigh`, so a figure is an upper bound
-for the same model run at lower effort. SWE-bench Pro is retired as a source:
-its [board][swe-pro] still tops out at Opus 4.6 and GPT-5.4, two generations
-behind.
+Correctness comes from two boards, and both name the harness and effort of
+each run:
+
+- **Terminal-Bench 4.1** ([board][tb41]) scores terminal work. Its Claude Code
+  and Codex runs are at `max`, and its Antigravity runs are at `high` or
+  `xhigh`, so a figure is an upper bound for the same model at lower effort.
+- **FrontierCode 2.0** ([board][fc2], [raw data][fc2-data]) scores whether a
+  maintainer would merge the change, on 132 private tasks in real repos. It
+  publishes every effort level, so it shows what effort costs. Cognition owns
+  it; [Artificial Analysis's independent run][fc2-aa] agrees on the top tier
+  (Fable 5.2 49.1%, GPT-6.2 Astra 49.0%), but it uses AA's own harness, so it
+  can flag a row, not set one.
+
+The two rank models differently, so read both. SWE-bench Pro is retired as a
+source: its [board][swe-pro] still tops out at Opus 4.6 and GPT-5.4, two
+generations behind. For long-horizon work, [Epoch's MirrorCode][mirrorcode]
+(whole-program reimplementation, run by Epoch with METR) is a model-only
+cross-check: Sonnet 5.5 98.9%, Haiku 5.5 78.9%, Gemini 4 Neon and GPT-6.1 Sol
+61.1%.
 
 **Two dimensions are per-backend, not per-model:** secret exposure and
 containment are properties of the harness. Swapping `agy:Gemini 4 Hydrogen (High)`
@@ -21,6 +34,10 @@ about who may read your `.env`. Everything else in the model tables is per-model
 
 [tb41]: https://www.tbench.ai/leaderboard/terminal-bench/4.1
 [swe-pro]: https://labs.scale.com/leaderboard/swe_bench_pro_public
+[fc2]: https://cognition.com/frontiercode
+[fc2-data]: https://cognition.com/data/frontier-code-2.0/data.json
+[fc2-aa]: https://artificialanalysis.ai/evaluations/frontiercode-2-0
+[mirrorcode]: https://epoch.ai/benchmarks/mirrorcode
 
 ## Gates — run before ranking
 
@@ -178,40 +195,49 @@ story in `orchestrate-coders/backends/`.
 
 ## Models by backend
 
-Correctness is one TB 4.1 figure per row, from a run in the row's own harness
-unless marked. A figure scored under a different harness than the row's backend
-is evidence about the weights, not about the spec, and may not break a tie.
+Each row carries one TB 4.1 figure and one FrontierCode 2.0 (FC) figure, both
+from runs in the row's own harness unless marked. FC gives the best effort's
+score, with the effort and the cost per task beside it. A figure scored under a
+different harness than the row's backend is evidence about the weights, not
+about the spec, and may not break a tie.
 
-Cost tiers by list output price per Mtok: `$` ≤ $2.50, `$ $`$5–15,`$$$` ≥ $20.
+Cost tiers by list output price per Mtok, in USD: `$` up to 2.50, `$$` 5 to 15, `$$$` 20 and up.
 
 ### opus (native Claude subagent — always available)
 
-| Spec                     | Cost | Speed  | Context | Correctness | Best for                                                                                            |
-| ------------------------ | ---- | ------ | ------- | ----------- | --------------------------------------------------------------------------------------------------- |
-| `opus:claude-opus-5-5`   | $$$  | medium | 1M      | TB 65.8%    | **Default for hard packets.** Architecture, long-horizon, agentic; ties Fable 5.2 at half its price |
-| `opus:claude-fable-5-2`  | $$$  | slow   | 1M      | TB 65.8%    | The hardest problems. Ask before selecting unless the task is hard-but-small                        |
-| `opus:claude-sonnet-5-5` | $$   | fast   | 1M      | TB 63.9%    | Default PR-sized implementation; best cost/quality balance at medium effort                         |
-| `opus:claude-haiku-5-5`  | $    | fast   | 1M      | TB 40.0%    | Mechanical edits, renames, config churn, high-volume simple packets; cheapest 1M window             |
-| `opus:claude-opus-5`     | $$$  | medium | 1M      | TB 53.3%    | Fallback only — Opus 5.5 dominates it at a lower price                                              |
+| Spec                     | Cost | Speed  | Context | TB 4.1 | FC 2.0                | Best for                                                                                            |
+| ------------------------ | ---- | ------ | ------- | ------ | --------------------- | --------------------------------------------------------------------------------------------------- |
+| `opus:claude-opus-5-5`   | $$$  | medium | 1M      | 65.8%  | 47.3% (max, $12.82)   | **Default for hard packets.** Architecture, long-horizon, agentic; ties Fable 5.2 at half its price |
+| `opus:claude-fable-5-2`  | $$$  | slow   | 1M      | 65.8%  | 50.2% (xhigh, $17.73) | The hardest problems; top FC score of any model. Ask before selecting unless hard-but-small         |
+| `opus:claude-sonnet-5-5` | $$   | fast   | 1M      | 63.9%  | 42.2% (max, $19.94)   | Default PR-sized implementation, at `xhigh` — see below                                             |
+| `opus:claude-haiku-5-5`  | $    | fast   | 1M      | 40.0%  | 28.9% (max, $0.37)    | Mechanical edits, renames, config churn, high-volume simple packets; cheapest 1M window             |
+| `opus:claude-opus-5`     | $$$  | medium | 1M      | 53.3%  | 28.1% (high, $8.36)   | Fallback only — Opus 5.5 dominates it at a lower price                                              |
 
 List prices per Mtok in/out: Fable 5.2 $8/$40, Opus 5.5 $4/$20, Sonnet 5.5
-$2/$10, Haiku 5.5 $0.10/$0.50 (to 100K-token prompts). Sonnet's price edge holds
-only at moderate effort: its `max` board run used 19.4B tokens and cost more
-than Opus 5.5's. Run it at `medium` for agentic coding, which is the
-`claude-api` skill's own starting point. Claude models carry the strongest
+$2/$10, Haiku 5.5 $0.10/$0.50 (to 100K-token prompts). **Effort matters more
+for Claude than for Codex.** On FC, Sonnet 5.5 scores 15.0% at `medium`, 36.5%
+at `xhigh` ($3.32) and 42.2% at `max` ($19.94), and its `max` TB run used 19.4B
+tokens. Opus 5.5 scores 31.4% at `medium` and 44.7% at `xhigh` ($5.18). So run
+Sonnet and Opus at `xhigh` for implementation, and keep `medium` (the
+`claude-api` skill's starting point) for packets where a weak first pass is
+cheap to catch. Claude models carry the strongest
 consensus on design taste and convention-following, so they are the default for
 frontend/visual and review-adjacent packets.
 
 ### codex (OpenAI Codex CLI)
 
-| Spec                  | Cost | Speed | Context | Correctness | Best for                                                                        |
-| --------------------- | ---- | ----- | ------- | ----------- | ------------------------------------------------------------------------------- |
-| `codex:gpt-6.3-astra` | $$$  | slow  | 272K    | TB 68.2%    | Top independent TB 4.1 score of any reachable model; architecture, long-horizon |
-| `codex:gpt-6.2-sol`   | $$   | fast  | 500K    | TB 61.5%    | Default Codex implementation; strong per-dollar ($0.3k for the whole board run) |
-| `codex:gpt-6.1-terra` | $$   | fast  | 500K    | TB 53.3%    | Cheaper bulk and parallel fan-out where Sol is overkill                         |
-| `codex:gpt-6-luna`    | $    | fast  | 272K    | TB 15.2%    | Trivial single-file edits only. Haiku 5.5 is far stronger at the same price     |
-| `codex:gpt-6.2-astra` | $$$  | slow  | 272K    | TB 62.1%    | Fallback if 6.3 Astra is unavailable                                            |
-| `codex:gpt-6.1-sol`   | $$   | fast  | 500K    | TB 60.9%    | Fallback if 6.2 Sol is unavailable                                              |
+| Spec                  | Cost | Speed | Context | TB 4.1 | FC 2.0             | Best for                                                                              |
+| --------------------- | ---- | ----- | ------- | ------ | ------------------ | ------------------------------------------------------------------------------------- |
+| `codex:gpt-6.3-astra` | $$$  | slow  | 272K    | 68.2%  | 44.1% (max, $4.56) | Top independent TB 4.1 score of any reachable model; architecture, long-horizon       |
+| `codex:gpt-6.2-sol`   | $$   | fast  | 500K    | 61.5%  | 43.8% (max, $1.29) | Default Codex implementation; best per-dollar on both boards, within a point of Astra |
+| `codex:gpt-6.1-terra` | $$   | fast  | 500K    | 53.3%  | —                  | Cheaper bulk and parallel fan-out where Sol is overkill                               |
+| `codex:gpt-6-luna`    | $    | fast  | 272K    | 15.2%  | 22.7% (max, $0.17) | Trivial single-file edits only. Haiku 5.5 is stronger at the same price               |
+| `codex:gpt-6.2-astra` | $$$  | slow  | 272K    | 62.1%  | 44.2% (max, $5.97) | Fallback if 6.3 Astra is unavailable                                                  |
+| `codex:gpt-6.1-sol`   | $$   | fast  | 500K    | 60.9%  | 39.7% (max, $1.03) | Fallback if 6.2 Sol is unavailable                                                    |
+
+Codex loses little to lower effort: on FC, 6.2 Sol scores 38.3% at `medium`
+($0.69) and 6.2 Astra 42.2% at `medium` ($2.47). 6.1 Terra has no run on
+Cognition's board; AA's run includes it, in AA's own harness.
 
 Context is the window the CLI serves (`codex debug models`, codex 0.177), not a
 model-card figure. List prices per Mtok in/out: 6.3 Astra $8/$40, 6.2 Sol
@@ -224,17 +250,18 @@ Terra are hidden in codex 0.177); don't route to it.
 
 ### agy (Google Antigravity CLI — subscription quota, not per-token)
 
-| Spec                           | Cost | Speed  | Context | Correctness   | Best for                                                                |
-| ------------------------------ | ---- | ------ | ------- | ------------- | ----------------------------------------------------------------------- |
-| `agy:Gemini 4 Carbon (High)`   | $$$  | slow   | —       | TB 64.5%      | Deepest long-horizon work, at several times Neon's quota                |
-| `agy:Gemini 4 Neon (High)`     | $$   | medium | 512K    | TB 61.2%      | Default for agy coding work: repo-level edits, debugging, refactors     |
-| `agy:Gemini 4 Hydrogen (High)` | $    | fast   | —       | TB 56.4%      | Fast, cheap executor; the only agy model on every plan                  |
-| `agy:Orchestrator (Neon)`      | $$   | medium | —       | unbenchmarked | Neon plans and Hydrogen executes, in one call; sequential, not parallel |
-| `agy:Claude Opus 5.5 (High)`   | $$   | slow   | —       | —             | **Don't** — pass-through, see below                                     |
-| `agy:Claude Sonnet 5.5 (High)` | $    | fast   | —       | —             | **Don't** — pass-through, see below                                     |
+| Spec                           | Cost | Speed  | Context | TB 4.1        | FC 2.0              | Best for                                                                   |
+| ------------------------------ | ---- | ------ | ------- | ------------- | ------------------- | -------------------------------------------------------------------------- |
+| `agy:Gemini 4 Carbon (High)`   | $$$  | slow   | —       | 64.5%         | 42.6% (high, $5.06) | Deepest long-horizon work, at several times Neon's quota                   |
+| `agy:Gemini 4 Neon (High)`     | $$   | medium | 512K    | 61.2%         | 46.2% (high, $4.38) | Default for agy coding work; third on FC, above every Codex run and Carbon |
+| `agy:Gemini 4 Hydrogen (High)` | $    | fast   | —       | 56.4%         | 38.2% (high, $2.40) | Fast, cheap executor; the only agy model on every plan                     |
+| `agy:Orchestrator (Neon)`      | $$   | medium | —       | unbenchmarked | —                   | Neon plans and Hydrogen executes, in one call; sequential, not parallel    |
+| `agy:Claude Opus 5.5 (High)`   | $$   | slow   | —       | —             | —                   | **Don't** — pass-through, see below                                        |
+| `agy:Claude Sonnet 5.5 (High)` | $    | fast   | —       | —             | —                   | **Don't** — pass-through, see below                                        |
 
-Neon's figure is the board's `xhigh` run, so `(High)` sits at or below it; agy
-also serves `Gemini 4 Neon (XHigh)`. Neon, Carbon and Orchestrator need paid
+Neon's TB figure is the board's `xhigh` run, so `(High)` sits at or below it;
+agy also serves `Gemini 4 Neon (XHigh)`, which FC scores lower than `(High)`
+(44.8% at $7.67), so don't reach for it. Neon, Carbon and Orchestrator need paid
 Google AI Pro or Ultra; Free and AI Plus get Hydrogen only
 ([models][agy-models]). Argon and the Gemini 3.x models are Enterprise only, so
 they are not listed. Run `agy models` for the roster an account actually has.
