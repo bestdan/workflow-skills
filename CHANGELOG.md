@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.291.5] - 2026-12-13
+
+### Fixes
+
+- harden snapshot capture edge cases [#1781] (#1926) (46fe0a7a)
+
 ## [2.291.4] - 2026-12-13
 
 ### Fixes
