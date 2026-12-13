@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.291.12] - 2026-12-13
+
+### Fixes
+
+- harden the grader's failure paths [#1796] (#1936) (5feb2cdd)
+
 ## [2.291.11] - 2026-12-13
 
 ### Fixes
