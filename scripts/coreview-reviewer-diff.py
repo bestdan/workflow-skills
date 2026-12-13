@@ -181,8 +181,13 @@ def build(
 
 
 def write_whole(path: str, content: str) -> None:
+    """Write `path` whole, private to its owner (0600 whatever the umask: a
+    reviewer diff holds the reviewed code)."""
     tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as fh:
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
         fh.write(content)
     os.replace(tmp, path)
 

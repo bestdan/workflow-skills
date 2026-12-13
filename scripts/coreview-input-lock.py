@@ -28,14 +28,22 @@ to get right is which process holds it.
 --input names that fixed <INPUT>. Once the lock is held, and so after anything
 that could have changed the path since the command was rendered, the script
 makes sure the line's `cat ... > "<INPUT>"` writes a plain file where it
-says. A symlink there, dangling or not, is removed: the shell's `>` follows
-one, so a link would send the review input, the reviewed diff included, to
-wherever it points. The link is removed and never followed. Anything else
-that is not a regular file, or a directory above it inside a git checkout
-once symlinks are resolved, is refused (exit 2), which skips the reviewer. A
+says. Missing directories above it are created private (0700). A symlink at
+the input, dangling or not, is removed: the shell's `>` follows one, so a
+link would send the review input, the reviewed diff included, to wherever it
+points. The link is removed and never followed. Anything else that is not a
+regular file, a file with more than one hard link (a write through it lands
+in another name too), or a directory above it inside a git checkout once
+symlinks are resolved, is refused (exit 2), which skips the reviewer. A
 regular file left by an earlier run stays and is truncated by the `>`. The
-path is then opened without following links and created if it is missing,
-so the `>` opens that same regular file.
+path is opened without following links, created private if it is missing,
+and checked by its descriptor.
+
+TRUSTED DIRECTORY. The check holds only until this script exits: the
+shell's `>` reopens the path by name afterwards. Between the two, nothing
+but the operator writes the input's directory, which is why it must be a
+dedicated directory of the operator's own (reviewers/agy.md, grok.md). The
+flock serializes co-review runs only; it does not stop another writer.
 
 --max-hold bounds the hold in case the parent is not the dispatch line's shell
 (a shell can exec its final command, which makes the parent something
@@ -111,8 +119,12 @@ def is_checkout(d: str) -> bool:
 def prepare_input(path: str) -> str:
     """Make `path` a regular file the dispatch line's `>` can write. Returns
     an error message, or "" when it is ready."""
-    parent = os.path.realpath(os.path.dirname(os.path.abspath(path)))
-    d = parent
+    want = os.path.dirname(os.path.abspath(path))
+    # Judge the deepest existing directory before creating anything below it.
+    existing = want
+    while not os.path.isdir(existing):
+        existing = os.path.dirname(existing)
+    d = os.path.realpath(existing)
     while True:
         if is_checkout(d):
             return f"{path} is inside a git checkout ({d})"
@@ -120,6 +132,24 @@ def prepare_input(path: str) -> str:
         if up == d:
             break
         d = up
+    missing = []
+    p = want
+    while p != existing:
+        missing.append(p)
+        p = os.path.dirname(p)
+    try:
+        for m in reversed(missing):  # each new directory 0700, not just the last
+            try:
+                os.mkdir(m, 0o700)
+            except FileExistsError:
+                pass
+    except OSError as err:
+        return f"cannot create {want}: {err}"
+    parent = os.path.realpath(want)
+    if os.path.commonpath([parent, os.path.realpath(existing)]) != os.path.realpath(
+        existing
+    ):
+        return f"{want} moved outside {existing} while it was created"
     leaf = os.path.join(parent, os.path.basename(path))
     try:
         st = os.lstat(leaf)
@@ -140,8 +170,11 @@ def prepare_input(path: str) -> str:
     except OSError as err:
         return f"cannot open {path}: {err}"
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             return f"{path} is not a regular file"
+        if st.st_nlink > 1:
+            return f"{path} has {st.st_nlink} hard links; remove the others"
     finally:
         os.close(fd)
     return ""
@@ -167,7 +200,7 @@ def main() -> int:
 
     path = os.path.join(args.dir, f"co-review-input.{args.agent}.lock")
     try:
-        os.makedirs(args.dir, exist_ok=True)
+        os.makedirs(args.dir, mode=0o700, exist_ok=True)
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     except OSError as err:
         print(f"coreview-input-lock: cannot open {path}: {err}", file=sys.stderr)

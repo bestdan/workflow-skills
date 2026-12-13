@@ -213,6 +213,21 @@ else
   ok "nothing was written inside the checkout"
 fi
 
+new_dir
+mkdir -p "$D/in"
+printf 'OTHER NAME\n' >"$D/in/elsewhere"
+ln "$D/in/elsewhere" "$D/in/input"
+out="$(feed "$D/in/input" 2>/dev/null)"
+assert_eq "a hard-linked input stops the chain" "" "$out"
+assert_eq "the other name keeps its bytes" "OTHER NAME" "$(cat "$D/in/elsewhere")"
+
+new_dir
+mkdir -p "$D"
+out="$( (umask 000 && feed "$D/new/agy/input") 2>/dev/null)"
+assert_eq "missing directories above the input are created" dispatched "$out"
+assert_eq "each new directory is private" "700 700" \
+  "$(stat -c %a "$D/new" 2>/dev/null || stat -f %Lp "$D/new") $(stat -c %a "$D/new/agy" 2>/dev/null || stat -f %Lp "$D/new/agy")"
+
 echo "coreview-input-lock: usage"
 
 new_dir

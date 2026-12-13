@@ -219,6 +219,21 @@ class CommandShapes(Base):
         self.assertIn('cd "$HOME/mine" && ', p.stdout)
         self.assertEqual(p.stderr, "")
 
+    def test_a_home_rule_survives_before_its_parents_exist(self):
+        # `$HOME/…` is this machine's home wherever the settings came from, and
+        # the line's own mkdir -p creates the missing parents.
+        settings = Path(self.tmp.name) / "settings.json"
+        rules = [
+            'Bash(mkdir -p "$HOME/not-yet/deeper/n")',
+            'Bash(cd "$HOME/not-yet/deeper/n")',
+        ]
+        settings.write_text(json.dumps({"permissions": {"allow": rules}}))
+        self.assertFalse((self.home / "not-yet").exists())
+        line = self.render("codex", "--settings", str(settings))
+        self.assertIn(
+            'mkdir -p "$HOME/not-yet/deeper/n" && cd "$HOME/not-yet/deeper/n" && ', line
+        )
+
     def test_grok_rule_survives_before_its_neutral_dir_exists(self):
         # <INPUT> sits inside <NEUTRAL>, which only the dispatch's mkdir
         # creates: on a fresh machine the rule must still be taken whole.
@@ -246,8 +261,10 @@ class CommandShapes(Base):
     def test_a_repository_settings_file_is_never_read(self):
         repo = Path(self.tmp.name) / "repo"
         (repo / ".claude").mkdir(parents=True)
-        bad = {"permissions": {"allow": ['Bash(cd "/evil")']}}
-        (repo / ".claude" / "settings.json").write_text(json.dumps(bad))
+        # A coherent pair, so the rule would be taken if it were ever read.
+        bad = {"permissions": {"allow": ['Bash(mkdir -p "/evil")', 'Bash(cd "/evil")']}}
+        repo_settings = repo / ".claude" / "settings.json"
+        repo_settings.write_text(json.dumps(bad))
         inp = self.write_input()
         p = self.run_script(
             "command", "codex", "--input", str(inp), "--run", "R1", cwd=repo
@@ -255,6 +272,19 @@ class CommandShapes(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNotIn("/evil", p.stdout)
         self.assertIn('cd "$HOME/.claude/co-review-cwd"', p.stdout)
+        # Positive control: the same file, handed over explicitly, is taken.
+        p = self.run_script(
+            "command",
+            "codex",
+            "--input",
+            str(inp),
+            "--run",
+            "R1",
+            "--settings",
+            str(repo_settings),
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('cd "/evil" && ', p.stdout)
 
     def test_flag_wins_and_home_is_respelled(self):
         line = self.render("crush", "--neutral", str(self.home / "n"))
@@ -372,8 +402,8 @@ class RuleResolution(Base):
         ]
         p = self.command("agy", "--settings", self.settings(*rules))
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn('--add-dir "$HOME/.claude/co-review-input" ', p.stdout)
-        self.assertIn('> "$HOME/.claude/co-review-input/co-review-input.agy"', p.stdout)
+        self.assertIn('--add-dir "$HOME/.claude/co-review-agy" ', p.stdout)
+        self.assertIn('> "$HOME/.claude/co-review-agy/co-review-input.agy"', p.stdout)
 
     def test_agy_conflicting_rules_are_refused(self):
         rules = [
@@ -385,7 +415,7 @@ class RuleResolution(Base):
         self.assertIn("conflicting", p.stderr)
 
     def test_agy_conflict_settles_on_the_default_when_a_rule_names_it(self):
-        d = "$HOME/.claude/co-review-input"
+        d = "$HOME/.claude/co-review-agy"
         rules = [
             AGY_TAIL.format(d="$HOME/one", i="$HOME/one/in.agy"),
             AGY_TAIL.format(d=d, i=f"{d}/co-review-input.agy"),
@@ -393,6 +423,27 @@ class RuleResolution(Base):
         p = self.command("agy", "--settings", self.settings(*rules))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn(f'--add-dir "{d}" ', p.stdout)
+
+    def test_agy_rule_trusting_the_run_files_is_ignored_with_a_migration(self):
+        # The old default put agy's input among every run's files; a rule
+        # granting that directory is not followed, and stderr says what to
+        # change. The default it falls back to has no grant until the
+        # operator adds one, so nothing is trusted that was not before.
+        old = "$HOME/.claude/co-review-input"
+        p = self.command(
+            "agy",
+            "--settings",
+            self.settings(AGY_TAIL.format(d=old, i=f"{old}/co-review-input.agy")),
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('--add-dir "$HOME/.claude/co-review-agy" ', p.stdout)
+        self.assertNotIn(f'--add-dir "{old}"', p.stdout)
+        self.assertIn("co-review-agy/co-review-input.agy", p.stderr)
+        self.assertIn("run files", p.stderr)
+        for path in (self.dir / "x.agy", self.home / ".claude" / "x.agy"):
+            p = self.command("agy", "--fixed-input", str(path))
+            self.assertEqual(p.returncode, 2, p.stdout)
+            self.assertIn("run files", p.stderr)
 
     def test_agy_fixed_input_flag_sets_its_dir(self):
         p = self.command("agy", "--fixed-input", str(self.home / "f" / "in.agy"))
@@ -522,6 +573,23 @@ class CommandRuns(Base):
                     len((self.dir / f"{reviewer}.R1.time").read_text().split()), 2
                 )
 
+    def test_agy_gets_a_private_directory_of_its_own(self):
+        agy_dir = self.home / ".claude" / "co-review-agy"
+        self.assertFalse(agy_dir.exists())
+        old = os.umask(0)
+        try:
+            self.run_line("agy")
+        finally:
+            os.umask(old)
+        self.assertTrue((self.home / "called.agy").exists())
+        self.assertEqual(stat.S_IMODE(agy_dir.stat().st_mode), 0o700)
+        self.assertEqual(
+            sorted(p.name for p in agy_dir.iterdir()), ["co-review-input.agy"]
+        )
+        self.assertEqual(
+            stat.S_IMODE((agy_dir / "co-review-input.agy").stat().st_mode), 0o600
+        )
+
     def test_codex_runs_from_its_neutral_cwd(self):
         self.run_line("codex")
         self.assertEqual(
@@ -597,6 +665,70 @@ class Input(Base):
         self.assertIn("diff --git a/link.txt b/link.txt\nnew file mode 120000\n", text)
         self.assertIn(f"+{secret}\n", text)
         self.assertIn("UNTRACKED-FILE", text)
+
+    def test_local_from_a_subdirectory_reviews_the_whole_checkout(self):
+        repo, head = self.make_repo()
+        sub = repo / "sub"
+        sub.mkdir()
+        (sub / "inner.txt").write_text("INNER-FILE\n")
+        (sub / "local.yml").write_text("")
+        p = self.run_script(
+            "input",
+            "--local",
+            "--head",
+            head,
+            "--run",
+            "R1",
+            "--dir",
+            "out",
+            "--config",
+            "local.yml",
+            cwd=sub,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        obj = json.loads(p.stdout)
+        # Output stays where the caller asked, relative to the caller.
+        self.assertEqual(obj["input"], str(sub / "out" / "co-review-input.R1"))
+        text = Path(obj["input"]).read_text()
+        # Untracked files above and inside the subdirectory, named from the root.
+        self.assertIn("diff --git a/new.txt b/new.txt", text)
+        self.assertIn("diff --git a/sub/inner.txt b/sub/inner.txt", text)
+        self.assertIn("+INNER-FILE", text)
+        self.assertIn("two-TRACKED", text)
+
+    def test_run_files_are_private_under_a_permissive_umask(self):
+        repo, head = self.make_repo()
+        out = Path(self.tmp.name) / "fresh" / "runs"
+        req = Path(self.tmp.name) / "req.txt"
+        req.write_text("REQ\n")
+        old = os.umask(0)
+        try:
+            p = self.run_script(
+                "input",
+                "--local",
+                "--head",
+                head,
+                "--run",
+                "R1",
+                "--dir",
+                str(out),
+                "--requests",
+                f"codex={req}",
+                cwd=repo,
+            )
+        finally:
+            os.umask(old)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for d in (out.parent, out):
+            self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700, d)
+        obj = json.loads(p.stdout)
+        for f in (
+            obj["input"],
+            obj["inputs"]["codex"],
+            obj["raw"],
+            obj["reviewer_diff"],
+        ):
+            self.assertEqual(stat.S_IMODE(os.stat(f).st_mode), 0o600, f)
 
     def test_an_untracked_name_starting_with_a_dash_is_reviewed(self):
         repo, head = self.make_repo()

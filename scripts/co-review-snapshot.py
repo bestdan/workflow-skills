@@ -98,8 +98,9 @@ tracked changes, renders differently live (its checked-out commit,
 list each such submodule under `unreproduced_submodules` as {path,
 index_commit, reasons}, from `git status --porcelain=v2`, and the list is
 empty when none applies. An untracked
-symlink or nested repository is listed but not rendered, since rendering it
-would mean following it.
+symlink is rendered from its recorded target, as the live `--untracked`
+renderer shows one, never by following it; an untracked nested repository
+is listed but not rendered.
 
 DIGEST. sha256 over, for each final-tree entry sorted by path bytes (regular
 files, symlinks, gitlinks; deletions excluded),
@@ -1071,10 +1072,16 @@ def local_diff_text(cap: Path, m: dict, repo_arg: str | None) -> str:
         )
     text = fsdec(out)
     by_path = {r["path"]: r for r in m["entries"]}
+    links = {r["path"]: r for r in m["skipped"] if r.get("kind") == "symlink"}
     for path in m["untracked"]:
         r = by_path.get(path)
-        if r is not None:  # untracked symlinks and nested repos are not rendered
+        if r is not None:
             text += rd.untracked_text(path, stored(cap, "files/" + path, r["sha256"]))
+        elif path in links:
+            # Its recorded target, as the live renderer shows an untracked
+            # link (coreview-reviewer-diff.py symlink_text); never followed.
+            text += rd.symlink_text(path, links[path]["target"])
+        # An untracked nested repository is not rendered.
     return text
 
 

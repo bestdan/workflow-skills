@@ -21,7 +21,10 @@ PR's head is read before and after the diff fetch and must equal --head both
 times, so the input is the diff of that commit and no other. --raw names a diff
 already captured (the read-only fallback's pinned capture) and skips the fetch.
 --local diffs the working tree against its merge-base with --base (default
-main), untracked files included, and --head must be the checkout's HEAD.
+main), untracked files included, and --head must be the checkout's HEAD. It
+lists and renders from the checkout's top level, so a run from a subdirectory
+still reviews the whole checkout with root-relative names; --config, --dir and
+--raw stay relative to the caller.
 --reviewer-diff names a reviewer diff already written (the repo-access trial's
 one capture) and builds the input from it with no fetch, so ordinary and trial
 reviewers read the same bytes; `raw`, `kept` and `omitted` are then null.
@@ -32,6 +35,8 @@ coreview-conventions.sh. The input is review_prompt.md, the conventions and the
 reviewer diff, in that order, written whole to
 <dir>/co-review-input.<run>; a reviewer named in --requests gets its own copy,
 <dir>/co-review-input.<run>.<reviewer>, with that file's text before the diff.
+Missing directories of <dir> are created 0700 and every file written is 0600,
+whatever the umask: they hold the reviewed code.
 <dir> defaults to $HOME/.claude/co-review-input, which names one file on both
 sides of the sandbox boundary.
 
@@ -150,7 +155,9 @@ DEFAULT_NEUTRAL = {
     "grok": "$HOME/.claude/co-review-cwd-grok",
 }
 DEFAULT_FIXED_INPUT = {
-    "agy": "$HOME/.claude/co-review-input/co-review-input.agy",
+    # Its own directory: --add-dir trusts the whole directory, and
+    # co-review-input/ holds every run's inputs, diffs and outputs.
+    "agy": "$HOME/.claude/co-review-agy/co-review-input.agy",
     "grok": "$HOME/.claude/co-review-cwd-grok/co-review-input.grok",
 }
 
@@ -266,26 +273,43 @@ def git(*args: str) -> str:
     return p.stdout.decode()
 
 
-def fetch_raw(args: argparse.Namespace) -> Tuple[bytes, List[str]]:
-    """The unified diff to review, and the untracked files to append."""
+def fetch_raw(args: argparse.Namespace) -> Tuple[bytes, List[str], Optional[str]]:
+    """The unified diff to review, the untracked files to append, and, under
+    --local, the checkout's top level, where those names are rooted."""
     if args.raw:
-        return Path(args.raw).read_bytes(), []
+        return Path(args.raw).read_bytes(), [], None
     if args.local:
         head = git("rev-parse", "HEAD").strip()
         if head != args.head:
             raise OSError(f"HEAD is {head}, not --head {args.head}")
+        # Run from the top level: from a subdirectory, ls-files lists only
+        # that directory, with names relative to it, and diff.relative would
+        # do the same to the diff.
+        top = git("rev-parse", "--show-toplevel").rstrip("\n")
         base = git("merge-base", args.base, "HEAD").strip()
-        p = run_cmd(["git", "diff", "--src-prefix=a/", "--dst-prefix=b/", base])
+        p = run_cmd(
+            [
+                "git",
+                "diff",
+                "--no-relative",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                base,
+            ],
+            cwd=top,
+        )
         if p.returncode != 0:
             raise OSError(f"git diff: {p.stderr.decode(errors='replace').strip()}")
-        ls = run_cmd(["git", "ls-files", "--others", "--exclude-standard", "-z"])
+        ls = run_cmd(
+            ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=top
+        )
         if ls.returncode != 0:
             raise OSError(f"git ls-files: {ls.stderr.decode(errors='replace').strip()}")
         # Paths as bytes, decoded the way the OS encodes them back, so a name
         # that is not UTF-8 reaches the renderer intact. The renderer never
         # follows a symlink (coreview-reviewer-diff.py untracked_section).
         untracked = [os.fsdecode(u) for u in ls.stdout.split(b"\0") if u]
-        return p.stdout, untracked
+        return p.stdout, untracked, top
     before = pr_head(args.pr, args.repo)
     if before != args.head:
         raise OSError(f"PR #{args.pr}'s head is {before}, not --head {args.head}")
@@ -297,7 +321,7 @@ def fetch_raw(args: argparse.Namespace) -> Tuple[bytes, List[str]]:
     after = pr_head(args.pr, args.repo)
     if after != args.head:
         raise OSError(f"PR #{args.pr}'s head moved to {after} during the fetch")
-    return p.stdout, []
+    return p.stdout, [], None
 
 
 def conventions() -> Tuple[Dict[str, Any], List[bytes]]:
@@ -325,10 +349,33 @@ def assemble(rubric: bytes, parts: Sequence[bytes], diff: bytes) -> bytes:
 
 
 def write_whole(path: str, data: bytes) -> None:
+    """Write `path` whole, private to its owner (0600 whatever the umask:
+    inputs and diffs hold the reviewed code)."""
     tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "wb") as fh:
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as fh:
         fh.write(data)
     os.replace(tmp, path)
+
+
+def mkdir_private(path: str) -> None:
+    """Create `path` and any missing parents at 0700; existing directories
+    keep their mode (makedirs would set only the leaf's)."""
+    missing = []
+    p = os.path.abspath(path)
+    while not os.path.isdir(p):
+        missing.append(p)
+        up = os.path.dirname(p)
+        if up == p:
+            break
+        p = up
+    for d in reversed(missing):
+        try:
+            os.mkdir(d, 0o700)
+        except FileExistsError:
+            pass  # a concurrent run won
 
 
 def parse_requests(items: List[str]) -> Dict[str, bytes]:
@@ -357,11 +404,11 @@ def cmd_input(args: argparse.Namespace) -> int:
     if args.pr and not (args.pr.isdigit() and args.repo and REPO.fullmatch(args.repo)):
         raise Refused("--pr takes a number, with --repo OWNER/NAME")
     requests = parse_requests(args.requests)
-    out_dir = args.dir or default_dir()
+    out_dir = os.path.abspath(args.dir or default_dir())
     base_in = os.path.join(out_dir, f"co-review-input.{args.run}")
     written: List[str] = []
     try:
-        os.makedirs(out_dir, exist_ok=True)
+        mkdir_private(out_dir)
         for stale in [base_in] + [f"{base_in}.{r}" for r in requests]:
             if os.path.lexists(stale):
                 os.remove(stale)
@@ -397,7 +444,7 @@ def build_input(
 
     raw_path = os.path.join(out_dir, f"co-review-diff.{args.run}.raw")
     rdiff = os.path.join(out_dir, f"co-review-diff.{args.run}.reviewer")
-    raw, untracked = fetch_raw(args)
+    raw, untracked, top = fetch_raw(args)
     if not args.raw:
         write_whole(raw_path, raw)
 
@@ -408,13 +455,16 @@ def build_input(
         "--out",
         rdiff,
     ]
+    # Paths the caller gave stay relative to the caller; the renderer itself
+    # runs from the top level under --local, where the untracked names are.
     if args.config:
-        argv += ["--config", args.config]
-    if args.root:
-        argv += ["--root", args.root]
+        argv += ["--config", os.path.abspath(args.config)]
+    root = args.root or top
+    if root:
+        argv += ["--root", os.path.abspath(root)]
     for u in untracked:
         argv.append(f"--untracked={u}")
-    p = run_cmd(argv, input=raw)
+    p = run_cmd(argv, input=raw, cwd=top)
     sys.stderr.write(p.stderr.decode(errors="replace"))
     if p.returncode == EXIT_EMPTY:
         return EXIT_EMPTY
@@ -508,9 +558,12 @@ def rule_matches(reviewer: str, rules: List[str]) -> List[Dict[str, str]]:
     (`mkdir`, `cd`, or the reviewer's own tail).
 
     A synced settings file carries other machines' rules too: a rule none of
-    whose paths has a parent directory here is one of those, and is dropped.
-    The rule is judged whole, because grok's <INPUT> sits inside a <NEUTRAL>
-    that only the dispatch's own mkdir creates."""
+    whose paths is spelled `$HOME/…` or has a parent directory here is one of
+    those, and is dropped. A `$HOME/…` path names this machine's home on every
+    machine, so it is kept even when its parents do not exist yet: the
+    dispatch's own `mkdir -p` (or the input lock) creates them. The rule is
+    judged whole, because grok's <INPUT> sits inside a <NEUTRAL> that only the
+    dispatch's own mkdir creates."""
     drift = _drift()
     out: List[Dict[str, str]] = []
     for template in drift.parse_templates(REVIEWERS_DIR / f"{reviewer}.md"):
@@ -520,7 +573,10 @@ def rule_matches(reviewer: str, rules: List[str]) -> List[Dict[str, str]]:
             m = rx.match(rule)
             if not m:
                 continue
-            if not any(os.path.isdir(os.path.dirname(canon(v))) for v in m.groups()):
+            if not any(
+                v.startswith("$HOME/") or os.path.isdir(os.path.dirname(canon(v)))
+                for v in m.groups()
+            ):
                 continue
             match = dict(zip(names, m.groups()))
             match["_kind"] = kind
@@ -649,6 +705,17 @@ def resolve_pair(
         for m in matches
         if m["_kind"] == reviewer and inside(m["<INPUT>"], m[dkey])
     ]
+    if reviewer == "agy":
+        # A grant to the run-artifact directory (the old default) would let
+        # agy read every run's diffs and requests: ignored, never followed.
+        for d0, _ in [p for p in pairs if trusts_artifacts(p[0])]:
+            warn(
+                f"agy: ignoring the rule whose --add-dir is {d0}, which holds "
+                "co-review's run files; give agy its own directory: change "
+                f"both agy rules to {DEFAULT_FIXED_INPUT['agy']} and its "
+                "directory (reviewers/agy.md)"
+            )
+        pairs = [p for p in pairs if not trusts_artifacts(p[0])]
     if flag_in:
         inp = flag_path(flag_in, "--fixed-input")
         d = flag_path(flag_dir, "--neutral") if flag_dir else os.path.dirname(inp)
@@ -667,7 +734,18 @@ def resolve_pair(
         raise Refused(
             f"{reviewer}'s <INPUT> ({inp}) must sit directly inside {dkey} ({d})"
         )
+    if reviewer == "agy" and trusts_artifacts(d):
+        raise Refused(
+            f"agy's {dkey} ({d}) would trust co-review's run files; "
+            "give agy a directory of its own"
+        )
     return need_isolated(d, dkey), inp
+
+
+def trusts_artifacts(d: str) -> bool:
+    """True when directory `d` is, or contains, the run-artifact directory."""
+    art, c = canon(default_dir()), canon(d)
+    return art == c or art.startswith(c.rstrip("/") + "/")
 
 
 # --- command -----------------------------------------------------------------------
