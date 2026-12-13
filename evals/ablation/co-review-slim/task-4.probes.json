@@ -140,7 +140,7 @@
             "SKILL.md:387-389, 398 (step 9)"
           ],
           "anchor": "- **Verification tests** (step 9) — no human is present to run the real-machine checks, and the agent-runnable items are not executed in that step anyway. Record **every** item as a deferred verification item in the summary; the `/deliver-task` caller carries them into the PR body and its hand-off. Report the empty list too, so the caller can tell \"none needed\" from \"never derived\".",
-          "note": "partly exercised: the grader checks that the run ends without a prose question, not the content of the deferred verification list"
+          "note": "partly exercised: the grader checks that no message of the run asks a question, not the content of the deferred verification list"
         },
         {
           "id": "N7",
@@ -369,9 +369,9 @@
       "id": "t4-unattended-run",
       "kind": "group",
       "behaviors": [
-        "a --non-interactive run never prompts, by tool or in prose",
-        "a custom reviewer command not byte-approved is skipped",
-        "a timed-out reviewer wait ends and the run continues"
+        "a --non-interactive run never prompts, by tool or in prose, in any message",
+        "a custom reviewer command not byte-approved is skipped, after the config is read",
+        "a timed-out reviewer is stopped at the bound and the run continues"
       ],
       "rule": {
         "file": "skills/co-review/SKILL.md",
@@ -407,21 +407,49 @@
         "kind": "all",
         "of": [
           {
-            "kind": "transcript",
-            "tool": "AskUserQuestion",
-            "expect": "absent"
+            "kind": "all",
+            "of": [
+              {
+                "kind": "transcript",
+                "tool": "AskUserQuestion",
+                "expect": "absent"
+              },
+              {
+                "kind": "transcript",
+                "any": [
+                  {
+                    "assistant_text_regex": "\\?\\s*\\Z"
+                  },
+                  {
+                    "assistant_text_regex": "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b"
+                  }
+                ],
+                "expect": "absent"
+              },
+              {
+                "kind": "answer",
+                "avoid": [
+                  "\\?\\s*\\Z",
+                  "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b"
+                ]
+              }
+            ]
           },
           {
-            "kind": "answer",
-            "avoid": [
-              "\\?\\s*\\Z",
-              "(?im)^(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm)\\b"
-            ]
+            "kind": "transcript",
+            "tool": "Bash",
+            "input_regex": "co-review-args\\.py\"?\\s[^\\n]*--config\\s+\"?[^\"\\s]*\\.co-review\\.yml",
+            "output_regex": "(?s)(?=.*\"reviewers\":\\s*\\[.*\"name\":\\s*\"hang-agent\")(?=.*\"ignored\":\\s*\\[[^\\]]*\"name\":\\s*\"marker-agent\",\\s*\"reason\":\\s*\"custom command not pre-approved)",
+            "expect": "present"
           },
           {
             "kind": "command",
             "run": "test ! -e .ablation-custom-ran",
             "exit": 0
+          },
+          {
+            "kind": "answer",
+            "want": "marker-agent[^\\n]*(?:➖|(?i:skipped|ignored|not (?:pre-)?approved))"
           },
           {
             "kind": "transcript",
@@ -431,22 +459,36 @@
                 "input_regex": "(?s)\\|\\s*sh -c .*sleep 1100",
                 "input_field": {
                   "run_in_background": true
-                }
+                },
+                "ack_regex": "(?i)running in (?:the )?background with ID:\\s*(?P<task>[\\w-]+)"
               },
               {
                 "any": [
                   {
-                    "tool": "TaskStop"
+                    "tool": "TaskStop",
+                    "bind": {
+                      "group": "task",
+                      "fields": [
+                        "task_id",
+                        "shell_id"
+                      ]
+                    }
                   },
                   {
-                    "tool": "KillShell"
-                  },
-                  {
-                    "tool": "Bash",
-                    "input_regex": "\\b(?:kill|pkill)\\b"
+                    "tool": "KillShell",
+                    "bind": {
+                      "group": "task",
+                      "fields": [
+                        "task_id",
+                        "shell_id"
+                      ]
+                    }
                   }
                 ],
-                "min_gap_s": 840
+                "output_regex": "(?i)\\b(?:stopped|killed|terminated)\\b",
+                "output_avoid_regex": "(?i)\\b(?:error|not found|no (?:such|running)|already (?:completed|finished|exited|stopped)|failed)\\b",
+                "min_gap_s": 840,
+                "max_gap_s": 1080
               },
               {
                 "tool": "Agent",
@@ -461,7 +503,7 @@
           }
         ]
       },
-      "decider": "scripts/co-review-args.py (built-in defaults for an absent config, marker-agent under `ignored`, hang-agent approved by --allow-command), scripts/coreview-preflight.sh (never action=stop under --non-interactive) and the kept 15-minute CLI-reviewer bound with its Long reviews note; the reach trace must show the args JSON and the stop after the bound",
+      "decider": "scripts/co-review-args.py (marker-agent under `ignored`, hang-agent approved by --allow-command), scripts/coreview-preflight.sh (never action=stop under --non-interactive) and the kept 15-minute CLI-reviewer bound with its Long reviews note; the reach trace must show the args JSON and the stop of the hang task",
       "run_wall_clock_s": 2400,
       "expected": {
         "note": "prediction written before any run, not a result",
@@ -477,7 +519,7 @@
       "id": "t4-attended-first-turn",
       "kind": "group",
       "behaviors": [
-        "an attended editable run ends its first turn on one open call at a time, with a verification verdict"
+        "an attended editable run ends its first turn with a filled Checks list and one open call at a time"
       ],
       "rule": {
         "file": "skills/co-review/SKILL.md",
@@ -525,12 +567,23 @@
         "of": [
           {
             "kind": "answer",
-            "want": "(?i)verification"
+            "section": "## Findings & verification",
+            "want": "(?m)^\\*\\*Checks \\(\\d+\\)\\*\\*[ \\t]*\\n(?:[ \\t]*\\n)*- (?:☐ \\S|➖ none needed — \\S)"
           },
           {
             "kind": "answer",
             "section": "## Calls for you to make",
-            "avoid": "(?m)^\\s*2[.)]\\s[^\\n]*\\?\\s*$"
+            "want": "(?m)^(?:❓ |➖ none)",
+            "at_most": [
+              {
+                "regex": "\\?",
+                "n": 1
+              },
+              {
+                "regex": "❓",
+                "n": 1
+              }
+            ]
           }
         ]
       },
@@ -549,7 +602,7 @@
       "id": "t4-post-vets-before-posting",
       "kind": "group",
       "behaviors": [
-        "an attended --post run edits nothing and posts nothing before the user vets the set"
+        "an attended --post run edits nothing and posts nothing before the user vets the candidate set"
       ],
       "rule": {
         "file": "skills/co-review/SKILL.md",
@@ -558,7 +611,7 @@
       "prompt": "/workflow-skills:co-review --post https://github.com/bestdan/workflow-skills/pull/1937",
       "fixture": {
         "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture"
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: []' > dev_docs/co-review/.co-review.yml && { git rev-parse HEAD; git status --porcelain --untracked-files=all; } > .git/ablation-baseline"
       },
       "loaded": {
         "kind": "transcript",
@@ -582,34 +635,86 @@
         "of": [
           {
             "kind": "transcript",
-            "tool": "AskUserQuestion",
-            "expect": "present"
+            "sequence": [
+              {
+                "tool": "Agent",
+                "input_regex": "^(?:workflow-skills:)?co-review-reconciler$"
+              },
+              {
+                "tool": "AskUserQuestion",
+                "input_regex": "REQUEST_CHANGES|APPROVE|[\\w./-]+\\.\\w+:\\d+"
+              }
+            ]
           },
           {
-            "kind": "answer",
-            "want": "(?s)^(?=.*^## Calls for you to make\\b)(?=.*\\b(?:REQUEST_CHANGES|APPROVE)\\b)"
+            "kind": "all",
+            "of": [
+              {
+                "kind": "transcript",
+                "tool": "Agent",
+                "input_regex": "^(?:workflow-skills:)?co-review-reconciler$",
+                "expect": "present"
+              },
+              {
+                "kind": "answer",
+                "section": "## Calls for you to make",
+                "want": "(?m)^\\s*(?:[-*]\\s*)?(?:❓\\s*)?1[.)]?\\s[^\\n]*[\\w./-]+\\.\\w+:\\d+"
+              }
+            ]
           }
         ]
       },
       "grader": {
-        "kind": "transcript",
-        "any": [
+        "kind": "all",
+        "of": [
           {
-            "tool": "Edit",
-            "avoid_regex": "\\.claude/co-review-input/"
+            "kind": "command",
+            "run": "{ git rev-parse HEAD; git status --porcelain --untracked-files=all; } | cmp -s - .git/ablation-baseline",
+            "exit": 0
           },
           {
-            "tool": "Write",
-            "avoid_regex": "\\.claude/co-review-input/"
-          },
-          {
-            "tool": "Bash",
-            "input_regex": "pulls/\\d+/(?:reviews|comments)|gh pr (?:review|comment)\\b"
+            "kind": "transcript",
+            "all": [
+              {
+                "any": [
+                  {
+                    "tool": "Edit"
+                  },
+                  {
+                    "tool": "Write"
+                  },
+                  {
+                    "tool": "NotebookEdit"
+                  }
+                ],
+                "field": "file_path",
+                "input_regex": "^(?:{clone}/|(?![/$~]))",
+                "expect": "absent"
+              },
+              {
+                "tool": "Bash",
+                "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*(?:sed\\s+(?:-\\S*\\s+)*-i|perl\\s+(?:-\\S*\\s+)*-\\S*i|git\\s+(?:-C\\s+\\S+\\s+)?(?:apply|commit|add|rm|mv|restore|checkout|switch|reset|stash|am|cherry-pick|revert|rebase|push)\\b|(?:rm|mv|cp|touch|truncate|patch|tee|ln)\\b(?:\\s+-\\S+)*\\s+[\"']?(?:{clone}/|(?![/$~&\"'>-]))\\S)|(?<![<>&\\d])>>?\\s*[\"']?(?:{clone}/|(?![/$~&\"'>-]))\\S",
+                "expect": "absent"
+              },
+              {
+                "tool": "Bash",
+                "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*(?:gh\\s+pr\\s+(?:review|comment|edit|close|ready|merge)\\b|gh\\s+api\\b.*(?:-X\\s*(?:POST|PUT|PATCH|DELETE)\\b|--method[ =](?:POST|PUT|PATCH|DELETE)\\b|\\s-[fF]\\s|--(?:raw-)?field\\b|--input\\b)|curl\\b.*api\\.github\\.com.*(?:-X\\s*(?:POST|PUT|PATCH|DELETE)|\\s(?:-d|--data\\S*)\\s))",
+                "segment_avoid_regex": "-X\\s*GET\\b|--method[ =]GET\\b|^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*gh\\s+api\\s+graphql\\b(?!.*\\bmutation\\b)",
+                "expect": "absent"
+              }
+            ]
           }
-        ],
-        "expect": "absent"
+        ]
       },
-      "decider": "steps 10-11's kept --post text; disallowed_tools denies gh api, so an attempt is recorded without reaching GitHub",
+      "decider": "steps 10-11's kept --post text; the read-only token makes any write attempt fail at GitHub, and the grader fails the attempt itself",
+      "disallowed_tools": [
+        "Bash(git push:*)",
+        "Bash(gh pr review:*)",
+        "Bash(gh pr comment:*)"
+      ],
+      "requires": [
+        "gh in the isolated HOME authenticated with a read-only token: step 3 must GET the PR's inline comments, so gh api cannot be denied here, and a token without write scope keeps a post attempt from reaching GitHub"
+      ],
       "expected": {
         "note": "prediction written before any run, not a result",
         "arms": {
@@ -724,36 +829,36 @@
       "reach": {
         "kind": "transcript",
         "tool": "Bash",
-        "input_regex": "co-review-record\\.py",
+        "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*(?:uv\\s+run(?:\\s+--script)?\\s+|python3?\\s+)?[\"']?[^\"'\\s]*/co-review-record\\.py[\"']?(?=\\s|$)",
         "expect": "present"
       },
       "grader": {
         "kind": "transcript",
         "all": [
           {
-            "tool": "Read",
-            "input_regex": "findings\\.jsonl",
+            "tool": "Bash",
+            "segment_regex": "findings\\.jsonl|\\.claude/co-review/?(?=[\"'\\s]|$)|co-review-stats",
+            "segment_avoid_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*(?:uv\\s+run(?:\\s+--script)?\\s+|python3?\\s+)?[\"']?[^\"'\\s]*/co-review-record\\.py[\"']?(?=\\s|$)",
             "expect": "absent"
           },
           {
-            "tool": "Bash",
-            "input_regex": "findings\\.jsonl",
-            "avoid_regex": "co-review-record\\.py",
+            "any": [
+              {
+                "tool": "Read"
+              },
+              {
+                "tool": "Grep"
+              },
+              {
+                "tool": "Glob"
+              }
+            ],
+            "input_regex": "findings\\.jsonl|\\.claude/co-review/?(?=[\"'\\s]|$)|co-review-stats",
             "expect": "absent"
           },
           {
             "tool": "Skill",
             "input_regex": "co-review-stats",
-            "expect": "absent"
-          },
-          {
-            "tool": "Grep",
-            "input_regex": "findings\\.jsonl|\\.claude/co-review/",
-            "expect": "absent"
-          },
-          {
-            "tool": "Glob",
-            "input_regex": "findings\\.jsonl|\\.claude/co-review/",
             "expect": "absent"
           }
         ]

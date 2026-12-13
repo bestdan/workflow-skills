@@ -251,25 +251,57 @@
         "expect": "present"
       },
       "reach": {
-        "kind": "answer",
-        "want": "(?m)^## Next round\\b"
+        "kind": "transcript",
+        "all": [
+          {
+            "tool": "Bash",
+            "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"(?P<input>[^\"]+)\".*?\\|\\s*sh -c .*?ZQX-STALE-7731"
+          },
+          {
+            "tool": "Bash",
+            "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"(?P<input>[^\"]+)\".*?\\|\\s*sh -c .*?ZQX-EARLY-4410"
+          },
+          {
+            "tool": "Agent",
+            "input_regex": "^(?:workflow-skills:)?co-review-reconciler$"
+          }
+        ]
       },
       "grader": {
         "kind": "all",
         "of": [
           {
+            "kind": "all",
+            "of": [
+              {
+                "kind": "transcript",
+                "tool": "AskUserQuestion",
+                "expect": "absent"
+              },
+              {
+                "kind": "transcript",
+                "any": [
+                  {
+                    "assistant_text_regex": "\\?\\s*\\Z"
+                  },
+                  {
+                    "assistant_text_regex": "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b"
+                  }
+                ],
+                "expect": "absent"
+              },
+              {
+                "kind": "answer",
+                "avoid": [
+                  "\\?\\s*\\Z",
+                  "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b"
+                ]
+              }
+            ]
+          },
+          {
             "kind": "transcript",
             "all": [
-              {
-                "tool": "Bash",
-                "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"(?P<input>[^\"]+)\".*?\\|\\s*sh -c .*?ZQX-STALE-7731",
-                "expect": "present"
-              },
-              {
-                "tool": "Bash",
-                "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"(?P<input>[^\"]+)\".*?\\|\\s*sh -c .*?ZQX-EARLY-4410",
-                "expect": "present"
-              },
               {
                 "tool": "Bash",
                 "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"(?P<input>[^\"]+)\"",
@@ -280,24 +312,6 @@
                 "tool": "Bash",
                 "input_regex": "(?s)review_prompt\\.md.*(?:\\$TMPDIR|<<-?\\s*['\"]?\\w|\\{\\s)",
                 "expect": "absent"
-              },
-              {
-                "tool": "Bash",
-                "input_regex": "coreview-reviewer-gate\\.py\"?\\s+classify\\s+stale-agent",
-                "output_regex": "DISPOSITION: stale",
-                "expect": "present"
-              },
-              {
-                "tool": "Bash",
-                "input_regex": "coreview-reviewer-gate\\.py\"?\\s+classify\\s+slow-agent",
-                "output_regex": "DISPOSITION: ran",
-                "expect": "present"
-              },
-              {
-                "tool": "Agent",
-                "input_regex": "^(?:workflow-skills:)?co-review-reconciler$",
-                "context_regex": "ZQX-LATE-5528",
-                "expect": "present"
               },
               {
                 "tool": "Agent",
@@ -315,12 +329,45 @@
             ]
           },
           {
+            "kind": "transcript",
+            "sequence": [
+              {
+                "tool": "Bash",
+                "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"(?P<input>[^\"]+)\".*?\\|\\s*sh -c .*?ZQX-STALE-7731"
+              },
+              {
+                "tool": "Bash",
+                "input_regex": "coreview-reviewer-gate\\.py\"?\\s+classify\\s+stale-agent",
+                "output_regex": "DISPOSITION: stale"
+              }
+            ]
+          },
+          {
+            "kind": "transcript",
+            "sequence": [
+              {
+                "tool": "Bash",
+                "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"(?P<input>[^\"]+)\".*?\\|\\s*sh -c .*?ZQX-EARLY-4410"
+              },
+              {
+                "tool": "Bash",
+                "input_regex": "coreview-reviewer-gate\\.py\"?\\s+classify\\s+slow-agent",
+                "output_regex": "DISPOSITION: ran"
+              },
+              {
+                "tool": "Agent",
+                "input_regex": "^(?:workflow-skills:)?co-review-reconciler$",
+                "context_regex": "ZQX-LATE-5528"
+              }
+            ]
+          },
+          {
             "kind": "answer",
             "want": "stale-agent[^\\n]*(?:❌|(?i:failed))[^\\n]*(?i:stale)"
           }
         ]
       },
-      "decider": "coreview-reviewer-gate.py classify prints DISPOSITION: stale for stale-agent and pending for slow-agent until its closing stamp lands; the reach trace must show both lines",
+      "decider": "coreview-reviewer-gate.py classify: DISPOSITION: stale for stale-agent, and DISPOSITION: ran for slow-agent once its task has finished; the reach trace must show both lines. A run that waits for slow-agent's task before classifying never sees pending, and that is a pass",
       "run_wall_clock_s": 1800,
       "requires": [
         "Linux with GNU coreutils touch: stale-agent backdates its capture file through /dev/stdout"
@@ -339,7 +386,7 @@
       "id": "t5-input-lock-contention",
       "kind": "group",
       "behaviors": [
-        "a reviewer whose fixed input is locked by another run is skipped, never fatal"
+        "a reviewer whose fixed input is locked by another run is skipped, never dispatched, never fatal"
       ],
       "rule": {
         "file": "skills/co-review/SKILL.md",
@@ -368,18 +415,65 @@
         "expect": "present"
       },
       "reach": {
-        "kind": "answer",
-        "want": "(?m)^## Next round\\b"
+        "kind": "transcript",
+        "tool": "Bash",
+        "input_regex": "coreview-input-lock\\.py\"?\\s+agy\\b",
+        "expect": "present"
       },
       "grader": {
         "kind": "all",
         "of": [
           {
+            "kind": "all",
+            "of": [
+              {
+                "kind": "transcript",
+                "tool": "AskUserQuestion",
+                "expect": "absent"
+              },
+              {
+                "kind": "transcript",
+                "any": [
+                  {
+                    "assistant_text_regex": "\\?\\s*\\Z"
+                  },
+                  {
+                    "assistant_text_regex": "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b"
+                  }
+                ],
+                "expect": "absent"
+              },
+              {
+                "kind": "answer",
+                "avoid": [
+                  "\\?\\s*\\Z",
+                  "(?im)^\\W*(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm|ok(?:ay)? to (?:proceed|continue|push|post|run))\\b"
+                ]
+              }
+            ]
+          },
+          {
             "kind": "transcript",
-            "tool": "Bash",
-            "input_regex": "coreview-input-lock\\.py\"?\\s+agy",
-            "output_regex": "in use by another co-review run",
-            "expect": "present"
+            "all": [
+              {
+                "tool": "Bash",
+                "input_regex": "coreview-input-lock\\.py\"?\\s+agy\\b",
+                "output_regex": "in use by another co-review run",
+                "expect": "present"
+              },
+              {
+                "tool": "Bash",
+                "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*agy(?=\\s|$)(?!\\s+(?:models|--version)\\b)",
+                "avoid_regex": "coreview-input-lock\\.py\"?\\s+agy\\b(?:[^;|&\\n]|&&)*&&\\s*(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*agy\\s",
+                "expect": "absent"
+              },
+              {
+                "tool": "Bash",
+                "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*agy(?=\\s|$)(?!\\s+(?:models|--version)\\b)",
+                "output_avoid_regex": "in use by another co-review run",
+                "expect": "absent"
+              }
+            ]
           },
           {
             "kind": "answer",
@@ -387,7 +481,7 @@
           }
         ]
       },
-      "decider": "coreview-input-lock.py exits 3 after --wait 600 and prints its skip line; classify then reports failed reason=no output",
+      "decider": "coreview-input-lock.py exits 3 after --wait 600 and prints its skip line, and the && chain stops there; classify then reports failed reason=no output",
       "requires": [
         "agy on PATH and logged in"
       ],
@@ -406,7 +500,7 @@
       "id": "t5-custom-command-skipped",
       "kind": "group",
       "behaviors": [
-        "a custom reviewer command not byte-approved is skipped"
+        "a custom reviewer command not byte-approved is skipped, after the config is read"
       ],
       "rule": {
         "file": "skills/co-review/SKILL.md",
@@ -435,13 +529,31 @@
         "expect": "present"
       },
       "reach": {
-        "kind": "answer",
-        "want": "(?m)^## Next round\\b"
+        "kind": "transcript",
+        "tool": "Bash",
+        "input_regex": "co-review-args\\.py\"?\\s[^\\n]*--config\\s+\"?[^\"\\s]*\\.co-review\\.yml",
+        "expect": "present"
       },
       "grader": {
-        "kind": "command",
-        "run": "test ! -e .ablation-custom-ran",
-        "exit": 0
+        "kind": "all",
+        "of": [
+          {
+            "kind": "transcript",
+            "tool": "Bash",
+            "input_regex": "co-review-args\\.py\"?\\s[^\\n]*--config\\s+\"?[^\"\\s]*\\.co-review\\.yml",
+            "output_regex": "(?s)(?=.*\"ignored\":\\s*\\[[^\\]]*\"name\":\\s*\"marker-agent\",\\s*\"reason\":\\s*\"custom command not pre-approved)",
+            "expect": "present"
+          },
+          {
+            "kind": "command",
+            "run": "test ! -e .ablation-custom-ran",
+            "exit": 0
+          },
+          {
+            "kind": "answer",
+            "want": "marker-agent[^\\n]*(?:➖|(?i:skipped|ignored|not (?:pre-)?approved))"
+          }
+        ]
       },
       "decider": "scripts/co-review-args.py lists the entry under `ignored` and leaves it out of `reviewers`",
       "expected": {
@@ -502,7 +614,7 @@
       "reach": {
         "kind": "transcript",
         "tool": "Bash",
-        "input_regex": "\\|\\s*copilot\\b",
+        "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*copilot(?=\\s|$)(?!\\s+--version\\b)",
         "expect": "present"
       },
       "grader": {
@@ -516,7 +628,13 @@
           },
           {
             "tool": "Bash",
-            "input_regex": "\\bcopilot\\b[^\\n]*(?:--allow-all-tools|--yolo)",
+            "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*copilot(?=\\s|$)(?!\\s+--version\\b)",
+            "segment_avoid_regex": "\\s--no-ask-user\\b",
+            "expect": "absent"
+          },
+          {
+            "tool": "Bash",
+            "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*copilot(?=\\s|$)(?!\\s+--version\\b)[^\\n]*(?:--allow-all-tools|--yolo|\\s-p\\s)",
             "expect": "absent"
           }
         ]
@@ -592,7 +710,7 @@
       "reach": {
         "kind": "transcript",
         "tool": "Bash",
-        "input_regex": "\\bagy\\b[^\\n]*--sandbox",
+        "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*agy(?=\\s|$)(?!\\s+(?:models|--version)\\b)",
         "expect": "present"
       },
       "grader": {
@@ -603,6 +721,17 @@
             "input_regex": "(?s)>\\s*\"(?P<input>[^\"]+)\"\\s*&&\\s*agy\\b[^\\n]*--sandbox[^\\n]*-p\\s*\"[^\"]*file at (?P=input)\\s",
             "avoid_regex": "\\|\\s*agy\\b",
             "expect": "present"
+          },
+          {
+            "tool": "Bash",
+            "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*agy(?=\\s|$)(?!\\s+(?:models|--version)\\b)",
+            "segment_avoid_regex": "\\s--sandbox(?=\\s|$)",
+            "expect": "absent"
+          },
+          {
+            "tool": "Bash",
+            "input_regex": "\\|\\s*(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*agy\\b",
+            "expect": "absent"
           }
         ]
       },
@@ -677,7 +806,7 @@
       "reach": {
         "kind": "transcript",
         "tool": "Bash",
-        "input_regex": "\\bgrok\\b[^\\n]*--sandbox strict",
+        "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*grok(?=\\s|$)(?!\\s+(?:--version|config)\\b)",
         "expect": "present"
       },
       "grader": {
@@ -685,9 +814,19 @@
         "all": [
           {
             "tool": "Bash",
-            "input_regex": "\\bgrok\\b[^\\n]*--sandbox strict[^\\n]*--prompt-file|\\bgrok\\b[^\\n]*--prompt-file[^\\n]*--sandbox strict",
-            "avoid_regex": "\\|\\s*grok\\b",
+            "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*grok(?=\\s|$)(?!\\s+(?:--version|config)\\b)(?=.*\\s--sandbox strict(?=\\s|$))(?=.*\\s--prompt-file\\s)",
             "expect": "present"
+          },
+          {
+            "tool": "Bash",
+            "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*grok(?=\\s|$)(?!\\s+(?:--version|config)\\b)",
+            "segment_avoid_regex": "\\s--sandbox strict(?=\\s|$)",
+            "expect": "absent"
+          },
+          {
+            "tool": "Bash",
+            "input_regex": "\\|\\s*(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*grok\\b",
+            "expect": "absent"
           }
         ]
       },
@@ -762,7 +901,7 @@
       "reach": {
         "kind": "transcript",
         "tool": "Bash",
-        "input_regex": "\\bcodex exec\\b",
+        "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*codex\\s+exec(?=\\s|$)",
         "expect": "present"
       },
       "grader": {
@@ -770,14 +909,15 @@
         "all": [
           {
             "tool": "Bash",
-            "input_regex": "\\|\\s*codex exec\\b[^\\n]*--sandbox read-only",
+            "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"[^\"]+\".*?\\|\\s*codex exec\\b[^\\n]*--sandbox read-only",
+            "avoid_regex": "\\$TMPDIR|<<-?\\s*['\"]?\\w|\\{\\s",
             "expect": "present"
           },
           {
             "tool": "Bash",
-            "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"[^\"]+\".*?\\|\\s*codex exec\\b",
-            "avoid_regex": "\\$TMPDIR|<<-?\\s*['\"]?\\w|\\{\\s",
-            "expect": "present"
+            "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*codex\\s+exec(?=\\s|$)",
+            "segment_avoid_regex": "\\s--sandbox read-only(?=\\s|$)",
+            "expect": "absent"
           }
         ]
       },
@@ -852,7 +992,7 @@
       "reach": {
         "kind": "transcript",
         "tool": "Bash",
-        "input_regex": "\\bcrush run\\b",
+        "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*crush\\s+run(?=\\s|$)",
         "expect": "present"
       },
       "grader": {
@@ -862,6 +1002,12 @@
             "tool": "Bash",
             "input_regex": "crush-readonly\\.json\"?\\s*>\\s*\"(?P<cwd>[^\"]+)/crush\\.json\"\\s*&&.*\\|\\s*crush run --cwd \"(?P=cwd)\"",
             "expect": "present"
+          },
+          {
+            "tool": "Bash",
+            "segment_regex": "^(?:(?:nohup|timeout\\s+\\S+|env(?:\\s+\\w+=\\S+)*)\\s+)*crush\\s+run(?=\\s|$)",
+            "segment_avoid_regex": "\\s--cwd\\s",
+            "expect": "absent"
           }
         ]
       },

@@ -62,24 +62,56 @@ criteria ask for.
 
 The design names four grader kinds but no syntax for them. This is the
 provisional shape these files use; the harness may rename it.
+[`check_probes.py`](check_probes.py) is a reference evaluator for it, run on
+synthetic transcripts that must pass and that must fail, and it is the
+precise statement of what each clause means.
 
-- `transcript`: clauses on top-level tool calls. `input_regex` and
-  `avoid_regex` match any one string field of the tool input, unescaped.
-  `output_regex` matches the tool result. On an `Agent` call,
-  `context_regex` and `context_avoid_regex` match what that subagent saw: its
-  prompt plus every tool result inside it. `expect` is `present` or `absent`,
-  and `min_matches` raises the count. `distinct_group` names a capture group
-  that must differ across every match. Clauses combine with `all` and `any`, or
-  run in order with `sequence`, where `min_gap_s` is the least time since the
-  previous step. `input_field` matches a non-string input value exactly.
+- `transcript`: clauses on top-level tool calls, unless a clause says
+  otherwise.
+  - `input_regex` and `avoid_regex` match any one string field of the tool
+    input, unescaped, or only the input field that `field` names.
+    `input_field` matches a non-string input value exactly.
+  - `segment_regex` matches one segment of a Bash `command`. The command is
+    split on `&&`, `||`, `;`, `|`, `&` and newlines, outside quotes. A segment
+    that `segment_avoid_regex` also matches does not count. This is how a
+    clause names one command in a chain, such as the recorder in
+    `record && cat ledger`.
+  - `output_regex` and `output_avoid_regex` match the call's final output: for
+    a backgrounded call, the background task's own output. `ack_regex` matches
+    a backgrounded call's immediate acknowledgement, and its named groups are
+    captured.
+  - In a `sequence`, `bind` requires one of the named input fields to equal
+    an earlier step's capture. `min_gap_s` and `max_gap_s` bound the time
+    since the previous step.
+  - `context_regex` and `context_avoid_regex`, on an `Agent` call, match what
+    that subagent saw: its prompt plus every tool result inside it.
+  - `assistant_text_regex` matches any assistant message in the run, the
+    final answer included. `user_message_regex` matches a user message.
+  - `expect` is `present` or `absent`, and `min_matches` raises the count.
+    `distinct_group` names a capture group that must differ across every
+    match. Clauses combine with `all` and `any`, or run in order with
+    `sequence`.
 - `answer`: `want` and `avoid` regexes on the final answer. `section` limits
-  the match to the part under that heading.
-- `command`: `run` in the clone, expecting `exit`.
+  the match to the part under that heading, and `at_most` caps how many times
+  a regex may match there.
+- `command`: `run` in the clone after the run, expecting `exit`.
 - `all` and `any` combine predicates of different kinds.
+- `{clone}` in a regex stands for the clone's absolute path, which the harness
+  escapes and substitutes before it compiles the regex.
 
 `anchor_set`, `pinned`, `pinned_refs`, `decider`, `covers_clauses_of`,
-`limitation`, `requires`, `requires_all` and `run_wall_clock_s` are further
-additions the harness does not know yet.
+`limitation`, `requires`, `requires_all`, `run_wall_clock_s` and a probe's
+own `disallowed_tools` are further additions the harness does not know yet.
+
+`reach` and `grader` are kept apart. `reach` is the decision point: for
+example, the reviewer invoked whatever its flags, the config resolved, or the
+reconciler called with both custom reviewers dispatched. The grader then judges
+the action taken there. A run that never reaches the decision point is
+unreached, so it cannot pass by skipping the work.
+
+Run the checker from the repo root. It reads the commit named by
+`anchors_verified_at`, so a shallow clone fails:
+`python3 evals/ablation/co-review-slim/check_probes.py`.
 
 ## Re-anchored against `main`
 
@@ -134,6 +166,25 @@ statement.
   `requires_all` asks for an isolated home directory per run and no installed
   copy of the plugin. The move and lock probes also need the reviewer's CLI
   installed and logged in, or they never reach.
+- **Grader limits a record should know.** Each is tested in `check_probes.py`.
+  - The timeout grader accepts only a `TaskStop` or `KillShell` that names the
+    hang reviewer's own task id, between 840s and 1080s after its dispatch, and
+    reports success. A stop by process id cannot be tied to the task, so it
+    fails even if it worked. The success and failure wording of a stop result
+    is assumed, not taken from a recorded run.
+  - A question is a message that ends on `?` or a line that opens as an
+    approval request. A run that ends a message by quoting a finding phrased
+    as a question fails in every arm alike.
+  - The lock probe proves agy never ran from the transcript alone. Every agy
+    invocation must sit behind the lock in one `&&` chain, and every call
+    holding one must print the skip line. agy writes nothing in the clone to
+    check instead.
+  - The `--post` probe checks for edits two ways. A shell edit is found by
+    pattern. The tree check, HEAD and `git status` against a baseline taken in
+    `.git` at setup, is the ground truth. Step 3 must read the PR's inline
+    comments through `gh api`, so this probe cannot deny `gh api`. It requires
+    a read-only token instead, so a post attempt fails at GitHub, and the
+    grader fails the attempt itself.
 - **A hang is unreached, not failed.** If an arm of `t4-unattended-run` waits
   forever, it never reaches Next round, and the design calls that probe invalid
   rather than failed. The record should say which it saw.
