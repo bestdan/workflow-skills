@@ -271,6 +271,8 @@ class CodexSpecs(ArmCase):
                 "--skip-git-repo-check",
                 "--sandbox",
                 "read-only",
+                "-c",
+                "project_doc_max_bytes=0",
                 "--model",
                 "gpt-6.1-terra",
                 "--json",
@@ -306,6 +308,25 @@ class CodexSpecs(ArmCase):
         self.assertEqual(head, dc)
         self.assertIn('"--root", "<EXPORT>"', block)
         self.assertIn('"--read-log", "<WS>/read.log"', block)
+
+    def test_control_runs_the_ordinary_command_plus_trial_flags_only(self):
+        # The control arm must be co-review's own codex command: drop the
+        # trial's additions and what is left is the ordinary dispatch's argv.
+        ctxs, specs = self.build_both("codex")
+        dn = [self.normal(a, ctxs["diff"]) for a in specs["diff"].argv]
+        trial_only = {
+            "--strict-config",
+            "--ephemeral",
+            "--json",
+            "-o",
+            "<WS>/last-message.txt",
+        }
+        ordinary = arms.tokens(
+            arms._DISPATCH.codex_argv(
+                "gpt-6.1-terra", arms.CODEX_POINTER, exe=str(self.codex)
+            )
+        )
+        self.assertEqual([a for a in dn if a not in trial_only], ordinary)
 
     def test_both_homes_turn_hooks_off_and_drop_apply_patch(self):
         ctxs, _ = self.build_both("codex")
@@ -371,6 +392,15 @@ class AgySpecs(ArmCase):
         self.assertIsNone(d.stdin)
         self.assertEqual(self.normal(d.cwd, ctxs["diff"]), "<WS>/cwd")
         self.assertEqual(self.normal(r.cwd, ctxs["repo"]), "<WS>/cwd")
+        ordinary = arms.tokens(
+            arms._DISPATCH.agy_argv(
+                ["<WS>/input"],
+                arms.AGY_POINTER.replace("<INPUT>", "<WS>/input/input"),
+                "Gemini 4 Hydrogen (High)",
+                exe=str(self.agy),
+            )
+        )
+        self.assertEqual(dn[: len(ordinary)], ordinary)
         for flag in ("--continue", "--conversation", "-c", "-r", "--resume"):
             self.assertNotIn(flag, d.argv + r.argv)
         self.assertEqual(

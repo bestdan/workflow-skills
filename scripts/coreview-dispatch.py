@@ -11,9 +11,9 @@ than in prose (#1908).
 
 ## input
 
-  input (--pr N --repo OWNER/NAME | --local [--base REF]) --head SHA --run ID
-        [--raw PATH] [--config YML] [--root DIR] [--requests REVIEWER=PATH]...
-        [--dir DIR]
+  input (--pr N --repo OWNER/NAME | --local [--base REF] | --reviewer-diff PATH)
+        --head SHA --run ID [--raw PATH] [--config YML] [--root DIR]
+        [--requests REVIEWER=PATH]... [--dir DIR]
 
 --head must be the full 40-character commit id (64 for a SHA-256 repo); a
 short one is refused, since only a full id names one commit. With --pr the
@@ -22,6 +22,9 @@ times, so the input is the diff of that commit and no other. --raw names a diff
 already captured (the read-only fallback's pinned capture) and skips the fetch.
 --local diffs the working tree against its merge-base with --base (default
 main), untracked files included, and --head must be the checkout's HEAD.
+--reviewer-diff names a reviewer diff already written (the repo-access trial's
+one capture) and builds the input from it with no fetch, so ordinary and trial
+reviewers read the same bytes; `raw`, `kept` and `omitted` are then null.
 
 The diff goes through coreview-reviewer-diff.py (generated files stubbed, with
 --config and --root passed through), and the conventions come from
@@ -40,8 +43,9 @@ installed) or `misconfigured` (AGENT_GUIDANCE_DIR names no plugin root);
 `note` carries the resolver's stderr.
 
 Exit: 0 written; 2 usage (a short SHA, a bad run id, a missing --requests
-file); 3 the diff is empty; 4 the diff or head could not be read, or the head
-moved off --head. Nothing is left at the input path unless it exits 0.
+file); 3 the diff is empty; 4 the diff, head, rubric, conventions or report
+could not be read or decoded, or the head moved off --head. Nothing is left at
+the input path unless it exits 0.
 
 ## command
 
@@ -60,9 +64,15 @@ agy and grok copy the input to their fixed path under coreview-input-lock.py,
 whose exit 3 skips the reviewer.
 
 `<NEUTRAL>` and the fixed `<INPUT>` are the operator's: an explicit flag wins,
-then the value the operator's own allow-rule in ~/.claude/settings.json names
+then the value the operator's own allow-rules in ~/.claude/settings.json name
 (never a repository's settings, which the reviewed repo could write), then the
-default below. --settings replaces that file.
+default below. --settings replaces that file. A rule counts only when it is
+coherent: codex's `cd` path also has its `mkdir -p` rule (a bare `cd` could be
+any directory), and agy's and grok's directory and input come from one rule,
+the input directly inside the directory. Distinct coherent rules conflict:
+the default wins when among them, else the command is refused. Whatever its
+source, a directory the reviewer runs in or reads is refused when it, or any
+directory above it after symlinks are resolved, is a git checkout.
 
 On any other route the host launches the reviewer, so it prints JSON instead,
 {route, reviewer, dispatch: "host", model, input, output, stamps}; host-managed
@@ -70,11 +80,16 @@ grok is skipped (exit 3), because its telemetry and upload checks cover only
 the CLI. --json prints the same object on the cli route, with `command` added.
 
 Exit: 0 printed; 2 usage (an unknown or custom reviewer, an unsafe value, a
-missing input); 3 skip this reviewer on this route.
+missing input, conflicting rules, a path inside a git checkout); 3 skip this
+reviewer on this route.
+
+codex_argv() and agy_argv() hold each command's tokens; the repo-access
+trial's arm builders (co-review-trial/arms.py) run the same tokens with their
+trial-only flags added.
 
 Every value spliced into the command sits inside double quotes, so a value
 holding `"`, a backtick, a backslash, a newline or a `$` (other than a leading
-`$HOME/`) is refused rather than escaped. A home-rooted path is respelled
+`$HOME/`) is refused rather than escaped, as is a path with a `..` segment. A home-rooted path is respelled
 `$HOME/…`, the spelling the allow-rules match; `~` is refused.
 """
 
@@ -88,7 +103,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 SCRIPTS = Path(__file__).resolve().parent
 PLUGIN_ROOT = SCRIPTS.parent
@@ -181,6 +196,8 @@ def spell(path: str, what: str) -> str:
         raise Refused(
             f"{what}: refusing a path with a quote, $, backslash or newline: {path!r}"
         )
+    if ".." in path.split("/"):
+        raise Refused(f"{what}: refusing a path with a .. segment: {path}")
     if path.startswith("$HOME/"):
         return path
     if not os.path.isabs(path):
@@ -190,6 +207,11 @@ def spell(path: str, what: str) -> str:
     if norm == h or norm.startswith(h + os.sep):
         return "$HOME" + norm[len(h) :]
     return norm
+
+
+def flag_path(path: str, what: str) -> str:
+    """A path given as a flag: spelled, with any trailing slash dropped."""
+    return spell(path.rstrip("/") or "/", what)
 
 
 def safe_value(value: str, what: str) -> str:
@@ -254,11 +276,13 @@ def fetch_raw(args: argparse.Namespace) -> Tuple[bytes, List[str]]:
         p = run_cmd(["git", "diff", "--src-prefix=a/", "--dst-prefix=b/", base])
         if p.returncode != 0:
             raise OSError(f"git diff: {p.stderr.decode(errors='replace').strip()}")
-        untracked = [
-            u
-            for u in git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
-            if u
-        ]
+        ls = run_cmd(["git", "ls-files", "--others", "--exclude-standard", "-z"])
+        if ls.returncode != 0:
+            raise OSError(f"git ls-files: {ls.stderr.decode(errors='replace').strip()}")
+        # Paths as bytes, decoded the way the OS encodes them back, so a name
+        # that is not UTF-8 reaches the renderer intact. The renderer never
+        # follows a symlink (coreview-reviewer-diff.py untracked_section).
+        untracked = [os.fsdecode(u) for u in ls.stdout.split(b"\0") if u]
         return p.stdout, untracked
     before = pr_head(args.pr, args.repo)
     if before != args.head:
@@ -317,25 +341,45 @@ def cmd_input(args: argparse.Namespace) -> int:
     if not HEX_SHA.fullmatch(args.head):
         raise Refused(f"--head must be a full commit id, not {args.head!r}")
     check_run(args.run)
-    if args.local == bool(args.pr):
-        raise Refused("give exactly one of --pr or --local")
+    if [bool(args.pr), args.local, bool(args.reviewer_diff)].count(True) != 1:
+        raise Refused("give exactly one of --pr, --local or --reviewer-diff")
+    if args.reviewer_diff and args.raw:
+        raise Refused("--reviewer-diff is already stubbed; it takes no --raw")
     if args.pr and not (args.pr.isdigit() and args.repo and REPO.fullmatch(args.repo)):
         raise Refused("--pr takes a number, with --repo OWNER/NAME")
     requests = parse_requests(args.requests)
     out_dir = args.dir or default_dir()
-    os.makedirs(out_dir, exist_ok=True)
+    base_in = os.path.join(out_dir, f"co-review-input.{args.run}")
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        for stale in [base_in] + [f"{base_in}.{r}" for r in requests]:
+            if os.path.exists(stale):
+                os.remove(stale)
+        return build_input(args, out_dir, base_in, requests)
+    except (OSError, ValueError) as exc:
+        # Unreadable files, undecodable output and a malformed report are all
+        # "could not read" (exit 4), never a traceback.
+        warn(str(exc))
+        for partial in [base_in] + [f"{base_in}.{r}" for r in requests]:
+            if os.path.exists(partial):
+                os.remove(partial)
+        return EXIT_READ
+
+
+def build_input(
+    args: argparse.Namespace, out_dir: str, base_in: str, requests: Dict[str, bytes]
+) -> int:
+    if args.reviewer_diff:
+        # A reviewer diff already written (the repo-access trial's one
+        # capture): rebuild the input from it, with no second fetch.
+        rdiff = args.reviewer_diff
+        if os.path.getsize(rdiff) == 0:
+            return EXIT_EMPTY
+        return write_inputs(args, base_in, requests, rdiff, None, {})
+
     raw_path = os.path.join(out_dir, f"co-review-diff.{args.run}.raw")
     rdiff = os.path.join(out_dir, f"co-review-diff.{args.run}.reviewer")
-    base_in = os.path.join(out_dir, f"co-review-input.{args.run}")
-    for stale in [base_in] + [f"{base_in}.{r}" for r in requests]:
-        if os.path.exists(stale):
-            os.remove(stale)
-
-    try:
-        raw, untracked = fetch_raw(args)
-    except OSError as exc:
-        warn(str(exc))
-        return EXIT_READ
+    raw, untracked = fetch_raw(args)
     if not args.raw:
         write_whole(raw_path, raw)
 
@@ -359,7 +403,19 @@ def cmd_input(args: argparse.Namespace) -> int:
     if p.returncode != 0:
         return EXIT_READ
     report = json.loads(p.stdout.decode())
+    if not isinstance(report, dict):
+        raise ValueError("coreview-reviewer-diff.py printed no report object")
+    return write_inputs(args, base_in, requests, rdiff, args.raw or raw_path, report)
 
+
+def write_inputs(
+    args: argparse.Namespace,
+    base_in: str,
+    requests: Dict[str, bytes],
+    rdiff: str,
+    raw: Optional[str],
+    report: Dict[str, Any],
+) -> int:
     conv, conv_bytes = conventions()
     head = b"".join(ends_line(b) for b in [RUBRIC.read_bytes(), *conv_bytes])
     diff = Path(rdiff).read_bytes()
@@ -376,7 +432,7 @@ def cmd_input(args: argparse.Namespace) -> int:
                 "head": args.head,
                 "input": base_in,
                 "inputs": inputs,
-                "raw": args.raw or raw_path,
+                "raw": raw,
                 "reviewer_diff": rdiff,
                 "kept": report.get("kept"),
                 "omitted": report.get("omitted", []),
@@ -423,49 +479,170 @@ def user_rules(paths: Optional[List[str]]) -> List[str]:
     return rules
 
 
-def from_rules(reviewer: str, rules: List[str]) -> Dict[str, List[str]]:
-    """Each placeholder's values in the operator's rules for this reviewer.
+def rule_matches(reviewer: str, rules: List[str]) -> List[Dict[str, str]]:
+    """Each of the operator's rules that matches one of this reviewer's
+    templates, as {placeholder: value}, plus "_kind": the template's verb
+    (`mkdir`, `cd`, or the reviewer's own tail).
 
-    Only the reviewer's own templates count: `mkdir -p "<NEUTRAL>"` is shared
-    by codex, crush and grok, so it says nothing about whose directory it is."""
+    A synced settings file carries other machines' rules too: a rule none of
+    whose paths has a parent directory here is one of those, and is dropped.
+    The rule is judged whole, because grok's <INPUT> sits inside a <NEUTRAL>
+    that only the dispatch's own mkdir creates."""
     drift = _drift()
-    found: Dict[str, List[str]] = {}
+    out: List[Dict[str, str]] = []
     for template in drift.parse_templates(REVIEWERS_DIR / f"{reviewer}.md"):
-        if template.startswith("Bash(mkdir "):
-            continue
+        kind = template[len("Bash(") :].split(" ", 1)[0]
         rx, names = drift.template_to_regex(template)
         for rule in rules:
             m = rx.match(rule)
             if not m:
                 continue
-            # A synced settings file carries other machines' rules too: a rule
-            # none of whose paths has a parent here is one of those. Judge the
-            # rule whole, not each path: grok's <INPUT> sits inside <NEUTRAL>,
-            # which only the dispatch's own mkdir creates.
-            if not any(
-                os.path.isdir(os.path.dirname(expand(v).rstrip("/")))
-                for v in m.groups()
-            ):
+            if not any(os.path.isdir(os.path.dirname(canon(v))) for v in m.groups()):
                 continue
-            for name, value in zip(names, m.groups()):
-                seen = found.setdefault(name, [])
-                if expand(value) not in [expand(v) for v in seen]:
-                    seen.append(value)
-    return found
+            match = dict(zip(names, m.groups()))
+            match["_kind"] = kind
+            out.append(match)
+    return out
 
 
-def pick(flag: Optional[str], found: List[str], default: str, what: str) -> str:
-    if flag:
-        return spell(flag, what)
-    if found:
-        if len(found) > 1:
-            choice = default if default in found else found[0]
+def canon(path: str) -> str:
+    """A spelled path as a comparable absolute path (no symlinks resolved)."""
+    return os.path.normpath(expand(path))
+
+
+def isolated(path: str) -> bool:
+    """True when neither `path` nor any directory above it is a git checkout.
+
+    The neutral directories keep the reviewer out of the reviewed repository:
+    codex runs a repository's hooks, and agy, crush and grok read the
+    directory they are given. Symlinks are resolved first, so a link into a
+    checkout is caught."""
+    real = os.path.realpath(expand(path))
+    while True:
+        if is_checkout(real):
+            return False
+        parent = os.path.dirname(real)
+        if parent == real:
+            return True
+        real = parent
+
+
+def is_checkout(d: str) -> bool:
+    """git's own test: a `.git` directory holding HEAD, or a `.git` file
+    naming one (a linked worktree). An empty `.git` placeholder is neither."""
+    dot = os.path.join(d, ".git")
+    if os.path.isdir(dot):
+        return os.path.isfile(os.path.join(dot, "HEAD"))
+    if os.path.isfile(dot):
+        try:
+            with open(dot, "rb") as fh:
+                return fh.read(8) == b"gitdir: "
+        except OSError:
+            return True
+    return False
+
+
+def need_isolated(path: str, what: str) -> str:
+    if not isolated(path):
+        raise Refused(
+            f"{what} {path} is inside a git checkout; a reviewer must run outside the reviewed repository"
+        )
+    return path
+
+
+def choose(
+    found: Sequence[Tuple[str, ...]], default: Tuple[str, ...], what: str
+) -> Optional[Tuple[str, ...]]:
+    """One value (or coherent pair) from the operator's rules, or None.
+
+    Several distinct ones are a conflict: the default wins when the rules name
+    it too; otherwise the choice is the operator's, so it is refused."""
+    distinct: List[Tuple[str, ...]] = []
+    for item in found:
+        if tuple(map(canon, item)) not in [tuple(map(canon, d)) for d in distinct]:
+            distinct.append(item)
+    if not distinct:
+        return None
+    if len(distinct) == 1:
+        return distinct[0]
+    for item in distinct:
+        if tuple(map(canon, item)) == tuple(map(canon, default)):
+            warn(f"{what}: allow-rules name {len(distinct)}; using the default")
+            return item
+    raise Refused(
+        f"{what}: allow-rules name {len(distinct)} conflicting paths "
+        f"({'; '.join(', '.join(i) for i in distinct)}); pass it as a flag"
+    )
+
+
+def inside(child: str, parent: str) -> bool:
+    return os.path.dirname(canon(child)) == canon(parent)
+
+
+def resolve_neutral(
+    reviewer: str, args: argparse.Namespace, matches: List[Dict[str, str]]
+) -> str:
+    """codex's and crush's <NEUTRAL>: the flag, else a coherent rule, else
+    the default; always outside any git checkout."""
+    if args.neutral:
+        return need_isolated(flag_path(args.neutral, "--neutral"), "--neutral")
+    default = DEFAULT_NEUTRAL[reviewer]
+    if reviewer == "codex":
+        # `cd "<NEUTRAL>"` alone could be any cd rule, the reviewed checkout's
+        # included: only a path the operator also allows `mkdir -p` on is
+        # taken as codex's.
+        made = {canon(m["<NEUTRAL>"]) for m in matches if m["_kind"] == "mkdir"}
+        cands = [
+            m["<NEUTRAL>"]
+            for m in matches
+            if m["_kind"] == "cd" and canon(m["<NEUTRAL>"]) in made
+        ]
+    else:
+        cands = [m["<NEUTRAL>"] for m in matches if m["_kind"] == reviewer]
+    kept = []
+    for c in cands:
+        if isolated(c):
+            kept.append((c,))
+        else:
             warn(
-                f"{what}: allow-rules name {len(found)} paths ({', '.join(found)}); using {choice}"
+                f"<NEUTRAL>: ignoring the rule for {c}, which is inside a git checkout"
             )
-            return spell(choice, what)
-        return spell(found[0], what)
-    return spell(default, what)
+    picked = choose(kept, (default,), "<NEUTRAL>")
+    n = spell(picked[0] if picked else default, "<NEUTRAL>")
+    return need_isolated(n, "<NEUTRAL>")
+
+
+def resolve_pair(
+    reviewer: str, args: argparse.Namespace, matches: List[Dict[str, str]]
+) -> Tuple[str, str]:
+    """(directory, input) for agy (<INPUT-DIR>, <INPUT>) and grok (<NEUTRAL>,
+    <INPUT>): taken together from one rule, never mixed across rules, and the
+    input always directly inside the directory."""
+    dkey = "<INPUT-DIR>" if reviewer == "agy" else "<NEUTRAL>"
+    flag_dir = None if reviewer == "agy" else args.neutral
+    flag_in = args.fixed_input
+    pairs = [
+        (m[dkey], m["<INPUT>"])
+        for m in matches
+        if m["_kind"] == reviewer and inside(m["<INPUT>"], m[dkey])
+    ]
+    if flag_in:
+        inp = flag_path(flag_in, "--fixed-input")
+        d = flag_path(flag_dir, "--neutral") if flag_dir else os.path.dirname(inp)
+    elif flag_dir:
+        d = flag_path(flag_dir, "--neutral")
+        same = [p for p in pairs if canon(p[0]) == canon(d)]
+        inp = spell(same[0][1], "<INPUT>") if same else f"{d}/co-review-input.grok"
+    else:
+        default_in = DEFAULT_FIXED_INPUT[reviewer]
+        default = (os.path.dirname(default_in), default_in)
+        picked = choose(pairs, default, f"{dkey} and <INPUT>") or default
+        d, inp = spell(picked[0], dkey), spell(picked[1], "<INPUT>")
+    if not inside(inp, d):
+        raise Refused(
+            f"{reviewer}'s <INPUT> ({inp}) must sit directly inside {dkey} ({d})"
+        )
+    return need_isolated(d, dkey), inp
 
 
 # --- command -----------------------------------------------------------------------
@@ -475,68 +652,88 @@ def q(s: str) -> str:
     return f'"{s}"'
 
 
+Argv = List[Tuple[str, bool]]
+Extra = Sequence[Tuple[str, bool]]
+
+
+def codex_argv(
+    model: str, pointer: str, exe: str = "codex", trial: Extra = (), output: Extra = ()
+) -> Argv:
+    """codex's command as (token, quoted) pairs. Ordinary dispatch renders it
+    as a shell line; the repo-access trial (arms.py) runs the tokens, adding
+    its own `trial` flags and `output` capture around the shared ones."""
+    return [
+        (exe, False),
+        ("exec", False),
+        *trial,
+        ("--skip-git-repo-check", False),
+        ("--sandbox", False),
+        ("read-only", False),
+        ("-c", False),
+        ("project_doc_max_bytes=0", False),
+        ("--model", False),
+        (model, True),
+        *output,
+        (pointer, True),
+    ]
+
+
+def agy_argv(
+    dirs: List[str], pointer: str, model: str, exe: str = "agy", output: Extra = ()
+) -> Argv:
+    """agy's command as (token, quoted) pairs; the trial adds a second
+    directory for its repo arm and `--output-format json` as `output`."""
+    argv: Argv = [(exe, False), ("--sandbox", False)]
+    for d in dirs:
+        argv += [("--add-dir", False), (d, True)]
+    return argv + [
+        ("-p", False),
+        (pointer, True),
+        ("--model", False),
+        (model, True),
+        *output,
+    ]
+
+
+def render(argv: Argv) -> str:
+    return " ".join(q(t) if quoted else t for t, quoted in argv)
+
+
 def chain(
     reviewer: str, args: argparse.Namespace, inp: str, out: str, model: Optional[str]
 ) -> str:
-    found = (
-        from_rules(reviewer, user_rules(args.settings)) if reviewer != "copilot" else {}
+    matches = (
+        rule_matches(reviewer, user_rules(args.settings))
+        if reviewer != "copilot"
+        else []
     )
     lock_tail = f" --wait {args.lock_wait:g}" if args.lock_wait is not None else ""
     lock = f"python3 {q(str(LOCK))} {reviewer}{lock_tail}"
 
     if reviewer == "codex":
-        n = pick(
-            args.neutral,
-            found.get("<NEUTRAL>", []),
-            DEFAULT_NEUTRAL["codex"],
-            "<NEUTRAL>",
-        )
+        n = resolve_neutral("codex", args, matches)
         return (
-            f"mkdir -p {q(n)} && cd {q(n)} && cat {q(inp)} | codex exec --skip-git-repo-check "
-            f"--sandbox read-only -c project_doc_max_bytes=0 --model {q(model or '')} {q(POINTER)} > {q(out)}"
+            f"mkdir -p {q(n)} && cd {q(n)} && cat {q(inp)} | "
+            f"{render(codex_argv(model or '', POINTER))} > {q(out)}"
         )
     if reviewer == "agy":
-        fixed = pick(
-            args.fixed_input,
-            found.get("<INPUT>", []),
-            DEFAULT_FIXED_INPUT["agy"],
-            "<INPUT>",
-        )
-        fixed_dir = os.path.dirname(fixed)
-        if not args.fixed_input:
-            fixed_dir = pick(
-                None, found.get("<INPUT-DIR>", []), fixed_dir, "<INPUT-DIR>"
-            )
+        d, fixed = resolve_pair("agy", args, matches)
+        pointer = AGY_POINTER.replace("<INPUT>", fixed)
         return (
-            f"{lock} && cat {q(inp)} > {q(fixed)} && agy --sandbox --add-dir {q(fixed_dir)} "
-            f"-p {q(AGY_POINTER.replace('<INPUT>', fixed))} --model {q(model or '')} > {q(out)} 2>&1"
+            f"{lock} && cat {q(inp)} > {q(fixed)} && "
+            f"{render(agy_argv([d], pointer, model or ''))} > {q(out)} 2>&1"
         )
     if reviewer == "copilot":
         tail = f" --model {q(model)}" if model else ""
         return f"[ -s {q(inp)} ] && cat {q(inp)} | copilot -s --no-ask-user --no-custom-instructions{tail} > {q(out)} 2>&1"
     if reviewer == "crush":
-        n = pick(
-            args.neutral,
-            found.get("<NEUTRAL>", []),
-            DEFAULT_NEUTRAL["crush"],
-            "<NEUTRAL>",
-        )
+        n = resolve_neutral("crush", args, matches)
         return (
             f"mkdir -p {q(n)} && cat {q(spell(str(CRUSH_CONFIG), 'crush config'))} > {q(n + '/crush.json')} && "
             f"cat {q(inp)} | crush run --cwd {q(n)} -q -m {q(model or '')} {q(POINTER)} > {q(out)} 2>&1"
         )
     # grok
-    n = pick(
-        args.neutral, found.get("<NEUTRAL>", []), DEFAULT_NEUTRAL["grok"], "<NEUTRAL>"
-    )
-    fixed_default = (
-        n + "/co-review-input.grok" if args.neutral else DEFAULT_FIXED_INPUT["grok"]
-    )
-    fixed = pick(args.fixed_input, found.get("<INPUT>", []), fixed_default, "<INPUT>")
-    if os.path.dirname(expand(fixed)) != expand(n):
-        raise Refused(
-            f"grok's <INPUT> ({fixed}) must sit directly inside its <NEUTRAL> ({n})"
-        )
+    n, fixed = resolve_pair("grok", args, matches)
     return (
         f"mkdir -p {q(n)} && {lock} && cat {q(inp)} > {q(fixed)} && [ -s {q(fixed)} ] && "
         f"grok --cwd {q(n)} --sandbox strict --permission-mode auto --tools read_file "
@@ -611,6 +808,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     pi.add_argument("--head", required=True)
     pi.add_argument("--run", required=True)
     pi.add_argument("--raw")
+    pi.add_argument("--reviewer-diff")
     pi.add_argument("--config")
     pi.add_argument("--root")
     pi.add_argument("--requests", action="append", default=[])

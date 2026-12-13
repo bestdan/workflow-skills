@@ -89,6 +89,8 @@ class Base(unittest.TestCase):
             HOME=str(self.home),
             PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             AGENT_GUIDANCE_DIR=str(guidance),
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
         )
         self.dir = self.home / ".claude" / "co-review-input"
         self.dir.mkdir(parents=True)
@@ -182,14 +184,19 @@ class CommandShapes(Base):
 
     def test_paths_come_from_the_operators_own_rule(self):
         settings = Path(self.tmp.name) / "settings.json"
-        rule = 'Bash(cd "$HOME/my-neutral")'
-        settings.write_text(json.dumps({"permissions": {"allow": [rule]}}))
+        rules = ['Bash(mkdir -p "$HOME/my-neutral")', 'Bash(cd "$HOME/my-neutral")']
+        settings.write_text(json.dumps({"permissions": {"allow": rules}}))
         line = self.render("codex", "--settings", str(settings))
         self.assertIn('cd "$HOME/my-neutral" && ', line)
 
     def test_another_machines_rule_is_ignored(self):
         settings = Path(self.tmp.name) / "settings.json"
-        rules = ['Bash(cd "/Users/elsewhere/n")', 'Bash(cd "$HOME/mine")']
+        rules = [
+            'Bash(mkdir -p "/Users/elsewhere/n")',
+            'Bash(cd "/Users/elsewhere/n")',
+            'Bash(mkdir -p "$HOME/mine")',
+            'Bash(cd "$HOME/mine")',
+        ]
         settings.write_text(json.dumps({"permissions": {"allow": rules}}))
         inp = self.write_input()
         p = self.run_script(
@@ -262,6 +269,163 @@ class CommandShapes(Base):
             "/b/in",
         )
         self.assertEqual(p.returncode, 2)
+
+
+AGY_TAIL = (
+    'Bash(agy --sandbox --add-dir "{d}" -p "'
+    + DISPATCH.AGY_POINTER.replace("<INPUT>", "{i}")
+    + '" --model "Gemini 4 Hydrogen (High)")'
+)
+GROK_TAIL = (
+    'Bash(grok --cwd "{n}" --sandbox strict --permission-mode auto '
+    '--tools read_file --prompt-file "{i}" --model "grok-4.6")'
+)
+CRUSH_TAIL = (
+    'Bash(crush run --cwd "{n}" -q -m "hyper/deepseek-v4.1-flash-1017" "'
+    + DISPATCH.POINTER
+    + '")'
+)
+
+
+class RuleResolution(Base):
+    """Paths from the operator's rules: coherent, isolated, never mixed."""
+
+    def settings(self, *rules):
+        path = Path(self.tmp.name) / "settings.json"
+        path.write_text(json.dumps({"permissions": {"allow": list(rules)}}))
+        return str(path)
+
+    def command(self, reviewer, *extra):
+        inp = self.write_input()
+        return self.run_script(
+            "command", reviewer, "--input", str(inp), "--run", "R1", *extra
+        )
+
+    def checkout(self, name="repo"):
+        repo = self.home / name
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, env=self.env)
+        return repo
+
+    def test_codex_ignores_an_unrelated_cd_rule(self):
+        # A plain `cd` into the reviewed checkout is common; it must never
+        # become codex's neutral directory, which would load the repo's hooks.
+        repo = self.checkout()
+        p = self.command("codex", "--settings", self.settings(f'Bash(cd "{repo}")'))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('cd "$HOME/.claude/co-review-cwd" && ', p.stdout)
+        self.assertNotIn(str(repo), p.stdout)
+
+    def test_codex_ignores_a_coherent_rule_inside_a_checkout(self):
+        repo = self.checkout()
+        rules = [f'Bash(mkdir -p "{repo}/n")', f'Bash(cd "{repo}/n")']
+        p = self.command("codex", "--settings", self.settings(*rules))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('cd "$HOME/.claude/co-review-cwd" && ', p.stdout)
+        self.assertIn("inside a git checkout", p.stderr)
+
+    def test_a_neutral_flag_into_a_checkout_is_refused_through_a_symlink(self):
+        repo = self.checkout()
+        link = self.home / "innocent"
+        link.symlink_to(repo)
+        for reviewer in ("codex", "crush", "grok"):
+            with self.subTest(reviewer=reviewer):
+                p = self.command(reviewer, "--neutral", str(link))
+                self.assertEqual(p.returncode, 2, p.stdout)
+                self.assertIn("inside a git checkout", p.stderr)
+
+    def test_an_empty_dot_git_placeholder_is_not_a_checkout(self):
+        (self.home / "plain" / ".git").mkdir(parents=True)
+        p = self.command("crush", "--neutral", str(self.home / "plain" / "n"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_crush_neutral_comes_from_its_rule(self):
+        p = self.command(
+            "crush", "--settings", self.settings(CRUSH_TAIL.format(n="$HOME/cr"))
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('crush run --cwd "$HOME/cr" ', p.stdout)
+
+    def test_agy_takes_input_and_dir_from_one_rule(self):
+        p = self.command(
+            "agy",
+            "--settings",
+            self.settings(AGY_TAIL.format(d="$HOME/ag", i="$HOME/ag/in.agy")),
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('--add-dir "$HOME/ag" ', p.stdout)
+        self.assertIn('> "$HOME/ag/in.agy" && ', p.stdout)
+        self.assertIn("the file at $HOME/ag/in.agy ", p.stdout)
+
+    def test_agy_never_mixes_two_rules(self):
+        # Neither rule is coherent on its own (the input is outside the
+        # directory), so neither is taken, and no mixture of the two is made.
+        rules = [
+            AGY_TAIL.format(d="$HOME/one", i="$HOME/two/in.agy"),
+            AGY_TAIL.format(d="$HOME/two", i="$HOME/one/in.agy"),
+        ]
+        p = self.command("agy", "--settings", self.settings(*rules))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('--add-dir "$HOME/.claude/co-review-input" ', p.stdout)
+        self.assertIn('> "$HOME/.claude/co-review-input/co-review-input.agy"', p.stdout)
+
+    def test_agy_conflicting_rules_are_refused(self):
+        rules = [
+            AGY_TAIL.format(d="$HOME/one", i="$HOME/one/in.agy"),
+            AGY_TAIL.format(d="$HOME/two", i="$HOME/two/in.agy"),
+        ]
+        p = self.command("agy", "--settings", self.settings(*rules))
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertIn("conflicting", p.stderr)
+
+    def test_agy_conflict_settles_on_the_default_when_a_rule_names_it(self):
+        d = "$HOME/.claude/co-review-input"
+        rules = [
+            AGY_TAIL.format(d="$HOME/one", i="$HOME/one/in.agy"),
+            AGY_TAIL.format(d=d, i=f"{d}/co-review-input.agy"),
+        ]
+        p = self.command("agy", "--settings", self.settings(*rules))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f'--add-dir "{d}" ', p.stdout)
+
+    def test_agy_fixed_input_flag_sets_its_dir(self):
+        p = self.command("agy", "--fixed-input", str(self.home / "f" / "in.agy"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('--add-dir "$HOME/f" ', p.stdout)
+
+    def test_grok_neutral_flag_alone_puts_the_input_inside_it(self):
+        rule = GROK_TAIL.format(n="$HOME/g1", i="$HOME/g1/in.grok")
+        p = self.command(
+            "grok",
+            "--neutral",
+            str(self.home / "g2") + "/",
+            "--settings",
+            self.settings(rule),
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('--cwd "$HOME/g2" ', p.stdout)
+        self.assertIn('--prompt-file "$HOME/g2/co-review-input.grok" ', p.stdout)
+
+    def test_grok_neutral_flag_keeps_the_rules_input_name_for_that_dir(self):
+        rule = GROK_TAIL.format(n="$HOME/g1", i="$HOME/g1/in.grok")
+        p = self.command(
+            "grok",
+            "--neutral",
+            str(self.home / "g1"),
+            "--settings",
+            self.settings(rule),
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('--prompt-file "$HOME/g1/in.grok" ', p.stdout)
+
+    def test_grok_fixed_input_flag_alone_sets_its_neutral(self):
+        p = self.command("grok", "--fixed-input", str(self.home / "g3" / "in.grok"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('--cwd "$HOME/g3" ', p.stdout)
+
+    def test_a_dotdot_path_is_refused(self):
+        p = self.command("crush", "--neutral", "$HOME/../elsewhere")
+        self.assertEqual(p.returncode, 2, p.stdout)
 
 
 class CommandRefusals(Base):
@@ -386,6 +550,92 @@ class Input(Base):
             text=True,
         ).stdout.strip()
         return repo, head
+
+    def test_an_untracked_symlink_is_never_followed(self):
+        # A link to a file outside the repository must not put that file's
+        # bytes in the input: it is shown as git shows a link, by its target.
+        repo, head = self.make_repo()
+        secret = Path(self.tmp.name) / "outside-secret.txt"
+        secret.write_text("SENTINEL-SECRET-BYTES\n")
+        (repo / "link.txt").symlink_to(secret)
+        p = self.run_script("input", "--local", "--head", head, "--run", "R1", cwd=repo)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        text = Path(json.loads(p.stdout)["input"]).read_text()
+        self.assertNotIn("SENTINEL-SECRET-BYTES", text)
+        self.assertIn("diff --git a/link.txt b/link.txt\nnew file mode 120000\n", text)
+        self.assertIn(f"+{secret}\n", text)
+        self.assertIn("UNTRACKED-FILE", text)
+
+    def test_unreadable_input_parts_exit_4_without_a_traceback(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads a mode-0 file")
+        repo, head = self.make_repo()
+        conv = Path(self.env["AGENT_GUIDANCE_DIR"]) / "reviewing.md"
+        conv.chmod(0)
+        try:
+            p = self.run_script(
+                "input", "--local", "--head", head, "--run", "R1", cwd=repo
+            )
+        finally:
+            conv.chmod(0o644)
+        self.assertEqual(p.returncode, 4, p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertFalse((self.dir / "co-review-input.R1").exists())
+
+    def test_a_malformed_diff_report_exits_4(self):
+        # The renderer printing something other than its JSON report.
+        repo, head = self.make_repo()
+        fake_root = Path(self.tmp.name) / "plugin"
+        (fake_root / "scripts").mkdir(parents=True)
+        for name in (
+            "coreview-dispatch.py",
+            "coreview-conventions.sh",
+            "coreview-rule-drift.py",
+        ):
+            (fake_root / "scripts" / name).write_bytes(
+                (ROOT / "scripts" / name).read_bytes()
+            )
+        (fake_root / "scripts" / "coreview-reviewer-diff.py").write_text(
+            "import sys\nsys.stdin.read()\nprint('not json \\xff')\n"
+        )
+        (fake_root / "skills" / "co-review").mkdir(parents=True)
+        (fake_root / "skills" / "co-review" / "review_prompt.md").write_text("RUBRIC\n")
+        p = subprocess.run(
+            [
+                sys.executable,
+                str(fake_root / "scripts" / "coreview-dispatch.py"),
+                "input",
+                "--local",
+                "--head",
+                head,
+                "--run",
+                "R1",
+            ],
+            capture_output=True,
+            text=True,
+            env=self.env,
+            cwd=repo,
+        )
+        self.assertEqual(p.returncode, 4, p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+
+    def test_input_rebuilds_from_a_written_reviewer_diff(self):
+        # The repo-access trial's one capture: no second fetch, same bytes.
+        rd = self.dir / "trial.reviewer"
+        rd.write_text("diff --git a/x b/x\n+FROM-THE-CAPTURE\n")
+        p = self.run_script(
+            "input", "--reviewer-diff", str(rd), "--head", "a" * 40, "--run", "R1"
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        obj = json.loads(p.stdout)
+        self.assertEqual(obj["reviewer_diff"], str(rd))
+        self.assertTrue(Path(obj["input"]).read_text().endswith(rd.read_text()))
+        self.assertIsNone(obj["raw"])
+        rd.write_text("")
+        p = self.run_script(
+            "input", "--reviewer-diff", str(rd), "--head", "a" * 40, "--run", "R1"
+        )
+        self.assertEqual(p.returncode, 3)
 
     def test_short_sha_is_refused(self):
         repo, head = self.make_repo()

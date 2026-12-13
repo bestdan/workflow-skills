@@ -40,6 +40,12 @@ When no candidate passed its pre-flight gate, skip `start`.
 - `reviewer_diff.exit` 3 → the diff is empty. Check it first: `written` is
   false then too. Otherwise `written` false, or exit 2 → dispatch every
   candidate the ordinary way, from `input`'s file.
+- `written` true → `start` rewrote `<REVIEWER-DIFF>` from its own capture,
+  which under `--local` can differ from what `input` read. Before any
+  ordinary dispatch, rebuild the ordinary input from that one capture:
+  `coreview-dispatch.py input --reviewer-diff "<REVIEWER-DIFF>" --head <head>
+  --run <run_id>`, plus the first call's `--requests`, and dispatch from its
+  `input`. Take `omitted` from `start`'s `reviewer_diff.report`.
 - Each `reviewers[]` entry: `enrolled` → no ordinary dispatch; `fallback`
   (every candidate, on exit 2) → dispatch it ordinarily, noting `reason`.
 
