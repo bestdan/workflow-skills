@@ -11,6 +11,8 @@ import contextlib
 import importlib.util
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,6 +57,66 @@ def record(head=HEAD_A, **overrides):
     }
     rec.update(overrides)
     return rec
+
+
+class RollUpTests(unittest.TestCase):
+    def run_roll_up(self, stage, findings, *, post=False):
+        command = [
+            sys.executable,
+            str(ROOT / "scripts" / "co-review-evidence.py"),
+            "roll-up",
+            "--stage",
+            str(stage),
+        ]
+        if post:
+            command.append("--post")
+        return subprocess.run(
+            command, input=json.dumps(findings), text=True, capture_output=True
+        )
+
+    def test_dispositions_and_verdicts(self):
+        cases = [
+            (9, [], False, {"verdict": "pass"}),
+            (9, [("blocking", "fixed")], False, {"verdict": "pass"}),
+            (9, [("blocking", "deferred")], False, {"verdict": "blocking"}),
+            (
+                9,
+                [("blocking", "fixed"), ("if-minor", "deferred")],
+                False,
+                {"verdict": "pass with suggestions"},
+            ),
+            (
+                11,
+                [("blocking", "posted")],
+                True,
+                {"verdict": "blocking", "event": "REQUEST_CHANGES"},
+            ),
+            (
+                11,
+                [
+                    ("blocking", "dropped"),
+                    ("blocking", "deferred"),
+                    ("non-blocking", "posted"),
+                ],
+                True,
+                {"verdict": "pass with suggestions", "event": "APPROVE"},
+            ),
+        ]
+        for stage, entries, post, expected in cases:
+            with self.subTest(stage=stage, entries=entries):
+                findings = [
+                    {"decoration": decoration, "disposition": disposition}
+                    for decoration, disposition in entries
+                ]
+                result = self.run_roll_up(stage, findings, post=post)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), expected)
+
+    def test_invalid_finding_exits_without_verdict(self):
+        result = self.run_roll_up(11, [{"disposition": "posted"}], post=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("finding 1", result.stderr)
 
 
 class EvidenceTests(unittest.TestCase):
