@@ -124,10 +124,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         argv = sys.argv[1:]
     if argv[:1] == ["roll-up"]:
         return roll_up(argv[1:])
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], epilog=stamp.EVIDENCE_ENUM_HELP
+    )
     p.add_argument("--repo", required=True, help="owner/name")
     p.add_argument("--pr", required=True, type=int)
-    p.add_argument("--head", required=True, help="the 40-hex head to read evidence for")
+    p.add_argument(
+        "--head", required=True, help=f"{stamp.FULL_SHA_HELP} to read evidence for"
+    )
     args = p.parse_args(argv)
     if not stamp.SHA_RE.match(args.head):
         p.error("--head must be a full 40-character lowercase hex sha")

@@ -241,7 +241,11 @@ def check(args, record):
         if args.unresolved_high:
             raise Refused(f"{args.unresolved_high} high finding(s) unresolved")
     if record["next_round"] != "no further round":
-        raise Refused(f"the round recommends {record['next_round']}")
+        raise Refused(
+            f"the round recommends {record['next_round']}. "
+            "Retrying with unchanged evidence will be refused again. "
+            "Run a new co-review on the fix commit."
+        )
     if args.verdict == "pass" and record["unresolved_findings"]:
         raise Refused(f"{record['unresolved_findings']} finding(s) unresolved")
     state = reviewed_status(args.repo, args.reviewed)
@@ -300,8 +304,14 @@ def parse_args(argv):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--repo", required=True, help="owner/name")
     p.add_argument("--pr", required=True, type=int)
-    p.add_argument("--reviewed", required=True, help="the 40-hex head the round read")
-    p.add_argument("--head", required=True, help="the 40-hex fix commit it pushed")
+    p.add_argument(
+        "--reviewed",
+        required=True,
+        help=f"{stamp_mod.FULL_SHA_HELP} of the reviewed head",
+    )
+    p.add_argument(
+        "--head", required=True, help=f"{stamp_mod.FULL_SHA_HELP} of the fix commit"
+    )
     p.add_argument("--verdict", required=True, choices=VERDICTS)
     p.add_argument("--applied-blocking", required=True, type=int)
     p.add_argument(
@@ -310,7 +320,11 @@ def parse_args(argv):
         help="applied fixes that change behaviour, prompt text included",
     )
     p.add_argument("--unresolved-high", type=int, help="high findings left unresolved")
-    p.add_argument("--evidence", required=True, help="the round's evidence record")
+    p.add_argument(
+        "--evidence",
+        required=True,
+        help=f"Reviewed round's evidence JSON file. {stamp_mod.EVIDENCE_ENUM_HELP}",
+    )
     p.add_argument("--summary", required=True, help="the stamp's one line")
     p.add_argument("--target-url", help="where the status links to, e.g. the PR")
     args = p.parse_args(argv)
