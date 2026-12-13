@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.291.8] - 2026-12-13
+
+### Fixes
+
+- refresh the coder matrix and drop devin [N/A] (#1930) (0c620a36)
+
 ## [2.291.7] - 2026-12-13
 
 ### Fixes
