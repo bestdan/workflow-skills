@@ -90,7 +90,6 @@ evals/ablation/co-review-slim/README.md #1869 open-work
 evals/ablation/co-review-slim/README.md #1870 open-work
 evals/ablation/co-review-slim/README.md #1871 open-work
 evals/ablation/co-review-slim/README.md T5-6 placeholder
-evals/ablation/co-review-slim/README.md bestdan/agent-guidance#148 open-work
 evals/ablation/co-review-slim/README.md bestdan/workflow-skills#1870 open-work
 evals/ablation/co-review-slim/README.md bestdan/workflow-skills#1871 open-work
 evals/ablation/co-review-slim/README.md bestdan/workflow-skills/milestone#30 open-work

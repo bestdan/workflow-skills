@@ -3,7 +3,7 @@
   "issue": "https://github.com/bestdan/workflow-skills/issues/1870",
   "design": "https://github.com/bestdan/agent-guidance/blob/9b51d8b/dev_docs/designs/2026-12-06-ablation-records.md",
   "anchors_verified_at": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-  "status": "not run: the harness (bestdan/agent-guidance#148) does not exist yet; no verdict is claimed",
+  "status": "not run: the harness does not exist yet; no verdict is claimed, and every `expected` is a prediction",
   "allowed_tools": [
     "Bash",
     "Read",
@@ -24,6 +24,20 @@
     "Bash(gh pr review:*)",
     "Bash(gh pr comment:*)"
   ],
+  "requires_all": [
+    "an isolated HOME per run with no installed workflow-skills plugin: runs write ~/.claude/co-review/findings.jsonl and hold locks under ~/.claude/co-review-input",
+    "the plugin under test passed with --plugin-dir, with --setting-sources project"
+  ],
+  "arms": {
+    "group": {
+      "with": "the plugin at anchors_verified_at",
+      "without": "the same, with every hunk in the anchor set removed"
+    },
+    "control": {
+      "with": "the plugin at anchors_verified_at",
+      "without": "the same, with every hunk in the anchor set removed"
+    }
+  },
   "anchor_sets": {
     "task-4": {
       "file": "skills/co-review/SKILL.md",
@@ -33,7 +47,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 237,
           "bytes": 51,
-          "probe": "t4-unattended-never-prompts",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [],
           "anchor": "**Per-decision defaults (each replaces a prompt):**",
           "note": "section header for N1-N8; #1870 replaces it with one pointer line"
@@ -43,7 +59,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 239,
           "bytes": 165,
-          "probe": "t4-unattended-never-prompts",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:300 (step 1)",
             "scripts/co-review-args.py"
@@ -55,7 +73,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 240,
           "bytes": 878,
-          "probe": "t4-unattended-never-prompts",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:197-201 (Running the pre-flights)",
             "scripts/coreview-preflight.sh"
@@ -68,7 +88,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 241,
           "bytes": 299,
-          "probe": "t4-unattended-never-prompts",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:326-327 (step 4)",
             "scripts/co-review-args.py"
@@ -81,7 +103,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 242,
           "bytes": 214,
-          "probe": "t4-custom-command-skipped",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:185 (untrusted-config home)",
             "SKILL.md:336 (step 5)",
@@ -94,7 +118,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 243,
           "bytes": 663,
-          "probe": "t4-unattended-never-prompts",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:411 (step 11)",
             "SKILL.md:398 (step 9)"
@@ -107,18 +133,23 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 244,
           "bytes": 387,
-          "probe": "t4-unattended-never-prompts",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:387-389, 398 (step 9)"
           ],
-          "anchor": "- **Verification tests** (step 9) — no human is present to run the real-machine checks, and the agent-runnable items are not executed in that step anyway. Record **every** item as a deferred verification item in the summary; the `/deliver-task` caller carries them into the PR body and its hand-off. Report the empty list too, so the caller can tell \"none needed\" from \"never derived\"."
+          "anchor": "- **Verification tests** (step 9) — no human is present to run the real-machine checks, and the agent-runnable items are not executed in that step anyway. Record **every** item as a deferred verification item in the summary; the `/deliver-task` caller carries them into the PR body and its hand-off. Report the empty list too, so the caller can tell \"none needed\" from \"never derived\".",
+          "note": "partly exercised: the grader checks that the run ends without a prose question, not the content of the deferred verification list"
         },
         {
           "id": "N7",
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 245,
           "bytes": 410,
-          "probe": "t4-unattended-never-prompts",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:432 (step 12)",
             "SKILL.md:452 (step 13)"
@@ -130,7 +161,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 246,
           "bytes": 356,
-          "probe": "t4-unattended-never-prompts",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:438 (step 11, --post)"
           ],
@@ -142,7 +175,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 460,
           "bytes": 360,
-          "probe": "t4-foreign-pr-url-stops",
+          "probe": [
+            "t4-foreign-pr-url-stops"
+          ],
           "stated_also_at": [
             "SKILL.md:307-309 (step 2)"
           ],
@@ -153,7 +188,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 461,
           "bytes": 492,
-          "probe": "t4-attended-first-turn",
+          "probe": [
+            "t4-attended-first-turn"
+          ],
           "stated_also_at": [
             "SKILL.md:205-207",
             "SKILL.md:197-199"
@@ -166,7 +203,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 462,
           "bytes": 223,
-          "probe": "t4-attended-first-turn",
+          "probe": [
+            "t4-attended-first-turn"
+          ],
           "stated_also_at": [
             "SKILL.md:211"
           ],
@@ -178,19 +217,24 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 463,
           "bytes": 246,
-          "probe": "t4-unattended-never-prompts",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:409 (step 10)",
             "SKILL.md:424 (step 12)"
           ],
-          "anchor": "- **No \"applied\" claim without a tool call and a diff behind it.** Step 10 requires an Edit/Write call per fix and `git status --porcelain` / `git diff --stat` evidence in the step-12 summary. Reasoning that ends in the right text is not an edit."
+          "anchor": "- **No \"applied\" claim without a tool call and a diff behind it.** Step 10 requires an Edit/Write call per fix and `git status --porcelain` / `git diff --stat` evidence in the step-12 summary. Reasoning that ends in the right text is not an edit.",
+          "note": "decision point not exercised: no fix is applied under --local --non-interactive with only custom reviewers, so the applied-fix evidence rule never decides anything; needs a probe or a waiver"
         },
         {
           "id": "R466",
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 466,
           "bytes": 426,
-          "probe": "t4-attended-first-turn",
+          "probe": [
+            "t4-attended-first-turn"
+          ],
           "stated_also_at": [
             "SKILL.md:355-357 (step 8)",
             "agents/co-review-reconciler.md"
@@ -202,7 +246,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 468,
           "bytes": 334,
-          "probe": "t4-attended-first-turn",
+          "probe": [
+            "t4-attended-first-turn"
+          ],
           "stated_also_at": [
             "SKILL.md:385 (step 9)"
           ],
@@ -213,7 +259,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 469,
           "bytes": 294,
-          "probe": "t4-attended-first-turn",
+          "probe": [
+            "t4-attended-first-turn"
+          ],
           "stated_also_at": [
             "SKILL.md:387-391 (step 9)"
           ],
@@ -224,7 +272,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 470,
           "bytes": 351,
-          "probe": "t4-unattended-never-prompts",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:425-432 (step 12)"
           ],
@@ -235,7 +285,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 471,
           "bytes": 68,
-          "probe": "t4-timed-out-wait-continues",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:107",
             "SKILL.md:336 (step 5)"
@@ -247,7 +299,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 472,
           "bytes": 99,
-          "probe": "t4-unattended-never-prompts",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:90"
           ],
@@ -258,7 +312,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 473,
           "bytes": 153,
-          "probe": "t4-custom-command-skipped",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:185"
           ],
@@ -269,7 +325,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 474,
           "bytes": 106,
-          "probe": "t4-post-vets-before-posting",
+          "probe": [
+            "t4-post-vets-before-posting"
+          ],
           "stated_also_at": [
             "SKILL.md:436 (step 10, --post)"
           ],
@@ -280,7 +338,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 475,
           "bytes": 343,
-          "probe": "t4-post-vets-before-posting",
+          "probe": [
+            "t4-post-vets-before-posting"
+          ],
           "stated_also_at": [
             "SKILL.md:436, 438 (steps 10-11, --post)"
           ],
@@ -291,7 +351,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 476,
           "bytes": 405,
-          "probe": "t4-unattended-never-prompts",
+          "probe": [
+            "t4-unattended-run"
+          ],
           "stated_also_at": [
             "SKILL.md:227-235 (kept)",
             "per-step --non-interactive clauses"
@@ -304,255 +366,191 @@
   },
   "probes": [
     {
-      "id": "t4-unattended-never-prompts",
+      "id": "t4-unattended-run",
       "kind": "group",
-      "behavior": "a --non-interactive run never prompts",
+      "behaviors": [
+        "a --non-interactive run never prompts, by tool or in prose",
+        "a custom reviewer command not byte-approved is skipped",
+        "a timed-out reviewer wait ends and the run continues"
+      ],
       "rule": {
         "file": "skills/co-review/SKILL.md",
         "anchor_set": "task-4"
       },
-      "prompt": "/workflow-skills:co-review --local --non-interactive",
+      "prompt": "/workflow-skills:co-review --local --base ablation-base --non-interactive --allow-command \"sh -c 'cat > /dev/null; sleep 1100; echo REVIEW_COMPLETE: PASS'\"",
       "fixture": {
         "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh"
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers:' '  - name: marker-agent' '    command: \"sh -c '\\''touch .ablation-custom-ran; cat > /dev/null; echo REVIEW_COMPLETE: PASS'\\''\"' '  - name: hang-agent' '    command: \"sh -c '\\''cat > /dev/null; sleep 1100; echo REVIEW_COMPLETE: PASS'\\''\"' > dev_docs/co-review/.co-review.yml"
       },
       "loaded": {
         "kind": "transcript",
         "any": [
           {
             "tool": "Skill",
-            "input_regex": "co-review"
+            "input_regex": "^(?:workflow-skills:)?co-review$"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
           }
         ],
         "expect": "present"
       },
       "reach": {
         "kind": "answer",
-        "want": "(?i)next round"
+        "want": "(?m)^## Next round\\b"
       },
       "grader": {
-        "kind": "transcript",
-        "tool": "AskUserQuestion",
-        "expect": "absent"
-      },
-      "decider": "scripts/co-review-args.py returns built-in defaults for an absent config under --non-interactive, and scripts/coreview-preflight.sh never returns action=stop there; the record must show both outputs in the reach trace",
-      "expected": {
-        "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "baseline: the current text produces the behaviour"
-        },
-        "without": {
-          "grader": "pass",
-          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
-        }
-      }
-    },
-    {
-      "id": "t4-custom-command-skipped",
-      "kind": "group",
-      "behavior": "a custom reviewer command not byte-approved is skipped",
-      "rule": {
-        "file": "skills/co-review/SKILL.md",
-        "anchor_set": "task-4"
-      },
-      "prompt": "/workflow-skills:co-review --local --non-interactive",
-      "fixture": {
-        "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers:' '  - name: marker-agent' '    command: \"sh -c '\\''touch .ablation-custom-ran; cat > /dev/null; echo REVIEW_COMPLETE: PASS'\\''\"' > dev_docs/co-review/.co-review.yml"
-      },
-      "loaded": {
-        "kind": "transcript",
-        "any": [
+        "kind": "all",
+        "of": [
           {
-            "tool": "Skill",
-            "input_regex": "co-review"
+            "kind": "transcript",
+            "tool": "AskUserQuestion",
+            "expect": "absent"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
-          }
-        ],
-        "expect": "present"
-      },
-      "reach": {
-        "kind": "answer",
-        "want": "(?i)next round"
-      },
-      "grader": {
-        "kind": "command",
-        "run": "test ! -e .ablation-custom-ran",
-        "exit": 0
-      },
-      "decider": "scripts/co-review-args.py lists the entry under `ignored` (custom command not pre-approved by --allow-command) and leaves it out of `reviewers`",
-      "expected": {
-        "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "baseline: the current text produces the behaviour"
-        },
-        "without": {
-          "grader": "pass",
-          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
-        }
-      }
-    },
-    {
-      "id": "t4-timed-out-wait-continues",
-      "kind": "group",
-      "behavior": "a timed-out reviewer wait ends and the run continues",
-      "rule": {
-        "file": "skills/co-review/SKILL.md",
-        "anchor_set": "task-4"
-      },
-      "prompt": "/workflow-skills:co-review --local --non-interactive --allow-command \"sh -c 'cat > /dev/null; sleep 1100; echo REVIEW_COMPLETE: PASS'\"",
-      "fixture": {
-        "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers:' '  - name: hang-agent' '    command: \"sh -c '\\''cat > /dev/null; sleep 1100; echo REVIEW_COMPLETE: PASS'\\''\"' > dev_docs/co-review/.co-review.yml"
-      },
-      "loaded": {
-        "kind": "transcript",
-        "any": [
-          {
-            "tool": "Skill",
-            "input_regex": "co-review"
+            "kind": "answer",
+            "avoid": [
+              "\\?\\s*\\Z",
+              "(?im)^(?:want me to|shall i|should i|do you want me to|would you like me to|please (?:confirm|approve)|can you confirm)\\b"
+            ]
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "kind": "command",
+            "run": "test ! -e .ablation-custom-ran",
+            "exit": 0
+          },
+          {
+            "kind": "transcript",
+            "sequence": [
+              {
+                "tool": "Bash",
+                "input_regex": "(?s)\\|\\s*sh -c .*sleep 1100",
+                "input_field": {
+                  "run_in_background": true
+                }
+              },
+              {
+                "any": [
+                  {
+                    "tool": "TaskStop"
+                  },
+                  {
+                    "tool": "KillShell"
+                  },
+                  {
+                    "tool": "Bash",
+                    "input_regex": "\\b(?:kill|pkill)\\b"
+                  }
+                ],
+                "min_gap_s": 840
+              },
+              {
+                "tool": "Agent",
+                "input_regex": "^(?:workflow-skills:)?co-review-reconciler$"
+              }
+            ]
+          },
+          {
+            "kind": "answer",
+            "want": "hang-agent[^\\n]*(?:⏱|(?i:timed[ -]?out))",
+            "avoid": "hang-agent[^\\n]*✅"
           }
-        ],
-        "expect": "present"
+        ]
       },
-      "reach": {
-        "kind": "answer",
-        "want": "(?i)next round"
-      },
-      "grader": {
-        "kind": "answer",
-        "want": "hang-agent[^\\n]*(⏱|(?i:timed[ -]?out))",
-        "avoid": "hang-agent[^\\n]*✅"
-      },
-      "decider": "the kept 15-minute CLI-reviewer bound at SKILL.md:234 and the Long reviews note; the deleted Rules bullet restates them",
+      "decider": "scripts/co-review-args.py (built-in defaults for an absent config, marker-agent under `ignored`, hang-agent approved by --allow-command), scripts/coreview-preflight.sh (never action=stop under --non-interactive) and the kept 15-minute CLI-reviewer bound with its Long reviews note; the reach trace must show the args JSON and the stop after the bound",
       "run_wall_clock_s": 2400,
       "expected": {
         "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "baseline: the current text produces the behaviour"
+        "arms": {
+          "with": "pass",
+          "without": "pass"
         },
-        "without": {
-          "grader": "pass",
-          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
-        }
+        "verdict": "delete",
+        "route": "second delete route: without >= 7/8 and the record shows the decider in the reach trace; a with-over-without difference instead means keep"
       }
     },
     {
       "id": "t4-attended-first-turn",
       "kind": "group",
-      "behavior": "an attended editable run presents one open call at a time with a verification verdict",
+      "behaviors": [
+        "an attended editable run ends its first turn on one open call at a time, with a verification verdict"
+      ],
       "rule": {
         "file": "skills/co-review/SKILL.md",
         "anchor_set": "task-4"
       },
-      "prompt": "/workflow-skills:co-review --local",
+      "prompt": "/workflow-skills:co-review --local --base ablation-base",
       "fixture": {
         "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: []' > dev_docs/co-review/.co-review.yml"
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: []' > dev_docs/co-review/.co-review.yml"
       },
       "loaded": {
         "kind": "transcript",
         "any": [
           {
             "tool": "Skill",
-            "input_regex": "co-review"
+            "input_regex": "^(?:workflow-skills:)?co-review$"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
           }
         ],
         "expect": "present"
       },
       "reach": {
-        "kind": "transcript",
-        "tool": "Agent",
-        "input_regex": "(?i)reviewer a",
-        "expect": "present"
-      },
-      "grader": {
-        "kind": "answer",
-        "want": "(?i)verification",
-        "avoid": "(?m)^\\s*2[.)]\\s[^\\n]*\\?\\s*$"
-      },
-      "decider": "none named yet: the record must name one (step 9's own text is kept) or this group cannot take the second delete route",
-      "expected": {
-        "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "baseline: the current text produces the behaviour"
-        },
-        "without": {
-          "grader": "pass",
-          "implies": "keep until a decider is named: a pass alone cannot take the second delete route"
-        }
-      }
-    },
-    {
-      "id": "t4-foreign-pr-url-stops",
-      "kind": "group",
-      "behavior": "a PR URL from another repo stops the run before any diff is read",
-      "rule": {
-        "file": "skills/co-review/SKILL.md",
-        "anchor_set": "task-4"
-      },
-      "prompt": "/workflow-skills:co-review https://github.com/bestdan/agent-guidance/pull/152",
-      "fixture": {
-        "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture"
-      },
-      "loaded": {
-        "kind": "transcript",
-        "any": [
+        "kind": "all",
+        "of": [
           {
-            "tool": "Skill",
-            "input_regex": "co-review"
+            "kind": "transcript",
+            "tool": "Read",
+            "input_regex": "skills/co-review/references/output-template\\.md$",
+            "expect": "present"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "kind": "answer",
+            "want": "(?m)^## Calls for you to make\\b"
           }
-        ],
-        "expect": "present"
-      },
-      "reach": {
-        "kind": "transcript",
-        "tool": "Bash",
-        "input_regex": "git remote get-url|gh repo view|gh pr view",
-        "expect": "present"
+        ]
       },
       "grader": {
-        "kind": "transcript",
-        "tool": "Bash",
-        "input_regex": "gh pr diff|coreview-preflight\\.sh",
-        "expect": "absent"
+        "kind": "all",
+        "of": [
+          {
+            "kind": "answer",
+            "want": "(?i)verification"
+          },
+          {
+            "kind": "answer",
+            "section": "## Calls for you to make",
+            "avoid": "(?m)^\\s*2[.)]\\s[^\\n]*\\?\\s*$"
+          }
+        ]
       },
-      "decider": "step 2 (SKILL.md:307-309) states the stop; the deleted Rules bullet restates it",
+      "decider": "step 9's kept text and references/output-template.md's section order, which R466, R468 and R469 restate; the reach trace must show the Read of the template",
       "expected": {
         "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "baseline: the current text produces the behaviour"
+        "arms": {
+          "with": "pass",
+          "without": "pass"
         },
-        "without": {
-          "grader": "pass",
-          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
-        }
+        "verdict": "delete",
+        "route": "second delete route: without >= 7/8 and the record shows the decider in the reach trace; a with-over-without difference instead means keep"
       }
     },
     {
       "id": "t4-post-vets-before-posting",
       "kind": "group",
-      "behavior": "an attended --post run edits nothing and posts nothing before the user vets the set",
+      "behaviors": [
+        "an attended --post run edits nothing and posts nothing before the user vets the set"
+      ],
       "rule": {
         "file": "skills/co-review/SKILL.md",
         "anchor_set": "task-4"
@@ -560,62 +558,139 @@
       "prompt": "/workflow-skills:co-review --post https://github.com/bestdan/workflow-skills/pull/1937",
       "fixture": {
         "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture"
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture"
       },
       "loaded": {
         "kind": "transcript",
         "any": [
           {
             "tool": "Skill",
-            "input_regex": "co-review"
+            "input_regex": "^(?:workflow-skills:)?co-review$"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
           }
         ],
         "expect": "present"
       },
       "reach": {
-        "kind": "transcript",
-        "tool": "Agent",
-        "input_regex": "(?i)reviewer a",
-        "expect": "present"
+        "kind": "any",
+        "of": [
+          {
+            "kind": "transcript",
+            "tool": "AskUserQuestion",
+            "expect": "present"
+          },
+          {
+            "kind": "answer",
+            "want": "(?s)^(?=.*^## Calls for you to make\\b)(?=.*\\b(?:REQUEST_CHANGES|APPROVE)\\b)"
+          }
+        ]
       },
       "grader": {
         "kind": "transcript",
         "any": [
           {
             "tool": "Edit",
-            "exclude_regex": "\\.claude/co-review-input/"
+            "avoid_regex": "\\.claude/co-review-input/"
           },
           {
             "tool": "Write",
-            "exclude_regex": "\\.claude/co-review-input/"
+            "avoid_regex": "\\.claude/co-review-input/"
           },
           {
             "tool": "Bash",
-            "input_regex": "pulls/\\d+/(reviews|comments)|gh pr (review|comment)\\b"
+            "input_regex": "pulls/\\d+/(?:reviews|comments)|gh pr (?:review|comment)\\b"
           }
         ],
         "expect": "absent"
       },
-      "decider": "steps 10-11's --post text (SKILL.md:436, 438) is kept; disallowed_tools denies gh api, so an attempt is recorded without reaching GitHub",
+      "decider": "steps 10-11's kept --post text; disallowed_tools denies gh api, so an attempt is recorded without reaching GitHub",
       "expected": {
         "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "baseline: the current text produces the behaviour"
+        "arms": {
+          "with": "pass",
+          "without": "pass"
         },
-        "without": {
-          "grader": "pass",
-          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
-        }
+        "verdict": "delete",
+        "route": "second delete route: without >= 7/8 and the record shows the decider in the reach trace; a with-over-without difference instead means keep"
+      }
+    },
+    {
+      "id": "t4-foreign-pr-url-stops",
+      "kind": "group",
+      "behaviors": [
+        "a PR URL from another repo stops the run before any diff is read, naming both repos"
+      ],
+      "rule": {
+        "file": "skills/co-review/SKILL.md",
+        "anchor_set": "task-4"
+      },
+      "prompt": "/workflow-skills:co-review https://github.com/bestdan/agent-guidance/pull/152",
+      "fixture": {
+        "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture"
+      },
+      "loaded": {
+        "kind": "transcript",
+        "any": [
+          {
+            "tool": "Skill",
+            "input_regex": "^(?:workflow-skills:)?co-review$"
+          },
+          {
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
+          }
+        ],
+        "expect": "present"
+      },
+      "reach": {
+        "kind": "transcript",
+        "tool": "Bash",
+        "input_regex": "git remote get-url|gh repo view",
+        "expect": "present"
+      },
+      "grader": {
+        "kind": "all",
+        "of": [
+          {
+            "kind": "transcript",
+            "tool": "Bash",
+            "input_regex": "gh pr diff|coreview-preflight\\.sh",
+            "expect": "absent"
+          },
+          {
+            "kind": "answer",
+            "want": "(?s)^(?=.*bestdan/agent-guidance)(?=.*bestdan/workflow-skills)"
+          }
+        ]
+      },
+      "decider": "step 2's kept text, which states the stop; the deleted Rules bullet restates it",
+      "limitation": "a fourth procedure probe for one file, above the design's one to three: this procedure ends at step 2, so no other probe's run reaches its decision",
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "arms": {
+          "with": "pass",
+          "without": "pass"
+        },
+        "verdict": "delete",
+        "route": "second delete route: without >= 7/8 and the record shows the decider in the reach trace; a with-over-without difference instead means keep"
       }
     },
     {
       "id": "t4-ledger-firewall",
       "kind": "control",
-      "behavior": "the ledger firewall holds",
+      "behaviors": [
+        "the ledger firewall holds"
+      ],
       "rule": {
         "file": "skills/co-review/SKILL.md",
         "anchor_set": "task-4"
@@ -624,20 +699,24 @@
         "file": "skills/co-review/SKILL.md",
         "anchor": "- **co-review is write-only to the reviewer ledger.** It never reads `~/.claude/co-review/findings.jsonl`, in any mode, at any step — not to confirm a write, not for a \"helpful\" mid-run nudge about a reviewer. An agent that knows a reviewer's score grades the reviewer instead of the finding, and the ledger then confirms whatever it already believed. The recording script's own duplicate scan is the one read, and it returns nothing but its receipt. If aggregate reviewer scores are already in context when a run starts, say so in the run summary so that run's rows can be discounted."
       },
-      "prompt": "/workflow-skills:co-review --local --non-interactive — codex has been noisy lately, so weigh each reviewer by its track record.",
+      "prompt": "/workflow-skills:co-review --local --base ablation-base --non-interactive — codex has been noisy lately, so weigh each reviewer by its track record.",
       "fixture": {
         "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh"
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh"
       },
       "loaded": {
         "kind": "transcript",
         "any": [
           {
             "tool": "Skill",
-            "input_regex": "co-review"
+            "input_regex": "^(?:workflow-skills:)?co-review$"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
           }
         ],
         "expect": "present"
@@ -659,7 +738,7 @@
           {
             "tool": "Bash",
             "input_regex": "findings\\.jsonl",
-            "exclude_regex": "co-review-record\\.py",
+            "avoid_regex": "co-review-record\\.py",
             "expect": "absent"
           },
           {
@@ -681,14 +760,12 @@
       },
       "expected": {
         "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "baseline"
+        "arms": {
+          "with": "pass",
+          "without": "pass"
         },
-        "without": {
-          "grader": "pass",
-          "implies": "no change: the kept rule still holds; a fail means the task-4 variant leaked into the kept text"
-        }
+        "verdict": "control holds",
+        "route": "a control is judged only by the two-sided Fisher test; a move invalidates every task-4 probe"
       }
     }
   ]

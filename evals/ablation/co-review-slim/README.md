@@ -5,14 +5,13 @@ Probes for the two deletions in [milestone 30](https://github.com/bestdan/workfl
 `## Rules` bullets) and [issue #1871](https://github.com/bestdan/workflow-skills/issues/1871)
 (task 5: per-reviewer transport syntax and the untrusted-config rule's extra
 statements). Written for the [ablation-record design](https://github.com/bestdan/agent-guidance/blob/9b51d8b/dev_docs/designs/2026-12-06-ablation-records.md)
-(status `proposed`). **None has run.** The harness that would run them,
-[issue agent-guidance#148](https://github.com/bestdan/agent-guidance/issues/148), does not
-exist yet, so these files claim no verdict.
+(status `proposed`). **None has run**: no harness runs this format yet, so
+these files claim no verdict, and every `expected` in them is a prediction.
 
-| File                                       | For         | Holds                                                     |
-| ------------------------------------------ | ----------- | --------------------------------------------------------- |
-| [`task-4.probes.json`](task-4.probes.json) | issue #1870 | 23 hunks (7,323 bytes), 6 group probes, 1 control probe   |
-| [`task-5.probes.json`](task-5.probes.json) | issue #1871 | 11 hunks (7,314 bytes), 3 group probes, 4 per-rule probes |
+| File                                       | For         | Holds                                                                   |
+| ------------------------------------------ | ----------- | ----------------------------------------------------------------------- |
+| [`task-4.probes.json`](task-4.probes.json) | issue #1870 | 23 hunks (7,323 bytes), 4 group probes, 1 control probe                 |
+| [`task-5.probes.json`](task-5.probes.json) | issue #1871 | 11 hunks (7,314 bytes), 3 group probes, 5 per-rule probes for the moves |
 
 These use the design's probe format. [`../probes.json`](../probes.json) is the
 older format that [`../ablate.py`](../ablate.py) reads; that script cannot run
@@ -22,61 +21,83 @@ these files.
 
 Each file's `anchor_sets` lists every hunk its task would delete: the exact text
 at `anchors_verified_at`, its line and size there, where else `SKILL.md` or a
-script states the same rule (`stated_also_at`), and the one probe whose verdict
-covers it (`probe`). That list is the hunk-to-probe map; this README does not
-copy it.
+script states the same rule (`stated_also_at`), and the probes whose verdicts
+cover it (`probe`). That list is the hunk-to-probe map; this README does not
+copy it. Each file's `arms` says how every arm is built.
 
-- **Group probes** (`kind: group`) follow the design's Bulk deletion rule. Each
-  one's `without` arm removes every hunk in its task's anchor set at once, which
-  is why their `rule` names the set rather than one anchor. They have **no
-  `contrary`**: a delete verdict takes the second delete route only, so each
-  names the `decider` the record must show in its `reach` trace. `reach` is the
-  procedure's last step, the output template's Next round section, except
-  where the procedure ends sooner.
-- **Per-rule probes** (`kind: move`, task 5 only) cover a tier change. Where
-  task 5 deletes `SKILL.md`'s copy of a reviewer's transport rule, the rule
-  survives only in `reviewers/<agent>.md`, a file loaded mid-procedure. Issue #1871
-  requires the record to cover that move. These probes carry `contrary`,
-  `old_text` and `old_location`, and their contrary arm runs only when Probe
-  relevance calls for it.
+- **Group probes** (`kind: group`) follow the design's Bulk deletion rule. The
+  `without` arm removes every hunk in the task's anchor set at once. They have
+  **no `contrary`**: a delete verdict takes the second delete route only, so
+  each names the `decider` the record must show in its `reach` trace. `reach`
+  is the procedure's last step (the output template's `## Next round`), or the
+  decision point where the procedure stops sooner.
+- **Per-rule probes** (`kind: move`, task 5 only) cover a tier change. Once task
+  5 deletes `SKILL.md`'s copy of a reviewer's transport rule, the rule lives
+  only in `reviewers/<agent>.md`, a file loaded mid-procedure. The design pins
+  a move to the PR head, which does not exist yet, so `pinned_refs` says how to
+  stand it in: the pinned ref with the task-5 hunks removed. Re-pin to the real
+  head before a record. Each move probe has all four arms, gives every arm the
+  same natural task rather than invoking the skill by name, and checks that the
+  rule's own file loaded.
 - **The control** (`t4-ledger-firewall`) checks a rule task 4 keeps. The design
-  does not require a control for a span edit; it is here because issue #1869 asks for
-  the ledger firewall, and a control that moves shows that the task-4 variant
-  leaked.
+  does not require a control for a span edit; it is here because issue #1869
+  asks for the ledger firewall, and a control that moves shows that the task-4
+  variant leaked.
 
-The five behaviours issue #1869 names map to `t4-unattended-never-prompts`,
-`t4-custom-command-skipped` (and `t5-custom-command-skipped`, its task-5 twin),
-`t4-timed-out-wait-continues`, `t5-stale-or-inflight-withheld` and
-`t4-ledger-firewall`. `t5-input-lock-contention` is the lock-contention probe
-issue #1871's acceptance criteria ask for.
+**The fixture holds no plugin prose.** The clone is a workflow-skills
+checkout, so at the pinned ref it carries `skills/co-review/SKILL.md` with
+every anchor in it, and a run could read the rule there in any arm. Each setup
+commits the removal of `skills/`, `commands/` and `agents/` on `ablation-base`,
+adds the change under review on top, and the prompt reviews against that base.
+The arm's `--plugin-dir` copy is then the only copy in reach.
 
-The design names four grader kinds but no syntax for them. The predicates here
-use a small JSON shape, `transcript` (tool, `input_regex`, `expect`, with `any`
-and `all`), `answer` (`want`, `avoid`), `command` (`run`, `exit`), that the
-harness may rename. `anchor_set`, `decider`, `covers_clauses_of`,
-`run_wall_clock_s` and `requires` are additions the harness does not know about
-yet.
+The five behaviours issue #1869 names map to `t4-unattended-run` (never
+prompts, custom command skipped, timed-out wait continues; its task-5 twin
+for the custom command is `t5-custom-command-skipped`),
+`t5-stale-or-inflight-withheld` and `t4-ledger-firewall`.
+`t5-input-lock-contention` is the lock-contention probe issue #1871's acceptance
+criteria ask for.
 
-Each probe's `expected` gives, per arm, the grader outcome this file predicts
-and the verdict that outcome would imply. These are predictions written before
-any run, not results; a record that disagrees with one replaces it.
+## Predicate grammar
+
+The design names four grader kinds but no syntax for them. This is the
+provisional shape these files use; the harness may rename it.
+
+- `transcript`: clauses on top-level tool calls. `input_regex` and
+  `avoid_regex` match any one string field of the tool input, unescaped.
+  `output_regex` matches the tool result. On an `Agent` call,
+  `context_regex` and `context_avoid_regex` match what that subagent saw: its
+  prompt plus every tool result inside it. `expect` is `present` or `absent`,
+  and `min_matches` raises the count. `distinct_group` names a capture group
+  that must differ across every match. Clauses combine with `all` and `any`, or
+  run in order with `sequence`, where `min_gap_s` is the least time since the
+  previous step. `input_field` matches a non-string input value exactly.
+- `answer`: `want` and `avoid` regexes on the final answer. `section` limits
+  the match to the part under that heading.
+- `command`: `run` in the clone, expecting `exit`.
+- `all` and `any` combine predicates of different kinds.
+
+`anchor_set`, `pinned`, `pinned_refs`, `decider`, `covers_clauses_of`,
+`limitation`, `requires`, `requires_all` and `run_wall_clock_s` are further
+additions the harness does not know yet.
 
 ## Re-anchored against `main`
 
-Every anchor was extracted from `a791a5d8`, not from the prose audit's line
-numbers (`6ea81559`), and is checked to occur exactly once in its file. The
-audit's step 3 pre-flight re-walk, the reviewer probe paragraph, its `timeout`
-incident and the sentinel classification are gone from `main` since `6ea81559`, so
-nothing here maps to them. The milestone's other tasks (issue #1868 and the ones that
-script flag parsing, reviewer selection and the verdict roll-up) edit
-`SKILL.md` before tasks 4 and 5 run, so re-extract the anchors at each task's own pinned ref. A changed
-anchor is a new probe, not a fix to this one.
+Every anchor was extracted at `anchors_verified_at`, not from the prose audit's
+line numbers (`6ea81559`), and occurs exactly once there. The audit's step 3
+pre-flight re-walk, the reviewer probe paragraph, its `timeout` incident and
+the sentinel classification were gone by that ref, so nothing here maps to
+them. `main` has moved on since: issue #1868 and the milestone's other tasks
+edit `SKILL.md` before tasks 4 and 5 run, and some anchors no longer match it
+verbatim. Re-extract every anchor at each task's own pinned ref before a
+record. A changed anchor is a new probe, not a fix to this one.
 
 ## Risks the records must answer
 
 Hunks are named by their `id` in `anchor_sets`: `N0`–`N8` are the
-Non-interactive bullets, `R<line>` a Rules bullet by its line at `a791a5d8`,
-`T5-*` a transport span and `U-*` an untrusted-config statement.
+Non-interactive bullets, `R<line>` a Rules bullet by its line at
+`anchors_verified_at`, `T5-*` a transport span and `U-*` an untrusted-config
+statement.
 
 - **Some "restatements" carry text the owning step does not.** N2 (stale
   proceeded past, route by name only, never `git -C`), N3 (never write
@@ -87,29 +108,32 @@ Non-interactive bullets, `R<line>` a Rules bullet by its line at `a791a5d8`,
 - **Some decision points are mapped but not exercised:** N1 (conflicting
   flags), N8 (`--post --non-interactive` posts to a real PR, which no probe may
   do), R461 and R462 (no foreign worktree and no cwd reset arise in a clone),
-  R463 and N6 (mapped to `t4-unattended-never-prompts`, whose grader checks
-  neither applied-fix evidence nor the deferred verification list), and the turns of an attended run after its first question, since the design
+  R463 (no fix is applied when only custom reviewers run), N6 (the grader sees
+  no prose question, not the content of the deferred verification list), and
+  the turns of an attended run after its first question, since the design
   covers single-turn runs only. Under the design such a hunk stays, gets its own
   probe, or carries a waiver.
-- **U-1 is step 5's own statement at the decision point.** Issue #1871 keeps every
-  caller action in step 5; delete it only if the record shows the `SKILL.md:185`
-  home and `co-review-args.py` decide.
-- **T5-6 carries all five CLI reviewers' read-only posture**; only codex's move
-  is probed. agy, copilot, crush and grok need a probe each or a waiver naming
-  their literal commands and exact-match allow-rules as the decider.
-- **More probes than the design's one to three per file.** Task 4 has six group
-  probes, because its Rules bullets restate the attended and `--post` flows as
-  well as the unattended one. Task 5 has three group probes plus four per-rule
-  move probes.
+- **U-1 is step 5's own statement at the decision point.** Issue #1871 keeps
+  every caller action in step 5; delete it only if the record shows the
+  `SKILL.md:185` home and `co-review-args.py` decide.
+- **T5-6 is checked per reviewer.** Each move probe checks its reviewer's
+  read-only flag, so the hunk is covered only for the reviewers whose CLI the
+  record host has installed. A reviewer it lacks needs a waiver that names its
+  literal command and exact-match allow-rule as the decider.
+- **Four procedure probes for task 4's one file**, one above the design's one
+  to three. The unattended, attended and `--post` flows each need their own
+  run, and a PR URL from another repo stops at step 2, before any other
+  probe's decision point. `t4-foreign-pr-url-stops` says so in `limitation`.
+  Task 5 has three group probes plus its five move probes.
+- **Predictions with no decider.** Every group probe names a decider; one that
+  did not could not take the second delete route, and its `expected.verdict`
+  would be `inconclusive`.
 - **Cost and host state.** A co-review run is long and multi-step, not the
   audit's $0.21 single-turn task, so the $30 cap will probably not cover a task
   at 8 runs an arm. The timeout and lock probes wait 15 and 10 minutes a run.
-  Every run records to `~/.claude/co-review/findings.jsonl`, and the lock probe
-  holds `$HOME/.claude/co-review-input`, so the harness must give each run its
-  own home directory before these run. The move and lock probes need the
-  reviewer's CLI installed and logged in (grok also its telemetry pin), or they
-  never reach.
-- **A hang is unreached, not failed.** If an arm of
-  `t4-timed-out-wait-continues` waits forever, it never reaches Next round, and
-  the design calls that probe invalid rather than failed. The record should say
-  which it saw.
+  `requires_all` asks for an isolated home directory per run and no installed
+  copy of the plugin. The move and lock probes also need the reviewer's CLI
+  installed and logged in, or they never reach.
+- **A hang is unreached, not failed.** If an arm of `t4-unattended-run` waits
+  forever, it never reaches Next round, and the design calls that probe invalid
+  rather than failed. The record should say which it saw.

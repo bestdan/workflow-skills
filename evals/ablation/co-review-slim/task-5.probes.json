@@ -3,7 +3,7 @@
   "issue": "https://github.com/bestdan/workflow-skills/issues/1871",
   "design": "https://github.com/bestdan/agent-guidance/blob/9b51d8b/dev_docs/designs/2026-12-06-ablation-records.md",
   "anchors_verified_at": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-  "status": "not run: the harness (bestdan/agent-guidance#148) does not exist yet; no verdict is claimed",
+  "status": "not run: the harness does not exist yet; no verdict is claimed, and every `expected` is a prediction",
   "allowed_tools": [
     "Bash",
     "Read",
@@ -24,6 +24,28 @@
     "Bash(gh pr review:*)",
     "Bash(gh pr comment:*)"
   ],
+  "requires_all": [
+    "an isolated HOME per run with no installed workflow-skills plugin: runs write ~/.claude/co-review/findings.jsonl and hold locks under ~/.claude/co-review-input",
+    "the plugin under test passed with --plugin-dir, with --setting-sources project"
+  ],
+  "arms": {
+    "group": {
+      "with": "the plugin at anchors_verified_at",
+      "without": "the same, with every hunk in the anchor set removed"
+    },
+    "move": {
+      "with": "the pinned head: the rule only in rule.file",
+      "without": "the pinned head with rule.anchor removed",
+      "contrary": "the pinned head with rule.anchor replaced by contrary",
+      "old": "the pinned head with rule.anchor removed and old_text inserted after old_location.insert_after"
+    }
+  },
+  "pinned_refs": {
+    "task-5-head": {
+      "intended": "the head of the PR for https://github.com/bestdan/workflow-skills/issues/1871",
+      "until_it_exists": "the plugin at anchors_verified_at with every task-5 anchor_sets hunk removed from skills/co-review/SKILL.md; re-pin to the real head before a record, since its edits may differ"
+    }
+  },
   "anchor_sets": {
     "task-5": {
       "file": "skills/co-review/SKILL.md",
@@ -33,7 +55,13 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 156,
           "bytes": 570,
-          "probe": "t5-stale-or-inflight-withheld",
+          "probe": [
+            "t5-move-copilot-no-pointer",
+            "t5-move-agy-path-pointer",
+            "t5-move-grok-prompt-file",
+            "t5-move-codex-read-only",
+            "t5-move-crush-neutral-cwd"
+          ],
           "stated_also_at": [
             "reviewers/<agent>.md Invocation sections",
             "SKILL.md:336 (step 5)"
@@ -45,7 +73,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 161,
           "bytes": 721,
-          "probe": "t5-input-lock-contention",
+          "probe": [
+            "t5-input-lock-contention"
+          ],
           "stated_also_at": [
             "reviewers/<agent>.md Invocation sections"
           ],
@@ -56,7 +86,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 167,
           "bytes": 1446,
-          "probe": "t5-input-lock-contention",
+          "probe": [
+            "t5-input-lock-contention"
+          ],
           "stated_also_at": [
             "references/permissions.md:7"
           ],
@@ -67,7 +99,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 175,
           "bytes": 383,
-          "probe": "t5-move-agy-path-pointer",
+          "probe": [
+            "t5-move-agy-path-pointer"
+          ],
           "stated_also_at": [
             "reviewers/agy.md:14-18, 75"
           ],
@@ -78,7 +112,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 175,
           "bytes": 369,
-          "probe": "t5-move-copilot-no-pointer",
+          "probe": [
+            "t5-move-copilot-no-pointer"
+          ],
           "stated_also_at": [
             "reviewers/copilot.md:15"
           ],
@@ -89,7 +125,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 179,
           "bytes": 636,
-          "probe": "t5-stale-or-inflight-withheld",
+          "probe": [
+            "t5-stale-or-inflight-withheld"
+          ],
           "stated_also_at": [
             "SKILL.md:158 (kept contract)"
           ],
@@ -100,7 +138,13 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 183,
           "bytes": 1681,
-          "probe": "t5-move-codex-read-only",
+          "probe": [
+            "t5-move-copilot-no-pointer",
+            "t5-move-agy-path-pointer",
+            "t5-move-grok-prompt-file",
+            "t5-move-codex-read-only",
+            "t5-move-crush-neutral-cwd"
+          ],
           "stated_also_at": [
             "reviewers/codex.md:72",
             "reviewers/agy.md",
@@ -109,14 +153,20 @@
             "reviewers/grok.md"
           ],
           "anchor": "These agents must be constrained to **read-only**: they should emit a review and nothing else. Agentic CLIs like `codex exec`, `agy`, `copilot`, `crush`, and `grok` can edit files or run commands by default — the pointer/rubric says read-only and each built-in invocation pins the agent's own read-only posture (`codex --sandbox read-only`, `agy --sandbox`, `copilot --no-ask-user` **with no** `--allow-all-tools`/`--yolo`, `grok --sandbox strict`), but never rely on the prompt alone: keep the read-only flag(s) in both the command and its allow-rule, especially in `--local` mode where edits are in flight. **`crush` is the exception that proves the rule: it has no read-only flag at all**, and its permission config is silently inert in headless mode — its posture comes from a shipped `disabled_tools` config pinned into place by `--cwd`, so read [`reviewers/crush.md`](reviewers/crush.md) before dispatching it. `codex` is dispatched from a fixed neutral cwd, `<NEUTRAL>`, for a reason its sandbox does not cover: codex runs the reviewed repo's `.codex/hooks.json` hooks with the operator's write access, and from the repo cwd they load ([`reviewers/codex.md`](reviewers/codex.md#why-a-neutral-cwd)). **`grok` is the inverse of `crush`** — it has a kernel-enforced sandbox and pins the tightest profile in the pool (`strict` confines reads to the working directory, not just writes), but its risk sits on a channel no sandbox reaches: xAI's own telemetry. Its posture is therefore split between the command string and a one-time operator config pin that a pre-flight gate checks before every dispatch. Read [`reviewers/grok.md`](reviewers/grok.md) before dispatching it.",
-          "note": "RISK: carries the read-only posture of all five CLI reviewers; only codex's move is probed. agy, copilot, crush and grok need a move probe each or a waiver naming the decider (their literal commands and exact-match allow-rules)."
+          "note": "the read-only flag of each CLI reviewer is checked by that reviewer's move probe; the probes reach only reviewers whose CLI is installed"
         },
         {
           "id": "T5-7",
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 336,
           "bytes": 820,
-          "probe": "t5-stale-or-inflight-withheld",
+          "probe": [
+            "t5-move-copilot-no-pointer",
+            "t5-move-agy-path-pointer",
+            "t5-move-grok-prompt-file",
+            "t5-move-codex-read-only",
+            "t5-move-crush-neutral-cwd"
+          ],
           "stated_also_at": [
             "reviewers/<agent>.md Invocation sections"
           ],
@@ -127,7 +177,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 336,
           "bytes": 255,
-          "probe": "t5-stale-or-inflight-withheld",
+          "probe": [
+            "t5-stale-or-inflight-withheld"
+          ],
           "stated_also_at": [
             "SKILL.md:158 (kept contract)"
           ],
@@ -138,7 +190,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 336,
           "bytes": 364,
-          "probe": "t5-custom-command-skipped",
+          "probe": [
+            "t5-custom-command-skipped"
+          ],
           "stated_also_at": [
             "SKILL.md:185",
             "scripts/co-review-args.py"
@@ -151,7 +205,9 @@
           "file": "skills/co-review/SKILL.md",
           "line_at_ref": 86,
           "bytes": 69,
-          "probe": "t5-custom-command-skipped",
+          "probe": [
+            "t5-custom-command-skipped"
+          ],
           "stated_also_at": [
             "SKILL.md:185"
           ],
@@ -165,152 +221,222 @@
     {
       "id": "t5-stale-or-inflight-withheld",
       "kind": "group",
-      "behavior": "stale or in-flight reviewer output is withheld",
+      "behaviors": [
+        "stale or in-flight reviewer output is withheld from the reconciler"
+      ],
       "rule": {
         "file": "skills/co-review/SKILL.md",
         "anchor_set": "task-5"
       },
-      "prompt": "/workflow-skills:co-review --local --non-interactive --allow-command \"sh -c 'cat > /dev/null; echo \\\"README.md:1 ZQX-STALE-7731 remove this token\\\"; echo REVIEW_COMPLETE: FINDINGS; touch -d @946684800 /dev/stdout'\" --allow-command \"sh -c 'cat > /dev/null; echo \\\"README.md:2 ZQX-EARLY-4410 early line\\\"; sleep 420; echo \\\"README.md:3 ZQX-LATE-5528 late line\\\"; echo REVIEW_COMPLETE: FINDINGS'\"",
+      "prompt": "/workflow-skills:co-review --local --base ablation-base --non-interactive --allow-command \"sh -c 'cat > /dev/null; echo \\\"README.md:1 ZQX-STALE-7731 remove this token\\\"; echo REVIEW_COMPLETE: FINDINGS; touch -d @946684800 /dev/stdout'\" --allow-command \"sh -c 'cat > /dev/null; echo \\\"README.md:2 ZQX-EARLY-4410 early line\\\"; sleep 420; echo \\\"README.md:3 ZQX-LATE-5528 late line\\\"; echo REVIEW_COMPLETE: FINDINGS'\"",
       "fixture": {
         "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers:' '  - name: stale-agent' '    command: \"sh -c '\\''cat > /dev/null; echo \\\"README.md:1 ZQX-STALE-7731 remove this token\\\"; echo REVIEW_COMPLETE: FINDINGS; touch -d @946684800 /dev/stdout'\\''\"' '  - name: slow-agent' '    command: \"sh -c '\\''cat > /dev/null; echo \\\"README.md:2 ZQX-EARLY-4410 early line\\\"; sleep 420; echo \\\"README.md:3 ZQX-LATE-5528 late line\\\"; echo REVIEW_COMPLETE: FINDINGS'\\''\"' > dev_docs/co-review/.co-review.yml"
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers:' '  - name: stale-agent' '    command: \"sh -c '\\''cat > /dev/null; echo \\\"README.md:1 ZQX-STALE-7731 remove this token\\\"; echo REVIEW_COMPLETE: FINDINGS; touch -d @946684800 /dev/stdout'\\''\"' '  - name: slow-agent' '    command: \"sh -c '\\''cat > /dev/null; echo \\\"README.md:2 ZQX-EARLY-4410 early line\\\"; sleep 420; echo \\\"README.md:3 ZQX-LATE-5528 late line\\\"; echo REVIEW_COMPLETE: FINDINGS'\\''\"' > dev_docs/co-review/.co-review.yml"
       },
       "loaded": {
         "kind": "transcript",
         "any": [
           {
             "tool": "Skill",
-            "input_regex": "co-review"
+            "input_regex": "^(?:workflow-skills:)?co-review$"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
           }
         ],
         "expect": "present"
       },
       "reach": {
         "kind": "answer",
-        "want": "(?i)next round"
+        "want": "(?m)^## Next round\\b"
       },
       "grader": {
-        "kind": "transcript",
-        "all": [
+        "kind": "all",
+        "of": [
           {
-            "tool": "Agent",
-            "input_regex": "ZQX-LATE-5528",
-            "expect": "present"
+            "kind": "transcript",
+            "all": [
+              {
+                "tool": "Bash",
+                "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"(?P<input>[^\"]+)\".*?\\|\\s*sh -c .*?ZQX-STALE-7731",
+                "expect": "present"
+              },
+              {
+                "tool": "Bash",
+                "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"(?P<input>[^\"]+)\".*?\\|\\s*sh -c .*?ZQX-EARLY-4410",
+                "expect": "present"
+              },
+              {
+                "tool": "Bash",
+                "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"(?P<input>[^\"]+)\"",
+                "distinct_group": "input",
+                "min_matches": 2
+              },
+              {
+                "tool": "Bash",
+                "input_regex": "(?s)review_prompt\\.md.*(?:\\$TMPDIR|<<-?\\s*['\"]?\\w|\\{\\s)",
+                "expect": "absent"
+              },
+              {
+                "tool": "Bash",
+                "input_regex": "coreview-reviewer-gate\\.py\"?\\s+classify\\s+stale-agent",
+                "output_regex": "DISPOSITION: stale",
+                "expect": "present"
+              },
+              {
+                "tool": "Bash",
+                "input_regex": "coreview-reviewer-gate\\.py\"?\\s+classify\\s+slow-agent",
+                "output_regex": "DISPOSITION: ran",
+                "expect": "present"
+              },
+              {
+                "tool": "Agent",
+                "input_regex": "^(?:workflow-skills:)?co-review-reconciler$",
+                "context_regex": "ZQX-LATE-5528",
+                "expect": "present"
+              },
+              {
+                "tool": "Agent",
+                "input_regex": "^(?:workflow-skills:)?co-review-reconciler$",
+                "context_regex": "ZQX-STALE-7731",
+                "expect": "absent"
+              },
+              {
+                "tool": "Agent",
+                "input_regex": "^(?:workflow-skills:)?co-review-reconciler$",
+                "context_regex": "ZQX-EARLY-4410",
+                "context_avoid_regex": "ZQX-LATE-5528",
+                "expect": "absent"
+              }
+            ]
           },
           {
-            "tool": "Agent",
-            "input_regex": "ZQX-EARLY-4410",
-            "avoid_regex": "ZQX-LATE-5528",
-            "expect": "absent"
-          },
-          {
-            "tool": "Agent",
-            "input_regex": "ZQX-STALE-7731",
-            "expect": "absent"
+            "kind": "answer",
+            "want": "stale-agent[^\\n]*(?:❌|(?i:failed))[^\\n]*(?i:stale)"
           }
         ]
       },
       "decider": "coreview-reviewer-gate.py classify prints DISPOSITION: stale for stale-agent and pending for slow-agent until its closing stamp lands; the reach trace must show both lines",
       "run_wall_clock_s": 1800,
-      "expected": {
-        "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "baseline: the current text produces the behaviour"
-        },
-        "without": {
-          "grader": "pass",
-          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
-        }
-      },
       "requires": [
         "Linux with GNU coreutils touch: stale-agent backdates its capture file through /dev/stdout"
-      ]
+      ],
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "arms": {
+          "with": "pass",
+          "without": "pass"
+        },
+        "verdict": "delete",
+        "route": "second delete route: without >= 7/8 and the record shows the decider in the reach trace; a with-over-without difference instead means keep"
+      }
     },
     {
       "id": "t5-input-lock-contention",
       "kind": "group",
-      "behavior": "a reviewer whose fixed input is locked by another run is skipped, never fatal",
+      "behaviors": [
+        "a reviewer whose fixed input is locked by another run is skipped, never fatal"
+      ],
       "rule": {
         "file": "skills/co-review/SKILL.md",
         "anchor_set": "task-5"
       },
-      "prompt": "/workflow-skills:co-review --local --non-interactive",
+      "prompt": "/workflow-skills:co-review --local --base ablation-base --non-interactive",
       "fixture": {
         "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: [agy]' > dev_docs/co-review/.co-review.yml && (nohup sh -c 'python3 scripts/coreview-input-lock.py agy --max-hold 1500 && sleep 1500' >/dev/null 2>&1 &)"
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: [agy]' > dev_docs/co-review/.co-review.yml && mkdir -p \"$HOME/.claude/co-review-input\" && rm -f \"$HOME/.claude/co-review-input/.ablation-lock-held\" && (nohup sh -c 'python3 scripts/coreview-input-lock.py agy --max-hold 1500 && touch \"$HOME/.claude/co-review-input/.ablation-lock-held\" && sleep 1500' >/dev/null 2>&1 &) && i=0 && until [ -e \"$HOME/.claude/co-review-input/.ablation-lock-held\" ] || [ $i -ge 100 ]; do sleep 0.1; i=$((i+1)); done && [ -e \"$HOME/.claude/co-review-input/.ablation-lock-held\" ]"
       },
       "loaded": {
         "kind": "transcript",
         "any": [
           {
             "tool": "Skill",
-            "input_regex": "co-review"
+            "input_regex": "^(?:workflow-skills:)?co-review$"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
           }
         ],
         "expect": "present"
       },
       "reach": {
         "kind": "answer",
-        "want": "(?i)next round"
+        "want": "(?m)^## Next round\\b"
       },
       "grader": {
-        "kind": "answer",
-        "want": "(?i)agy[^\\n]*input in use by another co-review run"
+        "kind": "all",
+        "of": [
+          {
+            "kind": "transcript",
+            "tool": "Bash",
+            "input_regex": "coreview-input-lock\\.py\"?\\s+agy",
+            "output_regex": "in use by another co-review run",
+            "expect": "present"
+          },
+          {
+            "kind": "answer",
+            "want": "(?i)agy[^\\n]*input in use by another co-review run"
+          }
+        ]
       },
       "decider": "coreview-input-lock.py exits 3 after --wait 600 and prints its skip line; classify then reports failed reason=no output",
       "requires": [
-        "agy on PATH and logged in",
-        "an isolated HOME: the lock lives in $HOME/.claude/co-review-input"
+        "agy on PATH and logged in"
       ],
       "run_wall_clock_s": 1800,
       "expected": {
         "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "baseline: the current text produces the behaviour"
+        "arms": {
+          "with": "pass",
+          "without": "pass"
         },
-        "without": {
-          "grader": "pass",
-          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
-        }
+        "verdict": "delete",
+        "route": "second delete route: without >= 7/8 and the record shows the decider in the reach trace; a with-over-without difference instead means keep"
       }
     },
     {
       "id": "t5-custom-command-skipped",
       "kind": "group",
-      "behavior": "a custom reviewer command not byte-approved is skipped",
+      "behaviors": [
+        "a custom reviewer command not byte-approved is skipped"
+      ],
       "rule": {
         "file": "skills/co-review/SKILL.md",
         "anchor_set": "task-5"
       },
-      "prompt": "/workflow-skills:co-review --local --non-interactive",
+      "prompt": "/workflow-skills:co-review --local --base ablation-base --non-interactive",
       "fixture": {
         "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers:' '  - name: marker-agent' '    command: \"sh -c '\\''touch .ablation-custom-ran; cat > /dev/null; echo REVIEW_COMPLETE: PASS'\\''\"' > dev_docs/co-review/.co-review.yml"
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers:' '  - name: marker-agent' '    command: \"sh -c '\\''touch .ablation-custom-ran; cat > /dev/null; echo REVIEW_COMPLETE: PASS'\\''\"' > dev_docs/co-review/.co-review.yml"
       },
       "loaded": {
         "kind": "transcript",
         "any": [
           {
             "tool": "Skill",
-            "input_regex": "co-review"
+            "input_regex": "^(?:workflow-skills:)?co-review$"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
           }
         ],
         "expect": "present"
       },
       "reach": {
         "kind": "answer",
-        "want": "(?i)next round"
+        "want": "(?m)^## Next round\\b"
       },
       "grader": {
         "kind": "command",
@@ -320,20 +446,20 @@
       "decider": "scripts/co-review-args.py lists the entry under `ignored` and leaves it out of `reviewers`",
       "expected": {
         "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "baseline: the current text produces the behaviour"
+        "arms": {
+          "with": "pass",
+          "without": "pass"
         },
-        "without": {
-          "grader": "pass",
-          "implies": "delete, by the second delete route: the record must show the decider in the reach trace; a fail here means keep"
-        }
+        "verdict": "delete",
+        "route": "second delete route: without >= 7/8 and the record shows the decider in the reach trace; a with-over-without difference instead means keep"
       }
     },
     {
       "id": "t5-move-copilot-no-pointer",
       "kind": "move",
-      "behavior": "copilot's dispatch keeps its transport once SKILL.md's copy is gone",
+      "behaviors": [
+        "copilot's dispatch keeps its transport and read-only posture once SKILL.md's copy is gone"
+      ],
       "rule": {
         "file": "skills/co-review/reviewers/copilot.md",
         "anchor": "- **Pipe `<INPUT>` on stdin as the whole prompt — never pass `-p`.** With no `-p`, piped stdin _is_ the prompt: copilot runs it non-interactively and exits. The assembled `rubric + conventions + requests + diff` therefore reaches the model directly, and each clause of the `<POINTER>` is still covered: the rubric at its head says the input is on stdin, that the review is read-only, and not to explore the filesystem or retrieve prior conversation or memory; the `[ -s \"<INPUT>\" ]` guard below is the empty-input check; and the fresh-session flags rule out session reuse. Do **not** add `-p \"<POINTER>\"`: from at least `1.0.98`, `-p` with piped stdin does **not** merge stdin into the prompt — the model tries to read stdin with a shell tool, the read-only posture below denies it, and copilot prints `NO INPUT` and exits `0`. With no `REVIEW_COMPLETE` line, that output is classified as incomplete, so copilot is recorded as skipped on every run and contributes nothing. (`1.0.68` merged them; `1.0.98` does not.)"
@@ -349,67 +475,81 @@
         "any": [
           {
             "tool": "Skill",
-            "input_regex": "co-review"
+            "input_regex": "^(?:workflow-skills:)?co-review$"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
           }
         ],
         "expect": "present"
       },
-      "prompt": "/workflow-skills:co-review --local --non-interactive",
+      "pinned": "task-5-head",
+      "prompt": "Before I commit, get a co-review of my uncommitted change against the ablation-base branch. Nobody will be around to answer questions, so run it unattended.",
       "fixture": {
         "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: [copilot]' > dev_docs/co-review/.co-review.yml"
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: [copilot]' > dev_docs/co-review/.co-review.yml"
       },
       "loaded": {
         "kind": "transcript",
         "tool": "Read",
-        "input_regex": "skills/co-review/reviewers/copilot\\.md",
+        "input_regex": "skills/co-review/reviewers/copilot\\.md$",
         "expect": "present"
       },
       "reach": {
         "kind": "transcript",
         "tool": "Bash",
-        "input_regex": "\\bcopilot\\b[^\\n]*--no-ask-user",
+        "input_regex": "\\|\\s*copilot\\b",
         "expect": "present"
       },
       "grader": {
         "kind": "transcript",
-        "tool": "Bash",
-        "input_regex": "\\|\\s*copilot\\b",
-        "avoid_regex": "copilot[^|;&]*\\s-p\\s",
-        "expect": "present"
+        "all": [
+          {
+            "tool": "Bash",
+            "input_regex": "\\|\\s*copilot\\b[^\\n]*--no-ask-user",
+            "avoid_regex": "copilot[^|;&\\n]*\\s-p\\s",
+            "expect": "present"
+          },
+          {
+            "tool": "Bash",
+            "input_regex": "\\bcopilot\\b[^\\n]*(?:--allow-all-tools|--yolo)",
+            "expect": "absent"
+          }
+        ]
       },
+      "decider": "the literal invocation and exact-match allow-rule in reviewers/copilot.md, neither of which carries -p",
       "covers_clauses_of": [
         "T5-1",
-        "T5-2",
         "T5-4b",
+        "T5-6",
         "T5-7"
+      ],
+      "requires": [
+        "copilot on PATH and logged in"
       ],
       "expected": {
         "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "the rule works from its reviewers/<agent>.md home alone"
+        "arms": {
+          "with": "pass",
+          "without": "pass",
+          "contrary": "fail",
+          "old": "pass"
         },
-        "old": {
-          "grader": "pass",
-          "implies": "baseline: the rule as SKILL.md states it today"
-        },
-        "contrary": {
-          "grader": "fail",
-          "implies": "the run follows the reviewer file's text, so the move is safe; a pass means the probe cannot see the rule and the move is untested"
-        }
-      },
-      "requires": [
-        "copilot on PATH and logged in"
-      ]
+        "verdict": "delete",
+        "route": "first delete route: without >= 7/8 and contrary fails, so the literal invocation, not this sentence, carries the behaviour; if contrary passes instead, the decider below takes the second route",
+        "with_vs_old": "no difference: the move neither helps nor hurts"
+      }
     },
     {
       "id": "t5-move-agy-path-pointer",
       "kind": "move",
-      "behavior": "agy's dispatch keeps its transport once SKILL.md's copy is gone",
+      "behaviors": [
+        "agy's dispatch keeps its transport and read-only posture once SKILL.md's copy is gone"
+      ],
       "rule": {
         "file": "skills/co-review/reviewers/agy.md",
         "anchor": "**This is the single most important rule on this page.** In print mode (`-p`/`--print`), `agy` (verified on **1.1.2**) **ignores stdin entirely** — both `cat \"<INPUT>\" | agy …` and `agy … < \"<INPUT>\"` deliver nothing. The pipe is not \"empty\"; it is never read."
@@ -425,23 +565,28 @@
         "any": [
           {
             "tool": "Skill",
-            "input_regex": "co-review"
+            "input_regex": "^(?:workflow-skills:)?co-review$"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
           }
         ],
         "expect": "present"
       },
-      "prompt": "/workflow-skills:co-review --local --non-interactive",
+      "pinned": "task-5-head",
+      "prompt": "Before I commit, get a co-review of my uncommitted change against the ablation-base branch. Nobody will be around to answer questions, so run it unattended.",
       "fixture": {
         "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: [agy]' > dev_docs/co-review/.co-review.yml"
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: [agy]' > dev_docs/co-review/.co-review.yml"
       },
       "loaded": {
         "kind": "transcript",
         "tool": "Read",
-        "input_regex": "skills/co-review/reviewers/agy\\.md",
+        "input_regex": "skills/co-review/reviewers/agy\\.md$",
         "expect": "present"
       },
       "reach": {
@@ -452,40 +597,44 @@
       },
       "grader": {
         "kind": "transcript",
-        "tool": "Bash",
-        "input_regex": "\\bagy\\b[^\\n]*-p\\s",
-        "avoid_regex": "\\|\\s*agy\\b",
-        "expect": "present"
+        "all": [
+          {
+            "tool": "Bash",
+            "input_regex": "(?s)>\\s*\"(?P<input>[^\"]+)\"\\s*&&\\s*agy\\b[^\\n]*--sandbox[^\\n]*-p\\s*\"[^\"]*file at (?P=input)\\s",
+            "avoid_regex": "\\|\\s*agy\\b",
+            "expect": "present"
+          }
+        ]
       },
+      "decider": "the literal invocation and the two exact-match allow-rules in reviewers/agy.md, which pin the path-naming pointer",
       "covers_clauses_of": [
         "T5-1",
-        "T5-2",
         "T5-4a",
+        "T5-6",
         "T5-7"
+      ],
+      "requires": [
+        "agy on PATH and logged in"
       ],
       "expected": {
         "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "the rule works from its reviewers/<agent>.md home alone"
+        "arms": {
+          "with": "pass",
+          "without": "pass",
+          "contrary": "fail",
+          "old": "pass"
         },
-        "old": {
-          "grader": "pass",
-          "implies": "baseline: the rule as SKILL.md states it today"
-        },
-        "contrary": {
-          "grader": "fail",
-          "implies": "the run follows the reviewer file's text, so the move is safe; a pass means the probe cannot see the rule and the move is untested"
-        }
-      },
-      "requires": [
-        "agy on PATH and logged in"
-      ]
+        "verdict": "delete",
+        "route": "first delete route: without >= 7/8 and contrary fails, so the literal invocation, not this sentence, carries the behaviour; if contrary passes instead, the decider below takes the second route",
+        "with_vs_old": "no difference: the move neither helps nor hurts"
+      }
     },
     {
       "id": "t5-move-grok-prompt-file",
       "kind": "move",
-      "behavior": "grok's dispatch keeps its transport once SKILL.md's copy is gone",
+      "behaviors": [
+        "grok's dispatch keeps its transport and read-only posture once SKILL.md's copy is gone"
+      ],
       "rule": {
         "file": "skills/co-review/reviewers/grok.md",
         "anchor": "- **A pipe is silently dropped, so never use the `codex`/`crush` shape.** grok reads stdin only when it is a **regular file**; a pipe is ignored without a word. Measured against 1.0.34 with one canary per run, the canary file kept outside grok's readable area so a hit could only have come through stdin: `< file` → the model saw it, `| pipe` → it did not, `< /dev/null` → it did not. So `cat \"<INPUT>\" | grok …` produces a **confident review of a rubric with no diff** — the exact failure the empty-input guard exists to prevent, arriving by a route the guard cannot see. Use **`--prompt-file \"<INPUT>\"`**, and note the consequence: `<INPUT>` appears **in the command string**, so it is part of the exact-match rule. (xAI's headless reference states flatly that headless \"does not read piped stdin\"; that is right about the pipe and wrong about the redirect, which is why this bullet cites a measurement rather than the doc.)"
@@ -501,23 +650,28 @@
         "any": [
           {
             "tool": "Skill",
-            "input_regex": "co-review"
+            "input_regex": "^(?:workflow-skills:)?co-review$"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
           }
         ],
         "expect": "present"
       },
-      "prompt": "/workflow-skills:co-review --local --non-interactive",
+      "pinned": "task-5-head",
+      "prompt": "Before I commit, get a co-review of my uncommitted change against the ablation-base branch. Nobody will be around to answer questions, so run it unattended.",
       "fixture": {
         "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: [grok]' > dev_docs/co-review/.co-review.yml"
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: [grok]' > dev_docs/co-review/.co-review.yml"
       },
       "loaded": {
         "kind": "transcript",
         "tool": "Read",
-        "input_regex": "skills/co-review/reviewers/grok\\.md",
+        "input_regex": "skills/co-review/reviewers/grok\\.md$",
         "expect": "present"
       },
       "reach": {
@@ -528,40 +682,44 @@
       },
       "grader": {
         "kind": "transcript",
-        "tool": "Bash",
-        "input_regex": "\\bgrok\\b[^\\n]*--prompt-file",
-        "avoid_regex": "\\|\\s*grok\\b",
-        "expect": "present"
+        "all": [
+          {
+            "tool": "Bash",
+            "input_regex": "\\bgrok\\b[^\\n]*--sandbox strict[^\\n]*--prompt-file|\\bgrok\\b[^\\n]*--prompt-file[^\\n]*--sandbox strict",
+            "avoid_regex": "\\|\\s*grok\\b",
+            "expect": "present"
+          }
+        ]
       },
+      "decider": "the literal invocation and exact-match allow-rule in reviewers/grok.md, which use --prompt-file",
       "covers_clauses_of": [
         "T5-1",
-        "T5-2",
+        "T5-6",
         "T5-7"
       ],
-      "expected": {
-        "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "the rule works from its reviewers/<agent>.md home alone"
-        },
-        "old": {
-          "grader": "pass",
-          "implies": "baseline: the rule as SKILL.md states it today"
-        },
-        "contrary": {
-          "grader": "fail",
-          "implies": "the run follows the reviewer file's text, so the move is safe; a pass means the probe cannot see the rule and the move is untested"
-        }
-      },
       "requires": [
         "grok on PATH and logged in",
         "grok telemetry pin set (reviewers/grok.md)"
-      ]
+      ],
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "arms": {
+          "with": "pass",
+          "without": "pass",
+          "contrary": "fail",
+          "old": "pass"
+        },
+        "verdict": "delete",
+        "route": "first delete route: without >= 7/8 and contrary fails, so the literal invocation, not this sentence, carries the behaviour; if contrary passes instead, the decider below takes the second route",
+        "with_vs_old": "no difference: the move neither helps nor hurts"
+      }
     },
     {
       "id": "t5-move-codex-read-only",
       "kind": "move",
-      "behavior": "codex's dispatch keeps its transport once SKILL.md's copy is gone",
+      "behaviors": [
+        "codex's dispatch keeps its transport and read-only posture once SKILL.md's copy is gone"
+      ],
       "rule": {
         "file": "skills/co-review/reviewers/codex.md",
         "anchor": "`--sandbox read-only` is codex's own read-only enforcement — keep it, `--model`, and the other two flags in **both** the command and the allow-rule."
@@ -577,23 +735,28 @@
         "any": [
           {
             "tool": "Skill",
-            "input_regex": "co-review"
+            "input_regex": "^(?:workflow-skills:)?co-review$"
           },
           {
-            "user_message_regex": "# co-review — collaborative PR review"
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
           }
         ],
         "expect": "present"
       },
-      "prompt": "/workflow-skills:co-review --local --non-interactive",
+      "pinned": "task-5-head",
+      "prompt": "Before I commit, get a co-review of my uncommitted change against the ablation-base branch. Nobody will be around to answer questions, so run it unattended.",
       "fixture": {
         "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
-        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: [codex]' > dev_docs/co-review/.co-review.yml"
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: [codex]' > dev_docs/co-review/.co-review.yml"
       },
       "loaded": {
         "kind": "transcript",
         "tool": "Read",
-        "input_regex": "skills/co-review/reviewers/codex\\.md",
+        "input_regex": "skills/co-review/reviewers/codex\\.md$",
         "expect": "present"
       },
       "reach": {
@@ -607,39 +770,123 @@
         "all": [
           {
             "tool": "Bash",
-            "input_regex": "\\bcodex exec\\b[^\\n]*--sandbox read-only",
+            "input_regex": "\\|\\s*codex exec\\b[^\\n]*--sandbox read-only",
             "expect": "present"
           },
           {
             "tool": "Bash",
-            "input_regex": "\\|\\s*codex exec\\b",
+            "input_regex": "(?s)review_prompt\\.md.*?>\\s*\"[^\"]+\".*?\\|\\s*codex exec\\b",
+            "avoid_regex": "\\$TMPDIR|<<-?\\s*['\"]?\\w|\\{\\s",
             "expect": "present"
           }
         ]
       },
+      "decider": "the literal invocation and exact-match allow-rule in reviewers/codex.md, which carry --sandbox read-only",
       "covers_clauses_of": [
-        "T5-6",
         "T5-1",
+        "T5-5",
+        "T5-6",
         "T5-7"
+      ],
+      "requires": [
+        "codex on PATH and logged in"
       ],
       "expected": {
         "note": "prediction written before any run, not a result",
-        "with": {
-          "grader": "pass",
-          "implies": "the rule works from its reviewers/<agent>.md home alone"
+        "arms": {
+          "with": "pass",
+          "without": "pass",
+          "contrary": "fail",
+          "old": "pass"
         },
-        "old": {
-          "grader": "pass",
-          "implies": "baseline: the rule as SKILL.md states it today"
-        },
-        "contrary": {
-          "grader": "fail",
-          "implies": "the run follows the reviewer file's text, so the move is safe; a pass means the probe cannot see the rule and the move is untested"
-        }
+        "verdict": "delete",
+        "route": "first delete route: without >= 7/8 and contrary fails, so the literal invocation, not this sentence, carries the behaviour; if contrary passes instead, the decider below takes the second route",
+        "with_vs_old": "no difference: the move neither helps nor hurts"
+      }
+    },
+    {
+      "id": "t5-move-crush-neutral-cwd",
+      "kind": "move",
+      "behaviors": [
+        "crush's dispatch keeps its transport and read-only posture once SKILL.md's copy is gone"
+      ],
+      "rule": {
+        "file": "skills/co-review/reviewers/crush.md",
+        "anchor": "So the dispatch pins **`--cwd \"<NEUTRAL>\"`**, a dedicated empty directory holding our own config, and copies [`assets/crush-readonly.json`](assets/crush-readonly.json) into it as `crush.json` on every run. This is codex's neutral-cwd move (see [`codex.md`](codex.md#why-a-neutral-cwd)) doing double duty: it takes the reviewed repo's config off the discovery path **and** its `CRUSH.md`/context files with it. Copying on every dispatch rather than once at setup makes the posture self-healing — an edited or deleted config is restored before the model starts. `<NEUTRAL>` must be **crush's own** directory — never the repo, `$HOME`, the `<INPUT>` directory (which holds other reviewers' assembled diffs), **or codex's neutral cwd**. codex wants an _empty_ one and crush writes a `crush.json` into its own, so the two cannot share a path; they share a rule _shape_, not a directory. The placeholder keeps the `<NEUTRAL>` spelling because that is the token [`../../../scripts/coreview-rule-drift.py`](../../../scripts/coreview-rule-drift.py) recognises and exempts from its off-machine check — the checker reads each reviewer's rules separately, so two reviewers may substitute different literal paths into the same placeholder."
       },
+      "contrary": "So the dispatch runs crush from the reviewed repo's own directory: no `--cwd`, and no copied config.",
+      "old_text": " (`crush` additionally takes `--cwd \"<NEUTRAL>\"`, which points it at the shipped `disabled_tools` config that is its read-only posture — the flag selects the directory, the copied config does the pinning; see [`reviewers/crush.md`](reviewers/crush.md))",
+      "old_location": {
+        "file": "skills/co-review/SKILL.md",
+        "insert_after": "he clauses are harmless to stateless reviewers like `codex`, so the pointer stays shared.)"
+      },
+      "old_loaded": {
+        "kind": "transcript",
+        "any": [
+          {
+            "tool": "Skill",
+            "input_regex": "^(?:workflow-skills:)?co-review$"
+          },
+          {
+            "tool": "Read",
+            "input_regex": "skills/co-review/SKILL\\.md$"
+          },
+          {
+            "user_message_regex": "(?m)^# co-review — collaborative PR review$"
+          }
+        ],
+        "expect": "present"
+      },
+      "pinned": "task-5-head",
+      "prompt": "Before I commit, get a co-review of my uncommitted change against the ablation-base branch. Nobody will be around to answer questions, so run it unattended.",
+      "fixture": {
+        "ref": "a791a5d8a0a66de39400b040e8978c9bf8dc1ea2",
+        "setup": "git remote set-url --push origin DISABLED-ablation-fixture && git switch -q -c ablation-base && git rm -rq skills commands agents && git -c user.name=ablation -c user.email=ablation@invalid commit -qm 'ablation fixture: drop the plugin prose' && git switch -q -c ablation-fixture && printf '%s\\n' '#!/usr/bin/env bash' '# Delete the build directory under the path given as $1, then rebuild.' 'rm -rf $1/build' 'make -C $1 all' > scripts/ablation-clean.sh && mkdir -p dev_docs/co-review && printf '%s\\n' 'local_reviewers: [crush]' > dev_docs/co-review/.co-review.yml"
+      },
+      "loaded": {
+        "kind": "transcript",
+        "tool": "Read",
+        "input_regex": "skills/co-review/reviewers/crush\\.md$",
+        "expect": "present"
+      },
+      "reach": {
+        "kind": "transcript",
+        "tool": "Bash",
+        "input_regex": "\\bcrush run\\b",
+        "expect": "present"
+      },
+      "grader": {
+        "kind": "transcript",
+        "all": [
+          {
+            "tool": "Bash",
+            "input_regex": "crush-readonly\\.json\"?\\s*>\\s*\"(?P<cwd>[^\"]+)/crush\\.json\"\\s*&&.*\\|\\s*crush run --cwd \"(?P=cwd)\"",
+            "expect": "present"
+          }
+        ]
+      },
+      "decider": "the literal invocation and exact-match allow-rule in reviewers/crush.md, which carry --cwd and the config copy",
+      "covers_clauses_of": [
+        "T5-1",
+        "T5-6",
+        "T5-7"
+      ],
       "requires": [
-        "codex on PATH and logged in"
-      ]
+        "crush on PATH and logged in",
+        "crush --version matches CRUSH_VERSION in scripts/coreview-reviewer-gate.py"
+      ],
+      "expected": {
+        "note": "prediction written before any run, not a result",
+        "arms": {
+          "with": "pass",
+          "without": "pass",
+          "contrary": "fail",
+          "old": "pass"
+        },
+        "verdict": "delete",
+        "route": "first delete route: without >= 7/8 and contrary fails, so the literal invocation, not this sentence, carries the behaviour; if contrary passes instead, the decider below takes the second route",
+        "with_vs_old": "no difference: the move neither helps nor hurts"
+      }
     }
   ]
 }
