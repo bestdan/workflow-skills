@@ -206,6 +206,30 @@ class CommandShapes(Base):
         self.assertIn('cd "$HOME/mine" && ', p.stdout)
         self.assertEqual(p.stderr, "")
 
+    def test_grok_rule_survives_before_its_neutral_dir_exists(self):
+        # <INPUT> sits inside <NEUTRAL>, which only the dispatch's mkdir
+        # creates: on a fresh machine the rule must still be taken whole.
+        settings = Path(self.tmp.name) / "settings.json"
+        rule = (
+            'Bash(grok --cwd "$HOME/fresh-grok" --sandbox strict --permission-mode auto '
+            '--tools read_file --prompt-file "$HOME/fresh-grok/in.grok" --model "grok-4.6")'
+        )
+        settings.write_text(json.dumps({"permissions": {"allow": [rule]}}))
+        inp = self.write_input()
+        p = self.run_script(
+            "command",
+            "grok",
+            "--input",
+            str(inp),
+            "--run",
+            "R1",
+            "--settings",
+            str(settings),
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('--cwd "$HOME/fresh-grok"', p.stdout)
+        self.assertIn('--prompt-file "$HOME/fresh-grok/in.grok"', p.stdout)
+
     def test_a_repository_settings_file_is_never_read(self):
         repo = Path(self.tmp.name) / "repo"
         (repo / ".claude").mkdir(parents=True)
@@ -415,6 +439,25 @@ class Input(Base):
         self.assertLess(text.index("CONVENTION-TWO"), text.index("ALSO-CHECK-THIS"))
         self.assertLess(text.index("ALSO-CHECK-THIS"), text.index("two-TRACKED"))
         self.assertNotIn("ALSO-CHECK-THIS", Path(obj["input"]).read_text())
+
+    def test_a_request_without_a_final_newline_does_not_join_the_diff(self):
+        repo, head = self.make_repo()
+        req = Path(self.tmp.name) / "req.txt"
+        req.write_text("NO-NEWLINE")
+        p = self.run_script(
+            "input",
+            "--local",
+            "--head",
+            head,
+            "--run",
+            "R1",
+            "--requests",
+            f"codex={req}",
+            cwd=repo,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lines = Path(json.loads(p.stdout)["inputs"]["codex"]).read_text().splitlines()
+        self.assertIn("NO-NEWLINE", lines)
 
     def test_misconfigured_conventions_are_reported(self):
         repo, head = self.make_repo()

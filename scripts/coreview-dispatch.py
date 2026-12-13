@@ -286,6 +286,11 @@ def conventions() -> Tuple[Dict[str, Any], List[bytes]]:
     return {"status": status, "files": [], "note": note}, []
 
 
+def ends_line(part: bytes) -> bytes:
+    """A part of the input, ending in a newline so the next part starts a line."""
+    return part if not part or part.endswith(b"\n") else part + b"\n"
+
+
 def write_whole(path: str, data: bytes) -> None:
     tmp = f"{path}.tmp.{os.getpid()}"
     with open(tmp, "wb") as fh:
@@ -356,13 +361,13 @@ def cmd_input(args: argparse.Namespace) -> int:
     report = json.loads(p.stdout.decode())
 
     conv, conv_bytes = conventions()
-    head = RUBRIC.read_bytes() + b"".join(conv_bytes)
+    head = b"".join(ends_line(b) for b in [RUBRIC.read_bytes(), *conv_bytes])
     diff = Path(rdiff).read_bytes()
     write_whole(base_in, head + diff)
     inputs = {}
     for name, text in requests.items():
         inputs[name] = f"{base_in}.{name}"
-        write_whole(inputs[name], head + text + diff)
+        write_whole(inputs[name], head + ends_line(text) + diff)
 
     print(
         json.dumps(
@@ -433,11 +438,16 @@ def from_rules(reviewer: str, rules: List[str]) -> Dict[str, List[str]]:
             m = rx.match(rule)
             if not m:
                 continue
+            # A synced settings file carries other machines' rules too: a rule
+            # none of whose paths has a parent here is one of those. Judge the
+            # rule whole, not each path: grok's <INPUT> sits inside <NEUTRAL>,
+            # which only the dispatch's own mkdir creates.
+            if not any(
+                os.path.isdir(os.path.dirname(expand(v).rstrip("/")))
+                for v in m.groups()
+            ):
+                continue
             for name, value in zip(names, m.groups()):
-                # A synced settings file carries other machines' rules too; a
-                # path whose parent is not on this machine is one of those.
-                if not os.path.isdir(os.path.dirname(expand(value).rstrip("/"))):
-                    continue
                 seen = found.setdefault(name, [])
                 if expand(value) not in [expand(v) for v in seen]:
                     seen.append(value)
