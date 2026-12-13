@@ -51,7 +51,7 @@ static snapshot; `--title` names the change in the header, otherwise the
 patch path is shown).
 
 **Approve the reviewer commands once.** co-review hands each local reviewer a
-fixed input file on stdin (via `--prompt-file` for grok, or named by path in agy's pointer), so the command
+fixed input file (on stdin for codex, crush and copilot, through `--prompt-file` for grok, or named by path in agy's pointer), so the command
 string never changes and you can approve each reviewer with an exact-match,
 read-only rule instead of a broad wildcard. The skill's **Permissions** section
 has the exact JSON — merge it into `permissions.allow` in

@@ -76,6 +76,7 @@ local_reviewers:
   - copilot # known agent (GitHub Copilot CLI) → built-in default invocation
   - crush # known agent (Charm Crush CLI, pinned to an open-weight model) → built-in default invocation
   - grok # known agent (xAI Grok Build CLI) → built-in default invocation; needs a one-time telemetry pin, see reviewers/grok.md
+  # or, in place of the bare `- copilot` above (a second copilot entry is dropped as a duplicate):
   - name: copilot # object form for a built-in agent → optional model override
     model: <model> # appends --model to copilot's invocation; check which models your Copilot plan serves
   - name: my-agent # custom agent → explicit invocation

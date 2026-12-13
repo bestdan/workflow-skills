@@ -135,8 +135,10 @@ not content failures.
 - A named coder that isn't in `coders:` and isn't a known backend → stop and
   ask rather than guess.
 - `devin` is retired as a coder backend: never dispatch a `devin` entry or
-  `default_coder: devin`; offer to drop it from `.coders.yml`. Non-interactive
-  callers skip it and log the skip.
+  `default_coder: devin`; offer to drop it from `.coders.yml`. Treat
+  `default_coder: devin` as if `default_coder` were absent: interactive
+  callers probe and ask as above, non-interactive callers take the probe-order
+  fallback below. Non-interactive callers skip a `devin` entry and log the skip.
 - **Non-interactive callers** — `--non-interactive`, or a caller that already
   supplies a resolved config — never hit the two "ask" branches above. Missing
   `default_coder` falls back to the first available known backend in
