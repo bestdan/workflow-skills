@@ -224,6 +224,14 @@ class DriverCase(unittest.TestCase):
         def launch(argv):
             d = Path(argv[argv.index("--run-dir") + 1])
             d.mkdir(parents=True)
+            (d / "launch.json").write_text(
+                json.dumps(
+                    {
+                        "status": "running",
+                        "pair_key": pair_line(reviewer)["pair"]["pair_key"],
+                    }
+                )
+            )
             return proc(0, {"detached": True, "run_dir": str(d)})
 
         self.fx.handlers[f"launch:{reviewer}"] = launch

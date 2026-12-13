@@ -8,8 +8,10 @@ export of a capture written straight into a temp store, so release is
 exercised for real. HOME is a temp dir, and nothing here touches the network.
 """
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -58,6 +60,7 @@ FAKE = textwrap.dedent(
         print("this is not json")
         sys.exit(0)
     if mode == "crash" and "CRASHME" in packet:
+        print("boom " * 5000, file=sys.stderr)
         sys.exit(3)
     if mode == "empty":
         print(json.dumps({"type": "result", "is_error": False, "result": "[]"}))
@@ -229,7 +232,13 @@ class GradeCase(unittest.TestCase):
                 children[child] = rec
         status = "done" if repo_done else "running"
         (d / "launch.json").write_text(
-            json.dumps({"status": status, "children": children})
+            json.dumps(
+                {
+                    "status": status,
+                    "children": children,
+                    "pair_key": self.pair_key(reviewer),
+                }
+            )
         )
         return d
 
@@ -639,6 +648,28 @@ class Grading(GradeCase):
         self.assertEqual(runs[("swap", "codex")]["reason"], "exit 3")
         self.assertEqual(runs[("base", None)]["status"], "graded")
 
+    def test_invalid_grader_stderr_is_saved_as_a_bounded_tail(self):
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "CRASHME\n"))
+        result, code = self.run_grading(mode="crash", run_dir=self.grade_dir)
+        self.assertEqual(code, 1, result)
+        runs = {(r["packet"], r["target"]): r for r in result["runs"]}
+        crash = runs[("swap", "codex")]
+        self.assertEqual(crash["reason"], "exit 3")
+        rows = self.rows()
+        invalid = [r for r in rows if r.get("status") == "invalid"]
+        self.assertEqual(len(invalid), 1)
+        name = f"grader-{crash['dispatch_index']}.stderr"
+        self.assertEqual(crash["stderr_tail"], name)
+        self.assertEqual(invalid[0]["stderr_tail"], name)
+        path = self.grade_dir / name
+        self.assertEqual(path.read_bytes(), (b"boom " * 5000 + b"\n")[-8192:])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("boom ", self.ledger().read_text())
+        for row in rows:
+            if row.get("status") == "graded":
+                self.assertIsNone(row["stderr_tail"])
+        self.assertNotIn("stderr_tail", runs[("base", None)])
+
     def test_the_grading_deadline_writes_what_finished(self):
         self.write_input(codex=("1. src/a.py:1 prints b\n", "SLOWME\n"))
         proto = json.loads(json.dumps(self.proto))
@@ -683,6 +714,92 @@ class Grading(GradeCase):
         self.assertEqual(self.exports_left(), [])
         for pid in (int(p) for p in self.pids.read_text().split()):
             self.assertFalse(pid_alive(pid), pid)
+
+    def test_sigterm_during_the_child_wait_skips_export_and_dispatch(self):
+        self.write_input(agy=("- a.py looks fine\n", "- a.py line 1 ok\n", False))
+        inp = trial.load_grade_input(self.grade_dir, self.proto)
+        exporter = mock.Mock(wraps=self.exporter())
+        sent: list = []
+
+        def sleep(_seconds):
+            if not sent:
+                sent.append(signal.SIGTERM)
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        result, code = grade.run_grading(
+            inp,
+            self.proto,
+            exporter,
+            ROOT,
+            builder=self.builder(),
+            sleep=sleep,
+            poll_s=0.02,
+            kill_grace=0.5,
+            run_dir=self.grade_dir,
+        )
+        self.assertEqual(sent, [signal.SIGTERM])
+        self.assertEqual(code, 1, result)
+        exporter.reclaim.assert_not_called()
+        exporter.build.assert_not_called()
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.log.exists())
+        self.assertFalse(result["deadline_hit"])
+        reason = "cancelled (SIGTERM)"
+        dispatched = [r for r in result["runs"] if r["dispatch_index"] is not None]
+        self.assertEqual(len(dispatched), 2)
+        for run in dispatched:
+            self.assertEqual(run["status"], "missing")
+            self.assertEqual(run["reason"], reason)
+        self.assertEqual(
+            [r["reason"] for r in self.rows() if r.get("status") == "missing"],
+            [reason, reason],
+        )
+        self.assertEqual(
+            json.loads((self.grade_dir / "appendix.json").read_text()),
+            {"skipped": reason},
+        )
+
+    def test_an_unwritable_ledger_without_an_appendix_keeps_the_packets(self):
+        self.write_input()
+        parent = self.tmp / "a-file"
+        parent.touch()
+        gradings = self.tmp / "gradings"
+        result, code = self.run_grading(ledger=parent / "rows.jsonl", gradings=gradings)
+        self.assertEqual(code, 2, result)
+        self.assertIn("cannot append", result["error"])
+        self.assertNotIn("purge", result)
+        self.assertTrue((gradings / result["grading_id"] / "packets").is_dir())
+        self.assertFalse((self.grade_dir / "appendix.json").exists())
+
+    def test_cmd_grade_appends_rows_and_writes_the_appendix(self):
+        self.write_input()
+        stdout = io.StringIO()
+        run_grading = trial.grade.run_grading
+        builder = self.builder()
+
+        def grade_with_fake(*args, **kwargs):
+            return run_grading(
+                *args, builder=builder, poll_s=0.02, kill_grace=0.5, **kwargs
+            )
+
+        with (
+            mock.patch.dict(os.environ, {"CO_REVIEW_TRIAL_HOME": str(self.tmp)}),
+            mock.patch.object(trial.grade, "run_grading", grade_with_fake),
+            contextlib.redirect_stdout(stdout),
+        ):
+            code = trial.main(["grade", "--run-dir", str(self.grade_dir)])
+        self.assertEqual(code, 0, stdout.getvalue())
+        lines = stdout.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        result = json.loads(lines[0])
+        self.assertEqual([r["status"] for r in result["runs"]], ["graded"] * 3)
+        graded = [r for r in self.rows() if r.get("status") == "graded"]
+        self.assertEqual(len(graded), 12)
+        self.assertEqual(
+            json.loads((self.grade_dir / "appendix.json").read_text()),
+            {"skipped": "live report missing"},
+        )
+        self.assertFalse((self.grade_dir / "matcher.jsonl").exists())
 
     def test_opens_nothing_under_the_ledger_dir_but_the_append(self):
         self.write_input()
@@ -757,28 +874,59 @@ class Grader(unittest.TestCase):
         def out(result):
             return json.dumps({"type": "result", "result": result})
 
-        good = json.dumps([{"verdict": "high", "sources": ["Reviewer A"]}])
+        good = {
+            "verdict": "high",
+            "sources": ["Reviewer A"],
+            "file": "src/a.py",
+            "line": 1,
+            "issue": "claim",
+            "recommended_fix": "fix",
+            "rationale": "because",
+        }
+        good_json = json.dumps([good])
         self.assertEqual(
-            grade.parse_grader_output(out(good), labels, verdicts)[0],
-            [{"verdict": "high", "sources": ["Reviewer A"]}],
+            grade.parse_grader_output(out(good_json), labels, verdicts), ([good], None)
         )
-        fenced = "```json\n" + good + "\n```"
+        fenced = "```json\n" + good_json + "\n```"
         self.assertIsNotNone(
             grade.parse_grader_output(out(fenced), labels, verdicts)[0]
+        )
+        nullable = dict(good, file=None, line=None, extra="allowed")
+        self.assertEqual(
+            grade.parse_grader_output(out(json.dumps([nullable])), labels, verdicts),
+            ([nullable], None),
         )
         for bad in (
             "nope",
             out("nope"),
             out(json.dumps({"a": 1})),
-            out(json.dumps([{"verdict": "great", "sources": ["Reviewer A"]}])),
-            out(json.dumps([{"verdict": "high", "sources": ["Reviewer Z"]}])),
-            out(json.dumps([{"verdict": "high", "sources": []}])),
+            out(json.dumps([dict(good, verdict="great")])),
+            out(json.dumps([dict(good, sources=["Reviewer Z"])])),
+            out(json.dumps([dict(good, sources=[])])),
             out(json.dumps(["x"])),
-            json.dumps({"type": "result", "is_error": True, "result": good}),
+            json.dumps({"type": "result", "is_error": True, "result": good_json}),
         ):
             arr, why = grade.parse_grader_output(bad, labels, verdicts)
             self.assertIsNone(arr, bad)
             self.assertTrue(why)
+
+        for field, value in (
+            ("issue", None),
+            ("recommended_fix", 3),
+            ("rationale", []),
+            ("file", 3),
+            ("line", True),
+            ("line", 1.5),
+        ):
+            missing = {k: v for k, v in good.items() if k != field}
+            for bad in (missing, dict(good, **{field: value})):
+                with self.subTest(field=field, bad=bad):
+                    self.assertEqual(
+                        grade.parse_grader_output(
+                            out(json.dumps([bad])), labels, verdicts
+                        ),
+                        (None, f"verdict 0 has a bad {field}"),
+                    )
 
 
 def same_issue_backend(calls, fail=None):
@@ -1212,6 +1360,28 @@ class Usage(unittest.TestCase):
         self.assertEqual(list(got.values()), [None, None, None, None])
 
 
+class Ledger(GradeCase):
+    def test_partial_append_is_rolled_back(self):
+        path = self.ledger()
+        path.parent.mkdir(parents=True)
+        previous = b'{"existing": true}\n'
+        path.write_bytes(previous)
+        real_write = os.write
+
+        with mock.patch.object(grade.os, "write") as write:
+
+            def partial_write(fd, data):
+                if write.call_count == 1:
+                    return real_write(fd, data[:5])
+                raise OSError("write failed")
+
+            write.side_effect = partial_write
+            with self.assertRaisesRegex(OSError, "write failed"):
+                grade.append_rows(path, [{"new": True}])
+            self.assertEqual(write.call_count, 2)
+        self.assertEqual(path.read_bytes(), previous)
+
+
 class DefaultMatcher(unittest.TestCase):
     def setUp(self):
         self.prompt = grade.MATCHER_PROMPT
@@ -1323,6 +1493,29 @@ class DefaultMatcher(unittest.TestCase):
 
 
 class Input(GradeCase):
+    def test_launch_dir_needs_a_readable_launch_record(self):
+        data = self.write_input()
+        path = Path(data["enrolled"][0]["launch_dir"]) / "launch.json"
+        path.unlink()
+        with self.assertRaisesRegex(trial.TrialError, "has no readable launch.json"):
+            trial.load_grade_input(self.grade_dir, self.proto)
+        for bad in ("[]", "not JSON"):
+            with self.subTest(bad=bad):
+                path.write_text(bad)
+                with self.assertRaisesRegex(
+                    trial.TrialError, "has no readable launch.json"
+                ):
+                    trial.load_grade_input(self.grade_dir, self.proto)
+
+    def test_launch_dir_must_belong_to_the_enrolled_pair(self):
+        data = self.write_input()
+        path = Path(data["enrolled"][0]["launch_dir"]) / "launch.json"
+        record = json.loads(path.read_text())
+        record["pair_key"] = self.pair_key("agy")
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(trial.TrialError, "is not this entry's pair"):
+            trial.load_grade_input(self.grade_dir, self.proto)
+
     def test_malformed_input_is_refused(self):
         def edit(fn):
             data = self.write_input()

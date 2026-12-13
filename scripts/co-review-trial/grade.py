@@ -28,13 +28,18 @@ review and blinded grading"; the issue is #1761.
    it is a note, not a reason to skip the grading.
 5. The grader export: co-review-snapshot.py `export --purpose grader` of the
    capture, under the base policy, leased to this process and released in a
-   `finally`.
+   `finally`. A cancel, or the grading deadline, reached before this step
+   builds no export: every dispatched run is `missing` with that reason.
 6. Dispatch: the packets are shuffled with random.Random(seed), seed from
    secrets.randbits(64), and every grader is started at once in its own
    session, its packet on stdin, its cwd the export. At the deadline every
    unfinished grader's group is killed and its run is `missing`. SIGTERM,
    SIGINT or SIGHUP do the same with reason `cancelled (<signal>)`.
 7. Each finished grader's output is validated (`graded`, else `invalid`).
+   With a run_dir, a run that did not grade leaves the last
+   STDERR_TAIL_BYTES of its grader's stderr in
+   `<run_dir>/grader-<dispatch_index>.stderr`, named by its row's
+   `stderr_tail`; the rows file never holds stderr text.
 8. The appendix (when run_dir is given): each reviewer's swap `high`
    verdicts naming its label are matched against the live report
    (`live-findings.json`) plus the base run's verdicts naming that label;
@@ -86,6 +91,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Pattern, Tuple
 WAIT_MARGIN_S = 60.0
 POLL_S = 0.05
 REASON_MAX = 200
+STDERR_TAIL_BYTES = 8192
 CANCEL_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 RECONCILER = Path("agents") / "co-review-reconciler.md"
 INSTRUCTION_SECTIONS = ("## What you return", "## How to judge")
@@ -223,9 +229,17 @@ def parse_input(
         launch = ent.get("launch_dir")
         if not isinstance(launch, str) or not os.path.isabs(launch):
             raise GradeError(f"{where}: launch_dir must be an absolute path")
-        if not Path(launch).is_dir():
+        launch_dir = Path(launch)
+        if not launch_dir.is_dir():
             raise GradeError(f"{where}: launch_dir {launch} does not exist")
-        enrolled.append(Enrolled(reviewer, label, dict(pk), Path(launch)))
+        state = _read_json(launch_dir / "launch.json")
+        if not isinstance(state, dict):
+            raise GradeError(
+                f"{where}: launch_dir {launch} has no readable launch.json"
+            )
+        if state.get("pair_key") != pk:
+            raise GradeError(f"{where}: launch_dir {launch} is not this entry's pair")
+        enrolled.append(Enrolled(reviewer, label, dict(pk), launch_dir))
     return GradeInput(
         trial_version=proto["trial_version"],
         run_id=run_id,
@@ -434,6 +448,15 @@ def parse_grader_output(
             or not all(isinstance(s, str) and s in labels for s in srcs)
         ):
             return None, f"verdict {i} has sources outside the packet"
+        for key in ("issue", "recommended_fix", "rationale"):
+            if not isinstance(obj.get(key), str):
+                return None, f"verdict {i} has a bad {key}"
+        file = obj.get("file")
+        if "file" not in obj or (file is not None and not isinstance(file, str)):
+            return None, f"verdict {i} has a bad file"
+        line = obj.get("line")
+        if "line" not in obj or (line is not None and type(line) is not int):
+            return None, f"verdict {i} has a bad line"
     return arr, None
 
 
@@ -981,6 +1004,7 @@ class _GradeRun:
     verdicts: List[Dict[str, Any]] = field(default_factory=list)
     proc: Optional[subprocess.Popen] = None
     out_path: Optional[Path] = None
+    stderr_tail: Optional[str] = None
     files: List[Any] = field(default_factory=list)
     graded_at: Optional[str] = None
     usage: Optional[Dict[str, int]] = None  # envelope_usage() of its output
@@ -1272,45 +1296,50 @@ class Grading:
             s["label"]: None for s in self.inp.sources
         }
 
-        export_id: Optional[str] = None
-        workdir = Path(tempfile.mkdtemp(prefix="co-review-grade-"))
-        deadline_hit = False
-        try:
-            try:
-                self.exporter.reclaim()
-            except Exception as exc:
-                self.notes.append(_clip(f"reclaim: {exc}"))
-            try:
-                export_id, export_path = self.exporter.build(
-                    os.getpid(), lambda: self._stop(deadline)
-                )
-            except Exception as exc:
-                why = self._stop(deadline) or f"export: {exc}"
-                deadline_hit = self.clock() >= deadline
-                for r in dispatched:
-                    r.status, r.reason = "missing", _clip(why)
-            else:
-                deadline_hit = self._dispatch(
-                    dispatched, export_path, model, instructions, workdir, deadline
-                )
-                for r in dispatched:
-                    if r.status == "done":
-                        self._collect(r, verdicts)
-        finally:
+        why = self._stop(deadline)
+        if why:
+            deadline_hit = why == "grading deadline"
             for r in dispatched:
-                if r.proc is not None and r.proc.poll() is None:
-                    _launcher().kill_group(r.proc, self.kill_grace)
-                    if r.status == "pending":
-                        r.status, r.reason = "missing", "grading runner error"
-                for fh in r.files:
-                    fh.close()
-                r.files = []
-            if export_id is not None:
+                r.status, r.reason = "missing", _clip(why)
+        else:
+            export_id: Optional[str] = None
+            workdir = Path(tempfile.mkdtemp(prefix="co-review-grade-"))
+            try:
                 try:
-                    self.exporter.release(export_id)
+                    self.exporter.reclaim()
                 except Exception as exc:
-                    self.notes.append(_clip(f"release {export_id}: {exc}"))
-            shutil.rmtree(workdir, ignore_errors=True)
+                    self.notes.append(_clip(f"reclaim: {exc}"))
+                try:
+                    export_id, export_path = self.exporter.build(
+                        os.getpid(), lambda: self._stop(deadline)
+                    )
+                except Exception as exc:
+                    why = self._stop(deadline) or f"export: {exc}"
+                    deadline_hit = self.clock() >= deadline
+                    for r in dispatched:
+                        r.status, r.reason = "missing", _clip(why)
+                else:
+                    deadline_hit = self._dispatch(
+                        dispatched, export_path, model, instructions, workdir, deadline
+                    )
+                    for r in dispatched:
+                        if r.status == "done":
+                            self._collect(r, verdicts)
+            finally:
+                for r in dispatched:
+                    if r.proc is not None and r.proc.poll() is None:
+                        _launcher().kill_group(r.proc, self.kill_grace)
+                        if r.status == "pending":
+                            r.status, r.reason = "missing", "grading runner error"
+                    for fh in r.files:
+                        fh.close()
+                    r.files = []
+                if export_id is not None:
+                    try:
+                        self.exporter.release(export_id)
+                    except Exception as exc:
+                        self.notes.append(_clip(f"release {export_id}: {exc}"))
+                shutil.rmtree(workdir, ignore_errors=True)
 
         rows = self._rows(runs, packet_contexts, no_contexts, self.base_matches_live)
         # A grade that could not leave appendix.json exits 2: a caller must
@@ -1387,6 +1416,8 @@ class Grading:
                 r.out_path = stem.with_suffix(".out")
                 out = r.out_path.open("wb")
                 r.files.append(out)
+                err = stem.with_suffix(".err").open("wb")
+                r.files.append(err)
                 inp = packet_file.open("rb")
                 r.files.append(inp)
                 r.proc = subprocess.Popen(
@@ -1395,7 +1426,7 @@ class Grading:
                     env=spec.env,
                     stdin=inp,
                     stdout=out,
-                    stderr=subprocess.DEVNULL,
+                    stderr=err,
                     start_new_session=True,
                     close_fds=True,
                 )
@@ -1440,15 +1471,27 @@ class Grading:
         r.usage = envelope_usage(stdout)
         if r.proc.returncode != 0:
             r.status, r.reason = "invalid", f"exit {r.proc.returncode}"
-            return
-        if stdout is None:
+        elif stdout is None:
             r.status, r.reason = "invalid", unreadable
-            return
-        arr, why = parse_grader_output(stdout, r.packet.labels, verdicts)
-        if arr is None:
+        else:
+            arr, why = parse_grader_output(stdout, r.packet.labels, verdicts)
+            if arr is not None:
+                r.status, r.verdicts = "graded", arr
+                return
             r.status, r.reason = "invalid", why
-            return
-        r.status, r.verdicts = "graded", arr
+
+        if self.run_dir is not None:
+            path = self.run_dir / f"grader-{r.index}.stderr"
+            try:
+                with r.out_path.with_suffix(".err").open("rb") as fh:
+                    size = fh.seek(0, os.SEEK_END)
+                    fh.seek(max(0, size - STDERR_TAIL_BYTES))
+                    tail = fh.read(STDERR_TAIL_BYTES)
+                if tail:
+                    write_private(path, tail)
+                    r.stderr_tail = path.name
+            except OSError as exc:
+                self.notes.append(_clip(f"stderr tail {path.name}: {exc}"))
 
     # -- reporting
 
@@ -1474,6 +1517,7 @@ class Grading:
                 target=r.target,
                 dispatch_index=r.index,
                 status=r.status,
+                stderr_tail=r.stderr_tail,
                 source_contexts=ctx,
             )
             # A graded run with no verdict objects still gets one row, so
@@ -1556,6 +1600,8 @@ class Grading:
         }
         if r.reason:
             line["reason"] = r.reason
+        if r.stderr_tail:
+            line["stderr_tail"] = r.stderr_tail
         return line
 
     def _omitted(self, runs: List[_GradeRun]) -> Dict[str, int]:
