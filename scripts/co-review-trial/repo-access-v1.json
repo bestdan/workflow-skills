@@ -167,6 +167,7 @@
     "scripts/co-review-record.py": null,
     "scripts/co-review-snapshot.py": null,
     "scripts/coreview-conventions.sh": null,
+    "scripts/agy_roster.py": null,
     "scripts/coreview-dispatch.py": null,
     "scripts/coreview-reviewer-diff.py": null,
     "scripts/coreview-reviewer-gate.py": null,

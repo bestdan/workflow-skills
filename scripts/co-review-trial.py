@@ -603,6 +603,7 @@ assert _ARMS_SPEC is not None and _ARMS_SPEC.loader is not None
 arms = importlib.util.module_from_spec(_ARMS_SPEC)
 sys.modules[_ARMS_SPEC.name] = arms
 _ARMS_SPEC.loader.exec_module(arms)
+agy_roster = arms.agy_roster
 
 _ACCOUNTING_SPEC = importlib.util.spec_from_file_location(
     "co_review_trial_accounting",
@@ -931,6 +932,21 @@ def cmd_eligible(args: argparse.Namespace) -> int:
     return 1 if reasons else 0
 
 
+def trial_agy_pin(proto: Dict[str, Any]) -> None:
+    model = get(proto, "models", "reviewers", "agy")
+    if not isinstance(model, str) or not model:
+        raise agy_roster.RosterError("protocol has no agy model pin")
+    arms.check_agy_pin(model)
+
+
+def require_trial_pin(reviewer: str, proto: Dict[str, Any]) -> None:
+    if reviewer == "agy":
+        try:
+            trial_agy_pin(proto)
+        except agy_roster.RosterError as exc:
+            raise TrialError(str(exc)) from exc
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     proto = load_protocol(DEFAULT_PROTOCOL)
     if args.reviewer not in proto["reviewers"]:
@@ -938,6 +954,11 @@ def cmd_gate(args: argparse.Namespace) -> int:
             f"reviewer {args.reviewer!r} is not enrolled in {proto['trial_version']}"
         )
     missing = gate_missing(args.reviewer, proto, PLUGIN_ROOT)
+    if not missing and args.reviewer == "agy":
+        try:
+            trial_agy_pin(proto)
+        except agy_roster.RosterError as exc:
+            missing.append(str(exc))
     opportunistic_purge(proto)
     emit(
         {
@@ -1404,6 +1425,7 @@ def cmd_reserve(args: argparse.Namespace) -> int:
     status, key = read_key(proto)
     if status != "match" or key is None:
         raise TrialError(f"launch-slot key: {status}; run keygen or check-key")
+    require_trial_pin(reviewer, proto)
     target = get(proto, "allocation", "target_pairs", reviewer)
     deadline = get(proto, "deadlines", "shared_deadline_seconds")
     if outbox_depth():
@@ -1566,6 +1588,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
     pair = load_pair(args.pair, proto)
     reviewer = pair["pair_key"]["reviewer"]
     builders = complete_builders(reviewer)
+    require_trial_pin(reviewer, proto)
     if not CAPTURE_ID_RE.match(args.capture):
         raise TrialError("--capture must be a capture id")
     review_input = read_review_input(args.input)

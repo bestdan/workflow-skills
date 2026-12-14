@@ -119,6 +119,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+
 SCRIPTS = Path(__file__).resolve().parent
 PLUGIN_ROOT = SCRIPTS.parent
 SKILL_DIR = PLUGIN_ROOT / "skills" / "co-review"
@@ -144,10 +145,18 @@ AGY_POINTER = (
     "file:line, the issue, and a suggested fix. Read only."
 )
 
+# Trial code loads this script by path, including outside scripts/ on sys.path.
+_ROSTER_SPEC = importlib.util.spec_from_file_location(
+    "agy_roster", Path(__file__).resolve().with_name("agy_roster.py")
+)
+assert _ROSTER_SPEC is not None and _ROSTER_SPEC.loader is not None
+agy_roster = importlib.util.module_from_spec(_ROSTER_SPEC)
+_ROSTER_SPEC.loader.exec_module(agy_roster)
+
 # Each built-in's pinned model; copilot pins none (its `auto` routing).
 PINS = {
     "codex": "gpt-6.1-terra",
-    "agy": "Gemini 4 Hydrogen (High)",
+    "agy": agy_roster.HYDROGEN,
     "copilot": None,
     "crush": "hyper/deepseek-v4.1-flash-1017",
     "grok": "grok-4.6",
@@ -908,12 +917,9 @@ def render(argv: Argv) -> str:
 
 def chain(
     reviewer: str, args: argparse.Namespace, inp: str, out: str, model: Optional[str]
-) -> str:
-    matches = (
-        rule_matches(reviewer, user_rules(args.settings))
-        if reviewer != "copilot"
-        else []
-    )
+) -> Tuple[str, Optional[str]]:
+    rules = user_rules(args.settings) if reviewer != "copilot" else []
+    matches = rule_matches(reviewer, rules) if reviewer != "copilot" else []
     lock_tail = f" --wait {args.lock_wait:g}" if args.lock_wait is not None else ""
     lock_head = f"python3 {q(str(LOCK))} {reviewer}{lock_tail}"
 
@@ -921,24 +927,35 @@ def chain(
         n = resolve_neutral("codex", args, matches)
         return (
             f"mkdir -p {q(n)} && cd {q(n)} && cat {q(inp)} | "
-            f"{render(codex_argv(model or '', POINTER))} > {q(out)}"
+            f"{render(codex_argv(model or '', POINTER))} > {q(out)}",
+            model,
         )
     if reviewer == "agy":
         d, fixed = resolve_pair("agy", args, matches)
         lock = f"{lock_head} --input {q(fixed)}"
         pointer = AGY_POINTER.replace("<INPUT>", fixed)
+        fallback = render(agy_argv([d], pointer, agy_roster.HYDROGEN))
+        assert model is not None
+        actual = agy_roster.resolve(
+            model, agy_roster.roster(), fallback_approved=f"Bash({fallback})" in rules
+        )
         return (
             f"{lock} && cat {q(inp)} > {q(fixed)} && "
-            f"{render(agy_argv([d], pointer, model or ''))} > {q(out)} 2>&1"
+            f"{render(agy_argv([d], pointer, actual))} > {q(out)} 2>&1",
+            actual,
         )
     if reviewer == "copilot":
         tail = f" --model {q(model)}" if model else ""
-        return f"[ -s {q(inp)} ] && cat {q(inp)} | copilot -s --no-ask-user --no-custom-instructions{tail} > {q(out)} 2>&1"
+        return (
+            f"[ -s {q(inp)} ] && cat {q(inp)} | copilot -s --no-ask-user --no-custom-instructions{tail} > {q(out)} 2>&1",
+            model,
+        )
     if reviewer == "crush":
         n = resolve_neutral("crush", args, matches)
         return (
             f"mkdir -p {q(n)} && cat {q(spell(str(CRUSH_CONFIG), 'crush config'))} > {q(n + '/crush.json')} && "
-            f"cat {q(inp)} | crush run --cwd {q(n)} -q -m {q(model or '')} {q(POINTER)} > {q(out)} 2>&1"
+            f"cat {q(inp)} | crush run --cwd {q(n)} -q -m {q(model or '')} {q(POINTER)} > {q(out)} 2>&1",
+            model,
         )
     # grok
     n, fixed = resolve_pair("grok", args, matches)
@@ -946,7 +963,8 @@ def chain(
     return (
         f"mkdir -p {q(n)} && {lock} && cat {q(inp)} > {q(fixed)} && [ -s {q(fixed)} ] && "
         f"grok --cwd {q(n)} --sandbox strict --permission-mode auto --tools read_file "
-        f"--prompt-file {q(fixed)} --model {q(model or '')} > {q(out)} 2>&1"
+        f"--prompt-file {q(fixed)} --model {q(model or '')} > {q(out)} 2>&1",
+        model,
     )
 
 
@@ -994,7 +1012,15 @@ def cmd_command(args: argparse.Namespace) -> int:
         return 0
     inp = spell(args.input, "--input")
     t = q(spell(stamps, "stamps"))
-    run = chain(reviewer, args, inp, spell(output, "output"), model)
+    try:
+        run, actual = chain(reviewer, args, inp, spell(output, "output"), model)
+    except agy_roster.RosterError as exc:
+        warn(str(exc))
+        return EXIT_SKIP
+    if actual != model:
+        warn(f"agy fallback: requested {model}; selected {actual}")
+        obj["requested_model"] = model
+        obj["model"] = actual
     if reviewer == "codex":
         err = q(spell(os.path.splitext(output)[0] + ".err", "stderr"))
         run += f" 2> {err}"

@@ -45,9 +45,14 @@ FAKES = {
     "crush": 'echo "$*" > "$HOME/called.crush"; cat',
     "agy": textwrap.dedent(
         """\
+        if [ "$1" = models ]; then
+          printf '%s\n' 'Available models:' "$AGY_TEST_ROSTER"
+          exit 0
+        fi
         echo called > "$HOME/called.agy"
         while [ $# -gt 0 ]; do
           if [ "$1" = "-p" ]; then f=$(printf '%s' "$2" | sed 's/^Your entire input is the file at \\(.*\\) (a review.*/\\1/'); fi
+          if [ "$1" = "--model" ]; then printf '%s\n' "$2" > "$HOME/agy-model"; fi
           shift
         done
         cat "$f"
@@ -78,6 +83,7 @@ class Base(unittest.TestCase):
         self.home.mkdir()
         self.bin = Path(self.tmp.name) / "bin"
         self.bin.mkdir()
+        self.fake("agy", FAKES["agy"])
         guidance = Path(self.tmp.name) / "guidance"
         (guidance / ".claude-plugin").mkdir(parents=True)
         (guidance / ".claude-plugin" / "plugin.json").write_text("{}")
@@ -89,6 +95,7 @@ class Base(unittest.TestCase):
             HOME=str(self.home),
             PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             AGENT_GUIDANCE_DIR=str(guidance),
+            AGY_TEST_ROSTER="  Gemini 4 Hydrogen (High)\n  Gemini 4 Neon (High)",
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
         )
@@ -191,6 +198,59 @@ class CommandShapes(Base):
             self.render("copilot", "--model", "m-1"),
         )
         self.assertNotIn("--model", self.render("copilot"))
+
+    def test_agy_fallback_requires_roster_and_exact_command_approval(self):
+        inp = self.write_input()
+        fixed = DISPATCH.DEFAULT_FIXED_INPUT["agy"]
+        exact = AGY_TAIL.format(d=os.path.dirname(fixed), i=fixed)
+        settings = Path(self.tmp.name) / "settings.json"
+        for models, rules, expected in (
+            ("  Gemini 4 Hydrogen (High)", [exact], 0),
+            ("  Gemini 4 Hydrogen (High)", ["Bash(agy:*)"], 3),
+            ("  Gemini 4 Hydrogen (XHigh)", [exact], 3),
+            ("not a roster", [exact], 3),
+        ):
+            with self.subTest(models=models, rules=rules):
+                self.env["AGY_TEST_ROSTER"] = models
+                settings.write_text(json.dumps({"permissions": {"allow": rules}}))
+                result = self.run_script(
+                    "command",
+                    "agy",
+                    "--input",
+                    str(inp),
+                    "--run",
+                    "R1",
+                    "--model",
+                    "Gemini 4 Neon (High)",
+                    "--json",
+                    "--settings",
+                    str(settings),
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected == 0:
+                    command = json.loads(result.stdout)
+                    self.assertEqual(command["requested_model"], "Gemini 4 Neon (High)")
+                    self.assertEqual(command["model"], "Gemini 4 Hydrogen (High)")
+                    self.assertIn(
+                        '--model "Gemini 4 Hydrogen (High)"', command["command"]
+                    )
+                    self.assertIn("agy fallback:", result.stderr)
+                    run = subprocess.run(
+                        ["bash", "-c", command["command"]],
+                        env=self.env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(
+                        (self.home / "agy-model").read_text().strip(),
+                        "Gemini 4 Hydrogen (High)",
+                    )
+                    self.assertEqual(
+                        Path(command["output"]).read_text(), inp.read_text()
+                    )
+                else:
+                    self.assertEqual(result.stdout, "")
 
     def test_paths_come_from_the_operators_own_rule(self):
         settings = Path(self.tmp.name) / "settings.json"
@@ -1114,6 +1174,7 @@ class Input(Base):
         (fake_root / "scripts").mkdir(parents=True)
         for name in (
             "coreview-dispatch.py",
+            "agy_roster.py",
             "coreview-conventions.sh",
             "coreview-rule-drift.py",
         ):
