@@ -28,30 +28,14 @@ list, or every PR there waits on a check that is never posted.
   straight after the metadata read means a run that stops on a stale or
   conflicting branch leaves no status at all, which is accurate: nothing was
   reviewed.
-- **`success`** at step 8's stamp point, when **at least two reviewers ran**
-  and every other planned reviewer was skipped by configuration. Your own
-  review counts as one, so a run that skips down to Claude alone is a
-  `failure`, however clean that one review was.
-- **`failure`** at the same point otherwise, and also when the run stops for
-  any reason after `pending` was posted, whenever the run can still act. A
-  crash, a user interrupt or a lost session can still leave `pending` on the
-  head. The next run on that head replaces it, because a later status with
-  the same context overwrites the earlier one.
-
-**Skipped by configuration** means the run never meant to use that reviewer
-here: `--remote` (no local agents), `--reviewer-set cheap-single` (the others),
-a reviewer not configured or not installed, a `GATE: skip`, a
-`DISPOSITION: failed class=auth` from `coreview-reviewer-gate.py classify`
-(an auth, policy or entitlement error in the output), a host-managed reviewer skipped before launch ([routes.md](routes.md)), an untrusted custom command, or a bot that was not
-requested (`AWAIT_REVIEW: not-requested`). A skip costs nothing by itself, but
-it does not count towards the two. **A failure** is a reviewer that was
-dispatched and did not finish: it timed out (a CLI or host-managed reviewer at its
-15-minute bound, a bot at its 20-minute one), or `classify` printed
-`DISPOSITION: failed class=error` (except `reason=no output` from a dispatch whose output holds the input lock's `skip this reviewer` line, which is a skip), or `DISPOSITION: stale` once its dispatch had finished. Any failure makes the status `failure`, even when two others ran.
-
-This is a status rule only. The ledger still records a `class=auth`
-failure as `failed` ([`recording.md`](recording.md)), because there the question
-is how the reviewer behaved, not whether this head was reviewed enough.
+- **Terminal coverage** at step 8 comes from the saved reviewer plan and
+  dispositions. The completion gate reports `success` when at least two
+  reviewers ran, including the main review, and all other outcomes were legitimate skips. Otherwise it
+  explains the failures, timeouts, or insufficient coverage. The main review
+  counts once. Findings and their grades do not determine coverage.
+- **Explicit `failure`** when a run aborts after posting `pending`, whenever
+  the coordinator can still act. The next run on the same head can replace
+  a pending status left by a crash or interrupt.
 
 ## Which head
 
@@ -67,20 +51,21 @@ the fix commit, marked as carried, rather than reposted as a review of it.
 ## The call
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-status.py" --repo <owner>/<name> --sha <headRefOid> --state <pending|success|failure> --description "<one line>" --target-url <PR url>
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-status.py" --repo <owner>/<name> --sha <headRefOid> --state pending --description reviewing --target-url <PR url>
 ```
 
-As with the stamp, type the path as SKILL.md renders `${CLAUDE_PLUGIN_ROOT}`,
-the absolute plugin path. SKILL.md's `allowed-tools` grants the call. It writes
-to GitHub, so run it unsandboxed.
+At step 8, after the recording preflight, publish the derived terminal status
+in a separate write, subject to the same approval as the pending write:
 
-- `--sha` takes the full 40-character sha. The script refuses anything else
-  with exit 2, before calling `gh`.
-- `--description` is one line, clipped to GitHub's 140 characters: `reviewing`
-  for `pending`, the stamp's summary for `success`, and the failed or
-  timed-out reviewer classes for `failure` (for example
-  `codex ⏱️ timed out · agy ❌ failed`).
-- `--target-url` is the PR's URL, so the status links back to the review.
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-status.py" --repo <owner>/<name> --sha <headRefOid> --from-run <id> --target-url <PR url>
+```
+
+Use the same `--dir` as the recording commands when overriding their default.
+The publisher rechecks the saved plan, terminal dispositions, repository, head,
+and mode before calling GitHub. When the round aborts, use the first command
+with `--state failure --description "<reason>"`. Use the full SHA and the
+absolute plugin path. The script clips descriptions to GitHub's 140 characters.
 
 ## Carrying a pass to the fix commit
 

@@ -352,6 +352,7 @@ def reviewer_updates(args: argparse.Namespace) -> dict:
         "command",
         "route",
         "requested_model",
+        "failure_class",
         "ready_at",
         "ready_disposition",
     ):
@@ -367,8 +368,12 @@ def reviewer_updates(args: argparse.Namespace) -> dict:
 
 def check_reviewer(entry: dict, name: str) -> None:
     disposition = entry.get("disposition")
-    if disposition is None:
-        raise InputError(f"reviewer {name}: the first record needs --disposition")
+    if disposition not in DISPOSITIONS:
+        raise InputError(f"reviewer {name}: needs a terminal --disposition")
+    if entry.get("failure_class") is not None and (
+        disposition != "failed" or entry["failure_class"] != "auth"
+    ):
+        raise InputError(f"reviewer {name}: invalid failure class")
     if disposition in ("skipped", "failed") and not entry.get("reason"):
         raise InputError(f"reviewer {name}: a {disposition} reviewer needs --reason")
     if disposition == "skipped":
@@ -381,11 +386,19 @@ def check_reviewer(entry: dict, name: str) -> None:
             raise InputError(f"reviewer {name}: a skipped reviewer has no readiness")
 
 
+def reviewer_name(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise InputError("reviewer name must be non-empty")
+    return _record.canonical_reviewer(value.strip())
+
+
 def cmd_reviewer(args: argparse.Namespace) -> str:
-    name = _record.canonical_reviewer(args.name)
+    name = reviewer_name(args.name)
     updates = reviewer_updates(args)
     with locked(args.dir, args.run_id) as sdir:
         meta = load_meta(sdir, args.run_id)
+        if "reviewer_plan" in meta and name not in meta["reviewer_plan"]:
+            raise InputError(f"reviewer {name}: outside the saved plan")
         entry = next((r for r in meta["reviewers"] if r["name"] == name), None)
         fresh = entry is None
         candidate = copy.deepcopy(entry) if entry else {"name": name}
@@ -401,6 +414,11 @@ def cmd_reviewer(args: argparse.Namespace) -> str:
         )
         if candidate.get("disposition") == "skipped":
             candidate.setdefault("duration_s", None)
+        if args.replace and args.disposition is not None:
+            if args.failure_class is None:
+                changed = candidate.pop("failure_class", None) is not None or changed
+            if args.disposition == "ran" and args.reason is None:
+                changed = candidate.pop("reason", None) is not None or changed
         check_reviewer(candidate, name)
         if fresh:
             meta["reviewers"].append(candidate)
@@ -412,6 +430,94 @@ def cmd_reviewer(args: argparse.Namespace) -> str:
             write_json(sdir / "meta.json", meta)
         verb = "saved" if fresh or changed else "unchanged"
         return f"INPUTS: reviewer {name} {verb}"
+
+
+def cmd_plan(args: argparse.Namespace) -> str:
+    names = sorted({reviewer_name(name) for name in args.reviewer})
+    if "claude" not in names:
+        raise InputError("reviewer plan must include the main review (claude)")
+    with locked(args.dir, args.run_id) as sdir:
+        meta = load_meta(sdir, args.run_id)
+        extra = {row["name"] for row in meta["reviewers"]}.difference(names)
+        if extra:
+            raise InputError(
+                f"already saved outside the plan: {', '.join(sorted(extra))}"
+            )
+        if merge(meta, {"reviewer_plan": names}, "reviewer plan", replace=False):
+            write_json(sdir / "meta.json", meta)
+    return f"INPUTS: planned {', '.join(names)}"
+
+
+def completion(meta: dict) -> dict:
+    """Join the pinned roster to terminal dispositions. Findings are separate."""
+    plan = meta.get("reviewer_plan")
+    if (
+        not isinstance(plan, list)
+        or "claude" not in plan
+        or any(reviewer_name(name) != name for name in plan)
+        or len(set(plan)) != len(plan)
+    ):
+        raise InputError("missing or invalid reviewer plan")
+    rows = meta.get("reviewers")
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or reviewer_name(row.get("name")) != row["name"]
+        for row in rows
+    ):
+        raise InputError("invalid saved reviewer results")
+    reviewers = {row["name"]: row for row in rows}
+    if len(reviewers) != len(rows) or reviewers.keys() - set(plan):
+        raise InputError("saved reviewer results do not match the plan")
+    pending = sorted(set(plan) - reviewers.keys())
+    if pending:
+        raise InputError(f"reviewer results still outstanding: {', '.join(pending)}")
+    ran = []
+    skipped = []
+    failures = []
+    reasons = {}
+    for name in plan:
+        row = reviewers[name]
+        check_reviewer(row, name)
+        disposition = row["disposition"]
+        if disposition == "timed-out" and not row.get("reason"):
+            raise InputError(f"reviewer {name}: a timed-out reviewer needs --reason")
+        if row.get("reason"):
+            reasons[name] = row["reason"]
+        if disposition == "ran":
+            ran.append(name)
+        elif name != "claude" and (
+            disposition == "skipped" or row.get("failure_class") == "auth"
+        ):
+            skipped.append(name)
+        else:
+            failures.append(f"{name} {disposition}")
+    coverage = "1 reviewer ran" if len(ran) == 1 else f"{len(ran)} reviewers ran"
+    problems = failures + ([f"{coverage} (need 2)"] if len(ran) < 2 else [])
+    return {
+        "state": "failure" if problems else "success",
+        "description": "; ".join(problems) if problems else coverage,
+        "ran": ran,
+        "skipped": skipped,
+        "failures": failures,
+        "reasons": reasons,
+    }
+
+
+def cmd_completion(args: argparse.Namespace) -> str:
+    with locked(args.dir, args.run_id) as sdir:
+        return json.dumps(completion(load_meta(sdir, args.run_id)))
+
+
+@contextlib.contextmanager
+def status_from_run(base: Path, run_id: str, repo: str, head: str) -> Iterator[dict]:
+    """Keep the decisions stable until the separately approved write finishes."""
+    run_id_ts(run_id)
+    with locked(base, run_id) as sdir:
+        meta = load_meta(sdir, run_id)
+        if meta["repo"].lower() != repo.lower() or meta["head_sha"] != head:
+            raise InputError("status target does not match the saved repo and head")
+        if meta["mode"]["local"] or meta["mode"]["post"]:
+            raise InputError("only a default PR review can publish status")
+        yield completion(meta)
 
 
 def cmd_label(args: argparse.Namespace) -> str:
@@ -519,7 +625,11 @@ def assemble(meta: dict, mapping: dict, findings: list) -> dict:
             )
     if problems:
         raise InputError("incomplete: " + "; ".join(problems))
-    run = {k: v for k, v in meta.items() if k not in ("reviewers", "timing")}
+    run = {
+        k: v
+        for k, v in meta.items()
+        if k not in ("reviewers", "timing", "reviewer_plan")
+    }
     run["reviewers"] = [{"duration_s": None, **r} for r in meta["reviewers"]]
     run.update(meta["timing"])
     return run
@@ -531,6 +641,8 @@ def validated_inputs(sdir: Path, run_id: str, head: str) -> tuple[dict, list, di
         raise InputError(
             f"mismatched head: run {run_id} reviewed {meta['head_sha']}, not {head}"
         )
+    if "reviewer_plan" in meta:
+        completion(meta)
     findings = read_json(sdir / "findings.json")
     if findings is None:
         raise InputError("incomplete: no reconciler array saved; run `findings`")
@@ -720,10 +832,15 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--invoked-at", type=epoch)
     p.add_argument("--plugin-root", default=str(PLUGIN_ROOT), help=argparse.SUPPRESS)
 
+    p = add("plan", "pin every reviewer expected to have a terminal disposition")
+    p.add_argument("--reviewer", action="append", required=True)
+    add("completion", "join saved reviewer results without publishing")
+
     p = add("reviewer", "save one reviewer's disposition and measurements")
     p.add_argument("--name", required=True)
     p.add_argument("--disposition", choices=DISPOSITIONS)
     p.add_argument("--reason")
+    p.add_argument("--failure-class", choices=("auth",))
     p.add_argument("--model")
     p.add_argument("--command")
     timing = p.add_mutually_exclusive_group()
@@ -770,6 +887,8 @@ COMMANDS = {
     "mint": cmd_mint,
     "init": cmd_init,
     "reviewer": cmd_reviewer,
+    "plan": cmd_plan,
+    "completion": cmd_completion,
     "label": cmd_label,
     "findings": cmd_findings,
     "timing": cmd_timing,

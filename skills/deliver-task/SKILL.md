@@ -448,7 +448,12 @@ remaining findings and proceed — don't loop.
 
 ## 7. Hand off (and freeze)
 
-- **Check the final head first** with `scripts/final-head-check.py`: a fix
+- **Check the last round's completion before hand-off.** When a round
+  started, require its successful [coverage result](../co-review/references/recording.md#reviewer-completion).
+  An outstanding or failed result keeps the PR draft and task started.
+  Report the reason and, under `--run-state`, park using step 5's adapter.
+  Honor step 5's explicit profile skips and pre-dispatch unavailable paths.
+- **Check the final head** with `scripts/final-head-check.py`: a fix
   pushed after the last round sits on a head no reviewer saw, and the hand-off
   leads with `final head not reviewed: <sha>` as a merge blocker
   ([`references/final-head.md`](references/final-head.md)).

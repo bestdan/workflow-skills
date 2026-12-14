@@ -95,7 +95,7 @@ class StatusCase(unittest.TestCase):
 
 class StatusTests(StatusCase):
     def test_each_state_posts_the_co_review_context_on_the_sha(self):
-        for state in ("pending", "success", "failure"):
+        for state in ("pending", "failure"):
             with self.subTest(state=state):
                 fake = self.use(FakeGh())
                 code, out, _ = self.run_main(self.argv(state, target_url=PR_URL))
@@ -111,7 +111,7 @@ class StatusTests(StatusCase):
 
     def test_without_a_target_url_the_line_names_the_status_api_url(self):
         fake = self.use(FakeGh())
-        code, out, _ = self.run_main(self.argv("success"))
+        code, out, _ = self.run_main(self.argv("failure"))
         self.assertEqual(code, 0)
         self.assertNotIn("target_url", fake.calls[0][1])
         self.assertTrue(
@@ -128,7 +128,7 @@ class StatusTests(StatusCase):
                 "--sha",
                 SHA,
                 "--state",
-                "success",
+                "failure",
                 "--description",
                 "two\nlines " + "x" * 300,
             ]
@@ -143,7 +143,7 @@ class StatusTests(StatusCase):
         for bad in ("abc1234", "A" * 40, "g" * 40):
             with self.subTest(bad=bad), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as cm:
-                    status_mod.main(self.argv("success", sha=bad))
+                    status_mod.main(self.argv("failure", sha=bad))
                 self.assertEqual(cm.exception.code, 2)
         self.assertEqual(fake.calls, [])
 
@@ -155,7 +155,7 @@ class StatusTests(StatusCase):
             "--sha",
             SHA,
             "--state",
-            "success",
+            "failure",
             "--description",
             "d",
         ]
@@ -173,7 +173,7 @@ class StatusTests(StatusCase):
             "--sha",
             SHA,
             "--state",
-            "success",
+            "failure",
             "--description",
             "   ",
         ]
@@ -191,9 +191,17 @@ class StatusTests(StatusCase):
         self.assertEqual(cm.exception.code, 2)
         self.assertEqual(fake.calls, [])
 
+    def test_explicit_success_is_refused(self):
+        fake = self.use(FakeGh())
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                status_mod.main(self.argv("success"))
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(fake.calls, [])
+
     def test_a_gh_failure_exits_nonzero_with_a_status_error_line(self):
         self.use(FakeGh(fail=True))
-        code, out, _ = self.run_main(self.argv("success"))
+        code, out, _ = self.run_main(self.argv("failure"))
         self.assertEqual(code, 1)
         self.assertEqual(len(out.splitlines()), 1)
         self.assertTrue(out.startswith(f"STATUS: error sha={SHA[:7]} reason="), out)
@@ -226,7 +234,7 @@ class OwnerListTests(StatusCase):
     def test_a_listed_owner_still_posts(self):
         fake = self.use(FakeGh())
         with mock.patch.dict(os.environ, {OWNERS: "owner"}):
-            code, _, _ = self.run_main(self.argv("success"))
+            code, _, _ = self.run_main(self.argv("failure"))
         self.assertEqual(code, 0)
         self.assertEqual(len(fake.calls), 1)
 
@@ -274,6 +282,218 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
         self.assertEqual(
             proc.stdout, f"STATUS: pending sha={SHA[:7]} url=https://api.github.com/x\n"
         )
+
+    def test_saved_plan_gates_normal_terminal_status_publication(self):
+        inputs = ROOT / "scripts" / "co-review-record-inputs.py"
+        run_id = "2026-12-13T09-00-00Z-1234"
+        with tempfile.TemporaryDirectory() as tmp:
+            records = Path(tmp)
+            metadata = records / "pr.json"
+            metadata.write_text(
+                json.dumps(
+                    {
+                        "headRefOid": SHA,
+                        "baseRefOid": "b" * 40,
+                        "additions": 10,
+                        "deletions": 2,
+                        "number": 42,
+                    }
+                )
+            )
+
+            def save(command, *args, expected=0):
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        str(inputs),
+                        command,
+                        "--dir",
+                        tmp,
+                        "--run-id",
+                        run_id,
+                        *args,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(proc.returncode, expected, proc.stderr)
+                return proc
+
+            def reviewer(name, disposition, *extra, expected=0):
+                return save(
+                    "reviewer",
+                    "--name",
+                    name,
+                    "--disposition",
+                    disposition,
+                    *extra,
+                    expected=expected,
+                )
+
+            def publish(sha=SHA):
+                return self.run_script(
+                    "--repo",
+                    REPO,
+                    "--sha",
+                    sha,
+                    "--from-run",
+                    run_id,
+                    "--dir",
+                    tmp,
+                    "--target-url",
+                    PR_URL,
+                )
+
+            save(
+                "init",
+                "--repo",
+                REPO,
+                "--head-sha",
+                SHA,
+                "--pr",
+                "42",
+                "--metadata",
+                str(metadata),
+                "--reconciler-model",
+                "fixture",
+            )
+            save("plan", "--reviewer", "claude")
+            reviewer("claude", "ran")
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn('"state": "failure"', writes)
+            self.assertIn("1 reviewer ran (need 2)", writes)
+
+            save("plan", "--reviewer", "claude", "--reviewer", "codex", expected=1)
+            run_id = "2026-12-13T09-00-00Z-4321"
+            save(
+                "init",
+                "--repo",
+                REPO,
+                "--head-sha",
+                SHA,
+                "--pr",
+                "42",
+                "--metadata",
+                str(metadata),
+                "--reconciler-model",
+                "fixture",
+            )
+            save(
+                "plan",
+                "--reviewer",
+                "claude",
+                "--reviewer",
+                "codex",
+                "--reviewer",
+                "agy",
+                "--reviewer",
+                "copilot",
+                "--reviewer",
+                "book",
+            )
+            reviewer("claude", "ran")
+            reviewer(
+                "codex",
+                "ran",
+                "--route",
+                "t3",
+                "--ready-at",
+                "10",
+                "--ready-disposition",
+                "ran",
+            )
+            reviewer("book", "skipped", "--reason", "not installed")
+            reviewer(
+                "copilot",
+                "failed",
+                "--reason",
+                "not entitled",
+                "--failure-class",
+                "auth",
+            )
+            reviewer("agy", "pending", expected=2)
+            save("completion", expected=1)
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("agy", proc.stdout)
+            self.assertEqual(writes, "")
+
+            reviewer("agy", "failed", "--reason", "stale output")
+            self.assertEqual(
+                json.loads(save("completion").stdout)["failures"], ["agy failed"]
+            )
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn('"state": "failure"', writes)
+            self.assertIn("agy failed", writes)
+
+            reviewer("agy", "skipped", "--replace", "--reason", "disabled")
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn('"state": "success"', writes)
+            self.assertIn("2 reviewers ran", writes)
+
+            reviewer(
+                "agy",
+                "timed-out",
+                "--replace",
+                "--ready-at",
+                "20",
+                "--ready-disposition",
+                "timed-out",
+                "--reason",
+                "deadline expired",
+            )
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn("agy timed-out", writes)
+
+            reviewer("agy", "skipped", "--replace", "--reason", "disabled", expected=1)
+            reviewer(
+                "agy",
+                "ran",
+                "--replace",
+                "--ready-at",
+                "21",
+                "--ready-disposition",
+                "ran",
+            )
+            self.assertEqual(
+                json.loads(save("completion").stdout),
+                {
+                    "state": "success",
+                    "description": "3 reviewers ran",
+                    "ran": ["agy", "claude", "codex"],
+                    "skipped": ["book", "copilot"],
+                    "failures": [],
+                    "reasons": {"book": "not installed", "copilot": "not entitled"},
+                },
+            )
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn('"state": "success"', writes)
+            self.assertIn("3 reviewers ran", writes)
+            reviewer("claude", "skipped", "--replace", "--reason", "unavailable")
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn('"state": "failure"', writes)
+            self.assertIn("claude skipped", writes)
+
+            proc, writes = publish("c" * 40)
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(writes, "")
+
+            saved = records / f"{run_id}.inputs" / "meta.json"
+            payload = json.loads(saved.read_text())
+            payload["reviewer_plan"].append(None)
+            payload["reviewers"].append({"name": None, "disposition": "ran"})
+            saved.write_text(json.dumps(payload))
+            save("completion", expected=1)
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(writes, "")
 
     def test_bad_sha_never_reaches_gh(self):
         proc, log = self.run_script(

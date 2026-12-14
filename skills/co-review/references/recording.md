@@ -18,6 +18,58 @@ Three rules hold throughout:
   stamps. A missing stamp is recorded as `null`, never filled in from the
   transcript.
 
+## Reviewer completion
+
+Mint and initialize the run using [Save the run decisions](#save-the-run-decisions),
+or reuse the saved run ID on retry. Save the plan after reviewer selection and
+before launching any child. Include `claude`, configured reviewers with decisions to record (including those
+excluded by selection, availability, approval or a gate), and each bot whose
+review you wait for or count on the reviewed head. Save the bot's final
+disposition from step 3 after the plan is written. A bot that was never
+requested is skipped; a requested bot that misses its deadline is timed out.
+Keep human comments separate from the reviewer count.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" plan --run-id <id> --reviewer claude [--reviewer <name>]...
+```
+
+Keep each background task handle and join it through the launching harness.
+This includes the book subagent and host-managed children. Use SKILL.md's
+unattended deadlines and cancel unfinished ordinary dispatches at their
+deadlines as supported. Enrolled trials follow
+[their own wait and closing window](repo-access-trial.md#step-5-start-then-wait-diff)
+and supply readiness from the terminal `wait-diff` JSON. The repo arm stays
+off the live completion gate.
+
+After an ordinary CLI or host-managed dispatch returns, run
+`coreview-reviewer-gate.py classify <name> --output <out> --stamps <time>`
+on its own output and stamps. Leave live tasks outstanding. Missing completion
+evidence after the host confirms termination is a failure even when the
+classifier reports `pending`. Only `ran` output goes to reconciliation.
+Stale output is a failure. A silently denied or failed dispatch is a failure
+unless the host explicitly reports a configured skip before launch.
+
+Save skips, failures and timeouts with their reasons. Use `timed-out` for
+a deadline expiry. A confirmed input-lock skip or a rejection before host child
+creation covered by the route playbook is a skip. For a CLI classification
+of `failed class=auth`, save `--disposition failed --failure-class auth` with
+its reason. It remains a ledger failure and counts as a coverage skip.
+Never substitute a skip for a required reviewer whose result is missing.
+Save the main review as `claude` once its findings are complete.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" completion --run-id <id>
+```
+
+Exit 0 means all planned results are terminal. Use its JSON `ran`, `skipped`,
+`failures`, `reasons`, `state` and `description` for the reviewer line and hand-off.
+Include the run ID in that hand-off.
+A terminal `failure` still permits reconciliation of the reviews that ran.
+On nonzero, resolve the outstanding task or invalid record and retry the
+same run ID. If the run must stop, report the gap, post explicit failure if
+pending was posted, and leave the hand-off pending. The gate makes no publication writes.
+The publisher separately checks the same saved decisions before writing.
+
 ## Timing every reviewer
 
 `duration_s` is wall-clock seconds from dispatching a reviewer to having its
@@ -130,8 +182,6 @@ are whole seconds, so `stale` catches only output written before the dispatch
 began; output another run wrote to a reused path after that is invisible to
 it. The per-run name is the guard, and the check is the backstop.
 
-- For `pending`, wait for the task and classify again. For `stale`, record a
-  failure with reason `stale output`. Neither supplies a verdict.
 - Record `failed` with its reason. If the reason is `no output` and the
   dispatch's own stderr says `skip this reviewer`, record a lock skip instead.
 - Send only `ran` output to reconciliation. For `verdict=missing`, keep its
