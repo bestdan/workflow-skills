@@ -138,6 +138,9 @@ it. The per-run name is the guard, and the check is the backstop.
   findings and note the missing verdict. A nonzero CLI exit or fatal
   diagnostic overrides a verdict. Codex's per-run `.err` capture keeps
   startup diagnostics available for classification beside its review text.
+  For Codex `reason=pinned model unservable`, show **Codex failed — pinned model
+  unservable** on the reviewer report line, including in non-interactive
+  runs. Use the classifier's reason without quoting captured diagnostics.
 
 A ledger row, once written, is never replaced: the ledger is append-only and
 synced between machines as plain rows, and its dedup on `(host, run_id)` is
