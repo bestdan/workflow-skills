@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.297.10] - 2026-12-14
+
+### Fixes
+
+- freeze v1 and enforce enrollment gates [#1769] (#1986) (ba6de88d)
+
 ## [2.297.9] - 2026-12-14
 
 ### Fixes
