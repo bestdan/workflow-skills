@@ -40,6 +40,7 @@ REPO = "owner/name"
 CLI_PIN = "0.174.0"
 REMOTE = "ssh://store.example/trial"
 KEY = b"trial secret key bytes"
+SHARED_DISPATCH = "scripts/coreview-dispatch.py"
 
 
 def write(path, data):
@@ -94,7 +95,11 @@ class TrialCase(unittest.TestCase):
         self.proto["launch_slots"]["key_commitment"] = hashlib.sha256(KEY).hexdigest()
         self.proto["cli"]["codex"]["version"] = CLI_PIN
         pins = {}
-        for rel in ("skills/co-review/review_prompt.md", "scripts/co-review-trial.py"):
+        for rel in (
+            "skills/co-review/review_prompt.md",
+            "scripts/co-review-trial.py",
+            SHARED_DISPATCH,
+        ):
             body = f"pinned {rel}\n".encode()
             write(self.plugin / rel, body)
             pins[rel] = hashlib.sha256(body).hexdigest()
@@ -459,6 +464,30 @@ class GateTests(TrialCase):
         self.assertEqual(code, 1)
         self.assertEqual(out["missing"], ["cli_verification", "permissions"])
 
+    def test_shared_dispatch_pin_applies_to_both_reviewers(self):
+        self.proto["cli"]["agy"]["version"] = CLI_PIN
+        self.save_protocol()
+        for directory in ("verification", "permissions"):
+            record = json.loads((self.state / directory / "codex.json").read_text())
+            record["reviewer"] = "agy"
+            write(self.state / directory / "agy.json", record)
+
+        builder = self.plugin / SHARED_DISPATCH
+        for state in ("matching", "changed", "missing"):
+            if state == "changed":
+                write(builder, "changed dispatcher\n")
+            elif state == "missing":
+                builder.unlink()
+            for reviewer in ("codex", "agy"):
+                with self.subTest(state=state, reviewer=reviewer):
+                    code, out = self.gate(reviewer)
+                    expected = (
+                        (0, "open", [])
+                        if state == "matching"
+                        else (1, "closed", ["frozen"])
+                    )
+                    self.assertEqual((code, out["gate"], out["missing"]), expected)
+
     def test_unknown_reviewer_is_an_error(self):
         code, out = self.gate("copilot")
         self.assertEqual(code, 2)
@@ -540,7 +569,7 @@ class ShippedProtocolTests(TrialCase):
         self.assertIsNone(p["launch_slots"]["key_commitment"])
         self.assertIsNone(p["models"]["matcher"])
         self.assertIsNone(p["models"]["matcher_prompt_sha256"])
-        self.assertTrue(p["pinned_files"])
+        self.assertIsNone(p["pinned_files"][SHARED_DISPATCH])
         self.assertTrue(all(v is None for v in p["pinned_files"].values()))
 
     def test_shipped_gate_is_closed_with_no_state(self):
