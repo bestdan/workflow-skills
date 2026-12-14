@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.296.0] - 2026-12-14
+
+### Features
+
+- derive carry inputs from saved findings [#1950] (#1956) (03d1e3ac)
+
 ## [2.295.0] - 2026-12-14
 
 ### Features
