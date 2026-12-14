@@ -68,7 +68,7 @@ Three modes, all read-only:
   the summary tallies why: `held=H` and, per category, `<category>=N/K`, where
   N PRs have at least one hold of that category and K have it as their only
   category. A PR counts once per category however many of its holds fall in
-  it, so the Ns add up to more than H. The categories are `tier-size`,
+  it, so the Ns can add up to more than H. The categories are `tier-size`,
   `tier-always-human`, `tier-no-auto-glob` and `tier-other` (the tier holds,
   from the comment or the `--policy` re-tier), `evidence-findings`,
   `evidence-verification`, `evidence-preference`, `evidence-stack`,
