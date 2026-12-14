@@ -9,7 +9,8 @@ context `co-review`, and a ruleset can require it, so a merge lander can read
 
 ## When
 
-Only in the default disposition, `--non-interactive` included. Never under
+Only in the default and [GitHub Actions](pr-guards.md#github-actions)
+dispositions, `--non-interactive` included. Never under
 `--local`, which has no PR, and never under `--post`, where the PR is someone
 else's and a status from this account would gate their merge. Record it as
 `status ➖ not applicable — --local` or `— --post` on the reviewer line.
@@ -52,6 +53,8 @@ the fix commit, marked as carried, rather than reposted as a review of it.
 
 Keep the [publication guard](pr-guards.md#review-publication) and the status
 write in the same shell call so approval precedes the live check.
+For GitHub Actions substitute `--mode github-actions --base <baseRefOid>`
+for `--mode default` in both commands. The base tip must stay pinned.
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-pr-guard.py" publish --mode default --pr <n> --repo <owner/name> --head <headRefOid> --branch '<headRefName>' --base-branch '<baseRefName>' &&

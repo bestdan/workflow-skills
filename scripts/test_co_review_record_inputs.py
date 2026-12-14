@@ -12,6 +12,7 @@ import fcntl
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -79,9 +80,9 @@ class InputsCase(unittest.TestCase):
             run_id=run_id,
         )
 
-    def decide(self, run_id=RUN):
+    def decide(self, run_id=RUN, *flags):
         """Every decision a run makes, in the order a run makes them."""
-        self.init(run_id)
+        self.init(run_id, None, *flags)
         self.ok(
             "reviewer",
             "--name",
@@ -312,6 +313,128 @@ class HandoffTests(InputsCase):
                 self.assertEqual(result["state"], "success")
                 assert_locked()
         target.assert_called_once()
+
+
+class ActionsTests(InputsCase):
+    def test_only_reconciled_unchanged_actions_review_can_publish(self):
+        repo = "bestdan/workflow-skills"
+        live = json.loads((FIXTURES / "pr-view.json").read_text())
+        live.update(
+            url=f"https://github.com/{repo}/pull/42",
+            state="OPEN",
+            author={"login": "app/github-actions", "is_bot": True},
+            headRepository={"nameWithOwner": repo},
+        )
+        gh = self.tmp / "gh"
+        gh.write_text("""#!/bin/sh
+case "$1 $2" in
+    'api user') echo bestdan-bot ;;
+    'pr view') echo "$LIVE_PR" ;;
+    'api --paginate') exit 0 ;;
+    'api --method') cat > "$OUT/$4.json" || exit 1; echo '{}' ;;
+    *) exit 1 ;;
+esac
+""")
+        gh.chmod(0o700)
+        target = self.tmp / "repos" / repo
+        (target / "statuses").mkdir(parents=True)
+        (target / "issues/42").mkdir(parents=True)
+        status = target / f"statuses/{HEAD}.json"
+        comment = target / "issues/42/comments.json"
+        env = patch.dict(
+            os.environ,
+            PATH=f"{self.tmp}{os.pathsep}{os.environ['PATH']}",
+            OUT=str(self.tmp),
+            LIVE_PR=json.dumps(live),
+            WORKFLOW_SKILLS_CO_REVIEW_STATUS_OWNERS="bestdan",
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        self.decide(RUN, "--github-actions")
+        finish = (
+            "finish",
+            "--pr",
+            "42",
+            "--head-sha",
+            HEAD,
+            "--ledger",
+            str(self.tmp / "ledger"),
+            "--verification-open",
+            "0",
+            "--next-round",
+            "another round",
+        )
+        self.assertIn("reviewer plan", self.cli(*finish)[2])
+        self.ok(
+            "plan", "--reviewer", "claude", "--reviewer", "codex", "--reviewer", "agy"
+        )
+        self.assertIn(
+            "cannot carry",
+            self.cli(*finish, "--fix-head", "c" * 40, "--applied-behavioural", "0")[2],
+        )
+        (self.dir / f"{RUN}.consult-calls.json").write_text("[]")
+        final = self.dir / f"{RUN}.final-findings.json"
+        decisions = [
+            {"verdict": grade, "disposition": action, "decoration": "non-blocking"}
+            for grade, action in (
+                ("high", "fixed"),
+                ("wrong", "dropped"),
+                ("medium", "deferred"),
+            )
+        ]
+        final.write_text(json.dumps(decisions))
+        self.assertIn("cannot fix", self.cli(*finish)[2])
+        decisions[0]["disposition"] = "deferred"
+        final.write_text(json.dumps(decisions))
+        self.ok(*finish)
+        evidence = self.dir / f"{RUN}.evidence.json"
+        self.assertEqual(json.loads(evidence.read_text())["unresolved_findings"], 2)
+        stamp_args = [
+            "--repo",
+            repo,
+            "--pr",
+            "42",
+            "--head",
+            HEAD,
+            "--expect-current-head",
+            HEAD,
+            "--expect-base-branch",
+            "main",
+            "--github-actions",
+            live["headRefName"],
+            BASE,
+            "--summary",
+            "reviewed",
+            "--evidence",
+            str(evidence),
+        ]
+        status_args = [
+            "--repo",
+            repo,
+            "--sha",
+            HEAD,
+            "--from-run",
+            RUN,
+            "--dir",
+            str(self.dir),
+        ]
+        for change in (
+            {"headRefOid": "c" * 40},
+            {"baseRefOid": "e" * 40},
+            {"author": {"login": "bestdan"}},
+            {"state": "CLOSED"},
+        ):
+            with (
+                self.subTest(change=change),
+                patch.dict(os.environ, LIVE_PR=json.dumps({**live, **change})),
+            ):
+                self.assertEqual(inputs._carry.stamp_mod.main(stamp_args), 1)
+                self.assertEqual(inputs._carry.status_mod.main(status_args), 1)
+                self.assertFalse(comment.exists() or status.exists())
+        self.assertEqual(inputs._carry.stamp_mod.main(stamp_args), 0)
+        self.assertIn(f'"head": "{HEAD}"', json.loads(comment.read_text())["body"])
+        self.assertEqual(inputs._carry.status_mod.main(status_args), 0)
+        self.assertEqual(json.loads(status.read_text())["state"], "success")
 
 
 class FinishTests(InputsCase):

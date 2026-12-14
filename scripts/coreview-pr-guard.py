@@ -38,17 +38,18 @@ def login(value: object) -> str:
     return value.lower()
 
 
-def owned_head_repo(pr: dict, repo: str) -> str:
+def owned_head_repo(pr: dict, repo: str, *, actions: bool) -> str:
     author = pr.get("author")
     if not isinstance(author, dict):
         raise Blocked("unknown-owner")
     # gh pr view prefixes bot logins with app/. Keep that exception out of
     # login(), which also validates the authenticated account.
-    dependabot = (
-        author.get("is_bot") is True and author.get("login") == "app/dependabot"
-    )
+    bot = "app/github-actions" if actions else "app/dependabot"
+    owner_bot = author.get("is_bot") is True and author.get("login") == bot
+    if actions and not owner_bot:
+        raise Blocked("unknown-owner")
     owner = repo.split("/")[0].lower()
-    operator = owner if dependabot else login(author.get("login"))
+    operator = owner if owner_bot else login(author.get("login"))
     viewer = login(read("gh", "api", "user", "--jq", ".login").strip())
     # The owner and machine user act for the same operator on bestdan repos.
     if operator != viewer and not (
@@ -63,7 +64,7 @@ def owned_head_repo(pr: dict, repo: str) -> str:
     name = head_repo["nameWithOwner"].lower()
     if not REPO.fullmatch(name):
         raise Blocked("unknown-head-repo")
-    if name != repo.lower() and (dependabot or name.split("/")[0] != operator):
+    if name != repo.lower() and (owner_bot or name.split("/")[0] != operator):
         raise Blocked("foreign-head-repo")
     return name
 
@@ -202,8 +203,11 @@ def check(args: argparse.Namespace) -> str:
             return plan_target(args, local_branch, args.repo, require_checkout(args))
         return ""
     fields = "state,headRefOid,headRefName,baseRefOid,baseRefName"
-    if args.mode == "default":
+    actions = args.mode == "github-actions"
+    if args.mode == "default" or actions:
         fields += ",author,headRepository"
+    if actions:
+        fields += ",url"
     pr = json.loads(
         read("gh", "pr", "view", args.pr, "--repo", args.repo, "--json", fields)
     )
@@ -236,11 +240,19 @@ def check(args: argparse.Namespace) -> str:
         and not (state == "MERGED" and args.phase in ("push", "base-target"))
     ):
         raise Blocked(state.lower())
-    if args.mode == "default":
-        head_repo = owned_head_repo(pr, args.repo)
+    if args.mode == "default" or actions:
+        head_repo = owned_head_repo(pr, args.repo, actions=actions)
         branch = pr.get("headRefName")
         if not isinstance(branch, str) or not branch or branch != args.branch:
             raise Blocked("unexpected-head-branch")
+        if actions:
+            # Check the canonical base repository even across GitHub redirects.
+            if (
+                str(pr.get("url")).lower()
+                != f"https://github.com/{args.repo.lower()}/pull/{args.pr}"
+            ):
+                raise Blocked("unexpected-pr")
+            return ""
         if args.phase == "base-target":
             return f" base-remote={base_fetch_remote(args.repo)}"
         if args.phase not in ("prepare", "publish"):
@@ -262,7 +274,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         choices=("prepare", "dispatch", "fix", "push", "publish", "base-target"),
     )
     parser.add_argument(
-        "--mode", required=True, choices=("default", "local", "post", "read-only")
+        "--mode",
+        required=True,
+        choices=("default", "local", "post", "read-only", "github-actions"),
     )
     parser.add_argument("--pr")
     parser.add_argument("--repo")
@@ -291,14 +305,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.mode != "local":
         if not args.base_branch:
             parser.error("PR modes require --base-branch")
-        if args.phase in ("prepare", "dispatch") and not args.base:
+        if (
+            args.phase in ("prepare", "dispatch") or args.mode == "github-actions"
+        ) and not args.base:
             parser.error(f"{args.phase} requires a full --base SHA")
+    if args.mode == "github-actions" and (
+        args.phase not in ("prepare", "dispatch", "publish")
+        or args.fix_commit
+        or args.remote
+        or args.with_edits
+    ):
+        parser.error("GitHub Actions reviews cannot edit or push")
     if args.phase in ("fix", "push") and args.mode not in ("default", "local"):
         parser.error("fix and push checks are for editable modes")
     if args.with_edits and args.phase != "fix":
         parser.error("--with-edits is for later fix checks only")
-    if args.phase == "publish" and args.mode not in ("default", "post"):
-        parser.error("publish is for default and explicit post modes")
+    if args.phase == "publish" and args.mode not in (
+        "default",
+        "post",
+        "github-actions",
+    ):
+        parser.error("this mode cannot publish")
     if args.phase == "base-target" and args.mode != "default":
         parser.error("base-target requires default mode")
     if args.remote is not None and (not args.remote or args.remote.startswith("-")):

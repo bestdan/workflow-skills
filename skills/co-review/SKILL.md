@@ -49,7 +49,7 @@ The main agent writes the review _and_ applies fixes, but does **not** judge whe
 
 - **GitHub vs local** — by default co-review operates on a PR (fetches the diff and comments from GitHub). With `--local` it reviews your working tree without a PR. Edits and push require live default-branch metadata.
 - **Which reviewers** — the main agent always reviews. Other local agents (codex, agy, copilot, crush, grok, …) join the pool if configured. `--remote` forces them off for one run.
-- **What happens to the findings** — by default co-review assumes the PR is **yours**: it auto-fixes high-confidence items in your working tree. With `--post` it assumes you're reviewing **someone else's** PR: it never touches the code and instead posts the vetted findings back to GitHub as a PR review.
+- **Findings** — default auto-fixes high-confidence items on your PR. `--post` posts vetted findings without edits. For `--github-actions <PR>`, follow the [pinned review and publication rules](references/pr-guards.md#github-actions) throughout. Never edit or push.
 
 ### Flags
 
