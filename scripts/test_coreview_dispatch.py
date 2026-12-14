@@ -1013,9 +1013,11 @@ class Input(Base):
         )
         self.assertEqual(p.returncode, 0, p.stderr)
         obj = json.loads(p.stdout)
-        # Output stays where the caller asked, relative to the caller.
+        # Output stays where the caller asked, relative to the caller. Resolved:
+        # macOS's temp dir is a symlink and the script reports the real path.
         self.assertEqual(
-            obj["input"], str(Path(self.tmp.name) / "out" / "co-review-input.R1")
+            Path(obj["input"]).resolve(),
+            (Path(self.tmp.name) / "out" / "co-review-input.R1").resolve(),
         )
         text = Path(obj["input"]).read_text()
         # Untracked files above and inside the subdirectory, named from the root.
