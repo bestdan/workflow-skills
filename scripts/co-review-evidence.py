@@ -139,11 +139,12 @@ def validate_comments(data: object) -> list[dict]:
             and isinstance(comment.get("path"), str)
             and isinstance(comment.get("line"), int)
             and not isinstance(comment.get("line"), bool)
+            and comment["line"] >= 1
             and isinstance(comment.get("body"), str)
             and comment["body"].strip()
         ):
             raise ValueError(
-                f"comment {index}: expected path, integer line and non-empty body"
+                f"comment {index}: expected path, positive integer line and non-empty body"
             )
     return data
 
@@ -190,6 +191,8 @@ def review_payload(argv: list[str]) -> int:
             "the change can merge. Post APPROVE or REQUEST_CHANGES; pass "
             "--comment-requested-by-user only when the user asked for COMMENT by name"
         )
+    if args.comment_requested_by_user and args.event != "COMMENT":
+        parser.error("--comment-requested-by-user applies only with --event COMMENT")
 
     try:
         findings = validate_findings(read_build_input(args.findings))

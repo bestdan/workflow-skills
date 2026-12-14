@@ -204,10 +204,19 @@ class ReviewPayloadTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(self.out.read_text())["event"], "COMMENT")
 
+    def test_comment_flag_without_comment_event_is_refused(self):
+        result = self.run_payload(
+            [("non-blocking", "posted")], "--comment-requested-by-user"
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("applies only with --event COMMENT", result.stderr)
+        self.assertFalse(self.out.exists())
+
     def test_malformed_inputs_write_nothing(self):
         cases = [
             ("comments", json.dumps([{"path": "a.py", "line": "3", "body": "x"}])),
             ("comments", json.dumps({"path": "a.py"})),
+            ("comments", json.dumps([{"path": "a.py", "line": 0, "body": "x"}])),
             ("body", "  \n"),
         ]
         for name, content in cases:
