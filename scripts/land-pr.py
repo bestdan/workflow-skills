@@ -24,7 +24,8 @@ not is a hold reason of its own:
    entries from one that removes them. The additive changes it allows are
    listed under "Allowed" in the comment and in an `ALLOWED:` line.
 3. The co-review evidence record for the exact head (co-review-evidence.py)
-   exists and shows no unresolved finding, no open pre-merge verification
+   exists and shows no unresolved blocking finding (an optional one never
+   holds), no open pre-merge verification
    item (a `post_release` check cannot run before the merge, so it never
    holds), no consult-decided technical call below the policy's `consult_bar`
    (default 85), no preference call, no stack-reaching call, and no recommendation of
@@ -386,7 +387,9 @@ def tier(pr_data, files, policy_text, agent_land):
 def evidence_holds(record, consult_bar):
     holds = []
     if record["unresolved_findings"]:
-        holds.append(f"evidence: {record['unresolved_findings']} unresolved finding(s)")
+        holds.append(
+            f"evidence: {record['unresolved_findings']} unresolved blocking finding(s)"
+        )
     if record["verification_open"]:
         holds.append(
             f"evidence: {record['verification_open']} verification item(s) open"
@@ -501,8 +504,8 @@ def judge(repo, pr):
         else:
             holds.extend(evidence_holds(record, consult_bar))
             evidence_note = (
-                f"co-review evidence for {head[:7]}: no unresolved finding, no open"
-                f" verification item, {len(record['consult_calls'])} consult call(s),"
+                f"co-review evidence for {head[:7]}: no unresolved blocking finding,"
+                " no open verification item, {len(record['consult_calls'])} consult call(s),"
                 f" none below the {consult_bar}% bar"
             )
             if record.get("post_release"):

@@ -16,10 +16,9 @@ judgment stays explicit. The script checks the evidence and GitHub:
 3. For `pass with suggestions` only: every applied fix was a code comment, a
    docstring, test wording, or prose nothing loads at runtime; an edit to
    prompt text (a skill, command or agent page) is behavioural
-   (`--applied-behavioural` is 0), and no high finding is
-   left unresolved (the derived or explicit `--unresolved-high` is 0).
-   What remains is deferred
-   mediums, which a later round would only re-litigate. The count is the
+   (`--applied-behavioural` is 0). What remains is optional findings
+   (`non-blocking` or `if-minor`), which a later round would only
+   re-litigate and which never hold the lander (#1984). The count is the
    agent's, and an agent can miscount, so the script also reads the fix
    commit's paths: when every one is known documentation (a `.md` under the
    top-level `dev_docs/` or `docs/`, or a root README.md, CHANGELOG.md or
@@ -27,10 +26,9 @@ judgment stays explicit. The script checks the evidence and GitHub:
    under a skills, commands, agents, .claude, .codex or .github directory), a
    non-zero count is treated as 0, with
    a note on stderr. Otherwise the count stands; the paths never raise it.
-4. Its evidence record recommends `no further round`. On a plain `pass` it
-   also counts no unresolved finding, which catches a `pass` the record
-   contradicts; on `pass with suggestions` the deferred mediums stay counted
-   in the carried record, so the lander and the owner still see them.
+4. Its evidence record recommends `no further round` and counts no
+   unresolved finding. Only a `blocking` finding not `fixed` counts, so this
+   catches a verdict the record contradicts.
 5. The reviewed head's own `co-review` status is `success`, so at least two
    reviewers ran and none failed.
 6. The fix commit is exactly one commit on top of the reviewed head (GitHub's
@@ -50,8 +48,8 @@ Usage:
     --evidence <file> --summary "<one line>" [--target-url <url>]
 
 For explicit inputs, replace `--findings` with `--verdict` and
-`--applied-blocking`, plus `--unresolved-high` for a pass with suggestions.
-A pass with suggestions always needs `--applied-behavioural`.
+`--applied-blocking`. A pass with suggestions always needs
+`--applied-behavioural`.
 
 `--evidence` is the round's own record, for the reviewed head: the file
 step 12 already passed to co-review-stamp.py.
@@ -245,22 +243,15 @@ def check(args, record, *, diff=None):
         raise Refused(f"{args.applied_blocking} applied fix(es) were blocking")
     if args.dropped_blocking:
         raise Refused(f"{args.dropped_blocking} dropped blocking finding(s) unresolved")
-    if args.verdict == "pass with suggestions":
-        if args.applied_behavioural is None or args.unresolved_high is None:
-            if args.findings is not None:
-                raise Refused("pass with suggestions needs --applied-behavioural")
-            raise Refused(
-                "pass with suggestions needs --applied-behavioural and --unresolved-high"
-            )
-        if args.unresolved_high:
-            raise Refused(f"{args.unresolved_high} high finding(s) unresolved")
+    if args.verdict == "pass with suggestions" and args.applied_behavioural is None:
+        raise Refused("pass with suggestions needs --applied-behavioural")
     if record["next_round"] != "no further round":
         raise Refused(
             f"the round recommends {record['next_round']}. "
             "Retrying with unchanged evidence will be refused again. "
             "Run a new co-review on the fix commit."
         )
-    if args.verdict == "pass" and record["unresolved_findings"]:
+    if record["unresolved_findings"]:
         raise Refused(f"{record['unresolved_findings']} finding(s) unresolved")
     state = reviewed_status(args.repo, args.reviewed)
     if state != "success":
@@ -289,7 +280,7 @@ def eligibility(verdict):
     rule = (
         "no unresolved findings"
         if verdict == "pass"
-        else "wording fixes only and no unresolved high findings"
+        else "wording fixes only and no unresolved blocking findings"
     )
     return (
         f"eligible ({verdict}): {rule}; "
@@ -314,7 +305,7 @@ def carry(args, record):
         expected_head=args.head if getattr(args, "check_current_head", False) else None,
         expected_base_branch=base_branch,
     )
-    deferred = record["unresolved_findings"]
+    deferred = getattr(args, "deferred_suggestions", 0)
     note = f", {deferred} suggestion(s) deferred" if deferred else ""
     try:
         if base_branch is not None:
@@ -344,7 +335,7 @@ def derive_counts(args, record, findings):
     args.applied_blocking = sum(
         f["disposition"] == "fixed" and f["decoration"] == "blocking" for f in findings
     )
-    args.unresolved_high = sum(f["verdict"] == "high" for f in unresolved)
+    args.deferred_suggestions = len(evidence_mod.optional_findings(findings))
     args.dropped_blocking = sum(
         f["disposition"] == "dropped" and f["decoration"] == "blocking"
         for f in unresolved
@@ -371,7 +362,6 @@ def parse_args(argv):
         type=int,
         help="applied fixes that change behaviour, prompt text included",
     )
-    p.add_argument("--unresolved-high", type=int, help="high findings left unresolved")
     p.add_argument(
         "--evidence",
         required=True,
@@ -390,13 +380,8 @@ def parse_args(argv):
     if args.findings is None:
         if args.verdict is None or args.applied_blocking is None:
             p.error("provide --findings or both --verdict and --applied-blocking")
-    elif any(
-        value is not None
-        for value in (args.verdict, args.applied_blocking, args.unresolved_high)
-    ):
-        p.error(
-            "--findings cannot be combined with --verdict, --applied-blocking or --unresolved-high"
-        )
+    elif any(value is not None for value in (args.verdict, args.applied_blocking)):
+        p.error("--findings cannot be combined with --verdict or --applied-blocking")
     for name in ("reviewed", "head"):
         if not stamp_mod.SHA_RE.match(getattr(args, name)):
             p.error(f"--{name} must be a full 40-character lowercase hex sha")
@@ -404,7 +389,7 @@ def parse_args(argv):
         p.error("--head must be the fix commit, not the reviewed head")
     if "/" not in args.repo:
         p.error("--repo must be owner/name")
-    for name in ("applied_blocking", "applied_behavioural", "unresolved_high"):
+    for name in ("applied_blocking", "applied_behavioural"):
         value = getattr(args, name)
         if value is not None and value < 0:
             p.error(f"--{name.replace('_', '-')} must not be negative")

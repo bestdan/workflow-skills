@@ -112,9 +112,14 @@ For example, a deferred medium finding looks like this.
 
 - Verdicts are `high`, `medium`, `wrong`, `not-applicable` and `out-of-scope`.
 - Dispositions are `fixed` (actually applied), `deferred`, `posted` and
-  `dropped`. Every high or medium finding outside `fixed` counts as
-  unresolved, including a declined finding marked `dropped`.
+  `dropped`.
 - Decorations are `blocking`, `non-blocking` and `if-minor`.
+- A high or medium `(blocking)` finding outside `fixed` counts as unresolved,
+  including a declined one marked `dropped`, and holds the lander. A
+  `(non-blocking)` or `(if-minor)` finding never counts, whatever its verdict
+  or disposition: it is optional by definition, so one worth doing becomes
+  follow-up work, not a hold
+  ([decision](../../../dev_docs/decisions/2026-12-13-only-blocking-findings-hold-the-lander.md)).
 
 Save consult calls in `<run_id>.consult-calls.json` in the same directory.
 Use `[]` when there are none. Include each medium call settled or left

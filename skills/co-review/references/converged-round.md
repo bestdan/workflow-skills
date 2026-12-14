@@ -9,20 +9,19 @@ Deciding convergence, and what step 12 records in each case, stays in step 10.
 Every item step 10 does not apply on a converged round, high or decided-yes
 medium, is deferred:
 
-- Count it in the evidence record's `unresolved_findings`
+- Record it as `deferred` in the final findings. It is never `(blocking)`,
+  since step 10 applies every blocking finding, so it does not count in the
+  evidence record's `unresolved_findings` and never holds the lander
   ([`stamping.md`](stamping.md#the-evidence-record)).
-- List it in section 3 as deferred, so the user can still pull any of it in.
-- Count a deferred high in `--unresolved-high` only when step 12 pushes a fix
-  commit. That is a flag of `co-review-carry.py`, which runs only then
-  ([`status.md`](status.md#carrying-a-pass-to-the-fix-commit)); with nothing
-  committed there is no call to pass it to.
+- List it in section 3 as deferred, so the user can still pull any of it in,
+  or file it as follow-up work.
 
 ## Why nothing else is committed
 
 With no `(blocking)` finding nothing is committed, so the reviewed head's stamp
 and `co-review` status are already the ones the merge reads. A fix commit would
-be unreviewed, the carry would refuse it whenever it holds a behavioural fix or
-leaves a high unresolved, and the PR would start another round to review it.
+be unreviewed, the carry would refuse it whenever it holds a behavioural fix,
+and the PR would start another round to review it.
 
 ## The record and the head must agree
 

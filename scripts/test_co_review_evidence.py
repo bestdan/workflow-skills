@@ -205,6 +205,25 @@ class EvidenceTests(unittest.TestCase):
             ),
         )
 
+    def test_only_blocking_findings_count_as_unresolved(self):
+        # #1984: non-blocking and if-minor findings are optional by
+        # definition, so leaving one unfixed never holds the lander.
+        findings = [
+            {"verdict": verdict, "disposition": disposition, "decoration": decoration}
+            for verdict, disposition, decoration in [
+                ("high", "deferred", "non-blocking"),
+                ("medium", "dropped", "if-minor"),
+                ("high", "posted", "if-minor"),
+                ("medium", "dropped", "blocking"),
+                ("high", "fixed", "blocking"),
+            ]
+        ]
+        result = self.build(findings)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        evidence = json.loads((self.tmp / "evidence.json").read_text())
+        self.assertEqual(evidence["unresolved_findings"], 1)
+        self.assertEqual(len(reader_mod.optional_findings(findings)), 3)
+
     def test_build_omits_empty_optional_fields(self):
         for extra in (
             (),

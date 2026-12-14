@@ -612,7 +612,7 @@ class LandTests(unittest.TestCase):
 
     def test_an_unresolved_finding_holds(self):
         self.fake.set_evidence(clean_evidence(unresolved_findings=1))
-        self.assert_hold("evidence: 1 unresolved finding(s)")
+        self.assert_hold("evidence: 1 unresolved blocking finding(s)")
 
     def test_an_open_verification_item_holds(self):
         self.fake.set_evidence(clean_evidence(verification_open=2))
