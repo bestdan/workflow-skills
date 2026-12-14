@@ -346,6 +346,69 @@ class Classify(unittest.TestCase):
             out,
         )
 
+    def test_codex_exit_reports_only_a_fresh_terminal_model_rejection(self) -> None:
+        diagnostic = (
+            "ERROR: unexpected status 404 Not Found: The model `fixture-model` "
+            "does not exist or you do not have\n"
+            "access to it., url: https://example.invalid/responses\n"
+        )
+        err = self.output.with_suffix(".err")
+        failed = f"{self.START}\n{self.END} exit=1\n"
+        for stderr, written, agent, stamps, expected in (
+            (diagnostic, self.START, "codex", failed, "model_unavailable"),
+            (diagnostic, self.START - 1, "codex", failed, "error"),
+            (diagnostic, self.START, "agy", failed, "error"),
+            (
+                "ERROR: unexpected status 404 Not Found: bad endpoint\n",
+                self.START,
+                "codex",
+                failed,
+                "error",
+            ),
+            (
+                "ERROR: unexpected status 401 Unauthorized\n",
+                self.START,
+                "codex",
+                failed,
+                "error",
+            ),
+            (
+                diagnostic.replace("ERROR:", "warning:", 1),
+                self.START,
+                "codex",
+                failed,
+                "error",
+            ),
+            ("", self.START, "codex", failed, "error"),
+            ("", self.START, "codex", f"{self.START}\n{self.END}\n", "ran"),
+        ):
+            with self.subTest(
+                stderr=stderr, written=written, agent=agent, stamps=stamps
+            ):
+                err.write_text(stderr)
+                os.utime(err, (written, written))
+                quoted = "src/reviewer.py:12 quotes a diagnostic\n" + diagnostic
+                rc, out = self.classify(
+                    quoted + "REVIEW_COMPLETE: FINDINGS\n", agent, stamps
+                )
+                if expected == "ran":
+                    self.assertEqual(
+                        (rc, out), (0, "DISPOSITION: ran agent=codex verdict=FINDINGS")
+                    )
+                else:
+                    reason = (
+                        "pinned model unservable"
+                        if expected == "model_unavailable"
+                        else "dispatch exited 1"
+                    )
+                    self.assertEqual(
+                        (rc, out),
+                        (
+                            1,
+                            f"DISPOSITION: failed agent={agent} class=error reason={reason}",
+                        ),
+                    )
+
     def test_unreadable_output_is_a_usage_error(self) -> None:
         self.stamps.write_text(f"{self.START}\n{self.END}\n")
         self.output.mkdir()  # exists and is fresh, but cannot be read
