@@ -44,9 +44,18 @@ Three modes, all read-only:
   `revert`, `undo`, `roll back`, `follow-up to` or `regression from` before
   `#N`, or any `#N` in a `revert:` PR. A revert made with GitHub's Revert button needs retitling as
   `revert: ...` to be counted. A fix PR that cites `#N` without such a word
-  ("same approach as #N") is listed as a mention and not counted. Whether a
-  later commit was a substantive owner change is the owner's call: the
-  report lists, it does not judge.
+  ("same approach as #N") is listed as a mention and not counted. A
+  would-land PR is `clean` when nothing was pushed after the judged head,
+  apart from commits a co-review round made to apply its findings (backfill's
+  rule), and no follow-up cites it. Otherwise it is `owner-call`, listed with
+  each later commit other than co-review fix commits, and each follow-up,
+  including when the judged head is not among
+  the PR's commits. The report never counts an `owner-call` PR; the owner adds
+  any they rule harmless to the tally by hand. A PR whose comments, checks,
+  tier or commits cannot be read is `unknown`; one whose comments cannot be
+  read is not known to be shadowed, so `unknown` can count PRs that
+  `shadowed` does not. Only `clean` PRs reach the
+  would-land count, since graduation needs 30 clean would-land PRs.
   With `--policy <file>`, each shadowed PR is re-tiered by merge-tier.py under
   that candidate policy (with AGENT_LAND on) instead of trusting the posted
   verdict. It counts as would-land when the candidate tiers it `auto` and the
@@ -63,8 +72,9 @@ Three modes, all read-only:
   when nothing was pushed after the first head that carried `co-review`
   success, apart from commits a co-review round made to apply its findings,
   and no fix or revert PR cites it within 7 days. Otherwise it is
-  `owner-call`, listed with each later commit and follow-up, and counts only
-  once the owner rules them harmless. Only `clean` PRs reach the would-land
+  `owner-call`, listed with each later commit other than co-review fix
+  commits, and each follow-up; the report never
+  counts it, and the owner adds any they rule harmless by hand. Only `clean` PRs reach the would-land
   count. Ineligible PRs are counted by reason, not listed.
 
 - `landed` lists every PR merged since `--since` whose merge commit carries
@@ -82,7 +92,8 @@ Usage:
     [--rule-suites <file>]
 
 Ends with one summary line: `AUDIT: review merged=N lacking=M owner=O
-bypass=B ungated=U unknown=K`, `AUDIT: shadow shadowed=S would-land=W/30`,
+bypass=B ungated=U unknown=K`, `AUDIT: shadow shadowed=S clean=C
+owner-call=O unknown=K would-land=C/30`,
 `AUDIT: landed landed=L followed-up=F unlabeled=U unknown=K`, or
 `AUDIT: backfill clean=C owner-call=O unknown=K would-land=C/30`.
 Exit 0 for any finding, 1 when the merged-PR list cannot be read, 2 for a
@@ -484,11 +495,13 @@ def mention_line(q):
 
 def shadow(repo, prs, policy_text):
     shadowed, landing = 0, []
+    counts = {"clean": 0, "owner-call": 0, "unknown": 0}
     for p in prs:
         try:
             comment = read_lander_comment(repo, p["number"])
         except ReadError as exc:
             print(f"#{p['number']} unknown  cannot read comments: {exc}")
+            counts["unknown"] += 1
             continue
         if comment is None:
             continue
@@ -503,6 +516,7 @@ def shadow(repo, prs, policy_text):
             holds = settle_checks(repo, p, judged, holds)
         except ReadError as exc:
             print(f"#{p['number']} unknown  cannot re-read checks: {exc}")
+            counts["unknown"] += 1
             continue
         if policy_text is None:
             # A `no` with no parsed reasons is a comment this script could not
@@ -522,6 +536,7 @@ def shadow(repo, prs, policy_text):
                 tier, tier_reasons = retier(repo, p, policy_text)
             except ReadError as exc:
                 print(f"#{p['number']} unknown  cannot re-tier: {exc}")
+                counts["unknown"] += 1
                 continue
             would = tier == "auto" and not other_holds and verdict is not None
             why = f"candidate policy: {tier_reasons[0]}"
@@ -529,34 +544,43 @@ def shadow(repo, prs, policy_text):
             landing.append((p, judged, why))
 
     for p, judged, why in landing:
-        print(f"#{p['number']} would-land ({why}) — {p.get('title', '')}")
+        notes, unknown = [], False
         try:
             later = later_commits(read_commits(repo, p["number"]), judged)
         except ReadError as exc:
-            print(f"    commits: unknown ({exc})")
+            notes.append(f"commits: unknown ({exc})")
+            unknown = True
         else:
             if later is None:
-                print(
-                    f"    commits: the judged head {judged or '(none)'} is not among the PR's commits"
+                notes.append(
+                    f"commits: the judged head {judged or '(none)'} is not among the PR's commits"
                 )
             for c in later or []:
+                message = (c.get("commit") or {}).get("message") or ""
+                if CO_REVIEW_FIX_RE.search(message):
+                    continue
                 who = (c.get("author") or {}).get("login") or (
                     c.get("commit") or {}
                 ).get("author", {}).get("name", "?")
-                headline = ((c.get("commit") or {}).get("message") or "").splitlines()[
-                    :1
-                ]
-                print(
-                    f"    later commit {c['sha'][:7]} by {who}: {headline[0] if headline else ''}"
+                headline = message.splitlines()[:1]
+                notes.append(
+                    f"later commit {c['sha'][:7]} by {who}: {headline[0] if headline else ''}"
                 )
         fixes, mentions = follow_ups(p, prs, repo)
-        for q in fixes:
-            print(
-                f"    follow-up #{q['number']} merged {q['mergedAt'][:10]}: {q.get('title', '')}"
-            )
-        for q in mentions:
-            print(f"    {mention_line(q)}")
-    print(f"AUDIT: shadow shadowed={shadowed} would-land={len(landing)}/{GRADUATION}")
+        notes += [
+            f"follow-up #{q['number']} merged {q['mergedAt'][:10]}: {q.get('title', '')}"
+            for q in fixes
+        ]
+        kind = "unknown" if unknown else "owner-call" if notes else "clean"
+        counts[kind] += 1
+        print(f"#{p['number']} would-land, {kind} ({why}) — {p.get('title', '')}")
+        for note in notes + [mention_line(q) for q in mentions]:
+            print(f"    {note}")
+    print(
+        f"AUDIT: shadow shadowed={shadowed} clean={counts['clean']} "
+        f"owner-call={counts['owner-call']} unknown={counts['unknown']} "
+        f"would-land={counts['clean']}/{GRADUATION}"
+    )
 
 
 # --- landed -----------------------------------------------------------------
@@ -603,8 +627,8 @@ def landed(repo, prs):
 def backfill_verdict(repo, p, prs, policy_text):
     """(kind, notes) for one merged PR judged after the fact.
 
-    kind is `clean`, `owner-call` (counts only once the owner rules the notes
-    harmless), or `ineligible: <why>`.
+    kind is `clean`, `owner-call` (not counted; the owner adds it by hand
+    after ruling the notes harmless), or `ineligible: <why>`.
     """
     tier, _ = retier(repo, p, policy_text)
     if tier != "auto":
