@@ -206,7 +206,7 @@ class EvidenceTests(unittest.TestCase):
         )
 
     def test_only_blocking_findings_count_as_unresolved(self):
-        # #1984: non-blocking and if-minor findings are optional by
+        # Non-blocking and if-minor findings are optional by
         # definition, so leaving one unfixed never holds the lander.
         findings = [
             {"verdict": verdict, "disposition": disposition, "decoration": decoration}

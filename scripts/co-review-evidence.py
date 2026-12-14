@@ -81,7 +81,7 @@ def validate_findings(data: object, *, final: bool = False) -> list[dict[str, st
 def unresolved_findings(findings: list[dict[str, str]]) -> list[dict[str, str]]:
     # Only a `blocking` finding can hold the lander: `non-blocking` and
     # `if-minor` are optional by definition, so leaving one unfixed is a
-    # follow-up, not a hold (#1984). A declined blocking finding still holds
+    # follow-up, not a hold. A declined blocking finding still holds
     # even when it was dropped from the overview or will never become a PR
     # comment.
     return [

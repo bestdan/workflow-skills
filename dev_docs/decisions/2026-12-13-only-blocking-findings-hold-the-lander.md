@@ -12,7 +12,7 @@ convention: ../designs/2026-10-03-graduated-merge-autonomy.md
 The [graduated merge autonomy design](../designs/2026-10-03-graduated-merge-autonomy.md), component 3, demoted a PR to
 human on "any unresolved finding of any severity". `unresolved_findings()` in `scripts/co-review-evidence.py` counted
 every high or medium finding not `fixed`, whatever its decoration, and `land-pr.py` held on any non-zero count. So an
-optional suggestion that co-review deferred held the PR. On PR #928, two deferred link suggestions held it.
+optional suggestion that co-review deferred held the PR. On [PR #928](https://github.com/bestdan/workflow-skills/pull/928), two deferred link suggestions held it.
 
 co-review's decoration says what a finding costs the merge: `(blocking)` only when the change should not merge as-is,
 otherwise `(non-blocking)`, or `(if-minor)` when the fix is worth doing only if cheap (co-review SKILL.md, "Comment
@@ -36,7 +36,8 @@ it from one place:
   well as `pass`. Its `--unresolved-high` flag is gone: a high finding left unfixed holds the carry only when it is
   blocking, and the record already counts that. A deferred optional high no longer refuses the carry. A refused carry
   leaves the fix commit without `success`, which holds the lander, so keeping that refusal would have held the PR
-  anyway. The carried status still names how many optional findings were left unfixed.
+  anyway. When the carry is given `--findings`, the carried status still names how many optional findings were left
+  unfixed.
 - Step 9's roll-up is unchanged. It already rolls decorations up into `pass with suggestions` when only optional
   findings remain, and that verdict never held.
 
@@ -53,7 +54,8 @@ stack call, and an "another round" recommendation.
 - Bad, because the shadow count from `merge-audit.py --mode shadow` measured under the old rule is evidence only for
   that rule. Re-run the audit after this lands and count from that point.
 - The evidence record still carries only the count. To report how often an optional finding is a PR's only would-be
-  hold, the record would need a count of optional findings too; that is a follow-up for the shadow audit (#1983).
+  hold, the record would need a count of optional findings too; that is a follow-up for the shadow audit
+  ([issue #1983](https://github.com/bestdan/workflow-skills/issues/1983)).
 
 ## Revisit when
 

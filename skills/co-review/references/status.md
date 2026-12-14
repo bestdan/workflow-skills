@@ -112,7 +112,8 @@ exactly one commit on top of the reviewed head. Then it
 re-stamps the PR for the fix commit, with `carried_from` naming the reviewed
 head in the record, and posts `success` on the fix commit described as
 `carried from <short sha>`, with the count of optional findings left unfixed
-when there are any. It writes to GitHub, so run it unsandboxed.
+when there are any (the count comes from `--findings`, so an explicit-input
+carry omits it). It writes to GitHub, so run it unsandboxed.
 
 - **Exit 0** prints `CARRY: carried from=<short> to=<short> …`. Put
   `status ✅ carried to <short>` on the Next round section's fix-commit line.

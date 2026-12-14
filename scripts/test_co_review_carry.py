@@ -203,7 +203,7 @@ class CarryTests(unittest.TestCase):
         )
 
     def test_saved_optional_high_left_unfixed_still_carries(self):
-        # #1984: a non-blocking or if-minor finding never holds the lander,
+        # A non-blocking or if-minor finding never holds the lander,
         # whatever its verdict, so it does not stop the carry either.
         medium = {
             "verdict": "medium",

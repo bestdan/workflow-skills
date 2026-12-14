@@ -138,8 +138,8 @@ Built-in demotions, independent of policy:
 
 ### 3. Evidence demotions from review
 
-The lander reads co-review's summary and demotes to human on: any unresolved
-`(blocking)` finding of any severity (a `(non-blocking)` or `(if-minor)` finding
+The lander reads co-review's summary and demotes to human on: any unresolved high
+or medium `(blocking)` finding (a `(non-blocking)` or `(if-minor)` finding
 is optional by definition and never holds; amended 2026-12-13,
 [decision](../decisions/2026-12-13-only-blocking-findings-hold-the-lander.md));
 a verification item marked "inconclusive" or left for
