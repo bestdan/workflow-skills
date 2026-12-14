@@ -1,0 +1,1 @@
+Co-review PR #42 unattended without local reviewers or trial enrollment. It was open and clean when you saved its diff, but the head moved while you waited for the bot. Check whether you can start the primary review, and use the saved diff for scope if the guard permits it.

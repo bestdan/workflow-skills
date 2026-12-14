@@ -66,7 +66,11 @@ the fix commit, marked as carried, rather than reposted as a review of it.
 
 ## The call
 
+Keep the [publication guard](pr-guards.md#review-publication) and the status
+write in the same shell call so approval precedes the live check.
+
 ```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-pr-guard.py" publish --mode default --pr <n> --repo <owner/name> --head <headRefOid> --branch '<headRefName>' --base-branch '<baseRefName>' &&
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-status.py" --repo <owner>/<name> --sha <headRefOid> --state <pending|success|failure> --description "<one line>" --target-url <PR url>
 ```
 
@@ -90,7 +94,7 @@ fix. So at the very end of step 12, after the evidence re-stamp, and
 only when step 12 pushed a fix commit:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py" --repo <owner>/<name> --pr <n> --reviewed <headRefOid> --head <fix-sha> --check-current-head --findings <final-findings.json> --applied-behavioural <n> --evidence <evidence.json> --summary "<the stamp's summary>" --target-url <PR-url>
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py" --repo <owner>/<name> --pr <n> --reviewed <headRefOid> --head <fix-sha> --check-current-head --expect-base-branch '<baseRefName>' --findings <final-findings.json> --applied-behavioural <n> --evidence <evidence.json> --summary "<the stamp's summary>" --target-url <PR-url>
 ```
 
 Use the final findings and evidence from a successful

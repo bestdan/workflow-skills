@@ -12,7 +12,7 @@ working tree as **Local reviewers → Config file** shows; a missing file is not
 an error.
 
 ```bash
-gh pr diff <n> --repo <owner>/<name> | python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py" --config "<config>" --root "<checkout>"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py" --diff-file "<step-3-saved-diff>" --config "<config>" --root "<checkout>"
 ```
 
 `<checkout>` is the absolute path of the tree step 3 established, so the
@@ -24,8 +24,9 @@ this file and not in the Bash environment, so the line above copied literally
 runs `/scripts/pr-complexity.py`.
 
 - `--local`: first run `git merge-base <base> HEAD` as a call of its own,
-  then swap `gh pr diff …` for
-  `git diff --src-prefix=a/ --dst-prefix=b/ <merge-base>`. Diffing against
+  then pipe
+  `git diff --src-prefix=a/ --dst-prefix=b/ <merge-base>` into the script
+  without `--diff-file`. Diffing against
   `<base>` itself scores work `<base>` gained after this branch left it as
   if it were this change, which inflates the score. The prefixes override a
   user's `diff.noprefix` or `diff.mnemonicPrefix`, which the parser cannot
@@ -66,8 +67,7 @@ each category are in the script's header, which is their one home.
   section 1's reviewer line so the caller can read the score without parsing
   markdown.
 
-A failed `gh pr diff`, or a PR with no changes, reaches the script as empty
-input, and the script exits 3 rather than scoring it. If the script exits
+The script exits 3 for an empty diff. If it exits
 non-zero, open the summary with
 `### Complexity: unavailable — <the stderr line>` and judge scope on the
 qualitative signals alone. Never estimate a score yourself; a guessed number

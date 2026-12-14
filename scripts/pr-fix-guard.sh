@@ -127,6 +127,17 @@ cmd_check() {
   esac
 }
 
+fetch_base_commit() (
+  local remote="$1" base="$2" work ref
+  work="$(mktemp -d "${TMPDIR:-/tmp}/pr-fix-guard.XXXXXX")" || return 1
+  ref="refs/co-review/verify/${work##*/}"
+  trap 'git update-ref -d "$ref" >/dev/null 2>&1; rmdir "$work"' EXIT
+  # An unrelated fetch can replace FETCH_HEAD before the comparison.
+  git fetch --no-tags --no-write-fetch-head --refmap= -- "$remote" \
+    "refs/heads/$base:$ref" >/dev/null 2>&1 || return 1
+  git rev-parse --verify "$ref^{commit}" 2>/dev/null
+)
+
 cmd_verify() {
   local pr="" commit="" base="main" remote="origin" repo=""
   while [ $# -gt 0 ]; do
@@ -184,7 +195,8 @@ cmd_verify() {
   # Merged/closed: did the fix content actually reach <base>? Refresh the base
   # tip, then compare ONLY the files this commit touched (content, not ancestry
   # — see the header). Empty commit (no files) counts as trivially landed.
-  if ! git fetch "$remote" "$base" >/dev/null 2>&1; then
+  local base_commit
+  if ! base_commit="$(fetch_base_commit "$remote" "$base")"; then
     echo "PRGUARD: verdict=unknown"
     exit 3
   fi
@@ -200,7 +212,7 @@ cmd_verify() {
     exit 0
   fi
 
-  if git diff --quiet "$remote/$base" "$commit" -- "${files[@]}"; then
+  if git diff --quiet "$base_commit" "$commit" -- "${files[@]}"; then
     echo "PRGUARD: verdict=landed"
     exit 0
   fi
@@ -208,7 +220,7 @@ cmd_verify() {
   # Something the commit changed differs from base → orphaned. Report which.
   local f
   for f in "${files[@]}"; do
-    git diff --quiet "$remote/$base" "$commit" -- "$f" || echo "PRGUARD: orphaned-file=$f"
+    git diff --quiet "$base_commit" "$commit" -- "$f" || echo "PRGUARD: orphaned-file=$f"
   done
   echo "PRGUARD: verdict=orphaned"
   exit 5
