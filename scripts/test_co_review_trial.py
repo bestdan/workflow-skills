@@ -38,7 +38,6 @@ _spec.loader.exec_module(trial)
 VERSION = "repo-access-v1"
 REPO = "owner/name"
 CLI_PIN = "0.174.0"
-REMOTE = "ssh://store.example/trial"
 KEY = b"trial secret key bytes"
 SHARED_TRIAL_PINS = (
     "scripts/coreview-dispatch.py",
@@ -94,9 +93,11 @@ class TrialCase(unittest.TestCase):
         self.addCleanup(seam.stop)
 
         shipped = json.loads(SHIPPED.read_text())
+        self.origin = str(self.tmp / "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", self.origin], check=True)
         self.proto = copy.deepcopy(shipped)
         self.proto["frozen"] = True
-        self.proto["reservation_store"]["remote"] = REMOTE
+        self.proto["reservation_store"]["remote"] = self.origin
         self.proto["launch_slots"]["key_commitment"] = hashlib.sha256(KEY).hexdigest()
         self.proto["cli"]["codex"]["version"] = CLI_PIN
         pins = {}
@@ -105,9 +106,11 @@ class TrialCase(unittest.TestCase):
             "scripts/co-review-trial.py",
             *SHARED_TRIAL_PINS,
         ):
-            body = f"pinned {rel}\n".encode()
+            body = (ROOT / rel).read_bytes()
             write(self.plugin / rel, body)
             pins[rel] = hashlib.sha256(body).hexdigest()
+        rel = "scripts/co-review-trial/matcher-prompt.md"
+        write(self.plugin / rel, (ROOT / rel).read_bytes())
         self.proto["pinned_files"] = pins
         self.protocol_path = self.tmp / "protocol.json"
         self.save_protocol()
@@ -124,15 +127,13 @@ class TrialCase(unittest.TestCase):
             self.state / "store.json",
             {
                 "trial_version": VERSION,
-                "remote": REMOTE,
+                "remote": self.origin,
                 "reachable": True,
                 "checked_at": "2026-12-06T00:00:00Z",
             },
         )
         write(self.state / "hmac.key", KEY)
-        # The gate wants a clone of the store remote; a bare repo whose origin
-        # is REMOTE is enough, since `gate` never touches the network.
-        self.make_clone(REMOTE)
+        self.make_clone(self.origin)
         write(
             self.state / "verification" / "codex.json",
             {
@@ -356,7 +357,11 @@ class GateTests(TrialCase):
                 "store",
                 lambda: write(
                     self.state / "store.json",
-                    {"trial_version": VERSION, "remote": REMOTE, "reachable": False},
+                    {
+                        "trial_version": VERSION,
+                        "remote": self.origin,
+                        "reachable": False,
+                    },
                 ),
             ),
             (
@@ -458,6 +463,19 @@ class GateTests(TrialCase):
                 )
                 self.assertEqual(out["missing"], expected)
 
+    def test_rendered_hash_mismatch_closes_gate(self):
+        for group, key in (
+            ("models", "matcher_prompt_sha256"),
+            ("rubrics_and_conventions", "rubric_sha256"),
+            ("rubrics_and_conventions", "pointer_sha256"),
+        ):
+            with (
+                self.subTest(key=key),
+                mock.patch.dict(self.proto[group], {key: "0" * 64}),
+            ):
+                self.save_protocol()
+                self.assertEqual(self.gate()[1]["missing"], ["frozen"])
+
     def test_null_pin_never_runs_the_cli(self):
         self.proto["cli"]["codex"]["version"] = None
         self.save_protocol()
@@ -469,13 +487,26 @@ class GateTests(TrialCase):
         self.assertEqual(code, 1)
         self.assertEqual(out["missing"], ["cli_verification", "permissions"])
 
-    def test_shared_trial_pins_apply_to_both_reviewers(self):
+    def prepare_agy(self):
         self.proto["cli"]["agy"]["version"] = CLI_PIN
         self.save_protocol()
         for directory in ("verification", "permissions"):
             record = json.loads((self.state / directory / "codex.json").read_text())
             record["reviewer"] = "agy"
+            if directory == "verification":
+                record["extra_exclusions"] = ["AGENTS.md", "GEMINI.md"]
             write(self.state / directory / "agy.json", record)
+
+    def test_agy_requires_matching_exclusions(self):
+        self.prepare_agy()
+        for exclusions in (None, [], ["GEMINI.md"]):
+            with self.subTest(exclusions=exclusions):
+                self.proto["snapshot_policy"]["agy_extra_exclusions"] = exclusions
+                self.save_protocol()
+                self.assertEqual(self.gate("agy")[1]["missing"], ["cli_verification"])
+
+    def test_shared_trial_pins_apply_to_both_reviewers(self):
+        self.prepare_agy()
 
         # The trial module is already imported. These mutations exercise the
         # gate's synthetic plugin root after import.
@@ -532,7 +563,7 @@ class ShippedProtocolTests(TrialCase):
     def test_fixed_values(self):
         p = json.loads(SHIPPED.read_text())
         self.assertEqual(p["trial_version"], VERSION)
-        self.assertIs(p["frozen"], False)
+        self.assertIs(p["frozen"], True)
         self.assertEqual(p["reviewers"], ["codex", "agy"])
         self.assertEqual(p["allocation"]["target_pairs"], {"codex": 285, "agy": 100})
         self.assertEqual(p["deadlines"]["shared_deadline_seconds"], 900)
@@ -584,28 +615,26 @@ class ShippedProtocolTests(TrialCase):
         labels = json.loads(SHIPPED.read_text())["grade_mapping"]["labels"]
         self.assertEqual(set(labels), record.VERDICTS)
 
-    def test_freeze_time_values_are_null(self):
+    def test_frozen_inputs_match_installed_files(self):
         p = json.loads(SHIPPED.read_text())
-        for reviewer in ("codex", "agy"):
-            self.assertIsNone(p["cli"][reviewer]["version"])
-            self.assertEqual(
-                p["cli"][reviewer]["invocations"], {"diff": None, "repo": None}
-            )
-        self.assertIsNone(p["reservation_store"]["remote"])
-        self.assertIsNone(p["launch_slots"]["key_commitment"])
-        self.assertIsNone(p["models"]["matcher"])
-        self.assertIsNone(p["models"]["matcher_prompt_sha256"])
+        self.assertTrue(trial.pins_hold(p["pinned_files"], ROOT))
         for rel in SHARED_TRIAL_PINS:
-            with self.subTest(file=rel):
-                self.assertIsNone(p["pinned_files"][rel])
-        self.assertTrue(all(v is None for v in p["pinned_files"].values()))
+            self.assertIn(rel, p["pinned_files"])
+        self.assertTrue(trial.input_hashes_hold(p, ROOT))
+        self.assertNotIn(": null", json.dumps(p))
+        self.assertEqual(p["models"]["matcher"], "claude-opus-5-5")
+        self.assertEqual(p["reservation_store"]["branch"], trial.store.BRANCH)
+        self.assertRegex(p["launch_slots"]["key_commitment"], trial.SHA256_RE)
 
     def test_shipped_gate_is_closed_with_no_state(self):
         shutil.rmtree(self.state)
         for reviewer in ("codex", "agy"):
-            code, out = self.run_main("gate", reviewer)
+            with mock.patch.object(trial, "PLUGIN_ROOT", ROOT):
+                code, out = self.run_main("gate", reviewer)
             self.assertEqual(code, 1)
-            self.assertEqual(out["missing"], list(trial.GATE_RECORDS))
+            self.assertEqual(
+                out["missing"], [k for k in trial.GATE_RECORDS if k != "frozen"]
+            )
         self.assertEqual(self.version_calls, [])
 
 
@@ -1030,7 +1059,7 @@ class StoreGateTests(TrialCase):
     def test_closed_when_a_pushurl_differs(self):
         self.clone_config("remote.origin.pushurl", "ssh://other.example/x")
         self.assertEqual(self.missing(), ["store"])
-        self.clone_config("remote.origin.pushurl", REMOTE)
+        self.clone_config("remote.origin.pushurl", self.origin)
         self.assertEqual(self.missing(), [])
 
     def test_closed_when_the_clone_is_absent(self):
@@ -1084,6 +1113,11 @@ class StoreCheckTests(TrialCase):
         )
         self.assertRegex(record["checked_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(self.gate()[1]["missing"], [])
+
+    def test_gate_rechecks_remote_after_successful_store_check(self):
+        self.assertEqual(self.check()[0], 0)
+        Path(self.remote).rename(self.tmp / "offline.git")
+        self.assertEqual(self.gate()[1]["missing"], ["store"])
 
     def test_unreachable_remote_warns_and_records_it(self):
         self.proto["reservation_store"]["remote"] = str(self.tmp / "missing.git")
@@ -1496,7 +1530,8 @@ class SubprocessTests(unittest.TestCase):
             )
             self.assertEqual(gate.returncode, 1, gate.stderr)
             self.assertEqual(
-                json.loads(gate.stdout)["missing"], list(trial.GATE_RECORDS)
+                json.loads(gate.stdout)["missing"],
+                [k for k in trial.GATE_RECORDS if k != "frozen"],
             )
 
             state = Path(home) / ".claude" / "co-review-trial"

@@ -448,8 +448,8 @@ distort the historical reviewer scores.
   reservation_store.remote, `reachable` is true, T/store-clone exists with that
   remote as its origin (and no pushurl or url.<base>.insteadOf or
   pushInsteadOf rewrite sends its fetch or push elsewhere), and the
-  launch-slot key
-  matches its commitment. `gate` makes no network call itself.
+  launch-slot key matches its commitment. `gate` also probes the remote
+  with git ls-remote so a cached success cannot mask an outage.
 - T/hmac.key — the launch-slot key, written by `keygen`. Its commitment
   holds when sha256(key bytes) hex equals the protocol's
   launch_slots.key_commitment.
@@ -505,12 +505,12 @@ distort the historical reviewer scores.
   {"passed": true, "detail": {...}}}, "protocol_sha256": "<sha256 of the
   protocol file's bytes>", "checked_at": "<iso>"}, and for agy
   "extra_exclusions": ["<repo-relative path>", ...]. The gate reads only
-  trial_version, reviewer, passed and cli_version.
+  trial_version, reviewer, passed, cli_version and agy extra_exclusions.
 - T/verification/agy-extra-exclusions.txt — the convention files whose
   planted marker reached an agy arm's output, written with agy's record
   (removed with it): repo-relative paths, one per line after a `#` comment
-  line, the format `co-review-snapshot.py export --exclude-file` reads. Not
-  wired into `launch`.
+  line, the format `co-review-snapshot.py export --exclude-file` reads. For
+  launch we materialize the verified protocol list in the private run dir.
 - T/runs/<run_id>/ — the driver's per-run state: start.json, each
   reviewer's pair, stamps, input and launch run dir, its wait-diff result,
   submit.json and the grade/ dir (co-review-trial/driver.py lays it out).
@@ -857,10 +857,67 @@ def cohort_reasons(reviewer: str, proto: Dict[str, Any]) -> List[str]:
     return reasons
 
 
-def clone_ok(remote: str) -> bool:
-    """Local git only: T/store-clone exists and its origin is `remote`."""
+def input_hashes_hold(proto: Dict[str, Any], root: Path) -> bool:
+    """Check the rendered inputs as well as the files they come from."""
     try:
-        return bool(store.GitStore(state_root(), remote).origin_ok())
+        rubric = (root / arms.RUBRIC).read_bytes()
+        treatment = arms.treatment_rubric(rubric)
+    except (OSError, ValueError):
+        return False
+
+    def pointers(diff: str, repo: str) -> Dict[str, str]:
+        return {
+            "diff": hashlib.sha256(diff.encode()).hexdigest(),
+            "repo": hashlib.sha256(repo.encode()).hexdigest(),
+        }
+
+    inputs = proto.get("rubrics_and_conventions")
+    return (
+        get(inputs, "rubric_sha256")
+        == {
+            "diff": hashlib.sha256(rubric).hexdigest(),
+            "repo": hashlib.sha256(treatment).hexdigest(),
+        }
+        and get(inputs, "pointer_sha256")
+        == {
+            "codex": pointers(arms.CODEX_POINTER, arms.CODEX_REPO_POINTER),
+            "agy": pointers(arms.AGY_POINTER, arms.AGY_REPO_POINTER),
+        }
+        and pins_hold(
+            {
+                "scripts/co-review-trial/matcher-prompt.md": get(
+                    proto, "models", "matcher_prompt_sha256"
+                )
+            },
+            root,
+        )
+    )
+
+
+def agy_exclusions(
+    proto: Dict[str, Any], record: Optional[Dict[str, Any]]
+) -> Optional[List[str]]:
+    paths = get(proto, "snapshot_policy", "agy_extra_exclusions")
+    if (
+        get(record, "reviewer") != "agy"
+        or get(record, "passed") is not True
+        or get(record, "cli_version") != get(proto, "cli", "agy", "version")
+        or not isinstance(paths, list)
+        or paths != get(record, "extra_exclusions")
+    ):
+        return None
+    if not all(
+        isinstance(path, str) and re.fullmatch(r"[a-zA-Z0-9_./-]+", path)
+        for path in paths
+    ):
+        return None
+    return paths
+
+
+def store_available(remote: str) -> bool:
+    try:
+        gs = store.GitStore(state_root(), remote)
+        return bool(gs.origin_ok() and gs.ls_remote())
     except (store.StoreError, OSError):
         return False
 
@@ -880,8 +937,8 @@ def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
         and bool(remote)
         and record.get("remote") == remote
         and record.get("reachable") is True
-        and clone_ok(remote)
         and key == "match"
+        and store_available(remote)
     )
 
     present["key_commitment"] = key == "match"
@@ -894,6 +951,7 @@ def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
         and verification.get("reviewer") == reviewer
         and verification.get("passed") is True
         and verification.get("cli_version") == pin
+        and (reviewer != "agy" or agy_exclusions(proto, verification) is not None)
         # Run last in this check: the CLI is only invoked once the pin and
         # this reviewer's verification record hold. `permissions` and
         # `frozen` are separate checks and may still be missing.
@@ -907,8 +965,10 @@ def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
         and permissions.get("passed") is True
     )
 
-    present["frozen"] = proto.get("frozen") is True and pins_hold(
-        proto.get("pinned_files"), root
+    present["frozen"] = (
+        proto.get("frozen") is True
+        and pins_hold(proto.get("pinned_files"), root)
+        and input_hashes_hold(proto, root)
     )
 
     return [name for name in GATE_RECORDS if not present[name]]
@@ -1603,7 +1663,17 @@ def cmd_launch(args: argparse.Namespace) -> int:
         launcher.private_workspace_root(workspaces)
     except OSError as exc:
         raise TrialError(f"{workspaces}: unusable workspace root: {exc}")
-    exporter = launcher.SnapshotExporter(args.capture, lease_seconds)
+    exclude_file = None
+    if reviewer == "agy":
+        record = current_record(state_root() / "verification" / "agy.json", proto)
+        paths = agy_exclusions(proto, record)
+        if paths is None:
+            raise TrialError("agy exclusions do not match verification")
+        exclude_file = run_dir / "agy-extra-exclusions.txt"
+        launcher.write_atomic(exclude_file, "".join(path + "\n" for path in paths))
+    exporter = launcher.SnapshotExporter(
+        args.capture, lease_seconds, exclude_file=exclude_file
+    )
     role = detach()
     if role == "parent":
         emit({"detached": True, "run_dir": str(run_dir)})

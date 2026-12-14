@@ -1399,10 +1399,10 @@ class Appendix(GradeCase):
                 self.assertEqual(cm.exception.reason, "live report invalid")
 
     def test_an_unfrozen_matcher_skips(self):
-        half = json.loads(json.dumps(self.frozen))
-        half["models"]["matcher_prompt_sha256"] = None
-        for proto in (self.proto, half):
-            with self.subTest(matcher=proto["models"]["matcher"]):
+        for missing in ("matcher", "matcher_prompt_sha256"):
+            with self.subTest(missing=missing):
+                proto = json.loads(json.dumps(self.frozen))
+                proto["models"][missing] = None
                 for d in self.tmp.glob("launch-*"):
                     for f in d.iterdir():
                         f.unlink()
