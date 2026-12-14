@@ -1141,9 +1141,9 @@ def launch_over(launch_dir: Path) -> bool:
 
 
 def read_arm(launch_dir: Path, child: str) -> Optional[str]:
-    """The arm's section, or None when the child has no `.done` or no `.out`
-    (it never ran, or is still running)."""
-    if not (launch_dir / f"{child}.done").is_file():
+    """The arm's section after a successful child published its output."""
+    done = _read_json(launch_dir / f"{child}.done")
+    if not isinstance(done, dict) or done.get("disposition") != "ran":
         return None
     try:
         raw = (launch_dir / f"{child}.out").read_bytes()

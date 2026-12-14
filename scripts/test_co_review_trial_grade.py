@@ -520,6 +520,22 @@ class Grading(GradeCase):
         self.assertEqual(set(no_input[0]["source_contexts"].values()), {None})
         self.assertNotIn("agy", result["appendix"]["swap_high"])
 
+    def test_a_failed_repo_child_cannot_supply_a_swap_packet(self):
+        failed_output = "src/a.py:1 failed-arm-canary\nREVIEW_COMPLETE: PASS\n"
+        self.write_input(agy=("- a.py looks fine\n", failed_output))
+        done = self.tmp / "launch-agy" / "repo.done"
+        done.write_text(
+            json.dumps({"child": "repo", "disposition": "failed", "exit_code": 17})
+        )
+        result, code = self.run_grading()
+        self.assertEqual(code, 0, result)
+        runs = {(r["packet"], r["target"]): r for r in result["runs"]}
+        self.assertEqual(runs[("swap", "agy")]["status"], "no-input")
+        self.assertEqual(runs[("swap", "codex")]["status"], "graded")
+        self.assertTrue(
+            all("failed-arm-canary" not in s["packet"] for s in self.seen())
+        )
+
     def test_the_wait_ends_when_a_running_repo_child_finishes(self):
         self.write_input(agy=("- a.py looks fine\n", "- a.py line 1 ok\n", False))
         agy_dir = self.tmp / "launch-agy"
