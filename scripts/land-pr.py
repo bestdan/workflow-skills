@@ -505,7 +505,7 @@ def judge(repo, pr):
             holds.extend(evidence_holds(record, consult_bar))
             evidence_note = (
                 f"co-review evidence for {head[:7]}: no unresolved blocking finding,"
-                " no open verification item, {len(record['consult_calls'])} consult call(s),"
+                f" no open verification item, {len(record['consult_calls'])} consult call(s),"
                 f" none below the {consult_bar}% bar"
             )
             if record.get("post_release"):
