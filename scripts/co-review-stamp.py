@@ -199,6 +199,26 @@ def gh(args, stdin=None):
     return out
 
 
+def require_pr_head(repo, pr, expected):
+    current = gh(
+        [
+            "pr",
+            "view",
+            str(pr),
+            "--repo",
+            repo,
+            "--json",
+            "headRefOid",
+            "--jq",
+            ".headRefOid",
+        ]
+    ).strip()
+    if current != expected:
+        raise StampError(
+            f"stale PR head: expected {expected}, GitHub reports {current}"
+        )
+
+
 def marker(head):
     return f"<!-- co-review-stamp {MARKER_VERSION} head={head} -->"
 
@@ -265,9 +285,11 @@ def write(method, path, body):
         return ""
 
 
-def stamp(repo, pr, head, summary, evidence=None):
+def stamp(repo, pr, head, summary, evidence=None, *, expected_head=None):
     body = stamp_body(head, summary, evidence)
     stamps = own_stamps(repo, pr, viewer_login())
+    if expected_head is not None:
+        require_pr_head(repo, pr, expected_head)
     if not stamps:
         url = write("POST", f"repos/{repo}/issues/{pr}/comments", body)
         return "created", url, ""
@@ -304,6 +326,9 @@ def parse_args(argv):
     p.add_argument(
         "--head", required=True, help=f"{FULL_SHA_HELP} of the reviewed head"
     )
+    p.add_argument(
+        "--expect-current-head", help="refuse publication if the live PR head differs"
+    )
     p.add_argument("--summary", required=True, help="one human-readable line")
     p.add_argument(
         "--evidence",
@@ -312,6 +337,10 @@ def parse_args(argv):
     args = p.parse_args(argv)
     if not SHA_RE.match(args.head):
         p.error("--head must be a full 40-character lowercase hex sha")
+    if args.expect_current_head is not None and not SHA_RE.fullmatch(
+        args.expect_current_head
+    ):
+        p.error("--expect-current-head must be a full 40-character lowercase hex sha")
     if "/" not in args.repo:
         p.error("--repo must be owner/name")
     if not args.summary.strip():
@@ -330,7 +359,12 @@ def main(argv=None):
     args = parse_args(argv)
     try:
         outcome, url, warning = stamp(
-            args.repo, args.pr, args.head, args.summary, args.record
+            args.repo,
+            args.pr,
+            args.head,
+            args.summary,
+            args.record,
+            expected_head=args.expect_current_head,
         )
     except StampError as exc:
         print(f"co-review-stamp: {exc}", file=sys.stderr)

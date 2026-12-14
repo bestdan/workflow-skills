@@ -222,7 +222,15 @@ def prose_only(files):
     return paths is not None and all(inert_prose(p) for p in paths)
 
 
-def check(args, record):
+def require_fix_commit(args, diff):
+    if (diff.get("ahead_by"), diff.get("behind_by")) != (1, 0):
+        raise Refused(
+            f"{args.head[:7]} is not one commit on top of {args.reviewed[:7]}"
+            f" (ahead {diff.get('ahead_by')}, behind {diff.get('behind_by')})"
+        )
+
+
+def check(args, record, *, diff=None):
     """Raise Refused with the first condition that does not hold.
 
     Returns a note when the fix commit's own paths overrode a non-zero
@@ -259,12 +267,9 @@ def check(args, record):
         raise Refused(
             f"`co-review` on {args.reviewed[:7]} is {state or 'missing'}, not success"
         )
-    diff = compare(args.repo, args.reviewed, args.head)
-    if (diff.get("ahead_by"), diff.get("behind_by")) != (1, 0):
-        raise Refused(
-            f"{args.head[:7]} is not one commit on top of {args.reviewed[:7]}"
-            f" (ahead {diff.get('ahead_by')}, behind {diff.get('behind_by')})"
-        )
+    if diff is None:
+        diff = compare(args.repo, args.reviewed, args.head)
+    require_fix_commit(args, diff)
     if args.verdict == "pass with suggestions" and args.applied_behavioural:
         # The agent's count can be wrong; the commit's paths cannot. A commit
         # that touches only prose nothing loads changed no behaviour, whatever
@@ -280,24 +285,32 @@ def check(args, record):
     return None
 
 
+def eligibility(verdict):
+    rule = (
+        "no unresolved findings"
+        if verdict == "pass"
+        else "wording fixes only and no unresolved high findings"
+    )
+    return (
+        f"eligible ({verdict}): {rule}; "
+        "no applied blocking fixes, no further round, reviewed success, one fix commit"
+    )
+
+
 def carry(args, record):
     override = check(args, record)
     if override:
         print(f"co-review-carry: note: {override}", file=sys.stderr)
     carried = {**record, "head": args.head, stamp_mod.CARRIED_FROM: args.reviewed}
     stamp_mod.validate_evidence(carried, args.head)
-    rule = (
-        "no unresolved findings"
-        if args.verdict == "pass"
-        else "wording fixes only and no unresolved high findings"
-    )
-    print(
-        f"co-review-carry: eligible ({args.verdict}): {rule}; "
-        "no applied blocking fixes, no further round, reviewed success, one fix commit",
-        file=sys.stderr,
-    )
+    print(f"co-review-carry: {eligibility(args.verdict)}", file=sys.stderr)
     outcome, _url, warning = stamp_mod.stamp(
-        args.repo, args.pr, args.head, args.summary, carried
+        args.repo,
+        args.pr,
+        args.head,
+        args.summary,
+        carried,
+        expected_head=args.head if getattr(args, "check_current_head", False) else None,
     )
     deferred = record["unresolved_findings"]
     note = f", {deferred} suggestion(s) deferred" if deferred else ""
@@ -314,6 +327,22 @@ def carry(args, record):
             f"stamp {outcome}, status not posted: {exc}"
         ) from exc
     return outcome, url, warning
+
+
+def derive_counts(args, record, findings):
+    """Use the same final decisions for preview and publication."""
+    unresolved = evidence_mod.unresolved_findings(findings)
+    if len(unresolved) != record["unresolved_findings"]:
+        raise ValueError("--findings: unresolved count differs from --evidence")
+    args.verdict = evidence_mod.rolled_verdict(findings)
+    args.applied_blocking = sum(
+        f["disposition"] == "fixed" and f["decoration"] == "blocking" for f in findings
+    )
+    args.unresolved_high = sum(f["verdict"] == "high" for f in unresolved)
+    args.dropped_blocking = sum(
+        f["disposition"] == "dropped" and f["decoration"] == "blocking"
+        for f in unresolved
+    )
 
 
 def parse_args(argv):
@@ -343,6 +372,11 @@ def parse_args(argv):
         help=f"Reviewed round's evidence JSON file. {stamp_mod.EVIDENCE_ENUM_HELP}",
     )
     p.add_argument("--summary", required=True, help="the stamp's one line")
+    p.add_argument(
+        "--check-current-head",
+        action="store_true",
+        help="require the fix commit to still head the PR",
+    )
     p.add_argument("--target-url", help="where the status links to, e.g. the PR")
     args = p.parse_args(argv)
     args.dropped_blocking = 0
@@ -383,19 +417,10 @@ def parse_args(argv):
             )
         except (OSError, ValueError) as exc:
             p.error(f"--findings: {exc}")
-        unresolved = evidence_mod.unresolved_findings(findings)
-        if len(unresolved) != args.record["unresolved_findings"]:
-            p.error("--findings: unresolved count differs from --evidence")
-        args.verdict = evidence_mod.rolled_verdict(findings)
-        args.applied_blocking = sum(
-            f["disposition"] == "fixed" and f["decoration"] == "blocking"
-            for f in findings
-        )
-        args.unresolved_high = sum(f["verdict"] == "high" for f in unresolved)
-        args.dropped_blocking = sum(
-            f["disposition"] == "dropped" and f["decoration"] == "blocking"
-            for f in unresolved
-        )
+        try:
+            derive_counts(args, args.record, findings)
+        except ValueError as exc:
+            p.error(str(exc))
     return args
 
 

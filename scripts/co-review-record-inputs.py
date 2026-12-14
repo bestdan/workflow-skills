@@ -23,6 +23,9 @@ Usage:
   co-review-record-inputs.py timing --run-id <id> [--prereqs-ready-at <epoch>] \
       [--reconciled-at <epoch>] [--replace]
   co-review-record-inputs.py build --run-id <id> --head-sha <sha>
+  co-review-record-inputs.py finish --run-id <id> --head-sha <sha> [--pr <n>]
+      (--record-only | --next-round <decision> --verification-open <n>
+       [--post-release <n>] [--fix-head <sha> --applied-behavioural <n>])
 
 Every subcommand takes --dir (default ~/.claude/co-review-input/record).
 
@@ -52,7 +55,9 @@ Nothing outside this run's own paths is read or written.
 the mapping, and every agent the mapping names must have a `ran` reviewer
 entry. It then validates the result with co-review-record.py's own validator
 and writes the three files beside the state. It never opens the ledger:
-recording stays co-review-record.py's job.
+recording stays co-review-record.py's job. Use `finish` to rebuild and record
+under one lock, optionally preparing final evidence and checking carry. It
+never publishes a GitHub comment, review or status.
 
 Exit 0 on success, 1 on invalid input, a conflict or a mismatched head (with
 nothing written), 2 on a usage error.
@@ -88,6 +93,13 @@ _SPEC = importlib.util.spec_from_file_location(
 assert _SPEC is not None and _SPEC.loader is not None
 _record = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_record)
+
+_CARRY_SPEC = importlib.util.spec_from_file_location(
+    "co_review_carry", SCRIPTS / "co-review-carry.py"
+)
+assert _CARRY_SPEC is not None and _CARRY_SPEC.loader is not None
+_carry = importlib.util.module_from_spec(_CARRY_SPEC)
+_CARRY_SPEC.loader.exec_module(_carry)
 
 RUN_ID_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})Z-[0-9a-f]{4}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -513,49 +525,163 @@ def assemble(meta: dict, mapping: dict, findings: list) -> dict:
     return run
 
 
+def validated_inputs(sdir: Path, run_id: str, head: str) -> tuple[dict, list, dict]:
+    meta = load_meta(sdir, run_id)
+    if meta["head_sha"] != head:
+        raise InputError(
+            f"mismatched head: run {run_id} reviewed {meta['head_sha']}, not {head}"
+        )
+    findings = read_json(sdir / "findings.json")
+    if findings is None:
+        raise InputError("incomplete: no reconciler array saved; run `findings`")
+    mapping = read_json(sdir / "mapping.json", {})
+    run = assemble(meta, mapping, findings)
+    # The recorder's validator mutates what it checks (it fills `host`), so
+    # it gets copies: the files carry only what was decided here.
+    try:
+        checked_run = _record.validate_run(copy.deepcopy(run))
+        checked_map = _record.validate_mapping(copy.deepcopy(mapping))
+        _, rejections = _record.join_findings(
+            copy.deepcopy(findings),
+            checked_map,
+            checked_run["run_id"],
+            checked_run["host"],
+        )
+    except _record.InputError as exc:
+        raise InputError(f"co-review-record would refuse it: {exc}") from exc
+    if rejections:
+        raise InputError("co-review-record would reject: " + "; ".join(rejections))
+    return run, findings, mapping
+
+
+def write_inputs(
+    args: argparse.Namespace, run: dict, findings: list, mapping: dict
+) -> dict[str, Path]:
+    outputs = {
+        "run": args.dir / f"{args.run_id}.run.json",
+        "findings": args.dir / f"{args.run_id}.findings.json",
+        "mapping": args.dir / f"{args.run_id}.mapping.json",
+    }
+    write_json(outputs["run"], run)
+    write_json(outputs["findings"], findings)
+    write_json(outputs["mapping"], mapping)
+    return outputs
+
+
 def cmd_build(args: argparse.Namespace) -> str:
     head = full_sha(args.head_sha, "--head-sha")
     with locked(args.dir, args.run_id) as sdir:
-        meta = load_meta(sdir, args.run_id)
-        if meta["head_sha"] != head:
-            raise InputError(
-                f"mismatched head: run {args.run_id} reviewed {meta['head_sha']}, "
-                f"not {head}"
-            )
-        findings = read_json(sdir / "findings.json")
-        if findings is None:
-            raise InputError("incomplete: no reconciler array saved; run `findings`")
-        mapping = read_json(sdir / "mapping.json", {})
-        run = assemble(meta, mapping, findings)
-        # The recorder's validator mutates what it checks (it fills `host`), so
-        # it gets copies: the files carry only what was decided here.
-        try:
-            checked_run = _record.validate_run(copy.deepcopy(run))
-            checked_map = _record.validate_mapping(copy.deepcopy(mapping))
-            _, rejections = _record.join_findings(
-                copy.deepcopy(findings),
-                checked_map,
-                checked_run["run_id"],
-                checked_run["host"],
-            )
-        except _record.InputError as exc:
-            raise InputError(f"co-review-record would refuse it: {exc}") from exc
-        if rejections:
-            raise InputError("co-review-record would reject: " + "; ".join(rejections))
-        outputs = {
-            "run": args.dir / f"{args.run_id}.run.json",
-            "findings": args.dir / f"{args.run_id}.findings.json",
-            "mapping": args.dir / f"{args.run_id}.mapping.json",
-        }
-        write_json(outputs["run"], run)
-        write_json(outputs["findings"], findings)
-        write_json(outputs["mapping"], mapping)
+        run, findings, mapping = validated_inputs(sdir, args.run_id, head)
+        outputs = write_inputs(args, run, findings, mapping)
     flags = " ".join(f'--{k} "{v}"' for k, v in outputs.items())
     return (
         f"INPUTS: built {args.run_id} ({len(findings)} findings, "
         f"{len(run['reviewers'])} reviewers)\n"
         f'RECORD: python3 "{SCRIPTS / "co-review-record.py"}" {flags}'
     )
+
+
+def finish_evidence(
+    args: argparse.Namespace, findings: list, run: dict
+) -> tuple[dict, str]:
+    diff = args.dir / f"{args.run_id}.reviewer-diff.json"
+    evidence_args = argparse.Namespace(
+        head=args.head_sha,
+        consult_calls=args.dir / f"{args.run_id}.consult-calls.json",
+        reviewer_diff=diff if diff.exists() else None,
+        next_round=args.next_round,
+        verification_open=args.verification_open,
+        post_release=args.post_release,
+    )
+    final_path = args.dir / f"{args.run_id}.final-findings.json"
+    final = _carry.evidence_mod.validate_findings(
+        _carry.evidence_mod.read_build_input(final_path), final=True
+    )
+    if [f["verdict"] for f in final] != [f["verdict"] for f in findings]:
+        raise InputError(
+            "final findings must cover every saved grade in reconciler order"
+        )
+    evidence = _carry.evidence_mod.evidence_record(evidence_args, final)
+    if args.fix_head is None:
+        return evidence, "CARRY: skipped (no fix commit)"
+    carry_args = argparse.Namespace(
+        repo=run["repo"],
+        reviewed=args.head_sha,
+        head=args.fix_head,
+        findings=final_path,
+        applied_behavioural=args.applied_behavioural,
+    )
+    _carry.derive_counts(carry_args, evidence, final)
+    diff = _carry.compare(run["repo"], args.head_sha, args.fix_head)
+    ahead = diff.get("ahead_by")
+    if diff.get("behind_by") != 0 or type(ahead) is not int or ahead < 1:
+        raise InputError(
+            "stale reviewed head: --fix-head does not descend from --head-sha"
+        )
+    try:
+        note = _carry.check(carry_args, evidence, diff=diff)
+    except _carry.Refused as exc:
+        return evidence, f"CARRY: refused reason={exc}"
+    except _carry.stamp_mod.StampError as exc:
+        return evidence, f"CARRY: error reason={exc}"
+    result = f"CARRY: {_carry.eligibility(carry_args.verdict)}"
+    return evidence, f"{result}; {note}" if note else result
+
+
+def cmd_finish(args: argparse.Namespace) -> str | None:
+    head = full_sha(args.head_sha, "--head-sha")
+    if args.fix_head is not None:
+        full_sha(args.fix_head, "--fix-head")
+        if args.fix_head == head:
+            raise InputError("--fix-head must differ from --head-sha")
+    if args.record_only:
+        if (
+            args.next_round is not None
+            or args.verification_open is not None
+            or args.post_release
+            or args.fix_head
+            or args.applied_behavioural is not None
+        ):
+            raise InputError("--record-only takes no final decisions")
+    elif args.next_round is None or args.verification_open is None:
+        raise InputError("final evidence needs --next-round and --verification-open")
+    if (args.fix_head is None) != (args.applied_behavioural is None):
+        raise InputError(
+            "--fix-head and --applied-behavioural must be supplied together"
+        )
+    if args.applied_behavioural is not None and args.applied_behavioural < 0:
+        raise InputError("--applied-behavioural must not be negative")
+
+    with locked(args.dir, args.run_id) as sdir:
+        run, findings, mapping = validated_inputs(sdir, args.run_id, head)
+        if run["pr"] != args.pr:
+            raise InputError(f"mismatched PR: run records {run['pr']}, got {args.pr}")
+        evidence = None
+        if not args.record_only:
+            if run["mode"]["local"] or run["mode"]["post"]:
+                raise InputError("only a default PR review builds final evidence")
+            evidence, carry = finish_evidence(args, findings, run)
+
+        outputs = write_inputs(args, run, findings, mapping)
+        evidence_path = args.dir / f"{args.run_id}.evidence.json"
+        if evidence is not None:
+            write_json(evidence_path, evidence)
+        if args.pr is not None:
+            _carry.stamp_mod.require_pr_head(
+                run["repo"], args.pr, args.fix_head or head
+            )
+
+        # The ledger call is reachable only through this invocation's complete
+        # build, under the same lock. Old outputs are never a resume signal.
+        flags = [
+            arg for name, path in outputs.items() for arg in (f"--{name}", str(path))
+        ]
+        if _record.main([*flags, "--ledger", str(args.ledger)]):
+            print("LEDGER: failed after input preflight", file=sys.stderr)
+            return None
+    if evidence is None:
+        return f"INPUTS: built {args.run_id}"
+    return f"EVIDENCE: {evidence_path}\n{carry}"
 
 
 # --- CLI -------------------------------------------------------------------
@@ -627,6 +753,16 @@ def parser() -> argparse.ArgumentParser:
 
     p = add("build", "check the saved decisions and write the recorder's inputs")
     p.add_argument("--head-sha", required=True)
+    p = add("finish", "rebuild, record, and prepare evidence without publishing")
+    p.add_argument("--head-sha", required=True)
+    p.add_argument("--pr", type=int)
+    p.add_argument("--record-only", action="store_true")
+    p.add_argument("--next-round", choices=_carry.stamp_mod.NEXT_ROUNDS)
+    p.add_argument("--verification-open", type=int)
+    p.add_argument("--post-release", type=int, default=0)
+    p.add_argument("--fix-head")
+    p.add_argument("--applied-behavioural", type=int)
+    p.add_argument("--ledger", type=Path, default=_record.DEFAULT_LEDGER)
     return ap
 
 
@@ -638,6 +774,7 @@ COMMANDS = {
     "findings": cmd_findings,
     "timing": cmd_timing,
     "build": cmd_build,
+    "finish": cmd_finish,
 }
 
 
@@ -646,11 +783,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd != "mint":
             run_id_ts(args.run_id)
-        print(COMMANDS[args.cmd](args))
-    except InputError as exc:
-        print(f"co-review-record-inputs: {exc}", file=sys.stderr)
-        return 1
-    except OSError as exc:
+        result = COMMANDS[args.cmd](args)
+        if result is None:
+            return 3
+        print(result)
+    except (InputError, ValueError, OSError, _carry.stamp_mod.StampError) as exc:
         print(f"co-review-record-inputs: {exc}", file=sys.stderr)
         return 1
     return 0

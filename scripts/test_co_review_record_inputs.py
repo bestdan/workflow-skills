@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "test" / "fixtures" / "co-review-record-inputs"
@@ -159,6 +160,203 @@ class InputsCase(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+
+class FinishTests(InputsCase):
+    FIX = "c" * 40
+
+    def setUp(self):
+        super().setUp()
+        self.decide()
+        self.evidence = self.dir / f"{RUN}.evidence.json"
+        self.ledger = self.tmp / "ledger.jsonl"
+        self.final = self.dir / f"{RUN}.final-findings.json"
+        self.decisions = [
+            {"verdict": "high", "disposition": "fixed", "decoration": "non-blocking"},
+            {
+                "verdict": "wrong",
+                "disposition": "dropped",
+                "decoration": "non-blocking",
+            },
+            {
+                "verdict": "medium",
+                "disposition": "deferred",
+                "decoration": "non-blocking",
+            },
+        ]
+        self.final.write_text(json.dumps(self.decisions))
+        (self.dir / f"{RUN}.consult-calls.json").write_text("[]")
+        self.remote_head = self.FIX
+        self.compare = {"ahead_by": 1, "behind_by": 0}
+        self.status_error = False
+        gh = patch.object(inputs._carry, "run_gh", side_effect=self.github)
+        gh.start()
+        self.addCleanup(gh.stop)
+
+    def github(self, args, stdin=None):
+        if args[:2] == ["pr", "view"]:
+            self.assertEqual(
+                args[2:],
+                [
+                    "42",
+                    "--repo",
+                    "bestdan/workflow-skills",
+                    "--json",
+                    "headRefOid",
+                    "--jq",
+                    ".headRefOid",
+                ],
+            )
+            return 0, self.remote_head, ""
+        if args[:2] == ["api", "--paginate"] and "/statuses" in args[2]:
+            if self.status_error:
+                return 1, "", "status unavailable"
+            return 0, "success", ""
+        if args[:2] == [
+            "api",
+            f"repos/bestdan/workflow-skills/compare/{HEAD}...{self.FIX}",
+        ]:
+            return 0, json.dumps(self.compare), ""
+        self.fail(f"unexpected GitHub call: {args}")
+
+    def finish(self, *extra):
+        return self.cli(
+            "finish",
+            "--pr",
+            "42",
+            "--head-sha",
+            HEAD,
+            "--verification-open",
+            "0",
+            "--next-round",
+            "no further round",
+            "--fix-head",
+            self.FIX,
+            "--applied-behavioural",
+            "0",
+            "--ledger",
+            str(self.ledger),
+            *extra,
+        )
+
+    def test_interrupted_rebuild_never_records_mixed_outputs(self):
+        self.ok("build", "--head-sha", HEAD)
+        corrected = json.loads((FIXTURES / "reconciler.json").read_text())
+        corrected[0]["summary"] = "corrected finding"
+        saved = self.tmp / "corrected.json"
+        saved.write_text(json.dumps(corrected))
+        self.ok("findings", "--findings", str(saved), "--replace")
+        self.ok("timing", "--reconciled-at", "1765667001", "--replace")
+        old_findings = self.outputs()["findings"].read_bytes()
+
+        replace = inputs.os.replace
+
+        def interrupted(source, destination):
+            if destination == self.outputs()["findings"]:
+                raise OSError("interrupted between replacements")
+            return replace(source, destination)
+
+        with patch.object(inputs.os, "replace", side_effect=interrupted):
+            code, out, err = self.finish()
+        self.assertEqual(code, 1)
+        self.assertIn("interrupted between replacements", err)
+        self.assertEqual(out, "")
+        self.assertEqual(self.outputs()["findings"].read_bytes(), old_findings)
+        self.assertEqual(
+            json.loads(self.outputs()["run"].read_text())["reconciled_at"], 1765667001
+        )
+        self.assertEqual(self.record(RUN, "--check").returncode, 0)
+        self.assertFalse(self.evidence.exists())
+        self.assertFalse(self.ledger.exists())
+
+        code, out, err = self.finish()
+        self.assertEqual(code, 0, err)
+        self.assertIn("RECORDED: 2 findings, 3 reviewers", out)
+        self.assertIn(f"EVIDENCE: {self.evidence}", out)
+        self.assertIn(
+            "CARRY: eligible (pass with suggestions): wording fixes only", out
+        )
+        self.assertEqual(
+            json.loads(self.evidence.read_text())["unresolved_findings"], 1
+        )
+        self.assertEqual(json.loads(self.outputs()["findings"].read_text()), corrected)
+        before = self.ledger.read_text()
+        rows = [json.loads(line) for line in before.splitlines()]
+        runs = [row for row in rows if row["type"] == "run"]
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["reconciled_at"], 1765667001)
+        self.assertIn("corrected finding", before)
+        code, out, err = self.finish()
+        self.assertEqual(code, 0, err)
+        self.assertIn("RECORDED: duplicate, skipped", out)
+        self.assertEqual(self.ledger.read_text(), before)
+
+    def test_invalid_decisions_or_stale_head_cannot_record(self):
+        self.decisions[0]["disposition"] = "accepted"
+        self.final.write_text(json.dumps(self.decisions))
+        self.assertIn("invalid disposition", self.finish()[2])
+        self.decisions[0]["disposition"] = "fixed"
+        self.final.write_text(json.dumps(self.decisions))
+        self.remote_head = BASE
+        self.assertIn("stale PR head", self.finish()[2])
+        self.remote_head = self.FIX
+        mapping = self.dir / f"{RUN}.inputs" / "mapping.json"
+        data = json.loads(mapping.read_text())
+        del data["Reviewer B"]
+        mapping.write_text(json.dumps(data))
+        self.assertIn("has no saved label", self.finish()[2])
+        self.assertFalse(self.ledger.exists())
+
+    def test_unrelated_fix_head_is_stale_even_when_carry_would_decline(self):
+        self.compare = {"ahead_by": 2, "behind_by": 1}
+        code, out, err = self.finish("--next-round", "another round")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("stale reviewed head", err)
+        self.assertFalse(self.ledger.exists())
+
+    def test_follow_up_fix_commit_keeps_evidence_but_cannot_carry(self):
+        self.compare = {"ahead_by": 2, "behind_by": 0}
+        code, out, err = self.finish()
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"EVIDENCE: {self.evidence}", out)
+        self.assertIn("CARRY: refused reason=", out)
+        self.assertIn("not one commit on top", out)
+
+    def test_ledger_failure_is_distinct_from_input_failure(self):
+        self.ledger.mkdir()
+        code, out, err = self.finish()
+        self.assertEqual(code, 3)
+        self.assertEqual(out, "")
+        self.assertIn("LEDGER: failed after input preflight", err)
+
+    def test_unavailable_status_leaves_reviewed_evidence_publishable(self):
+        self.status_error = True
+        code, out, err = self.finish()
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"EVIDENCE: {self.evidence}", out)
+        self.assertIn("CARRY: error reason=", out)
+        self.assertIn("status unavailable", out)
+
+    def test_record_only_then_final_evidence_uses_same_round(self):
+        self.remote_head = HEAD
+        out = self.ok(
+            "finish",
+            "--pr",
+            "42",
+            "--head-sha",
+            HEAD,
+            "--record-only",
+            "--ledger",
+            str(self.ledger),
+        )
+        self.assertIn("RECORDED: 2 findings", out)
+        self.assertFalse(self.evidence.exists())
+        self.remote_head = self.FIX
+        code, out, err = self.finish("--next-round", "another round")
+        self.assertEqual(code, 0, err)
+        self.assertIn("RECORDED: duplicate, skipped", out)
+        self.assertIn("CARRY: refused reason=the round recommends another round", out)
 
 
 class BuildTests(InputsCase):

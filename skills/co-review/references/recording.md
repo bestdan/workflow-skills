@@ -33,7 +33,7 @@ an end stamp, around the reviewer's chain:
 date +%s > "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"; <the reviewer's chain>; date +%s >> "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"
 ```
 
-- `<run_id>` is the run's id from [The three input files](#the-three-input-files).
+- `<run_id>` is the run's id from [Save the run decisions](#save-the-run-decisions).
   Mint it **before the first dispatch**, not at step 8, and reuse it there. The
   stamp file must be per-run, not only per-agent — see
   [Why the stamp file carries the run id](#why-the-stamp-file-carries-the-run-id).
@@ -135,176 +135,64 @@ synced between machines as plain rows, and its dedup on `(host, run_id)` is
 what makes a retried record safe. So classify before recording, and record
 nothing for a reviewer still `pending`.
 
-## The three input files
+## Save the run decisions
 
-Write them with the Write tool under
-`$HOME/.claude/co-review-input/record/`, named for the run:
-`<run_id>.run.json`, `<run_id>.findings.json`, `<run_id>.mapping.json`. The
-Write tool takes the expanded absolute path; the Bash call below spells it
-`$HOME/…`. Never `$TMPDIR`, which the sandbox remaps, and never under
-`~/.claude/co-review/`, which is the ledger's directory. The run id in the name
-keeps concurrent runs (auto-pilot runs several) from overwriting each other's
-files between the write and the call.
-
-**`<run_id>.mapping.json`** is the label → identity mapping you kept at step
-8, one entry per neutral label:
-
-```json
-{
-  "Reviewer A": { "name": "claude", "kind": "agent" },
-  "Reviewer B": { "name": "grok", "kind": "agent" },
-  "Reviewer C": {
-    "name": "bot:copilot-pull-request-reviewer",
-    "kind": "agent"
-  },
-  "Reviewer D": { "kind": "human" }
-}
-```
-
-- Your own review is `claude`.
-- A local CLI reviewer is its config name (`codex`, `agy`, `copilot`, `crush`,
-  `grok`, or a custom agent's `name:`). The `book` subagent is `book`.
-- A GitHub bot is `bot:<login>`, with any `[bot]` suffix dropped, so the review
-  read and the inline-comment read give one name. A bot is a login ending
-  `[bot]`, or `user.type` `Bot` in the API. The GitHub Copilot bot and the local
-  `copilot` CLI are different reviewers and must never share a name.
-  The record script writes bot names in this form, lowercased and with the
-  aliases `bot:copilot` and `copilot-bot` mapped to
-  `bot:copilot-pull-request-reviewer`; the stats script folds older rows the
-  same way and never rewrites the ledger.
-- Every other GitHub author is a human: `{"kind": "human"}`, with no name. The
-  script records only that a human corroborated a finding, and drops a finding
-  only humans raised.
-- `context` is optional: the access the reviewer was actually offered, `"diff"`,
-  `"repo"`, or `null` for unknown or never dispatched. Any other value fails
-  the call. Leave it out when you have nothing to say. Finding rows gain a
-  `source_contexts` object only when some source carries it.
-
-**`<run_id>.findings.json`** is the reconciler's JSON array exactly as it
-returned it. Don't edit a verdict or a `sources` list to get it past the
-script: a rejected finding stays unrecorded, and the warning says why.
-
-**`<run_id>.run.json`** is the run metadata:
-
-```json
-{
-  "run_id": "2026-07-14T15-02-11Z-a3f9",
-  "ts": "2026-07-14T15:02:11Z",
-  "repo": "bestdan/workflow-skills",
-  "pr": 231,
-  "base_sha": "5ceb4a9",
-  "head_sha": "3d1a42b",
-  "mode": { "local": false, "post": false, "non_interactive": false },
-  "diff_lines": 412,
-  "co_review_version": "2.89.0",
-  "reconciler_model": "claude-opus-4-8",
-  "reviewers": [
-    {
-      "name": "claude",
-      "disposition": "ran",
-      "model": "claude-opus-4-8",
-      "duration_s": 94
-    },
-    {
-      "name": "grok",
-      "disposition": "ran",
-      "model": "grok-4.6",
-      "command": "<its dispatch tail>",
-      "duration_s": 212
-    },
-    {
-      "name": "agy",
-      "disposition": "skipped",
-      "reason": "auth probe failed",
-      "duration_s": null
-    }
-  ]
-}
-```
-
-- `ts` is `date -u +%Y-%m-%dT%H:%M:%SZ`. `run_id` is that timestamp with `-`
-  for each `:`, then `-` and four random hex characters, so two runs started in
-  the same second on one host still differ.
-- `repo` is the `<owner>/<name>` resolved in step 2, or `origin`'s under
-  `--local`. `pr` is the PR number, `null` under `--local`.
-- `head_sha` is `headRefOid`, or `git rev-parse HEAD` under `--local`.
-  `base_sha` is `baseRefOid`, both from step 3's metadata read, or the merge-base or `<base>` tip the diff was
-  taken against under `--local`.
-- `diff_lines` is insertions plus deletions: `additions` plus `deletions` from
-  step 3's metadata read in the PR modes, `git diff --shortstat <base>` under
-  `--local`.
-- `co_review_version` is `version` in `.claude-plugin/plugin.json` under the
-  plugin root SKILL.md renders for `${CLAUDE_PLUGIN_ROOT}`.
-  `reconciler_model` is the model the reconciler ran on; it inherits this
-  session's.
-- `reviewers` lists every reviewer this run resolved, plus each GitHub bot
-  whose review reached the reconciler or was waited on, under the same names as
-  the mapping. `disposition` is one of:
-  - `ran`: `coreview-reviewer-gate.py classify` printed `DISPOSITION: ran`;
-  - `skipped`: never dispatched (a `GATE: skip`, an unconfirmed custom
-    command, a retired entry, a reviewer `--reviewer-set` left out), with a
-    `reason`;
-  - `timed-out`: it hit its bound;
-  - `failed`: `classify` printed `DISPOSITION: failed`, with its `reason`.
-
-  `model` is the model the invocation pins, or `null` where it pins none. On a
-  reviewer dispatched over a named route ([`routes.md`](routes.md)) it is the
-  model that returned the review, `null` for any reviewer that did not, and the
-  entry adds `route` (the launcher name, e.g. `cli` or `t3`) and `requested_model`, which differs from
-  `model` after an approved replacement. The record script rejects a `route`
-  entry that is not `ran` but carries a `model`.
-  `command` is the reviewer's own dispatch tail as it ran, never the assembly
-  segments. The script fills in `host` itself: the hostname, or
-  `CO_REVIEW_HOST` when set, for machines that share a hostname.
-- Readiness, all optional and `null` when unstamped. A reviewer's `ready_at` is
-  epoch seconds (a float is allowed) on this session's clock when its result
-  became available or its wait ended in failure or timeout, your own review
-  included: one `date +%s` at that moment. `ready_disposition` says which:
-  `ran`, `failed` or `timed-out`. A skipped reviewer has neither. The run-level
-  `prereqs_ready_at` is one `date +%s` when the non-review inputs to
-  reconciliation were ready.
-- Run timing, both optional and `null` when unstamped, epoch seconds on the
-  same clock: `invoked_at` is the `date +%s` taken as step 1 began, and
-  `reconciled_at` the one taken as the reconciler first returned. The trial
-  report reads their difference as the live co-review time.
-
-Leave out anything about scores or past runs. The metadata describes this run
-only.
-
-## The call
+Use `co-review-record-inputs.py` at the absolute plugin path that SKILL.md
+renders. The commands below share the same `--run-id` from `mint` and use
+`$HOME/.claude/co-review-input/record` by default. Each saved decision can be
+replayed with the same values. Use `--replace` only to correct an actual
+decision on commands that support it. The pinned identity and labels are fixed.
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record.py" --run "$HOME/.claude/co-review-input/record/<run_id>.run.json" --findings "$HOME/.claude/co-review-input/record/<run_id>.findings.json" --mapping "$HOME/.claude/co-review-input/record/<run_id>.mapping.json"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" mint
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" init --run-id <id> --repo <owner/name> --head-sha <sha> --pr <n> --metadata <step-3-json> --invoked-at <epoch> --reconciler-model <model>
 ```
 
-**Type the path as SKILL.md renders `${CLAUDE_PLUGIN_ROOT}`**, the absolute
-plugin path (the `--plugin-root` value in its allow-rule pre-flight). The
-variable is not expanded in this file or in the Bash tool, so a literal copy
-runs `/scripts/co-review-record.py` and exits `2`. A relative `scripts/…` path
-resolves only when the repo under review is this plugin. Any path that does not
-resolve fails non-fatally, so the ledger would silently stay empty. SKILL.md's
-`allowed-tools` grants the call. It writes under `~/.claude/co-review/`, so
-where a Bash sandbox denies that write, run it unsandboxed.
+Pass `--post` and `--non-interactive` as applicable. For local reviews use
+`--local --base-sha <sha> --diff-lines <n>` instead of `--pr` and
+`--metadata`. Use the base and size of the diff actually reviewed.
 
-Read its outcome:
+- `reviewer --run-id <id> --name <name> --disposition <state>` saves each
+  reviewer's measured `--stamps <file>` or `--duration-s <seconds>`, plus its
+  `--model`, `--command` and `--reason` when known. On a routed reviewer pass
+  `--route` and `--requested-model`. Its actual `--model` is present only when
+  it ran. Use `--ready-at` and `--ready-disposition` for measured readiness.
+  The main review is `claude`, CLI reviewers use their config names, the
+  book subagent is `book`, and GitHub bots use `bot:<login>`. Bot aliases are
+  normalized by the recorder.
+- `label --run-id <id> --label "Reviewer A" --reviewer <name>` saves each
+  blind label as you assign it. For a human use `--human` instead of a name.
+  Supply `--context diff|repo|null` when known. Keep the mapping private from
+  the reconciler.
+- `timing --run-id <id> --prereqs-ready-at <epoch>` saves the time when
+  non-review inputs became ready. Use `timing --run-id <id> --reconciled-at
+  <epoch>` with the time the reconciler returned.
 
-- **Exit 0** prints one receipt line, `RECORDED: <n> findings, <m> reviewers`
-  or `RECORDED: duplicate, skipped`. Put it on section 1's reviewer line as
-  `ledger ✅ <receipt>`.
-- **Exit 3** means the run and its valid findings were recorded, but one or
-  more findings named a source missing from the mapping and were left out. The
-  receipt is on stdout; stderr has one `co-review-record: findings[<i>]: source
-  <label> is not in the mapping, finding not recorded` line per rejection. Put
-  `ledger ⚠️ <receipt>, <k> rejected — <the label from each rejection line>`
-  on the reviewer line. It is never a stop. The run is already in the ledger,
-  so don't rerun: a rerun with a corrected mapping prints `RECORDED: duplicate,
-  skipped` and adds nothing, and the rejected findings cannot be recorded
-  through this script.
-- **Any other exit** is a warning, never a stop. Put `ledger ❌ not recorded —
-  <the script's error line>` on the reviewer line and carry on to step 9. A
-  mistake in your own files, the mapping or the metadata, may be corrected and
-  the call rerun once; the script is idempotent on the run id, so a rerun can
-  never count a run twice.
+## Record on return
+
+Save the original reconciler array with `findings --run-id <id> --findings
+<reconciler.json>`. After the tree-state check, record before presenting or
+applying any fixes, in all modes.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" finish --run-id <id> --pr <n> --head-sha <full-reviewed-sha> --record-only
+```
+
+Omit `--pr` under `--local`. The call checks the current PR head and rebuilds
+all three recorder inputs from saved decisions before accessing the ledger.
+Use the path as rendered in SKILL.md. Run unsandboxed when the sandbox
+blocks the ledger write or the PR head read.
+
+Report `ledger ✅` with the `RECORDED:` receipt (including a duplicate
+receipt on retry). On failure, report `ledger ❌` and the error. Preserve
+the saved decisions and retry the same command after fixing any missing or
+invalid inputs. The recorder deduplicates by host and run ID. The generated
+files can survive a failed invocation, so use a fresh successful receipt
+before proceeding to the PR stamp. Exit 3 with `LEDGER: failed after input
+preflight` means only the ledger step failed. At step 8, still run the early
+stamp and coverage status after that outcome. Other nonzero exits mean the
+inputs or PR head failed preflight. In the default disposition, replace an
+outstanding pending status with failure on the reviewed SHA in that case.
 
 Copying rows to other machines is a separate flush, never part of the review:
 [`scripts/co-review-ledger-sync.py`](../../../scripts/co-review-ledger-sync.py),
