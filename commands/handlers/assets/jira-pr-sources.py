@@ -63,7 +63,8 @@ PR_OPENED = re.compile(r"^\s*PR opened:\s*(\S+)")
 # (observed 2026-11-08), so a backslash before either backtick is optional too.
 # A stacked claim puts a comma straight after a bare branch ("branch task/<KEY>,
 # stacked on ..."); git allows commas in a name, so extract() strips a trailing
-# `,` or `.` rather than the regex refusing them.
+# `,` or `.` rather than the regex refusing them. A branch whose real name ends
+# in `,` loses it; no claim template writes one. Git refuses a trailing `.`.
 CLAIMED_BRANCH = re.compile(
     r"^\s*Claimed by /[\w:-]+\.\s+Working on branch\s+\\?`?([^`\s;\\]+)"
 )

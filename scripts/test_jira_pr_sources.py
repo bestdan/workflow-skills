@@ -135,6 +135,14 @@ class TestExtract(unittest.TestCase):
         )["comments"]
         self.assertEqual(sources.extract(comments), ([], "task/PROJ-80"))
 
+    def test_a_period_after_a_bare_branch_is_dropped(self):
+        """Git refuses a trailing `.`, so one after a bare branch is prose."""
+        comments = acli_comments(
+            "Claimed by /deliver-task. Working on branch task/PROJ-80. "
+            "PR link will follow."
+        )["comments"]
+        self.assertEqual(sources.extract(comments), ([], "task/PROJ-80"))
+
     def test_markdown_escapes_inside_the_branch_are_undone(self):
         """`task/MY_PROJ-12` must not be cut at an escaped underscore."""
         comments = acli_comments(
