@@ -1862,7 +1862,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         metavar="COMMAND",
         help="codex only: a system-layer hook command, checked by the operator "
         "to only record activity, allowed to run in the arms on a host that "
-        "forces hooks on (repeatable)",
+        "forces hooks on; matched by exact command string (repeatable)",
     )
     ap.add_argument("--internal-run-pair", type=Path, help=argparse.SUPPRESS)
     managed_forced = False
@@ -1886,15 +1886,30 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.allow_managed_hook and args.reviewer != "codex":
             raise UsageError("--allow-managed-hook applies to codex only")
         if args.reviewer == "codex":
-            managed_forced = trial.codex_managed_hooks()["forced_on"]
+            mdm = trial.codex_mdm_forced()
+            if mdm:
+                raise SetupError(
+                    "macOS MDM forces codex config on this host, which the "
+                    "trial does not read, so no allow-list can open it: "
+                    + "; ".join(mdm)
+                )
+            managed = trial.codex_managed_hooks()
+            managed_forced = managed["forced_on"]
             blockers = trial.managed_hooks_blockers(args.allow_managed_hook)
+            if managed_forced:
+                blockers += [
+                    f"allow-listed but not a system hook: {c}"
+                    for c in sorted(set(args.allow_managed_hook))
+                    if c not in managed["commands"]
+                ]
             if blockers:
                 raise SetupError(
                     f"codex's system layer ({trial.codex_system_dir()}) forces "
-                    "hooks on, so they run in every arm. Each system hook must "
-                    "be a command hook allow-listed with --allow-managed-hook "
-                    "'<command>' once you have checked it only records "
-                    "activity: " + "; ".join(blockers)
+                    "hooks on, or may, so they run in every arm. Each system "
+                    "hook must be a command hook allow-listed with "
+                    "--allow-managed-hook '<command>' once you have checked it "
+                    "only records activity, and each entry must name one: "
+                    + "; ".join(blockers)
                 )
             if managed_forced:
                 allowed = list(args.allow_managed_hook)
@@ -1946,8 +1961,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             shutil.rmtree(tmp, ignore_errors=True)
     if args.allow_managed_hook and not managed_forced:
         notes.append(
-            "--allow-managed-hook ignored: codex's system layer does not force "
-            "hooks on, so the arms' hooks = false keeps every hook off"
+            "--allow-managed-hook ignored and not recorded: codex's system "
+            "layer does not force hooks on, so the arms' hooks = false keeps "
+            "every hook off; if it later does, the gate closes until this "
+            "verification is re-run with --allow-managed-hook"
         )
     done = finalize(
         args.reviewer,

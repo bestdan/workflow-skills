@@ -12,11 +12,13 @@ import contextlib
 import copy
 import errno
 import fcntl
+import getpass
 import hashlib
 import importlib.util
 import io
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -33,6 +35,8 @@ SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v1.json"
 # does not close the gate these tests expect open.
 _NO_CODEX_SYSTEM = tempfile.TemporaryDirectory()
 os.environ["CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR"] = _NO_CODEX_SYSTEM.name
+_NO_MANAGED_PREFS = tempfile.TemporaryDirectory()
+os.environ["CO_REVIEW_TRIAL_MANAGED_PREFS_DIR"] = _NO_MANAGED_PREFS.name
 
 _spec = importlib.util.spec_from_file_location("co_review_trial", SCRIPT)
 assert _spec is not None and _spec.loader is not None, f"cannot load {SCRIPT}"
@@ -327,8 +331,14 @@ class ManagedHookGateTests(TrialCase):
         super().setUp()
         self.system = self.tmp / "codex-system"
         self.system.mkdir()
+        self.prefs = self.tmp / "managed-prefs"
+        (self.prefs / getpass.getuser()).mkdir(parents=True)
         patch = mock.patch.dict(
-            os.environ, {"CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR": str(self.system)}
+            os.environ,
+            {
+                "CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR": str(self.system),
+                "CO_REVIEW_TRIAL_MANAGED_PREFS_DIR": str(self.prefs),
+            },
         )
         patch.start()
         self.addCleanup(patch.stop)
@@ -384,6 +394,61 @@ class ManagedHookGateTests(TrialCase):
                     (self.system / f).unlink(missing_ok=True)
                 self.hooks(AIWATCH)
                 change()
+                self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_forced_on_closes_on_a_record_verified_with_hooks_off(self):
+        self.force_on()  # no system hooks at all
+        self.assertEqual(self.missing(), ["cli_verification"])
+        self.allow()  # an empty list: a managed-forced verification ran
+        self.assertEqual(self.missing(), [])
+
+    def test_an_unreadable_managed_file_closes_even_when_not_forced(self):
+        self.allow(AIWATCH)
+        for name in ("managed_config.toml", "requirements.toml"):
+            with self.subTest(name):
+                for f in ("managed_config.toml", "requirements.toml"):
+                    (self.system / f).unlink(missing_ok=True)
+                for bad in ("tru", '"true"', "1"):
+                    (self.system / name).write_text(f"[features]\nhooks = {bad}\n")
+                    self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_mdm_forced_codex_config_closes_the_gate(self):
+        self.allow(AIWATCH)
+        for where in (self.prefs, self.prefs / getpass.getuser()):
+            for key in ("config_toml_base64", "requirements_toml_base64"):
+                with self.subTest(where=where, key=key):
+                    plist = where / "com.openai.codex.plist"
+                    plist.write_bytes(plistlib.dumps({"other": 1}))
+                    self.assertEqual(self.missing(), [])
+                    plist.write_bytes(plistlib.dumps({key: "W2ZlYXR1cmVzXQ=="}))
+                    self.assertEqual(self.missing(), ["cli_verification"])
+                    plist.write_bytes(b"not a plist")
+                    self.assertEqual(self.missing(), ["cli_verification"])
+                    plist.unlink()
+
+    def test_hooks_json_without_a_hooks_key_holds_no_hooks(self):
+        self.force_on()
+        self.allow()
+        (self.system / "hooks.json").write_text("{}")
+        self.assertEqual(self.missing(), [])
+        (self.system / "hooks.json").write_text("[]")
+        self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_other_system_files_that_add_or_hide_hooks_close_the_gate(self):
+        self.allow(AIWATCH)
+        for name, text in (
+            (
+                "managed_config.toml",
+                "[features]\nhooks = true\n\n[[hooks.Stop]]\nhooks = [{type = "
+                '"command", command = "inject-context"}]\n',
+            ),
+            ("config.toml", "[hooks\n"),
+        ):
+            with self.subTest(name):
+                for f in ("managed_config.toml", "config.toml"):
+                    (self.system / f).unlink(missing_ok=True)
+                self.force_on()
+                (self.system / name).write_text(text)
                 self.assertEqual(self.missing(), ["cli_verification"])
 
 

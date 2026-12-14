@@ -531,10 +531,12 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import getpass
 import hashlib
 import importlib.util
 import json
 import os
+import plistlib
 import re
 import secrets
 import socket
@@ -926,6 +928,41 @@ def codex_system_dir() -> Path:
     return Path(os.environ.get("CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR") or "/etc/codex")
 
 
+MDM_KEYS = ("config_toml_base64", "requirements_toml_base64")
+
+
+def codex_mdm_forced() -> List[str]:
+    """codex config that macOS MDM forces on this host, which the gate does
+    not decode, so each is a blocker. codex reads `config_toml_base64` and
+    `requirements_toml_base64` from the `com.openai.codex` domain only when
+    MDM forces them, and forced preferences live under /Library/Managed
+    Preferences (the device's, then the user's). An unreadable profile
+    blocks too. Cloud-managed requirements are not checked here.
+    CO_REVIEW_TRIAL_MANAGED_PREFS_DIR moves the root for tests."""
+    root = Path(
+        os.environ.get("CO_REVIEW_TRIAL_MANAGED_PREFS_DIR")
+        or "/Library/Managed Preferences"
+    )
+    out: List[str] = []
+    for path in (
+        root / "com.openai.codex.plist",
+        root / getpass.getuser() / "com.openai.codex.plist",
+    ):
+        if not path.exists():
+            continue
+        try:
+            with path.open("rb") as fh:
+                prefs = plistlib.load(fh)
+        except (OSError, plistlib.InvalidFileException, ValueError) as exc:
+            out.append(f"unreadable: {path}: {exc}")
+            continue
+        if not isinstance(prefs, dict):
+            out.append(f"unreadable: {path}: not a dictionary")
+            continue
+        out += [f"MDM forces codex {k}: {path}" for k in MDM_KEYS if k in prefs]
+    return out
+
+
 def _hook_handlers(doc: Any) -> List[Dict[str, Any]]:
     """Every handler in a hooks table, `{Event: [{matcher?, hooks: [...]}]}`.
     Raises ValueError on a shape codex would not load, so a reader that
@@ -957,11 +994,15 @@ def codex_managed_hooks() -> Dict[str, Any]:
     false`. `commands`: every system-layer command hook (hooks.json and the
     inline `[hooks]` of the system TOML files), sorted and unique. `other`:
     handlers that are not command hooks, which no allow-list entry can name.
-    `unreadable`: system files that exist but could not be read or parsed."""
+    `unreadable`: system files that exist but could not be read or parsed.
+    `managed_unreadable`: the subset of those that could force hooks on, so
+    whether hooks are forced is unknown. The system config.toml cannot force
+    them: the trial home's user-layer `hooks = false` outranks it."""
     root = codex_system_dir()
     forced = False
     handlers: List[Dict[str, Any]] = []
     unreadable: List[str] = []
+    managed_unreadable: List[str] = []
     try:
         import tomllib  # type: ignore[import-not-found]
     except ImportError:
@@ -974,17 +1015,25 @@ def codex_managed_hooks() -> Dict[str, Any]:
             if tomllib is None:
                 raise ValueError("tomllib unavailable (Python 3.11+ needed)")
             cfg = tomllib.loads(path.read_text(encoding="utf-8"))
-            if name in MANAGED_TOML and get(cfg, "features", "hooks") is True:
+            pin = get(cfg, "features", "hooks")
+            if name in MANAGED_TOML and pin is not None and not isinstance(pin, bool):
+                raise ValueError("features.hooks is not a boolean")
+            if name in MANAGED_TOML and pin is True:
                 forced = True
             if "hooks" in cfg:
                 handlers += _hook_handlers(cfg["hooks"])
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             unreadable.append(f"{path}: {exc}")
+            if name in MANAGED_TOML:
+                managed_unreadable.append(f"{path}: {exc}")
     path = root / "hooks.json"
     if path.exists():
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
-            handlers += _hook_handlers(get(doc, "hooks"))
+            if not isinstance(doc, dict):
+                raise ValueError("hooks.json is not an object")
+            # codex defaults an absent `hooks` key to no hooks.
+            handlers += _hook_handlers(doc.get("hooks", {}))
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             unreadable.append(f"{path}: {exc}")
     commands = sorted(
@@ -1004,18 +1053,34 @@ def codex_managed_hooks() -> Dict[str, Any]:
         "commands": commands,
         "other": other,
         "unreadable": unreadable,
+        "managed_unreadable": managed_unreadable,
     }
 
 
 def managed_hooks_blockers(allowed: Any) -> List[str]:
     """Why codex's system hooks keep the trial closed on this host, given the
-    operator's allow-list (a list of command strings); empty when they do
-    not. Hooks that are not forced on never run in an arm, whose home sets
-    `hooks = false`, so they need no allow-list."""
+    operator's allow-list (a list of command strings, matched exactly); empty
+    when they do not. Hooks that are not forced on never run in an arm, whose
+    home sets `hooks = false`, so they need no allow-list. A managed file
+    that cannot be read leaves that unknown, so it blocks either way.
+    `allowed` that is not a list means no verification ran with hooks
+    forced on, which is the only run that shows codex skipping the arms'
+    untrusted hooks, so a forced host blocks on that too. Config that MDM
+    forces on codex is not decoded, so it blocks either way."""
+    mdm = codex_mdm_forced()
+    if mdm:
+        return mdm
     m = codex_managed_hooks()
+    if m["managed_unreadable"]:
+        return [f"unreadable: {u}" for u in m["managed_unreadable"]]
     if not m["forced_on"]:
         return []
-    ok = set(allowed) if isinstance(allowed, list) else set()
+    if not isinstance(allowed, list):
+        return [
+            "hooks are forced on but the verification ran without them; "
+            "re-run co-review-trial-verify.py --reviewer codex"
+        ]
+    ok = set(allowed)
     return (
         [f"unreadable: {u}" for u in m["unreadable"]]
         + [f"not a command hook: {o}" for o in m["other"]]

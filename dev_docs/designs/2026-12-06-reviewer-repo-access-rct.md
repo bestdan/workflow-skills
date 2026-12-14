@@ -112,7 +112,12 @@ activity and returns nothing the model reads. Other hooks stay out because
 the arm's home and cwd hold none and trust none, and codex skips an
 untrusted hook. `co-review-trial-verify.py --allow-managed-hook` records the
 list. The gate re-reads the system layer at each launch and closes when a
-system hook is not on it. Both arms run the same hooks, but tool-use hooks
+system hook is not on it, or when a managed file there cannot be read. It
+reads only the files in `/etc/codex`. A host where macOS MDM forces codex
+config (`config_toml_base64` or `requirements_toml_base64` in the
+`com.openai.codex` domain) stays closed, because the gate does not decode it.
+Cloud-managed requirements, which can also supply hooks, are not checked, so
+a host that receives them is out of scope. Both arms run the same hooks, but tool-use hooks
 fire only where tools are called, which is the treatment arm, so a recorder
 adds a little latency there. A pair does not record which host ran it with
 system hooks on, so analysis cannot yet separate those pairs.

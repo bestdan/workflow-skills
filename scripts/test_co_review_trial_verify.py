@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import plistlib
 import sys
 import tempfile
 import textwrap
@@ -28,6 +29,8 @@ SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v1.json"
 # does not change what these tests see; ManagedHooks writes its own.
 _NO_CODEX_SYSTEM = tempfile.TemporaryDirectory()
 os.environ["CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR"] = _NO_CODEX_SYSTEM.name
+_NO_MANAGED_PREFS = tempfile.TemporaryDirectory()
+os.environ["CO_REVIEW_TRIAL_MANAGED_PREFS_DIR"] = _NO_MANAGED_PREFS.name
 
 
 def load(name, path):
@@ -912,6 +915,41 @@ class EndToEnd(unittest.TestCase):
         )
         rec = json.loads((self.vdir / "codex.json").read_text())
         self.assertEqual(rec["allowed_managed_hooks"], ["rec"])
+
+    def test_forced_hooks_refuse_an_allow_list_entry_that_names_no_hook(self):
+        self.force_managed_hooks()
+        out = io.StringIO()
+        codex = self.fake("codex", FAKE_CODEX)
+        with contextlib.redirect_stdout(out):
+            code = verify.main(
+                [
+                    "--reviewer",
+                    "codex",
+                    "--codex",
+                    codex,
+                    "--allow-managed-hook",
+                    "rec",
+                    "--allow-managed-hook",
+                    "typo",
+                ]
+            )
+        lines = out.getvalue().splitlines()
+        self.assertEqual(code, 2)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("not a system hook: typo", json.loads(lines[0])["error"])
+
+    def test_mdm_forced_codex_config_refuses_verification(self):
+        prefs = Path(tempfile.mkdtemp(dir=self.tmp))
+        (prefs / "com.openai.codex.plist").write_bytes(
+            plistlib.dumps({"config_toml_base64": "W2ZlYXR1cmVzXQ=="})
+        )
+        out = io.StringIO()
+        codex = self.fake("codex", FAKE_CODEX)
+        env = {"CO_REVIEW_TRIAL_MANAGED_PREFS_DIR": str(prefs)}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+            code = verify.main(["--reviewer", "codex", "--codex", codex])
+        self.assertEqual(code, 2)
+        self.assertIn("MDM forces codex", out.getvalue())
 
     def test_forced_hooks_fail_when_untrusted_hooks_run(self):
         self.force_managed_hooks()
