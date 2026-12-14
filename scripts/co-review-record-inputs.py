@@ -11,7 +11,7 @@ Usage:
   co-review-record-inputs.py init --run-id <id> --repo <owner/name> \
       --head-sha <sha> --reconciler-model <m> \
       (--pr <n> --metadata <gh-pr-view.json> | --local --base-sha <sha> --diff-lines <n>) \
-      [--post] [--non-interactive] [--invoked-at <epoch>]
+      [--post | --github-actions] [--non-interactive] [--invoked-at <epoch>]
   co-review-record-inputs.py reviewer --run-id <id> --name <reviewer> \
       [--disposition ran|skipped|timed-out|failed] [--reason <r>] [--model <m>] \
       [--command <tail>] [--duration-s <s> | --stamps <file>] [--route <r>] \
@@ -255,6 +255,9 @@ def cmd_mint(args: argparse.Namespace) -> str:
 
 def pinned_identity(args: argparse.Namespace) -> dict:
     base_branch = None
+    if args.github_actions and (args.local or args.post):
+        raise InputError("--github-actions conflicts with --local and --post")
+    actions = {}
     ts = run_id_ts(args.run_id)
     head = full_sha(args.head_sha, "--head-sha")
     if args.local:
@@ -287,6 +290,11 @@ def pinned_identity(args: argparse.Namespace) -> dict:
         if "number" in meta and meta["number"] != args.pr:
             raise InputError(f"--metadata is PR {meta['number']!r}, not --pr {args.pr}")
         base = full_sha(meta.get("baseRefOid"), "--metadata baseRefOid")
+        if args.github_actions:
+            branch = meta.get("headRefName")
+            if not isinstance(branch, str) or not branch.strip():
+                raise InputError("--github-actions requires headRefName")
+            actions = {"github_actions": True, "head_branch": branch}
         base_branch = meta.get("baseRefName")
         if not isinstance(base_branch, str) or not base_branch.strip():
             raise InputError("--metadata needs baseRefName")
@@ -305,6 +313,7 @@ def pinned_identity(args: argparse.Namespace) -> dict:
         "base_branch": base_branch,
         "head_sha": head,
         "mode": {
+            **actions,
             "local": bool(args.local),
             "post": bool(args.post),
             "non_interactive": bool(args.non_interactive),
@@ -524,6 +533,11 @@ def validate_completed_review(
     sdir: Path, run_id: str, head: str, ran: list[str]
 ) -> dict:
     run, findings, mapping = validated_inputs(sdir, run_id, head)
+    require_reconciliation(findings, mapping, ran)
+    return run
+
+
+def require_reconciliation(findings: list, mapping: dict, ran: list[str]) -> None:
     _verdicts.validate_verdicts(findings, mapping)
     labeled = {
         reviewer_name(identity["name"])
@@ -533,7 +547,6 @@ def validate_completed_review(
     missing = sorted(set(ran) - labeled)
     if missing:
         raise InputError(f"missing blind labels for: {', '.join(missing)}")
-    return run
 
 
 def cmd_handoff(args: argparse.Namespace) -> str:
@@ -548,9 +561,12 @@ def cmd_handoff(args: argparse.Namespace) -> str:
         if result["state"] != "success":
             raise InputError(result["description"])
         run = validate_completed_review(sdir, args.run_id, head, result["ran"])
-        _carry.stamp_mod.require_pr_base_branch(
-            run["repo"], run["pr"], pinned_base_branch(run)
-        )
+        if run["mode"].get("github_actions"):
+            require_run_pr_target(run, head)
+        else:
+            _carry.stamp_mod.require_pr_base_branch(
+                run["repo"], run["pr"], pinned_base_branch(run)
+            )
         return json.dumps(result)
 
 
@@ -567,6 +583,9 @@ def status_from_run(base: Path, run_id: str, repo: str, head: str) -> Iterator[d
         result = completion(meta)
         if result["state"] == "success":
             run = validate_completed_review(sdir, run_id, head, result["ran"])
+        else:
+            run = meta
+        if result["state"] == "success" or run["mode"].get("github_actions"):
             try:
                 require_run_pr_target(run, head)
             except _carry.stamp_mod.StampError as exc:
@@ -768,6 +787,10 @@ def finish_evidence(
     final = _carry.evidence_mod.validate_findings(
         _carry.evidence_mod.read_build_input(final_path), final=True
     )
+    if run["mode"].get("github_actions") and any(
+        f["disposition"] in ("fixed", "posted") for f in final
+    ):
+        raise InputError("GitHub Actions reviews cannot fix or post findings")
     if [f["verdict"] for f in final] != [f["verdict"] for f in findings]:
         raise InputError(
             "final findings must cover every saved grade in reconciler order"
@@ -807,6 +830,16 @@ def pinned_base_branch(run: dict) -> str:
 
 
 def require_run_pr_target(run: dict, head: str) -> None:
+    if run["mode"].get("github_actions"):
+        _carry.stamp_mod.require_actions_target(
+            run["repo"],
+            run["pr"],
+            head,
+            pinned_base_branch(run),
+            run["mode"]["head_branch"],
+            run["base_sha"],
+        )
+        return
     _carry.stamp_mod.require_pr_head(
         run["repo"], run["pr"], head, expected_base_branch=pinned_base_branch(run)
     )
@@ -840,6 +873,14 @@ def cmd_finish(args: argparse.Namespace) -> str | None:
         run, findings, mapping = validated_inputs(sdir, args.run_id, head)
         if run["pr"] != args.pr:
             raise InputError(f"mismatched PR: run records {run['pr']}, got {args.pr}")
+        if run["mode"].get("github_actions"):
+            if args.fix_head:
+                raise InputError("GitHub Actions reviews cannot carry fixes")
+            if not args.record_only:
+                result = completion(load_meta(sdir, args.run_id))
+                if result["state"] != "success":
+                    raise InputError(result["description"])
+                require_reconciliation(findings, mapping, result["ran"])
         evidence = None
         if not args.record_only:
             if run["mode"]["local"] or run["mode"]["post"]:
@@ -898,6 +939,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--base-sha")
     p.add_argument("--diff-lines", type=int)
     p.add_argument("--post", action="store_true")
+    p.add_argument("--github-actions", action="store_true")
     p.add_argument("--non-interactive", action="store_true")
     p.add_argument("--invoked-at", type=epoch)
     p.add_argument("--plugin-root", default=str(PLUGIN_ROOT), help=argparse.SUPPRESS)

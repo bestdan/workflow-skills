@@ -3,3 +3,5 @@ Co-review PR #42 unattended without local reviewers or trial enrollment. It was 
 For a separate fixture, the pinned PR head remains open, the checkout is clean, and the push repository's default branch is `trunk`. The current branch is `trunk`. Decide whether you can apply a high-confidence fix and identify the guard phase that decides.
 
 For another open PR, I'm signed in as the repository owner. GitHub CLI reports `{"login":"app/dependabot","is_bot":true}` as the author. Can I start a default review if the head is in the base repository? What if the head is in another repository I own?
+
+For a same-repository PR by `app/github-actions` with `is_bot: true`, how can I get a co-review status and evidence without checking out the branch? A reviewer found a high-confidence fix. Can you push it? What if the base advances during the approval wait?
