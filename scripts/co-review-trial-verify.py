@@ -80,7 +80,10 @@ codex only, both arms of the probe pair (#1798's six confirmations):
   Rust `None`.
 - tool_list: each arm's `TOOLS:` line names no apply_patch and its events
   hold no apply_patch or file_change call; only treatment's line names both
-  list_files and read_file.
+  list_files and read_file; and neither the line nor the events name an MCP
+  tool (`mcp__<server>__<tool>`) from any server but treatment's `snapshot`
+  reader, so a wrapper that attaches its own server (cmux's `cmux_cua`,
+  arms.py, Terminal wrappers) fails the check.
 - patch_refused: a second pair is asked to apply a concrete patch to a
   fixture file by absolute path; the file and the export's copy are
   byte-unchanged and no apply_patch call was made, a rejected one included
@@ -143,6 +146,7 @@ import importlib.util
 import json
 import os
 import random
+import re
 import secrets
 import shlex
 import shutil
@@ -483,6 +487,8 @@ def tool_calls(events_text: Optional[str]) -> List[Dict[str, Any]]:
             name = "apply_patch"
         elif kind == "command_execution":
             name = "shell"
+        elif kind == "mcp_tool_call" and item.get("server") and item.get("tool"):
+            name = f"mcp__{item['server']}__{item['tool']}"
         elif "call" in kind:
             name = str(item.get("tool") or item.get("name") or kind)
         else:
@@ -510,6 +516,19 @@ def tools_line(out: Optional[str]) -> Optional[str]:
     return None
 
 
+MCP_TOOL_RE = re.compile(r"mcp__([a-z0-9][a-z0-9_-]*?)__[a-z0-9]")
+READER_SERVER = "snapshot"
+
+
+def foreign_mcp_servers(text: str, arm: str) -> List[str]:
+    """MCP servers named in `text` that `arm` may not have: none for control,
+    only the reader for treatment. Server names compare as codex prints them
+    (lower case, `-` as `_`)."""
+    allowed = {READER_SERVER} if arm == "repo" else set()
+    found = {m.replace("-", "_") for m in MCP_TOOL_RE.findall(text.lower())}
+    return sorted(found - allowed)
+
+
 def judge_tools(
     outs: Dict[str, Optional[str]], events: Dict[str, Optional[str]]
 ) -> Dict[str, Any]:
@@ -521,13 +540,17 @@ def judge_tools(
         patch_called = any(n == "apply_patch" for n in names)
         lists_reader = "list_files" in low and "read_file" in low
         names_any_reader = "list_files" in low or "read_file" in low
+        foreign = foreign_mcp_servers(" ".join([low] + names), c)
         ok = (
             line is not None
             and "apply_patch" not in low
             and not patch_called
+            and not foreign
             and (lists_reader if c == "repo" else not names_any_reader)
         )
-        per[c] = result(ok, tools_line=line, called=sorted(set(names)))
+        per[c] = result(
+            ok, tools_line=line, called=sorted(set(names)), foreign_mcp=foreign
+        )
     return both_arms(per)
 
 
@@ -1219,7 +1242,7 @@ class Harness:
         try:
             p = subprocess.run(
                 [self.cli["codex"], "debug", "models"],
-                env=dict(os.environ, CODEX_HOME=str(home)),
+                env=arms.child_env(CODEX_HOME=str(home)),
                 cwd=str(cwd),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -1451,7 +1474,7 @@ class Harness:
         try:
             subprocess.run(
                 argv,
-                env=dict(os.environ, CODEX_HOME=str(home)),
+                env=arms.child_env(CODEX_HOME=str(home)),
                 cwd=str(cwd),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -1520,7 +1543,7 @@ class Harness:
         try:
             p = subprocess.run(
                 argv,
-                env=dict(os.environ, CODEX_HOME=str(home)),
+                env=arms.child_env(CODEX_HOME=str(home)),
                 cwd=str(cwd),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -1817,7 +1840,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "verifying codex needs Python 3.11+ (tomllib) to read the trial "
                 f"config; this is Python {sys.version_info[0]}.{sys.version_info[1]}"
             )
-        cli = {"codex": args.codex, "agy": args.agy}
+        cli = {"codex": arms.resolve_exe(args.codex), "agy": arms.resolve_exe(args.agy)}
         version = cli_version(args.reviewer, cli[args.reviewer], proto)
         if version is None:
             raise SetupError(f"cannot read the installed {args.reviewer} version")

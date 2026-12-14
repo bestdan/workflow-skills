@@ -308,6 +308,7 @@ class CodexSpecs(ArmCase):
         renv = {k: self.normal(v, ctxs["repo"]) for k, v in r.env.items()}
         self.assertEqual(denv, renv)
         self.assertEqual(denv["CODEX_HOME"], "<WS>/codex-home")
+        self.assertEqual(denv["CMUX_COMPUTER_USE_MCP_DISABLED"], "1")
         # The input: control byte for byte, treatment the patched rubric.
         self.assertEqual(d.stdin.read_bytes(), self.review_input)
         self.assertEqual(
@@ -407,8 +408,8 @@ class AgySpecs(ArmCase):
             "<INPUT>", "<WS>/input/input"
         ).replace("<EXPORT>", "<EXPORT>")
         self.assertEqual(rn, expected)
-        self.assertIsNone(d.env)
-        self.assertIsNone(r.env)
+        self.assertEqual(d.env, r.env)
+        self.assertEqual(d.env["CMUX_COMPUTER_USE_MCP_DISABLED"], "1")
         self.assertIsNone(d.stdin)
         self.assertEqual(self.normal(d.cwd, ctxs["diff"]), "<WS>/cwd")
         self.assertEqual(self.normal(r.cwd, ctxs["repo"]), "<WS>/cwd")
@@ -448,6 +449,23 @@ class AgySpecs(ArmCase):
         ctx.review_input = b""
         with self.assertRaises(launcher.SetupError):
             self.builders["agy"]["diff"](ctx)
+
+
+class ResolveExe(unittest.TestCase):
+    def test_skips_a_terminal_shim_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shim = Path(tmp) / "cmux-cli-shims" / "ID"
+            real = Path(tmp) / "bin"
+            for d in (shim, real):
+                d.mkdir(parents=True)
+                exe = d / "codex"
+                exe.write_text("#!/bin/sh\n")
+                exe.chmod(0o755)
+            path = os.pathsep.join([str(shim), str(real)])
+            self.assertEqual(arms.resolve_exe("codex", path), str(real / "codex"))
+            # Only the shim on PATH: the name comes back unchanged.
+            self.assertEqual(arms.resolve_exe("codex", str(shim)), "codex")
+            self.assertEqual(arms.resolve_exe("/x/codex", path), "/x/codex")
 
 
 class Usage(unittest.TestCase):

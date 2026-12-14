@@ -277,7 +277,7 @@
     "scripts/co-review-trial.py": "de8255f4a34b51e42f3b022e4e876484124c7c91674d9dc2d94debe1b5c42d31",
     "scripts/co-review-trial/accounting.py": "aabb8a012daa6a3d1eeb821bba3258ff10254494f9be238c99afa4dfb5399fe8",
     "scripts/co-review-trial/analysis.py": "ec99bcec776344d945ac2e9e02a8a7a1ac07a12db70a8df634068a7988ab76e4",
-    "scripts/co-review-trial/arms.py": "e766ddeffdf3d70002120c2e091f2464876a356fab3c4980728c4086fd9d63b8",
+    "scripts/co-review-trial/arms.py": "bee0206d1cd763a7181de81e72a2818672a95ad2357f3c36c2ce10ac45bef737",
     "scripts/co-review-trial/costs.py": "8a608956b2a13f9bd2a10119b904921daf47e65602dfa49938458a1302ca87ab",
     "scripts/co-review-trial/descriptive.py": "10888ed51654f7356adcc75ae2bb8976cb40bdfcdd2512df38fe28b74e3b72c1",
     "scripts/co-review-trial/driver.py": "6227abc9c1ad07bda701f252b29234461cb029360f5b9d238af62afd02a3247d",
@@ -301,6 +301,6 @@
     "skills/co-review/review_prompt.md": "196f8fdf5b176c0b21f146c062792ed2f17615933a63a7e578d84c731b1f2032",
     "skills/co-review/reviewers/agy.md": "594f62cb53f725d60a88d40eca7d6c5d23aef5f73d47f9ea5fa1dcf2dbe6d91f",
     "skills/co-review/reviewers/codex.md": "f15463982d1c901f0657a4d5438c8d0a4c1765ef9aab8fa20dd9abbc7f89a603",
-    "scripts/co-review-trial-verify.py": "857a11b47d957bdb9058b647adcceee51d799eb54a20a2e060132f5a4dde42a0"
+    "scripts/co-review-trial-verify.py": "63d0c83e1aa2445f5b02de178a2c852e7106ddbb17ae5b7a1263e53bb7f8fe9e"
   }
 }

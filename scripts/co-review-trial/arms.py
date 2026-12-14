@@ -56,6 +56,17 @@ fresh conversation is the only lever here; the trial's verification harness
 (#1767, check 6) is what shows a planted memory does not reach either arm.
 The findings are the JSON result's `response`.
 
+## Terminal wrappers
+
+A terminal can put its own `codex` ahead of the real one on PATH. cmux does:
+its per-terminal shim (`.../cmux-cli-shims/<id>/codex`) execs a wrapper that
+appends `-c mcp_servers.cmux-cua.*` to every command, which gives an arm with
+MCP enabled cmux's computer-use tools. resolve_exe() skips those shim
+directories, so each arm runs the CLI binary itself, and CHILD_ENV carries
+cmux's documented opt-out, `CMUX_COMPUTER_USE_MCP_DISABLED=1`, for a wrapper
+reached any other way. The verification harness's `tool_list` check fails
+any MCP tool other than the reader's, whatever put it there.
+
 ## Token usage
 
 codex_usage() and agy_usage() turn each CLI's stdout into a usage record
@@ -75,6 +86,27 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 READER = Path(__file__).resolve().parents[1] / "co-review-snapshot-reader.py"
+
+SHIM_DIR_MARKER = "cmux-cli-shims"
+CHILD_ENV = {"CMUX_COMPUTER_USE_MCP_DISABLED": "1"}
+
+
+def resolve_exe(name: str, path: Optional[str] = None) -> str:
+    """The absolute path of `name` on PATH, skipping terminal shim
+    directories (Terminal wrappers, above). A name holding a slash is used
+    as given; a name found nowhere is returned unchanged, so the spawn
+    fails the way it would have."""
+    if os.sep in name:
+        return name
+    dirs = (os.environ.get("PATH", "") if path is None else path).split(os.pathsep)
+    kept = os.pathsep.join(d for d in dirs if d and SHIM_DIR_MARKER not in d)
+    return shutil.which(name, path=kept) or name
+
+
+def child_env(**extra: str) -> Dict[str, str]:
+    return dict(os.environ, **CHILD_ENV, **extra)
+
+
 RUBRIC = Path("skills") / "co-review" / "review_prompt.md"
 
 CONTROL_CLAUSE = (
@@ -347,9 +379,10 @@ def arm_builders(
             if arm == "repo" and ctx.export_path is None:
                 raise SetupError("the repo child has no export")
             model = _model(protocol, "codex")
+            exe = resolve_exe(codex)
             scratch = _private_dir(ws / "catalog-home")
             try:
-                catalog = rd.bundled_catalog(str(scratch), codex)
+                catalog = rd.bundled_catalog(str(scratch), exe)
             except Exception as exc:
                 raise fail("codex catalog", exc)
             finally:
@@ -386,13 +419,13 @@ def arm_builders(
                     _DISPATCH.codex_argv(
                         model,
                         pointer,
-                        exe=codex,
+                        exe=exe,
                         trial=TRIAL_CODEX_FLAGS,
                         output=[("--json", False), ("-o", False), (str(last), False)],
                     )
                 ),
                 cwd=cwd,
-                env=dict(os.environ, CODEX_HOME=str(home)),
+                env=child_env(CODEX_HOME=str(home)),
                 stdin=stdin,
                 collect=collect,
                 cleanup=cleanup,
@@ -407,8 +440,9 @@ def arm_builders(
             if arm == "repo" and ctx.export_path is None:
                 raise SetupError("the repo child has no export")
             model = _model(protocol, "agy")
+            exe = resolve_exe(agy)
             try:
-                check_agy_pin(model, agy)
+                check_agy_pin(model, exe)
             except agy_roster.RosterError as exc:
                 raise SetupError(str(exc)) from exc
             path = _write_input(ctx, data)
@@ -422,7 +456,7 @@ def arm_builders(
                 )
             argv = tokens(
                 _DISPATCH.agy_argv(
-                    dirs, pointer, model, exe=agy, output=TRIAL_AGY_OUTPUT
+                    dirs, pointer, model, exe=exe, output=TRIAL_AGY_OUTPUT
                 )
             )
 
@@ -439,7 +473,9 @@ def arm_builders(
                     out=out, usage=agy_usage(raw, exit_code, launcher)
                 )
 
-            return launcher.ChildSpec(argv=argv, cwd=cwd, collect=collect)
+            return launcher.ChildSpec(
+                argv=argv, cwd=cwd, env=child_env(), collect=collect
+            )
 
         return build
 
