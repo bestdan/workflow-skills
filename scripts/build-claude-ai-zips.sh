@@ -132,7 +132,7 @@ bundle_co_review() {
   local dest
   dest="$(stage_skill co-review)"
   mkdir -p "$dest/scripts"
-  cp scripts/tree-drift-guard.sh "$dest/scripts/"
+  cp scripts/tree-drift-guard.sh scripts/co_review_verdicts.py "$dest/scripts/"
   zip_skill co-review
 }
 

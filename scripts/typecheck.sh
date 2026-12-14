@@ -137,6 +137,7 @@ CONSUMER_FILES=(
   scripts/agy_roster.py
   scripts/coreview-reviewer-gate.py
   scripts/co-review-record.py
+  scripts/co_review_verdicts.py
   scripts/co-review-record-inputs.py
   scripts/co-review-names.py
   scripts/co-review-stamp.py

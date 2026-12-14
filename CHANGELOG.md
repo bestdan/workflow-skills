@@ -4,6 +4,18 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.297.4] - 2026-12-14
+
+### Fixes
+
+- require evidence for high verdicts [#1273] (#1974) (91e26459)
+
+## [2.297.3] - 2026-12-14
+
+### Fixes
+
+- report unservable Codex model pins [#495] (#1975) (1b6b7aa6)
+
 ## [2.297.2] - 2026-12-14
 
 ### Fixes

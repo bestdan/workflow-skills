@@ -159,6 +159,7 @@
     "scripts/co-review-trial/store.py": null,
     "scripts/co-review-trial/launcher.py": null,
     "scripts/co-review-trial/grade.py": null,
+    "scripts/co_review_verdicts.py": null,
     "scripts/co-review-trial/arms.py": null,
     "scripts/co-review-snapshot-reader.py": null,
     "scripts/co-review-trial/accounting.py": null,

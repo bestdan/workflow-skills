@@ -137,6 +137,12 @@ AUTH_FIRST_LINE = re.compile(
     r"|out of credits",
     re.IGNORECASE,
 )
+# Match the terminal CLI diagnostic, excluding transport fallback warnings.
+CODEX_MODEL_REJECTION = re.compile(
+    r"^ERROR: unexpected status 404 Not Found:\s*"
+    r"The model `[^\s`]+` does not exist or you do not have\s+access to it\.",
+    re.MULTILINE,
+)
 FINDING_RE = re.compile(r"[\w./-]+\.[A-Za-z0-9]+:\d+")
 # A URL's host:port is not a path:line, so URLs are dropped before matching.
 URL_RE = re.compile(r"https?://\S+")
@@ -349,21 +355,30 @@ def main(argv: Optional[List[str]] = None) -> int:
         state, reason = not_ours
         print(f"DISPOSITION: {state} agent={args.agent} reason={reason}")
         return 3
-    if exit_code:
-        print(
-            f"DISPOSITION: failed agent={args.agent} class=error reason=dispatch exited {exit_code}"
-        )
-        return 1
+    stderr = ""
     try:
-        text = output.read_bytes().decode("utf-8", "replace")
-        stderr = ""
+        text = output.read_bytes().decode("utf-8", "replace") if not exit_code else ""
         err = output.with_suffix(".err")
-        if err.is_file() and int(err.stat().st_mtime) >= int(stamps[0]):
+        if (
+            (not exit_code or args.agent == "codex")
+            and err.is_file()
+            and int(err.stat().st_mtime) >= int(stamps[0])
+        ):
             stderr = err.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
-        print(f"coreview-reviewer-gate: cannot read output: {exc}", file=sys.stderr)
-        return 2
-    ran, fields = classify(text, stderr)
+        # A nonzero exit already establishes failure. The optional diagnostic
+        # can refine its reason when readable.
+        if not exit_code:
+            print(f"coreview-reviewer-gate: cannot read output: {exc}", file=sys.stderr)
+            return 2
+    if exit_code:
+        ran = False
+        if args.agent == "codex" and CODEX_MODEL_REJECTION.search(stderr):
+            fields = "class=error reason=pinned model unservable"
+        else:
+            fields = f"class=error reason=dispatch exited {exit_code}"
+    else:
+        ran, fields = classify(text, stderr)
     print(f"DISPOSITION: {'ran' if ran else 'failed'} agent={args.agent} {fields}")
     return 0 if ran else 1
 
