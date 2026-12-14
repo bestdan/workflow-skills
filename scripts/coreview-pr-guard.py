@@ -14,6 +14,12 @@ from typing import Optional, Sequence
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 LOGIN = re.compile(r"[A-Za-z0-9-]+(?:\[bot\])?")
+GITHUB_URL = re.compile(
+    r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+    r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?",
+    re.IGNORECASE,
+)
+GIT = ("git", "--no-replace-objects")
 
 
 class Blocked(Exception):
@@ -56,16 +62,8 @@ def owned_head_repo(pr: dict, repo: str) -> str:
 
 
 def matches_github_repo(url: str, repo: str) -> bool:
-    return (
-        re.fullmatch(
-            r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
-            + re.escape(repo)
-            + r"(?:\.git)?",
-            url,
-            re.IGNORECASE,
-        )
-        is not None
-    )
+    match = GITHUB_URL.fullmatch(url)
+    return match is not None and match[1].lower() == repo.lower()
 
 
 def base_fetch_remote(repo: str) -> str:
@@ -79,24 +77,104 @@ def base_fetch_remote(repo: str) -> str:
     return matches[0]
 
 
-def require_checkout(args: argparse.Namespace, branch: str, head_repo: str) -> None:
-    git = ("git", "--no-replace-objects")
-    if read(*git, "branch", "--show-current").strip() != branch:
+def current_branch(expected: Optional[str]) -> str:
+    branch = read(*GIT, "branch", "--show-current").rstrip("\n")
+    if not branch:
+        raise Blocked("detached-head")
+    if expected is not None and branch != expected:
         raise Blocked("wrong-branch")
-    head = read(*git, "rev-parse", "HEAD").strip()
+    return branch
+
+
+def upstream_config(branch: str) -> tuple[Optional[str], Optional[str]]:
+    result = subprocess.run(
+        (*GIT, "config", "--null", "--get-regexp", "^branch\\..*\\.(remote|merge)$"),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    values: dict[str, str] = {}
+    for record in result.stdout.split("\0"):
+        key, _, value = record.partition("\n")
+        if key in (f"branch.{branch}.remote", f"branch.{branch}.merge"):
+            if key in values:
+                raise Blocked("ambiguous-upstream")
+            values[key] = value
+    return values.get(f"branch.{branch}.remote"), values.get(f"branch.{branch}.merge")
+
+
+def push_repo(remote: str) -> Optional[str]:
+    urls = read(*GIT, "remote", "get-url", "--push", "--all", "--", remote).splitlines()
+    match = GITHUB_URL.fullmatch(urls[0]) if len(urls) == 1 else None
+    return match[1].lower() if match else None
+
+
+def push_target(
+    branch: str, requested: Optional[str], expected_repo: Optional[str]
+) -> tuple[str, str, str]:
+    ref = f"refs/heads/{branch}"
+    upstream, upstream_ref = upstream_config(branch)
+    if upstream_ref is not None or upstream is not None:
+        if not upstream or upstream_ref != ref or (requested and requested != upstream):
+            raise Blocked("wrong-upstream")
+        requested = upstream
+    remotes = read(*GIT, "remote").splitlines()
+    if requested is not None:
+        remotes = [requested] if requested in remotes else []
+    targets = []
+    for remote in remotes:
+        repo = push_repo(remote)
+        if repo and (expected_repo is None or repo == expected_repo.lower()):
+            targets.append((remote, repo))
+    if len(targets) != 1:
+        raise Blocked("ambiguous-head-remote" if targets else "wrong-head-remote")
+    remote, repo = targets[0]
+    return remote, repo, ref
+
+
+def refuse_default_branch(repo: str, ref: str) -> None:
+    metadata = json.loads(read("gh", "repo", "view", repo, "--json", "defaultBranchRef"))
+    default = metadata.get("defaultBranchRef") if isinstance(metadata, dict) else None
+    name = default.get("name") if isinstance(default, dict) else None
+    if not isinstance(name, str) or not name:
+        raise Blocked("unknown-default-branch")
+    default_ref = f"refs/heads/{name}"
+    try:
+        read(*GIT, "check-ref-format", default_ref)
+    except subprocess.CalledProcessError as exc:
+        raise Blocked("unknown-default-branch") from exc
+    if ref == default_ref:
+        raise Blocked("default-branch")
+
+
+def plan_target(
+    args: argparse.Namespace,
+    branch: str,
+    head_repo: Optional[str],
+    head: str,
+    *, merged: bool = False,
+) -> str:
+    remote, repo, ref = push_target(branch, args.remote, head_repo)
+    if merged:
+        raise Blocked("merged")
+    if args.phase in ("fix", "push"):
+        refuse_default_branch(repo, ref)
+    return " " + json.dumps({"remote": remote, "repo": repo, "ref": ref, "head": head})
+
+
+def require_checkout(args: argparse.Namespace) -> str:
+    head = read(*GIT, "rev-parse", "HEAD").strip()
     if args.phase == "push":
-        parents = read(*git, "rev-list", "--parents", "-n", "1", "HEAD").split()
+        parents = read(*GIT, "rev-list", "--parents", "-n", "1", "HEAD").split()
         if head != args.fix_commit or parents != [args.fix_commit, args.head]:
             raise Blocked("unexpected-fix-commit")
-    elif head != args.head:
+    elif args.head and head != args.head:
         raise Blocked("checkout-head-moved")
-    urls = read(
-        *git, "remote", "get-url", "--push", "--all", "--", args.remote
-    ).splitlines()
-    if len(urls) != 1 or not matches_github_repo(urls[0], head_repo):
-        raise Blocked("wrong-head-remote")
-    if not args.with_edits and read(
-        *git,
+    allow_dirty = args.with_edits or args.mode == "local"
+    if not allow_dirty and read(
+        *GIT,
         "--no-optional-locks",
         "status",
         "--porcelain",
@@ -104,10 +182,14 @@ def require_checkout(args: argparse.Namespace, branch: str, head_repo: str) -> N
         "--ignore-submodules=none",
     ):
         raise Blocked("dirty-checkout")
+    return head
 
 
 def check(args: argparse.Namespace) -> str:
     if args.mode == "local":
+        if args.phase in ("fix", "push"):
+            branch = current_branch(args.branch)
+            return plan_target(args, branch, args.repo, require_checkout(args))
         return ""
     fields = "state,headRefOid,headRefName,baseRefOid,baseRefName"
     if args.mode == "default":
@@ -152,9 +234,10 @@ def check(args: argparse.Namespace) -> str:
         if args.phase == "base-target":
             return f" base-remote={base_fetch_remote(args.repo)}"
         if args.phase not in ("prepare", "publish"):
-            require_checkout(args, branch, head_repo)
-            if state == "MERGED":
-                raise Blocked("merged")
+            current_branch(branch)
+            return plan_target(
+                args, branch, head_repo, require_checkout(args), merged=state == "MERGED"
+            )
     return ""
 
 
@@ -181,9 +264,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Allow this round's edits during fix checks",
     )
     parser.add_argument("--fix-commit")
-    parser.add_argument(
-        "--remote", default="origin", help="Remote for the PR head repository"
-    )
+    parser.add_argument("--remote", help="Explicit or previously checked push remote")
     args = parser.parse_args(argv)
     if args.mode != "local" and not (
         re.fullmatch(r"[1-9][0-9]*", args.pr or "")
@@ -206,10 +287,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("publish is for default and explicit post modes")
     if args.phase == "base-target" and args.mode != "default":
         parser.error("base-target requires default mode")
-    if not args.remote or args.remote.startswith("-"):
+    if args.remote is not None and (not args.remote or args.remote.startswith("-")):
         parser.error("invalid --remote")
+    if args.mode == "local" and args.phase == "push" and not (
+        args.branch
+        and args.remote
+        and REPO.fullmatch(args.repo or "")
+        and SHA.fullmatch(args.head or "")
+    ):
+        parser.error("local push requires pinned --branch, --remote, --repo and --head")
+    if args.mode == "local" and args.phase == "fix":
+        if args.repo is not None and not REPO.fullmatch(args.repo):
+            parser.error("invalid --repo")
+        if args.head is not None and not SHA.fullmatch(args.head):
+            parser.error("--head must be a full SHA")
     if (
-        args.mode == "default"
+        args.mode in ("default", "local")
         and args.phase in ("push", "base-target")
         and not SHA.fullmatch(args.fix_commit or "")
     ):
