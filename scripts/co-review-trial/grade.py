@@ -106,10 +106,11 @@ CANCEL_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 RECONCILER = Path("agents") / "co-review-reconciler.md"
 INSTRUCTION_SECTIONS = ("## What you return", "## How to judge")
 WORKDIR_LINE = (
-    "The code under review is the current working directory. Read it with "
-    "your file tools to check each finding's premises. This grader has no command "
-    "tool, so use static evidence when a file inspection establishes the finding."
+    "Check each premise with file tools in the current working directory. "
+    "This grader has no command tool. Use static, hypothesis, or contradicted "
+    "evidence only. Reproduced evidence is invalid in trial grades."
 )
+TRIAL_EVIDENCE = ("static", "hypothesis", "contradicted")
 SNAPSHOT = Path(__file__).resolve().parents[1] / "co-review-snapshot.py"
 MATCHER_PROMPT = Path(__file__).resolve().parent / "matcher-prompt.md"
 LIVE_FINDINGS = "live-findings.json"
@@ -442,7 +443,12 @@ def parse_grader_output(
     if m:
         result = m.group(1).strip()
     try:
-        return _verdicts.validate_verdicts(json.loads(result), labels, verdicts), None
+        return (
+            _verdicts.validate_verdicts(
+                json.loads(result), labels, verdicts, allowed_evidence=TRIAL_EVIDENCE
+            ),
+            None,
+        )
     except ValueError as exc:
         return None, str(exc)
 

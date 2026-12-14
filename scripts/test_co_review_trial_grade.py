@@ -956,7 +956,7 @@ class Grader(unittest.TestCase):
                         (None, f"verdict 0 has a bad {field}"),
                     )
 
-    def test_live_and_trial_enforce_same_evidence_contract(self):
+    def test_live_and_trial_evidence_contracts(self):
         finding = {
             "file": "src/a.py",
             "line": 1,
@@ -968,6 +968,7 @@ class Grader(unittest.TestCase):
         cases: list[tuple[str, object, bool]] = [
             ("high", "static", True),
             ("high", "reproduced", True),
+            ("medium", "reproduced", True),
             ("high", "static", False),
             ("high", "reproduced", False),
             ("high", "hypothesis", False),
@@ -1011,9 +1012,51 @@ class Grader(unittest.TestCase):
                         ["high", "medium", "wrong", "not-applicable", "out-of-scope"],
                     )
                     self.assertEqual(live.returncode == 0, valid, live.stderr)
-                    self.assertEqual(parsed, [obj] if valid else None, error)
-                    if not valid:
+                    if evidence == "reproduced":
+                        self.assertIsNone(parsed)
+                        self.assertEqual(
+                            error, "verdict 0 has disallowed evidence: reproduced"
+                        )
+                    else:
+                        self.assertEqual(parsed, [obj] if valid else None, error)
+                    if not valid and evidence != "reproduced":
                         self.assertIn(error, live.stderr)
+
+    def test_static_evidence_requires_path_syntax(self):
+        finding = {
+            "file": "src/a.py",
+            "line": 1,
+            "issue": "boundary is inclusive",
+            "sources": ["Reviewer A"],
+            "verdict": "high",
+            "evidence": "static",
+            "recommended_fix": "use <",
+        }
+        cases = (
+            ("src/Makefile:12", True),
+            ("./Makefile:12", True),
+            ("rules.md:12", True),
+            ("`docs/Review Rules.md:12`", True),
+            ("`./Build Rules:12`", True),
+            ("UTC:12", False),
+            ("`UTC:12`", False),
+            ("localhost:8080", False),
+            ("`localhost:8080`", False),
+            ("127.0.0.1:8080", False),
+            ("https://example.invalid:443", False),
+            ("`https://example.invalid:443`", False),
+            ("https://example.invalid/src/a.py:12", False),
+            ("`see https://example.invalid/src/a.py:12`", False),
+        )
+        for citation, valid in cases:
+            with self.subTest(citation=citation):
+                obj = dict(finding, rationale=f"See {citation} for the boundary.")
+                parsed, error = grade.parse_grader_output(
+                    json.dumps({"result": json.dumps([obj])}),
+                    ["Reviewer A"],
+                    ["high"],
+                )
+                self.assertEqual(parsed, [obj] if valid else None, error)
 
 
 def same_issue_backend(calls, fail=None):

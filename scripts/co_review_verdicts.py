@@ -10,9 +10,19 @@ from typing import Any, Collection, Optional
 VERDICTS = ("high", "medium", "wrong", "not-applicable", "out-of-scope")
 EVIDENCE = ("reproduced", "static", "hypothesis", "contradicted")
 LABEL = re.compile(r"Reviewer [A-Z]{1,2}")
+
+
+def citation_path(part: str) -> str:
+    """A directory-qualified path, a dotted filename, or the usual Makefile."""
+    return rf"(?:/?(?:{part}/)+{part}|/{part}|(?:{part})?\.[A-Za-z][\w-]*|Makefile)"
+
+
+_BARE_PART = r"[\w.-]+"
+_SPACED_PART = rf"{_BARE_PART}(?: +{_BARE_PART})*"
 CITATION = re.compile(
-    r"(?<![\w:])(?:`[^`\n]*[A-Za-z./][^`\n]*:[1-9][0-9]*`|"
-    r"[\w./-]*[A-Za-z./][\w./-]*:[1-9][0-9]*\b)"
+    rf"`{citation_path(_SPACED_PART)}:[1-9][0-9]*`|"
+    rf"(?<![^\s(\[{{<\"']){citation_path(_BARE_PART)}:[1-9][0-9]*"
+    r"(?![\w:/`]|\.\w)"
 )
 COMMAND_RESULT = re.compile(
     r"^argv: (\[[^\n]*\])\nexit: -?[0-9]+\noutput: (\S[^\n]*)$", re.MULTILINE
@@ -39,6 +49,8 @@ def validate_verdicts(
     data: object,
     labels: Optional[Collection[str]] = None,
     verdicts: Collection[str] = VERDICTS,
+    *,
+    allowed_evidence: Collection[str] = EVIDENCE,
 ) -> list[dict[str, Any]]:
     """Check the output contract without executing commands or verifying claims."""
     if not isinstance(data, list):
@@ -75,6 +87,8 @@ def validate_verdicts(
         evidence = obj.get("evidence")
         if evidence not in EVIDENCE:
             raise ValueError(f"verdict {i} has missing or invalid evidence")
+        if evidence not in allowed_evidence:
+            raise ValueError(f"verdict {i} has disallowed evidence: {evidence}")
         if verdict == "high" and evidence not in ("reproduced", "static"):
             raise ValueError(
                 f"verdict {i} needs reproduced or static evidence for high"
