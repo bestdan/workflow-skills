@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.297.12] - 2026-12-14
+
+### Fixes
+
+- drop a trailing comma from the claim comment's branch [N/A] (#1538) (e9096bb8)
+
 ## [2.297.11] - 2026-12-14
 
 ### Fixes
