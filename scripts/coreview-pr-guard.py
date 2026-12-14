@@ -127,8 +127,17 @@ def check(args: argparse.Namespace) -> str:
         raise Blocked(
             "head-moved" if SHA.fullmatch(str(pr.get("headRefOid"))) else "unknown-head"
         )
-    if args.base and pr.get("baseRefOid") != args.base:
-        raise Blocked("base-moved")
+    base_branch = pr.get("baseRefName")
+    if not isinstance(base_branch, str) or not base_branch:
+        raise Blocked("unknown-base-branch")
+    if base_branch != args.base_branch:
+        raise Blocked("base-branch-moved")
+    if args.base:
+        base = pr.get("baseRefOid")
+        if not isinstance(base, str) or not SHA.fullmatch(base):
+            raise Blocked("unknown-base")
+        if base != args.base:
+            raise Blocked("base-moved")
     if (
         state != "OPEN"
         and args.mode != "read-only"
@@ -141,8 +150,6 @@ def check(args: argparse.Namespace) -> str:
         if not isinstance(branch, str) or not branch or branch != args.branch:
             raise Blocked("unexpected-head-branch")
         if args.phase == "base-target":
-            if pr.get("baseRefName") != args.base_branch:
-                raise Blocked("base-branch-moved")
             return f" base-remote={base_fetch_remote(args.repo)}"
         if args.phase != "prepare":
             require_checkout(args, branch, head_repo)
@@ -167,7 +174,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--base", help="Expected base SHA during input gathering and dispatch"
     )
     parser.add_argument("--branch", help="Expected PR head branch in default mode")
-    parser.add_argument("--base-branch", help="Expected PR base branch for base-target")
+    parser.add_argument("--base-branch", help="Expected PR base branch")
     parser.add_argument(
         "--with-edits",
         action="store_true",
@@ -186,14 +193,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("PR modes require --pr, --repo and a full --head SHA")
     if args.base and not SHA.fullmatch(args.base):
         parser.error("--base must be a full SHA")
+    if args.mode != "local":
+        if not args.base_branch:
+            parser.error("PR modes require --base-branch")
+        if args.phase in ("prepare", "dispatch") and not args.base:
+            parser.error(f"{args.phase} requires a full --base SHA")
     if args.phase in ("fix", "push") and args.mode not in ("default", "local"):
         parser.error("fix and push checks are for editable modes")
     if args.with_edits and args.phase != "fix":
         parser.error("--with-edits is for later fix checks only")
     if args.phase == "publish" and args.mode != "post":
         parser.error("publish is for explicit post mode")
-    if args.phase == "base-target" and (args.mode != "default" or not args.base_branch):
-        parser.error("base-target requires default mode and --base-branch")
+    if args.phase == "base-target" and args.mode != "default":
+        parser.error("base-target requires default mode")
     if not args.remote or args.remote.startswith("-"):
         parser.error("invalid --remote")
     if (

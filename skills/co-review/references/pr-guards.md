@@ -1,11 +1,13 @@
 # PR guard phases
 
-Keep the same PR number, repository, head SHA and head branch from step 3
-throughout the round. Pass the base SHA during prepare and dispatch so a
-retargeted diff or a changed base triggers a fresh review.
+Keep the PR number, repository, head SHA, head branch and base branch from
+step 3 throughout the round. Every PR phase checks the base branch, including
+retargets where both branches point to the same SHA. Prepare and dispatch
+also require the pinned base SHA. Later phases allow the same branch's tip
+to advance.
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-pr-guard.py" <phase> --mode <default|post|read-only> --pr <n> --repo <owner/name> --head <headRefOid> <phase arguments>
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-pr-guard.py" <phase> --mode <default|post|read-only> --pr <n> --repo <owner/name> --head <headRefOid> --base-branch '<baseRefName>' <phase arguments>
 ```
 
 Only exit 0 advances. Report the `PRCHECK:` reason on a block. Default
@@ -26,7 +28,7 @@ and can review dirty files.
 | dispatch    | `--base <baseRefOid>`                                  | After reading the diff and before any reviewer starts       |
 | fix         | `--with-edits` only after the round's first edit batch | Before edit batches and staging                             |
 | push        | `--fix-commit <fix-sha> --remote <remote>`             | Immediately before push                                     |
-| base-target | `--fix-commit <fix-sha> --base-branch '<baseRefName>'` | Before verification and again before recovery               |
+| base-target | `--fix-commit <fix-sha>`                               | Before verification and again before recovery               |
 | publish     |                                                        | Immediately before each explicit `--post` review submission |
 
 In default mode, add `--branch '<headRefName>'` in every phase. After

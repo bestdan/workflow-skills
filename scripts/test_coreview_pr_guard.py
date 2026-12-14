@@ -59,7 +59,7 @@ class GuardTests(unittest.TestCase):
         self.viewer = "bestdan-bot"
         self.queries = []
 
-    def run_guard(self, phase, *extra, mode="default", reason=None):
+    def run_guard(self, phase, *extra, mode="default", reason=None, missing_pin=None):
         real_read = guard.read
 
         def fixture(*command):
@@ -88,12 +88,26 @@ class GuardTests(unittest.TestCase):
             "topic",
             *extra,
         ]
-        if phase in ("prepare", "dispatch"):
+        if mode != "local" and missing_pin != "branch" and "--base-branch" not in extra:
+            args += ["--base-branch", "release"]
+        if (
+            mode != "local"
+            and missing_pin != "sha"
+            and phase in ("prepare", "dispatch")
+        ):
             args += ["--base", self.base]
         with (
             patch.object(guard, "read", side_effect=fixture),
             contextlib.redirect_stdout(output),
         ):
+            if missing_pin:
+                with (
+                    self.assertRaises(SystemExit) as raised,
+                    contextlib.redirect_stderr(output),
+                ):
+                    guard.main(args)
+                self.assertEqual(raised.exception.code, 2)
+                return output.getvalue()
             self.assertEqual(
                 guard.main(args), int(reason is not None), output.getvalue()
             )
@@ -202,6 +216,47 @@ class GuardTests(unittest.TestCase):
                 self.run_guard(phase, *options, reason="head-moved")
         self.run_guard("publish", mode="post", reason="head-moved")
 
+    def test_retarget_and_missing_base_branch_block_each_pr_phase(self):
+        fix = ("--fix-commit", "d" * 40)
+        phases = (
+            ("prepare", "default", ()),
+            ("dispatch", "default", ()),
+            ("dispatch", "post", ()),
+            ("dispatch", "read-only", ()),
+            ("fix", "default", ()),
+            ("push", "default", fix),
+            ("publish", "post", ()),
+            ("base-target", "default", fix),
+        )
+        for phase, mode, options in phases:
+            with self.subTest(phase=phase, mode=mode):
+                self.pr["baseRefName"] = "main"
+                self.run_guard(phase, *options, mode=mode, reason="base-branch-moved")
+                self.pr.pop("baseRefName")
+                self.run_guard(phase, *options, mode=mode, reason="unknown-base-branch")
+                self.assertIn(
+                    "require --base-branch",
+                    self.run_guard(phase, *options, mode=mode, missing_pin="branch"),
+                )
+
+    def test_base_tip_is_pinned_early_and_can_advance_later(self):
+        for phase in ("prepare", "dispatch"):
+            with self.subTest(phase=phase):
+                self.pr.pop("baseRefOid", None)
+                self.run_guard(phase, reason="unknown-base")
+                self.assertIn(
+                    "requires a full --base SHA",
+                    self.run_guard(phase, missing_pin="sha"),
+                )
+                self.pr["baseRefOid"] = "b" * 40
+                self.run_guard(phase, reason="base-moved")
+        self.run_guard("fix")
+        self.run_guard("publish", mode="post")
+        self.git("commit", "--allow-empty", "-m", "review fixes")
+        fix = self.git("rev-parse", "HEAD")
+        self.run_guard("push", "--fix-commit", fix)
+        self.run_guard("base-target", "--fix-commit", fix)
+
     def test_push_allows_only_the_intended_fix_commit(self):
         self.git("commit", "--allow-empty", "-m", "review fixes")
         fix = self.git("rev-parse", "HEAD")
@@ -242,6 +297,10 @@ class GuardTests(unittest.TestCase):
                         "bestdan/demo",
                         "--head",
                         self.head,
+                        "--base-branch",
+                        "release",
+                        "--base",
+                        self.base,
                     ]
                 )
         self.assertEqual(code, 1)
@@ -283,10 +342,23 @@ class SkillGuardTests(unittest.TestCase):
         self.assertIsNotNone(step)
         assert step is not None
         self.assertIn(
+            "In attended default PR mode, ask whether to proceed with publication",
+            step.group(),
+        )
+        self.assertIn(
             "wait for the reply before finishing evidence or carrying status",
             step.group(),
         )
-        self.assertIn("in the summary without asking", step.group())
+        self.assertIn(
+            "In local or unattended runs, record the recommendation in the summary without asking",
+            step.group(),
+        )
+        self.assertRegex(
+            step.group(),
+            r"If the user declines publication, end with the chat summary and skip "
+            r"final evidence, re-stamping, carry and shadow landing.*"
+            r"In default PR mode, finish the round",
+        )
         self.assertRegex(
             step.group(),
             r"overturns a decided item after push and before publishing evidence, "
