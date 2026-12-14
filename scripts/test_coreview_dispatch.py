@@ -68,7 +68,7 @@ FAKES = {
 def segments(line):
     """The `;`/`&&`/`|`-separated segments of a rendered line, redirects dropped."""
     parts = re.split(r" && | \| |; ", line)
-    return [re.sub(r' > "[^"]*"( 2>&1)?$', "", p) for p in parts]
+    return [re.sub(r' > "[^"]*"( 2>&1| 2> "[^"]*")?$', "", p) for p in parts]
 
 
 class Base(unittest.TestCase):
@@ -158,7 +158,9 @@ class CommandShapes(Base):
                 line = self.render(reviewer)
                 stamps = f'"$HOME/.claude/co-review-input/{reviewer}.R1.time"'
                 self.assertTrue(line.startswith(f"date +%s > {stamps}; "), line)
-                self.assertTrue(line.endswith(f"; date +%s >> {stamps}"), line)
+                self.assertTrue(
+                    line.endswith(f'; date "+%s exit=$?" >> {stamps}'), line
+                )
                 self.assertIn(
                     f'> "$HOME/.claude/co-review-input/{reviewer}.R1.out"', line
                 )
@@ -619,8 +621,8 @@ class CommandRefusals(Base):
 class CommandRuns(Base):
     """Run each rendered line under bash against the fake CLIs."""
 
-    def run_line(self, reviewer, *extra):
-        self.fake(reviewer, FAKES[reviewer])
+    def run_line(self, reviewer, *extra, script=None):
+        self.fake(reviewer, FAKES[reviewer] if script is None else script)
         inp = self.write_input("RUBRIC\nDIFF-BYTES\n")
         p = self.run_script(
             "command", reviewer, "--input", str(inp), "--run", "R1", *extra
@@ -637,9 +639,53 @@ class CommandRuns(Base):
                 self.assertTrue((self.home / f"called.{reviewer}").exists())
                 out = (self.dir / f"{reviewer}.R1.out").read_text()
                 self.assertIn("DIFF-BYTES", out)
-                self.assertEqual(
-                    len((self.dir / f"{reviewer}.R1.time").read_text().split()), 2
+                opening, closing = (
+                    (self.dir / f"{reviewer}.R1.time").read_text().splitlines()
                 )
+                self.assertGreaterEqual(
+                    int(closing.removesuffix(" exit=0")), int(opening)
+                )
+
+    def test_codex_failed_exit_and_startup_stderr_override_pass(self):
+        for status, diagnostic, reason in (
+            (17, "", "dispatch exited 17"),
+            (
+                0,
+                "⚠ Failed to load 1 skill(s): /private/fixture-canary",
+                "startup failed",
+            ),
+            (0, "", "verdict=PASS"),
+        ):
+            with self.subTest(status=status, diagnostic=diagnostic):
+                p = self.run_line(
+                    "codex",
+                    script=f"cat >/dev/null\necho 'REVIEW_COMPLETE: PASS'\necho '{diagnostic}' >&2\nexit {status}\n",
+                )
+                self.assertEqual(p.returncode, 0, p.stderr)
+                out = self.dir / "codex.R1.out"
+                stamps = self.dir / "codex.R1.time"
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "scripts/coreview-reviewer-gate.py"),
+                        "classify",
+                        "codex",
+                        "--output",
+                        str(out),
+                        "--stamps",
+                        str(stamps),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=self.env,
+                )
+                self.assertEqual(
+                    result.returncode, 0 if reason == "verdict=PASS" else 1
+                )
+                self.assertIn(reason, result.stdout)
+                self.assertNotIn("fixture-canary", result.stdout)
+                if diagnostic:
+                    self.assertIn(diagnostic, out.with_suffix(".err").read_text())
 
     def test_agy_gets_a_private_directory_of_its_own(self):
         agy_dir = self.home / ".claude" / "co-review-agy"
@@ -832,8 +878,11 @@ class CommandRuns(Base):
                 self.assertIn("skip this reviewer", p.stderr)
                 self.assertFalse((self.home / f"called.{reviewer}").exists())
                 self.assertFalse((self.dir / f"{reviewer}.R1.out").exists())
-                self.assertEqual(
-                    len((self.dir / f"{reviewer}.R1.time").read_text().split()), 2
+                opening, closing = (
+                    (self.dir / f"{reviewer}.R1.time").read_text().splitlines()
+                )
+                self.assertGreaterEqual(
+                    int(closing.removesuffix(" exit=3")), int(opening)
                 )
 
 

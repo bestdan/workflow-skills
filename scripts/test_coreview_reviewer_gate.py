@@ -236,6 +236,7 @@ class Classify(unittest.TestCase):
             rc, out = self.classify(text)
             self.assertEqual(rc, 1, text)
             self.assertIn("class=error reason=crashed:", out)
+            self.assertEqual(self.classify(text + "REVIEW_COMPLETE: PASS\n")[0], 1)
         # A finding that only mentions a panic is still a finding.
         self.assertEqual(
             self.classify("src/main.rs:45 unwrap here panicked at runtime\n")[1],
@@ -256,9 +257,26 @@ class Classify(unittest.TestCase):
         self.assertEqual((rc, out), (0, "DISPOSITION: ran agent=codex verdict=missing"))
 
     def test_copilot_policy_first_line_is_an_auth_failure(self) -> None:
-        rc, out = self.classify("Access denied by policy settings\n", "copilot")
+        rc, out = self.classify(
+            "Access denied by policy settings\nREVIEW_COMPLETE: PASS\n", "copilot"
+        )
         self.assertEqual(rc, 1)
         self.assertIn("class=auth reason=Access denied by policy settings", out)
+
+    def test_host_output_rejects_startup_failure_but_accepts_a_quoted_error(self):
+        rc, out = self.classify(
+            "2026-12-13T00:00:00Z ERROR codex_core::skills::loader: "
+            "failed to load skill: fixture\nREVIEW_COMPLETE: PASS\n"
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("reason=startup failed:", out)
+        self.assertEqual(
+            self.classify(
+                'scripts/x.py:12 logs "failed to load skill" and "dial tcp"\n'
+                "REVIEW_COMPLETE: FINDINGS\n"
+            ),
+            (0, "DISPOSITION: ran agent=codex verdict=FINDINGS"),
+        )
 
     def test_unauthorized_and_policy_errors_are_auth_failures(self) -> None:
         for text in (
@@ -318,7 +336,7 @@ class Classify(unittest.TestCase):
 
     def test_a_finished_dispatch_with_no_output_file_failed(self) -> None:
         # Its input lock exited 3, so the capture redirect never ran.
-        self.stamps.write_text(f"{self.START}\n{self.END}\n")
+        self.stamps.write_text(f"{self.START}\n{self.END} exit=3\n")
         rc, out, _ = self.run_classify("agy")
         self.assertEqual(rc, 1, out)
         self.assertTrue(
@@ -350,6 +368,7 @@ class Classify(unittest.TestCase):
         rc, out = self.classify(
             "scripts/old.py:3 bug\nREVIEW_COMPLETE: FINDINGS\n",
             "agy",
+            stamps=f"{self.START}\n{self.END} exit=3\n",
             written=self.START - 600,
         )
         self.assertEqual(rc, 3, out)

@@ -706,7 +706,7 @@ class WaitDiffTests(DriverCase):
         for disposition in ("failed", "timed-out", "abandoned"):
             with self.subTest(disposition=disposition):
                 self.setUp()
-                self.finish_diff("codex", disposition, body="partial findings\n")
+                self.finish_diff("codex", disposition, body="REVIEW_COMPLETE: PASS\n")
                 code, out = self.wait("codex")
                 self.assertEqual(code, 1)
                 self.assertEqual(out["disposition"], disposition)
@@ -716,6 +716,30 @@ class WaitDiffTests(DriverCase):
                 )
                 self.assertIsNone(out["output"])
                 self.assertNotIn("classify:codex", self.fx.keys())
+
+    def test_trial_startup_error_overrides_a_successful_childs_pass(self):
+        self.finish_diff("codex", body="REVIEW_COMPLETE: PASS\n")
+        child = self.tdir / "codex"
+        err = child / "diff.err"
+        err.write_text("Warning: failed to load skill: fixture\n")
+        for capture in (child / "diff.out", err):
+            os.utime(capture, (T0, T0))
+
+        def real_gate(argv):
+            argv = [
+                sys.executable,
+                str(ROOT / "scripts/coreview-reviewer-gate.py"),
+                *argv[2:],
+            ]
+            result = subprocess.run(argv, capture_output=True, text=True, check=False)
+            return proc(result.returncode, result.stdout, result.stderr)
+
+        self.fx.handlers["classify:codex"] = real_gate
+        code, out = self.wait("codex")
+        self.assertEqual(code, 1)
+        self.assertEqual(out["record"], "failed")
+        self.assertIsNone(out["output"])
+        self.assertIn("startup failed", out["classify"]["reason"])
 
     def test_classify_rejecting_a_ran_output(self):
         for line, disposition in (
