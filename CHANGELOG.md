@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.297.1] - 2026-12-14
+
+### Fixes
+
+- pin shared trial dispatcher [#1968] (#1969) (88a2c689)
+
 ## [2.297.0] - 2026-12-14
 
 ### Features
