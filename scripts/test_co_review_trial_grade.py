@@ -436,7 +436,8 @@ class Grading(GradeCase):
         cwds = {s["cwd"] for s in seen}
         self.assertEqual(len(cwds), 1)
         export = cwds.pop()
-        self.assertTrue(export.startswith(str(self.exports)))
+        # The grader's getcwd() is resolved; macOS's temp dir is a symlink.
+        self.assertTrue(Path(export).resolve().is_relative_to(self.exports.resolve()))
         for s in seen:
             self.assertNotIn(".claude", s["listing"])
             self.assertIn("src", s["listing"])
