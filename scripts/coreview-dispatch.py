@@ -936,8 +936,11 @@ def chain(
         pointer = AGY_POINTER.replace("<INPUT>", fixed)
         fallback = render(agy_argv([d], pointer, agy_roster.HYDROGEN))
         assert model is not None
+        operator_rules = user_rules(None) if args.settings else rules
         actual = agy_roster.resolve(
-            model, agy_roster.roster(), fallback_approved=f"Bash({fallback})" in rules
+            model,
+            agy_roster.roster(),
+            fallback_approved=f"Bash({fallback})" in operator_rules,
         )
         return (
             f"{lock} && cat {q(inp)} > {q(fixed)} && "

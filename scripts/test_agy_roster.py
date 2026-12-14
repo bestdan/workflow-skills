@@ -9,12 +9,11 @@ import agy_roster
 
 class Roster(unittest.TestCase):
     def test_only_exact_entries_in_the_roster_count(self):
-        output = """Default model: Gemini 4 Neon (High)
+        output = """Default model: Gemini 4 Neon (High)  gemini-4-neon-high
 Available models:
   Gemini 4 Hydrogen (High)
   Gemini 4 Neon (XHigh)
-Notes:
-  Gemini 4 Neon (High)
+Default model: Gemini 4 Neon (High)  gemini-4-neon-high
 """
         result = subprocess.CompletedProcess(["agy", "models"], 0, output, "")
         with mock.patch.object(agy_roster.subprocess, "run", return_value=result):

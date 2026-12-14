@@ -203,7 +203,9 @@ class CommandShapes(Base):
         inp = self.write_input()
         fixed = DISPATCH.DEFAULT_FIXED_INPUT["agy"]
         exact = AGY_TAIL.format(d=os.path.dirname(fixed), i=fixed)
-        settings = Path(self.tmp.name) / "settings.json"
+        settings = self.home / ".claude" / "settings.json"
+        override = Path(self.tmp.name) / "settings.json"
+        override.write_text(json.dumps({"permissions": {"allow": [exact]}}))
         for models, rules, expected in (
             ("  Gemini 4 Hydrogen (High)", [exact], 0),
             ("  Gemini 4 Hydrogen (High)", ["Bash(agy:*)"], 3),
@@ -224,7 +226,7 @@ class CommandShapes(Base):
                     "Gemini 4 Neon (High)",
                     "--json",
                     "--settings",
-                    str(settings),
+                    str(override),
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
                 if expected == 0:

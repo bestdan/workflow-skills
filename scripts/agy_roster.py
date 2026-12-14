@@ -38,6 +38,10 @@ def roster(executable: str = "agy") -> set[str]:
         if heading in {"models", "models:", "available models:"}:
             in_roster = True
             continue
+        if re.match(r"[^:]+:(?:\s|$)", line.strip()):
+            if in_roster:
+                break
+            continue
         # The CLI's text report renders display name and model ID in
         # columns separated by at least two spaces. Section titles can
         # be omitted by the report renderer.
