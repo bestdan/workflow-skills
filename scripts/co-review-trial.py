@@ -118,7 +118,7 @@ working directory, an environment or a remote URL from its caller.
        "stderr_tail": <name>|null,
        "pair_keys": {reviewer: pair_key}, "source_contexts": {label:
        "diff"|"repo"|null}, "sources", "file", "line", "verdict", "issue",
-       "recommended_fix", "rationale", "omitted_path", "base_matches_live",
+       "evidence", "recommended_fix", "rationale", "omitted_path", "base_matches_live",
        "diff_no_output": [label], "graded_at": <iso>|null,
        "usage_attempt", "grader_input_tokens", "grader_output_tokens",
        "matcher_input_tokens", "matcher_output_tokens"}

@@ -242,7 +242,7 @@ class FinishTests(InputsCase):
     def test_interrupted_rebuild_never_records_mixed_outputs(self):
         self.ok("build", "--head-sha", HEAD)
         corrected = json.loads((FIXTURES / "reconciler.json").read_text())
-        corrected[0]["summary"] = "corrected finding"
+        corrected[0]["issue"] = "corrected finding"
         saved = self.tmp / "corrected.json"
         saved.write_text(json.dumps(corrected))
         self.ok("findings", "--findings", str(saved), "--replace")
@@ -306,6 +306,61 @@ class FinishTests(InputsCase):
         mapping.write_text(json.dumps(data))
         self.assertIn("has no saved label", self.finish()[2])
         self.assertFalse(self.ledger.exists())
+
+    def test_planned_recording_checks_completion_and_new_evidence(self):
+        self.ok(
+            "plan",
+            "--reviewer",
+            "claude",
+            "--reviewer",
+            "codex",
+            "--reviewer",
+            "agy",
+            "--reviewer",
+            "book",
+        )
+        code, _, err = self.finish()
+        self.assertEqual(code, 1)
+        self.assertIn("reviewer results still outstanding: book", err)
+        self.assertFalse(self.ledger.exists())
+
+        findings = json.loads((FIXTURES / "reconciler.json").read_text())
+        findings[0].pop("evidence")
+        invalid = self.tmp / "without-evidence.json"
+        invalid.write_text(json.dumps(findings))
+        code, _, err = self.cli("findings", "--findings", str(invalid), "--replace")
+        self.assertEqual(code, 1)
+        self.assertIn("missing or invalid evidence", err)
+
+        self.ok(
+            "reviewer",
+            "--name",
+            "book",
+            "--disposition",
+            "failed",
+            "--reason",
+            "launch error",
+        )
+        self.assertEqual(json.loads(self.ok("completion"))["state"], "failure")
+        self.ok(
+            "reviewer",
+            "--name",
+            "book",
+            "--disposition",
+            "skipped",
+            "--reason",
+            "disabled",
+            "--replace",
+        )
+        completion = json.loads(self.ok("completion"))
+        self.assertEqual(completion["state"], "success")
+        self.assertEqual(completion["skipped"], ["agy", "book"])
+        code, _, err = self.finish()
+        self.assertEqual(code, 0, err)
+        run = json.loads(self.outputs()["run"].read_text())
+        codex = next(row for row in run["reviewers"] if row["name"] == "codex")
+        self.assertEqual(codex["ready_at"], 1765666920)
+        self.assertEqual(codex["ready_disposition"], "ran")
 
     def test_unrelated_fix_head_is_stale_even_when_carry_would_decline(self):
         self.compare = {"ahead_by": 2, "behind_by": 1}
@@ -417,7 +472,14 @@ class BuildTests(InputsCase):
         self.ok("reviewer", "--name", "claude", "--disposition", "ran")
         self.ok("label", "--label", "Reviewer A", "--reviewer", "claude")
         (self.tmp / "f.json").write_text(
-            json.dumps([{"verdict": "high", "sources": ["Reviewer A"], "summary": "x"}])
+            json.dumps(
+                [
+                    dict(
+                        json.loads((FIXTURES / "reconciler.json").read_text())[0],
+                        sources=["Reviewer A"],
+                    )
+                ]
+            )
         )
         self.ok("findings", "--findings", str(self.tmp / "f.json"))
         self.ok("build", "--head-sha", HEAD)
@@ -507,9 +569,11 @@ class RefusalTests(InputsCase):
         self.init()
         self.ok("reviewer", "--name", "claude", "--disposition", "ran")
         self.ok("label", "--label", "Reviewer A", "--reviewer", "claude")
-        self.ok("findings", "--findings", str(FIXTURES / "reconciler.json"))
         self.assert_refused(
-            "Reviewer B, which has no saved label", "build", "--head-sha", HEAD
+            "sources outside the packet",
+            "findings",
+            "--findings",
+            str(FIXTURES / "reconciler.json"),
         )
         self.assertFalse(any(p.exists() for p in self.outputs().values()))
         self.assertFalse((self.tmp / "ledger.jsonl").exists())
@@ -564,15 +628,35 @@ class RefusalTests(InputsCase):
             "codex",
         )
 
-    def test_recorder_validation_errors_surface_at_build(self):
+    def test_current_verdict_and_evidence_are_validated_before_replacement(self):
         self.decide()
-        (self.tmp / "f.json").write_text(
-            json.dumps(
-                [{"verdict": "great", "sources": ["Reviewer A"], "summary": "x"}]
-            )
+        path = self.tmp / "f.json"
+        findings = json.loads((FIXTURES / "reconciler.json").read_text())
+        findings[0].pop("evidence")
+        path.write_text(json.dumps(findings))
+        self.assert_refused(
+            "missing or invalid evidence",
+            "findings",
+            "--findings",
+            str(path),
+            "--replace",
         )
-        self.ok("findings", "--findings", str(self.tmp / "f.json"), "--replace")
-        self.assert_refused("unknown verdict", "build", "--head-sha", HEAD)
+        findings[0]["verdict"] = "great"
+        path.write_text(json.dumps(findings))
+        self.assert_refused(
+            "unknown verdict", "findings", "--findings", str(path), "--replace"
+        )
+
+    def test_historical_saved_verdicts_can_resume(self):
+        self.decide()
+        saved = self.dir / f"{RUN}.inputs" / "findings.json"
+        findings = json.loads(saved.read_text())
+        for finding in findings:
+            finding.pop("evidence")
+        saved.write_text(json.dumps(findings))
+        self.ok("findings", "--findings", str(saved))
+        self.ok("build", "--head-sha", HEAD)
+        self.assertEqual(self.record(RUN, "--check").returncode, 0)
 
     def test_skipped_reviewer_takes_no_duration_and_needs_a_reason(self):
         self.init()
