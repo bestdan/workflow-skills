@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.297.11] - 2026-12-14
+
+### Fixes
+
+- allow same-repository Dependabot PRs (#1992) (27e3406b)
+
 ## [2.297.10] - 2026-12-14
 
 ### Fixes
