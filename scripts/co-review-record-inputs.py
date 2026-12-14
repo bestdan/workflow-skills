@@ -101,6 +101,13 @@ assert _CARRY_SPEC is not None and _CARRY_SPEC.loader is not None
 _carry = importlib.util.module_from_spec(_CARRY_SPEC)
 _CARRY_SPEC.loader.exec_module(_carry)
 
+_VERDICTS_SPEC = importlib.util.spec_from_file_location(
+    "co_review_verdicts", SCRIPTS / "co_review_verdicts.py"
+)
+assert _VERDICTS_SPEC is not None and _VERDICTS_SPEC.loader is not None
+_verdicts = importlib.util.module_from_spec(_VERDICTS_SPEC)
+_VERDICTS_SPEC.loader.exec_module(_verdicts)
+
 RUN_ID_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})Z-[0-9a-f]{4}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 LABEL_RE = re.compile(r"^Reviewer [A-Z]{1,2}$")
@@ -479,6 +486,7 @@ def cmd_findings(args: argparse.Namespace) -> str:
                 f"{args.run_id}; pass --replace to change it"
             )
         if saved != findings:
+            _verdicts.validate_verdicts(findings, read_json(sdir / "mapping.json", {}))
             write_json(sdir / "findings.json", findings)
             return f"INPUTS: {len(findings)} findings saved"
         return f"INPUTS: {len(findings)} findings unchanged"

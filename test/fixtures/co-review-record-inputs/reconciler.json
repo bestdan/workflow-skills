@@ -1,5 +1,40 @@
 [
-  { "verdict": "high", "sources": ["Reviewer A", "Reviewer B"], "file": "a.py", "line": 3, "summary": "off by one" },
-  { "verdict": "wrong", "sources": ["Reviewer B", "Reviewer C"], "file": "b.py", "line": 9, "summary": "misread" },
-  { "verdict": "medium", "sources": ["Reviewer C"], "file": "c.py", "line": 1, "summary": "human only" }
+  {
+    "verdict": "high",
+    "sources": [
+      "Reviewer A",
+      "Reviewer B"
+    ],
+    "file": "a.py",
+    "line": 3,
+    "issue": "off by one",
+    "recommended_fix": "Use an exclusive bound",
+    "evidence": "static",
+    "rationale": "a.py:3 includes the end index"
+  },
+  {
+    "verdict": "wrong",
+    "sources": [
+      "Reviewer B",
+      "Reviewer C"
+    ],
+    "file": "b.py",
+    "line": 9,
+    "issue": "misread",
+    "recommended_fix": "",
+    "evidence": "contradicted",
+    "rationale": "b.py:9 returns before the branch"
+  },
+  {
+    "verdict": "medium",
+    "sources": [
+      "Reviewer C"
+    ],
+    "file": "c.py",
+    "line": 1,
+    "issue": "human only",
+    "recommended_fix": "",
+    "evidence": "hypothesis",
+    "rationale": "Caller input is unverified"
+  }
 ]
