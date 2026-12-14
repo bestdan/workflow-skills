@@ -528,6 +528,14 @@ def status_from_run(base: Path, run_id: str, repo: str, head: str) -> Iterator[d
         if result["state"] == "success":
             run, findings, mapping = validated_inputs(sdir, run_id, head)
             _verdicts.validate_verdicts(findings, mapping)
+            labeled = {
+                reviewer_name(identity["name"])
+                for identity in mapping.values()
+                if identity["kind"] == "agent"
+            }
+            missing = sorted(set(result["ran"]) - labeled)
+            if missing:
+                raise InputError(f"missing blind labels for: {', '.join(missing)}")
             try:
                 _carry.stamp_mod.require_pr_head(run["repo"], run["pr"], head)
             except _carry.stamp_mod.StampError as exc:
@@ -633,9 +641,13 @@ def assemble(meta: dict, mapping: dict, findings: list) -> dict:
     missing = sorted({s for f in findings for s in f["sources"] if s not in mapping})
     for label in missing:
         problems.append(f"findings name {label}, which has no saved label")
-    ran = {r["name"] for r in meta["reviewers"] if r.get("disposition") == "ran"}
+    ran = {
+        reviewer_name(row["name"])
+        for row in meta["reviewers"]
+        if row.get("disposition") == "ran"
+    }
     for label, ident in sorted(mapping.items()):
-        if ident["kind"] == "agent" and ident["name"] not in ran:
+        if ident["kind"] == "agent" and reviewer_name(ident["name"]) not in ran:
             problems.append(
                 f"{label} stands for {ident['name']}, which has no `ran` reviewer entry"
             )

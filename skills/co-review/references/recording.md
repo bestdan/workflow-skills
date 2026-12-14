@@ -225,7 +225,9 @@ Pass `--post` and `--non-interactive` as applicable. For local reviews use
 - `label --run-id <id> --label "Reviewer A" --reviewer <name>` saves each
   blind label as you assign it. For a human use `--human` instead of a name.
   Supply `--context diff|repo|null` when known. Keep the mapping private from
-  the reconciler.
+  the reconciler. Save an agent label for every reviewer that ran, including
+  bots and reviewers with zero findings. Each counted reviewer needs its own
+  label before success can be published.
 - `timing --run-id <id> --prereqs-ready-at <epoch>` saves the time when
   non-review inputs became ready. Use `timing --run-id <id> --reconciled-at
   <epoch>` with the time the reconciler returned.

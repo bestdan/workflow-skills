@@ -399,7 +399,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                 "--reviewer",
                 "book",
                 "--reviewer",
-                "bot:test-reviewer",
+                "bot:copilot",
             )
             reviewer("claude", "ran")
             reviewer(
@@ -413,7 +413,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                 "ran",
             )
             reviewer("book", "skipped", "--reason", "not installed")
-            bot = "bot:test-reviewer"
+            bot = "bot:copilot-pull-request-reviewer"
             reviewer(bot, "skipped", "--reason", "not requested")
             reviewer(
                 "copilot",
@@ -454,7 +454,22 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
             self.assertEqual(writes, "")
 
             save("label", "--label", "Reviewer A", "--reviewer", "claude")
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("missing blind labels for: codex", proc.stdout)
+            self.assertEqual(writes, "")
+
+            save("label", "--label", "Reviewer C", "--human")
+            save("label", "--label", "Reviewer D", "--reviewer", "claude")
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("missing blind labels for: codex", proc.stdout)
+            self.assertEqual(writes, "")
+
             save("label", "--label", "Reviewer B", "--reviewer", "codex")
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn('"state": "success"', writes)
             save("timing", "--reconciled-at", "30")
             finding = {
                 "file": "review.py",
@@ -536,10 +551,23 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                     },
                 },
             )
+            save("label", "--label", "Reviewer E", "--reviewer", "agy")
             proc, writes = publish()
             self.assertEqual(proc.returncode, 0)
             self.assertIn('"state": "success"', writes)
             self.assertIn("3 reviewers ran", writes)
+
+            reviewer(bot, "ran", "--replace")
+            save("label", "--label", "Reviewer F", "--reviewer", "bot:copilot")
+            mapping = saved_grades.with_name("mapping.json")
+            saved_mapping = json.loads(mapping.read_text())
+            saved_mapping["Reviewer F"]["name"] = "bot:copilot"
+            mapping.write_text(json.dumps(saved_mapping))
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn('"state": "success"', writes)
+            self.assertIn("4 reviewers ran", writes)
+
             reviewer("claude", "skipped", "--replace", "--reason", "unavailable")
             proc, writes = publish()
             self.assertEqual(proc.returncode, 0)

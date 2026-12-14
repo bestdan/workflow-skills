@@ -65,6 +65,8 @@ Use the same `--dir` as the recording commands when overriding their default.
 The publisher checks the saved plan, terminal dispositions, repository, head,
 and mode under the run lock. Before posting success, it also checks the
 reconciled findings and recorder inputs and reads the current GitHub PR head.
+Every reviewer counted toward success must have a saved agent label, even
+when the reconciled findings array is empty.
 These checks leave the ledger untouched. When the round aborts, use the first command
 with `--state failure --description "<reason>"`. Use the full SHA and the
 absolute plugin path. The script clips descriptions to GitHub's 140 characters.
