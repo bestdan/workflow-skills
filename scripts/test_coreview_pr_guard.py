@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -17,6 +18,7 @@ SPEC = importlib.util.spec_from_file_location(
 assert SPEC and SPEC.loader
 guard = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(guard)
+SKILL_DIR = Path(__file__).resolve().parents[1] / "skills" / "co-review"
 
 
 class GuardTests(unittest.TestCase):
@@ -49,6 +51,7 @@ class GuardTests(unittest.TestCase):
             "state": "OPEN",
             "headRefOid": self.head,
             "baseRefOid": self.base,
+            "baseRefName": "release",
             "headRefName": "topic",
             "author": {"login": "bestdan-bot"},
             "headRepository": {"nameWithOwner": "bestdan/demo"},
@@ -96,6 +99,7 @@ class GuardTests(unittest.TestCase):
             )
         if reason:
             self.assertIn(f"reason={reason}\n", output.getvalue())
+        return output.getvalue()
 
     def test_clean_own_pr_and_owner_bot_pair(self):
         self.run_guard("prepare")
@@ -131,6 +135,33 @@ class GuardTests(unittest.TestCase):
         self.git("remote", "set-url", "origin", "git@github.com:bestdan-bot/demo.git")
         self.run_guard("dispatch")
         self.run_guard("fix")
+
+    def test_base_target_resolves_fetch_remote_separately_from_fork_push(self):
+        fix = "d" * 40
+        args = ("--base-branch", "release", "--fix-commit", fix)
+        self.pr["headRepository"] = {"nameWithOwner": "bestdan-bot/demo"}
+        self.git("remote", "set-url", "origin", "git@github.com:bestdan-bot/demo.git")
+        self.run_guard("base-target", *args, reason="missing-base-remote")
+        self.git("remote", "add", "upstream", "git@github.com:bestdan/demo.git")
+        self.git(
+            "remote",
+            "set-url",
+            "--push",
+            "upstream",
+            "git@github.com:elsewhere/demo.git",
+        )
+        self.assertIn("base-remote=upstream\n", self.run_guard("base-target", *args))
+        self.pr.update(state="MERGED", headRefOid=fix)
+        self.assertIn("base-remote=upstream\n", self.run_guard("base-target", *args))
+        self.git("remote", "add", "mirror", "https://github.com/bestdan/demo")
+        self.run_guard("base-target", *args, reason="ambiguous-base-remote")
+
+    def test_base_target_blocks_retargeting_and_unrelated_head(self):
+        args = ("--base-branch", "release", "--fix-commit", "d" * 40)
+        self.pr["baseRefName"] = "main"
+        self.run_guard("base-target", *args, reason="base-branch-moved")
+        self.pr.update(baseRefName="release", headRefOid="e" * 40)
+        self.run_guard("base-target", *args, reason="head-moved")
 
     def test_dirty_and_local_mode(self):
         Path("untracked").write_text("other session\n")
@@ -215,6 +246,36 @@ class GuardTests(unittest.TestCase):
                 )
         self.assertEqual(code, 1)
         self.assertIn("reason=read-failed", output.getvalue())
+
+
+class SkillGuardTests(unittest.TestCase):
+    def test_scope_rechecks_even_without_reviewers_and_scores_saved_diff(self):
+        skill = (SKILL_DIR / "SKILL.md").read_text()
+        scope = re.search(r"(?ms)^6\. .*?(?=^7\. )", skill)
+        self.assertIsNotNone(scope)
+        assert scope is not None
+        self.assertRegex(
+            scope.group(),
+            r"dispatch` with the pinned head and base after the bot wait, "
+            r"even if step 5 launched nobody\. Stop on failure\.",
+        )
+        complexity = (SKILL_DIR / "references" / "complexity.md").read_text()
+        self.assertIn('--diff-file "<step-3-saved-diff>"', complexity)
+        self.assertNotIn("gh pr diff", complexity)
+
+    def test_post_push_reversal_overrides_recommendation_before_evidence(self):
+        skill = (SKILL_DIR / "SKILL.md").read_text()
+        step = re.search(
+            r"(?ms)^12\. \*\*Commit .*?(?=^\*\*`--post` disposition)", skill
+        )
+        self.assertIsNotNone(step)
+        assert step is not None
+        self.assertRegex(
+            step.group(),
+            r"overturns a decided item after push and before publishing evidence, "
+            r"record the deferred reversal, set the recommendation to "
+            r"`another round` before finishing evidence, and skip carry",
+        )
 
 
 if __name__ == "__main__":

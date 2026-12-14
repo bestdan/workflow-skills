@@ -20,13 +20,14 @@ the pinned head without checking the invoking checkout. A chat-only review
 can use a merged or closed PR's pinned capture. Local mode skips this guard
 and can review dirty files.
 
-| Phase    | Extra arguments                                        | Boundary                                                    |
-| -------- | ------------------------------------------------------ | ----------------------------------------------------------- |
-| prepare  | `--base <baseRefOid>`                                  | Before worktree routing                                     |
-| dispatch | `--base <baseRefOid>`                                  | After reading the diff and before any reviewer starts       |
-| fix      | `--with-edits` only after the round's first edit batch | Before edit batches and staging                             |
-| push     | `--fix-commit <fix-sha> --remote <remote>`             | Immediately before push                                     |
-| publish  |                                                        | Immediately before each explicit `--post` review submission |
+| Phase       | Extra arguments                                        | Boundary                                                    |
+| ----------- | ------------------------------------------------------ | ----------------------------------------------------------- |
+| prepare     | `--base <baseRefOid>`                                  | Before worktree routing                                     |
+| dispatch    | `--base <baseRefOid>`                                  | After reading the diff and before any reviewer starts       |
+| fix         | `--with-edits` only after the round's first edit batch | Before edit batches and staging                             |
+| push        | `--fix-commit <fix-sha> --remote <remote>`             | Immediately before push                                     |
+| base-target | `--fix-commit <fix-sha> --base-branch '<baseRefName>'` | Before verification and again before recovery               |
+| publish     |                                                        | Immediately before each explicit `--post` review submission |
 
 In default mode, add `--branch '<headRefName>'` in every phase. After
 routing, run from the actual session checkout. A switch, reset, pull,
@@ -50,17 +51,24 @@ including a rewind or deletion. Keep the normal approval for the push.
 git push --force-with-lease='refs/heads/<headRefName>:<headRefOid>' <remote> '<fix-sha>:refs/heads/<headRefName>'
 ```
 
-If the push guard reports `merged` for the verified local fix commit, go
-directly to follow-up recovery. If a push succeeds, verify whether a merge
-raced it:
+If the push guard reports `merged` for the verified local fix commit, go to
+follow-up recovery. After a successful push, run `base-target` before checking
+whether a merge raced it. Pass the base branch saved in step 3. This guard
+checks the live PR's base branch and resolves the single fetch remote that
+addresses the PR's repository. Use its `base-remote` output even when the
+head push remote is different. If no unique base remote exists, or the guard
+otherwise blocks, stop and report the local fix commit.
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/pr-fix-guard.sh" verify --pr <n> --commit <fix-sha> --repo <owner/name> [--base <branch>] [--remote <name>]
+"${CLAUDE_PLUGIN_ROOT}/scripts/pr-fix-guard.sh" verify --pr <n> --commit <fix-sha> --repo <owner/name> --base '<baseRefName>' --remote '<base-remote>'
 ```
 
-`landed` or `open` completes verification. On `orphaned`, re-read PR state
-and recover only if it is `MERGED`. Recover the fix commit onto a new branch from the freshly fetched base and
-open a follow-up PR referencing the merged PR. Confirm the follow-up title
+`landed` or `open` completes verification. Before either recovery path,
+re-read PR state and recover only if it is `MERGED` and `base-target` passes.
+Fetch the same verified base branch from that guard's fetch remote and start
+a new branch at the fetched commit. Cherry-pick the fix and open a follow-up
+PR against the verified repository and base branch. Keep normal approvals
+for the branch and push. Confirm the follow-up title
 when attended. When unattended, open the follow-up and record its URL.
 For other blocks, including a closed PR, an unreadable state or a moved
 head, stop and report the remaining local edits or commit. The verifier's

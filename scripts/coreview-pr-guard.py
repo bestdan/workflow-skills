@@ -55,6 +55,30 @@ def owned_head_repo(pr: dict, repo: str) -> str:
     return name
 
 
+def matches_github_repo(url: str, repo: str) -> bool:
+    return (
+        re.fullmatch(
+            r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+            + re.escape(repo)
+            + r"(?:\.git)?",
+            url,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def base_fetch_remote(repo: str) -> str:
+    matches = []
+    for remote in read("git", "remote").splitlines():
+        url = read("git", "remote", "get-url", "--", remote).strip()
+        if matches_github_repo(url, repo):
+            matches.append(remote)
+    if len(matches) != 1:
+        raise Blocked("ambiguous-base-remote" if matches else "missing-base-remote")
+    return matches[0]
+
+
 def require_checkout(args: argparse.Namespace, branch: str, head_repo: str) -> None:
     git = ("git", "--no-replace-objects")
     if read(*git, "branch", "--show-current").strip() != branch:
@@ -69,13 +93,7 @@ def require_checkout(args: argparse.Namespace, branch: str, head_repo: str) -> N
     urls = read(
         *git, "remote", "get-url", "--push", "--all", "--", args.remote
     ).splitlines()
-    target = re.compile(
-        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
-        + re.escape(head_repo)
-        + r"(?:\.git)?",
-        re.IGNORECASE,
-    )
-    if len(urls) != 1 or not target.fullmatch(urls[0]):
+    if len(urls) != 1 or not matches_github_repo(urls[0], head_repo):
         raise Blocked("wrong-head-remote")
     if not args.with_edits and read(
         *git,
@@ -88,10 +106,10 @@ def require_checkout(args: argparse.Namespace, branch: str, head_repo: str) -> N
         raise Blocked("dirty-checkout")
 
 
-def check(args: argparse.Namespace) -> None:
+def check(args: argparse.Namespace) -> str:
     if args.mode == "local":
-        return
-    fields = "state,headRefOid,headRefName,baseRefOid"
+        return ""
+    fields = "state,headRefOid,headRefName,baseRefOid,baseRefName"
     if args.mode == "default":
         fields += ",author,headRepository"
     pr = json.loads(
@@ -102,7 +120,10 @@ def check(args: argparse.Namespace) -> None:
     state = pr.get("state")
     if state not in ("OPEN", "CLOSED", "MERGED"):
         raise Blocked("unknown-state")
-    if pr.get("headRefOid") != args.head:
+    expected_heads = (
+        (args.head, args.fix_commit) if args.phase == "base-target" else (args.head,)
+    )
+    if pr.get("headRefOid") not in expected_heads:
         raise Blocked(
             "head-moved" if SHA.fullmatch(str(pr.get("headRefOid"))) else "unknown-head"
         )
@@ -111,7 +132,7 @@ def check(args: argparse.Namespace) -> None:
     if (
         state != "OPEN"
         and args.mode != "read-only"
-        and not (state == "MERGED" and args.phase == "push")
+        and not (state == "MERGED" and args.phase in ("push", "base-target"))
     ):
         raise Blocked(state.lower())
     if args.mode == "default":
@@ -119,16 +140,22 @@ def check(args: argparse.Namespace) -> None:
         branch = pr.get("headRefName")
         if not isinstance(branch, str) or not branch or branch != args.branch:
             raise Blocked("unexpected-head-branch")
+        if args.phase == "base-target":
+            if pr.get("baseRefName") != args.base_branch:
+                raise Blocked("base-branch-moved")
+            return f" base-remote={base_fetch_remote(args.repo)}"
         if args.phase != "prepare":
             require_checkout(args, branch, head_repo)
             if state == "MERGED":
                 raise Blocked("merged")
+    return ""
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "phase", choices=("prepare", "dispatch", "fix", "push", "publish")
+        "phase",
+        choices=("prepare", "dispatch", "fix", "push", "publish", "base-target"),
     )
     parser.add_argument(
         "--mode", required=True, choices=("default", "local", "post", "read-only")
@@ -140,6 +167,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--base", help="Expected base SHA during input gathering and dispatch"
     )
     parser.add_argument("--branch", help="Expected PR head branch in default mode")
+    parser.add_argument("--base-branch", help="Expected PR base branch for base-target")
     parser.add_argument(
         "--with-edits",
         action="store_true",
@@ -164,23 +192,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("--with-edits is for later fix checks only")
     if args.phase == "publish" and args.mode != "post":
         parser.error("publish is for explicit post mode")
+    if args.phase == "base-target" and (args.mode != "default" or not args.base_branch):
+        parser.error("base-target requires default mode and --base-branch")
     if not args.remote or args.remote.startswith("-"):
         parser.error("invalid --remote")
     if (
         args.mode == "default"
-        and args.phase == "push"
+        and args.phase in ("push", "base-target")
         and not SHA.fullmatch(args.fix_commit or "")
     ):
-        parser.error("push requires a full --fix-commit SHA")
+        parser.error(f"{args.phase} requires a full --fix-commit SHA")
     try:
-        check(args)
+        detail = check(args)
     except Blocked as exc:
         print(f"PRCHECK: blocked phase={args.phase} reason={exc}")
         return 1
     except (ValueError, OSError, subprocess.SubprocessError):
         print(f"PRCHECK: blocked phase={args.phase} reason=read-failed")
         return 1
-    print(f"PRCHECK: ok phase={args.phase}")
+    print(f"PRCHECK: ok phase={args.phase}{detail}")
     return 0
 
 
