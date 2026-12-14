@@ -79,6 +79,8 @@ FAKE_AGY = textwrap.dedent(
     import json, os, sys
     args = sys.argv[1:]
     if args == ["models"]:
+        print("Available models:")
+        print("  " + os.environ.get("FAKE_AGY_MODEL", "Gemini 4 Hydrogen (High)"))
         sys.exit(int(os.environ.get("FAKE_AGY_AUTH", "0")))
     print(json.dumps({"status": "SUCCESS", "response": "b.py:2 finding\\n", "num_turns": 1,
         "usage": {"input_tokens": 20, "output_tokens": 5, "thinking_tokens": 2, "cache_read_tokens": 7}}))
@@ -409,8 +411,19 @@ class AgySpecs(ArmCase):
 
     def test_a_failed_auth_probe_fails_setup(self):
         with mock.patch.dict(os.environ, {"FAKE_AGY_AUTH": "1"}):
-            with self.assertRaisesRegex(launcher.SetupError, "auth probe"):
+            with self.assertRaisesRegex(launcher.SetupError, "agy models exited"):
                 self.builders["agy"]["diff"](self.ctx("diff"))
+
+    def test_both_arms_refuse_an_unserved_pin(self):
+        with mock.patch.dict(os.environ, {"FAKE_AGY_MODEL": "Gemini 4 Neon (High)"}):
+            for arm in ("diff", "repo"):
+                with self.subTest(arm=arm):
+                    ctx = self.ctx(arm)
+                    with self.assertRaisesRegex(
+                        launcher.SetupError, "model unavailable"
+                    ):
+                        self.builders["agy"][arm](ctx)
+                    self.assertFalse((ctx.input_dir / "input").exists())
 
     def test_an_empty_input_is_refused(self):
         ctx = self.ctx("diff")

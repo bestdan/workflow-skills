@@ -42,6 +42,7 @@ REMOTE = "ssh://store.example/trial"
 KEY = b"trial secret key bytes"
 SHARED_TRIAL_PINS = (
     "scripts/coreview-dispatch.py",
+    "scripts/agy_roster.py",
     "scripts/coreview-reviewer-gate.py",
     "scripts/coreview-rule-drift.py",
 )
@@ -489,7 +490,8 @@ class GateTests(TrialCase):
                         pin.unlink()
                     for reviewer in ("codex", "agy"):
                         with self.subTest(file=rel, state=state, reviewer=reviewer):
-                            code, out = self.gate(reviewer)
+                            with mock.patch.object(trial.arms, "check_agy_pin"):
+                                code, out = self.gate(reviewer)
                             expected = (
                                 (0, "open", [])
                                 if state == "matching"
@@ -500,6 +502,17 @@ class GateTests(TrialCase):
                             )
             finally:
                 write(pin, original)
+
+    def test_agy_requires_its_protocol_pin_even_when_records_pass(self):
+        with mock.patch.object(trial, "gate_missing", return_value=[]):
+            with mock.patch.object(
+                trial.agy_roster, "roster", return_value={"Gemini 4 Neon (High)"}
+            ):
+                code, out = self.gate("agy")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out["missing"], ["agy model unavailable: Gemini 4 Hydrogen (High)"]
+        )
 
     def test_unknown_reviewer_is_an_error(self):
         code, out = self.gate("copilot")
@@ -820,6 +833,41 @@ class ReserveCliTests(TrialCase):
             "reserve", "--reviewer", reviewer, "--run-id", run_id,
             "--capture-digest", digest,
         )  # fmt: skip
+
+    def test_unavailable_agy_pin_blocks_reservation_and_launch(self):
+        with mock.patch.object(
+            trial.agy_roster, "roster", return_value={trial.agy_roster.HYDROGEN}
+        ):
+            code, reserved = self.reserve(reviewer="agy")
+        self.assertEqual(code, 0, reserved)
+        pair_file = self.tmp / "agy-pair.json"
+        write(pair_file, reserved["pair"])
+        with (
+            mock.patch.object(
+                trial.agy_roster, "roster", return_value={"Gemini 4 Neon (High)"}
+            ),
+            mock.patch.object(trial.store.GitStore, "reserve") as reserve,
+            mock.patch.object(trial, "detach") as detach,
+        ):
+            code, out = self.reserve(run_id="run-2", reviewer="agy")
+            self.assertEqual(code, 2)
+            self.assertIn("agy model unavailable", out["error"])
+            reserve.assert_not_called()
+
+            code, out = self.run_main(
+                "launch",
+                "--pair",
+                str(pair_file),
+                "--capture",
+                "C1",
+                "--input",
+                str(self.tmp / "input"),
+                "--run-dir",
+                str(self.tmp / "run"),
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("agy model unavailable", out["error"])
+            detach.assert_not_called()
 
     def test_a_filesystem_failure_is_an_error_not_refused(self):
         # Exit 1 means `refused`, so an OSError must not escape as a traceback.
@@ -1332,7 +1380,8 @@ class OutboxTests(LocalRemoteCase):
         shutil.copy(SCRIPT, script)
         shutil.copy(SCRIPT.parent / "co_review_verdicts.py", script.parent)
         # arms.py takes the reviewer pointers from coreview-dispatch.py.
-        shutil.copy(SCRIPT.parent / "coreview-dispatch.py", script.parent)
+        for name in ("coreview-dispatch.py", "agy_roster.py"):
+            shutil.copy(SCRIPT.parent / name, script.parent)
         shutil.copy(
             self.protocol_path,
             script.parent / "co-review-trial" / "repo-access-v1.json",
