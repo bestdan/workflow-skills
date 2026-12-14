@@ -49,7 +49,7 @@ Both arms run coreview-dispatch.py's agy_argv (`agy --sandbox --add-dir
 from a fresh empty directory, a fresh conversation
 each time (no --continue, no --conversation). Treatment adds `--add-dir
 <export>` and names the export in its pointer. Setup keeps the ordinary
-dispatch's two checks: the auth probe (`agy models`, exit 0) and the
+dispatch’s roster probe (`agy models`, with the exact protocol pin) and the
 empty-input guard. agy documents no setting that turns its cross-session
 memory off (antigravity.google/docs/settings, checked 2026-12-07), so a
 fresh conversation is the only lever here; the trial's verification harness
@@ -71,13 +71,11 @@ import importlib.util
 import json
 import os
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 READER = Path(__file__).resolve().parents[1] / "co-review-snapshot-reader.py"
 RUBRIC = Path("skills") / "co-review" / "review_prompt.md"
-AUTH_PROBE_TIMEOUT_S = 15
 
 CONTROL_CLAUSE = (
     "Review only what is below:\n"
@@ -109,6 +107,7 @@ CODEX_REPO_POINTER = (
     "findings as file:line, the issue, and a suggested fix. Read only."
 )
 AGY_POINTER: str = _DISPATCH.AGY_POINTER
+agy_roster = _DISPATCH.agy_roster
 # What the trial adds to the shared commands (coreview-dispatch.py codex_argv
 # and agy_argv). Everything else, sandbox and model flags included, is the
 # ordinary dispatch's, so the control arm runs what co-review runs.
@@ -286,6 +285,10 @@ def _model(protocol: Path, reviewer: str) -> str:
     return model
 
 
+def check_agy_pin(model: str, executable: str = "agy") -> None:
+    agy_roster.resolve(model, agy_roster.roster(executable))
+
+
 def _private_dir(path: Path) -> Path:
     path.mkdir(mode=0o700)
     os.chmod(path, 0o700)
@@ -405,17 +408,9 @@ def arm_builders(
                 raise SetupError("the repo child has no export")
             model = _model(protocol, "agy")
             try:
-                probe = subprocess.run(
-                    [agy, "models"],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=AUTH_PROBE_TIMEOUT_S,
-                )
-            except (OSError, subprocess.SubprocessError) as exc:
-                raise fail("agy auth probe", exc)
-            if probe.returncode != 0:
-                raise SetupError(f"agy auth probe exited {probe.returncode}")
+                check_agy_pin(model, agy)
+            except agy_roster.RosterError as exc:
+                raise SetupError(str(exc)) from exc
             path = _write_input(ctx, data)
             cwd = _private_dir(ws / "cwd")
             dirs = [str(ctx.input_dir)]

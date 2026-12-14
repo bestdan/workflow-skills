@@ -658,6 +658,7 @@ FAKE_AGY = textwrap.dedent(
     if args == ["--version"]:
         print("1.5.25"); sys.exit(0)
     if args == ["models"]:
+        print("Available models:\n  Gemini 4 Hydrogen (High)")
         sys.exit(0)
     pointer = args[args.index("-p") + 1]
     m = re.search(r"the file at (\S+) \(", pointer)
