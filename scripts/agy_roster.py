@@ -42,9 +42,26 @@ def roster(executable: str = "agy") -> set[str]:
             if in_roster:
                 break
             continue
-        # The CLI's text report renders display name and model ID in
-        # columns separated by at least two spaces. Section titles can
-        # be omitted by the report renderer.
+        # The headerless CLI report uses ID first, then the display name.
+        # A malformed tabbed row must not fall through to the legacy formats.
+        if "\t" in line:
+            row = re.fullmatch(r"([a-z0-9][a-z0-9_.:/-]*)\t([^\t]+)", line)
+            if (
+                row
+                and row[2].strip()
+                and row[1]
+                not in {
+                    "debug",
+                    "error",
+                    "fatal",
+                    "info",
+                    "warn",
+                    "warning",
+                }
+            ):
+                entries.update((row[1], row[2].strip()))
+            continue
+        # The older table puts the display name before a space-padded ID.
         row = re.fullmatch(r"(.+?) {2,}([A-Za-z0-9_.:/-]+)", line.strip())
         if row:
             entries.update(row.groups())

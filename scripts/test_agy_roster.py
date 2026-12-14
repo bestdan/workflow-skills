@@ -50,6 +50,35 @@ Default model: Gemini 4 Neon (High)  gemini-4-neon-high
                 },
             )
 
+    def test_headerless_cli_report_matches_exact_names_and_ids(self):
+        output = """Fetching available models...
+gemini-4-hydrogen-high	Gemini 4 Hydrogen (High)
+gemini-4-neon-high	Gemini 4 Neon (High)
+Default model:	Gemini 4 Neon (XHigh)
+"""
+        result = subprocess.CompletedProcess(["agy", "models"], 0, output, "")
+        with mock.patch.object(agy_roster.subprocess, "run", return_value=result):
+            self.assertEqual(
+                agy_roster.roster(),
+                {
+                    agy_roster.HYDROGEN,
+                    "gemini-4-hydrogen-high",
+                    "Gemini 4 Neon (High)",
+                    "gemini-4-neon-high",
+                },
+            )
+
+    def test_headerless_diagnostics_do_not_form_a_roster(self):
+        output = """Fetching available models...
+Error:	sign-in required
+Warning	Roster unavailable
+gemini-4-neon-high	Gemini 4 Neon (High)	unexpected column
+"""
+        result = subprocess.CompletedProcess(["agy", "models"], 0, output, "")
+        with mock.patch.object(agy_roster.subprocess, "run", return_value=result):
+            with self.assertRaisesRegex(agy_roster.RosterError, "no recognized roster"):
+                agy_roster.roster()
+
     def test_probe_failure_does_not_use_partial_output(self):
         output = f"Available models:\n  {agy_roster.HYDROGEN}\n"
         result = subprocess.CompletedProcess(["agy", "models"], 1, output, "")
