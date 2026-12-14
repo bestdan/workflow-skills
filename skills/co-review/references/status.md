@@ -62,8 +62,10 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-status.py" --repo <owner>/<name
 ```
 
 Use the same `--dir` as the recording commands when overriding their default.
-The publisher rechecks the saved plan, terminal dispositions, repository, head,
-and mode before calling GitHub. When the round aborts, use the first command
+The publisher checks the saved plan, terminal dispositions, repository, head,
+and mode under the run lock. Before posting success, it also checks the
+reconciled findings and recorder inputs and reads the current GitHub PR head.
+These checks leave the ledger untouched. When the round aborts, use the first command
 with `--state failure --description "<reason>"`. Use the full SHA and the
 absolute plugin path. The script clips descriptions to GitHub's 140 characters.
 

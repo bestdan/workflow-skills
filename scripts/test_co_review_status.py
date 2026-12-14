@@ -244,13 +244,17 @@ class SubprocessTests(unittest.TestCase):
 
     STUB = """#!/bin/sh
 printf '%s\\n' "$*" >> "$GH_STUB_LOG"
+if [ "$1" = pr ] && [ "$2" = view ]; then
+    printf '%s\\n' "$GH_STUB_HEAD"
+    exit 0
+fi
 cat >> "$GH_STUB_LOG"
 printf '\\n'  >> "$GH_STUB_LOG"
 if [ -n "$GH_STUB_FAIL" ]; then echo "HTTP 500" >&2; exit 1; fi
 echo '{"url": "https://api.github.com/x", "target_url": null}'
 """
 
-    def run_script(self, *argv, fail=False):
+    def run_script(self, *argv, fail=False, current_head=SHA):
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "gh"
             stub.write_text(self.STUB)
@@ -260,6 +264,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                 {k: v for k, v in os.environ.items() if k != OWNERS},
                 PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}",
                 GH_STUB_LOG=str(log),
+                GH_STUB_HEAD=current_head,
             )
             if fail:
                 env["GH_STUB_FAIL"] = "1"
@@ -331,7 +336,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                     expected=expected,
                 )
 
-            def publish(sha=SHA):
+            def publish(sha=SHA, *, current_head=SHA):
                 return self.run_script(
                     "--repo",
                     REPO,
@@ -343,6 +348,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                     tmp,
                     "--target-url",
                     PR_URL,
+                    current_head=current_head,
                 )
 
             save(
@@ -392,6 +398,8 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                 "copilot",
                 "--reviewer",
                 "book",
+                "--reviewer",
+                "bot:test-reviewer",
             )
             reviewer("claude", "ran")
             reviewer(
@@ -405,6 +413,8 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                 "ran",
             )
             reviewer("book", "skipped", "--reason", "not installed")
+            bot = "bot:test-reviewer"
+            reviewer(bot, "skipped", "--reason", "not requested")
             reviewer(
                 "copilot",
                 "failed",
@@ -431,9 +441,60 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
 
             reviewer("agy", "skipped", "--replace", "--reason", "disabled")
             proc, writes = publish()
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("no reconciler array saved", proc.stdout)
+            self.assertEqual(writes, "")
+
+            grades = records / "grades.json"
+            grades.write_text("[]")
+            save("findings", "--findings", str(grades))
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("no labels saved", proc.stdout)
+            self.assertEqual(writes, "")
+
+            save("label", "--label", "Reviewer A", "--reviewer", "claude")
+            save("label", "--label", "Reviewer B", "--reviewer", "codex")
+            save("timing", "--reconciled-at", "30")
+            finding = {
+                "file": "review.py",
+                "line": 42,
+                "issue": "fixture",
+                "sources": ["Reviewer A"],
+                "verdict": "high",
+                "evidence": "static",
+                "recommended_fix": "fix the fixture",
+                "rationale": "confirmed at review.py:42",
+            }
+            grades.write_text(json.dumps([finding]))
+            save("findings", "--findings", str(grades), "--replace")
+            saved_grades = records / f"{run_id}.inputs" / "findings.json"
+            saved_grades.write_text(json.dumps([{**finding, "evidence": "hypothesis"}]))
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("needs reproduced or static evidence", proc.stdout)
+            self.assertEqual(writes, "")
+            save("findings", "--findings", str(grades), "--replace")
+
+            proc, writes = publish(current_head="c" * 40)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("stale PR head", proc.stdout)
+            self.assertIn("pr view 42", writes)
+            self.assertNotIn("--method POST", writes)
+
+            proc, writes = publish()
             self.assertEqual(proc.returncode, 0)
+            self.assertLess(writes.index("pr view 42"), writes.index("--method POST"))
             self.assertIn('"state": "success"', writes)
             self.assertIn("2 reviewers ran", writes)
+            self.assertEqual(writes.count("--method POST"), 1)
+
+            reviewer(bot, "timed-out", "--replace", "--reason", "deadline expired")
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn('"state": "failure"', writes)
+            self.assertIn(f"{bot} timed-out", writes)
+            reviewer(bot, "skipped", "--replace", "--reason", "not requested")
 
             reviewer(
                 "agy",
@@ -466,9 +527,13 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                     "state": "success",
                     "description": "3 reviewers ran",
                     "ran": ["agy", "claude", "codex"],
-                    "skipped": ["book", "copilot"],
+                    "skipped": ["book", bot, "copilot"],
                     "failures": [],
-                    "reasons": {"book": "not installed", "copilot": "not entitled"},
+                    "reasons": {
+                        "book": "not installed",
+                        bot: "not requested",
+                        "copilot": "not entitled",
+                    },
                 },
             )
             proc, writes = publish()

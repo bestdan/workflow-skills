@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.297.5] - 2026-12-14
+
+### Fixes
+
+- resolve CLI model pins against the available roster [#1702] (#1977) (3917f02f)
+
 ## [2.297.4] - 2026-12-14
 
 ### Fixes

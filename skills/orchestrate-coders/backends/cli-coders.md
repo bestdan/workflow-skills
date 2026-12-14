@@ -106,11 +106,11 @@ needs an Antigravity login and network (run unsandboxed). Five hard rules:
   and the whole run ends `no output produced`, with no report and no
   `PACKET_COMPLETE:` line. The orchestrator runs the verify command anyway
   (shared contract step 5 above).
-- Pin `--model` (default `"Gemini 4 Hydrogen (High)"`, the one agy model on every plan; the `agy:<model>` suffix
-  overrides) so the coder identity doesn't drift between runs.
+- Pin `--model` (default `"Gemini 4 Hydrogen (High)"`; the `agy:<model>` suffix
+  overrides). Before dispatch, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/agy_roster.py" "<requested model>"` in the coder's dispatch environment. Use the printed model in the command below. On failure, skip agy with the reason. Only pass `--approve-fallback` if the operator has authorized this coder invocation with Hydrogen, including its workspace and write access. Normal Bash approvals still apply. Report the resolved model for completed packets and name the requested pin if it changed.
 
 ```sh
-[ -s "<dir>/.packet-spec.md" ] && agy -p "Your workspace root is <dir>. Every file you touch must be under it — do not edit any path outside it. Implement the task specified in <dir>/.packet-spec.md inside this directory only. Do not run any commands, including the verification command: the orchestrator runs it. If that file is missing or empty, output exactly NO INPUT and stop." --model "Gemini 4 Hydrogen (High)"
+[ -s "<dir>/.packet-spec.md" ] && agy -p "Your workspace root is <dir>. Every file you touch must be under it — do not edit any path outside it. Implement the task specified in <dir>/.packet-spec.md inside this directory only. Do not run any commands, including the verification command: the orchestrator runs it. If that file is missing or empty, output exactly NO INPUT and stop." --model "<resolved model>"
 ```
 
 Run it with cwd `<dir>`. Do **not** pass `--sandbox` here (unlike co-review's

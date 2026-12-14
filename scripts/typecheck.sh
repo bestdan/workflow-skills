@@ -134,6 +134,7 @@ CONSUMER_FILES=(
   scripts/coreview-rule-drift.py
   scripts/diff-anchor-check.py
   scripts/grok-telemetry-gate.py
+  scripts/agy_roster.py
   scripts/coreview-reviewer-gate.py
   scripts/co-review-record.py
   scripts/co_review_verdicts.py

@@ -524,7 +524,15 @@ def status_from_run(base: Path, run_id: str, repo: str, head: str) -> Iterator[d
             raise InputError("status target does not match the saved repo and head")
         if meta["mode"]["local"] or meta["mode"]["post"]:
             raise InputError("only a default PR review can publish status")
-        yield completion(meta)
+        result = completion(meta)
+        if result["state"] == "success":
+            run, findings, mapping = validated_inputs(sdir, run_id, head)
+            _verdicts.validate_verdicts(findings, mapping)
+            try:
+                _carry.stamp_mod.require_pr_head(run["repo"], run["pr"], head)
+            except _carry.stamp_mod.StampError as exc:
+                raise InputError(str(exc)) from exc
+        yield result
 
 
 def cmd_label(args: argparse.Namespace) -> str:
