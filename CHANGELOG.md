@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.297.8] - 2026-12-14
+
+### Fixes
+
+- gate completion on saved reviewer results [#1967] (#1976) (89e0e58f)
+
 ## [2.297.7] - 2026-12-14
 
 ### Fixes
