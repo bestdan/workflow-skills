@@ -5,19 +5,20 @@ The `co-review` status binds a verdict to the head a round reviewed, and the
 round's own fix commit is unreviewed by construction. Left at that, a round
 that passes but pushes wording fixes leaves the new head without a status, and
 the PR waits for another round that tends to find more wording to fix. This
-script lets such a round reach the head that merges. The caller asserts the
-first three conditions; the script checks the other three itself, from the
-evidence file and from GitHub:
+script lets such a round reach the head that merges. Supply the round's
+decisions with `--findings` or the explicit verdict and counts. Behavioural
+judgment stays explicit. The script checks the evidence and GitHub:
 
 1. The round's verdict was `pass` or `pass with suggestions` (asserted by
-   `--verdict`); `blocking` is always refused.
+   `--verdict` or derived from the findings); `blocking` is always refused.
 2. None of the fixes it applied was `(blocking)` (asserted by
-   `--applied-blocking`).
+   `--applied-blocking` or derived from the findings).
 3. For `pass with suggestions` only: every applied fix was a code comment, a
    docstring, test wording, or prose nothing loads at runtime; an edit to
    prompt text (a skill, command or agent page) is behavioural
    (`--applied-behavioural` is 0), and no high finding is
-   left unresolved (`--unresolved-high` is 0). What remains is deferred
+   left unresolved (the derived or explicit `--unresolved-high` is 0).
+   What remains is deferred
    mediums, which a later round would only re-litigate. The count is the
    agent's, and an agent can miscount, so the script also reads the fix
    commit's paths: when every one is known documentation (a `.md` under the
@@ -44,13 +45,13 @@ lander can tell a carried head from a reviewed one by `carried_from`.
 
 Usage:
   python3 scripts/co-review-carry.py --repo <owner/name> --pr <n> \
-    --reviewed <40-hex> --head <40-hex> --verdict <pass|pass with suggestions|blocking> \
-    --applied-blocking <n> [--applied-behavioural <n> --unresolved-high <n>] \
+    --reviewed <40-hex> --head <40-hex> --findings <final-findings.json> \
+    [--applied-behavioural <n>] \
     --evidence <file> --summary "<one line>" [--target-url <url>]
 
-`--applied-behavioural` and `--unresolved-high` default to none, which
-refuses a `pass with suggestions`: a caller that does not count them gets the
-old plain-`pass`-only rule.
+For explicit inputs, replace `--findings` with `--verdict` and
+`--applied-blocking`, plus `--unresolved-high` for a pass with suggestions.
+A pass with suggestions always needs `--applied-behavioural`.
 
 `--evidence` is the round's own record, for the reviewed head: the file
 step 12 already passed to co-review-stamp.py.
@@ -88,6 +89,7 @@ def _load(name, filename):
 
 stamp_mod = _load("co_review_stamp", "co-review-stamp.py")
 status_mod = _load("co_review_status", "co-review-status.py")
+evidence_mod = _load("co_review_evidence", "co-review-evidence.py")
 
 VERDICTS = ("pass", "pass with suggestions", "blocking")
 REFUSED = 3
@@ -233,8 +235,12 @@ def check(args, record):
         raise Refused("verdict is blocking")
     if args.applied_blocking:
         raise Refused(f"{args.applied_blocking} applied fix(es) were blocking")
+    if args.dropped_blocking:
+        raise Refused(f"{args.dropped_blocking} dropped blocking finding(s) unresolved")
     if args.verdict == "pass with suggestions":
         if args.applied_behavioural is None or args.unresolved_high is None:
+            if args.findings is not None:
+                raise Refused("pass with suggestions needs --applied-behavioural")
             raise Refused(
                 "pass with suggestions needs --applied-behavioural and --unresolved-high"
             )
@@ -280,6 +286,16 @@ def carry(args, record):
         print(f"co-review-carry: note: {override}", file=sys.stderr)
     carried = {**record, "head": args.head, stamp_mod.CARRIED_FROM: args.reviewed}
     stamp_mod.validate_evidence(carried, args.head)
+    rule = (
+        "no unresolved findings"
+        if args.verdict == "pass"
+        else "wording fixes only and no unresolved high findings"
+    )
+    print(
+        f"co-review-carry: eligible ({args.verdict}): {rule}; "
+        "no applied blocking fixes, no further round, reviewed success, one fix commit",
+        file=sys.stderr,
+    )
     outcome, _url, warning = stamp_mod.stamp(
         args.repo, args.pr, args.head, args.summary, carried
     )
@@ -312,8 +328,9 @@ def parse_args(argv):
     p.add_argument(
         "--head", required=True, help=f"{stamp_mod.FULL_SHA_HELP} of the fix commit"
     )
-    p.add_argument("--verdict", required=True, choices=VERDICTS)
-    p.add_argument("--applied-blocking", required=True, type=int)
+    p.add_argument("--findings", type=Path, help="saved final-findings.json array")
+    p.add_argument("--verdict", choices=VERDICTS)
+    p.add_argument("--applied-blocking", type=int)
     p.add_argument(
         "--applied-behavioural",
         type=int,
@@ -328,6 +345,17 @@ def parse_args(argv):
     p.add_argument("--summary", required=True, help="the stamp's one line")
     p.add_argument("--target-url", help="where the status links to, e.g. the PR")
     args = p.parse_args(argv)
+    args.dropped_blocking = 0
+    if args.findings is None:
+        if args.verdict is None or args.applied_blocking is None:
+            p.error("provide --findings or both --verdict and --applied-blocking")
+    elif any(
+        value is not None
+        for value in (args.verdict, args.applied_blocking, args.unresolved_high)
+    ):
+        p.error(
+            "--findings cannot be combined with --verdict, --applied-blocking or --unresolved-high"
+        )
     for name in ("reviewed", "head"):
         if not stamp_mod.SHA_RE.match(getattr(args, name)):
             p.error(f"--{name} must be a full 40-character lowercase hex sha")
@@ -348,6 +376,26 @@ def parse_args(argv):
         p.error(f"--evidence: {exc}")
     if stamp_mod.CARRIED_FROM in args.record:
         p.error("--evidence: a carried record cannot be carried again")
+    if args.findings is not None:
+        try:
+            findings = evidence_mod.validate_findings(
+                evidence_mod.read_build_input(args.findings), final=True
+            )
+        except (OSError, ValueError) as exc:
+            p.error(f"--findings: {exc}")
+        unresolved = evidence_mod.unresolved_findings(findings)
+        if len(unresolved) != args.record["unresolved_findings"]:
+            p.error("--findings: unresolved count differs from --evidence")
+        args.verdict = evidence_mod.rolled_verdict(findings)
+        args.applied_blocking = sum(
+            f["disposition"] == "fixed" and f["decoration"] == "blocking"
+            for f in findings
+        )
+        args.unresolved_high = sum(f["verdict"] == "high" for f in unresolved)
+        args.dropped_blocking = sum(
+            f["disposition"] == "dropped" and f["decoration"] == "blocking"
+            for f in unresolved
+        )
     return args
 
 
