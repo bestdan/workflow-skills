@@ -40,7 +40,11 @@ REPO = "owner/name"
 CLI_PIN = "0.174.0"
 REMOTE = "ssh://store.example/trial"
 KEY = b"trial secret key bytes"
-SHARED_DISPATCH = "scripts/coreview-dispatch.py"
+SHARED_TRIAL_PINS = (
+    "scripts/coreview-dispatch.py",
+    "scripts/coreview-reviewer-gate.py",
+    "scripts/coreview-rule-drift.py",
+)
 
 
 def write(path, data):
@@ -98,7 +102,7 @@ class TrialCase(unittest.TestCase):
         for rel in (
             "skills/co-review/review_prompt.md",
             "scripts/co-review-trial.py",
-            SHARED_DISPATCH,
+            *SHARED_TRIAL_PINS,
         ):
             body = f"pinned {rel}\n".encode()
             write(self.plugin / rel, body)
@@ -464,7 +468,7 @@ class GateTests(TrialCase):
         self.assertEqual(code, 1)
         self.assertEqual(out["missing"], ["cli_verification", "permissions"])
 
-    def test_shared_dispatch_pin_applies_to_both_reviewers(self):
+    def test_shared_trial_pins_apply_to_both_reviewers(self):
         self.proto["cli"]["agy"]["version"] = CLI_PIN
         self.save_protocol()
         for directory in ("verification", "permissions"):
@@ -472,21 +476,30 @@ class GateTests(TrialCase):
             record["reviewer"] = "agy"
             write(self.state / directory / "agy.json", record)
 
-        builder = self.plugin / SHARED_DISPATCH
-        for state in ("matching", "changed", "missing"):
-            if state == "changed":
-                write(builder, "changed dispatcher\n")
-            elif state == "missing":
-                builder.unlink()
-            for reviewer in ("codex", "agy"):
-                with self.subTest(state=state, reviewer=reviewer):
-                    code, out = self.gate(reviewer)
-                    expected = (
-                        (0, "open", [])
-                        if state == "matching"
-                        else (1, "closed", ["frozen"])
-                    )
-                    self.assertEqual((code, out["gate"], out["missing"]), expected)
+        # The trial module is already imported. These mutations exercise the
+        # gate's synthetic plugin root after import.
+        for rel in SHARED_TRIAL_PINS:
+            pin = self.plugin / rel
+            original = pin.read_bytes()
+            try:
+                for state in ("matching", "changed", "missing"):
+                    if state == "changed":
+                        write(pin, "changed bytes\n")
+                    elif state == "missing":
+                        pin.unlink()
+                    for reviewer in ("codex", "agy"):
+                        with self.subTest(file=rel, state=state, reviewer=reviewer):
+                            code, out = self.gate(reviewer)
+                            expected = (
+                                (0, "open", [])
+                                if state == "matching"
+                                else (1, "closed", ["frozen"])
+                            )
+                            self.assertEqual(
+                                (code, out["gate"], out["missing"]), expected
+                            )
+            finally:
+                write(pin, original)
 
     def test_unknown_reviewer_is_an_error(self):
         code, out = self.gate("copilot")
@@ -569,7 +582,9 @@ class ShippedProtocolTests(TrialCase):
         self.assertIsNone(p["launch_slots"]["key_commitment"])
         self.assertIsNone(p["models"]["matcher"])
         self.assertIsNone(p["models"]["matcher_prompt_sha256"])
-        self.assertIsNone(p["pinned_files"][SHARED_DISPATCH])
+        for rel in SHARED_TRIAL_PINS:
+            with self.subTest(file=rel):
+                self.assertIsNone(p["pinned_files"][rel])
         self.assertTrue(all(v is None for v in p["pinned_files"].values()))
 
     def test_shipped_gate_is_closed_with_no_state(self):
