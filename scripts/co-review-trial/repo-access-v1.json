@@ -294,7 +294,7 @@
     "scripts/coreview-reviewer-diff.py": "fd4ba6e16117d4557f8a1f8236b6999f96bcad8a5fba9583f39c9701c41ca3e9",
     "scripts/coreview-reviewer-gate.py": "8d05eded25dff03ff0e8a1f7d95453410f1c96bb5bae7cd23939c25e19831d79",
     "scripts/coreview-rule-drift.py": "fcc2bb012b923d8c4bbb4a6b8fb5f04900d12c0a2395cf338e6069fa5fd5572b",
-    "skills/co-review/SKILL.md": "ea5f4f7fc79c1f12e22e28a550e101ac1be6ce87d6ae9a299d84304e459a5449",
+    "skills/co-review/SKILL.md": "d7eca45f168099474d17037ee19d55d0f30b28729a4d0bf284923b4e65ebe527",
     "skills/co-review/references/generated-files.md": "977e171c122679b86bc4644ebb4ebc72aaf1bc4a19c0be03da0fa4cdc848bc76",
     "skills/co-review/references/permissions.md": "a53721529a50aaec29f4b2f8d5c517aeadb65723f691a8e47479df7b0c227333",
     "skills/co-review/references/recording.md": "bab965d3f4e7d902a5904d4ad82d4d4db5000b99fb8c9d556c520b6ac1a3d647",

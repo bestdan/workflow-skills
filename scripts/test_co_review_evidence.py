@@ -119,6 +119,111 @@ class RollUpTests(unittest.TestCase):
         self.assertIn("finding 1", result.stderr)
 
 
+class ReviewPayloadTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.body = self.tmp / "body.md"
+        self.body.write_text("Looks good; two suggestions inline.\n")
+        self.comments = self.tmp / "comments.json"
+        self.comments.write_text(
+            json.dumps([{"path": "a.py", "line": 3, "body": "suggestion: x"}])
+        )
+        self.out = self.tmp / "review.json"
+
+    def run_payload(self, entries, *extra):
+        findings = self.tmp / "findings.json"
+        findings.write_text(
+            json.dumps(
+                [
+                    {"decoration": decoration, "disposition": disposition}
+                    for decoration, disposition in entries
+                ]
+            )
+        )
+        command = [
+            sys.executable,
+            str(ROOT / "scripts" / "co-review-evidence.py"),
+            "review-payload",
+            "--findings",
+            str(findings),
+            "--body",
+            str(self.body),
+            "--comments",
+            str(self.comments),
+            "--commit",
+            HEAD_A,
+            "--out",
+            str(self.out),
+            *extra,
+        ]
+        return subprocess.run(command, text=True, capture_output=True)
+
+    def test_event_is_the_rolled_up_verdict(self):
+        cases = [
+            ([], "APPROVE"),
+            ([("non-blocking", "posted"), ("if-minor", "posted")], "APPROVE"),
+            ([("blocking", "dropped"), ("non-blocking", "posted")], "APPROVE"),
+            ([("blocking", "posted")], "REQUEST_CHANGES"),
+        ]
+        for entries, event in cases:
+            with self.subTest(entries=entries):
+                result = self.run_payload(entries)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                payload = json.loads(self.out.read_text())
+                self.assertEqual(payload["event"], event)
+                self.assertEqual(payload["commit_id"], HEAD_A)
+                self.assertEqual(payload["comments"][0]["path"], "a.py")
+                self.assertIn("two suggestions", payload["body"])
+
+    def test_user_flip_between_verdicts_is_kept(self):
+        result = self.run_payload(
+            [("non-blocking", "posted")], "--event", "REQUEST_CHANGES"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.out.read_text())["event"], "REQUEST_CHANGES")
+        self.assertEqual(
+            json.loads(result.stdout),
+            {"event": "REQUEST_CHANGES", "rolled_up": "APPROVE"},
+        )
+
+    def test_comment_is_refused_without_the_users_request(self):
+        result = self.run_payload([("non-blocking", "posted")], "--event", "COMMENT")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("refusing a COMMENT review", result.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_comment_passes_when_the_user_asked_for_it(self):
+        result = self.run_payload(
+            [("non-blocking", "posted")],
+            "--event",
+            "COMMENT",
+            "--comment-requested-by-user",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.out.read_text())["event"], "COMMENT")
+
+    def test_malformed_inputs_write_nothing(self):
+        cases = [
+            ("comments", json.dumps([{"path": "a.py", "line": "3", "body": "x"}])),
+            ("comments", json.dumps({"path": "a.py"})),
+            ("body", "  \n"),
+        ]
+        for name, content in cases:
+            with self.subTest(name=name, content=content):
+                (self.comments if name == "comments" else self.body).write_text(content)
+                result = self.run_payload([("non-blocking", "posted")])
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(self.out.exists())
+                self.setUp()
+
+    def test_short_commit_is_refused(self):
+        result = self.run_payload([], "--commit", "abc1234")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--commit", result.stderr)
+
+
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeGh()
