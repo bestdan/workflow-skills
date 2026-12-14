@@ -24,7 +24,9 @@ class GuardTests(unittest.TestCase):
         return guard.read("git", *args).strip()
 
     def setUp(self):
-        git_env = patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        git_env = patch.dict(
+            os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        )
         git_env.start()
         self.addCleanup(git_env.stop)
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT"):
@@ -63,16 +65,35 @@ class GuardTests(unittest.TestCase):
             self.queries.append(command)
             if command[1] == "api":
                 return self.viewer
-            self.assertEqual(command[1:7], ("pr", "view", "23", "--repo", "bestdan/demo", "--json"))
+            self.assertEqual(
+                command[1:7], ("pr", "view", "23", "--repo", "bestdan/demo", "--json")
+            )
             return json.dumps(self.pr)
 
         output = io.StringIO()
-        args = [phase, "--mode", mode, "--head", self.head, "--repo", "bestdan/demo",
-                "--pr", "23", "--branch", "topic", *extra]
+        args = [
+            phase,
+            "--mode",
+            mode,
+            "--head",
+            self.head,
+            "--repo",
+            "bestdan/demo",
+            "--pr",
+            "23",
+            "--branch",
+            "topic",
+            *extra,
+        ]
         if phase in ("prepare", "dispatch"):
             args += ["--base", self.base]
-        with patch.object(guard, "read", side_effect=fixture), contextlib.redirect_stdout(output):
-            self.assertEqual(guard.main(args), int(reason is not None), output.getvalue())
+        with (
+            patch.object(guard, "read", side_effect=fixture),
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertEqual(
+                guard.main(args), int(reason is not None), output.getvalue()
+            )
         if reason:
             self.assertIn(f"reason={reason}\n", output.getvalue())
 
@@ -141,7 +162,9 @@ class GuardTests(unittest.TestCase):
         self.run_guard("dispatch", reason="base-moved")
         self.pr["headRefOid"] = "c" * 40
         for phase, options in (
-            ("prepare", ()), ("dispatch", ()), ("fix", ()),
+            ("prepare", ()),
+            ("dispatch", ()),
+            ("fix", ()),
             ("push", ("--fix-commit", self.head, "--remote", "origin")),
         ):
             with self.subTest(phase=phase):
@@ -157,18 +180,39 @@ class GuardTests(unittest.TestCase):
         self.pr["state"] = "MERGED"
         self.run_guard("push", *options, reason="merged")
         self.pr["state"] = "OPEN"
-        self.git("remote", "set-url", "--push", "origin", "git@github.com:foreign/demo.git")
+        self.git(
+            "remote", "set-url", "--push", "origin", "git@github.com:foreign/demo.git"
+        )
         self.run_guard("push", *options, reason="wrong-head-remote")
         self.git("commit", "--allow-empty", "-m", "unrelated")
         self.run_guard("push", *options, reason="unexpected-fix-commit")
-        self.run_guard("push", "--fix-commit", self.git("rev-parse", "HEAD"),
-                       "--remote", "origin", reason="unexpected-fix-commit")
+        self.run_guard(
+            "push",
+            "--fix-commit",
+            self.git("rev-parse", "HEAD"),
+            "--remote",
+            "origin",
+            reason="unexpected-fix-commit",
+        )
 
     def test_unreadable_metadata_fails_closed(self):
-        with patch.object(guard, "read", side_effect=subprocess.TimeoutExpired("gh", 30)):
+        with patch.object(
+            guard, "read", side_effect=subprocess.TimeoutExpired("gh", 30)
+        ):
             with contextlib.redirect_stdout(io.StringIO()) as output:
-                code = guard.main(["prepare", "--mode", "default", "--pr", "23",
-                                   "--repo", "bestdan/demo", "--head", self.head])
+                code = guard.main(
+                    [
+                        "prepare",
+                        "--mode",
+                        "default",
+                        "--pr",
+                        "23",
+                        "--repo",
+                        "bestdan/demo",
+                        "--head",
+                        self.head,
+                    ]
+                )
         self.assertEqual(code, 1)
         self.assertIn("reason=read-failed", output.getvalue())
 

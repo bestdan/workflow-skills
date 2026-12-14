@@ -43,7 +43,9 @@ def owned_head_repo(pr: dict, repo: str) -> str:
     ):
         raise Blocked("foreign-author")
     head_repo = pr.get("headRepository")
-    if not isinstance(head_repo, dict) or not isinstance(head_repo.get("nameWithOwner"), str):
+    if not isinstance(head_repo, dict) or not isinstance(
+        head_repo.get("nameWithOwner"), str
+    ):
         raise Blocked("unknown-head-repo")
     name = head_repo["nameWithOwner"].lower()
     if not REPO.fullmatch(name):
@@ -64,13 +66,25 @@ def require_checkout(args: argparse.Namespace, branch: str, head_repo: str) -> N
             raise Blocked("unexpected-fix-commit")
     elif head != args.head:
         raise Blocked("checkout-head-moved")
-    urls = read(*git, "remote", "get-url", "--push", "--all", "--", args.remote).splitlines()
-    target = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
-                        + re.escape(head_repo) + r"(?:\.git)?", re.IGNORECASE)
+    urls = read(
+        *git, "remote", "get-url", "--push", "--all", "--", args.remote
+    ).splitlines()
+    target = re.compile(
+        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+        + re.escape(head_repo)
+        + r"(?:\.git)?",
+        re.IGNORECASE,
+    )
     if len(urls) != 1 or not target.fullmatch(urls[0]):
         raise Blocked("wrong-head-remote")
-    if not args.with_edits and read(*git, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all",
-            "--ignore-submodules=none"):
+    if not args.with_edits and read(
+        *git,
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ):
         raise Blocked("dirty-checkout")
 
 
@@ -80,18 +94,24 @@ def check(args: argparse.Namespace) -> None:
     fields = "state,headRefOid,headRefName,baseRefOid"
     if args.mode == "default":
         fields += ",author,headRepository"
-    pr = json.loads(read("gh", "pr", "view", args.pr, "--repo", args.repo, "--json", fields))
+    pr = json.loads(
+        read("gh", "pr", "view", args.pr, "--repo", args.repo, "--json", fields)
+    )
     if not isinstance(pr, dict):
         raise Blocked("unknown-metadata")
     state = pr.get("state")
     if state not in ("OPEN", "CLOSED", "MERGED"):
         raise Blocked("unknown-state")
     if pr.get("headRefOid") != args.head:
-        raise Blocked("head-moved" if SHA.fullmatch(str(pr.get("headRefOid"))) else "unknown-head")
+        raise Blocked(
+            "head-moved" if SHA.fullmatch(str(pr.get("headRefOid"))) else "unknown-head"
+        )
     if args.base and pr.get("baseRefOid") != args.base:
         raise Blocked("base-moved")
-    if state != "OPEN" and args.mode != "read-only" and not (
-        state == "MERGED" and args.phase == "push"
+    if (
+        state != "OPEN"
+        and args.mode != "read-only"
+        and not (state == "MERGED" and args.phase == "push")
     ):
         raise Blocked(state.lower())
     if args.mode == "default":
@@ -107,16 +127,28 @@ def check(args: argparse.Namespace) -> None:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("prepare", "dispatch", "fix", "push", "publish"))
-    parser.add_argument("--mode", required=True, choices=("default", "local", "post", "read-only"))
+    parser.add_argument(
+        "phase", choices=("prepare", "dispatch", "fix", "push", "publish")
+    )
+    parser.add_argument(
+        "--mode", required=True, choices=("default", "local", "post", "read-only")
+    )
     parser.add_argument("--pr")
     parser.add_argument("--repo")
     parser.add_argument("--head")
-    parser.add_argument("--base", help="Expected base SHA during input gathering and dispatch")
+    parser.add_argument(
+        "--base", help="Expected base SHA during input gathering and dispatch"
+    )
     parser.add_argument("--branch", help="Expected PR head branch in default mode")
-    parser.add_argument("--with-edits", action="store_true", help="Allow this round's edits during fix checks")
+    parser.add_argument(
+        "--with-edits",
+        action="store_true",
+        help="Allow this round's edits during fix checks",
+    )
     parser.add_argument("--fix-commit")
-    parser.add_argument("--remote", default="origin", help="Remote for the PR head repository")
+    parser.add_argument(
+        "--remote", default="origin", help="Remote for the PR head repository"
+    )
     args = parser.parse_args(argv)
     if args.mode != "local" and not (
         re.fullmatch(r"[1-9][0-9]*", args.pr or "")
@@ -134,7 +166,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("publish is for explicit post mode")
     if not args.remote or args.remote.startswith("-"):
         parser.error("invalid --remote")
-    if args.mode == "default" and args.phase == "push" and not SHA.fullmatch(args.fix_commit or ""):
+    if (
+        args.mode == "default"
+        and args.phase == "push"
+        and not SHA.fullmatch(args.fix_commit or "")
+    ):
         parser.error("push requires a full --fix-commit SHA")
     try:
         check(args)
