@@ -20,13 +20,13 @@ the pinned head without checking the invoking checkout. A chat-only review
 can use a merged or closed PR's pinned capture. Local mode skips this guard
 and can review dirty files.
 
-| Phase    | Extra arguments                                        | Boundary                                                             |
-| -------- | ------------------------------------------------------ | -------------------------------------------------------------------- |
-| prepare  | `--base <baseRefOid>`                                   | Before worktree routing                                              |
-| dispatch | `--base <baseRefOid>`                                   | After reading the diff and before any reviewer starts                |
-| fix      | `--with-edits` only after the round's first edit batch   | Before edit batches and staging                                      |
-| push     | `--fix-commit <fix-sha> --remote <remote>`                | Immediately before push                                              |
-| publish  |                                                        | Immediately before each explicit `--post` review submission          |
+| Phase    | Extra arguments                                        | Boundary                                                    |
+| -------- | ------------------------------------------------------ | ----------------------------------------------------------- |
+| prepare  | `--base <baseRefOid>`                                  | Before worktree routing                                     |
+| dispatch | `--base <baseRefOid>`                                  | After reading the diff and before any reviewer starts       |
+| fix      | `--with-edits` only after the round's first edit batch | Before edit batches and staging                             |
+| push     | `--fix-commit <fix-sha> --remote <remote>`             | Immediately before push                                     |
+| publish  |                                                        | Immediately before each explicit `--post` review submission |
 
 In default mode, add `--branch '<headRefName>'` in every phase. After
 routing, run from the actual session checkout. A switch, reset, pull,
