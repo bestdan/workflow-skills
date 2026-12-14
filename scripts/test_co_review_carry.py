@@ -180,6 +180,20 @@ class CarryTests(unittest.TestCase):
         self.assertEqual(self.fake.posted, [])
         self.assertEqual(self.fake.stamps(), [])
 
+    def test_carry_checks_base_branch_at_live_fix_head(self):
+        options = ("--check-current-head", "--expect-base-branch", "main")
+        self.fake.base_branch = "release"
+        code, out, _ = self.run_main(extra=options)
+        self.assertEqual(code, 1)
+        self.assertIn("stale PR base branch", out)
+        self.assertEqual(self.fake.writes(), [])
+        self.fake.base_branch = "main"
+        self.fake.base_tip = "c" * 40
+        code, out, err = self.run_main(extra=options)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.fake.posted[0][0], FIX)
+        self.assertEqual(stamp_tests.stamped_head(self.fake.stamps()[0]["body"]), FIX)
+
     def test_saved_applied_blocking_fix_refuses_carry(self):
         self.assert_refused(
             "1 applied fix(es) were blocking",

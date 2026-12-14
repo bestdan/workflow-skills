@@ -10,8 +10,10 @@ co-review	prompts/co-review-routed.txt	6
 co-review	prompts/co-review-from-main.txt	6
 co-review	prompts/co-review-post-verdict.txt	6
 co-review	prompts/co-review-tree-drift.txt	6
+co-review	prompts/co-review-pr-guard.txt	6
 co-review	prompts/co-review-resume-recording.txt	6
 co-review	prompts/co-review-trial-join.txt	6
+co-review	prompts/co-review-host-deadline.txt	6
 deliver-task	prompts/deliver-task.txt	6
 review-facts	prompts/review-facts.txt	6
 add-task|task	prompts/task.txt	6

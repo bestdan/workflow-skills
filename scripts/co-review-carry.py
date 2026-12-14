@@ -304,6 +304,7 @@ def carry(args, record):
     carried = {**record, "head": args.head, stamp_mod.CARRIED_FROM: args.reviewed}
     stamp_mod.validate_evidence(carried, args.head)
     print(f"co-review-carry: {eligibility(args.verdict)}", file=sys.stderr)
+    base_branch = getattr(args, "expect_base_branch", None)
     outcome, _url, warning = stamp_mod.stamp(
         args.repo,
         args.pr,
@@ -311,10 +312,15 @@ def carry(args, record):
         args.summary,
         carried,
         expected_head=args.head if getattr(args, "check_current_head", False) else None,
+        expected_base_branch=base_branch,
     )
     deferred = record["unresolved_findings"]
     note = f", {deferred} suggestion(s) deferred" if deferred else ""
     try:
+        if base_branch is not None:
+            stamp_mod.require_pr_head(
+                args.repo, args.pr, args.head, expected_base_branch=base_branch
+            )
         url = status_mod.post_status(
             args.repo,
             args.head,
@@ -322,7 +328,7 @@ def carry(args, record):
             f"carried from {args.reviewed[:7]}{note} — {args.summary}",
             args.target_url,
         )
-    except status_mod.StatusError as exc:
+    except (status_mod.StatusError, stamp_mod.StampError) as exc:
         raise stamp_mod.StampError(
             f"stamp {outcome}, status not posted: {exc}"
         ) from exc
@@ -378,6 +384,7 @@ def parse_args(argv):
         help="require the fix commit to still head the PR",
     )
     p.add_argument("--target-url", help="where the status links to, e.g. the PR")
+    p.add_argument("--expect-base-branch", help="require the pinned PR base branch")
     args = p.parse_args(argv)
     args.dropped_blocking = 0
     if args.findings is None:
@@ -403,6 +410,8 @@ def parse_args(argv):
             p.error(f"--{name.replace('_', '-')} must not be negative")
     if not args.summary.strip():
         p.error("--summary must not be empty")
+    if args.expect_base_branch is not None and not args.expect_base_branch.strip():
+        p.error("--expect-base-branch must not be empty")
     try:
         with open(args.evidence, encoding="utf-8") as fh:
             args.record = stamp_mod.validate_evidence(json.load(fh), args.reviewed)

@@ -50,21 +50,30 @@ the fix commit, marked as carried, rather than reposted as a review of it.
 
 ## The call
 
+Keep the [publication guard](pr-guards.md#review-publication) and the status
+write in the same shell call so approval precedes the live check.
+
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-status.py" --repo <owner>/<name> --sha <headRefOid> --state pending --description reviewing --target-url <PR url>
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-pr-guard.py" publish --mode default --pr <n> --repo <owner/name> --head <headRefOid> --branch '<headRefName>' --base-branch '<baseRefName>' &&
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-status.py" --repo <owner>/<name> --sha <headRefOid> --state <pending|failure> --description "<one line>" --target-url <PR url>
 ```
 
 At step 8, after the recording preflight, publish the derived terminal status
 in a separate write, subject to the same approval as the pending write:
 
 ```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-pr-guard.py" publish --mode default --pr <n> --repo <owner/name> --head <headRefOid> --branch '<headRefName>' --base-branch '<baseRefName>' &&
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-status.py" --repo <owner>/<name> --sha <headRefOid> --from-run <id> --target-url <PR url>
 ```
 
 Use the same `--dir` as the recording commands when overriding their default.
 The publisher checks the saved plan, terminal dispositions, repository, head,
 and mode under the run lock. Before posting success, it also checks the
-reconciled findings and recorder inputs and reads the current GitHub PR head.
+reconciled findings and recorder inputs and verifies the current GitHub PR head
+and pinned base branch under the same lock. The base branch's tip may advance.
+If the PR is retargeted or the saved run has no pinned base branch, start a
+fresh round against the current base. Its pending or terminal status replaces
+any pending status left by the prior round on the same head.
 Every reviewer counted toward success must have a saved agent label, even
 when the reconciled findings array is empty.
 These checks leave the ledger untouched. When the round aborts, use the first command
@@ -79,7 +88,7 @@ fix. So at the very end of step 12, after the evidence re-stamp, and
 only when step 12 pushed a fix commit:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py" --repo <owner>/<name> --pr <n> --reviewed <headRefOid> --head <fix-sha> --check-current-head --findings <final-findings.json> --applied-behavioural <n> --evidence <evidence.json> --summary "<the stamp's summary>" --target-url <PR-url>
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py" --repo <owner>/<name> --pr <n> --reviewed <headRefOid> --head <fix-sha> --check-current-head --expect-base-branch '<baseRefName>' --findings <final-findings.json> --applied-behavioural <n> --evidence <evidence.json> --summary "<the stamp's summary>" --target-url <PR-url>
 ```
 
 Use the final findings and evidence from a successful

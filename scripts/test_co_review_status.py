@@ -254,7 +254,7 @@ if [ -n "$GH_STUB_FAIL" ]; then echo "HTTP 500" >&2; exit 1; fi
 echo '{"url": "https://api.github.com/x", "target_url": null}'
 """
 
-    def run_script(self, *argv, fail=False, current_head=SHA):
+    def run_script(self, *argv, fail=False, current_head=SHA, current_base="main"):
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "gh"
             stub.write_text(self.STUB)
@@ -264,7 +264,9 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                 {k: v for k, v in os.environ.items() if k != OWNERS},
                 PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}",
                 GH_STUB_LOG=str(log),
-                GH_STUB_HEAD=current_head,
+                GH_STUB_HEAD=json.dumps(
+                    {"headRefOid": current_head, "baseRefName": current_base}
+                ),
             )
             if fail:
                 env["GH_STUB_FAIL"] = "1"
@@ -299,6 +301,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                     {
                         "headRefOid": SHA,
                         "baseRefOid": "b" * 40,
+                        "baseRefName": "main",
                         "additions": 10,
                         "deletions": 2,
                         "number": 42,
@@ -336,7 +339,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                     expected=expected,
                 )
 
-            def publish(sha=SHA, *, current_head=SHA):
+            def publish(sha=SHA, *, current_head=SHA, current_base="main"):
                 return self.run_script(
                     "--repo",
                     REPO,
@@ -349,6 +352,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                     "--target-url",
                     PR_URL,
                     current_head=current_head,
+                    current_base=current_base,
                 )
 
             save(
@@ -496,6 +500,23 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
             self.assertIn("stale PR head", proc.stdout)
             self.assertIn("pr view 42", writes)
             self.assertNotIn("--method POST", writes)
+
+            proc, writes = publish(current_base="release")
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("base branch", proc.stdout)
+            self.assertIn("pr view 42", writes)
+            self.assertNotIn("--method POST", writes)
+
+            meta = saved_grades.with_name("meta.json")
+            pinned = json.loads(meta.read_text())
+            meta.write_text(
+                json.dumps({k: v for k, v in pinned.items() if k != "base_branch"})
+            )
+            proc, writes = publish()
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("no pinned PR base branch", proc.stdout)
+            self.assertEqual(writes, "")
+            meta.write_text(json.dumps(pinned))
 
             proc, writes = publish()
             self.assertEqual(proc.returncode, 0)

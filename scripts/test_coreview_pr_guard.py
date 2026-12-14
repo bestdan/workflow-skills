@@ -1,0 +1,383 @@
+"""Exercise PR guard phases with fixture GitHub responses and a real Git tree."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location(
+    "guard", Path(__file__).with_name("coreview-pr-guard.py")
+)
+assert SPEC and SPEC.loader
+guard = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(guard)
+SKILL_DIR = Path(__file__).resolve().parents[1] / "skills" / "co-review"
+
+
+class GuardTests(unittest.TestCase):
+    def git(self, *args):
+        return guard.read("git", *args).strip()
+
+    def setUp(self):
+        git_env = patch.dict(
+            os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        )
+        git_env.start()
+        self.addCleanup(git_env.stop)
+        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT"):
+            os.environ.pop(key, None)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cwd = Path.cwd()
+        os.chdir(tmp.name)
+        self.addCleanup(os.chdir, cwd)
+        self.git("init", "-b", "topic")
+        self.git("config", "user.email", "example@example.com")
+        self.git("config", "user.name", "Test User")
+        self.git("remote", "add", "origin", "git@github.com:bestdan/demo.git")
+        Path("tracked").write_text("before\n")
+        self.git("add", "tracked")
+        self.git("commit", "-m", "reviewed")
+        self.head = self.git("rev-parse", "HEAD")
+        self.base = "a" * 40
+        self.pr = {
+            "state": "OPEN",
+            "headRefOid": self.head,
+            "baseRefOid": self.base,
+            "baseRefName": "release",
+            "headRefName": "topic",
+            "author": {"login": "bestdan-bot"},
+            "headRepository": {"nameWithOwner": "bestdan/demo"},
+        }
+        self.viewer = "bestdan-bot"
+        self.queries = []
+
+    def run_guard(self, phase, *extra, mode="default", reason=None, missing_pin=None):
+        real_read = guard.read
+
+        def fixture(*command):
+            if command[0] != "gh":
+                return real_read(*command)
+            self.queries.append(command)
+            if command[1] == "api":
+                return self.viewer
+            self.assertEqual(
+                command[1:7], ("pr", "view", "23", "--repo", "bestdan/demo", "--json")
+            )
+            return json.dumps(self.pr)
+
+        output = io.StringIO()
+        args = [
+            phase,
+            "--mode",
+            mode,
+            "--head",
+            self.head,
+            "--repo",
+            "bestdan/demo",
+            "--pr",
+            "23",
+            "--branch",
+            "topic",
+            *extra,
+        ]
+        if mode != "local" and missing_pin != "branch" and "--base-branch" not in extra:
+            args += ["--base-branch", "release"]
+        if (
+            mode != "local"
+            and missing_pin != "sha"
+            and phase in ("prepare", "dispatch")
+        ):
+            args += ["--base", self.base]
+        with (
+            patch.object(guard, "read", side_effect=fixture),
+            contextlib.redirect_stdout(output),
+        ):
+            if missing_pin:
+                with (
+                    self.assertRaises(SystemExit) as raised,
+                    contextlib.redirect_stderr(output),
+                ):
+                    guard.main(args)
+                self.assertEqual(raised.exception.code, 2)
+                return output.getvalue()
+            self.assertEqual(
+                guard.main(args), int(reason is not None), output.getvalue()
+            )
+        if reason:
+            self.assertIn(f"reason={reason}\n", output.getvalue())
+        return output.getvalue()
+
+    def test_clean_own_pr_and_owner_bot_pair(self):
+        self.run_guard("prepare")
+        self.run_guard("dispatch")
+        self.viewer = "bestdan"
+        self.run_guard("fix")
+        self.pr["author"] = {"login": "bestdan"}
+        self.viewer = "bestdan-bot"
+        self.run_guard("dispatch")
+
+    def test_foreign_and_unknown_metadata(self):
+        self.pr["author"] = {"login": "somebody-else"}
+        self.run_guard("prepare", reason="foreign-author")
+        self.pr["author"] = None
+        self.run_guard("dispatch", reason="unknown-owner")
+        self.pr["state"] = None
+        self.run_guard("dispatch", reason="unknown-state")
+        self.pr["state"] = "OPEN"
+        self.pr["headRefOid"] = None
+        self.run_guard("dispatch", reason="unknown-head")
+
+    def test_foreign_head_and_wrong_checkout(self):
+        self.pr["headRepository"] = {"nameWithOwner": "fork/demo"}
+        self.run_guard("prepare", reason="foreign-head-repo")
+        self.pr["headRepository"] = {"nameWithOwner": "bestdan/demo"}
+        self.git("switch", "-c", "unrelated")
+        self.run_guard("dispatch", reason="wrong-branch")
+
+    def test_own_fork_requires_matching_checkout_remote(self):
+        self.pr["headRepository"] = {"nameWithOwner": "bestdan-bot/demo"}
+        self.run_guard("prepare")
+        self.run_guard("dispatch", reason="wrong-head-remote")
+        self.git("remote", "set-url", "origin", "git@github.com:bestdan-bot/demo.git")
+        self.run_guard("dispatch")
+        self.run_guard("fix")
+
+    def test_base_target_resolves_fetch_remote_separately_from_fork_push(self):
+        fix = "d" * 40
+        args = ("--base-branch", "release", "--fix-commit", fix)
+        self.pr["headRepository"] = {"nameWithOwner": "bestdan-bot/demo"}
+        self.git("remote", "set-url", "origin", "git@github.com:bestdan-bot/demo.git")
+        self.run_guard("base-target", *args, reason="missing-base-remote")
+        self.git("remote", "add", "upstream", "git@github.com:bestdan/demo.git")
+        self.git(
+            "remote",
+            "set-url",
+            "--push",
+            "upstream",
+            "git@github.com:elsewhere/demo.git",
+        )
+        self.assertIn("base-remote=upstream\n", self.run_guard("base-target", *args))
+        self.pr.update(state="MERGED", headRefOid=fix)
+        self.assertIn("base-remote=upstream\n", self.run_guard("base-target", *args))
+        self.git("remote", "add", "mirror", "https://github.com/bestdan/demo")
+        self.run_guard("base-target", *args, reason="ambiguous-base-remote")
+
+    def test_base_target_blocks_retargeting_and_unrelated_head(self):
+        args = ("--base-branch", "release", "--fix-commit", "d" * 40)
+        self.pr["baseRefName"] = "main"
+        self.run_guard("base-target", *args, reason="base-branch-moved")
+        self.pr.update(baseRefName="release", headRefOid="e" * 40)
+        self.run_guard("base-target", *args, reason="head-moved")
+
+    def test_dirty_and_local_mode(self):
+        Path("untracked").write_text("other session\n")
+        self.run_guard("dispatch", reason="dirty-checkout")
+        Path("untracked").unlink()
+        Path("tracked").write_text("my edits\n")
+        self.git("add", "tracked")
+        self.run_guard("fix", reason="dirty-checkout")
+        self.run_guard("fix", "--with-edits")
+        self.queries.clear()
+        self.run_guard("dispatch", mode="local")
+        self.assertFalse(self.queries)
+
+    def test_read_only_and_explicit_post(self):
+        Path("untracked").touch()
+        self.pr["author"] = None
+        self.run_guard("dispatch", mode="post")
+        self.run_guard("publish", mode="post")
+        for state in ("MERGED", "CLOSED"):
+            with self.subTest(state=state):
+                self.pr["state"] = state
+                self.run_guard("prepare", reason=state.lower())
+                self.run_guard("fix", reason=state.lower())
+                self.run_guard("publish", mode="post", reason=state.lower())
+                self.run_guard("dispatch", mode="read-only")
+
+    def test_remote_head_and_base_drift(self):
+        self.pr["baseRefOid"] = "b" * 40
+        self.run_guard("dispatch", reason="base-moved")
+        self.pr["headRefOid"] = "c" * 40
+        for phase, options in (
+            ("prepare", ()),
+            ("dispatch", ()),
+            ("fix", ()),
+            ("push", ("--fix-commit", self.head, "--remote", "origin")),
+        ):
+            with self.subTest(phase=phase):
+                self.run_guard(phase, *options, reason="head-moved")
+        self.run_guard("publish", mode="post", reason="head-moved")
+
+    def test_retarget_and_missing_base_branch_block_each_pr_phase(self):
+        fix = ("--fix-commit", "d" * 40)
+        phases = (
+            ("prepare", "default", ()),
+            ("dispatch", "default", ()),
+            ("dispatch", "post", ()),
+            ("dispatch", "read-only", ()),
+            ("fix", "default", ()),
+            ("push", "default", fix),
+            ("publish", "post", ()),
+            ("publish", "default", ()),
+            ("base-target", "default", fix),
+        )
+        for phase, mode, options in phases:
+            with self.subTest(phase=phase, mode=mode):
+                self.pr["baseRefName"] = "main"
+                self.run_guard(phase, *options, mode=mode, reason="base-branch-moved")
+                self.pr.pop("baseRefName")
+                self.run_guard(phase, *options, mode=mode, reason="unknown-base-branch")
+                self.assertIn(
+                    "require --base-branch",
+                    self.run_guard(phase, *options, mode=mode, missing_pin="branch"),
+                )
+
+    def test_base_tip_is_pinned_early_and_can_advance_later(self):
+        for phase in ("prepare", "dispatch"):
+            with self.subTest(phase=phase):
+                self.pr.pop("baseRefOid", None)
+                self.run_guard(phase, reason="unknown-base")
+                self.assertIn(
+                    "requires a full --base SHA",
+                    self.run_guard(phase, missing_pin="sha"),
+                )
+                self.pr["baseRefOid"] = "b" * 40
+                self.run_guard(phase, reason="base-moved")
+        self.run_guard("fix")
+        self.run_guard("publish", mode="post")
+        self.git("commit", "--allow-empty", "-m", "review fixes")
+        fix = self.git("rev-parse", "HEAD")
+        self.run_guard("push", "--fix-commit", fix)
+        self.run_guard("base-target", "--fix-commit", fix)
+
+    def test_default_publication_uses_live_fix_head_without_checkout_check(self):
+        self.run_guard("publish")
+        self.pr["baseRefOid"] = "b" * 40
+        self.run_guard("publish")
+        self.git("commit", "--allow-empty", "-m", "review fixes")
+        fix = self.git("rev-parse", "HEAD")
+        self.pr["headRefOid"] = fix
+        self.run_guard("publish", "--head", fix)
+        self.pr["baseRefName"] = "main"
+        self.run_guard("publish", "--head", fix, reason="base-branch-moved")
+
+    def test_push_allows_only_the_intended_fix_commit(self):
+        self.git("commit", "--allow-empty", "-m", "review fixes")
+        fix = self.git("rev-parse", "HEAD")
+        options = ("--fix-commit", fix, "--remote", "origin")
+        self.run_guard("fix", reason="checkout-head-moved")
+        self.run_guard("push", *options)
+        self.pr["state"] = "MERGED"
+        self.run_guard("push", *options, reason="merged")
+        self.pr["state"] = "OPEN"
+        self.git(
+            "remote", "set-url", "--push", "origin", "git@github.com:foreign/demo.git"
+        )
+        self.run_guard("push", *options, reason="wrong-head-remote")
+        self.git("commit", "--allow-empty", "-m", "unrelated")
+        self.run_guard("push", *options, reason="unexpected-fix-commit")
+        self.run_guard(
+            "push",
+            "--fix-commit",
+            self.git("rev-parse", "HEAD"),
+            "--remote",
+            "origin",
+            reason="unexpected-fix-commit",
+        )
+
+    def test_unreadable_metadata_fails_closed(self):
+        with patch.object(
+            guard, "read", side_effect=subprocess.TimeoutExpired("gh", 30)
+        ):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                code = guard.main(
+                    [
+                        "prepare",
+                        "--mode",
+                        "default",
+                        "--pr",
+                        "23",
+                        "--repo",
+                        "bestdan/demo",
+                        "--head",
+                        self.head,
+                        "--base-branch",
+                        "release",
+                        "--base",
+                        self.base,
+                    ]
+                )
+        self.assertEqual(code, 1)
+        self.assertIn("reason=read-failed", output.getvalue())
+
+
+class SkillGuardTests(unittest.TestCase):
+    def test_step_three_saves_only_successful_nonempty_pr_diff(self):
+        skill = (SKILL_DIR / "SKILL.md").read_text()
+        self.assertRegex(
+            skill,
+            r"Save `gh pr diff <n> --repo <owner>/<name>` to an absolute file in a "
+            r"fresh private temp directory for this run\. On failure or empty output, "
+            r"discard the file and stop\.",
+        )
+
+    def test_scope_rechecks_even_without_reviewers_and_scores_saved_diff(self):
+        skill = (SKILL_DIR / "SKILL.md").read_text()
+        scope = re.search(r"(?ms)^6\. .*?(?=^7\. )", skill)
+        self.assertIsNotNone(scope)
+        assert scope is not None
+        self.assertRegex(
+            scope.group(),
+            r"dispatch` with the pinned head and base after the bot wait, "
+            r"even if step 5 launched nobody\. Stop on failure\.",
+        )
+        self.assertIn(
+            'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py"', scope.group()
+        )
+        complexity = (SKILL_DIR / "references" / "complexity.md").read_text()
+        self.assertIn('--diff-file "<step-3-saved-diff>"', complexity)
+        self.assertNotIn("gh pr diff", complexity)
+
+    def test_post_push_reversal_overrides_recommendation_before_evidence(self):
+        skill = (SKILL_DIR / "SKILL.md").read_text()
+        step = re.search(
+            r"(?ms)^12\. \*\*Commit .*?(?=^\*\*`--post` disposition)", skill
+        )
+        self.assertIsNotNone(step)
+        assert step is not None
+        self.assertIn(
+            "In attended default PR mode, ask whether to proceed with publication",
+            step.group(),
+        )
+        self.assertIn(
+            "wait for the reply before finishing evidence or carrying status",
+            step.group(),
+        )
+        self.assertIn(
+            "In local or unattended runs, record the recommendation in the summary without asking",
+            step.group(),
+        )
+        self.assertRegex(
+            step.group(),
+            r"If the user declines publication, end with the chat summary and skip "
+            r"final evidence, re-stamping, carry and shadow landing.*"
+            r"Finish default PR rounds",
+        )
+        self.assertRegex(
+            step.group(),
+            r"overturns a decided item after push and before publishing evidence, "
+            r"record the deferred reversal, set the recommendation to "
+            r"`another round` before finishing evidence, and skip carry",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.297.6] - 2026-12-14
+
+### Fixes
+
+- guard PR identity and review fixes [#1965] (#1970) (cbef6bf6)
+
 ## [2.297.5] - 2026-12-14
 
 ### Fixes

@@ -20,8 +20,9 @@ Three rules hold throughout:
 
 ## Reviewer completion
 
-Mint and initialize the run using [Save the run decisions](#save-the-run-decisions),
-or reuse the saved run ID on retry. Save the plan after reviewer selection and
+Use the run initialized in step 3, or initialize one now per
+[Save the run decisions](#save-the-run-decisions). Reuse its ID on retry.
+Save the plan after reviewer selection and
 before launching any child. Include `claude`, configured reviewers with decisions to record (including those
 excluded by selection, availability, approval or a gate), and each bot whose
 review you wait for or count on the reviewed head. Save the bot's final

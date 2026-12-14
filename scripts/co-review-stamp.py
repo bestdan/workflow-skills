@@ -199,20 +199,26 @@ def gh(args, stdin=None):
     return out
 
 
-def require_pr_head(repo, pr, expected):
-    current = gh(
-        [
-            "pr",
-            "view",
-            str(pr),
-            "--repo",
-            repo,
-            "--json",
-            "headRefOid",
-            "--jq",
-            ".headRefOid",
-        ]
-    ).strip()
+def require_pr_head(repo, pr, expected, *, expected_base_branch=None):
+    args = ["pr", "view", str(pr), "--repo", repo, "--json"]
+    if expected_base_branch is None:
+        current = gh([*args, "headRefOid", "--jq", ".headRefOid"]).strip()
+    else:
+        try:
+            metadata = json.loads(gh([*args, "headRefOid,baseRefName"]))
+        except ValueError as exc:
+            raise StampError("invalid PR metadata") from exc
+        if not isinstance(metadata, dict):
+            raise StampError("invalid PR metadata")
+        base_branch = metadata.get("baseRefName")
+        if not isinstance(base_branch, str) or not base_branch.strip():
+            raise StampError("missing PR base branch")
+        if base_branch != expected_base_branch:
+            raise StampError(
+                f"stale PR base branch: expected {expected_base_branch}, "
+                f"GitHub reports {base_branch}"
+            )
+        current = metadata.get("headRefOid")
     if current != expected:
         raise StampError(
             f"stale PR head: expected {expected}, GitHub reports {current}"
@@ -285,11 +291,22 @@ def write(method, path, body):
         return ""
 
 
-def stamp(repo, pr, head, summary, evidence=None, *, expected_head=None):
+def stamp(
+    repo,
+    pr,
+    head,
+    summary,
+    evidence=None,
+    *,
+    expected_head=None,
+    expected_base_branch=None,
+):
     body = stamp_body(head, summary, evidence)
     stamps = own_stamps(repo, pr, viewer_login())
-    if expected_head is not None:
-        require_pr_head(repo, pr, expected_head)
+    if expected_head is not None or expected_base_branch is not None:
+        require_pr_head(
+            repo, pr, expected_head or head, expected_base_branch=expected_base_branch
+        )
     if not stamps:
         url = write("POST", f"repos/{repo}/issues/{pr}/comments", body)
         return "created", url, ""
@@ -329,6 +346,7 @@ def parse_args(argv):
     p.add_argument(
         "--expect-current-head", help="refuse publication if the live PR head differs"
     )
+    p.add_argument("--expect-base-branch", help="require the pinned PR base branch")
     p.add_argument("--summary", required=True, help="one human-readable line")
     p.add_argument(
         "--evidence",
@@ -345,6 +363,8 @@ def parse_args(argv):
         p.error("--repo must be owner/name")
     if not args.summary.strip():
         p.error("--summary must not be empty")
+    if args.expect_base_branch is not None and not args.expect_base_branch.strip():
+        p.error("--expect-base-branch must not be empty")
     args.record = None
     if args.evidence:
         try:
@@ -365,6 +385,7 @@ def main(argv=None):
             args.summary,
             args.record,
             expected_head=args.expect_current_head,
+            expected_base_branch=args.expect_base_branch,
         )
     except StampError as exc:
         print(f"co-review-stamp: {exc}", file=sys.stderr)

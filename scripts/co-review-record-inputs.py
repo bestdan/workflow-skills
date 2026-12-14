@@ -254,6 +254,7 @@ def cmd_mint(args: argparse.Namespace) -> str:
 
 
 def pinned_identity(args: argparse.Namespace) -> dict:
+    base_branch = None
     ts = run_id_ts(args.run_id)
     head = full_sha(args.head_sha, "--head-sha")
     if args.local:
@@ -286,6 +287,9 @@ def pinned_identity(args: argparse.Namespace) -> dict:
         if "number" in meta and meta["number"] != args.pr:
             raise InputError(f"--metadata is PR {meta['number']!r}, not --pr {args.pr}")
         base = full_sha(meta.get("baseRefOid"), "--metadata baseRefOid")
+        base_branch = meta.get("baseRefName")
+        if not isinstance(base_branch, str) or not base_branch.strip():
+            raise InputError("--metadata needs baseRefName")
         sizes = [meta.get("additions"), meta.get("deletions")]
         if not all(
             isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in sizes
@@ -298,6 +302,7 @@ def pinned_identity(args: argparse.Namespace) -> dict:
         "repo": args.repo,
         "pr": pr,
         "base_sha": base,
+        "base_branch": base_branch,
         "head_sha": head,
         "mode": {
             "local": bool(args.local),
@@ -560,7 +565,7 @@ def status_from_run(base: Path, run_id: str, repo: str, head: str) -> Iterator[d
         if result["state"] == "success":
             run = validate_completed_review(sdir, run_id, head, result["ran"])
             try:
-                _carry.stamp_mod.require_pr_head(run["repo"], run["pr"], head)
+                require_run_pr_target(run, head)
             except _carry.stamp_mod.StampError as exc:
                 raise InputError(str(exc)) from exc
         yield result
@@ -791,6 +796,15 @@ def finish_evidence(
     return evidence, f"{result}; {note}" if note else result
 
 
+def require_run_pr_target(run: dict, head: str) -> None:
+    branch = run.get("base_branch")
+    if not isinstance(branch, str) or not branch.strip():
+        raise InputError("run has no pinned PR base branch; start a new round")
+    _carry.stamp_mod.require_pr_head(
+        run["repo"], run["pr"], head, expected_base_branch=branch
+    )
+
+
 def cmd_finish(args: argparse.Namespace) -> str | None:
     head = full_sha(args.head_sha, "--head-sha")
     if args.fix_head is not None:
@@ -825,14 +839,12 @@ def cmd_finish(args: argparse.Namespace) -> str | None:
                 raise InputError("only a default PR review builds final evidence")
             evidence, carry = finish_evidence(args, findings, run)
 
+        if args.pr is not None:
+            require_run_pr_target(run, args.fix_head or head)
         outputs = write_inputs(args, run, findings, mapping)
         evidence_path = args.dir / f"{args.run_id}.evidence.json"
         if evidence is not None:
             write_json(evidence_path, evidence)
-        if args.pr is not None:
-            _carry.stamp_mod.require_pr_head(
-                run["repo"], args.pr, args.fix_head or head
-            )
 
         # The ledger call is reachable only through this invocation's complete
         # build, under the same lock. Old outputs are never a resume signal.

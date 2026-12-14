@@ -8,6 +8,7 @@ only ledger touched is a temp path, and the check must not create it.
 """
 
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
@@ -238,6 +239,30 @@ class HandoffTests(InputsCase):
         self.assertEqual(code, 1)
         self.assertIn("agy timed-out", err)
 
+    def test_status_checks_pr_target_and_keeps_the_run_locked_until_publication(self):
+        self.decide()
+        self.plan(RUN)
+        lock = self.dir / f"{RUN}.inputs" / ".lock"
+
+        def assert_locked():
+            with lock.open("r+") as handle:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def check_target(run, head):
+            assert_locked()
+            self.assertEqual((run["pr"], run["base_branch"], head), (42, "main", HEAD))
+
+        with patch.object(
+            inputs, "require_run_pr_target", side_effect=check_target
+        ) as target:
+            with inputs.status_from_run(
+                self.dir, RUN, "bestdan/workflow-skills", HEAD
+            ) as result:
+                self.assertEqual(result["state"], "success")
+                assert_locked()
+        target.assert_called_once()
+
 
 class FinishTests(InputsCase):
     FIX = "c" * 40
@@ -264,6 +289,8 @@ class FinishTests(InputsCase):
         self.final.write_text(json.dumps(self.decisions))
         (self.dir / f"{RUN}.consult-calls.json").write_text("[]")
         self.remote_head = self.FIX
+        self.remote_base_branch = "main"
+        self.remote_base_tip = BASE
         self.compare = {"ahead_by": 1, "behind_by": 0}
         self.status_error = False
         gh = patch.object(inputs._carry, "run_gh", side_effect=self.github)
@@ -279,12 +306,20 @@ class FinishTests(InputsCase):
                     "--repo",
                     "bestdan/workflow-skills",
                     "--json",
-                    "headRefOid",
-                    "--jq",
-                    ".headRefOid",
+                    "headRefOid,baseRefName",
                 ],
             )
-            return 0, self.remote_head, ""
+            return (
+                0,
+                json.dumps(
+                    {
+                        "headRefOid": self.remote_head,
+                        "baseRefName": self.remote_base_branch,
+                        "baseRefOid": self.remote_base_tip,
+                    }
+                ),
+                "",
+            )
         if args[:2] == ["api", "--paginate"] and "/statuses" in args[2]:
             if self.status_error:
                 return 1, "", "status unavailable"
@@ -469,6 +504,31 @@ class FinishTests(InputsCase):
         self.assertIn(f"EVIDENCE: {self.evidence}", out)
         self.assertIn("CARRY: error reason=", out)
         self.assertIn("status unavailable", out)
+
+    def test_no_fix_retarget_during_publication_wait_withholds_evidence(self):
+        self.remote_head = HEAD
+        args = (
+            "finish",
+            "--pr",
+            "42",
+            "--head-sha",
+            HEAD,
+            "--ledger",
+            str(self.ledger),
+        )
+        self.ok(*args, "--record-only")
+        ledger_before = self.ledger.read_text()
+        self.remote_base_branch = "release"
+        final = ("--next-round", "another round", "--verification-open", "0")
+        code, _, err = self.cli(*args, *final)
+        self.assertEqual(code, 1)
+        self.assertIn("stale PR base branch", err)
+        self.assertFalse(self.evidence.exists())
+        self.assertEqual(self.ledger.read_text(), ledger_before)
+        self.remote_base_branch = "main"
+        self.remote_base_tip = "d" * 40
+        self.ok(*args, *final)
+        self.assertTrue(self.evidence.exists())
 
     def test_record_only_then_final_evidence_uses_same_round(self):
         self.remote_head = HEAD

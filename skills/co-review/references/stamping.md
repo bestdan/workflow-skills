@@ -43,7 +43,7 @@ pass it carries
 ## The call
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-stamp.py" --repo <owner>/<name> --pr <n> --head <headRefOid> --expect-current-head <headRefOid> --summary "<one line>"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-stamp.py" --repo <owner>/<name> --pr <n> --head <headRefOid> --expect-current-head <headRefOid> --expect-base-branch '<baseRefName>' --summary "<one line>"
 ```
 
 **Type the path as SKILL.md renders `${CLAUDE_PLUGIN_ROOT}`**, the absolute plugin
@@ -56,6 +56,7 @@ not expanded in this file or in the Bash tool, so a literal copy runs
 - `--head` takes the full 40-character sha, never a short one. The script
   refuses anything else, because a short sha would never equal the head the
   gauge compares it against.
+- `--expect-base-branch` takes step 3's pinned branch name. The branch's tip may advance after dispatch.
 - `--summary` is one line naming the reviewers that ran and counting the
   reconciler's verdicts, drawn from the same facts as the reviewer line, for
   example `claude ✅ · codex ✅ · agy ➖ — 7 findings: 2 high, 3 medium, 2 skipped`.

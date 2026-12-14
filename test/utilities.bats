@@ -192,6 +192,52 @@ _prg_make_repo() {
   assert_output --partial 'PRGUARD: verdict=orphaned'
 }
 
+@test "pr-fix-guard verify: explicit upstream release branch needs no tracking ref" {
+  _prg_make_repo
+  local upstream="$TEST_TMPDIR/upstream.git"
+  git init -q --bare "$upstream"
+  git -C "$REPO" remote add -t main upstream "$upstream"
+  printf 'fixed\n' >"$REPO/f.txt"
+  git -C "$REPO" commit -qam fix
+  local sha
+  sha="$(git -C "$REPO" rev-parse HEAD)"
+  git -C "$REPO" push -q upstream HEAD:release
+  run git -C "$REPO" show-ref --verify refs/remotes/upstream/release
+  assert_failure
+  make_stub gh 'echo MERGED'
+  PATH="$BIN_DIR:/bin:/usr/bin"
+  run bash -c "cd '$REPO' && '$REPO_ROOT/scripts/pr-fix-guard.sh' verify --pr 1 --commit '$sha' --base release --remote upstream"
+  assert_success
+  assert_output --partial 'PRGUARD: verdict=landed'
+}
+
+@test "pr-fix-guard verify: an unrelated fetch cannot redirect the base comparison" {
+  _prg_make_repo
+  git -C "$REPO" push -q origin HEAD:unrelated
+  printf 'fixed\n' >"$REPO/f.txt"
+  git -C "$REPO" commit -qam fix
+  local sha
+  sha="$(git -C "$REPO" rev-parse HEAD)"
+  git -C "$REPO" push -q origin HEAD:main
+  REAL_GIT="$(command -v git)"
+  export REAL_GIT
+  make_stub git '
+    "$REAL_GIT" "$@" || exit $?
+    if [ "$1" = fetch ]; then
+      "$REAL_GIT" fetch -q origin refs/heads/unrelated
+    fi
+  '
+  make_stub gh 'echo MERGED'
+  PATH="$BIN_DIR:/bin:/usr/bin"
+  run bash -c "cd '$REPO' && '$REPO_ROOT/scripts/pr-fix-guard.sh' verify --pr 1 --commit '$sha'"
+  assert_success
+  assert_output --partial 'PRGUARD: verdict=landed'
+  run "$REAL_GIT" -C "$REPO" rev-parse FETCH_HEAD
+  assert_output "$("$REAL_GIT" -C "$REPO" rev-parse HEAD^)"
+  run "$REAL_GIT" -C "$REPO" for-each-ref refs/co-review/verify/
+  assert_output ""
+}
+
 @test "pr-fix-guard verify: squash-merge is landed even though commit is not an ancestor of base" {
   # THE design-constraint regression test. Base gets the fix CONTENT via a fresh
   # squashed commit; the branch's own commit is unreachable from base. An
