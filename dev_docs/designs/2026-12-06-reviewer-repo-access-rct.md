@@ -103,6 +103,20 @@ beneath this export. Enforce that boundary outside the model, with shell,
 project hooks and unapproved tools, including configured MCP servers, disabled. A read-only sandbox alone
 can still read unrelated files.
 
+One exception: a managed host can force codex hooks on
+from its system layer (`[features] hooks = true` in
+`/etc/codex/managed_config.toml` or `requirements.toml`), which overrides the
+arm's `hooks = false`. On such a host the arms admit the system hooks
+the operator has allow-listed after checking that each one only records
+activity and returns nothing the model reads. Other hooks stay out because
+the arm's home and cwd hold none and trust none, and codex skips an
+untrusted hook. `co-review-trial-verify.py --allow-managed-hook` records the
+list. The gate re-reads the system layer at each launch and closes when a
+system hook is not on it. Both arms run the same hooks, but tool-use hooks
+fire only where tools are called, which is the treatment arm, so a recorder
+adds a little latency there. A pair does not record which host ran it with
+system hooks on, so analysis cannot yet separate those pairs.
+
 Generated files stay readable in the export, including changed ones that the
 reviewer diff reduces to stubs. Both arms receive the same stubbed diff, and
 treatment may open the full file the way the main agent can. Reading them is

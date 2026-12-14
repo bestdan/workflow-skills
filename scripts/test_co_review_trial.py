@@ -29,6 +29,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-trial.py"
 SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v1.json"
+# An empty codex system layer, so a host whose /etc/codex forces hooks on
+# does not close the gate these tests expect open.
+_NO_CODEX_SYSTEM = tempfile.TemporaryDirectory()
+os.environ["CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR"] = _NO_CODEX_SYSTEM.name
 
 _spec = importlib.util.spec_from_file_location("co_review_trial", SCRIPT)
 assert _spec is not None and _spec.loader is not None, f"cannot load {SCRIPT}"
@@ -310,6 +314,77 @@ class EligibleTests(TrialCase):
         (self.state / "store.json").unlink()
         self.assertEqual(self.eligible()[0], 0)
         self.assertEqual(self.version_calls, [])
+
+
+AIWATCH = "/usr/local/bin/recorder hook --client codex"
+
+
+class ManagedHookGateTests(TrialCase):
+    """codex's system layer can force hooks on past the arms' `hooks = false`;
+    the gate then needs every system hook on the record's allow-list."""
+
+    def setUp(self):
+        super().setUp()
+        self.system = self.tmp / "codex-system"
+        self.system.mkdir()
+        patch = mock.patch.dict(
+            os.environ, {"CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR": str(self.system)}
+        )
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def force_on(self, name="managed_config.toml"):
+        (self.system / name).write_text("[features]\nhooks = true\n")
+
+    def hooks(self, *commands, kind="command"):
+        groups = [{"hooks": [{"type": kind, "command": c}]} for c in commands]
+        write(self.system / "hooks.json", {"hooks": {"PreToolUse": groups}})
+
+    def allow(self, *commands):
+        path = self.state / "verification" / "codex.json"
+        rec = json.loads(path.read_text())
+        rec["allowed_managed_hooks"] = list(commands)
+        write(path, rec)
+
+    def missing(self):
+        return self.gate()[1]["missing"]
+
+    def test_hooks_not_forced_on_need_no_allow_list(self):
+        self.hooks(AIWATCH)
+        self.assertEqual(self.missing(), [])
+
+    def test_forced_on_closes_without_an_allow_list(self):
+        for name in ("managed_config.toml", "requirements.toml"):
+            with self.subTest(name):
+                self.setUp()
+                self.force_on(name)
+                self.hooks(AIWATCH)
+                self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_forced_on_opens_when_every_hook_is_allowed(self):
+        self.force_on()
+        self.hooks(AIWATCH)
+        self.allow(AIWATCH)
+        self.assertEqual(self.missing(), [])
+
+    def test_a_hook_added_after_verification_closes_the_gate(self):
+        self.force_on()
+        self.allow(AIWATCH)
+        for change in (
+            lambda: self.hooks(AIWATCH, "inject-context"),
+            lambda: (self.system / "requirements.toml").write_text(
+                '[[hooks.UserPromptSubmit]]\nhooks = [{type = "command", '
+                'command = "inject-context"}]\n'
+            ),
+            lambda: self.hooks(AIWATCH, kind="mcp_tool"),
+            lambda: (self.system / "hooks.json").write_text("{not json"),
+        ):
+            with self.subTest(change):
+                for f in ("hooks.json", "requirements.toml"):
+                    (self.system / f).unlink(missing_ok=True)
+                self.hooks(AIWATCH)
+                change()
+                self.assertEqual(self.missing(), ["cli_verification"])
 
 
 class GateTests(TrialCase):
