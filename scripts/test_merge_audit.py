@@ -405,10 +405,13 @@ class ShadowTests(Base):
                     pr(11, "2026-11-03T10:00:00Z", title=title, body=body),
                 ]
                 self.fake.comments = {10: [lander_comment("yes", sha(10), [])]}
+                self.fake.commits = {10: [{"sha": sha(10), "commit": {"message": "x"}}]}
                 _, lines = self.run_audit("--mode", "shadow")
                 text = "\n".join(lines)
                 self.assertEqual("    follow-up #11" in text, want == "fix", text)
                 self.assertEqual("    mention #11" in text, want == "mention", text)
+                kind = "owner-call" if want == "fix" else "clean"
+                self.assertIn(f"#10 would-land, {kind}", text)
 
     def test_a_judged_head_missing_from_the_commits_is_said_and_is_an_owner_call(self):
         self.fake.prs = [pr(40, "2026-11-02T10:00:00Z")]
@@ -630,6 +633,16 @@ class ShadowTests(Base):
             fh.write(text)
         self.addCleanup(Path(fh.name).unlink)
         return self.run_audit("--mode", "shadow", "--policy", fh.name)
+
+    def test_an_unreadable_re_tier_is_unknown(self):
+        self._sized_pr()
+        self.fake.fail = {"pulls/30/files"}
+        _, lines = self.run_with_policy(POLICY_400)
+        self.assertIn("#30 unknown  cannot re-tier:", lines[0])
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=0 unknown=1 would-land=0/30",
+        )
 
     def test_350_line_pr_counts_under_a_400_cap_policy(self):
         self._sized_pr()

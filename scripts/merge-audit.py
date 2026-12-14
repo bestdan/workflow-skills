@@ -48,7 +48,8 @@ Three modes, all read-only:
   would-land PR is `clean` when nothing was pushed after the judged head,
   apart from commits a co-review round made to apply its findings (backfill's
   rule), and no follow-up cites it. Otherwise it is `owner-call`, listed with
-  each later commit and follow-up, including when the judged head is not among
+  each later commit other than co-review fix commits, and each follow-up,
+  including when the judged head is not among
   the PR's commits. The report never counts an `owner-call` PR; the owner adds
   any they rule harmless to the tally by hand. A PR whose comments, checks,
   tier or commits cannot be read is `unknown`; one whose comments cannot be
@@ -71,7 +72,8 @@ Three modes, all read-only:
   when nothing was pushed after the first head that carried `co-review`
   success, apart from commits a co-review round made to apply its findings,
   and no fix or revert PR cites it within 7 days. Otherwise it is
-  `owner-call`, listed with each later commit and follow-up; the report never
+  `owner-call`, listed with each later commit other than co-review fix
+  commits, and each follow-up; the report never
   counts it, and the owner adds any they rule harmless by hand. Only `clean` PRs reach the would-land
   count. Ineligible PRs are counted by reason, not listed.
 
