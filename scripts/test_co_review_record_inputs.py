@@ -662,6 +662,24 @@ class ResumeTests(InputsCase):
         meta = json.loads((self.dir / f"{RUN}.inputs" / "meta.json").read_text())
         self.assertEqual(meta["reviewers"][0]["duration_s"], 94)
 
+    def test_cli_exit_status_preserves_duration(self):
+        self.init()
+        stamps = self.tmp / "codex.time"
+        stamps.write_text("1765666700\n1765666794 exit=17\n")
+        self.ok(
+            "reviewer",
+            "--name",
+            "codex",
+            "--disposition",
+            "failed",
+            "--reason",
+            "dispatch exited 17",
+            "--stamps",
+            str(stamps),
+        )
+        meta = json.loads((self.dir / f"{RUN}.inputs" / "meta.json").read_text())
+        self.assertEqual(meta["reviewers"][0]["duration_s"], 94)
+
     def test_resume_survives_a_plugin_update(self):
         self.init()
         root = self.tmp / "plugin"
