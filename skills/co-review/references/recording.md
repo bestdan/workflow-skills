@@ -49,12 +49,12 @@ date +%s > "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"; <the review
   [`permissions.md`](permissions.md). It is not optional: a call is approved
   only when every segment is, so a denied stamp takes the reviewer's dispatch
   down with it.
-- The trailing stamp makes the call's exit status the stamp's, not the
-  reviewer's. Judge the reviewer with `coreview-reviewer-gate.py classify`, as
-  SKILL.md step 5 requires.
-- Read the stamp file once the dispatch has finished. `duration_s` is the last
-  line minus the first. A killed reviewer can leave a third line (below), and
-  the last one is still the moment the wait ended.
+- The CLI closing stamp includes the dispatch status as `<epoch> exit=<code>`.
+  Use `classify` for the disposition. The shell call itself returns the status
+  of the closing `date` command.
+- Read the stamp file after the dispatch finishes. Compute `duration_s` from
+  the first and last timestamps. A killed reviewer can leave an extra line
+  if both the dispatch and the coordinator stamp its end.
 
 **For a host-managed child,** record the coordinator time immediately before
 dispatch and when the completed result arrives, the child fails, or the wait
@@ -129,6 +129,15 @@ still waiting, with its real review landing in the same file minutes later.
 are whole seconds, so `stale` catches only output written before the dispatch
 began; output another run wrote to a reused path after that is invisible to
 it. The per-run name is the guard, and the check is the backstop.
+
+- For `pending`, wait for the task and classify again. For `stale`, record a
+  failure with reason `stale output`. Neither supplies a verdict.
+- Record `failed` with its reason. If the reason is `no output` and the
+  dispatch's own stderr says `skip this reviewer`, record a lock skip instead.
+- Send only `ran` output to reconciliation. For `verdict=missing`, keep its
+  findings and note the missing verdict. A nonzero CLI exit or fatal
+  diagnostic overrides a verdict. Codex's per-run `.err` capture keeps
+  startup diagnostics available for classification beside its review text.
 
 A ledger row, once written, is never replaced: the ledger is append-only and
 synced between machines as plain rows, and its dedup on `(host, run_id)` is

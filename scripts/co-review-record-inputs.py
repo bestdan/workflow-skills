@@ -220,7 +220,7 @@ def stamps_duration(path: str) -> float | int | None:
     if len(values) < 2:
         return None
     try:
-        first, last = float(values[0]), float(values[-1])
+        first, last = float(values[0]), float(values[-1].partition(" exit=")[0])
     except ValueError as exc:
         raise InputError(f"--stamps: {path} holds a non-numeric stamp") from exc
     if last < first:

@@ -60,23 +60,16 @@ A finished dispatch with no output file at all is `failed class=error
 reason=no output`: its capture redirect never ran, most often because its
 input lock exited 3 and the `&&` chain skipped the reviewer.
 
-When the output holds a line that is exactly
-`</stdin>`, codex's echo of its prompt ends there and only what follows is
-read. The rules, in order:
+The CLI closing stamp has an optional ` exit=<code>` suffix. After the
+provenance check, a nonzero code fails regardless of the captured verdict.
+Historical and host-managed stamps contain only the timestamps.
 
-  1. A line that is only `REVIEW_COMPLETE: PASS` or `REVIEW_COMPLETE: FINDINGS`
-     (markdown emphasis allowed) means it ran. The last such line is the
-     verdict.
-  2. An auth or policy error means failed with class=auth: the first
-     non-empty line matches AUTH_FIRST_LINE (copilot's policy and login
-     errors, a bare unauthorized or organization-policy error, agy's OAuth
-     timeout, crush's out-of-credits) and is not itself a `path:line` finding.
-  3. Output that is exactly `NO INPUT` means failed (class=error).
-  4. A crash or transport error (a Go or Rust panic, a Python traceback,
-     `dial tcp`) means failed (class=error), whatever paths its trace names.
-  5. A `path:line`-shaped line with no verdict means ran, verdict=missing: a
-     formatting miss, so its findings still go to the reconciler.
-  6. Anything else, empty output included, means failed (class=error).
+For Codex stdout, only text after the last standalone `</stdin>` is review
+output. A skill-load diagnostic in the review text or fresh sibling .err
+capture, a first-line auth or policy error, NO INPUT, or a crash overrides
+any verdict. Otherwise the last standalone REVIEW_COMPLETE line wins.
+A path:line finding without a verdict is ran with verdict=missing. Other
+output, including empty output, fails.
 
 Call `classify` only after the dispatch itself has finished (its Bash call
 returned, or its background task completed). A stamp file with its closing
@@ -120,11 +113,16 @@ TELEMETRY_GATE = Path(__file__).resolve().parent / "grok-telemetry-gate.py"
 VERDICT_RE = re.compile(r"^[\s*`_>#-]*REVIEW_COMPLETE:\s*(PASS|FINDINGS)[\s*`_.]*$")
 # codex echoes its whole prompt, ending at this line, before its answer.
 ECHO_END = "</stdin>"
-# A crash or transport error with no verdict is not a review, however many
-# `path:line` tokens its trace carries.
+# Match diagnostic prefixes so a finding can quote an error in its prose.
 CRASH_RE = re.compile(
-    r"^(panic:|goroutine |Traceback \(most recent call last\)|thread .* panicked at )"
-    r"|dial tcp"
+    r"^(panic:|goroutine |Traceback \(most recent call last\)|thread .* panicked at "
+    r"|(?:Error:\s*)?dial tcp )"
+)
+SKILL_LOAD_RE = re.compile(
+    r"^(?:⚠\s*)?(?:(?:error|warning):\s*|\d{4}-\d{2}-\d{2}T\S+\s+"
+    r"(?:ERROR|WARN)\s+[\w:]+:\s*)?(?:failed to load (?:\d+ )?skills?\b|"
+    r"\d+ skills? failed to load\b)",
+    re.IGNORECASE,
 )
 AUTH_FIRST_LINE = re.compile(
     r"access denied by policy"
@@ -244,15 +242,14 @@ def gate(agent: str) -> Tuple[str, Optional[str]]:
     return "none", None
 
 
-def classify(text: str) -> Tuple[bool, str]:
+def classify(text: str, stderr: str = "") -> Tuple[bool, str]:
     """(ran, the fields after the agent) for one finished dispatch's output."""
     raw = text.splitlines()
     if ECHO_END in raw:
         raw = raw[len(raw) - raw[::-1].index(ECHO_END) :]
     lines = [line.strip() for line in raw if line.strip()]
-    verdicts = [m.group(1) for m in map(VERDICT_RE.match, lines) if m]
-    if verdicts:
-        return True, f"verdict={verdicts[-1]}"
+    if any(SKILL_LOAD_RE.match(line.strip()) for line in stderr.splitlines() + lines):
+        return False, "class=error reason=startup failed: failed to load skill"
     first = lines[0] if lines else ""
     if AUTH_FIRST_LINE.search(first) and not _is_finding(first):
         return False, f"class=auth reason={_short(first)}"
@@ -261,6 +258,9 @@ def classify(text: str) -> Tuple[bool, str]:
     crash = next((line for line in lines if CRASH_RE.search(line)), None)
     if crash is not None:
         return False, f"class=error reason=crashed: {_short(crash)}"
+    verdicts = [m.group(1) for m in map(VERDICT_RE.match, lines) if m]
+    if verdicts:
+        return True, f"verdict={verdicts[-1]}"
     if any(_is_finding(line) for line in lines):
         return True, "verdict=missing"
     if not lines:
@@ -268,19 +268,18 @@ def classify(text: str) -> Tuple[bool, str]:
     return False, "class=error reason=no REVIEW_COMPLETE line and no findings"
 
 
-def provenance(stamps: str, output: Path) -> Optional[Tuple[str, str]]:
+def provenance(stamps: List[str], output: Path) -> Optional[Tuple[str, str]]:
     """(disposition, reason) when the output is not this dispatch's, else None.
 
-    `stamps` is the stamp file's text: the opening `date +%s` line, then the
-    closing one once the dispatch has ended. Raises ValueError when the
+    `stamps` contains the opening epoch, then the closing epoch with an
+    optional exit status. Raises ValueError when the
     opening or closing line is not an integer, and FileNotFoundError when a
     finished dispatch left no output file.
     """
-    lines = [line.strip() for line in stamps.splitlines() if line.strip()]
-    if not lines:
+    if not stamps:
         raise ValueError("stamp file is empty")
-    start = int(lines[0])
-    if len(lines) < 2:
+    start = int(stamps[0])
+    if len(stamps) < 2:
         # Checked before the output exists: a reviewer still waiting on the
         # input lock has not opened its capture file yet.
         return (
@@ -288,7 +287,7 @@ def provenance(stamps: str, output: Path) -> Optional[Tuple[str, str]]:
             "the dispatch has not written its closing stamp; "
             "wait for its own task to finish",
         )
-    int(lines[1])
+    int(stamps[1].partition(" exit=")[0])
     written = int(output.stat().st_mtime)
     if written < start:
         return (
@@ -323,12 +322,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     try:
-        stamps = Path(args.stamps).read_text(encoding="utf-8", errors="replace")
+        stamp_text = Path(args.stamps).read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         print(f"coreview-reviewer-gate: cannot read stamps: {exc}", file=sys.stderr)
         return 2
     output = Path(args.output)
+    stamps = [line.strip() for line in stamp_text.splitlines() if line.strip()]
     try:
+        closing = stamps[1] if len(stamps) >= 2 else ""
+        _, has_status, status = closing.partition(" exit=")
+        exit_code = int(status) if has_status else 0
         not_ours = provenance(stamps, output)
     except ValueError as exc:
         print(f"coreview-reviewer-gate: bad stamp file: {exc}", file=sys.stderr)
@@ -346,12 +349,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         state, reason = not_ours
         print(f"DISPOSITION: {state} agent={args.agent} reason={reason}")
         return 3
+    if exit_code:
+        print(
+            f"DISPOSITION: failed agent={args.agent} class=error reason=dispatch exited {exit_code}"
+        )
+        return 1
     try:
         text = output.read_bytes().decode("utf-8", "replace")
+        stderr = ""
+        err = output.with_suffix(".err")
+        if err.is_file() and int(err.stat().st_mtime) >= int(stamps[0]):
+            stderr = err.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         print(f"coreview-reviewer-gate: cannot read output: {exc}", file=sys.stderr)
         return 2
-    ran, fields = classify(text)
+    ran, fields = classify(text, stderr)
     print(f"DISPOSITION: {'ran' if ran else 'failed'} agent={args.agent} {fields}")
     return 0 if ran else 1
 

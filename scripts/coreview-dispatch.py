@@ -67,8 +67,9 @@ Built-in reviewers only (codex, agy, copilot, crush, grok). A custom agent
 keeps the approval gate in SKILL.md and `book` is a subagent, so both are
 refused (exit 2). On the cli route (the default) it prints the one Bash line
 to run: the start stamp, the reviewer's chain, the output capture and the end
-stamp, with the stamps at <dir>/<reviewer>.<run>.time and the output at
-<dir>/<reviewer>.<run>.out. Each reviewer's tail is byte-for-byte the
+stamp with the chain's exit status. The stamps are at
+<dir>/<reviewer>.<run>.time and the output at <dir>/<reviewer>.<run>.out.
+Codex stderr goes to a sibling .err file. Each reviewer's tail is byte-for-byte the
 exact-match allow-rule its playbook documents (a test holds them together).
 agy and grok copy the input to their fixed path under coreview-input-lock.py,
 whose exit 3 skips the reviewer. The lock is given that path (--input) and,
@@ -993,7 +994,11 @@ def cmd_command(args: argparse.Namespace) -> int:
         return 0
     inp = spell(args.input, "--input")
     t = q(spell(stamps, "stamps"))
-    line = f"date +%s > {t}; {chain(reviewer, args, inp, spell(output, 'output'), model)}; date +%s >> {t}"
+    run = chain(reviewer, args, inp, spell(output, "output"), model)
+    if reviewer == "codex":
+        err = q(spell(os.path.splitext(output)[0] + ".err", "stderr"))
+        run += f" 2> {err}"
+    line = f'date +%s > {t}; {run}; date "+%s exit=$?" >> {t}'
     if args.json:
         obj["dispatch"] = "cli"
         obj["command"] = line
