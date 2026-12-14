@@ -448,10 +448,10 @@ remaining findings and proceed — don't loop.
 
 ## 7. Hand off (and freeze)
 
-- **Check the final head first** with `scripts/final-head-check.py`: a fix
+- **Require a [completed review round](references/final-head.md#require-a-completed-round)** before marking the PR ready or updating the tracker.
+  Then check the final head with `scripts/final-head-check.py`: a fix
   pushed after the last round sits on a head no reviewer saw, and the hand-off
-  leads with `final head not reviewed: <sha>` as a merge blocker
-  ([`references/final-head.md`](references/final-head.md)).
+  leads with [`final head not reviewed: <sha>`](references/final-head.md) as a merge blocker.
 - **Publish, then write the review signal.** The handler owns this whole
   transition. Run its hand-off section, which marks the reviewed PR ready
   exactly once, then writes its review signal. On gh-issue, the signal is

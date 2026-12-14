@@ -199,25 +199,39 @@ def gh(args, stdin=None):
     return out
 
 
+def pr_metadata(repo, pr, fields):
+    try:
+        metadata = json.loads(
+            gh(["pr", "view", str(pr), "--repo", repo, "--json", fields])
+        )
+    except ValueError as exc:
+        raise StampError("invalid PR metadata") from exc
+    if not isinstance(metadata, dict):
+        raise StampError("invalid PR metadata")
+    return metadata
+
+
+def check_base_branch(metadata, expected):
+    base_branch = metadata.get("baseRefName")
+    if not isinstance(base_branch, str) or not base_branch.strip():
+        raise StampError("missing PR base branch")
+    if base_branch != expected:
+        raise StampError(
+            f"stale PR base branch: expected {expected}, GitHub reports {base_branch}"
+        )
+
+
+def require_pr_base_branch(repo, pr, expected):
+    check_base_branch(pr_metadata(repo, pr, "baseRefName"), expected)
+
+
 def require_pr_head(repo, pr, expected, *, expected_base_branch=None):
     args = ["pr", "view", str(pr), "--repo", repo, "--json"]
     if expected_base_branch is None:
         current = gh([*args, "headRefOid", "--jq", ".headRefOid"]).strip()
     else:
-        try:
-            metadata = json.loads(gh([*args, "headRefOid,baseRefName"]))
-        except ValueError as exc:
-            raise StampError("invalid PR metadata") from exc
-        if not isinstance(metadata, dict):
-            raise StampError("invalid PR metadata")
-        base_branch = metadata.get("baseRefName")
-        if not isinstance(base_branch, str) or not base_branch.strip():
-            raise StampError("missing PR base branch")
-        if base_branch != expected_base_branch:
-            raise StampError(
-                f"stale PR base branch: expected {expected_base_branch}, "
-                f"GitHub reports {base_branch}"
-            )
+        metadata = pr_metadata(repo, pr, "headRefOid,baseRefName")
+        check_base_branch(metadata, expected_base_branch)
         current = metadata.get("headRefOid")
     if current != expected:
         raise StampError(

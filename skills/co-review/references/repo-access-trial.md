@@ -7,7 +7,7 @@ the user's path, whose extra high findings return as an appendix
 
 `<TRIAL>` is `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py"`,
 typed out in full; each subcommand's JSON line is in its docstring. Exit 2
-is `{"error"}` and never fatal. Exit 3 means `--max-wait` ran out (540 keeps
+is `{"error"}`; follow the subcommand-specific instructions below. Exit 3 means `--max-wait` ran out (540 keeps
 a call inside the Bash timeout): run the same command again. The retries
 end on their own: `wait-diff` stops about 16 minutes after the reviewer's
 input opens, and `appendix` about 35 minutes after grading starts.
@@ -58,7 +58,17 @@ Start every ordinary dispatch, then wait on each enrolled reviewer:
 Record its `duration_s`, `ready_at`, `ready_disposition` (from `record`) and
 `context: "diff"`. Exit 0 → `output` is the reviewer's output. Exit 1 → note
 `disposition`, `reason` and any `classify` on the reviewer line, and keep
-its output from the reconciler. Exit 2 → record it as failed.
+its output from the reconciler. Exit 2 means the wait errored. Leave the
+result outstanding and retry until you confirm the child has terminated or
+the trial deadline has elapsed. If the error persists after either, record
+failure with its diagnostic. If you cannot verify either condition, abort
+the round.
+Exit 3 means only this wait call reached its limit. Leave the result outstanding
+and call `wait-diff` again with the same run and reviewer. Save
+`ready_disposition` and the saved reviewer disposition from the terminal
+result's `record` field. Use the terminal `reason` or `classify.reason`
+for a failed or timed-out result and preserve `classify.class=auth` as
+`--failure-class auth` when present.
 
 ## Step 8: `submit`
 

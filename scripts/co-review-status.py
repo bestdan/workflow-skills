@@ -12,7 +12,8 @@ status as "review-complete on this SHA".
 
 Usage:
   python3 scripts/co-review-status.py --repo <owner/name> --sha <40-hex> \
-    --state pending|success|failure --description "<text>" [--target-url <url>]
+    (--from-run <id> [--dir <record-dir>] |
+     --state pending|failure --description "<text>") [--target-url <url>]
 
 On success prints exactly one line, `STATUS: <state> sha=<short> url=<url>`,
 and exits 0. `<url>` is the status's `target_url` when one was given, else the
@@ -32,14 +33,15 @@ someone else owns it is noise on every PR.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 CONTEXT = "co-review"
-STATES = ("pending", "success", "failure")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # GitHub rejects a status description longer than 140 characters.
 DESCRIPTION_MAX = 140
@@ -107,17 +109,50 @@ def parse_args(argv):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--repo", required=True, help="owner/name")
     p.add_argument("--sha", required=True, help="the 40-hex head the round reviewed")
-    p.add_argument("--state", required=True, choices=STATES)
-    p.add_argument("--description", required=True, help="one human-readable line")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--state", choices=("pending", "failure"))
+    source.add_argument(
+        "--from-run", help="derive the terminal status from saved decisions"
+    )
+    p.add_argument("--dir", type=Path, help="directory containing saved run decisions")
+    p.add_argument(
+        "--description", help="one human-readable line for an explicit state"
+    )
     p.add_argument("--target-url", help="where the status links to, e.g. the PR")
     args = p.parse_args(argv)
     if not SHA_RE.match(args.sha):
         p.error("--sha must be a full 40-character lowercase hex sha")
     if "/" not in args.repo:
         p.error("--repo must be owner/name")
-    if not args.description.strip():
-        p.error("--description must not be empty")
+    if args.state and (not args.description or not args.description.strip()):
+        p.error("--state needs a non-empty --description")
+    if args.from_run is not None and args.description is not None:
+        p.error("--from-run derives its description")
+    if args.state and args.dir is not None:
+        p.error("--dir needs --from-run")
     return args
+
+
+def post_saved_status(args):
+    # Load lazily: record-inputs also loads carry, which imports this module.
+    spec = importlib.util.spec_from_file_location(
+        "co_review_record_inputs",
+        Path(__file__).with_name("co-review-record-inputs.py"),
+    )
+    assert spec is not None and spec.loader is not None
+    inputs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(inputs)
+    try:
+        with inputs.status_from_run(
+            args.dir or inputs.DEFAULT_DIR, args.from_run, args.repo, args.sha
+        ) as result:
+            state = result["state"]
+            url = post_status(
+                args.repo, args.sha, state, result["description"], args.target_url
+            )
+            return state, url
+    except (inputs.InputError, ValueError, OSError, KeyError, TypeError) as exc:
+        raise StatusError(f"saved run: {exc}") from exc
 
 
 def main(argv=None):
@@ -128,13 +163,17 @@ def main(argv=None):
         print(f"STATUS: skipped sha={short} reason={skip}")
         return SKIPPED
     try:
-        url = post_status(
-            args.repo, args.sha, args.state, args.description, args.target_url
-        )
+        if args.from_run is not None:
+            state, url = post_saved_status(args)
+        else:
+            state = args.state
+            url = post_status(
+                args.repo, args.sha, state, args.description, args.target_url
+            )
     except StatusError as exc:
         print(f"STATUS: error sha={short} reason={exc}")
         return 1
-    print(f"STATUS: {args.state} sha={short} url={url}")
+    print(f"STATUS: {state} sha={short} url={url}")
     return 0
 
 

@@ -55,6 +55,16 @@ provider's refreshed choices as `--capabilities <reviewer>=<snapshot>` with
 It retries once with an approved served replacement, else skips that reviewer.
 After calling again, dispatch only what was not already dispatched.
 
+## Joining host-managed reviewers
+
+Under `--non-interactive`, use a 15-minute deadline per reviewer from the
+original launch. Follow the host's join continuation with waits bounded by the
+remaining time. A wait slice ending while the child is live leaves the reviewer
+outstanding. Keep the same child handle and deadline and continue joining it.
+Classify only a terminal result. If the deadline expires with the child still
+live, stop waiting, request cancellation if supported, discard partial or late
+output, and record `timed-out` with a reason.
+
 ## Recording the outcome
 
 Record the route name, requested model, and the model that returned the review.

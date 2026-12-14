@@ -8,6 +8,7 @@ only ledger touched is a temp path, and the check must not create it.
 """
 
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
@@ -160,6 +161,157 @@ class InputsCase(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+
+class HandoffTests(InputsCase):
+    def setUp(self):
+        super().setUp()
+        gh = patch.object(
+            inputs._carry.stamp_mod, "gh", return_value='{"baseRefName":"main"}'
+        )
+        self.gh = gh.start()
+        self.addCleanup(gh.stop)
+
+    def check_handoff(self, run_id=RUN, *, pr="42", head=HEAD):
+        return self.cli(
+            "handoff",
+            "--repo",
+            "bestdan/workflow-skills",
+            "--pr",
+            pr,
+            "--head-sha",
+            head,
+            run_id=run_id,
+        )
+
+    def plan(self, run_id):
+        self.ok(
+            "plan",
+            "--reviewer",
+            "claude",
+            "--reviewer",
+            "codex",
+            "--reviewer",
+            "agy",
+            run_id=run_id,
+        )
+
+    def test_latest_round_must_validate_even_when_coverage_and_prior_round_pass(self):
+        self.decide()
+        self.plan(RUN)
+        self.assertEqual(self.check_handoff()[0], 0)
+        self.decide(OTHER)
+        self.plan(OTHER)
+        coverage = json.loads(self.ok("completion", run_id=OTHER))
+        self.assertEqual(coverage["state"], "success")
+
+        saved = self.dir / f"{OTHER}.inputs" / "findings.json"
+        saved.unlink()
+        code, _, err = self.check_handoff(OTHER)
+        self.assertEqual(code, 1)
+        self.assertIn("no reconciler array saved", err)
+
+        grades = json.loads((FIXTURES / "reconciler.json").read_text())
+        grades[0]["rationale"] = "Static evidence without a citation"
+        saved.write_text(json.dumps(grades))
+        code, _, err = self.check_handoff(OTHER)
+        self.assertEqual(code, 1)
+        self.assertIn("needs a file:line citation", err)
+
+        saved.write_text("[]")
+        mapping = saved.with_name("mapping.json")
+        labels = json.loads(mapping.read_text())
+        del labels["Reviewer B"]
+        mapping.write_text(json.dumps(labels))
+        code, _, err = self.check_handoff(OTHER)
+        self.assertEqual(code, 1)
+        self.assertIn("missing blind labels for: codex", err)
+        self.assertTrue(all(not path.exists() for path in self.outputs(OTHER).values()))
+
+    def test_handoff_rejects_failed_coverage_or_different_target(self):
+        self.decide()
+        self.plan(RUN)
+        self.assertIn("saved repo and PR", self.check_handoff(pr="43")[2])
+        self.assertIn("mismatched head", self.check_handoff(head=BASE)[2])
+        self.ok(
+            "reviewer",
+            "--name",
+            "agy",
+            "--disposition",
+            "timed-out",
+            "--reason",
+            "host review deadline elapsed",
+            "--replace",
+        )
+        code, _, err = self.check_handoff()
+        self.assertEqual(code, 1)
+        self.assertIn("agy timed-out", err)
+
+    def test_handoff_rejects_same_head_retarget(self):
+        self.decide()
+        self.plan(RUN)
+        self.gh.return_value = json.dumps(
+            {"headRefOid": HEAD, "baseRefName": "release"}
+        )
+        code, _, err = self.check_handoff()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "stale PR base branch: expected main, GitHub reports release", err
+        )
+
+    def test_handoff_accepts_carried_fix_head_and_advanced_base_tip(self):
+        self.decide()
+        self.plan(RUN)
+        self.gh.return_value = json.dumps(
+            {"headRefOid": "c" * 40, "baseRefOid": "d" * 40, "baseRefName": "main"}
+        )
+        code, _, err = self.check_handoff()
+        self.assertEqual(code, 0, err)
+        self.gh.assert_called_once_with(
+            [
+                "pr",
+                "view",
+                "42",
+                "--repo",
+                "bestdan/workflow-skills",
+                "--json",
+                "baseRefName",
+            ]
+        )
+
+    def test_handoff_rejects_missing_or_invalid_live_base(self):
+        self.decide()
+        self.plan(RUN)
+        for metadata in ("{}", '{"baseRefName":null}', '{"baseRefName":" "}', "[]"):
+            with self.subTest(metadata=metadata):
+                self.gh.return_value = metadata
+                code, _, err = self.check_handoff()
+                self.assertEqual(code, 1)
+                self.assertRegex(err, "missing PR base branch|invalid PR metadata")
+
+    def test_status_checks_pr_target_and_keeps_the_run_locked_until_publication(self):
+        self.decide()
+        self.plan(RUN)
+        lock = self.dir / f"{RUN}.inputs" / ".lock"
+
+        def assert_locked():
+            with lock.open("r+") as handle:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def check_target(run, head):
+            assert_locked()
+            self.assertEqual((run["pr"], run["base_branch"], head), (42, "main", HEAD))
+
+        with patch.object(
+            inputs, "require_run_pr_target", side_effect=check_target
+        ) as target:
+            with inputs.status_from_run(
+                self.dir, RUN, "bestdan/workflow-skills", HEAD
+            ) as result:
+                self.assertEqual(result["state"], "success")
+                assert_locked()
+        target.assert_called_once()
 
 
 class FinishTests(InputsCase):
@@ -316,6 +468,61 @@ class FinishTests(InputsCase):
         mapping.write_text(json.dumps(data))
         self.assertIn("has no saved label", self.finish()[2])
         self.assertFalse(self.ledger.exists())
+
+    def test_planned_recording_checks_completion_and_new_evidence(self):
+        self.ok(
+            "plan",
+            "--reviewer",
+            "claude",
+            "--reviewer",
+            "codex",
+            "--reviewer",
+            "agy",
+            "--reviewer",
+            "book",
+        )
+        code, _, err = self.finish()
+        self.assertEqual(code, 1)
+        self.assertIn("reviewer results still outstanding: book", err)
+        self.assertFalse(self.ledger.exists())
+
+        findings = json.loads((FIXTURES / "reconciler.json").read_text())
+        findings[0].pop("evidence")
+        invalid = self.tmp / "without-evidence.json"
+        invalid.write_text(json.dumps(findings))
+        code, _, err = self.cli("findings", "--findings", str(invalid), "--replace")
+        self.assertEqual(code, 1)
+        self.assertIn("missing or invalid evidence", err)
+
+        self.ok(
+            "reviewer",
+            "--name",
+            "book",
+            "--disposition",
+            "failed",
+            "--reason",
+            "launch error",
+        )
+        self.assertEqual(json.loads(self.ok("completion"))["state"], "failure")
+        self.ok(
+            "reviewer",
+            "--name",
+            "book",
+            "--disposition",
+            "skipped",
+            "--reason",
+            "disabled",
+            "--replace",
+        )
+        completion = json.loads(self.ok("completion"))
+        self.assertEqual(completion["state"], "success")
+        self.assertEqual(completion["skipped"], ["agy", "book"])
+        code, _, err = self.finish()
+        self.assertEqual(code, 0, err)
+        run = json.loads(self.outputs()["run"].read_text())
+        codex = next(row for row in run["reviewers"] if row["name"] == "codex")
+        self.assertEqual(codex["ready_at"], 1765666920)
+        self.assertEqual(codex["ready_disposition"], "ran")
 
     def test_unrelated_fix_head_is_stale_even_when_carry_would_decline(self):
         self.compare = {"ahead_by": 2, "behind_by": 1}

@@ -14,7 +14,12 @@ judging rule added to step 8 alone fails here too.
 """
 
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,6 +55,40 @@ def step8_bullets():
 
 
 class ReconcilerMirrorTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("zip"), "the Claude.ai ZIP builder needs zip")
+    def test_standalone_zip_can_validate_without_the_plugin_recorder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "zips"
+            subprocess.run(
+                ["bash", str(ROOT / "scripts/build-claude-ai-zips.sh"), str(output)],
+                check=True,
+                capture_output=True,
+                timeout=60,
+            )
+            with zipfile.ZipFile(output / "co-review.zip") as bundle:
+                bundle.extractall(root)
+            skill = root / "co-review"
+            self.assertFalse((skill / "scripts/co-review-record-inputs.py").exists())
+            self.assertTrue((skill / "scripts/tree-drift-guard.sh").is_file())
+            note = (skill / "CLAUDE-AI-NOTE.md").read_text()
+            self.assertIn("join every reviewer task", note)
+            self.assertIn("part of the installed plugin", note)
+            guide = (skill / "SKILL.md").read_text()
+            self.assertIn("[the bundled instructions](CLAUDE-AI-NOTE.md)", guide)
+            self.assertIn("In the plugin, also run the [saved completion gate]", guide)
+            grades = root / "grades.json"
+            grades.write_text("[]")
+            result = subprocess.run(
+                [sys.executable, "scripts/co_review_verdicts.py", str(grades)],
+                cwd=skill,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(result.stdout.strip(), "VERDICTS: valid")
+
     def test_both_lists_are_found(self):
         self.assertGreaterEqual(len(agent_bullets()), 4)
         # Complete, not just non-empty: a list cut short after the agent

@@ -18,6 +18,61 @@ Three rules hold throughout:
   stamps. A missing stamp is recorded as `null`, never filled in from the
   transcript.
 
+## Reviewer completion
+
+Use the run initialized in step 3, or initialize one now per
+[Save the run decisions](#save-the-run-decisions). Reuse its ID on retry.
+Save the plan after reviewer selection and
+before launching any child. Include `claude`, configured reviewers with decisions to record (including those
+excluded by selection, availability, approval or a gate), and each bot whose
+review you wait for or count on the reviewed head. Save the bot's final
+disposition from step 3 after the plan is written. A bot that was never
+requested is skipped; a requested bot that misses its deadline is timed out.
+Keep human comments separate from the reviewer count.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" plan --run-id <id> --reviewer claude [--reviewer <name>]...
+```
+
+Keep each ordinary review task handle and join it through the launching harness.
+This includes the book subagent and host-managed children. Use SKILL.md's
+unattended deadlines and cancel unfinished ordinary dispatches at their
+deadlines as supported. Enrolled trials follow
+[their own wait and closing window](repo-access-trial.md#step-5-start-then-wait-diff)
+and supply readiness from the terminal `wait-diff` JSON. The repo arm stays
+off the live completion gate.
+
+After an ordinary CLI or host-managed dispatch returns, run
+`coreview-reviewer-gate.py classify <name> --output <out> --stamps <time>`
+on its own output and stamps. Leave live tasks outstanding. Missing completion
+evidence after the host confirms termination is a failure even when the
+classifier reports `pending`. Only `ran` output goes to reconciliation.
+Stale output is a failure. A silently denied or failed dispatch is a failure
+unless the host explicitly reports a configured skip before launch.
+
+Save skips, failures and timeouts with their reasons. Use `timed-out` for
+a deadline expiry. A confirmed input-lock skip or a rejection before host child
+creation covered by the route playbook is a skip. For a CLI classification
+of `failed class=auth`, save `--disposition failed --failure-class auth` with
+its reason. It remains a ledger failure and counts as a coverage skip.
+Never substitute a skip for a required reviewer whose result is missing.
+Save the main review as `claude` once its findings are complete.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" completion --run-id <id>
+```
+
+Exit 0 means all planned results are terminal. Use its JSON `ran`, `skipped`,
+`failures`, `reasons`, `state` and `description` for the reviewer line and hand-off.
+Include the run ID and pinned reviewed SHA in that hand-off. Coverage can
+complete before reconciliation. Delivery uses the separate
+[hand-off gate](../../deliver-task/references/final-head.md#require-a-completed-round).
+A terminal `failure` still permits reconciliation of the reviews that ran.
+On nonzero, resolve the outstanding task or invalid record and retry the
+same run ID. If the run must stop, report the gap, post explicit failure if
+pending was posted, and leave the hand-off pending. The gate makes no publication writes.
+The publisher separately checks the same saved decisions before writing.
+
 ## Timing every reviewer
 
 `duration_s` is wall-clock seconds from dispatching a reviewer to having its
@@ -57,8 +112,8 @@ date +%s > "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"; <the review
   if both the dispatch and the coordinator stamp its end.
 
 **For a host-managed child,** record the coordinator time immediately before
-dispatch and when the completed result arrives, the child fails, or the wait
-expires, appending each as `date +%s >> "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"`
+dispatch and at the terminal result or [actual reviewer deadline](routes.md#joining-host-managed-reviewers),
+appending each as `date +%s >> "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"`
 (the first with `>`) so step 5's `classify` can read it as `--stamps`. For `duration_s` use that interval, or the host's request-to-terminal
 timestamps from one clock. If the interval is unavailable, record null. Save
 the completed review text to the reviewer's own output file and run step 5's
@@ -130,8 +185,6 @@ are whole seconds, so `stale` catches only output written before the dispatch
 began; output another run wrote to a reused path after that is invisible to
 it. The per-run name is the guard, and the check is the backstop.
 
-- For `pending`, wait for the task and classify again. For `stale`, record a
-  failure with reason `stale output`. Neither supplies a verdict.
 - Record `failed` with its reason. If the reason is `no output` and the
   dispatch's own stderr says `skip this reviewer`, record a lock skip instead.
 - Send only `ran` output to reconciliation. For `verdict=missing`, keep its
@@ -154,6 +207,8 @@ renders. The commands below share the same `--run-id` from `mint` and use
 `$HOME/.claude/co-review-input/record` by default. Each saved decision can be
 replayed with the same values. Use `--replace` only to correct an actual
 decision on commands that support it. The pinned identity and labels are fixed.
+Capture the run ID and reviewed SHA for the caller as soon as the default PR
+round starts, including when it later stops early.
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" mint
@@ -175,7 +230,9 @@ Pass `--post` and `--non-interactive` as applicable. For local reviews use
 - `label --run-id <id> --label "Reviewer A" --reviewer <name>` saves each
   blind label as you assign it. For a human use `--human` instead of a name.
   Supply `--context diff|repo|null` when known. Keep the mapping private from
-  the reconciler.
+  the reconciler. Save an agent label for every reviewer that ran, including
+  bots and reviewers with zero findings. Each counted reviewer needs its own
+  label before success can be published.
 - `timing --run-id <id> --prereqs-ready-at <epoch>` saves the time when
   non-review inputs became ready. Use `timing --run-id <id> --reconciled-at
   <epoch>` with the time the reconciler returned.
