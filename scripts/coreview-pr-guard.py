@@ -40,12 +40,19 @@ def login(value: object) -> str:
 
 def owned_head_repo(pr: dict, repo: str) -> str:
     author = pr.get("author")
-    author_login = login(author.get("login") if isinstance(author, dict) else None)
+    if not isinstance(author, dict):
+        raise Blocked("unknown-owner")
+    # gh pr view prefixes bot logins with app/. Keep that exception out of
+    # login(), which also validates the authenticated account.
+    dependabot = (
+        author.get("is_bot") is True and author.get("login") == "app/dependabot"
+    )
+    owner = repo.split("/")[0].lower()
+    operator = owner if dependabot else login(author.get("login"))
     viewer = login(read("gh", "api", "user", "--jq", ".login").strip())
     # The owner and machine user act for the same operator on bestdan repos.
-    if author_login != viewer and not (
-        repo.split("/")[0].lower() == "bestdan"
-        and {author_login, viewer} == {"bestdan", "bestdan-bot"}
+    if operator != viewer and not (
+        owner == "bestdan" and {operator, viewer} == {"bestdan", "bestdan-bot"}
     ):
         raise Blocked("foreign-author")
     head_repo = pr.get("headRepository")
@@ -56,7 +63,7 @@ def owned_head_repo(pr: dict, repo: str) -> str:
     name = head_repo["nameWithOwner"].lower()
     if not REPO.fullmatch(name):
         raise Blocked("unknown-head-repo")
-    if name != repo.lower() and name.split("/")[0] != author_login:
+    if name != repo.lower() and (dependabot or name.split("/")[0] != operator):
         raise Blocked("foreign-head-repo")
     return name
 
