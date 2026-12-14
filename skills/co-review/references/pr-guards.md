@@ -77,8 +77,8 @@ later `fix` and `push` checks. In local mode, run the same script with
 saved ref without `refs/heads/`), `--head` and `--remote`.
 
 Commit the approved fixes as a single commit directly on the saved SHA.
-The push guard checks a clean checkout, the exact fix commit and its
-parent, and in PR mode rechecks live PR identity. Use the checked target
+The push guard checks the exact fix commit and its parent. In PR mode it
+also requires a clean checkout and rechecks live PR identity. Use the checked target
 and keep the normal approval for the push. In PR mode the explicit lease
 refuses a concurrent remote edit, including a rewind or deletion.
 

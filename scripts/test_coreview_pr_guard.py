@@ -71,7 +71,9 @@ class GuardTests(unittest.TestCase):
                 return self.viewer
             if command[1:3] == ("repo", "view"):
                 name = self.defaults.get(command[3])
-                return json.dumps({"defaultBranchRef": {"name": name} if name else None})
+                return json.dumps(
+                    {"defaultBranchRef": {"name": name} if name else None}
+                )
             self.assertEqual(
                 command[1:7], ("pr", "view", "23", "--repo", "bestdan/demo", "--json")
             )
@@ -159,10 +161,14 @@ class GuardTests(unittest.TestCase):
         fix = self.git("rev-parse", "HEAD")
         options = ("--remote", "origin", "--fix-commit", fix)
         Path("unrelated").write_text("keep local\n")
-        self.assertIn(f'"head": "{fix}"', self.run_guard("push", *options, mode="local"))
+        self.assertIn(
+            f'"head": "{fix}"', self.run_guard("push", *options, mode="local")
+        )
         self.defaults["bestdan/demo"] = "topic"
         self.run_guard("push", *options, mode="local", reason="default-branch")
-        self.git("remote", "set-url", "--push", "origin", "git@github.com:elsewhere/demo")
+        self.git(
+            "remote", "set-url", "--push", "origin", "git@github.com:elsewhere/demo"
+        )
         self.run_guard("push", *options, mode="local", reason="wrong-head-remote")
 
     def test_explicit_pr_lease_rejects_remote_rewind_in_bare_fixture(self):
@@ -174,7 +180,7 @@ class GuardTests(unittest.TestCase):
         self.git("commit", "--allow-empty", "-m", "review fix")
         fix = self.git("rev-parse", "HEAD")
         output = self.run_guard("push", "--fix-commit", fix)
-        target = json.loads(output[output.index("{"):])
+        target = json.loads(output[output.index("{") :])
         ref = target["ref"]
         self.git("push", str(bare), f":{ref}")
         command = (

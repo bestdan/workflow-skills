@@ -135,7 +135,9 @@ def push_target(
 
 
 def refuse_default_branch(repo: str, ref: str) -> None:
-    metadata = json.loads(read("gh", "repo", "view", repo, "--json", "defaultBranchRef"))
+    metadata = json.loads(
+        read("gh", "repo", "view", repo, "--json", "defaultBranchRef")
+    )
     default = metadata.get("defaultBranchRef") if isinstance(metadata, dict) else None
     name = default.get("name") if isinstance(default, dict) else None
     if not isinstance(name, str) or not name:
@@ -154,7 +156,8 @@ def plan_target(
     branch: str,
     head_repo: Optional[str],
     head: str,
-    *, merged: bool = False,
+    *,
+    merged: bool = False,
 ) -> str:
     remote, repo, ref = push_target(branch, args.remote, head_repo)
     if merged:
@@ -188,8 +191,8 @@ def require_checkout(args: argparse.Namespace) -> str:
 def check(args: argparse.Namespace) -> str:
     if args.mode == "local":
         if args.phase in ("fix", "push"):
-            branch = current_branch(args.branch)
-            return plan_target(args, branch, args.repo, require_checkout(args))
+            local_branch = current_branch(args.branch)
+            return plan_target(args, local_branch, args.repo, require_checkout(args))
         return ""
     fields = "state,headRefOid,headRefName,baseRefOid,baseRefName"
     if args.mode == "default":
@@ -236,7 +239,11 @@ def check(args: argparse.Namespace) -> str:
         if args.phase not in ("prepare", "publish"):
             current_branch(branch)
             return plan_target(
-                args, branch, head_repo, require_checkout(args), merged=state == "MERGED"
+                args,
+                branch,
+                head_repo,
+                require_checkout(args),
+                merged=state == "MERGED",
             )
     return ""
 
@@ -289,11 +296,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("base-target requires default mode")
     if args.remote is not None and (not args.remote or args.remote.startswith("-")):
         parser.error("invalid --remote")
-    if args.mode == "local" and args.phase == "push" and not (
-        args.branch
-        and args.remote
-        and REPO.fullmatch(args.repo or "")
-        and SHA.fullmatch(args.head or "")
+    if (
+        args.mode == "local"
+        and args.phase == "push"
+        and not (
+            args.branch
+            and args.remote
+            and REPO.fullmatch(args.repo or "")
+            and SHA.fullmatch(args.head or "")
+        )
     ):
         parser.error("local push requires pinned --branch, --remote, --repo and --head")
     if args.mode == "local" and args.phase == "fix":
