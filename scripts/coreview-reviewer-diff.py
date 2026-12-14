@@ -21,7 +21,10 @@ what was withheld; the head blob is the post-image id from the section's
 
 `--untracked <path>` (repeatable) appends a file `git diff` does not show as a
 wholly added file, so `/co-review --local` sends its untracked files through
-the same rule.
+the same rule. A symlink is rendered as git renders one, its target as the
+content, and is never followed; any other non-regular file gets a one-line
+note in place of its bytes. So a link to a file outside the repository never
+puts that file's bytes in the review.
 
 Output on stdout, exit 0: one `omitted` line per left-out file, then
 
@@ -45,6 +48,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -79,12 +83,40 @@ def split_sections(text: str) -> tuple[str, list[str]]:
 
 
 def untracked_section(path: str) -> str:
-    """A file `git diff` does not show, as a section adding all of it."""
+    """A file `git diff` does not show, as a section adding all of it.
+
+    Read without following a symlink: a link is rendered as its target, the
+    way git shows one, and a FIFO or device is noted, never opened."""
     try:
-        data = Path(path).read_bytes()
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return symlink_text(path, os.readlink(path))
+        if not stat.S_ISREG(st.st_mode):
+            return (
+                f"diff --git a/{path} b/{path}\n"
+                f"[co-review] untracked {path} is not a regular file; not read\n"
+            )
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as fh:
+            now = os.fstat(fd)
+            if not stat.S_ISREG(now.st_mode) or (now.st_dev, now.st_ino) != (
+                st.st_dev,
+                st.st_ino,
+            ):
+                raise OSError(f"{path} changed while being read")
+            data = fh.read()
     except OSError as exc:
         raise SystemExit(_usage(f"cannot read untracked file {path}: {exc}"))
     return untracked_text(path, data)
+
+
+def symlink_text(path: str, target: str) -> str:
+    """An untracked symlink as `git diff` shows an added one."""
+    return (
+        f"diff --git a/{path} b/{path}\nnew file mode 120000\n"
+        f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+{target}\n"
+        "\\ No newline at end of file\n"
+    )
 
 
 def untracked_text(path: str, data: bytes) -> str:
@@ -149,8 +181,13 @@ def build(
 
 
 def write_whole(path: str, content: str) -> None:
+    """Write `path` whole, private to its owner (0600 whatever the umask: a
+    reviewer diff holds the reviewed code)."""
     tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as fh:
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
         fh.write(content)
     os.replace(tmp, path)
 

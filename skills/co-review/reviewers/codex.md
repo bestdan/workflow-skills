@@ -2,7 +2,7 @@
 
 `codex` is a built-in default reviewer. Unlike `agy`/`copilot` it is **stateless and sandboxed**: `codex exec --sandbox read-only` runs the model with no cross-session memory and no write access for the commands the model runs. So it needs **no pre-flight auth probe** and **no empty-input guard** — it's the simplest reviewer to drive. It is dispatched from a fixed, empty `<NEUTRAL>` directory, never from the reviewed repo: see [Why a neutral cwd](#why-a-neutral-cwd). Its voice is OpenAI, distinct from Claude (the main agent), Gemini (`agy`), and xAI (`grok`).
 
-Read the shared dispatch contract in [`../SKILL.md`](../SKILL.md) — single-shell-call, the `<INPUT>` / `<REQUESTS>` / `<POINTER>` placeholders, per-agent paths — before using the invocation below.
+Its dispatch line is rendered by `scripts/coreview-dispatch.py command codex` ([`../SKILL.md`](../SKILL.md), **Reviewer input and commands**); this file says why that line has the shape it has.
 
 If `codex` errors or isn't runnable, note it and skip — a missing reviewer is never fatal.
 
@@ -63,13 +63,11 @@ Two flags come with the neutral cwd:
 
 There is **no flag that turns off project hooks alone**. `--disable hooks` turns off every hook, the operator's own `~/.codex/hooks.json` included, and `-c 'projects."<path>".trust_level=…'` is ignored as an unrecognized setting (measured), so project trust cannot be revoked per run. The cwd is the only lever.
 
-## Invocation (assemble + dispatch in one shell call)
+## Invocation
 
-- **GitHub mode, with requests** → `cat "<this skill dir>/review_prompt.md" <CONVENTIONS> "<REQUESTS>" "<REVIEWER-DIFF>" > "<INPUT>"; mkdir -p "<NEUTRAL>" && cd "<NEUTRAL>" && cat "<INPUT>" | codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model "gpt-6.1-terra" "<POINTER>"`
-- **GitHub mode, no requests** → drop the `"<REQUESTS>"` argument: `cat "<this skill dir>/review_prompt.md" <CONVENTIONS> "<REVIEWER-DIFF>" > "<INPUT>"; mkdir -p "<NEUTRAL>" && cd "<NEUTRAL>" && cat "<INPUT>" | codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model "gpt-6.1-terra" "<POINTER>"`
-- **`--local` mode** → the chain is unchanged: `<REVIEWER-DIFF>` already holds the local diff and its untracked files, per the shared `--local` rule in SKILL.md.
+`mkdir -p "<NEUTRAL>" && cd "<NEUTRAL>" && cat "<input>" | codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model "gpt-6.1-terra" "<POINTER>"`, with `<POINTER>` the stdin pointer in the allow-rule below.
 
-`codex` reads `<INPUT>` from the `cat "<INPUT>" |` pipe, so the path stays out of the command string. `<NEUTRAL>` is a fixed, dedicated, empty directory, with the extra constraint above: outside every git repository. Order matters: `<INPUT>` is assembled before the `cd`, from absolute paths, so the move changes nothing it reads. The `mkdir -p` keeps the `cd` from failing on a fresh machine, and the `&&` chain means a failed `cd` skips the reviewer rather than dispatching it from the repo. `--sandbox read-only` is codex's own read-only enforcement — keep it, `--model`, and the other two flags in **both** the command and the allow-rule.
+`codex` reads the input from the `cat "<input>" |` pipe, so the path stays out of the command string. `<NEUTRAL>` is a fixed, dedicated, empty directory, with the extra constraint above: outside every git repository. The `mkdir -p` keeps the `cd` from failing on a fresh machine, and the `&&` chain means a failed `cd` skips the reviewer rather than dispatching it from the repo. `--sandbox read-only` is codex's own read-only enforcement — keep it, `--model`, and the other two flags in **both** the command and the allow-rule.
 
 ## Permission allow-rule (exact-match, approve once)
 

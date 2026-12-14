@@ -2,7 +2,7 @@
 
 `agy` is a built-in default reviewer. Unlike `codex`, it talks to a cloud backend, so it **requires an Antigravity login** and **network access** — its invocation cannot run inside a restrictive Bash sandbox. If `agy` errors with `not logged into Antigravity` or a network/permission failure, treat it like any missing reviewer: note it, skip it, never fatal.
 
-Read the shared dispatch contract in [`../SKILL.md`](../SKILL.md) — single-shell-call, the `<INPUT>` / `<REQUESTS>` / `<POINTER>` placeholders, per-agent paths, and the **Pre-flight gates** — before using the invocation below.
+Its dispatch line is rendered by `scripts/coreview-dispatch.py command agy` ([`../SKILL.md`](../SKILL.md), **Reviewer input and commands**); this file says why that line has the shape it has, including its **Pre-flight gates**.
 
 ## Auth has a storage split that bites headless/SSH sessions — probe before dispatching
 
@@ -26,7 +26,6 @@ The failure is silent and looks like a co-review success. Given a stdin-worded p
 
 The trade is worth naming: `agy` performs the read itself, so you lose the hard guarantee that it saw exactly the bytes you assembled. `--sandbox` bounds that read to read-only, and the pointer forbids reading anything else — which beats a transport that can't run at all.
 
-- **Chain the assembly with `&&`, not `;`.** The `[ -s "<INPUT>" ]` guard **cannot** catch a missing `<REVIEWER-DIFF>`: `cat` writes the rubric to `<INPUT>` before it fails on the missing file, so the file is non-empty whether or not the diff landed, and `;` dispatches anyway on a non-zero `cat`. That yields a confident, successful-looking review of a rubric with **no diff attached** — the same silent-success class of bug this page exists to kill. `&&` between every assembly step is what actually gates the dispatch on the diff arriving.
 - **Never place `<INPUT>` under `.git/`.** In a git **worktree** `.git` is a _file_ (a gitdir pointer), not a directory, so a redirect into `.git/…` fails and `<INPUT>` never gets written. Use a real directory.
 
 ## Headless `-p` gates `read_file` — trust the input dir with `--add-dir` (agy ≥ 1.1.5)
@@ -39,7 +38,7 @@ The cause: a headless run executes under agy's **default "CLI Project" context**
 
 **Fix: pass `--add-dir "<INPUT-DIR>"`** — the directory that contains `<INPUT>`. That adds it to the run's workspace, so agy's read of `<INPUT>` auto-allows. Verified on **1.1.5**: with `--add-dir` the review runs, and **`write_file` stays gated** — a write attempt still auto-denies and creates no file — so agy remains effectively **read-only**. `<INPUT-DIR>` is the parent of the fixed `<INPUT>` path, so it is itself fixed: adding it keeps the command invariant and the approve-once exact-match rule intact.
 
-**`<INPUT-DIR>` must be a _dedicated_ directory holding only co-review input — never the repo root, `$HOME`, or a shared temp dir.** `--add-dir` trusts the **whole** directory, not just `<INPUT>`, and agy is cloud-backed and only _prompt_-restrained from wandering (see the stateful-agent section — it explores despite instructions). Point `<INPUT-DIR>` at a broad or shared tree and untrusted diff content could induce agy to read — and upload — sibling files (secrets, other repos). Give `<INPUT>` its own directory (e.g. a per-run `…/co-review-input/`) so the read-trust `--add-dir` grants covers nothing but the review input. This is also why `<INPUT>` should not simply sit at a repo/`$HOME` path even though the shared contract permits any fixed absolute path.
+**`<INPUT-DIR>` must be a _dedicated_ directory holding only co-review input — never the repo root, `$HOME`, or a shared temp dir.** `--add-dir` trusts the **whole** directory, not just `<INPUT>`, and agy is cloud-backed and only _prompt_-restrained from wandering (see the stateful-agent section — it explores despite instructions). Point `<INPUT-DIR>` at a broad or shared tree and untrusted diff content could induce agy to read — and upload — sibling files (secrets, other repos). Give `<INPUT>` its own directory (the default is `$HOME/.claude/co-review-agy/`) so the read-trust `--add-dir` grants covers nothing but the review input. Not `$HOME/.claude/co-review-input/`, which holds every run's inputs, diffs and outputs: `command` ignores a rule that trusts it, warns, and falls back to the default, whose rules you then add. **Migrating from that older default:** change both agy rules to `$HOME/.claude/co-review-agy/co-review-input.agy` and `--add-dir "$HOME/.claude/co-review-agy"`. Until then agy's dispatch is unapproved: it prompts interactively and is denied under `--non-interactive`. `/doctor` does not catch this, because its rule check accepts an agy rule naming any directory; the signal is the warning `command agy` prints, or `rg 'co-review-input/co-review-input.agy' ~/.claude/settings.json`. The same refusal covers any `--add-dir` that resolves, through symlinks too, to a directory holding run files (`--dir`, the assembled input's directory). This is also why `<INPUT>` should not simply sit at a repo/`$HOME` path even though the shared contract permits any fixed absolute path.
 
 Two tempting non-fixes, both rejected:
 
@@ -55,30 +54,17 @@ It persists every session to a per-conversation SQLite store and keeps cross-ses
 - A host can advertise Hydrogen under a different model ID. Check provider availability before offering the host ID as a [per-run replacement](../references/routes.md).
 - **Pin `--model`** for a reproducible reviewer identity (the unpinned default drifts between runs) **and** to exploit agy's real edge — a non-Claude voice. The built-in invocation defaults to `"Gemini 4 Hydrogen (High)"`: the one Gemini 4 model on every Antigravity plan, and the cheapest in quota. Reserve `"Gemini 4 Neon (High)"` for deep or high-stakes reviews. It needs paid Pro or Ultra, and it burns quota several times faster. The earlier pins, Gemini 3.8 Flash and 3.1 Pro, left the consumer plans on 2026-11-30 ([models](https://antigravity.google/docs/models/)); agy now rejects them with `model … is not recognized` and exit 1, so a stale pin drops the reviewer. Re-run on 2026-12-04 against the planted-bug fixture that chose the 3.8 pin, both Gemini 4 models caught both bugs and both test gaps; Hydrogen took ~42s against Neon's ~143s ([results](../../../dev_docs/research/2026-09-27-co-review-reviewer-models/README.md#re-run-on-gemini-4-2026-12-04)).
 
-## Invocation (assemble + dispatch in one shell call)
+## Invocation
 
-**GitHub mode, with requests** — note the `&&` between every step: dispatch happens only if the diff actually landed.
+`python3 "<plugin root>/scripts/coreview-input-lock.py" agy --input "<INPUT>" && cat "<input>" > "<INPUT>" && agy --sandbox --add-dir "<INPUT-DIR>" -p "<AGY-POINTER>" --model "Gemini 4 Hydrogen (High)"` — `&&` between every step, so the dispatch happens only if the input landed at agy's fixed `<INPUT>`, which the lock keeps to one co-review run at a time.
 
-```sh
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-input-lock.py" agy && cat "<this skill dir>/review_prompt.md" <CONVENTIONS> "<REQUESTS>" "<REVIEWER-DIFF>" > "<INPUT>" && agy --sandbox --add-dir "<INPUT-DIR>" -p "<AGY-POINTER>" --model "Gemini 4 Hydrogen (High)"
-```
+`--sandbox` enables `agy`'s read-only terminal restrictions. `--add-dir "<INPUT-DIR>"` (the directory holding `<INPUT>`) trusts the input's workspace so headless `read_file` auto-allows while `write_file` stays gated — **omit it and every headless dispatch auto-denies with "no output produced"** (see the read_file-gate section above). `--model "Gemini 4 Hydrogen (High)"` pins a non-Claude model for genuine reviewer diversity at low quota cost — `command --model "Gemini 4 Neon (High)"` gives a deeper (higher-consumption) review; both are pre-approved via their own exact-match allow-rule below, so switching between the two does not re-prompt (see the note under the allow-rules for why the tail is **not** wildcarded). `agy` needs network + an Antigravity login, so the line runs **unsandboxed**.
 
-`--sandbox` enables `agy`'s read-only terminal restrictions. `--add-dir "<INPUT-DIR>"` (the directory holding `<INPUT>`) trusts the input's workspace so headless `read_file` auto-allows while `write_file` stays gated — **omit it and every headless dispatch auto-denies with "no output produced"** (see the read_file-gate section above). `--model "Gemini 4 Hydrogen (High)"` pins a non-Claude model for genuine reviewer diversity at low quota cost — swap in `"Gemini 4 Neon (High)"` for a deeper (higher-consumption) review; both are pre-approved via their own exact-match allow-rule below, so switching between the two does not re-prompt (see the note under the allow-rules for why the tail is **not** wildcarded). `agy` needs network + an Antigravity login, so this line must run **unsandboxed** in the Bash tool — it cannot run under a restrictive sandbox.
-
-- **GitHub mode, no requests** → drop the `"<REQUESTS>"` argument from the assembling `cat`; the dispatch tail is unchanged.
-- **`--local` mode** → the chain is unchanged: `<REVIEWER-DIFF>` already holds the local diff and its untracked files, per the shared `--local` rule in SKILL.md — keeping the `&&` chain.
-
-**Type the input lock's path as SKILL.md's Built-in invocations renders it**, the absolute plugin path. `${CLAUDE_PLUGIN_ROOT}` is not expanded in this file or in the Bash tool, so a literal copy runs `/scripts/coreview-input-lock.py`, exits `2`, and the `&&` chain drops the reviewer.
-
-**Capture its output to `<INPUT>.<run_id>.out`**, appended to the `agy` segment as `> "<INPUT>.<run_id>.out" 2>&1`, and classify it with `--stamps "<INPUT>.<run_id>.time"` (SKILL.md step 5). The redirect is transparent to the exact-match rules below. A fixed capture path is the trap: the redirect runs only once the lock is held, and until then the file holds a previous run's review, verdict line included.
-
-`<AGY-POINTER>` is agy's own pointer — the shared `<POINTER>` from SKILL.md retargeted from stdin to the input **file**, since agy has no stdin (a pointer that claims otherwise is what produced the spurious `NO INPUT`):
+`<AGY-POINTER>` is agy's own pointer — the stdin pointer retargeted to the input **file**, since agy has no stdin (a pointer that claims otherwise is what produced the spurious `NO INPUT`):
 
 > Your entire input is the file at <INPUT> (a review rubric followed by a diff). Read that file and review ONLY it. Do NOT explore any other file, run commands, or retrieve any prior conversation or memory. If that file is missing or empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.
 
-**Substitute `<INPUT>` with the real fixed absolute path** (and `<INPUT-DIR>` with its containing directory) — in the command _and_ in the matching allow-rule below. The path is inside the approved prompt string, so the two must agree byte-for-byte or the rule won't match. (Both stay _fixed_ per-agent paths, so the command is still invariant run-to-run — that's what keeps the approve-once rule honest.)
-
-**Where that path is under your home directory, spell it `$HOME/…` — required, not merely permitted** (e.g. `$HOME/.claude/co-review-input/in.agy`), and spell it identically in the rule and the invocation: `/Users/you/…` on one side and `$HOME` on the other do not match, and under `--non-interactive` a non-matching dispatch is denied silently. Why the literal `$HOME` is what matches: [`../references/permissions.md`](../references/permissions.md#home-rooted-paths).
+`<INPUT>` is the operator's fixed absolute path, and `<INPUT-DIR>` its directory: the path is inside the approved prompt string, so the command and the allow-rule below must agree byte-for-byte. `command` takes both from that rule. **Where the path is under your home directory, spell it `$HOME/…` — required, not merely permitted** (e.g. `$HOME/.claude/co-review-agy/co-review-input.agy`), and identically in the rule: `/Users/you/…` on one side and `$HOME` on the other do not match, and under `--non-interactive` a non-matching dispatch is denied silently. Why the literal `$HOME` is what matches: [`../references/permissions.md`](../references/permissions.md#home-rooted-paths).
 
 ## Permission allow-rules (exact-match, approve once)
 

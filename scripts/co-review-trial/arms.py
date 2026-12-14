@@ -26,9 +26,11 @@ criteria, the review input's bytes after the rubric, and the deadline.
 
 ## codex
 
-Both arms run `codex exec --strict-config --ephemeral --skip-git-repo-check
---sandbox read-only --model <pin> --json -o <workspace>/last-message.txt
-<pointer>` with the input on stdin, from a fresh empty directory in the
+Both arms run coreview-dispatch.py's codex_argv, the ordinary dispatch's
+command (`codex exec --skip-git-repo-check --sandbox read-only -c
+project_doc_max_bytes=0 --model <pin> <pointer>`), with the trial's
+`--strict-config --ephemeral` and `--json -o <workspace>/last-message.txt`
+added, and the input on stdin, from a fresh empty directory in the
 workspace (the neutral cwd, #1618), under a trial-owned CODEX_HOME built by
 co-review-snapshot-reader.py's build_codex_home (#1756): shell, hooks,
 plugins, memories and web search off, and `apply_patch` removed through
@@ -42,8 +44,9 @@ findings come from the `-o` file.
 
 ## agy
 
-Both arms run `agy --sandbox --add-dir <input_dir> -p <pointer> --model <pin>
---output-format json` from a fresh empty directory, a fresh conversation
+Both arms run coreview-dispatch.py's agy_argv (`agy --sandbox --add-dir
+<input_dir> -p <pointer> --model <pin>`) with `--output-format json` added,
+from a fresh empty directory, a fresh conversation
 each time (no --continue, no --conversation). Treatment adds `--add-dir
 <export>` and names the export in its pointer. Setup keeps the ordinary
 dispatch's two checks: the auth probe (`agy models`, exit 0) and the
@@ -87,13 +90,16 @@ TREATMENT_CLAUSE = (
     "explore the filesystem any other way or retrieve any prior conversation or memory."
 )
 
-# SKILL.md's <POINTER>, byte for byte (a test holds it to the file).
-CODEX_POINTER = (
-    "Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, "
-    "run commands, or retrieve any prior conversation or memory. If stdin is "
-    "empty, output exactly NO INPUT and stop. Output findings as file:line, the "
-    "issue, and a suggested fix. Read only."
+# The ordinary dispatch's pointers come from coreview-dispatch.py, which owns
+# the reviewer commands (#1908), so the control arm cannot drift from them.
+_DISPATCH_PATH = Path(__file__).resolve().parents[1] / "coreview-dispatch.py"
+_DISPATCH_SPEC = importlib.util.spec_from_file_location(
+    "coreview_dispatch", _DISPATCH_PATH
 )
+assert _DISPATCH_SPEC is not None and _DISPATCH_SPEC.loader is not None
+_DISPATCH = importlib.util.module_from_spec(_DISPATCH_SPEC)
+_DISPATCH_SPEC.loader.exec_module(_DISPATCH)
+CODEX_POINTER: str = _DISPATCH.POINTER
 CODEX_REPO_POINTER = (
     "Review ONLY the rubric and diff on stdin, plus files of the reviewed "
     "repository read through the snapshot tools (list_files, read_file), and "
@@ -102,14 +108,19 @@ CODEX_REPO_POINTER = (
     "or memory. If stdin is empty, output exactly NO INPUT and stop. Output "
     "findings as file:line, the issue, and a suggested fix. Read only."
 )
-# reviewers/agy.md's <AGY-POINTER>, byte for byte.
-AGY_POINTER = (
-    "Your entire input is the file at <INPUT> (a review rubric followed by a "
-    "diff). Read that file and review ONLY it. Do NOT explore any other file, "
-    "run commands, or retrieve any prior conversation or memory. If that file "
-    "is missing or empty, output exactly NO INPUT and stop. Output findings as "
-    "file:line, the issue, and a suggested fix. Read only."
-)
+AGY_POINTER: str = _DISPATCH.AGY_POINTER
+# What the trial adds to the shared commands (coreview-dispatch.py codex_argv
+# and agy_argv). Everything else, sandbox and model flags included, is the
+# ordinary dispatch's, so the control arm runs what co-review runs.
+TRIAL_CODEX_FLAGS = [("--strict-config", False), ("--ephemeral", False)]
+TRIAL_AGY_OUTPUT = [("--output-format", False), ("json", False)]
+
+
+def tokens(argv: Any) -> list:
+    """A shared (token, quoted) command as the argv a child is run with."""
+    return [token for token, _ in argv]
+
+
 AGY_REPO_POINTER = (
     "Your entire input is the file at <INPUT> (a review rubric followed by a "
     "diff). Review ONLY that file, plus files under <EXPORT>, a read-only "
@@ -368,21 +379,15 @@ def arm_builders(
                 return rd.sync_auth_back(str(home), digest)
 
             return launcher.ChildSpec(
-                argv=[
-                    codex,
-                    "exec",
-                    "--strict-config",
-                    "--ephemeral",
-                    "--skip-git-repo-check",
-                    "--sandbox",
-                    "read-only",
-                    "--model",
-                    model,
-                    "--json",
-                    "-o",
-                    str(last),
-                    pointer,
-                ],
+                argv=tokens(
+                    _DISPATCH.codex_argv(
+                        model,
+                        pointer,
+                        exe=codex,
+                        trial=TRIAL_CODEX_FLAGS,
+                        output=[("--json", False), ("-o", False), (str(last), False)],
+                    )
+                ),
                 cwd=cwd,
                 env=dict(os.environ, CODEX_HOME=str(home)),
                 stdin=stdin,
@@ -413,14 +418,18 @@ def arm_builders(
                 raise SetupError(f"agy auth probe exited {probe.returncode}")
             path = _write_input(ctx, data)
             cwd = _private_dir(ws / "cwd")
-            argv = [agy, "--sandbox", "--add-dir", str(ctx.input_dir)]
+            dirs = [str(ctx.input_dir)]
             pointer = AGY_POINTER.replace("<INPUT>", str(path))
             if arm == "repo":
-                argv += ["--add-dir", str(ctx.export_path)]
+                dirs.append(str(ctx.export_path))
                 pointer = AGY_REPO_POINTER.replace("<INPUT>", str(path)).replace(
                     "<EXPORT>", str(ctx.export_path)
                 )
-            argv += ["-p", pointer, "--model", model, "--output-format", "json"]
+            argv = tokens(
+                _DISPATCH.agy_argv(
+                    dirs, pointer, model, exe=agy, output=TRIAL_AGY_OUTPUT
+                )
+            )
 
             def collect(stdout: Path, exit_code: Optional[int]) -> Any:
                 raw = stdout.read_bytes() if stdout.is_file() else b""

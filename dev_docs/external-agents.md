@@ -92,11 +92,11 @@ completion rather than blocking a foreground call to the 7-minute ceiling.
 
 ## Where this is already applied
 
-The **co-review** skill (`skills/co-review/SKILL.md`) invokes `codex` and `agy`
-as extra reviewers with a single-shell assemble-and-dispatch call, a fixed
-**absolute** `<INPUT>` path, and a `[ -s "<INPUT>" ]` guard. For a long review
-it backgrounds the dispatch and captures with a redirect to a per-run file,
-`<INPUT>.<run_id>.out`, rather than `-o <file>`: a redirect leaves the
+The **co-review** skill (`skills/co-review/SKILL.md`) invokes `codex`, `agy`
+and the other CLI reviewers through lines `scripts/coreview-dispatch.py`
+renders: one absolute, per-run input file, read from a pipe or a fixed path. It
+backgrounds each dispatch and captures with a redirect to a per-run file,
+`<reviewer>.<run_id>.out`, rather than `-o <file>`: a redirect leaves the
 exact-match permission rule untouched, and a per-run name cannot hold an
 earlier run's review. `coreview-reviewer-gate.py classify --stamps` then
 refuses output the dispatch did not write.

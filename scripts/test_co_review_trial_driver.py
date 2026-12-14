@@ -428,6 +428,23 @@ class CandidatesTests(DriverCase):
 
 
 class StartTests(DriverCase):
+    def test_input_parts_end_where_the_ordinary_input_ends_them(self):
+        # A part with no final newline (a request file, say) must not run
+        # into the next part: the trial and the ordinary input share one
+        # assembly, so the two inputs differ by nothing but their parts.
+        self.part.write_bytes(b"REQUEST WITHOUT NEWLINE")
+        self.enroll("codex")
+        data = (self.tdir / "codex.input").read_bytes()
+        self.assertEqual(
+            data, PROMPT + b"REQUEST WITHOUT NEWLINE\n" + b"REVIEWER DIFF\n"
+        )
+        self.assertEqual(
+            data,
+            driver._DISPATCH.assemble(
+                PROMPT, [b"REQUEST WITHOUT NEWLINE"], b"REVIEWER DIFF\n"
+            ),
+        )
+
     def test_enrolls_every_candidate(self):
         out = self.enroll("codex", "agy")
         self.assertEqual(

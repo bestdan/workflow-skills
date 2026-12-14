@@ -527,6 +527,24 @@ class LocalMode(Fixture):
         # The rebuild wrote no object into the repository itself.
         self.assertEqual(self.git("count-objects"), objects)
 
+    def test_an_untracked_symlink_replays_as_the_live_renderer_shows_it(self) -> None:
+        # The repo-access trial rebuilds the ordinary input from this replay,
+        # so an untracked link must come out as the live --untracked renderer
+        # writes it: its target text, the target never read.
+        self.local_state()
+        outside = self.scratch / "outside-secret.txt"
+        outside.write_text("SENTINEL-OUTSIDE\n")
+        os.symlink(str(outside), self.repo / "untracked_link")
+        want = self.live_reviewer_diff()
+        r = self.capture("--mode", "local", "--base", "main")
+        got = self.snapshot_diff(r)[1]
+        self.assertEqual(got, want)
+        self.assertIn(
+            b"diff --git a/untracked_link b/untracked_link\nnew file mode 120000\n", got
+        )
+        self.assertIn(f"+{outside}\n".encode(), got)
+        self.assertNotIn(b"SENTINEL-OUTSIDE", got)
+
     def live_reviewer_diff(self) -> bytes:
         """Today's `--local` pipeline: git diff <merge-base> + --untracked."""
         mb = self.git("merge-base", "main", "HEAD").decode().strip()

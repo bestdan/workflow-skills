@@ -45,8 +45,8 @@ Exit 3: take the one `next` action and call again with the new fact.
   `result`. Add `--approve <reviewer>=<model>` only if the operator selects that
   replacement for this run, or `--decline <reviewer>` to skip it and go on.
 
-Send the assembled review input, including the diff for `--local`, and request
-a read-only review. Apply the completion rule in SKILL.md step 5. For pre-start
+Send the file `coreview-dispatch.py command --route <route>` names as `input` and
+request a read-only review. Apply the completion rule in SKILL.md step 5. For pre-start
 provider rejections other than `model_unavailable`, call again with
 `--failed <reviewer>=<status>` to skip that reviewer and continue the walk.
 For `model_unavailable`, call again adding `--rejected <reviewer>=<model>` and the

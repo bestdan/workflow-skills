@@ -150,6 +150,84 @@ out="$(bash -c "python3 '$SCRIPT' agy --dir '$D' --wait 0 2>/dev/null && echo di
 assert_eq "a refused lock stops the && chain before dispatch" "" "$out"
 release
 
+echo "coreview-input-lock: the fixed input"
+
+# feed <input> — the dispatch line's shape for agy/grok: the lock with
+# --input, then the assembly's `>` into that same path. Prints "dispatched"
+# only when the chain got past both.
+feed() {
+  bash -c "python3 '$SCRIPT' agy --dir '$D' --input '$1' --wait 0 && printf 'REVIEW INPUT\n' > '$1' && echo dispatched"
+}
+
+# A fake checkout holding a sentinel the review input must never reach.
+mkdir -p "$tmp/repo/.git"
+printf 'ref: refs/heads/main\n' >"$tmp/repo/.git/HEAD"
+printf 'SENTINEL\n' >"$tmp/repo/tracked.txt"
+
+new_dir
+mkdir -p "$D/in"
+ln -s "$tmp/repo/tracked.txt" "$D/in/input"
+out="$(feed "$D/in/input" 2>/dev/null)"
+assert_eq "a symlink planted at the input is replaced and the chain runs" dispatched "$out"
+assert_eq "the link's target is untouched" SENTINEL "$(cat "$tmp/repo/tracked.txt")"
+if [ -f "$D/in/input" ] && [ ! -L "$D/in/input" ]; then
+  ok "the input is now a regular file"
+else
+  bad "the input is not a regular file after the lock"
+fi
+assert_eq "the input holds what the line wrote" "REVIEW INPUT" "$(cat "$D/in/input")"
+
+new_dir
+mkdir -p "$D/in"
+ln -s "$tmp/repo/new.txt" "$D/in/input"
+out="$(feed "$D/in/input" 2>/dev/null)"
+assert_eq "a dangling symlink at the input is replaced and the chain runs" dispatched "$out"
+if [ -e "$tmp/repo/new.txt" ]; then
+  bad "the dangling link's target was created"
+else
+  ok "the dangling link's target was never created"
+fi
+
+new_dir
+mkdir -p "$D/in"
+printf 'LAST RUN\n' >"$D/in/input"
+out="$(feed "$D/in/input" 2>/dev/null)"
+assert_eq "a regular input left by an earlier run is reused" dispatched "$out"
+assert_eq "the earlier run's input is replaced" "REVIEW INPUT" "$(cat "$D/in/input")"
+
+new_dir
+mkdir -p "$D/in/input"
+out="$(feed "$D/in/input" 2>/dev/null)"
+assert_eq "a directory at the input stops the chain" "" "$out"
+bash -c "python3 '$SCRIPT' agy --dir '$D' --input '$D/in/input' --wait 0 && :" 2>/dev/null
+assert_eq "a directory at the input exits 2" 2 "$?"
+
+new_dir
+mkdir -p "$D"
+ln -s "$tmp/repo" "$D/in"
+out="$(feed "$D/in/input" 2>/dev/null)"
+assert_eq "an input whose directory resolves into a checkout stops the chain" "" "$out"
+if [ -e "$tmp/repo/input" ]; then
+  bad "the input was written inside the checkout"
+else
+  ok "nothing was written inside the checkout"
+fi
+
+new_dir
+mkdir -p "$D/in"
+printf 'OTHER NAME\n' >"$D/in/elsewhere"
+ln "$D/in/elsewhere" "$D/in/input"
+out="$(feed "$D/in/input" 2>/dev/null)"
+assert_eq "a hard-linked input stops the chain" "" "$out"
+assert_eq "the other name keeps its bytes" "OTHER NAME" "$(cat "$D/in/elsewhere")"
+
+new_dir
+mkdir -p "$D"
+out="$( (umask 000 && feed "$D/new/agy/input") 2>/dev/null)"
+assert_eq "missing directories above the input are created" dispatched "$out"
+assert_eq "each new directory is private" "700 700" \
+  "$(stat -c %a "$D/new" 2>/dev/null || stat -f %Lp "$D/new") $(stat -c %a "$D/new/agy" 2>/dev/null || stat -f %Lp "$D/new/agy")"
+
 echo "coreview-input-lock: usage"
 
 new_dir

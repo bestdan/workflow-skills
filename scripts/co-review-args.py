@@ -16,7 +16,9 @@ conflict), `interactive`, `flags`, and then either
   reviewers  candidates, each {name, kind: builtin|custom, model?, command?,
              approved?}, with `select` (`all`, or `first-available` for
              cheap-single), `config` (absent|empty|entries|not-read) and
-             `ignored` ([{name, reason}], each to note in the run summary)
+             `ignored` ([{name, reason}], each to note in the run summary).
+             A custom reviewer's name must be [a-z0-9-]+, since it names its
+             capture files; any other is ignored, approved or not.
   action     `ask-user <question>` or `error <reason>`. An ask with `mode`
              null is a flag conflict; one with `config: absent` is the
              reviewer-setup question.
@@ -42,6 +44,10 @@ BUILTINS = ("codex", "agy", "copilot", "crush", "grok", "book")
 # subagent, not an agent the setup prompt offers, so it is configured only.
 DEFAULT_AGENTS = ("codex", "agy", "copilot", "crush", "grok")
 CHEAP_SINGLE = ("codex", "agy")
+# A custom reviewer's name becomes its capture paths (<name>.<run_id>.time and
+# .out), so it must be the same safe file-name token coreview-input-lock.py
+# accepts for a reviewer.
+NAME_TOKEN = re.compile(r"[a-z0-9-]+")
 RETIRED = {
     "gemini": "retired: the Gemini CLI was sunset",
     "devin": "retired: devin is no longer a built-in reviewer",
@@ -308,6 +314,17 @@ def resolve_entries(
             )
             continue
         seen.add(name)
+        if command and not NAME_TOKEN.fullmatch(name):
+            # Checked before approval counts: an approved command still has
+            # its capture paths built from this name.
+            ignored.append(
+                {
+                    "name": name,
+                    "reason": "custom reviewer name is not a safe file name "
+                    "(lowercase letters, digits and '-')",
+                }
+            )
+            continue
         if command:
             reviewers.append(
                 {
