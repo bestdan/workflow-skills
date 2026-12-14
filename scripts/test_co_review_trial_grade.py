@@ -78,13 +78,14 @@ FAKE = textwrap.dedent(
          "issue": pick(lab, "issue", "issue from " + lab),
          "sources": [lab],
          "verdict": "medium" if "@medium" in texts.get(lab, "") else "high",
-         "recommended_fix": "fix", "rationale": "because"}
+         "recommended_fix": "fix", "rationale": "because src/a.py:1",
+         "evidence": "static"}
         for lab in labels
     ]
     verdicts.append(
         {"file": ".claude/settings.json", "line": 2, "issue": "config",
          "sources": [labels[0]], "verdict": "medium", "recommended_fix": "",
-         "rationale": "unchecked"})
+         "rationale": "unchecked", "evidence": "hypothesis"})
     body = "```json\\n" + json.dumps(verdicts) + "\\n```"
     envelope = {"type": "result", "is_error": False, "result": body}
     if mode == "usage":
@@ -471,6 +472,9 @@ class Grading(GradeCase):
         for r in rows:
             self.assertEqual(r["status"], "graded")
             self.assertIn(r["verdict"], self.proto["grade_mapping"]["labels"])
+            self.assertEqual(
+                r["evidence"], "static" if r["verdict"] == "high" else "hypothesis"
+            )
             self.assertIn("issue", r)
         # The appendix: the swap's highs that name the target's label.
         swap_high = result["appendix"]["swap_high"]
@@ -881,9 +885,16 @@ class Grader(unittest.TestCase):
             "line": 1,
             "issue": "claim",
             "recommended_fix": "fix",
-            "rationale": "because",
+            "rationale": "because src/a.py:1",
+            "evidence": "static",
         }
         good_json = json.dumps([good])
+        for citation in ("Makefile:8", "./12:3", "`src/my file.py:1`"):
+            cited = dict(good, rationale=f"Checked {citation}")
+            self.assertEqual(
+                grade.parse_grader_output(out(json.dumps([cited])), labels, verdicts),
+                ([cited], None),
+            )
         self.assertEqual(
             grade.parse_grader_output(out(good_json), labels, verdicts), ([good], None)
         )
@@ -901,6 +912,7 @@ class Grader(unittest.TestCase):
             out("nope"),
             out(json.dumps({"a": 1})),
             out(json.dumps([dict(good, verdict="great")])),
+            out(json.dumps([dict(good, rationale="Checked at `12:34`.")])),
             out(json.dumps([dict(good, sources=["Reviewer Z"])])),
             out(json.dumps([dict(good, sources=[])])),
             out(json.dumps(["x"])),
@@ -927,6 +939,65 @@ class Grader(unittest.TestCase):
                         ),
                         (None, f"verdict 0 has a bad {field}"),
                     )
+
+    def test_live_and_trial_enforce_same_evidence_contract(self):
+        finding = {
+            "file": "src/a.py",
+            "line": 1,
+            "issue": "boundary is inclusive",
+            "sources": ["Reviewer A"],
+            "recommended_fix": "use <",
+            "rationale": "src/a.py:1 uses <=",
+        }
+        cases: list[tuple[str, object, bool]] = [
+            ("high", "static", True),
+            ("high", "reproduced", True),
+            ("high", "static", False),
+            ("high", "reproduced", False),
+            ("high", "hypothesis", False),
+            ("high", None, False),
+            ("high", [], False),
+            ("medium", "hypothesis", True),
+            ("medium", "contradicted", False),
+            ("wrong", "contradicted", True),
+            ("not-applicable", "static", True),
+            ("out-of-scope", "static", True),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "reconciler.json"
+            for verdict, evidence, valid in cases:
+                with self.subTest(verdict=verdict, evidence=evidence):
+                    obj: dict[str, object] = dict(finding, verdict=verdict)
+                    if evidence is not None:
+                        obj["evidence"] = evidence
+                    if evidence == "reproduced" and valid:
+                        obj["rationale"] = (
+                            'argv: ["git","show","HEAD:src/a.py"]\nexit: 0\noutput: <='
+                        )
+                    if evidence == "static" and not valid:
+                        obj["rationale"] = "Checked at 12:34"
+                    result = json.dumps([obj])
+                    path.write_text(result)
+                    live = subprocess.run(
+                        [
+                            sys.executable,
+                            str(ROOT / "scripts" / "co_review_verdicts.py"),
+                            str(path),
+                            "--label",
+                            "Reviewer A",
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    parsed, error = grade.parse_grader_output(
+                        json.dumps({"result": result}),
+                        ["Reviewer A"],
+                        ["high", "medium", "wrong", "not-applicable", "out-of-scope"],
+                    )
+                    self.assertEqual(live.returncode == 0, valid, live.stderr)
+                    self.assertEqual(parsed, [obj] if valid else None, error)
+                    if not valid:
+                        self.assertIn(error, live.stderr)
 
 
 def same_issue_backend(calls, fail=None):

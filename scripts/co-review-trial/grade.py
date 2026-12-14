@@ -73,6 +73,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import random
@@ -90,6 +91,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Pattern, Tuple
 
+_VERDICTS_SPEC = importlib.util.spec_from_file_location(
+    "co_review_verdicts", Path(__file__).resolve().parents[1] / "co_review_verdicts.py"
+)
+assert _VERDICTS_SPEC is not None and _VERDICTS_SPEC.loader is not None
+_verdicts = importlib.util.module_from_spec(_VERDICTS_SPEC)
+_VERDICTS_SPEC.loader.exec_module(_verdicts)
+
 WAIT_MARGIN_S = 60.0
 POLL_S = 0.05
 REASON_MAX = 200
@@ -99,7 +107,8 @@ RECONCILER = Path("agents") / "co-review-reconciler.md"
 INSTRUCTION_SECTIONS = ("## What you return", "## How to judge")
 WORKDIR_LINE = (
     "The code under review is the current working directory. Read it with "
-    "your file tools to check each finding's premises."
+    "your file tools to check each finding's premises. This grader has no command "
+    "tool, so use static evidence when a file inspection establishes the finding."
 )
 SNAPSHOT = Path(__file__).resolve().parents[1] / "co-review-snapshot.py"
 MATCHER_PROMPT = Path(__file__).resolve().parent / "matcher-prompt.md"
@@ -433,33 +442,9 @@ def parse_grader_output(
     if m:
         result = m.group(1).strip()
     try:
-        arr = json.loads(result)
-    except ValueError:
-        return None, "result is not a JSON array"
-    if not isinstance(arr, list):
-        return None, "result is not a JSON array"
-    for i, obj in enumerate(arr):
-        if not isinstance(obj, dict):
-            return None, f"verdict {i} is not an object"
-        if obj.get("verdict") not in verdicts:
-            return None, f"verdict {i} has an unknown verdict"
-        srcs = obj.get("sources")
-        if (
-            not isinstance(srcs, list)
-            or not srcs
-            or not all(isinstance(s, str) and s in labels for s in srcs)
-        ):
-            return None, f"verdict {i} has sources outside the packet"
-        for key in ("issue", "recommended_fix", "rationale"):
-            if not isinstance(obj.get(key), str):
-                return None, f"verdict {i} has a bad {key}"
-        file = obj.get("file")
-        if "file" not in obj or (file is not None and not isinstance(file, str)):
-            return None, f"verdict {i} has a bad file"
-        line = obj.get("line")
-        if "line" not in obj or (line is not None and type(line) is not int):
-            return None, f"verdict {i} has a bad line"
-    return arr, None
+        return _verdicts.validate_verdicts(json.loads(result), labels, verdicts), None
+    except ValueError as exc:
+        return None, str(exc)
 
 
 # Input counts cached input, as the reviewers' own usage does.
@@ -1643,6 +1628,7 @@ class Grading:
                         file=None,
                         line=None,
                         verdict=None,
+                        evidence=None,
                         omitted_path=None,
                         issue=None,
                         recommended_fix=None,
@@ -1660,6 +1646,7 @@ class Grading:
                         file=file,
                         line=v.get("line"),
                         verdict=v.get("verdict"),
+                        evidence=v.get("evidence"),
                         omitted_path=isinstance(file, str) and omitted(file),
                         issue=v.get("issue"),
                         recommended_fix=v.get("recommended_fix"),
