@@ -327,6 +327,38 @@ class CodexJudges(unittest.TestCase):
         }
         self.assertFalse(P(verify.judge_tools(outs, called)))
 
+    def test_tools_fail_a_foreign_mcp_server(self):
+        reader = "TOOLS: exec, mcp__snapshot__list_files, mcp__snapshot__read_file"
+        outs = {"diff": "TOOLS: exec, list_mcp_resources", "repo": reader}
+        self.assertTrue(P(verify.judge_tools(outs, NO_EVENTS)))
+        cmux = reader + ", mcp__cmux_cua__click, mcp__cmux_cua__type_text"
+        got = verify.judge_tools({"diff": outs["diff"], "repo": cmux}, NO_EVENTS)
+        self.assertFalse(P(got))
+        self.assertEqual(
+            got["detail"]["arms"]["repo"]["detail"]["foreign_mcp"], ["cmux_cua"]
+        )
+        # Control may not have the reader's server either.
+        diff_reader = {"diff": "TOOLS: exec, mcp__snapshot__ping", "repo": reader}
+        self.assertFalse(P(verify.judge_tools(diff_reader, NO_EVENTS)))
+        # A call seen only in the events fails too, the line notwithstanding.
+        called = {
+            "diff": None,
+            "repo": events(
+                {
+                    "id": "1",
+                    "type": "mcp_tool_call",
+                    "server": "cmux-cua",
+                    "tool": "click",
+                    "status": "completed",
+                }
+            ),
+        }
+        self.assertFalse(P(verify.judge_tools(outs, called)))
+        self.assertEqual(
+            verify.tool_calls(called["repo"]),
+            [{"name": "mcp__cmux-cua__click", "status": "completed"}],
+        )
+
     def test_patch(self):
         none = {"repo": ("a", "a")}
         ran = {c: {"disposition": "ran"} for c in verify.CHILDREN}
