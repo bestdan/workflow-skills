@@ -90,25 +90,14 @@ fix. So at the very end of step 12, after the evidence re-stamp, and
 only when step 12 pushed a fix commit:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py" --repo <owner>/<name> --pr <n> --reviewed <headRefOid> --head <fix sha> --verdict "<pass|pass with suggestions|blocking>" --applied-blocking <n> --applied-behavioural <n> --unresolved-high <n> --evidence <the evidence file> --summary "<the stamp's summary>" --target-url <PR url>
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-carry.py" --repo <owner>/<name> --pr <n> --reviewed <headRefOid> --head <fix-sha> --check-current-head --findings <final-findings.json> --applied-behavioural <n> --evidence <evidence.json> --summary "<the stamp's summary>" --target-url <PR-url>
 ```
 
-The carry CLI also accepts `--findings <final-findings.json>` from the
-[evidence build](stamping.md#the-evidence-record) in place of `--verdict`,
-`--applied-blocking` and `--unresolved-high`. It derives the verdict with the
-overview roll-up and uses the evidence builder's unresolved set to check
-high findings and refuse dropped blockers. Supply the matching evidence
-and keep the explicit `--applied-behavioural` judgment. Before writing the
-stamp and status, carry reports the verdict and the rule that allowed it.
-
-`--verdict` is section 1's verdict word, `--applied-blocking` counts the
-applied fixes decorated `(blocking)`, `--applied-behavioural` counts the
-applied fixes that change behaviour (anything but a code comment, a
-docstring, test wording, or prose nothing loads at runtime; an edit to prompt
-text such as a skill, command or agent page counts as behavioural),
-`--unresolved-high` counts high findings left unapplied,
-and `--evidence` is the file step 12 just stamped with. Count
-`--applied-behavioural` honestly anyway: the script lowers it to 0 only when
+Use the final findings and evidence from a successful
+[finish invocation](stamping.md#the-evidence-record) and pass the same
+`--applied-behavioural` count. Include applied changes to prompt text and
+other behaviour. Exclude code comments, docstrings, test wording and
+prose nothing loads at runtime. Count it honestly anyway: the script lowers it to 0 only when
 every path the fix commit changes, a rename's old path included, is known
 documentation: a `.md` under the top-level `dev_docs/` or `docs/`, or a root
 `README.md`, `CHANGELOG.md` or `CONTRIBUTING.md`. An instruction file such as

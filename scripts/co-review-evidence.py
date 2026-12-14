@@ -137,6 +137,27 @@ def read_build_input(path: Path) -> object:
         raise ValueError(f"{path}: {exc}") from exc
 
 
+def evidence_record(args: argparse.Namespace, findings: list[dict[str, str]]) -> dict:
+    record = {
+        "head": args.head,
+        "unresolved_findings": len(unresolved_findings(findings)),
+        "verification_open": args.verification_open,
+        "consult_calls": read_build_input(args.consult_calls),
+        "next_round": args.next_round,
+    }
+    if args.post_release:
+        record[stamp.POST_RELEASE] = args.post_release
+    if args.reviewer_diff is not None:
+        metadata = read_build_input(args.reviewer_diff)
+        if not isinstance(metadata, dict) or not isinstance(
+            metadata.get("omitted"), list
+        ):
+            raise ValueError("reviewer-diff metadata must contain an omitted array")
+        if metadata["omitted"]:
+            record[stamp.GENERATED_OMITTED] = metadata["omitted"]
+    return stamp.validate_evidence(record, args.head)
+
+
 def build(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="co-review-evidence.py build",
@@ -163,24 +184,7 @@ def build(argv: list[str]) -> int:
 
     try:
         findings = validate_findings(read_build_input(args.findings), final=True)
-        record = {
-            "head": args.head,
-            "unresolved_findings": len(unresolved_findings(findings)),
-            "verification_open": args.verification_open,
-            "consult_calls": read_build_input(args.consult_calls),
-            "next_round": args.next_round,
-        }
-        if args.post_release:
-            record[stamp.POST_RELEASE] = args.post_release
-        if args.reviewer_diff is not None:
-            metadata = read_build_input(args.reviewer_diff)
-            if not isinstance(metadata, dict) or not isinstance(
-                metadata.get("omitted"), list
-            ):
-                raise ValueError("reviewer-diff metadata must contain an omitted array")
-            if metadata["omitted"]:
-                record[stamp.GENERATED_OMITTED] = metadata["omitted"]
-        stamp.validate_evidence(record, args.head)
+        record = evidence_record(args, findings)
         payload = json.dumps(record, sort_keys=True) + "\n"
 
         stream = tempfile.NamedTemporaryFile(

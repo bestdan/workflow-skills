@@ -43,7 +43,7 @@ pass it carries
 ## The call
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-stamp.py" --repo <owner>/<name> --pr <n> --head <headRefOid> --summary "<one line>"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-stamp.py" --repo <owner>/<name> --pr <n> --head <headRefOid> --expect-current-head <headRefOid> --summary "<one line>"
 ```
 
 **Type the path as SKILL.md renders `${CLAUDE_PLUGIN_ROOT}`**, the absolute plugin
@@ -97,8 +97,8 @@ only 140 characters.
 
 After fixes and user answers, save the final findings array as
 `$HOME/.claude/co-review-input/record/<run_id>.final-findings.json`. Update the
-step 9 roll-up entries to their actual dispositions and include each
-reconciler verdict. Save only `verdict`, `disposition` and `decoration`.
+entries to their actual dispositions. Include every finding in reconciler
+order, including skipped findings, and retain its verdict. Save only `verdict`, `disposition` and `decoration`.
 For example, a deferred medium finding looks like this.
 
 ```json
@@ -123,26 +123,31 @@ or `100` for a low-stakes call decided without a consultant) and `kind`
 `{"confidence": 0, "kind": "stack"}`. The lander holds on stack decisions.
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-evidence.py" build \
-  --head <headRefOid> --findings <final-findings.json> --consult-calls <consult-calls.json> \
-  --verification-open <n> --next-round "<recommendation>" --out <evidence.json> \
-  [--post-release <n>] [--reviewer-diff <reviewer-diff.json>]
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" finish \
+  --pr <n> --run-id <id> --head-sha <full-reviewed-sha> \
+  --verification-open <n> --next-round "<recommendation>" [--post-release <n>] \
+  [--fix-head <full-pushed-fix-sha> --applied-behavioural <n>]
 ```
 
-- Use the reviewed head and the same SHA for the stamp.
-- Count pre-merge checks left for the user, still unrun, or inconclusive in
-  `--verification-open`. Provide `0` when all are closed.
+- Count open or inconclusive pre-merge checks in `--verification-open`.
+  Pass `0` if all are closed. Pass `--post-release` for checks that need a
+  release. The lander reports them separately.
 - Pass step 12's `another round` or `no further round` recommendation.
-- Pass `--post-release` for checks that need a release. The lander reports
-  the count without holding the PR.
-- When step 5 succeeds, save the JSON it printed to stdout as
-  `<run_id>.reviewer-diff.json` beside the other inputs and pass it with
-  `--reviewer-diff`. The builder copies its `omitted` array when nonempty.
-  Step 5's `--out` file holds the diff text ([`generated-files.md`](generated-files.md)).
-- Set `--out` to
-  `$HOME/.claude/co-review-input/record/<run_id>.evidence.json`. Use this file
-  with `--evidence` only after the builder exits 0. A failed build leaves any
-  previous file intact. Only the carry script adds `carried_from`.
+- Save step 5's successful JSON output (with its `omitted` array) as
+  `<run_id>.reviewer-diff.json` beside the other saved decisions. Step 5's
+  `--out` file holds the diff text ([generated files](generated-files.md)).
+- Supply the pushed fix commit only when step 12 pushed it, with the
+  [behavioural fix count](status.md#carrying-a-pass-to-the-fix-commit).
+  The command checks the live PR head and previews the same carry rule the
+  publisher uses.
+- Use the `EVIDENCE:` path only after this invocation exits 0. It rebuilds
+  the recorder inputs and evidence together before recording. A retry can
+  report `RECORDED: duplicate, skipped` if step 8 already recorded the round.
+  On success, stamp the reviewed SHA with this evidence. For
+  `--expect-current-head`, use the pushed fix SHA if supplied to `finish` and
+  the reviewed SHA otherwise. After that stamp,
+  use the separate carry call only if the preview printed `CARRY: eligible`.
+  The preview makes no GitHub writes.
 
 A run that never reaches the end of step 12 leaves the step-8 stamp, which
 carries no record, so the lander reads "no evidence" and holds the PR. That is

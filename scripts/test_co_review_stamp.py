@@ -43,6 +43,7 @@ class FakeGh:
     def __init__(self, login="me", comments=(), fail_on=None, fail_path=None):
         self.login = login
         self.comments = [dict(c) for c in comments]
+        self.head = HEAD_B
         self.next_id = 1000
         self.fail_on = fail_on  # a method ("GET", "POST", ...) that should fail
         # When set, fail_on applies only to calls naming this path fragment, so a
@@ -59,6 +60,8 @@ class FakeGh:
         on_path = self.fail_path is None or any(self.fail_path in a for a in args)
         if method == self.fail_on and on_path:
             return 1, "", "HTTP 403: Resource not accessible by integration"
+        if args[:2] == ["pr", "view"]:
+            return 0, self.head, ""
         if args[:2] == ["api", "user"]:
             return 0, self.login + "\n", ""
         if method == "GET":
@@ -106,12 +109,25 @@ class StampTests(unittest.TestCase):
         self.addCleanup(setattr, stamp_mod, "run_gh", orig)
         return fake
 
-    def run_main(self, head=HEAD_A, summary="claude ✅ ran · 2 findings"):
+    def run_main(self, head=HEAD_A, summary="claude ✅ ran · 2 findings", extra=()):
         out, err = io.StringIO(), io.StringIO()
         argv = ["--repo", REPO, "--pr", str(PR), "--head", head, "--summary", summary]
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = stamp_mod.main(argv)
+            code = stamp_mod.main([*argv, *extra])
         return code, out.getvalue(), err.getvalue()
+
+    def test_guard_checks_live_head_without_changing_reviewed_stamp_sha(self):
+        fake = self.use(FakeGh())
+        guard = ("--expect-current-head", HEAD_B)
+        code, _, err = self.run_main(extra=guard)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(stamped_head(fake.stamps()[0]["body"]), HEAD_A)
+        fake.calls.clear()
+        fake.head = "c" * 40
+        code, _, err = self.run_main(summary="stale publication", extra=guard)
+        self.assertEqual(code, 1)
+        self.assertIn("stale PR head", err)
+        self.assertEqual(fake.writes(), [])
 
     def test_creates_one_stamp_naming_the_head(self):
         fake = self.use(FakeGh())
