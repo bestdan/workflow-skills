@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.297.14] - 2026-12-14
+
+### Fixes
+
+- keep cmux's MCP tools out of the trial arms [#1769] (#1997) (6cf22af9)
+
 ## [2.297.13] - 2026-12-14
 
 ### Fixes
