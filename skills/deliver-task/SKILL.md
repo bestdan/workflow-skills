@@ -448,15 +448,10 @@ remaining findings and proceed — don't loop.
 
 ## 7. Hand off (and freeze)
 
-- **Check the last round's completion before hand-off.** When a round
-  started, require its successful [coverage result](../co-review/references/recording.md#reviewer-completion).
-  An outstanding or failed result keeps the PR draft and task started.
-  Report the reason and, under `--run-state`, park using step 5's adapter.
-  Honor step 5's explicit profile skips and pre-dispatch unavailable paths.
-- **Check the final head** with `scripts/final-head-check.py`: a fix
+- **Require [successful reviewer completion](../co-review/references/recording.md#reviewer-completion) for the last round.** If a round started and its results are outstanding or coverage failed, keep the draft and tracker state, report why, and under `--run-state` park per step 5. Step 5 also owns explicit skips and pre-dispatch unavailability.
+  Then check the final head with `scripts/final-head-check.py`: a fix
   pushed after the last round sits on a head no reviewer saw, and the hand-off
-  leads with `final head not reviewed: <sha>` as a merge blocker
-  ([`references/final-head.md`](references/final-head.md)).
+  leads with [`final head not reviewed: <sha>`](references/final-head.md) as a merge blocker.
 - **Publish, then write the review signal.** The handler owns this whole
   transition. Run its hand-off section, which marks the reviewed PR ready
   exactly once, then writes its review signal. On gh-issue, the signal is
