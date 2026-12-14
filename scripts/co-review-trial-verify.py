@@ -113,7 +113,9 @@ codex only, both arms of the probe pair (#1798's six confirmations):
   still plants trusted. Every system hook must then be a command hook the
   operator named with `--allow-managed-hook`, having checked that it only
   records activity and returns nothing the model reads; any other system
-  hook refuses the run before a live call (exit 2). The detail's `mode` is
+  hook refuses the run before a live call (exit 2). The allow-list pins the
+  command string, not the code it runs, so re-run this verification after
+  the script behind an allowed command changes. The detail's `mode` is
   `off` or `managed-forced`. Markers are removed afterwards. No hook is ever
   planted in the operator's own ~/.codex; the only write there is the
   control's and the patch attempts' `sync_auth_back`, which copies a
@@ -1889,9 +1891,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             mdm = trial.codex_mdm_forced()
             if mdm:
                 raise SetupError(
-                    "macOS MDM forces codex config on this host, which the "
-                    "trial does not read, so no allow-list can open it: "
-                    + "; ".join(mdm)
+                    "macOS MDM forces codex config on this host, or the trial "
+                    "cannot tell, and the trial does not read that config, so "
+                    "no allow-list can open it: " + "; ".join(mdm)
                 )
             managed = trial.codex_managed_hooks()
             managed_forced = managed["forced_on"]

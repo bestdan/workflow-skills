@@ -531,12 +531,12 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import getpass
 import hashlib
 import importlib.util
 import json
 import os
 import plistlib
+import pwd
 import re
 import secrets
 import socket
@@ -936,18 +936,28 @@ def codex_mdm_forced() -> List[str]:
     not decode, so each is a blocker. codex reads `config_toml_base64` and
     `requirements_toml_base64` from the `com.openai.codex` domain only when
     MDM forces them, and forced preferences live under /Library/Managed
-    Preferences (the device's, then the user's). An unreadable profile
-    blocks too. Cloud-managed requirements are not checked here.
+    Preferences (the device's, then the user's). An unreadable profile, or
+    a user the gate cannot resolve, blocks too. Cloud-managed requirements are not checked here.
     CO_REVIEW_TRIAL_MANAGED_PREFS_DIR moves the root for tests."""
     root = Path(
         os.environ.get("CO_REVIEW_TRIAL_MANAGED_PREFS_DIR")
         or "/Library/Managed Preferences"
     )
     out: List[str] = []
-    for path in (
-        root / "com.openai.codex.plist",
-        root / getpass.getuser() / "com.openai.codex.plist",
-    ):
+    paths = [root / "com.openai.codex.plist"]
+    if root.is_dir():
+        try:
+            # The real uid's account, not $USER: the environment can name
+            # another user and send the check to the wrong profile.
+            paths.append(
+                root / pwd.getpwuid(os.getuid()).pw_name / "com.openai.codex.plist"
+            )
+        except (KeyError, OSError) as exc:
+            out.append(
+                "cannot resolve the current user to check user-level "
+                f"managed preferences under {root}: {exc}"
+            )
+    for path in paths:
         if not path.exists():
             continue
         try:

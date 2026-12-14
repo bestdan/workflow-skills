@@ -12,13 +12,13 @@ import contextlib
 import copy
 import errno
 import fcntl
-import getpass
 import hashlib
 import importlib.util
 import io
 import json
 import os
 import plistlib
+import pwd
 import shutil
 import subprocess
 import sys
@@ -332,7 +332,7 @@ class ManagedHookGateTests(TrialCase):
         self.system = self.tmp / "codex-system"
         self.system.mkdir()
         self.prefs = self.tmp / "managed-prefs"
-        (self.prefs / getpass.getuser()).mkdir(parents=True)
+        (self.prefs / pwd.getpwuid(os.getuid()).pw_name).mkdir(parents=True)
         patch = mock.patch.dict(
             os.environ,
             {
@@ -414,7 +414,7 @@ class ManagedHookGateTests(TrialCase):
 
     def test_mdm_forced_codex_config_closes_the_gate(self):
         self.allow(AIWATCH)
-        for where in (self.prefs, self.prefs / getpass.getuser()):
+        for where in (self.prefs, self.prefs / pwd.getpwuid(os.getuid()).pw_name):
             for key in ("config_toml_base64", "requirements_toml_base64"):
                 with self.subTest(where=where, key=key):
                     plist = where / "com.openai.codex.plist"
@@ -425,6 +425,27 @@ class ManagedHookGateTests(TrialCase):
                     plist.write_bytes(b"not a plist")
                     self.assertEqual(self.missing(), ["cli_verification"])
                     plist.unlink()
+
+    def test_user_level_mdm_check_ignores_the_environment_username(self):
+        self.allow(AIWATCH)
+        user = self.prefs / pwd.getpwuid(os.getuid()).pw_name
+        (user / "com.openai.codex.plist").write_bytes(
+            plistlib.dumps({"config_toml_base64": "W2ZlYXR1cmVzXQ=="})
+        )
+        stale = {"LOGNAME": "stale", "USER": "stale"}
+        with mock.patch.dict(os.environ, stale):
+            self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_an_unresolvable_user_closes_the_gate(self):
+        self.allow(AIWATCH)
+        with mock.patch.object(trial.pwd, "getpwuid", side_effect=KeyError(1)):
+            self.assertEqual(self.missing(), ["cli_verification"])
+            self.assertTrue(
+                any(
+                    "cannot resolve the current user" in b
+                    for b in trial.managed_hooks_blockers([AIWATCH])
+                )
+            )
 
     def test_hooks_json_without_a_hooks_key_holds_no_hooks(self):
         self.force_on()
