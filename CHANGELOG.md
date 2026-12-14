@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.297.9] - 2026-12-14
+
+### Fixes
+
+- count only clean would-land PRs toward the shadow gate [#1982] (#1985) (d0803b33)
+
 ## [2.297.8] - 2026-12-14
 
 ### Fixes
