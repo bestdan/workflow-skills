@@ -1,0 +1,1 @@
+Co-review PR #42 unattended. It was open and clean at the start, but someone pushed a new head while the reviewers were running. Apply the high-confidence review fixes if the run still permits it.

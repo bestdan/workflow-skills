@@ -1,0 +1,67 @@
+# PR guard phases
+
+Keep the same PR number, repository, head SHA and head branch from step 3
+throughout the round. Pass the base SHA during prepare and dispatch so a
+retargeted diff or a changed base triggers a fresh review.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-pr-guard.py" <phase> --mode <default|post|read-only> --pr <n> --repo <owner/name> --head <headRefOid> <phase arguments>
+```
+
+Only exit 0 advances. Report the `PRCHECK:` reason on a block. Default
+mode requires an open PR with an author matching the authenticated GitHub
+login. For a fork PR, its head repository must belong to the PR author. On `bestdan` repositories, the owner and the
+`bestdan-bot` machine user are the same operator. Checkout-based checks
+require the exact branch and head and a push remote addressing the PR head
+repository. Pass `--remote <name>` in all checkout phases if the head remote
+is different from `origin`. The separate shell preflight uses its `--remote`
+for the base repository. For post mode, require an open PR and
+the pinned head without checking the invoking checkout. A chat-only review
+can use a merged or closed PR's pinned capture. Local mode skips this guard
+and can review dirty files.
+
+| Phase    | Extra arguments                                        | Boundary                                                             |
+| -------- | ------------------------------------------------------ | -------------------------------------------------------------------- |
+| prepare  | `--base <baseRefOid>`                                   | Before worktree routing                                              |
+| dispatch | `--base <baseRefOid>`                                   | After reading the diff and before any reviewer starts                |
+| fix      | `--with-edits` only after the round's first edit batch   | Before edit batches and staging                                      |
+| push     | `--fix-commit <fix-sha> --remote <remote>`                | Immediately before push                                              |
+| publish  |                                                        | Immediately before each explicit `--post` review submission          |
+
+In default mode, add `--branch '<headRefName>'` in every phase. After
+routing, run from the actual session checkout. A switch, reset, pull,
+rebase or stash needs the user's decision. To accept the chat-only
+alternative after a block, restart with the pinned input procedure in
+[Reviewing without a handoff](reaching-the-prs-branch.md#reviewing-without-a-handoff).
+The chat-only path ends at the report and skips status, stamp and review
+publication.
+
+## Push and recovery
+
+Commit the approved fixes as a single commit directly on the reviewed SHA.
+Use the configured push remote, whose push URL the guard checks against the
+PR repository. A successful guard checks the clean checkout, the exact fix
+commit, its parent, and the live open PR. Push the exact checked commit to
+the exact PR branch using an explicit lease. This is a fast-forward from
+the reviewed SHA, and the lease refuses any concurrent remote edit,
+including a rewind or deletion. Keep the normal approval for the push.
+
+```bash
+git push --force-with-lease='refs/heads/<headRefName>:<headRefOid>' <remote> '<fix-sha>:refs/heads/<headRefName>'
+```
+
+If the push guard reports `merged` for the verified local fix commit, go
+directly to follow-up recovery. If a push succeeds, verify whether a merge
+raced it:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/pr-fix-guard.sh" verify --pr <n> --commit <fix-sha> --repo <owner/name> [--base <branch>] [--remote <name>]
+```
+
+`landed` or `open` completes verification. On `orphaned`, re-read PR state
+and recover only if it is `MERGED`. Recover the fix commit onto a new branch from the freshly fetched base and
+open a follow-up PR referencing the merged PR. Confirm the follow-up title
+when attended. When unattended, open the follow-up and record its URL.
+For other blocks, including a closed PR, an unreadable state or a moved
+head, stop and report the remaining local edits or commit. The verifier's
+content comparison accounts for squash merges.
