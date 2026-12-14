@@ -49,8 +49,11 @@ Three modes, all read-only:
   apart from commits a co-review round made to apply its findings (backfill's
   rule), and no follow-up cites it. Otherwise it is `owner-call`, listed with
   each later commit and follow-up, including when the judged head is not among
-  the PR's commits, and counts only once the owner rules them harmless. A PR
-  whose commits cannot be read is `unknown`. Only `clean` PRs reach the
+  the PR's commits. The report never counts an `owner-call` PR; the owner adds
+  any they rule harmless to the tally by hand. A PR whose comments, checks,
+  tier or commits cannot be read is `unknown`; one whose comments cannot be
+  read is not known to be shadowed, so `unknown` can count PRs that
+  `shadowed` does not. Only `clean` PRs reach the
   would-land count, since graduation needs 30 clean would-land PRs.
   With `--policy <file>`, each shadowed PR is re-tiered by merge-tier.py under
   that candidate policy (with AGENT_LAND on) instead of trusting the posted
@@ -68,8 +71,8 @@ Three modes, all read-only:
   when nothing was pushed after the first head that carried `co-review`
   success, apart from commits a co-review round made to apply its findings,
   and no fix or revert PR cites it within 7 days. Otherwise it is
-  `owner-call`, listed with each later commit and follow-up, and counts only
-  once the owner rules them harmless. Only `clean` PRs reach the would-land
+  `owner-call`, listed with each later commit and follow-up; the report never
+  counts it, and the owner adds any they rule harmless by hand. Only `clean` PRs reach the would-land
   count. Ineligible PRs are counted by reason, not listed.
 
 - `landed` lists every PR merged since `--since` whose merge commit carries
@@ -490,11 +493,13 @@ def mention_line(q):
 
 def shadow(repo, prs, policy_text):
     shadowed, landing = 0, []
+    counts = {"clean": 0, "owner-call": 0, "unknown": 0}
     for p in prs:
         try:
             comment = read_lander_comment(repo, p["number"])
         except ReadError as exc:
             print(f"#{p['number']} unknown  cannot read comments: {exc}")
+            counts["unknown"] += 1
             continue
         if comment is None:
             continue
@@ -509,6 +514,7 @@ def shadow(repo, prs, policy_text):
             holds = settle_checks(repo, p, judged, holds)
         except ReadError as exc:
             print(f"#{p['number']} unknown  cannot re-read checks: {exc}")
+            counts["unknown"] += 1
             continue
         if policy_text is None:
             # A `no` with no parsed reasons is a comment this script could not
@@ -528,13 +534,13 @@ def shadow(repo, prs, policy_text):
                 tier, tier_reasons = retier(repo, p, policy_text)
             except ReadError as exc:
                 print(f"#{p['number']} unknown  cannot re-tier: {exc}")
+                counts["unknown"] += 1
                 continue
             would = tier == "auto" and not other_holds and verdict is not None
             why = f"candidate policy: {tier_reasons[0]}"
         if would:
             landing.append((p, judged, why))
 
-    counts = {"clean": 0, "owner-call": 0, "unknown": 0}
     for p, judged, why in landing:
         notes, unknown = [], False
         try:
@@ -619,8 +625,8 @@ def landed(repo, prs):
 def backfill_verdict(repo, p, prs, policy_text):
     """(kind, notes) for one merged PR judged after the fact.
 
-    kind is `clean`, `owner-call` (counts only once the owner rules the notes
-    harmless), or `ineligible: <why>`.
+    kind is `clean`, `owner-call` (not counted; the owner adds it by hand
+    after ruling the notes harmless), or `ineligible: <why>`.
     """
     tier, _ = retier(repo, p, policy_text)
     if tier != "auto":

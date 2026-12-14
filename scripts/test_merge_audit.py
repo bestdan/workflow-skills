@@ -441,6 +441,44 @@ class ShadowTests(Base):
             "AUDIT: shadow shadowed=1 clean=1 owner-call=0 unknown=0 would-land=1/30",
         )
 
+    def test_a_co_review_fix_beside_an_owner_commit_is_an_owner_call(self):
+        self.fake.prs = [pr(46, "2026-11-02T10:00:00Z")]
+        self.fake.comments = {46: [lander_comment("yes", sha(46), ["checks green"])]}
+        self.fake.commits = {
+            46: [
+                {"sha": sha(46), "commit": {"message": "feat: x"}},
+                {
+                    "sha": sha(47),
+                    "author": {"login": "agent"},
+                    "commit": {"message": "Apply co-review fixes"},
+                },
+                {
+                    "sha": sha(48),
+                    "author": {"login": "owner"},
+                    "commit": {"message": "tweak the wording"},
+                },
+            ]
+        }
+        _, lines = self.run_audit("--mode", "shadow")
+        text = "\n".join(lines)
+        self.assertIn("#46 would-land, owner-call", text)
+        self.assertIn(f"later commit {sha(48)[:7]} by owner", text)
+        self.assertNotIn("co-review fixes", text)
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=1 unknown=0 would-land=0/30",
+        )
+
+    def test_unreadable_comments_are_unknown_though_not_shadowed(self):
+        self.fake.prs = [pr(49, "2026-11-02T10:00:00Z")]
+        self.fake.fail = {"issues/49/comments"}
+        _, lines = self.run_audit("--mode", "shadow")
+        self.assertIn("#49 unknown  cannot read comments:", lines[0])
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=0 clean=0 owner-call=0 unknown=1 would-land=0/30",
+        )
+
     def test_unreadable_commits_are_unknown_and_not_counted(self):
         self.fake.prs = [pr(45, "2026-11-02T10:00:00Z")]
         self.fake.comments = {45: [lander_comment("yes", sha(45), ["checks green"])]}
@@ -561,7 +599,7 @@ class ShadowTests(Base):
         self.assertIn("#60 unknown  cannot re-read checks:", lines[0])
         self.assertEqual(
             lines[-1],
-            "AUDIT: shadow shadowed=1 clean=0 owner-call=0 unknown=0 would-land=0/30",
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=0 unknown=1 would-land=0/30",
         )
 
     def _sized_pr(self):
