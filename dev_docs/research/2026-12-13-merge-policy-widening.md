@@ -8,7 +8,7 @@ question: "Should the auto tier in .github/merge-policy.yml be widened before go
 **No, not before go-live.** The policy is not what holds the shadow count back,
 and the obvious lever, a larger `size_cap`, lets through the riskiest PRs
 first. Line count measures how hard a diff is to review, not how risky it is.
-The better axis is reach: whether hooks, skills or commands run the changed
+The better axis is reach: whether hooks, skills, commands or agents run the changed
 code. It should be declared as a list in the policy, not computed by the tier
 check. That is
 [issue #1978](https://github.com/bestdan/workflow-skills/issues/1978), after
@@ -19,10 +19,12 @@ study, [issue #1979](https://github.com/bestdan/workflow-skills/issues/1979).
 ## Shadow counts under candidate policies
 
 `scripts/merge-audit.py --mode shadow --since 2026-10-01 --policy <file>`
-re-judges every PR the lander shadowed. The first column was run on
-2026-12-13 with main at `e4fc49e`. The second comes from two reviewers' own
-runs later that day, below: Fable saw 131 shadowed PRs and Neon 134, because
-more merged in between. Go-live needs 30.
+re-judges every PR the lander shadowed. The first column is a run on
+2026-12-13 with main at `e4fc49e`, which saw 127 shadowed PRs. The second
+comes from the own runs of two of the three reviewers introduced under
+[What each axis tracks](#what-each-axis-tracks), later that day: Claude Fable
+5.2 saw 131 shadowed PRs and Gemini 4 Neon 134, because more merged in
+between. Go-live needs 30.
 
 | Candidate                                                              | 127 shadowed | 131–134 shadowed |
 | ---------------------------------------------------------------------- | -----------: | ---------------: |
@@ -62,6 +64,11 @@ Those rows cover about 85 of the 99. The rest were not sorted further; the
 parent row also covers failing checks and a missing `co-review` status on the
 head, which the breakdown leaves out.
 
+The owner has since decided that a finding marked non-blocking or if-minor
+should not hold a PR
+([issue #1984](https://github.com/bestdan/workflow-skills/issues/1984)), which
+may release some of the unresolved-findings holds.
+
 No policy edit reaches 30. Neon found that 13 of the 14 current would-land PRs
 came in the 11 days after
 [PR #1544](https://github.com/bestdan/workflow-skills/pull/1544) made the
@@ -78,21 +85,27 @@ backfill overstated what the change would do for go-live.
 
 ## The five PRs the widest candidate adds
 
-A 600-line cap on its own adds three PRs: #1934, #1655 and #1927. #1703 and
-#1841 also touch `dev_docs/designs/**`, which is always-human, so they land
-only when that path moves to auto as well.
+A 600-line cap on its own adds three PRs:
+[PR #1934](https://github.com/bestdan/workflow-skills/pull/1934),
+[PR #1655](https://github.com/bestdan/workflow-skills/pull/1655) and
+[PR #1927](https://github.com/bestdan/workflow-skills/pull/1927).
+[PR #1703](https://github.com/bestdan/workflow-skills/pull/1703) and
+[PR #1841](https://github.com/bestdan/workflow-skills/pull/1841) also touch
+`dev_docs/designs/**`, which is always-human, so they land only when that path
+moves to auto as well.
 
-| PR    | Lines counted | What they are                                                                                                        | Changes runtime behaviour?                             |
-| ----- | ------------: | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| #1934 |           538 | A new 528-line script, and 10 lines in existing files                                                                | Barely: nothing called the new script yet              |
-| #1703 |           323 | A new design doc (needs the `dev_docs` change)                                                                       | No                                                     |
-| #1655 |           344 | Rewrites of existing tests, mostly deletions                                                                         | It removes test coverage                               |
-| #1841 |           414 | 323 lines in `co-review-ledger-sync.py`, 85 in a design doc, 6 in `co-review-trial.py` (needs the `dev_docs` change) | Yes: `hooks/hooks.json` runs the script at session end |
-| #1927 |           548 | 548 lines across `co-review-trial.py` and `co-review-trial/store.py`                                                 | Yes: `skills/co-review/SKILL.md` runs the trial script |
+| PR    | Lines counted | What they are                                                                                                                                                                  | Changes runtime behaviour?                             |
+| ----- | ------------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| #1934 |           538 | A new 528-line script, and 10 lines in existing files                                                                                                                          | Barely: nothing called the new script yet              |
+| #1703 |           323 | A new design doc (needs the `dev_docs` change)                                                                                                                                 | No                                                     |
+| #1655 |           344 | Rewrites of existing tests, mostly deletions                                                                                                                                   | It removes test coverage                               |
+| #1841 |           414 | 323 lines in `scripts/co-review-ledger-sync.py`, 85 in `dev_docs/designs/2026-10-18-co-review-ledger-sync.md`, 6 in `scripts/co-review-trial.py` (needs the `dev_docs` change) | Yes: `hooks/hooks.json` runs the script at session end |
+| #1927 |           548 | 548 lines across `scripts/co-review-trial.py` and `scripts/co-review-trial/store.py`                                                                                           | Yes: `skills/co-review/SKILL.md` runs the trial script |
 
-Any cap high enough to admit #1927 also admits every lower one, and a cap as
-low as 344 already admits #1655, which removes test coverage. No cap admits
-only the PRs that change no runtime code.
+With the `dev_docs` change, a cap of 323–343 admits only PR #1703, a design
+doc. Any higher cap also admits PR #1655, which removes test coverage, and
+from 414 upward it admits PRs that change runtime code. Without the `dev_docs`
+change, the first PR a cap admits is PR #1655.
 
 ## What each axis tracks
 
@@ -135,15 +148,17 @@ recommendations independently: Gemini 4 Neon, GPT-6.3 Astra and Claude Fable
 ## Caveats
 
 - **"Clean" has a stricter meaning in the design.** It requires 30 _clean_
-  would-land PRs. The candidate re-judge re-tiers the merged diff while
+  would-land PRs. The shadow re-judge under a candidate policy
+  (`scripts/merge-audit.py --mode shadow --policy <file>`) re-tiers the merged diff while
   checking evidence on the head SHA the lander originally judged, and lists
   later commits and fix or revert follow-ups separately (Astra). Those
   exceptions need reconciling before the count gates go-live.
 - **The reasons for holds are approximate.** No reviewer separated PRs held
   only by policy from PRs held only by evidence, or by both. The reason counts
   above come from one reviewer's run.
-- **The pace is a projection.** About two weeks to 30 is extrapolated from 11
-  days of data (Neon).
+- **The pace is a projection.** About two weeks to 30 would-land PRs is
+  extrapolated from 11 days of data (Neon), before the clean-PR
+  reconciliation above, so it is a lower bound on the time.
 
 ## Open question: measuring "behaviour change"
 
