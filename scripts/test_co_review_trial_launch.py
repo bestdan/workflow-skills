@@ -6,7 +6,7 @@ The children are fake CLIs (FAKE, below, run with this interpreter). The repo
 child's export is a real co-review-snapshot.py export of a capture written
 straight into a temp store, so release and reclaim are exercised for real.
 HOME is a temp dir, and nothing here touches the network: `queue` and `flush`
-are recorders, and the one subprocess run of `launch` has no store remote.
+are recorders, and the subprocess run of `launch` bars Git network transports.
 """
 
 import argparse
@@ -882,7 +882,12 @@ class LaunchCli(LaunchCase):
         )
         self.capture()
         run_dir = self.tmp / "cli-run"
-        env = dict(os.environ, HOME=str(self.home), CO_REVIEW_TRIAL_HOME=str(self.tmp))
+        env = dict(
+            os.environ,
+            HOME=str(self.home),
+            CO_REVIEW_TRIAL_HOME=str(self.tmp),
+            GIT_ALLOW_PROTOCOL="file",
+        )
         p = subprocess.run(
             [
                 sys.executable,

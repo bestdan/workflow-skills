@@ -544,10 +544,21 @@ class ReportTests(Case):
         self.assertIn("reservation store (codex)", err)
 
     def test_unset_store_remote_is_exit_2(self):
+        proto = json.loads((TRIAL / "repo-access-v1.json").read_text())
+        proto["reservation_store"]["remote"] = None
+        path = self.root / "protocol.json"
+        path.write_text(json.dumps(proto))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = stats.main(
-                ["--trial", "repo-access", "--trial-dir", str(self.fx.trial)]
+                [
+                    "--trial",
+                    "repo-access",
+                    "--protocol",
+                    str(path),
+                    "--trial-dir",
+                    str(self.fx.trial),
+                ]
             )
         self.assertEqual(code, 2)
         self.assertIn("no reservation_store.remote", err.getvalue())
