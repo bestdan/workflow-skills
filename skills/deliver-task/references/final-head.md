@@ -16,10 +16,12 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" handoff --run
 ```
 
 Require exit 0. This rechecks successful reviewer coverage, validated grades
-and recording preflight from the saved decisions under the run lock. It uses
-the SHA reviewed in that round and does not consult the ledger or GitHub
-status. If the check fails or the started round has no usable run ID, report
-the gap, leave the draft and tracker state in place and park under
+and recording preflight from the saved decisions under the run lock. It also
+requires GitHub's live base branch to match the saved branch. The branch tip
+may advance. Reconciliation uses the reviewed SHA, and the final-head check
+below handles a later carried fix. The gate reads neither the ledger nor
+GitHub status. If the check fails or the started round has no usable run ID,
+report the gap, leave the draft and tracker state in place and park under
 `--run-state` per step 5. Step 5 still owns explicit skips and pre-dispatch
 unavailability when no round started.
 

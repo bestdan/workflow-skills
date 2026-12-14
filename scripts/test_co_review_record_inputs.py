@@ -164,6 +164,14 @@ class InputsCase(unittest.TestCase):
 
 
 class HandoffTests(InputsCase):
+    def setUp(self):
+        super().setUp()
+        gh = patch.object(
+            inputs._carry.stamp_mod, "gh", return_value='{"baseRefName":"main"}'
+        )
+        self.gh = gh.start()
+        self.addCleanup(gh.stop)
+
     def check_handoff(self, run_id=RUN, *, pr="42", head=HEAD):
         return self.cli(
             "handoff",
@@ -238,6 +246,48 @@ class HandoffTests(InputsCase):
         code, _, err = self.check_handoff()
         self.assertEqual(code, 1)
         self.assertIn("agy timed-out", err)
+
+    def test_handoff_rejects_same_head_retarget(self):
+        self.decide()
+        self.plan(RUN)
+        self.gh.return_value = json.dumps(
+            {"headRefOid": HEAD, "baseRefName": "release"}
+        )
+        code, _, err = self.check_handoff()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "stale PR base branch: expected main, GitHub reports release", err
+        )
+
+    def test_handoff_accepts_carried_fix_head_and_advanced_base_tip(self):
+        self.decide()
+        self.plan(RUN)
+        self.gh.return_value = json.dumps(
+            {"headRefOid": "c" * 40, "baseRefOid": "d" * 40, "baseRefName": "main"}
+        )
+        code, _, err = self.check_handoff()
+        self.assertEqual(code, 0, err)
+        self.gh.assert_called_once_with(
+            [
+                "pr",
+                "view",
+                "42",
+                "--repo",
+                "bestdan/workflow-skills",
+                "--json",
+                "baseRefName",
+            ]
+        )
+
+    def test_handoff_rejects_missing_or_invalid_live_base(self):
+        self.decide()
+        self.plan(RUN)
+        for metadata in ("{}", '{"baseRefName":null}', '{"baseRefName":" "}', "[]"):
+            with self.subTest(metadata=metadata):
+                self.gh.return_value = metadata
+                code, _, err = self.check_handoff()
+                self.assertEqual(code, 1)
+                self.assertRegex(err, "missing PR base branch|invalid PR metadata")
 
     def test_status_checks_pr_target_and_keeps_the_run_locked_until_publication(self):
         self.decide()

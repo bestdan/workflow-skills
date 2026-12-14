@@ -547,7 +547,10 @@ def cmd_handoff(args: argparse.Namespace) -> str:
         result = completion(meta)
         if result["state"] != "success":
             raise InputError(result["description"])
-        validate_completed_review(sdir, args.run_id, head, result["ran"])
+        run = validate_completed_review(sdir, args.run_id, head, result["ran"])
+        _carry.stamp_mod.require_pr_base_branch(
+            run["repo"], run["pr"], pinned_base_branch(run)
+        )
         return json.dumps(result)
 
 
@@ -796,12 +799,16 @@ def finish_evidence(
     return evidence, f"{result}; {note}" if note else result
 
 
-def require_run_pr_target(run: dict, head: str) -> None:
+def pinned_base_branch(run: dict) -> str:
     branch = run.get("base_branch")
     if not isinstance(branch, str) or not branch.strip():
         raise InputError("run has no pinned PR base branch; start a new round")
+    return branch
+
+
+def require_run_pr_target(run: dict, head: str) -> None:
     _carry.stamp_mod.require_pr_head(
-        run["repo"], run["pr"], head, expected_base_branch=branch
+        run["repo"], run["pr"], head, expected_base_branch=pinned_base_branch(run)
     )
 
 
