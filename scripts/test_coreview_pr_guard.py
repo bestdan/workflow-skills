@@ -226,6 +226,7 @@ class GuardTests(unittest.TestCase):
             ("fix", "default", ()),
             ("push", "default", fix),
             ("publish", "post", ()),
+            ("publish", "default", ()),
             ("base-target", "default", fix),
         )
         for phase, mode, options in phases:
@@ -256,6 +257,17 @@ class GuardTests(unittest.TestCase):
         fix = self.git("rev-parse", "HEAD")
         self.run_guard("push", "--fix-commit", fix)
         self.run_guard("base-target", "--fix-commit", fix)
+
+    def test_default_publication_uses_live_fix_head_without_checkout_check(self):
+        self.run_guard("publish")
+        self.pr["baseRefOid"] = "b" * 40
+        self.run_guard("publish")
+        self.git("commit", "--allow-empty", "-m", "review fixes")
+        fix = self.git("rev-parse", "HEAD")
+        self.pr["headRefOid"] = fix
+        self.run_guard("publish", "--head", fix)
+        self.pr["baseRefName"] = "main"
+        self.run_guard("publish", "--head", fix, reason="base-branch-moved")
 
     def test_push_allows_only_the_intended_fix_commit(self):
         self.git("commit", "--allow-empty", "-m", "review fixes")
@@ -357,7 +369,7 @@ class SkillGuardTests(unittest.TestCase):
             step.group(),
             r"If the user declines publication, end with the chat summary and skip "
             r"final evidence, re-stamping, carry and shadow landing.*"
-            r"In default PR mode, finish the round",
+            r"Finish default PR rounds",
         )
         self.assertRegex(
             step.group(),

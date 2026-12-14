@@ -151,7 +151,7 @@ def check(args: argparse.Namespace) -> str:
             raise Blocked("unexpected-head-branch")
         if args.phase == "base-target":
             return f" base-remote={base_fetch_remote(args.repo)}"
-        if args.phase != "prepare":
+        if args.phase not in ("prepare", "publish"):
             require_checkout(args, branch, head_repo)
             if state == "MERGED":
                 raise Blocked("merged")
@@ -202,8 +202,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("fix and push checks are for editable modes")
     if args.with_edits and args.phase != "fix":
         parser.error("--with-edits is for later fix checks only")
-    if args.phase == "publish" and args.mode != "post":
-        parser.error("publish is for explicit post mode")
+    if args.phase == "publish" and args.mode not in ("default", "post"):
+        parser.error("publish is for default and explicit post modes")
     if args.phase == "base-target" and args.mode != "default":
         parser.error("base-target requires default mode")
     if not args.remote or args.remote.startswith("-"):

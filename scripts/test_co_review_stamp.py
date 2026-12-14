@@ -44,6 +44,8 @@ class FakeGh:
         self.login = login
         self.comments = [dict(c) for c in comments]
         self.head = HEAD_B
+        self.base_branch = "main"
+        self.base_tip = HEAD_A
         self.next_id = 1000
         self.fail_on = fail_on  # a method ("GET", "POST", ...) that should fail
         # When set, fail_on applies only to calls naming this path fragment, so a
@@ -61,6 +63,18 @@ class FakeGh:
         if method == self.fail_on and on_path:
             return 1, "", "HTTP 403: Resource not accessible by integration"
         if args[:2] == ["pr", "view"]:
+            if args[-1] == "headRefOid,baseRefName":
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "headRefOid": self.head,
+                            "baseRefName": self.base_branch,
+                            "baseRefOid": self.base_tip,
+                        }
+                    ),
+                    "",
+                )
             return 0, self.head, ""
         if args[:2] == ["api", "user"]:
             return 0, self.login + "\n", ""
@@ -115,6 +129,25 @@ class StampTests(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = stamp_mod.main([*argv, *extra])
         return code, out.getvalue(), err.getvalue()
+
+    def test_initial_stamp_rejects_retarget_and_missing_base(self):
+        fake = self.use(FakeGh())
+        options = ("--expect-current-head", HEAD_B, "--expect-base-branch", "main")
+        for branch, message in (
+            ("release", "stale PR base branch"),
+            (None, "missing PR base branch"),
+        ):
+            with self.subTest(branch=branch):
+                fake.base_branch = branch
+                code, _, err = self.run_main(extra=options)
+                self.assertEqual(code, 1)
+                self.assertIn(message, err)
+                self.assertEqual(fake.writes(), [])
+        fake.base_branch = "main"
+        fake.base_tip = "c" * 40
+        code, _, err = self.run_main(extra=options)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(stamped_head(fake.stamps()[0]["body"]), HEAD_A)
 
     def test_guard_checks_live_head_without_changing_reviewed_stamp_sha(self):
         fake = self.use(FakeGh())

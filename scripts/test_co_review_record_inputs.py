@@ -187,6 +187,8 @@ class FinishTests(InputsCase):
         self.final.write_text(json.dumps(self.decisions))
         (self.dir / f"{RUN}.consult-calls.json").write_text("[]")
         self.remote_head = self.FIX
+        self.remote_base_branch = "main"
+        self.remote_base_tip = BASE
         self.compare = {"ahead_by": 1, "behind_by": 0}
         self.status_error = False
         gh = patch.object(inputs._carry, "run_gh", side_effect=self.github)
@@ -202,12 +204,20 @@ class FinishTests(InputsCase):
                     "--repo",
                     "bestdan/workflow-skills",
                     "--json",
-                    "headRefOid",
-                    "--jq",
-                    ".headRefOid",
+                    "headRefOid,baseRefName",
                 ],
             )
-            return 0, self.remote_head, ""
+            return (
+                0,
+                json.dumps(
+                    {
+                        "headRefOid": self.remote_head,
+                        "baseRefName": self.remote_base_branch,
+                        "baseRefOid": self.remote_base_tip,
+                    }
+                ),
+                "",
+            )
         if args[:2] == ["api", "--paginate"] and "/statuses" in args[2]:
             if self.status_error:
                 return 1, "", "status unavailable"
@@ -337,6 +347,31 @@ class FinishTests(InputsCase):
         self.assertIn(f"EVIDENCE: {self.evidence}", out)
         self.assertIn("CARRY: error reason=", out)
         self.assertIn("status unavailable", out)
+
+    def test_no_fix_retarget_during_publication_wait_withholds_evidence(self):
+        self.remote_head = HEAD
+        args = (
+            "finish",
+            "--pr",
+            "42",
+            "--head-sha",
+            HEAD,
+            "--ledger",
+            str(self.ledger),
+        )
+        self.ok(*args, "--record-only")
+        ledger_before = self.ledger.read_text()
+        self.remote_base_branch = "release"
+        final = ("--next-round", "another round", "--verification-open", "0")
+        code, _, err = self.cli(*args, *final)
+        self.assertEqual(code, 1)
+        self.assertIn("stale PR base branch", err)
+        self.assertFalse(self.evidence.exists())
+        self.assertEqual(self.ledger.read_text(), ledger_before)
+        self.remote_base_branch = "main"
+        self.remote_base_tip = "d" * 40
+        self.ok(*args, *final)
+        self.assertTrue(self.evidence.exists())
 
     def test_record_only_then_final_evidence_uses_same_round(self):
         self.remote_head = HEAD

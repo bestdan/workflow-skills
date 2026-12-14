@@ -22,14 +22,14 @@ the pinned head without checking the invoking checkout. A chat-only review
 can use a merged or closed PR's pinned capture. Local mode skips this guard
 and can review dirty files.
 
-| Phase       | Extra arguments                                        | Boundary                                                    |
-| ----------- | ------------------------------------------------------ | ----------------------------------------------------------- |
-| prepare     | `--base <baseRefOid>`                                  | Before worktree routing                                     |
-| dispatch    | `--base <baseRefOid>`                                  | After reading the diff and before any reviewer starts       |
-| fix         | `--with-edits` only after the round's first edit batch | Before edit batches and staging                             |
-| push        | `--fix-commit <fix-sha> --remote <remote>`             | Immediately before push                                     |
-| base-target | `--fix-commit <fix-sha>`                               | Before verification and again before recovery               |
-| publish     |                                                        | Immediately before each explicit `--post` review submission |
+| Phase       | Extra arguments                                        | Boundary                                                        |
+| ----------- | ------------------------------------------------------ | --------------------------------------------------------------- |
+| prepare     | `--base <baseRefOid>`                                  | Before worktree routing                                         |
+| dispatch    | `--base <baseRefOid>`                                  | After reading the diff and before any reviewer starts           |
+| fix         | `--with-edits` only after the round's first edit batch | Before edit batches and staging                                 |
+| push        | `--fix-commit <fix-sha> --remote <remote>`             | Immediately before push                                         |
+| base-target | `--fix-commit <fix-sha>`                               | Before verification and again before recovery                   |
+| publish     |                                                        | Before default publication or each explicit `--post` submission |
 
 In default mode, add `--branch '<headRefName>'` in every phase. After
 routing, run from the actual session checkout. A switch, reset, pull,
@@ -38,6 +38,27 @@ alternative after a block, restart with the pinned input procedure in
 [Reviewing without a handoff](reaching-the-prs-branch.md#reviewing-without-a-handoff).
 The chat-only path ends at the report and skips status, stamp and review
 publication.
+
+## Review publication
+
+In default PR mode, run `publish` before the initial stamp and status
+(including pending) and again after the attended approval wait, before final
+evidence. Use the reviewed SHA for `--head`, or the exact fix SHA after the
+intended push. This phase checks the live PR without requiring a checkout at
+the reviewed commit. Stop publication if the guard blocks it. Run it again
+immediately before each separate status write.
+
+Stamp with `--expect-current-head` and `--expect-base-branch` from the run's
+pinned metadata, using the fix SHA for the expected current head after a
+push. Both forms of `finish` verify the saved branch and expected live head
+before recording. After successful [final evidence](stamping.md#the-evidence-record),
+re-stamp the reviewed SHA, then [carry](status.md#carrying-a-pass-to-the-fix-commit)
+if eligible. Carry checks the pinned base branch and fix head before its
+stamp and status. Follow [shadow landing](shadow-landing.md) in attended
+default mode after successful publication.
+
+Explicit post mode keeps its step-8 stamp and guarded step-12 review. Local
+and read-only runs skip publication.
 
 ## Push and recovery
 
