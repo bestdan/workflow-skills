@@ -5,10 +5,28 @@ by construction ([`stamping.md`](../../co-review/references/stamping.md#which-he
 So a fix pushed after the last round sits on a head no reviewer has read. The
 hand-off has to say so as a merge blocker, not as a recommendation.
 
-## The call
+## Require a completed round
 
-Run it first in step 7, before the handler's hand-off. Write the PR's current
-body to a file in the task's temp directory (step 4), then:
+Capture the run ID and pinned reviewed SHA from every started co-review
+invocation, including an early exit. At step 7 use the latest started round,
+even when an earlier round passed:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" handoff --run-id <id> --repo <owner/name> --pr <n> --head-sha <reviewed-sha>
+```
+
+Require exit 0. This rechecks successful reviewer coverage, validated grades
+and recording preflight from the saved decisions under the run lock. It uses
+the SHA reviewed in that round and does not consult the ledger or GitHub
+status. If the check fails or the started round has no usable run ID, report
+the gap, leave the draft and tracker state in place and park under
+`--run-state` per step 5. Step 5 still owns explicit skips and pre-dispatch
+unavailability when no round started.
+
+## The final-head check
+
+After the completed-round gate and before the handler's hand-off, write the
+PR's current body to a file in the task's temp directory (step 4), then:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/final-head-check.py" --repo <owner/name> --pr <n> --body-file <body>
@@ -42,7 +60,9 @@ unverified. The PR body is left as it was.
 nearest reviewed head (the set is in the script's docstring). That is the code
 where an unread fix costs most, so the two-round bound gives way once: run
 **one** more co-review round on the PR, naming those paths as its focus, and
-apply only its `(blocking)` fixes. Then re-run the check. If that round pushed
+apply only its `(blocking)` fixes. Require that round to pass the
+[completed-round gate](#require-a-completed-round) before re-running the
+final-head check or making any hand-off writes. If that round pushed
 a fix, expect exit `3` again: co-review never carries a pass past an applied
 `(blocking)` fix. Whatever it says next stands; a third round never earns a
 fourth. `GUARDED: unknown` means no

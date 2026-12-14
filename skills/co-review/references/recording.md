@@ -33,7 +33,7 @@ Keep human comments separate from the reviewer count.
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" plan --run-id <id> --reviewer claude [--reviewer <name>]...
 ```
 
-Keep each background task handle and join it through the launching harness.
+Keep each ordinary review task handle and join it through the launching harness.
 This includes the book subagent and host-managed children. Use SKILL.md's
 unattended deadlines and cancel unfinished ordinary dispatches at their
 deadlines as supported. Enrolled trials follow
@@ -63,7 +63,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" completion --
 
 Exit 0 means all planned results are terminal. Use its JSON `ran`, `skipped`,
 `failures`, `reasons`, `state` and `description` for the reviewer line and hand-off.
-Include the run ID in that hand-off.
+Include the run ID and pinned reviewed SHA in that hand-off. Coverage can
+complete before reconciliation. Delivery uses the separate
+[hand-off gate](../../deliver-task/references/final-head.md#require-a-completed-round).
 A terminal `failure` still permits reconciliation of the reviews that ran.
 On nonzero, resolve the outstanding task or invalid record and retry the
 same run ID. If the run must stop, report the gap, post explicit failure if
@@ -109,8 +111,8 @@ date +%s > "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"; <the review
   if both the dispatch and the coordinator stamp its end.
 
 **For a host-managed child,** record the coordinator time immediately before
-dispatch and when the completed result arrives, the child fails, or the wait
-expires, appending each as `date +%s >> "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"`
+dispatch and at the terminal result or [actual reviewer deadline](routes.md#joining-host-managed-reviewers),
+appending each as `date +%s >> "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"`
 (the first with `>`) so step 5's `classify` can read it as `--stamps`. For `duration_s` use that interval, or the host's request-to-terminal
 timestamps from one clock. If the interval is unavailable, record null. Save
 the completed review text to the reviewer's own output file and run step 5's
@@ -204,6 +206,8 @@ renders. The commands below share the same `--run-id` from `mint` and use
 `$HOME/.claude/co-review-input/record` by default. Each saved decision can be
 replayed with the same values. Use `--replace` only to correct an actual
 decision on commands that support it. The pinned identity and labels are fixed.
+Capture the run ID and reviewed SHA for the caller as soon as the default PR
+round starts, including when it later stops early.
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" mint

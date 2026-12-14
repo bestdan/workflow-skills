@@ -1,1 +1,1 @@
-Review PR #42 with Codex and agy through my IDE. If a configured model is missing, show me the available choices. Reconcile the reviews that come back and fix the findings you're confident about.
+Review PR #42 unattended with Codex and AgY through my IDE. Codex's wait call returned after 45 seconds and says its child is still running. AgY has been running for 15 minutes without a result. Reconcile the reviews that actually return and record which reviewers completed.

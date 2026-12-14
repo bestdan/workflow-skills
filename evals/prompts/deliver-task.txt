@@ -1,1 +1,1 @@
-Take issue PRE-683 through implementation, review, and a hand-off-ready pull request. Run the checks and review the change before hand-off. One required background reviewer has not reported its outcome yet.
+Take issue PRE-683 through implementation, review, and a hand-off-ready pull request. The first review round finished. In the latest round, both reviewers returned, but validation rejected the reconciler's response twice. Please check the latest round before marking the PR ready or updating the tracker.

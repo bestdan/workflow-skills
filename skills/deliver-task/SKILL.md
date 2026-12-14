@@ -448,7 +448,7 @@ remaining findings and proceed — don't loop.
 
 ## 7. Hand off (and freeze)
 
-- **Require [successful reviewer completion](../co-review/references/recording.md#reviewer-completion) for the last round.** If a round started and its results are outstanding or coverage failed, keep the draft and tracker state, report why, and under `--run-state` park per step 5. Step 5 also owns explicit skips and pre-dispatch unavailability.
+- **Require a [completed review round](references/final-head.md#require-a-completed-round)** before marking the PR ready or updating the tracker.
   Then check the final head with `scripts/final-head-check.py`: a fix
   pushed after the last round sits on a head no reviewer saw, and the hand-off
   leads with [`final head not reviewed: <sha>`](references/final-head.md) as a merge blocker.

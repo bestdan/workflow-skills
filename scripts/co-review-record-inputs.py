@@ -23,6 +23,7 @@ Usage:
   co-review-record-inputs.py timing --run-id <id> [--prereqs-ready-at <epoch>] \
       [--reconciled-at <epoch>] [--replace]
   co-review-record-inputs.py build --run-id <id> --head-sha <sha>
+  co-review-record-inputs.py handoff --run-id <id> --repo <owner/name> --pr <n> --head-sha <sha>
   co-review-record-inputs.py finish --run-id <id> --head-sha <sha> [--pr <n>]
       (--record-only | --next-round <decision> --verification-open <n>
        [--post-release <n>] [--fix-head <sha> --applied-behavioural <n>])
@@ -514,6 +515,37 @@ def cmd_completion(args: argparse.Namespace) -> str:
         return json.dumps(completion(load_meta(sdir, args.run_id)))
 
 
+def validate_completed_review(
+    sdir: Path, run_id: str, head: str, ran: list[str]
+) -> dict:
+    run, findings, mapping = validated_inputs(sdir, run_id, head)
+    _verdicts.validate_verdicts(findings, mapping)
+    labeled = {
+        reviewer_name(identity["name"])
+        for identity in mapping.values()
+        if identity["kind"] == "agent"
+    }
+    missing = sorted(set(ran) - labeled)
+    if missing:
+        raise InputError(f"missing blind labels for: {', '.join(missing)}")
+    return run
+
+
+def cmd_handoff(args: argparse.Namespace) -> str:
+    head = full_sha(args.head_sha, "--head-sha")
+    with locked(args.dir, args.run_id) as sdir:
+        meta = load_meta(sdir, args.run_id)
+        if meta["repo"].lower() != args.repo.lower() or meta["pr"] != args.pr:
+            raise InputError("hand-off target does not match the saved repo and PR")
+        if meta["mode"]["local"] or meta["mode"]["post"]:
+            raise InputError("hand-off needs a default PR review")
+        result = completion(meta)
+        if result["state"] != "success":
+            raise InputError(result["description"])
+        validate_completed_review(sdir, args.run_id, head, result["ran"])
+        return json.dumps(result)
+
+
 @contextlib.contextmanager
 def status_from_run(base: Path, run_id: str, repo: str, head: str) -> Iterator[dict]:
     """Keep the decisions stable until the separately approved write finishes."""
@@ -526,16 +558,7 @@ def status_from_run(base: Path, run_id: str, repo: str, head: str) -> Iterator[d
             raise InputError("only a default PR review can publish status")
         result = completion(meta)
         if result["state"] == "success":
-            run, findings, mapping = validated_inputs(sdir, run_id, head)
-            _verdicts.validate_verdicts(findings, mapping)
-            labeled = {
-                reviewer_name(identity["name"])
-                for identity in mapping.values()
-                if identity["kind"] == "agent"
-            }
-            missing = sorted(set(result["ran"]) - labeled)
-            if missing:
-                raise InputError(f"missing blind labels for: {', '.join(missing)}")
+            run = validate_completed_review(sdir, run_id, head, result["ran"])
             try:
                 _carry.stamp_mod.require_pr_head(run["repo"], run["pr"], head)
             except _carry.stamp_mod.StampError as exc:
@@ -864,6 +887,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--reviewer", action="append", required=True)
     add("completion", "join saved reviewer results without publishing")
 
+    p = add("handoff", "validate successful coverage and reconciliation for delivery")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--pr", type=int, required=True)
+    p.add_argument("--head-sha", required=True)
+
     p = add("reviewer", "save one reviewer's disposition and measurements")
     p.add_argument("--name", required=True)
     p.add_argument("--disposition", choices=DISPOSITIONS)
@@ -917,6 +945,7 @@ COMMANDS = {
     "reviewer": cmd_reviewer,
     "plan": cmd_plan,
     "completion": cmd_completion,
+    "handoff": cmd_handoff,
     "label": cmd_label,
     "findings": cmd_findings,
     "timing": cmd_timing,
