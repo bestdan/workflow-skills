@@ -355,9 +355,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         state, reason = not_ours
         print(f"DISPOSITION: {state} agent={args.agent} reason={reason}")
         return 3
+    stderr = ""
     try:
         text = output.read_bytes().decode("utf-8", "replace") if not exit_code else ""
-        stderr = ""
         err = output.with_suffix(".err")
         if (
             (not exit_code or args.agent == "codex")
@@ -366,8 +366,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         ):
             stderr = err.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
-        print(f"coreview-reviewer-gate: cannot read output: {exc}", file=sys.stderr)
-        return 2
+        # A nonzero exit already establishes failure. The optional diagnostic
+        # can refine its reason when readable.
+        if not exit_code:
+            print(f"coreview-reviewer-gate: cannot read output: {exc}", file=sys.stderr)
+            return 2
     if exit_code:
         ran = False
         if args.agent == "codex" and CODEX_MODEL_REJECTION.search(stderr):

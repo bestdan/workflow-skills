@@ -8,13 +8,16 @@ is ever run.
 from __future__ import annotations
 
 import importlib.util
+import io
 import os
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parent / "coreview-reviewer-gate.py"
 
@@ -416,6 +419,44 @@ class Classify(unittest.TestCase):
         rc, _, err = self.run_classify()
         self.assertEqual(rc, 2)
         self.assertIn("cannot read output", err)
+
+    def test_unreadable_codex_stderr_preserves_nonzero_exit(self) -> None:
+        spec = importlib.util.spec_from_file_location("gate", SCRIPT)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        err = self.output.with_suffix(".err")
+        err.touch()
+        self.output.touch()
+        for capture in (err, self.output):
+            os.utime(capture, (self.START, self.START))
+        self.stamps.write_text(f"{self.START}\n{self.END} exit=7\n")
+        read_text = Path.read_text
+
+        def read(path: Path, *args, **kwargs) -> str:
+            if path == err:
+                raise PermissionError("unreadable fixture capture")
+            return read_text(path, *args, **kwargs)
+
+        argv = [
+            "classify",
+            "codex",
+            "--output",
+            str(self.output),
+            "--stamps",
+            str(self.stamps),
+        ]
+        with (
+            patch.object(Path, "read_text", read),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(mod.main(argv), 1)
+        self.assertEqual(
+            out.getvalue().strip(),
+            "DISPOSITION: failed agent=codex class=error reason=dispatch exited 7",
+        )
+        self.assertEqual(stderr.getvalue(), "")
 
     def test_unreadable_or_empty_stamps_are_a_usage_error(self) -> None:
         self.output.write_text("REVIEW_COMPLETE: PASS\n")
