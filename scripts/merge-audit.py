@@ -64,6 +64,18 @@ Three modes, all read-only:
   often still a draft when co-review shadows it, and that says where the PR is
   in its life, not whether the lander judged it well. Without `--policy`, a
   `no` whose only hold is the draft counts as would-land.
+  Every shadowed PR that would not land is held, and a `HOLDS:` line before
+  the summary tallies why: `held=H` and, per category, `<category>=N/K`, where
+  N PRs have at least one hold of that category and K have it as their only
+  category. A PR counts once per category however many of its holds fall in
+  it, so the Ns add up to more than H. The categories are `tier-size`,
+  `tier-always-human`, `tier-no-auto-glob` and `tier-other` (the tier holds,
+  from the comment or the `--policy` re-tier), `evidence-findings`,
+  `evidence-verification`, `evidence-preference`, `evidence-stack`,
+  `evidence-consult` and `evidence-round` (co-review's evidence record),
+  `no-evidence`, `co-review-status`, `checks`, `other` (a hold no category
+  matches) and `unparsed` (a `no` with no hold this script can read). With
+  `--holds`, each held PR is also listed with its categories and holds.
 
 - `backfill` judges every PR merged since `--since` after the fact, shadowed or
   not, for the graduation count. A PR is eligible when `--policy` (required)
@@ -88,12 +100,12 @@ Three modes, all read-only:
 
 Usage:
   python3 scripts/merge-audit.py --repo <owner/name> --since YYYY-MM-DD \
-    --mode review|shadow|landed|backfill [--policy <file>] [--owner <login>] \
-    [--rule-suites <file>]
+    --mode review|shadow|landed|backfill [--policy <file>] [--holds] \
+    [--owner <login>] [--rule-suites <file>]
 
 Ends with one summary line: `AUDIT: review merged=N lacking=M owner=O
 bypass=B ungated=U unknown=K`, `AUDIT: shadow shadowed=S clean=C
-owner-call=O unknown=K would-land=C/30`,
+owner-call=O unknown=K would-land=C/30` (after the `HOLDS:` line),
 `AUDIT: landed landed=L followed-up=F unlabeled=U unknown=K`, or
 `AUDIT: backfill clean=C owner-call=O unknown=K would-land=C/30`.
 Exit 0 for any finding, 1 when the merged-PR list cannot be read, 2 for a
@@ -159,6 +171,34 @@ TIER_HOLDS = (
 # it well. PRs often stay drafts until hand-off, so many shadow runs see one,
 # and counting that hold would keep graduation at zero for no reason.
 LIFECYCLE_HOLDS = ("PR is a draft",)
+# Hold categories for shadow's tally, in print order, each with the prefixes of
+# the land-pr.py hold lines it covers. A hold matching none is `other`; a `no`
+# comment with no hold this script can read is `unparsed`.
+HOLD_CATEGORIES = (
+    ("tier-size", ("tier human: ",), ("over size_cap",)),
+    ("tier-always-human", ("tier human: ",), ("always_human", "always human")),
+    ("tier-no-auto-glob", ("tier human: ",), ("matches no auto glob",)),
+    ("tier-other", TIER_HOLDS),
+    ("evidence-findings", ("evidence: ",), ("unresolved finding",)),
+    ("evidence-verification", ("evidence: ",), ("verification item",)),
+    ("evidence-preference", ("evidence: a preference call",)),
+    ("evidence-stack", ("evidence: a stack-reaching call",)),
+    ("evidence-consult", ("evidence: a consult call",)),
+    ("evidence-round", ("evidence: co-review recommends another round",)),
+    ("no-evidence", ("no co-review evidence", "evidence unreadable")),
+    ("co-review-status", ("`co-review` status",)),
+    (
+        "checks",
+        (
+            "check `",
+            "required check `",
+            "no checks have reported",
+            "cannot read checks",
+            "cannot read commit statuses",
+        ),
+    ),
+)
+HOLD_NAMES = [c[0] for c in HOLD_CATEGORIES] + ["other", "unparsed"]
 VERDICT_RE = re.compile(r"would land: \*\*(yes|no)\*\*")
 HEAD_RE = re.compile(r"dry run on `([0-9a-f]{7,40})`")
 SWITCH_OFF_HOLD = "tier human: AGENT_LAND=off: agent landing is switched off"
@@ -408,6 +448,35 @@ def _is_switch(reason):
     )
 
 
+def hold_category(reason):
+    for name, prefixes, *needles in HOLD_CATEGORIES:
+        if reason.startswith(prefixes) and (
+            not needles or any(n in reason for n in needles[0])
+        ):
+            return name
+    return "other"
+
+
+def print_hold_tally(held, listing):
+    """Print each held PR's holds when listing, then the HOLDS tally line."""
+    with_hold = dict.fromkeys(HOLD_NAMES, 0)
+    only = dict.fromkeys(HOLD_NAMES, 0)
+    for p, holds in held:
+        kinds = sorted(
+            {hold_category(r) for r in holds} or {"unparsed"}, key=HOLD_NAMES.index
+        )
+        for kind in kinds:
+            with_hold[kind] += 1
+        if len(kinds) == 1:
+            only[kinds[0]] += 1
+        if listing:
+            print(f"#{p['number']} held: {', '.join(kinds)} — {p.get('title', '')}")
+            for reason in holds:
+                print(f"    {reason}")
+    tally = " ".join(f"{k}={with_hold[k]}/{only[k]}" for k in HOLD_NAMES)
+    print(f"HOLDS: held={len(held)} {tally}")
+
+
 def settle_checks(repo, p, judged, holds):
     """Settle the comment's check holds against the judged head's checks now.
 
@@ -493,8 +562,8 @@ def mention_line(q):
     )
 
 
-def shadow(repo, prs, policy_text):
-    shadowed, landing = 0, []
+def shadow(repo, prs, policy_text, listing=False):
+    shadowed, landing, held = 0, [], []
     counts = {"clean": 0, "owner-call": 0, "unknown": 0}
     for p in prs:
         try:
@@ -524,6 +593,7 @@ def shadow(repo, prs, policy_text):
             would = (verdict == "yes" or (verdict == "no" and bool(reasons))) and (
                 not holds
             )
+            remaining = holds
             if verdict == "yes":
                 why = "posted verdict yes"
             elif reasons and all(r in LIFECYCLE_HOLDS for r in reasons):
@@ -540,8 +610,13 @@ def shadow(repo, prs, policy_text):
                 continue
             would = tier == "auto" and not other_holds and verdict is not None
             why = f"candidate policy: {tier_reasons[0]}"
+            remaining = other_holds + (
+                [] if tier == "auto" else [f"tier human: {r}" for r in tier_reasons]
+            )
         if would:
             landing.append((p, judged, why))
+        else:
+            held.append((p, remaining))
 
     for p, judged, why in landing:
         notes, unknown = [], False
@@ -576,6 +651,7 @@ def shadow(repo, prs, policy_text):
         print(f"#{p['number']} would-land, {kind} ({why}) — {p.get('title', '')}")
         for note in notes + [mention_line(q) for q in mentions]:
             print(f"    {note}")
+    print_hold_tally(held, listing)
     print(
         f"AUDIT: shadow shadowed={shadowed} clean={counts['clean']} "
         f"owner-call={counts['owner-call']} unknown={counts['unknown']} "
@@ -700,6 +776,11 @@ def main(argv=None):
         help="shadow and backfill: a candidate merge-policy.yml (backfill requires it)",
     )
     p.add_argument(
+        "--holds",
+        action="store_true",
+        help="shadow only: list each held PR with its holds",
+    )
+    p.add_argument(
         "--owner",
         help="review only: the login whose bypass is expected (default: the repo owner)",
     )
@@ -718,6 +799,8 @@ def main(argv=None):
         p.error("--policy applies to --mode shadow and backfill only")
     if args.mode == "backfill" and not args.policy:
         p.error("--mode backfill needs --policy")
+    if args.holds and args.mode != "shadow":
+        p.error("--holds applies to --mode shadow only")
     if args.owner and args.mode != "review":
         p.error("--owner applies to --mode review only")
     if args.rule_suites and args.mode != "review":
@@ -749,7 +832,7 @@ def main(argv=None):
     elif args.mode == "backfill":
         backfill(args.repo, prs, policy_text)
     else:
-        shadow(args.repo, prs, policy_text)
+        shadow(args.repo, prs, policy_text, args.holds)
     return 0
 
 
