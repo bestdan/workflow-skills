@@ -6,7 +6,7 @@ The children are fake CLIs (FAKE, below, run with this interpreter). The repo
 child's export is a real co-review-snapshot.py export of a capture written
 straight into a temp store, so release and reclaim are exercised for real.
 HOME is a temp dir, and nothing here touches the network: `queue` and `flush`
-are recorders, and the one subprocess run of `launch` has no store remote.
+are recorders, and the subprocess run of `launch` bars Git network transports.
 """
 
 import argparse
@@ -837,6 +837,33 @@ class LaunchCli(LaunchCase):
             with self.assertRaisesRegex(trial.TrialError, "unusable workspace root"):
                 trial.cmd_launch(args)
 
+    def test_only_agy_exports_use_verified_exclusions(self):
+        pair = make_pair()
+        record = dict(
+            pair["pair_key"],
+            reviewer="agy",
+            passed=True,
+            cli_version="1.5.30",
+            extra_exclusions=["AGENTS.md", "GEMINI.md"],
+        )
+        with (
+            mock.patch.object(trial, "current_record", return_value=record),
+            mock.patch.object(trial.arms, "check_agy_pin"),
+            mock.patch.object(trial, "detach", return_value="parent"),
+            mock.patch.object(trial, "emit"),
+            mock.patch.object(trial.launcher, "SnapshotExporter") as exporter,
+        ):
+            trial.cmd_launch(self.launch_args(pair, self.tmp / "codex"))
+            self.assertIsNone(exporter.call_args.kwargs["exclude_file"])
+            pair["pair_key"]["reviewer"] = "agy"
+            trial.cmd_launch(self.launch_args(pair, self.tmp / "agy"))
+            path = exporter.call_args.kwargs["exclude_file"]
+            self.assertEqual(path.read_text(), "AGENTS.md\nGEMINI.md\n")
+            record["extra_exclusions"] = []
+            with self.assertRaisesRegex(trial.TrialError, "exclusions"):
+                trial.cmd_launch(self.launch_args(pair, self.tmp / "drift"))
+            self.assertEqual(exporter.call_count, 2)
+
     def test_launch_detaches_and_finishes_both_children(self):
         helper = self.tmp / "cli.py"
         helper.write_text(
@@ -855,7 +882,12 @@ class LaunchCli(LaunchCase):
         )
         self.capture()
         run_dir = self.tmp / "cli-run"
-        env = dict(os.environ, HOME=str(self.home), CO_REVIEW_TRIAL_HOME=str(self.tmp))
+        env = dict(
+            os.environ,
+            HOME=str(self.home),
+            CO_REVIEW_TRIAL_HOME=str(self.tmp),
+            GIT_ALLOW_PROTOCOL="file",
+        )
         p = subprocess.run(
             [
                 sys.executable,

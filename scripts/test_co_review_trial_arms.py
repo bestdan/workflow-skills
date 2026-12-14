@@ -190,6 +190,22 @@ class ArmCase(unittest.TestCase):
         specs = {c: self.builders[reviewer][c](ctxs[c]) for c in ctxs}
         return ctxs, specs
 
+    def assert_frozen_invocations(self, reviewer, ctxs, specs):
+        pinned = trial.load_protocol(trial.DEFAULT_PROTOCOL)["cli"][reviewer][
+            "invocations"
+        ]
+        for arm, spec in specs.items():
+            ctx = ctxs[arm]
+            argv = [Path(spec.argv[0]).name]
+            for arg in spec.argv[1:]:
+                argv.append(
+                    arg.replace(str(ctx.input_dir / "input"), "<INPUT>")
+                    .replace(str(ctx.input_dir), "<INPUT_DIR>")
+                    .replace(str(ctx.workspace), "<WORKSPACE>")
+                    .replace(str(self.export), "<EXPORT>")
+                )
+            self.assertEqual(argv, pinned[arm])
+
     def normal(self, value, ctx):
         text = str(value)
         text = text.replace(str(ctx.workspace), "<WS>")
@@ -254,6 +270,7 @@ class Rubric(unittest.TestCase):
 class CodexSpecs(ArmCase):
     def test_arms_differ_only_in_access_clause_reader_and_input_dir(self):
         ctxs, specs = self.build_both("codex")
+        self.assert_frozen_invocations("codex", ctxs, specs)
         d, r = specs["diff"], specs["repo"]
         # argv: the same command, the pointer the only difference.
         dn = [self.normal(a, ctxs["diff"]) for a in d.argv]
@@ -365,6 +382,7 @@ class CodexSpecs(ArmCase):
 class AgySpecs(ArmCase):
     def test_arms_differ_only_in_access_clause_export_and_input_dir(self):
         ctxs, specs = self.build_both("agy")
+        self.assert_frozen_invocations("agy", ctxs, specs)
         d, r = specs["diff"], specs["repo"]
         dn = [self.normal(a, ctxs["diff"]) for a in d.argv]
         rn = [self.normal(a, ctxs["repo"]) for a in r.argv]
