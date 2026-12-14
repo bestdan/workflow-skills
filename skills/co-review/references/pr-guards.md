@@ -15,19 +15,18 @@ mode requires an open PR with an author matching the authenticated GitHub
 login. For a fork PR, its head repository must belong to the PR author. On `bestdan` repositories, the owner and the
 `bestdan-bot` machine user are the same operator. Checkout-based checks
 require the exact branch and head and a push remote addressing the PR head
-repository. Pass `--remote <name>` in all checkout phases if the head remote
-is different from `origin`. The separate shell preflight uses its `--remote`
-for the base repository. For post mode, require an open PR and
+repository. The separate shell preflight uses its `--remote` for the base
+repository. For post mode, require an open PR and
 the pinned head without checking the invoking checkout. A chat-only review
-can use a merged or closed PR's pinned capture. Local mode skips this guard
-and can review dirty files.
+can use a merged or closed PR's pinned capture. Local mode can review
+dirty files and uses the guard only for `fix` and `push`.
 
 | Phase       | Extra arguments                                        | Boundary                                                        |
 | ----------- | ------------------------------------------------------ | --------------------------------------------------------------- |
 | prepare     | `--base <baseRefOid>`                                  | Before worktree routing                                         |
 | dispatch    | `--base <baseRefOid>`                                  | After reading the diff and before any reviewer starts           |
 | fix         | `--with-edits` only after the round's first edit batch | Before edit batches and staging                                 |
-| push        | `--fix-commit <fix-sha> --remote <remote>`             | Immediately before push                                         |
+| push        | `--fix-commit <fix-sha> --remote <pinned-remote>`      | Immediately before push                                         |
 | base-target | `--fix-commit <fix-sha>`                               | Before verification and again before recovery                   |
 | publish     |                                                        | Before default publication or each explicit `--post` submission |
 
@@ -62,16 +61,35 @@ and read-only runs skip publication.
 
 ## Push and recovery
 
-Commit the approved fixes as a single commit directly on the reviewed SHA.
-Use the configured push remote, whose push URL the guard checks against the
-PR repository. A successful guard checks the clean checkout, the exact fix
-commit, its parent, and the live open PR. Push the exact checked commit to
-the exact PR branch using an explicit lease. This is a fast-forward from
-the reviewed SHA, and the lease refuses any concurrent remote edit,
-including a rewind or deletion. Keep the normal approval for the push.
+Run `fix` before the first edit. The guard uses the configured upstream
+when it targets the same branch. Without an upstream, it requires a unique
+eligible GitHub push remote or an explicit `--remote`. In PR mode the
+remote must address the PR head repository, including for a fork. The guard
+checks the push repository's live default branch. A detached HEAD, unknown
+default, default-branch target or mismatched upstream blocks edits, staging
+and push. On a default-branch block, ask the attended user to move the fixes
+to a feature branch. Unattended runs log the block and stop.
+
+Save the JSON following the successful `PRCHECK:` prefix. It contains
+`remote`, `repo`, `ref` and the current `head`. Pass the saved remote to
+later `fix` and `push` checks. In local mode, run the same script with
+`--mode local`. On later calls pass the saved `--repo`, `--branch` (the
+saved ref without `refs/heads/`), `--head` and `--remote`.
+
+Commit the approved fixes as a single commit directly on the saved SHA.
+The push guard checks the exact fix commit and its parent. In PR mode it
+also requires a clean checkout and rechecks live PR identity. Use the checked target
+and keep the normal approval for the push. In PR mode the explicit lease
+refuses a concurrent remote edit, including a rewind or deletion.
 
 ```bash
-git push --force-with-lease='refs/heads/<headRefName>:<headRefOid>' <remote> '<fix-sha>:refs/heads/<headRefName>'
+git push --no-follow-tags --force-with-lease='<ref>:<reviewed-sha>' -- '<remote>' '<fix-sha>:<ref>'
+```
+
+In local mode use a normal fast-forward push with the explicit target.
+
+```bash
+git push --no-follow-tags -- '<remote>' '<fix-sha>:<ref>'
 ```
 
 If the push guard reports `merged` for the verified local fix commit, go to

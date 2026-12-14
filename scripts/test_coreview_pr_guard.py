@@ -57,6 +57,7 @@ class GuardTests(unittest.TestCase):
             "headRepository": {"nameWithOwner": "bestdan/demo"},
         }
         self.viewer = "bestdan-bot"
+        self.defaults = {"bestdan/demo": "trunk", "bestdan-bot/demo": "fork-main"}
         self.queries = []
 
     def run_guard(self, phase, *extra, mode="default", reason=None, missing_pin=None):
@@ -68,6 +69,11 @@ class GuardTests(unittest.TestCase):
             self.queries.append(command)
             if command[1] == "api":
                 return self.viewer
+            if command[1:3] == ("repo", "view"):
+                name = self.defaults.get(command[3])
+                return json.dumps(
+                    {"defaultBranchRef": {"name": name} if name else None}
+                )
             self.assertEqual(
                 command[1:7], ("pr", "view", "23", "--repo", "bestdan/demo", "--json")
             )
@@ -114,6 +120,81 @@ class GuardTests(unittest.TestCase):
         if reason:
             self.assertIn(f"reason={reason}\n", output.getvalue())
         return output.getvalue()
+
+    def test_missing_upstream_uses_unique_matching_push_remote(self):
+        self.git("remote", "rename", "origin", "publish")
+        self.git("remote", "add", "other", "git@github.com:someone/demo.git")
+        plan = self.run_guard("fix")
+        self.assertIn('"remote": "publish"', plan)
+        self.assertIn('"ref": "refs/heads/topic"', plan)
+        self.git("remote", "add", "mirror", "https://github.com/bestdan/demo")
+        self.run_guard("fix", reason="ambiguous-head-remote")
+        self.run_guard("fix", "--remote", "publish")
+
+    def test_upstream_must_match_branch_and_head_repository(self):
+        self.git("remote", "add", "fork", "git@github.com:bestdan-bot/demo.git")
+        self.git("config", "branch.topic.remote", "fork")
+        self.git("config", "branch.topic.merge", "refs/heads/topic")
+        self.run_guard("fix", reason="wrong-head-remote")
+        self.pr["headRepository"] = {"nameWithOwner": "bestdan-bot/demo"}
+        self.assertIn('"remote": "fork"', self.run_guard("fix"))
+        self.run_guard("fix", "--remote", "origin", reason="wrong-upstream")
+        self.git("config", "branch.topic.merge", "refs/heads/another")
+        self.run_guard("fix", reason="wrong-upstream")
+
+    def test_detached_default_and_unknown_are_refused_before_edit(self):
+        self.git("switch", "--detach")
+        self.run_guard("fix", reason="detached-head")
+        self.run_guard("fix", mode="local", reason="detached-head")
+        self.git("switch", "topic")
+        self.defaults["bestdan/demo"] = "topic"
+        self.run_guard("fix", reason="default-branch")
+        self.run_guard("fix", mode="local", reason="default-branch")
+        self.defaults["bestdan/demo"] = "invalid branch"
+        self.run_guard("fix", reason="unknown-default-branch")
+        del self.defaults["bestdan/demo"]
+        self.run_guard("fix", reason="unknown-default-branch")
+
+    def test_local_push_rechecks_pinned_destination_and_commit(self):
+        self.assertIn('"remote": "origin"', self.run_guard("fix", mode="local"))
+        self.git("commit", "--allow-empty", "-m", "fix")
+        fix = self.git("rev-parse", "HEAD")
+        options = ("--remote", "origin", "--fix-commit", fix)
+        Path("unrelated").write_text("keep local\n")
+        self.assertIn(
+            f'"head": "{fix}"', self.run_guard("push", *options, mode="local")
+        )
+        self.defaults["bestdan/demo"] = "topic"
+        self.run_guard("push", *options, mode="local", reason="default-branch")
+        self.git(
+            "remote", "set-url", "--push", "origin", "git@github.com:elsewhere/demo"
+        )
+        self.run_guard("push", *options, mode="local", reason="wrong-head-remote")
+
+    def test_explicit_pr_lease_rejects_remote_rewind_in_bare_fixture(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        bare = Path(temp.name)
+        self.git("init", "--bare", str(bare))
+        self.git("push", str(bare), "HEAD:refs/heads/topic")
+        self.git("commit", "--allow-empty", "-m", "review fix")
+        fix = self.git("rev-parse", "HEAD")
+        output = self.run_guard("push", "--fix-commit", fix)
+        target = json.loads(output[output.index("{") :])
+        ref = target["ref"]
+        self.git("push", str(bare), f":{ref}")
+        command = (
+            "--no-follow-tags",
+            f"--force-with-lease={ref}:{self.head}",
+            str(bare),
+            f"{target['head']}:{ref}",
+        )
+        with self.assertRaises(subprocess.CalledProcessError) as raised:
+            self.git("push", *command)
+        self.assertIn("stale info", raised.exception.stderr)
+        self.git("push", str(bare), f"{self.head}:{ref}")
+        self.git("push", *command[:2], "--", *command[2:])
+        self.assertEqual(self.git("--git-dir", str(bare), "rev-parse", ref), fix)
 
     def test_clean_own_pr_and_owner_bot_pair(self):
         self.run_guard("prepare")
@@ -276,6 +357,7 @@ class GuardTests(unittest.TestCase):
         self.run_guard("fix", reason="checkout-head-moved")
         self.run_guard("push", *options)
         self.pr["state"] = "MERGED"
+        self.defaults.clear()
         self.run_guard("push", *options, reason="merged")
         self.pr["state"] = "OPEN"
         self.git(
