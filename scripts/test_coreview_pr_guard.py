@@ -249,6 +249,15 @@ class GuardTests(unittest.TestCase):
 
 
 class SkillGuardTests(unittest.TestCase):
+    def test_step_three_saves_only_successful_nonempty_pr_diff(self):
+        skill = (SKILL_DIR / "SKILL.md").read_text()
+        self.assertRegex(
+            skill,
+            r"Save `gh pr diff <n> --repo <owner>/<name>` to an absolute file in a "
+            r"fresh private temp directory for this run\. On failure or empty output, "
+            r"discard the file and stop\.",
+        )
+
     def test_scope_rechecks_even_without_reviewers_and_scores_saved_diff(self):
         skill = (SKILL_DIR / "SKILL.md").read_text()
         scope = re.search(r"(?ms)^6\. .*?(?=^7\. )", skill)
@@ -258,6 +267,9 @@ class SkillGuardTests(unittest.TestCase):
             scope.group(),
             r"dispatch` with the pinned head and base after the bot wait, "
             r"even if step 5 launched nobody\. Stop on failure\.",
+        )
+        self.assertIn(
+            'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py"', scope.group()
         )
         complexity = (SKILL_DIR / "references" / "complexity.md").read_text()
         self.assertIn('--diff-file "<step-3-saved-diff>"', complexity)
@@ -270,6 +282,11 @@ class SkillGuardTests(unittest.TestCase):
         )
         self.assertIsNotNone(step)
         assert step is not None
+        self.assertIn(
+            "wait for the reply before finishing evidence or carrying status",
+            step.group(),
+        )
+        self.assertIn("in the summary without asking", step.group())
         self.assertRegex(
             step.group(),
             r"overturns a decided item after push and before publishing evidence, "

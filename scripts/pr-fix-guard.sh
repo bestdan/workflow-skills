@@ -127,6 +127,17 @@ cmd_check() {
   esac
 }
 
+fetch_base_commit() (
+  local remote="$1" base="$2" work ref
+  work="$(mktemp -d "${TMPDIR:-/tmp}/pr-fix-guard.XXXXXX")" || return 1
+  ref="refs/co-review/verify/${work##*/}"
+  trap 'git update-ref -d "$ref" >/dev/null 2>&1; rmdir "$work"' EXIT
+  # An unrelated fetch can replace FETCH_HEAD before the comparison.
+  git fetch --no-tags --no-write-fetch-head --refmap= -- "$remote" \
+    "refs/heads/$base:$ref" >/dev/null 2>&1 || return 1
+  git rev-parse --verify "$ref^{commit}" 2>/dev/null
+)
+
 cmd_verify() {
   local pr="" commit="" base="main" remote="origin" repo=""
   while [ $# -gt 0 ]; do
@@ -185,8 +196,7 @@ cmd_verify() {
   # tip, then compare ONLY the files this commit touched (content, not ancestry
   # — see the header). Empty commit (no files) counts as trivially landed.
   local base_commit
-  if ! git fetch -- "$remote" "refs/heads/$base" >/dev/null 2>&1 \
-    || ! base_commit="$(git rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null)"; then
+  if ! base_commit="$(fetch_base_commit "$remote" "$base")"; then
     echo "PRGUARD: verdict=unknown"
     exit 3
   fi
