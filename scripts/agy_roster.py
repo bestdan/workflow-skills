@@ -42,23 +42,15 @@ def roster(executable: str = "agy") -> set[str]:
             if in_roster:
                 break
             continue
+        if heading.startswith("fetching available models...") or re.match(
+            r"(?:debug|error|fatal|info|warn(?:ing)?)(?:\s|$)", heading
+        ):
+            continue
         # The headerless CLI report uses ID first, then the display name.
-        # A malformed tabbed row must not fall through to the legacy formats.
+        # A malformed tabbed row must not fall through to legacy parsing.
         if "\t" in line:
             row = re.fullmatch(r"([a-z0-9][a-z0-9_.:/-]*)\t([^\t]+)", line)
-            if (
-                row
-                and row[2].strip()
-                and row[1]
-                not in {
-                    "debug",
-                    "error",
-                    "fatal",
-                    "info",
-                    "warn",
-                    "warning",
-                }
-            ):
+            if row and row[2].strip():
                 entries.update((row[1], row[2].strip()))
             continue
         # The older table puts the display name before a space-padded ID.

@@ -71,7 +71,8 @@ Default model:	Gemini 4 Neon (XHigh)
     def test_headerless_diagnostics_do_not_form_a_roster(self):
         output = """Fetching available models...
 Error:	sign-in required
-Warning	Roster unavailable
+warning	Roster unavailable
+Error  unavailable
 gemini-4-neon-high	Gemini 4 Neon (High)	unexpected column
 """
         result = subprocess.CompletedProcess(["agy", "models"], 0, output, "")
