@@ -11,9 +11,12 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-pr-guard.py" <phase> --mode <def
 ```
 
 Only exit 0 advances. Report the `PRCHECK:` reason on a block. Default
-mode requires an open PR with an author matching the authenticated GitHub
-login. For a fork PR, its head repository must belong to the PR author. On `bestdan` repositories, the owner and the
-`bestdan-bot` machine user are the same operator. Checkout-based checks
+mode requires an open PR by the authenticated GitHub user. For a fork PR,
+the head repository must belong to that author. The repository owner can
+also review a Dependabot PR when GitHub identifies the author as the
+Dependabot bot and the head repository matches the base repository.
+On `bestdan` repositories, the owner and the `bestdan-bot` machine user
+are the same operator. Checkout-based checks
 require the exact branch and head and a push remote addressing the PR head
 repository. The separate shell preflight uses its `--remote` for the base
 repository. For post mode, require an open PR and

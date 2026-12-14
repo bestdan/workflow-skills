@@ -57,6 +57,7 @@ class GuardTests(unittest.TestCase):
             "headRepository": {"nameWithOwner": "bestdan/demo"},
         }
         self.viewer = "bestdan-bot"
+        self.repo = "bestdan/demo"
         self.defaults = {"bestdan/demo": "trunk", "bestdan-bot/demo": "fork-main"}
         self.queries = []
 
@@ -75,7 +76,7 @@ class GuardTests(unittest.TestCase):
                     {"defaultBranchRef": {"name": name} if name else None}
                 )
             self.assertEqual(
-                command[1:7], ("pr", "view", "23", "--repo", "bestdan/demo", "--json")
+                command[1:7], ("pr", "view", "23", "--repo", self.repo, "--json")
             )
             return json.dumps(self.pr)
 
@@ -87,7 +88,7 @@ class GuardTests(unittest.TestCase):
             "--head",
             self.head,
             "--repo",
-            "bestdan/demo",
+            self.repo,
             "--pr",
             "23",
             "--branch",
@@ -204,6 +205,35 @@ class GuardTests(unittest.TestCase):
         self.pr["author"] = {"login": "bestdan"}
         self.viewer = "bestdan-bot"
         self.run_guard("dispatch")
+
+    def test_dependabot_review_requires_same_repo_and_its_operator(self):
+        self.pr["author"] = {"login": "app/dependabot", "is_bot": True}
+        self.run_guard("dispatch")
+        self.viewer = "bestdan"
+        self.run_guard("publish")
+        self.viewer = "unrelated"
+        self.run_guard("publish", reason="foreign-author")
+        self.viewer = "bestdan-bot"
+        self.pr["headRepository"] = {"nameWithOwner": "bestdan/fork"}
+        self.run_guard("prepare", reason="foreign-head-repo")
+        self.repo = "another/demo"
+        self.pr["headRepository"] = {"nameWithOwner": self.repo}
+        self.run_guard("prepare", reason="foreign-author")
+        self.viewer = "another"
+        self.run_guard("prepare")
+
+    def test_bot_name_alone_does_not_grant_review_access(self):
+        for author in (
+            {"login": "app/dependabot"},
+            {"login": "app/dependabot", "is_bot": False},
+            {"login": "app/dependabot", "is_bot": "true"},
+            {"login": "app/other", "is_bot": True},
+        ):
+            with self.subTest(author=author):
+                self.pr["author"] = author
+                self.run_guard("prepare", reason="unknown-owner")
+        self.pr["author"] = {"login": "dependabot", "is_bot": False}
+        self.run_guard("prepare", reason="foreign-author")
 
     def test_foreign_and_unknown_metadata(self):
         self.pr["author"] = {"login": "somebody-else"}
