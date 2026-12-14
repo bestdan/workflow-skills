@@ -44,9 +44,14 @@ Three modes, all read-only:
   `revert`, `undo`, `roll back`, `follow-up to` or `regression from` before
   `#N`, or any `#N` in a `revert:` PR. A revert made with GitHub's Revert button needs retitling as
   `revert: ...` to be counted. A fix PR that cites `#N` without such a word
-  ("same approach as #N") is listed as a mention and not counted. Whether a
-  later commit was a substantive owner change is the owner's call: the
-  report lists, it does not judge.
+  ("same approach as #N") is listed as a mention and not counted. A
+  would-land PR is `clean` when nothing was pushed after the judged head,
+  apart from commits a co-review round made to apply its findings (backfill's
+  rule), and no follow-up cites it. Otherwise it is `owner-call`, listed with
+  each later commit and follow-up, including when the judged head is not among
+  the PR's commits, and counts only once the owner rules them harmless. A PR
+  whose commits cannot be read is `unknown`. Only `clean` PRs reach the
+  would-land count, since graduation needs 30 clean would-land PRs.
   With `--policy <file>`, each shadowed PR is re-tiered by merge-tier.py under
   that candidate policy (with AGENT_LAND on) instead of trusting the posted
   verdict. It counts as would-land when the candidate tiers it `auto` and the
@@ -82,7 +87,8 @@ Usage:
     [--rule-suites <file>]
 
 Ends with one summary line: `AUDIT: review merged=N lacking=M owner=O
-bypass=B ungated=U unknown=K`, `AUDIT: shadow shadowed=S would-land=W/30`,
+bypass=B ungated=U unknown=K`, `AUDIT: shadow shadowed=S clean=C
+owner-call=O unknown=K would-land=C/30`,
 `AUDIT: landed landed=L followed-up=F unlabeled=U unknown=K`, or
 `AUDIT: backfill clean=C owner-call=O unknown=K would-land=C/30`.
 Exit 0 for any finding, 1 when the merged-PR list cannot be read, 2 for a
@@ -528,35 +534,45 @@ def shadow(repo, prs, policy_text):
         if would:
             landing.append((p, judged, why))
 
+    counts = {"clean": 0, "owner-call": 0, "unknown": 0}
     for p, judged, why in landing:
-        print(f"#{p['number']} would-land ({why}) — {p.get('title', '')}")
+        notes, unknown = [], False
         try:
             later = later_commits(read_commits(repo, p["number"]), judged)
         except ReadError as exc:
-            print(f"    commits: unknown ({exc})")
+            notes.append(f"commits: unknown ({exc})")
+            unknown = True
         else:
             if later is None:
-                print(
-                    f"    commits: the judged head {judged or '(none)'} is not among the PR's commits"
+                notes.append(
+                    f"commits: the judged head {judged or '(none)'} is not among the PR's commits"
                 )
             for c in later or []:
+                message = (c.get("commit") or {}).get("message") or ""
+                if CO_REVIEW_FIX_RE.search(message):
+                    continue
                 who = (c.get("author") or {}).get("login") or (
                     c.get("commit") or {}
                 ).get("author", {}).get("name", "?")
-                headline = ((c.get("commit") or {}).get("message") or "").splitlines()[
-                    :1
-                ]
-                print(
-                    f"    later commit {c['sha'][:7]} by {who}: {headline[0] if headline else ''}"
+                headline = message.splitlines()[:1]
+                notes.append(
+                    f"later commit {c['sha'][:7]} by {who}: {headline[0] if headline else ''}"
                 )
         fixes, mentions = follow_ups(p, prs, repo)
-        for q in fixes:
-            print(
-                f"    follow-up #{q['number']} merged {q['mergedAt'][:10]}: {q.get('title', '')}"
-            )
-        for q in mentions:
-            print(f"    {mention_line(q)}")
-    print(f"AUDIT: shadow shadowed={shadowed} would-land={len(landing)}/{GRADUATION}")
+        notes += [
+            f"follow-up #{q['number']} merged {q['mergedAt'][:10]}: {q.get('title', '')}"
+            for q in fixes
+        ]
+        kind = "unknown" if unknown else "owner-call" if notes else "clean"
+        counts[kind] += 1
+        print(f"#{p['number']} would-land, {kind} ({why}) — {p.get('title', '')}")
+        for note in notes + [mention_line(q) for q in mentions]:
+            print(f"    {note}")
+    print(
+        f"AUDIT: shadow shadowed={shadowed} clean={counts['clean']} "
+        f"owner-call={counts['owner-call']} unknown={counts['unknown']} "
+        f"would-land={counts['clean']}/{GRADUATION}"
+    )
 
 
 # --- landed -----------------------------------------------------------------

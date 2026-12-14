@@ -367,12 +367,15 @@ class ShadowTests(Base):
         code, lines = self.run_audit("--mode", "shadow")
         self.assertEqual(code, 0)
         text = "\n".join(lines)
-        self.assertIn("#10 would-land", text)
+        self.assertIn("#10 would-land, owner-call", text)
         self.assertIn(f"later commit {sha(12)[:7]} by owner: tweak the wording", text)
         self.assertIn("follow-up #11", text)
         self.assertNotIn("follow-up #13", text)  # past 7 days
         self.assertNotIn("follow-up #14", text)  # cites #100, not #10
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=1/30")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=1 unknown=0 would-land=0/30",
+        )
 
     def test_only_a_citation_that_links_the_pr_is_a_follow_up(self):
         landed = pr(10, "2026-11-02T10:00:00Z")
@@ -407,13 +410,60 @@ class ShadowTests(Base):
                 self.assertEqual("    follow-up #11" in text, want == "fix", text)
                 self.assertEqual("    mention #11" in text, want == "mention", text)
 
-    def test_a_judged_head_missing_from_the_commits_is_said_and_still_counted(self):
+    def test_a_judged_head_missing_from_the_commits_is_said_and_is_an_owner_call(self):
         self.fake.prs = [pr(40, "2026-11-02T10:00:00Z")]
         self.fake.comments = {40: [lander_comment("yes", "b" * 40, ["checks green"])]}
         self.fake.commits = {40: [{"sha": sha(40), "commit": {"message": "x"}}]}
         _, lines = self.run_audit("--mode", "shadow")
         self.assertTrue(any("is not among the PR's commits" in line for line in lines))
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=1/30")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=1 unknown=0 would-land=0/30",
+        )
+
+    def test_a_later_co_review_fix_commit_leaves_the_pr_clean(self):
+        self.fake.prs = [pr(41, "2026-11-02T10:00:00Z")]
+        self.fake.comments = {41: [lander_comment("yes", sha(41), ["checks green"])]}
+        self.fake.commits = {
+            41: [
+                {"sha": sha(41), "commit": {"message": "feat: x"}},
+                {
+                    "sha": sha(42),
+                    "author": {"login": "agent"},
+                    "commit": {"message": "Apply co-review fixes"},
+                },
+            ]
+        }
+        _, lines = self.run_audit("--mode", "shadow")
+        self.assertIn("#41 would-land, clean", "\n".join(lines))
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=1 owner-call=0 unknown=0 would-land=1/30",
+        )
+
+    def test_unreadable_commits_are_unknown_and_not_counted(self):
+        self.fake.prs = [pr(45, "2026-11-02T10:00:00Z")]
+        self.fake.comments = {45: [lander_comment("yes", sha(45), ["checks green"])]}
+        self.fake.fail = {"pulls/45/commits"}
+        _, lines = self.run_audit("--mode", "shadow")
+        self.assertTrue(any("commits: unknown" in line for line in lines))
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=0 unknown=1 would-land=0/30",
+        )
+
+    def test_a_follow_up_alone_makes_an_owner_call(self):
+        self.fake.prs = [
+            pr(43, "2026-11-02T10:00:00Z"),
+            pr(44, "2026-11-03T10:00:00Z", title="fix(scripts): a", body="Fixes #43."),
+        ]
+        self.fake.comments = {43: [lander_comment("yes", sha(43), ["checks green"])]}
+        self.fake.commits = {43: [{"sha": sha(43), "commit": {"message": "feat: x"}}]}
+        _, lines = self.run_audit("--mode", "shadow")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=1 unknown=0 would-land=0/30",
+        )
 
     def test_hold_verdict_is_not_counted_and_unshadowed_prs_are_skipped(self):
         self.fake.prs = [pr(20, "2026-11-02T10:00:00Z"), pr(21, "2026-11-02T11:00:00Z")]
@@ -425,7 +475,10 @@ class ShadowTests(Base):
             ]
         }
         code, lines = self.run_audit("--mode", "shadow")
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=0 unknown=0 would-land=0/30",
+        )
 
     def test_posted_holds_that_shadow_assumes_away_or_ci_has_since_settled(self):
         off = "tier human: AGENT_LAND=off: agent landing is switched off"
@@ -482,7 +535,8 @@ class ShadowTests(Base):
                 self.fake.statuses = {sha(60): statuses}
                 _, lines = self.run_audit("--mode", "shadow")
                 self.assertEqual(
-                    lines[-1], f"AUDIT: shadow shadowed=1 would-land={want}/30"
+                    lines[-1],
+                    f"AUDIT: shadow shadowed=1 clean={want} owner-call=0 unknown=0 would-land={want}/30",
                 )
 
     def test_a_yes_verdict_is_held_by_a_check_that_failed_after_it(self):
@@ -492,7 +546,10 @@ class ShadowTests(Base):
             sha(61): [{"name": "late", "status": "completed", "conclusion": "failure"}]
         }
         _, lines = self.run_audit("--mode", "shadow")
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=0 unknown=0 would-land=0/30",
+        )
 
     def test_unreadable_checks_on_a_pending_hold_are_unknown(self):
         self.fake.prs = [pr(60, "2026-11-02T10:00:00Z")]
@@ -502,7 +559,10 @@ class ShadowTests(Base):
         self.fake.fail = {"check-runs"}
         _, lines = self.run_audit("--mode", "shadow")
         self.assertIn("#60 unknown  cannot re-read checks:", lines[0])
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=0 unknown=0 would-land=0/30",
+        )
 
     def _sized_pr(self):
         self.fake.prs = [pr(30, "2026-11-02T10:00:00Z")]
@@ -536,14 +596,23 @@ class ShadowTests(Base):
     def test_350_line_pr_counts_under_a_400_cap_policy(self):
         self._sized_pr()
         _, lines = self.run_with_policy(POLICY_400)
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=1/30")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=1 owner-call=0 unknown=0 would-land=1/30",
+        )
 
     def test_350_line_pr_does_not_count_under_the_default_300(self):
         self._sized_pr()
         _, lines = self.run_audit("--mode", "shadow")
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=0 unknown=0 would-land=0/30",
+        )
         _, lines = self.run_with_policy(POLICY_300)
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=0 unknown=0 would-land=0/30",
+        )
 
     def test_policy_does_not_override_a_non_tier_hold(self):
         self._sized_pr()
@@ -558,7 +627,10 @@ class ShadowTests(Base):
             )
         ]
         _, lines = self.run_with_policy(POLICY_400)
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=0 unknown=0 would-land=0/30",
+        )
 
     def test_policy_does_not_override_a_late_failing_check(self):
         self._sized_pr()
@@ -566,15 +638,21 @@ class ShadowTests(Base):
             sha(30): [{"name": "late", "status": "completed", "conclusion": "failure"}]
         }
         _, lines = self.run_with_policy(POLICY_400)
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=0 unknown=0 would-land=0/30",
+        )
 
     def test_a_hold_only_for_being_a_draft_counts(self):
         self.fake.prs = [pr(60, "2026-11-02T10:00:00Z")]
         self.fake.comments = {60: [lander_comment("no", sha(60), ["PR is a draft"])]}
         self.fake.commits = {60: [{"sha": sha(60), "commit": {"message": "x"}}]}
         _, lines = self.run_audit("--mode", "shadow")
-        self.assertIn("#60 would-land (held only as a draft)", "\n".join(lines))
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=1/30")
+        self.assertIn("#60 would-land, clean (held only as a draft)", "\n".join(lines))
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=1 owner-call=0 unknown=0 would-land=1/30",
+        )
 
     def test_a_draft_hold_beside_another_hold_does_not_count(self):
         self.fake.prs = [pr(61, "2026-11-02T10:00:00Z")]
@@ -588,7 +666,10 @@ class ShadowTests(Base):
             ]
         }
         _, lines = self.run_audit("--mode", "shadow")
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=0/30")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=0 owner-call=0 unknown=0 would-land=0/30",
+        )
 
     def test_a_draft_hold_is_ignored_under_a_policy(self):
         self._sized_pr()
@@ -603,7 +684,10 @@ class ShadowTests(Base):
             )
         ]
         _, lines = self.run_with_policy(POLICY_400)
-        self.assertEqual(lines[-1], "AUDIT: shadow shadowed=1 would-land=1/30")
+        self.assertEqual(
+            lines[-1],
+            "AUDIT: shadow shadowed=1 clean=1 owner-call=0 unknown=0 would-land=1/30",
+        )
 
 
 LANDED_MESSAGE = (
