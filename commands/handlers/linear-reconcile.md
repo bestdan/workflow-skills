@@ -14,7 +14,7 @@ nothing else:
 
 | # | Detected drift                                                               | Correction         |
 | - | ---------------------------------------------------------------------------- | ------------------ |
-| 1 | linked PR **merged**, issue still in a **started**-type state                | → Done             |
+| 1 | sweep reports **merged** for a **started**-type issue                        | → Done             |
 | 2 | **open** PR, issue in a **non-started** column (Backlog/Todo)                | → In Review        |
 | 3 | linked PR **closed, unmerged**, issue still in a **started**-type state      | → Backlog (demote) |
 | 4 | `auto-claimed` + **started**-type, no resolvable PR/branch, idle > threshold | → Backlog (demote) |
@@ -174,12 +174,9 @@ per scope.
 
 This row reuses the **same started-type scan and PR resolution** row 1
 already runs via `linear-sweep-complete.md` above — it is not a second
-query. That file's "Check merge state" step classifies every in-flight issue
-it resolves into exactly one bucket per its precedence rule (a `MERGED` PR
-wins regardless of any other PR on the issue; failing that, any `OPEN` PR
-wins — the issue is still legitimately in flight; only when **every**
-resolved PR is `CLOSED` with `mergedAt == null` does the issue land in
-**`left: closed unmerged`**). Row 3 acts on exactly that bucket:
+query. Use the buckets from that file's "Check merge state" step.
+Row 3 acts only on **`left: closed unmerged`**, where every resolved PR
+closed without merging.
 
 1. **Take row 1's `left: closed unmerged` set as the candidate list** — no
    extra `gh pr view` or `get_issue` call. Each candidate already carries its

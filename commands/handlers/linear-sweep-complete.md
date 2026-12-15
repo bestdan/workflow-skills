@@ -238,9 +238,11 @@ contract the report and steps 5–6 depend on.
    issue's `links` attachment (authoritative: a structural link `/do-tasks` and
    `/deliver-task` write at PR-open time), then `gh pr list --search
    "<IDENTIFIER> in:title"`, then `gh pr list --head "<branchName>"`. A source
-   can yield several PRs and all of them are kept: an issue can accumulate a
-   stale closed-unmerged PR _and_ a newer merged one, and taking the first hit
-   could mask the merged one.
+   can yield several PRs. Keep every hit so an open PR blocks completion even
+   after another PR merges.
+
+   For work planned across multiple PRs, use one Linear sub-issue per PR and
+   link each PR to its sub-issue so the sweep can complete them independently.
 
 2. **The title search is post-filtered on a whole-token match** —
    `identifier_in_title()`, the identifier bounded by a non-alphanumeric
@@ -374,12 +376,8 @@ from upstream:
   > a colon.
   >
   > That is a false **positive**, not the false negative a dropped filter
-  > sounds like. Those ~30 unrelated PRs flow into step 4, which completes the
-  > issue if **any** resolved PR is `MERGED` — and across an arbitrary page,
-  > one always is. The failure mode is therefore the one this whole command
-  > exists to prevent, and the one `/find-false-closures` has to clean up
-  > after. Build the `<owner>:<branch>` value explicitly; never interpolate a
-  > branch name alone.
+  > sounds like. Those unrelated PRs can block completion or falsely qualify
+  > an issue for it. Build the `<owner>:<branch>` value explicitly.
 
 Both accept `fields` to trim the response; omitting `body` drops the largest
 per-result payload, and this flow never reads PR body text.
@@ -414,8 +412,8 @@ but never that it merged. (`number` and `url` come back on each row, so step
 
 | `state`           | meaning                                                    | outcome                                  |
 | ----------------- | ---------------------------------------------------------- | ---------------------------------------- |
-| `merged`          | **any** PR of this issue merged, whatever the others say   | step-5 candidate → step 6 completes it   |
-| `open`            | none merged, **any** PR open                               | leave untouched, `left: open`            |
+| `open`            | **any** resolved PR is open                                | leave untouched, `left: open`            |
+| `merged`          | at least one resolved PR merged and none are open          | step-5 candidate → step 6 completes it   |
 | `unresolved`      | a probe failed, or a resolved PR's state could not be read | leave untouched, `left: unresolved`      |
 | `closed_unmerged` | **every** resolved PR read cleanly and is closed unmerged  | leave untouched, `left: closed unmerged` |
 | `no_pr`           | every probe succeeded and found nothing                    | `skipped: no PR found` — not an error    |
@@ -460,6 +458,10 @@ it is serialized without `omitempty`, so an unmerged PR carries `merged: false`
 rather than omitting it. **`merged_at` is not**: it is omitted entirely when the
 PR has not merged, so a missing `merged_at` is a _merge state read
 successfully_, not an unread. Only a failed or unanswered call is an unread.
+
+Apply the same precedence table to every PR from the resolving source. On
+MCP, any `state: "open"` makes the issue `left: open`, even alongside
+`merged: true` on another PR.
 
 **`gh api` REST is not a fallback for this read.** A repo-scoped REST call was
 refused in every measured routine, in each of which the repo was a cloned

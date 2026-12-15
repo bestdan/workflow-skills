@@ -59,8 +59,8 @@ Output (stdout): a JSON array, one row per input issue, in input order:
 
 `state` is one of:
 
-  merged           -- some PR of this issue merged; a completion candidate
-  open             -- no merged PR, but some PR is open
+  open             -- at least one resolved PR is open
+  merged           -- at least one resolved PR merged and none are open
   unresolved       -- a probe or a merge-state read failed, or a resolved PR's
                       state could not be read. Fail-closed: never completed,
                       never demoted.
@@ -398,8 +398,8 @@ def read_merge_state(pr):
 def classify(prs):
     """The issue's state, by merge-state precedence, checked in order.
 
-    1. Any PR MERGED  -> "merged": a completion candidate, whatever the others say.
-    2. Else any OPEN   -> "open": /reconcile-tasks row 2's concern, not this flow's.
+    1. Any PR OPEN     -> "open": leave the issue in flight.
+    2. Else any MERGED -> "merged": a completion candidate.
     3. Else any unread -> "unresolved". An unread PR does NOT fall through to
        closed_unmerged: a missing read is not a confirmed closed-unmerged read,
        and row 3 demotes only closed_unmerged, so this keeps the demote path
@@ -412,10 +412,10 @@ def classify(prs):
     if not prs:
         return "no_pr"
     states = [pr.get("state") for pr in prs]
-    if any(s == MERGED for s in states):
-        return "merged"
     if any(s == OPEN for s in states):
         return "open"
+    if any(s == MERGED for s in states):
+        return "merged"
     if any(s is None for s in states):
         return "unresolved"
     return "closed_unmerged"

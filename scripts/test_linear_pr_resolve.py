@@ -116,13 +116,19 @@ class TestClassifyPrecedence(SeamTestCase):
     def test_no_prs_is_no_pr(self):
         self.assertEqual(resolve.classify([]), "no_pr")
 
-    def test_merged_wins_over_everything(self):
+    def test_open_wins_over_merged_in_either_order(self):
         prs = [
             {"state": "CLOSED"},
             {"state": None},
             {"state": "OPEN"},
             {"state": "MERGED"},
         ]
+        for ordered_prs in (prs, prs[::-1]):
+            with self.subTest(prs=ordered_prs):
+                self.assertEqual(resolve.classify(ordered_prs), "open")
+
+    def test_merged_wins_over_closed_and_unread_when_none_are_open(self):
+        prs = [{"state": "CLOSED"}, {"state": None}, {"state": "MERGED"}]
         self.assertEqual(resolve.classify(prs), "merged")
 
     def test_open_wins_over_unread_and_closed(self):
@@ -144,6 +150,34 @@ class TestClassifyPrecedence(SeamTestCase):
 
 
 class TestAttachmentSource(SeamTestCase):
+    def test_a_merge_among_eight_linked_prs_leaves_the_issue_open(self):
+        states = ("MERGED", "CLOSED", "CLOSED", "OPEN", "OPEN", "OPEN", "OPEN", "OPEN")
+        prs = [
+            {
+                "number": number,
+                "url": f"https://github.com/bestdan/finplan/pull/{number}",
+                "state": state,
+                "mergedAt": "2026-09-01T00:00:00Z" if state == "MERGED" else None,
+            }
+            for number, state in enumerate(states, start=12)
+        ]
+        urls = [pr["url"] for pr in prs]
+        gh = self.stub(*(ok(pr) for pr in prs))
+        row = self.row(
+            {
+                "id": "u1",
+                "identifier": "PRE-73",
+                "attachments": [{"url": url} for url in urls],
+                "branchName": "task/PRE-73",
+            }
+        )
+        self.assertEqual(row["resolved_via"], "attachment")
+        self.assertEqual(row["state"], "open")
+        self.assertEqual(row["prs"], prs)
+        self.assertEqual(
+            [call[:3] for call in gh.calls], [["pr", "view", url] for url in urls]
+        )
+
     def test_a_links_attachment_resolves_with_no_probe(self):
         """Source 1 is authoritative and needs no repo -- the url carries one."""
         gh = self.stub(
