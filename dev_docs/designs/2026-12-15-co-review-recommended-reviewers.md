@@ -22,7 +22,7 @@ score.
   reviewers). A recommendation therefore lands in a per-machine, per-repo file
   the owner already edits.
 - **The stats script holds the arithmetic.** `scripts/co-review-stats.py`
-  computes every column, including `score`, and is the ledger's only reader. It
+  computes every column, including `score`, and is the only script that reports on the ledger. It
   already filters by `--repo` and `--since`, splits rows by `name@model`, and
   folds known aliases through `scripts/co-review-names.py`.
 - **Acting on the table is a human decision**, and the command says so: it
@@ -51,16 +51,21 @@ score.
 `co-review-stats.py --recommend [--repo <owner/name>] [--since <date>]` prints
 three parts to stdout:
 
-1. **A paste-ready block** holding only names and a provenance line:
+1. **A paste-ready block** holding only names, any existing `model:` keys, and
+   a provenance line:
 
    ```yaml
    # proposed by co-review-stats --recommend on <date>; applied by hand
    local_reviewers:
      - agy
      - codex
+     - { name: copilot, model: <m> }
    ```
 
-   Reasons and figures stay out of the block. The file is read by
+   An entry that carries a `model:` key in the current roster keeps it, in the
+   object form, so pasting the block never changes which model a reviewer
+   runs; the diff in part 2 flags any change to that key. A model name is
+   config, not a score. Reasons and figures stay out of the block. The file is read by
    `co-review-args.py`, and an agent in a review session can open it; a block
    that carried scores in comments would put the ledger in the review path,
    which the firewall forbids.
@@ -84,9 +89,14 @@ in a prompt. Per reviewer, on the model it runs today:
 | Class    | When                                                                                                                                    |
 | -------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `keep`   | enough dispatches, a paired `Δ claude` cohort of at least the minimum size, and `score` above zero at **every** point of the grid below |
-| `drop`   | enough dispatches and `score` below zero at every grid point                                                                            |
-| `trial`  | too few dispatches or too small a paired cohort, or a `score` whose sign changes across the grid                                        |
+| `drop`   | enough dispatches, a paired `Δ claude` cohort of at least the minimum size, and `score` below zero at every grid point                  |
+| `trial`  | every other built-in roster entry: too few dispatches, too small a paired cohort, a `score` that is zero or changes sign, or no `score` |
 | `absent` | not built-in, or not a roster entry (bots, `claude`), or a name the alias table cannot place; listed, never recommended                 |
+
+`absent` is checked first, then `keep` and `drop`, which are mutually
+exclusive; `trial` is the catch-all. "Enough dispatches" is a `--recommend`
+threshold of its own, never below `--min-runs` (default 10), since
+`co-review-stats.py` leaves `score` undefined under that count.
 
 **The grid** is `--wrong-weight` and `--wait-cost` each at half, one and twice
 their defaults. A point score is fragile on close rows, and both rates are
@@ -115,13 +125,14 @@ recommender: it changes the existing table too.
 
 ## Not in this design: exploration
 
-A reviewer marked `drop` stops getting runs, so the recommender can never
-change its mind about it, and a new model stuck in `trial` gets no runs unless
-someone puts it on the roster. The fix is for co-review to run a `trial`
-reviewer on a sample of reviews, or to rotate one probation slot. That changes
-how co-review picks reviewers, not what the stats report, so it gets its own
-design. Until then, `--recommend` marks a `drop` older than the window as
-_stale_ and suggests putting it back on as a trial.
+A reviewer marked `drop` stops getting runs. Once its rows age out of the
+default window it has too few dispatches and is classed `trial`, so the
+recommender does suggest it again. But a `trial` reviewer, like a new model,
+gets no runs unless someone puts it on the roster, so it never gathers the
+runs that would settle it. The fix is for co-review to run a `trial` reviewer
+on a sample of reviews, or to rotate one probation slot. That changes how
+co-review picks reviewers, not what the stats report, so it gets its own
+design.
 
 ## Decisions
 
