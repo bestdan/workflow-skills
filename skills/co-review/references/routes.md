@@ -34,7 +34,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-route.py" select --args "<args>
 It walks the candidates in order through the resolver and owns the config
 override, `--reviewer-model` approval, the [reviewer policy](../reviewers/codex.md)
 and fall-through; its header is the full contract. Exit 0: dispatch each
-`selected` `model` on its `provider_instance` when supplied, record each
+`selected` `model` with its `options` on its `provider_instance` when supplied, record each
 `skipped` status and detail, and detect `cli` reviewers over the CLI route.
 Exit 3: take the one `next` action and call again with the new fact.
 
@@ -71,6 +71,7 @@ Record the route name, requested model, and the model that returned the review.
 Use the completed child's execution metadata when available. On a skip record
 the status and detail and leave the actual model null. Show substitutions on
 the reviewer line, for example `codex: t3, gpt-6.1-terra requested, gpt-6.2-sol ran`.
+A result with `pin_equivalent` ran the pin itself under the host's ID: no substitution.
 See [the run record](recording.md).
 
 Only returned reviews count toward the two-reviewer minimum.

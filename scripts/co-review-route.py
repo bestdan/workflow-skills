@@ -24,7 +24,8 @@ dispatch, and `skipped` the terminal misses with their status and detail.
 A launcher rejection with model_unavailable is a fact for the next call:
 --rejected REVIEWER=MODEL with the launcher's choices as --capabilities
 REVIEWER=, plus --provider-instance REVIEWER=ID naming the instance that
-rejected it. A rejected pin retries once with an approved served replacement;
+rejected it. MODEL may be the pin or, on t3, the host ID a leveled pin
+resolved to. A rejected pin retries once with an approved served replacement;
 a rejected retry, or a rejection with none, is skipped.
 For other pre-start launcher rejections, --failed REVIEWER=STATUS skips the
 reviewer with that status before model resolution.
@@ -40,7 +41,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from agent_host import Provider, resolve_model
-from agent_host_t3 import matching_providers
+from agent_host_t3 import matching_providers, pin_equivalent
 
 # Reviewer -> the T3 driverKind that runs it. A reviewer with no entry has no
 # T3 route unless --provider-instance names one.
@@ -53,9 +54,18 @@ class InputError(Exception):
     pass
 
 
+_STDIN: list[str] = []
+
+
 def load_json(path: str, what: str) -> Any:
     try:
-        text = sys.stdin.read() if path == "-" else Path(path).read_text()
+        if path == "-":
+            # Several readers may name stdin; it can be consumed only once.
+            if not _STDIN:
+                _STDIN.append(sys.stdin.read())
+            text = _STDIN[0]
+        else:
+            text = Path(path).read_text()
         return json.loads(text)
     except (OSError, ValueError) as exc:
         raise InputError(f"{what}: cannot read {path}: {exc}") from exc
@@ -72,6 +82,33 @@ def read_providers(
         return matching_providers(data, T3_DRIVERS.get(reviewer), instance)
     provider = Provider.from_snapshot(data)
     return [provider] if instance is None or provider.instance == instance else []
+
+
+def pin_names(
+    route: str,
+    reviewer: str,
+    requested: str,
+    listings: tuple[Optional[str], ...],
+    instance: Optional[str],
+) -> set[str]:
+    """The names a launcher could have rejected for `requested`.
+
+    A pin-equivalent selection dispatches the host ID, so a rejection naming
+    that ID is a rejection of the pin itself and earns the one retry.
+    """
+    names = {requested}
+    if route == "t3":
+        for path in listings:
+            if path:
+                equivalent = pin_equivalent(
+                    load_json(path, "capabilities"),
+                    T3_DRIVERS.get(reviewer),
+                    instance,
+                    requested,
+                )
+                if equivalent is not None:
+                    names.add(equivalent[0])
+    return names
 
 
 def resolve_one(
@@ -105,14 +142,28 @@ def resolve_one(
     else:
         providers = None
         listing: list[Provider] = []
+        target, options = requested, None
         if capabilities:
             providers = read_providers(capabilities, route, reviewer, provider_instance)
             if catalog:
                 listing = read_providers(catalog, route, reviewer, provider_instance)
+            if route == "t3":
+                # A served equivalent is the pin itself, so it wins over a
+                # standing replacement approval, as a served pin does.
+                equivalent = pin_equivalent(
+                    load_json(capabilities, "capabilities"),
+                    T3_DRIVERS.get(reviewer),
+                    provider_instance,
+                    requested,
+                )
+                if equivalent is not None:
+                    target, options, owner = equivalent
+                    # Dispatch on the account that offered this level.
+                    providers = [p for p in providers if p.instance == owner]
         elif not no_catalog or route == "t3":
             raise InputError(f"--capabilities is required for the {route} route")
         result = resolve_model(
-            requested,
+            target,
             providers,
             approved=approve,
             searched=searched,
@@ -120,6 +171,12 @@ def resolve_one(
             pin_rejected=pin_rejected,
             excluded=("gpt-5.6-sol",) if reviewer == "codex" else (),
         )
+        if options is not None:
+            # The host's ID and options for the pin itself, not a replacement:
+            # the label and thinking level both matched the catalog.
+            result["requested_model"] = requested
+            if result.get("status") == "ok":
+                result.update(options=options, pin_equivalent=True)
     result.update(route=route, reviewer=reviewer)
     return result
 
@@ -231,7 +288,13 @@ def select(args: argparse.Namespace) -> int:
             )
         requested = entry.get("model") or pins[name]
         refused = rejected.get(name)
-        if refused is not None and refused != requested:
+        if refused is not None and refused not in pin_names(
+            args.route,
+            name,
+            requested,
+            (caps.get(name, caps_default), catalogs.get(name, catalog_default)),
+            instances.get(name),
+        ):
             out["skipped"].append(
                 {
                     "reviewer": name,

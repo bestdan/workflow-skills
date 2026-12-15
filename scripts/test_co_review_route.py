@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, Dict, Optional
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location(
@@ -45,6 +46,21 @@ ANTIGRAVITY_DISABLED = {
     "canRunChildTask": False,
     "constraints": ["Provider instance is disabled."],
 }
+
+
+def agy_hydrogen(levels: list, **extra: Any) -> Dict[str, Any]:
+    """A runnable Antigravity row listing Gemini 4 Hydrogen with `levels`."""
+    model_id = extra.pop("id", "gemini-4-hydrogen")
+    row = codex([], driverKind="antigravity", providerInstanceId="antigravity")
+    row["models"] = [
+        {
+            "id": model_id,
+            "label": "Gemini 4 Hydrogen",
+            "options": [{"id": "thought_level", "values": levels}],
+        }
+    ]
+    row.update(extra)
+    return row
 
 
 def run(argv: list, caps: Optional[dict] = None) -> tuple:
@@ -259,6 +275,95 @@ class HostResolutionTests(unittest.TestCase):
             (code, approved["status"], approved["requested_model"], approved["model"]),
             (0, "replaced", pin, model),
         )
+
+    def test_agy_pin_matches_the_host_label_and_thinking_level(self) -> None:
+        provider = dict(
+            ANTIGRAVITY_DISABLED,
+            canRunChildTask=True,
+            constraints=[],
+            models=[
+                {
+                    "id": "gemini-4-hydrogen",
+                    "label": "Gemini 4 Hydrogen",
+                    "options": [
+                        {"id": "thought_level", "values": ["low", "high", "xhigh"]}
+                    ],
+                }
+            ],
+        )
+        pin = "Gemini 4 Hydrogen (High)"
+        code, r = resolve({"providers": [provider]}, reviewer="agy", pin=pin)
+        self.assertEqual(
+            (
+                code,
+                r["status"],
+                r["requested_model"],
+                r["model"],
+                r["options"],
+                r["pin_equivalent"],
+            ),
+            (
+                0,
+                "ok",
+                pin,
+                "gemini-4-hydrogen",
+                [{"id": "thought_level", "value": "high"}],
+                True,
+            ),
+        )
+        # A level the host does not offer is not the pin.
+        code, r = resolve(
+            {"providers": [provider]}, reviewer="agy", pin="Gemini 4 Hydrogen (Max)"
+        )
+        self.assertEqual((code, r["status"]), (3, "model_unavailable"))
+        # A standing replacement approval does not displace a served pin.
+        code, r = resolve(
+            {"providers": [provider]},
+            "--approve",
+            "gemini-4-helium",
+            reviewer="agy",
+            pin=pin,
+        )
+        self.assertEqual((code, r["status"], r["pin_equivalent"]), (0, "ok", True))
+
+    def test_agy_pin_level_matches_in_any_case_and_keeps_the_hosts_spelling(
+        self,
+    ) -> None:
+        provider = agy_hydrogen(["Low", "High"])
+        code, r = resolve(
+            {"providers": [provider]}, reviewer="agy", pin="Gemini 4 Hydrogen (High)"
+        )
+        self.assertEqual(
+            (code, r["options"]), (0, [{"id": "thought_level", "value": "High"}])
+        )
+
+    def test_agy_pin_binds_to_the_account_that_offers_the_level(self) -> None:
+        disabled = agy_hydrogen(
+            ["high"],
+            id="gemini-4-hydrogen-preview",
+            providerInstanceId="old",
+            canRunChildTask=False,
+        )
+        low_only = agy_hydrogen(["low"], providerInstanceId="first")
+        high = agy_hydrogen(["low", "high"], providerInstanceId="second")
+        caps = {"providers": [disabled, low_only, high]}
+        code, r = resolve(caps, reviewer="agy", pin="Gemini 4 Hydrogen (High)")
+        self.assertEqual(
+            (code, r["status"], r["model"], r["provider_instance"]),
+            (0, "ok", "gemini-4-hydrogen", "second"),
+        )
+
+    def test_capabilities_from_stdin_are_read_once(self) -> None:
+        caps = {"providers": [agy_hydrogen(["high"])]}
+        argv = ["resolve", "--route", "t3", "--reviewer", "agy"]
+        argv += ["--pin", "Gemini 4 Hydrogen (High)", "--capabilities", "-"]
+        cr._STDIN.clear()
+        try:
+            with mock.patch("sys.stdin", io.StringIO(json.dumps(caps))):
+                code, r = run(argv)
+        finally:
+            cr._STDIN.clear()
+        self.assertEqual((code, r["model"]), (0, "gemini-4-hydrogen"))
 
     def test_host_managed_grok_is_skipped_before_review_input_is_sent(self) -> None:
         args = [
@@ -549,6 +654,9 @@ def cheap(**models: str) -> Dict[str, Any]:
     }
 
 
+AGY_ONLY = {"name": "agy", "kind": "builtin"}
+
+
 class SelectTests(unittest.TestCase):
     def select(
         self,
@@ -729,6 +837,28 @@ class SelectTests(unittest.TestCase):
             [("codex", "provider_unavailable")],
         )
         self.assertEqual([s["reviewer"] for s in r["selected"]], ["agy"])
+
+    def test_rejected_pin_equivalent_retries_once(self) -> None:
+        hydrogen = {
+            "id": "gemini-4-hydrogen",
+            "label": "Gemini 4 Hydrogen",
+            "options": [{"id": "thought_level", "values": ["low", "high"]}],
+        }
+        provider = agy(["gemini-4-helium"])
+        provider["models"].insert(0, hydrogen)
+        caps = {"providers": [provider]}
+        code, r = self.select(dict(cheap(), reviewers=[AGY_ONLY]), caps)
+        self.assertEqual(
+            (code, r["selected"][0]["model"], r["selected"][0]["pin_equivalent"]),
+            (0, "gemini-4-hydrogen", True),
+        )
+        # The launcher names the host ID it was given: still the pin's one retry.
+        args = dict(cheap(agy="gemini-4-helium"), reviewers=[AGY_ONLY])
+        code, r = self.select(args, caps, "--rejected", "agy=gemini-4-hydrogen")
+        self.assertEqual(
+            (code, r["selected"][0]["status"], r["selected"][0]["model"]),
+            (0, "replaced", "gemini-4-helium"),
+        )
 
     def test_rejected_retry_falls_through(self) -> None:
         caps = {"providers": [codex([PIN, REPLACEMENT]), agy([AGY_PIN])]}
