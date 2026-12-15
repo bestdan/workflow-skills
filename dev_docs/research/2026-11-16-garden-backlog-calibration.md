@@ -11,9 +11,12 @@ feeds:
 Do `/garden-backlog`'s dry-run verdicts on one real Jira epic match what the
 owner would decide, and where does the procedure break when run end to end?
 This is the record for [#1522](https://github.com/bestdan/workflow-skills/issues/1522).
-**The owner's marks are not in yet.** The agreement counts that #1522's
-acceptance criteria need cannot be computed until they are, so this record
-does not say whether calibration passed.
+**Importance is now marked by the PM; the other dimensions are not marked.**
+The importance criterion fails as measured: 7 of 12 high-confidence verdicts
+agree, where #1522 asks for 70%. Most of the gap comes from the PM rating
+things the rubric leaves out on purpose (see
+[PM importance pass](#pm-importance-pass-2026-12-15)). The `fixed` criterion
+is not settled, because nobody has marked validity.
 
 ## Method
 
@@ -182,12 +185,121 @@ run.
     file in the repo", but a `../`-relative path to an uncommitted file outside
     the checkout resolves and passes the check. This run relied on that.
 
+## PM importance pass (2026-12-15)
+
+### How it was marked
+
+The team's PM rated importance for all 30 tickets on a shared rating page.
+The page used the same five levels and a summary of the rubric and the
+overlay. Each rater saw the ticket's description and nothing the tool said
+until they had rated it. The PM rated importance only: the page's optional
+agree/disagree checks on validity, kind, quality, size and status were left
+empty. The owner has not rated, so this is one rater and there is no
+inter-rater agreement to report. The PM's notes are on the page; this record
+gives only the reason category each one falls into.
+
+### Agreement
+
+| Measure                                     | Result                                                 |
+| ------------------------------------------- | ------------------------------------------------------ |
+| High-confidence verdicts that match exactly | **7 of 12 (58%)**. #1522 asks for at least 70%         |
+| High-confidence within one level            | 11 of 12. The exception is `IP-50`                     |
+| All 29 judged verdicts                      | 8 exact, 11 one level off, 10 two or more levels off   |
+| Direction, where they differ                | tool higher on 14, lower on 7                          |
+| Low-confidence verdicts that match exactly  | 0 of 15                                                |
+| Two-plus-level misses flagged low           | 9 of 10. The exception, `IP-50`, is a validity miss    |
+| Tool `critical` verdicts the PM agreed with | 0 of 9. The PM put them at major 2, minor 4, trivial 3 |
+
+The low-confidence flag did its job: every disagreement of two levels or
+more that was about importance itself carried it. The high-confidence misses
+are the problem.
+
+### Per ticket
+
+Gap is the tool's level minus the PM's (blocker 4 … trivial 0). The reason is
+the category of the PM's note; "none" means the PM left no note.
+
+| Key     | Tool            | PM       | Gap | PM's reason                              |
+| ------- | --------------- | -------- | --- | ---------------------------------------- |
+| CXI-393 | critical (low)  | minor    | +2  | reach: small, low-balance population     |
+| IP-39   | critical (low)  | major    | +1  | reach: large                             |
+| IP-43   | major (low)     | minor    | +1  | believes a later launch fixed it         |
+| IP-45   | critical (low)  | trivial  | +3  | suspects a later launch fixed it         |
+| IP-50   | critical (high) | trivial  | +3  | a later launch fixed it                  |
+| IP-51   | critical (low)  | trivial  | +3  | one client                               |
+| IP-55   | minor (low)     | major    | −1  | roadmap fit                              |
+| IP-57   | critical (low)  | minor    | +2  | none                                     |
+| IP-63   | minor (low)     | major    | −1  | roadmap fit                              |
+| IP-68   | minor (high)    | major    | −1  | reach: large                             |
+| IP-85   | major (high)    | major    | 0   | worthwhile improvement                   |
+| IP-92   | minor (low)     | critical | −2  | roadmap fit                              |
+| IP-93   | major (low)     | trivial  | +2  | believes a later launch fixed it         |
+| IP-103  | critical (low)  | minor    | +2  | one client                               |
+| IP-731  | critical (high) | major    | +1  | reach: large                             |
+| IP-733  | critical (low)  | minor    | +2  | reach: small today                       |
+| IP-736  | not judged      | critical | —   | roadmap fit (human-set field was lower)  |
+| IP-812  | major (low)     | trivial  | +2  | believes a later launch fixed it         |
+| IP-813  | minor (medium)  | minor    | 0   | engineering benefit                      |
+| IP-829  | minor (high)    | minor    | 0   | none                                     |
+| IP-830  | minor (high)    | minor    | 0   | none                                     |
+| IP-831  | minor (high)    | minor    | 0   | none (marked unsure)                     |
+| IP-832  | minor (high)    | minor    | 0   | none                                     |
+| IP-833  | minor (high)    | minor    | 0   | none                                     |
+| IP-834  | minor (high)    | minor    | 0   | none                                     |
+| IP-835  | trivial (low)   | minor    | −1  | none                                     |
+| IP-875  | minor (medium)  | trivial  | +1  | none; the tool's validity was `fixed`    |
+| IP-1045 | major (high)    | minor    | +1  | none                                     |
+| IX-916  | minor (low)     | major    | −1  | none                                     |
+| IX-918  | minor (high)    | major    | −1  | reach: large; advice is counterintuitive |
+
+### Why they disagree, and the rubric change each prompts
+
+1. **The PM rates reach and roadmap fit, which the rubric excludes.**
+   `importance.md` says "Business value is not importance. Opportunity size,
+   revenue and roadmap fit are judged outside the ticket." Ten of the PM's
+   notes cite one of them. That accounts for 3 of the 5 high-confidence misses
+   (`IP-68`, `IP-731`, `IX-918`). **No rubric change proposed**: the exclusion
+   is deliberate. But it means this pass partly measures priority, not
+   importance. Either the rating page asks raters for consequence alone and
+   the pass is re-run, or the rubric takes reach in. That is a decision for
+   the owner, not a finding.
+2. **The PM rates lower for a single reporter** (`IP-51`, `IP-103`). The
+   rubric's one-reporter rule says never to. **No change proposed**, for the
+   same reason as item 1.
+3. **The overlay's "wrong projection" harm puts bugs at `critical` that the
+   PM never does.** None of the 9 tool `critical` verdicts matched, including
+   `IP-731`, a confirmed defect the tool judged at high confidence. **Proposed
+   change, for the overlay rather than `importance.md`:** narrow the
+   projection harm to a figure the user acts on with money (a contribution or
+   withdrawal amount), and let a projection that only reads wrong fall to the
+   ordinary flow tests. This confirms item 5 of "Where the procedure broke or behaved oddly".
+4. **Four tickets the PM believes a later launch fixed were judged `valid` or
+   `unsure`** (`IP-50`, `IP-93`, `IP-812`, `IP-43`; `IP-45` suspected). These
+   are missed `fixed`/`obsolete` verdicts, not false ones, so they do not
+   fail the zero-false-`fixed` criterion. In `IP-93` the judge noted that the
+   surface had been rebuilt since the report and still said `unsure`.
+   **Proposed change for `validity.md`:** when the code path a ticket names
+   was replaced after the ticket was filed, propose `obsolete` at low
+   confidence with a human-queue reason, rather than `unsure`.
+5. **`IP-1045`, `IP-57`, `IX-916`: no note, so no cause.** Left as plain
+   disagreements.
+
+### The `fixed` criterion
+
+The only `fixed` verdict, `IP-875` (high confidence), drew a PM rating of
+`trivial` with no note. That is consistent with the work being done but is
+not a validity mark. The owner still has to confirm the shipped change
+matches the ticket (see the note under Verdict counts).
+
 ## Pending
 
-- The owner marks the per-ticket table against the full report.
-- Then the #1522 comparison: agreements per dimension, every false `fixed`,
-  and which disagreements the low-confidence flag caught.
-- Rubric changes go to `importance.md` (#1518) and `validity.md` (#1519).
+- The owner decides item 1 of "Why they disagree": re-run the PM pass on consequence alone, or
+  change the rubric to admit reach.
+- The owner marks validity at least for `IP-875` and the four tickets in
+  that list's item 4, which settles the `fixed` criterion.
+- Kind, quality, size and status are still unmarked.
+- That list's overlay change (item 3) and `validity.md` change (item 4) go in
+  their own PRs.
 
 ## Feeds
 
