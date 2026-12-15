@@ -16,8 +16,13 @@ Runs offline: HF_HUB_OFFLINE is forced on, so missing weights fail locally
 instead of downloading. Subcommands:
 
   smoke   three hand-written probes, cold-load and first-call timings
-  bench   all 576 frozen pairs; writes clef_flash.csv and prints the replay
-          metrics at the 0.90 threshold used for Snap
+  bench   all 576 frozen pairs; writes scores to --out (default
+          clef_flash.csv) and prints the replay metrics
+  eval    prints the replay metrics from a saved --out CSV
+
+The metrics are a rank AUC over all pairs and, at each of THRESHOLDS, the true
+pairs, false joins, distinct findings lost and duplicates left.
+--question noul|choice selects the framing (default noul).
 """
 
 import argparse
@@ -231,6 +236,15 @@ def cmd_bench(args):
     evaluate(replay, out)
 
 
+THRESHOLDS = (0.4, 0.5, 0.6, 0.9)
+
+
+def rank_auc(positives, negatives):
+    """Mann-Whitney AUC: the share of positive-negative pairs ranked correctly, ties half."""
+    wins = sum((p > n) + 0.5 * (p == n) for p in positives for n in negatives)
+    return wins / (len(positives) * len(negatives))
+
+
 def evaluate(replay, path):
     gold = set()
     with path.open() as f:
@@ -239,20 +253,23 @@ def evaluate(replay, path):
         gold.update((file, j, k) for j, k in labels)
     dups = replay.incoming(gold)
     total = sum(len(a) for _, a, _, _ in replay.cases)
+    scores = {
+        (file, j, k): float(table[file][f"clef_{j}{k}"])
+        for file, a, b, _ in replay.cases
+        for j in range(len(a))
+        for k in range(len(b))
+    }
+    auc = rank_auc(
+        [v for e, v in scores.items() if e in gold],
+        [v for e, v in scores.items() if e not in gold],
+    )
+    print(f"auc={auc:.4f}")
     print(
         "threshold true_pairs/141 false_joins distinct_lost/66 duplicates_left/78 band_files"
     )
-    for th in (0.5, 0.9):
-        pred, band = set(), 0
-        for file, a, b, _ in replay.cases:
-            row = table[file]
-            s = {
-                (file, j, k): float(row[f"clef_{j}{k}"])
-                for j in range(len(a))
-                for k in range(len(b))
-            }
-            pred.update(e for e, v in s.items() if v >= th)
-            band += any(0.10 <= v < 0.90 for v in s.values())
+    for th in THRESHOLDS:
+        pred = {e for e, v in scores.items() if v >= th}
+        band = len({file for (file, _, _), v in scores.items() if 0.10 <= v < 0.90})
         hits = replay.incoming(pred)
         print(
             th,

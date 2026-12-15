@@ -10,9 +10,9 @@ question: "Can a decision model score review pairs offline on the work laptop as
 memory, and scores one pair in 225 ms at the median, 305 ms at p95, with the
 network off. On the 576 frozen synthetic pairs from
 [the decision-model record](../2026-12-13-decision-models/), its best
-threshold still either joined distinct findings or left many duplicates.
-Snap found 132 of 141 true pairs with one false join. Clef-Flash never came
-close at any threshold. Stop Clef-Flash for co-review matching.
+threshold, the `choice` framing at 0.60, found 94 of 141 true pairs with one
+false join but left 20 of 78 duplicates. Snap found 132 with one false join
+and left 2. Stop Clef-Flash for co-review matching.
 
 **No stronger candidate runs locally either.** The larger Clef releases
 exceed the laptop's default GPU memory, and Snap publishes no weights that
@@ -52,7 +52,9 @@ Two framings were scored, each as P(same):
 
 ## Results
 
-All rows score the 576 frozen pairs one at a time; ×16 marks a batch of 16.
+The Clef-Flash rows score the 576 frozen pairs one at a time; ×16 marks a
+batch of 16. The Snap row is the saved December run, and its AUC comes from
+that record's `predictions.csv`.
 
 | Method                   | Threshold | True pairs / 141 | False joins | Distinct highs lost / 66 | Duplicates left / 78 |    AUC |
 | ------------------------ | --------: | ---------------: | ----------: | -----------------------: | -------------------: | -----: |
@@ -90,8 +92,9 @@ papercuts sample.
 - The harness forces `HF_HUB_OFFLINE`. Asking for a revision not in the cache
   raised `LocalEntryNotFoundError` locally, with no download attempted.
 - The three probes ran inside Claude Code's sandbox, which blocks the network,
-  and gave the same verdicts: paraphrased duplicate 0.90, two defects on one
-  line 0.04, same defect type in another function 0.03.
+  with `--question choice`: paraphrased duplicate 0.90, two defects on one
+  line 0.04, same defect type in another function 0.03. At 0.5 these are the
+  same verdicts as the `noul` run on the GPU, which scored 0.85, 0.04 and 0.10.
 - The sandbox also blocks Metal, so that run fell back to CPU. A sandboxed or
   headless caller would need GPU access or face about 35 seconds a pair.
 
@@ -132,7 +135,10 @@ not receive identical question text.
 
 ## Reproduce
 
-From this directory, with the weights cached at the pinned revision:
+From this directory, with the weights cached at the pinned revision. uv
+installs the script's Python dependencies on its first run, which needs the
+network once; after that, `uv run --offline` uses only its cache. `eval`
+prints the AUC and every threshold in the table from a saved CSV.
 
 ```text
 uv run --script references/clef_local.py smoke
