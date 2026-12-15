@@ -71,8 +71,8 @@ three parts to stdout:
    that carried scores in comments would put the ledger in the review path,
    which the firewall forbids.
 
-   Each class has a fixed place in the block. A `keep` entry is in it. A
-   `drop` entry is left out. A `trial` entry stays in when it is already on
+   Each class has a fixed place in the block. A `keep` entry is in it; one
+   not already on the roster is the diff's _add_. A `drop` entry is left out. A `trial` entry stays in when it is already on
    the roster; otherwise it is listed in the diff as a candidate and not
    added. An `absent` entry already on the roster, such as a custom reviewer,
    is carried through unchanged and shown in the diff as _keep_ with the
@@ -85,22 +85,29 @@ three parts to stdout:
    fired, on how many runs, pooled or per-repo).
 
 3. **Pin advice**, separate from the roster: when another model of a reviewer
-   decides better than the one it currently runs, say so, and say where the
-   change goes. For `copilot` that is a `model:` key; for `codex` and `agy` it
+   beats the one it runs today, say so, and say where the change goes.
+   "Beats" is a rule: the other `name@model` classes `keep` on its own rows,
+   and its `score` is above the current model's at every grid point. When the
+   current model has no `score`, there is nothing to beat, and the advice says
+   the comparison lacks runs rather than recommending a switch. The two
+   models' rows come from different runs, so the comparison is unpaired; each
+   still has to clear its own `Δ claude` cohort to class `keep`. For `copilot` that is a `model:` key; for `codex` and `agy` it
    is the plugin's invocation and the matching allow rule, which is a plugin
    change and not a config edit.
 
 ### The decision rule
 
 The rule is code in `co-review-stats.py` with a test per branch, not judgement
-in a prompt. Per reviewer, on the model it runs today:
+in a prompt. It judges every built-in reviewer the window has rows for, on the
+roster or off it, on the model it runs today (the model of its most recent row
+in the window):
 
 | Class    | When                                                                                                                                    |
 | -------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `keep`   | enough dispatches, a paired `Δ claude` cohort of at least the minimum size, and `score` above zero at **every** point of the grid below |
 | `drop`   | enough dispatches, a paired `Δ claude` cohort of at least the minimum size, and `score` below zero at every grid point                  |
-| `trial`  | every other built-in roster entry: too few dispatches, too small a paired cohort, a `score` that is zero or changes sign, or no `score` |
-| `absent` | not built-in, or not a roster entry (bots, `claude`), or a name the alias table cannot place; listed, never recommended                 |
+| `trial`  | every other built-in: too few dispatches, too small a paired cohort, a `score` that is zero or changes sign, or no `score`              |
+| `absent` | not a built-in reviewer (bots, `claude`, custom commands), or a name the alias table cannot place; listed, never recommended            |
 
 `absent` is checked first, then `keep` and `drop`, which are mutually
 exclusive; `trial` is the catch-all. "Enough dispatches" is a `--recommend`
