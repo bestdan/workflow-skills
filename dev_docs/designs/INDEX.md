@@ -4,6 +4,7 @@
 
 | Date       | Design                                                                                                              | Tracks                                                    |
 | ---------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| 2026-12-15 | [Recommended reviewers from co-review stats](2026-12-15-co-review-recommended-reviewers.md)                         |                                                           |
 | 2026-12-11 | [Local config in linked worktrees](2026-12-11-local-config-in-worktrees.md)                                         |                                                           |
 | 2026-12-07 | [Route every agent to the cheapest model that does its job, without a person choosing](2026-12-07-model-routing.md) |                                                           |
 | 2026-12-06 | [Reviewer repo access in paired co-reviews](2026-12-06-reviewer-repo-access-rct.md)                                 |                                                           |
