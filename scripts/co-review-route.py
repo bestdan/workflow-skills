@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from agent_host import Provider, resolve_model
-from agent_host_t3 import matching_providers
+from agent_host_t3 import matching_providers, pin_equivalent
 
 # Reviewer -> the T3 driverKind that runs it. A reviewer with no entry has no
 # T3 route unless --provider-instance names one.
@@ -105,14 +105,24 @@ def resolve_one(
     else:
         providers = None
         listing: list[Provider] = []
+        target, options = requested, None
         if capabilities:
             providers = read_providers(capabilities, route, reviewer, provider_instance)
             if catalog:
                 listing = read_providers(catalog, route, reviewer, provider_instance)
+            if route == "t3" and not approve:
+                equivalent = pin_equivalent(
+                    load_json(capabilities, "capabilities"),
+                    T3_DRIVERS.get(reviewer),
+                    provider_instance,
+                    requested,
+                )
+                if equivalent is not None:
+                    target, options = equivalent
         elif not no_catalog or route == "t3":
             raise InputError(f"--capabilities is required for the {route} route")
         result = resolve_model(
-            requested,
+            target,
             providers,
             approved=approve,
             searched=searched,
@@ -120,6 +130,12 @@ def resolve_one(
             pin_rejected=pin_rejected,
             excluded=("gpt-5.6-sol",) if reviewer == "codex" else (),
         )
+        if options is not None:
+            # The host's ID and options for the pin itself, not a replacement:
+            # the label and thinking level both matched the catalog.
+            result["requested_model"] = requested
+            if result.get("status") == "ok":
+                result.update(options=options, pin_equivalent=True)
     result.update(route=route, reviewer=reviewer)
     return result
 

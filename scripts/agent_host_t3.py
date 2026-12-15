@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 from agent_host import Provider
@@ -44,3 +45,52 @@ def matching_providers(
         )
         matches.append(provider)
     return matches
+
+
+# A CLI pin such as "Gemini 4 Hydrogen (High)": a model label and its
+# thinking level. T3 lists the same model as an ID with that label and a
+# thought_level option, so the pin names a served model only when both match.
+_LEVELED_PIN = re.compile(r"^(?P<label>.+?) \((?P<level>[A-Za-z]+)\)$")
+
+
+def pin_equivalent(
+    data: Any,
+    driver: Optional[str],
+    instance: Optional[str],
+    pin: str,
+) -> Optional[tuple[str, list[dict[str, str]]]]:
+    """The T3 model ID and options that run `pin`, or None.
+
+    Matches only a listed model whose label is the pin's label and whose
+    thought_level option offers the pin's level. A catalog without labels or
+    options proves nothing, so the pin stays unmatched and the usual
+    replacement approval applies.
+    """
+    m = _LEVELED_PIN.match(pin)
+    providers = data.get("providers") if isinstance(data, dict) else None
+    if (
+        not m
+        or not isinstance(providers, list)
+        or (driver is None and instance is None)
+    ):
+        return None
+    label, level = m.group("label"), m.group("level").lower()
+    for row in providers:
+        if not isinstance(row, dict):
+            continue
+        if instance is not None and instance != row.get("providerInstanceId"):
+            continue
+        if driver is not None and driver != row.get("driverKind"):
+            continue
+        for model in row.get("models") or []:
+            if not isinstance(model, dict) or model.get("label") != label:
+                continue
+            for option in model.get("options") or []:
+                if (
+                    isinstance(option, dict)
+                    and option.get("id") == "thought_level"
+                    and level in (option.get("values") or [])
+                    and isinstance(model.get("id"), str)
+                ):
+                    return model["id"], [{"id": "thought_level", "value": level}]
+    return None

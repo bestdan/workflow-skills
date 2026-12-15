@@ -260,6 +260,39 @@ class HostResolutionTests(unittest.TestCase):
             (0, "replaced", pin, model),
         )
 
+    def test_agy_pin_matches_the_host_label_and_thinking_level(self) -> None:
+        provider = dict(
+            ANTIGRAVITY_DISABLED,
+            canRunChildTask=True,
+            constraints=[],
+            models=[
+                {
+                    "id": "gemini-4-hydrogen",
+                    "label": "Gemini 4 Hydrogen",
+                    "options": [
+                        {"id": "thought_level", "values": ["low", "high", "xhigh"]}
+                    ],
+                }
+            ],
+        )
+        pin = "Gemini 4 Hydrogen (High)"
+        code, r = resolve({"providers": [provider]}, reviewer="agy", pin=pin)
+        self.assertEqual(
+            (code, r["status"], r["requested_model"], r["model"], r["options"]),
+            (
+                0,
+                "ok",
+                pin,
+                "gemini-4-hydrogen",
+                [{"id": "thought_level", "value": "high"}],
+            ),
+        )
+        # A level the host does not offer is not the pin.
+        code, r = resolve(
+            {"providers": [provider]}, reviewer="agy", pin="Gemini 4 Hydrogen (Max)"
+        )
+        self.assertEqual((code, r["status"]), (3, "model_unavailable"))
+
     def test_host_managed_grok_is_skipped_before_review_input_is_sent(self) -> None:
         args = [
             "resolve",

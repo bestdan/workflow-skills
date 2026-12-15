@@ -13,6 +13,10 @@ model. An explicit instance limits the search and any retry to that account.
 Co-review accepts the native payload
 with `--route t3`. It maps reviewer `codex` to driver `codex` and reviewer
 `agy` to `antigravity`. Other drivers require an explicit provider instance.
+A pin written as a label and thinking level, such as `Gemini 4 Hydrogen (High)`,
+resolves to the host's ID when a model carries that exact label and offers
+that `thought_level`; the result then names `options`. A catalog without labels
+or options leaves the pin unmatched.
 
 If resolution requests a lookup, call `orchestrator_capabilities` with `search`
 set to that model. Save the filtered payload separately. Pass back the search
@@ -22,8 +26,8 @@ filtered payload establishes which account serves the pin. The initial catalog
 supplies choices to show after a miss.
 
 For a delegated launch, pass the resolved `provider_instance` as
-`target.providerInstanceId` and `model` as `target.model` to a fresh
-`delegate_task`. Pass the workflow's task and role. For a read-only review,
+`target.providerInstanceId`, `model` as `target.model` and any `options` as
+`target.options` to a fresh `delegate_task`. Pass the workflow's task and role. For a read-only review,
 request `role: "review"` and `isolation: "worktree"`. The isolated checkout
 starts at a commit, so include any uncommitted input in the task itself.
 Follow the child's completion and obtain its execution metadata. A
