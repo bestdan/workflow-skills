@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.297.17] - 2026-12-15
+
+### Fixes
+
+- match agy's pin to T3's Hydrogen model and level [N/A] (#2049) (08f2a429)
+
 ## [2.297.16] - 2026-12-15
 
 ### Fixes
