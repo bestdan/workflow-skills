@@ -80,6 +80,8 @@ The proposed `co-review-snapshot.py` builds a private, disposable directory
 of ordinary files. Export committed blobs from the exact reviewed head.
 A linked checkout exposes a `.git` pointer into the live repository, and
 checkout machinery can run hooks or filters before any paths are stripped.
+In PR mode the capture also stores the fetched `gh pr diff` text unchanged,
+because local git cannot reproduce its bytes; only `--local` derives the diff.
 
 Under `--local`, freeze the input once. Capture HEAD and the final working
 bytes of tracked changes relative to **HEAD**, including staged and unstaged
