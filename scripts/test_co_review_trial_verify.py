@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import plistlib
 import sys
 import tempfile
 import textwrap
@@ -24,6 +25,12 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-trial-verify.py"
 SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v1.json"
+# An empty codex system layer, so a host whose /etc/codex forces hooks on
+# does not change what these tests see; ManagedHooks writes its own.
+_NO_CODEX_SYSTEM = tempfile.TemporaryDirectory()
+os.environ["CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR"] = _NO_CODEX_SYSTEM.name
+_NO_MANAGED_PREFS = tempfile.TemporaryDirectory()
+os.environ["CO_REVIEW_TRIAL_MANAGED_PREFS_DIR"] = _NO_MANAGED_PREFS.name
 
 
 def load(name, path):
@@ -635,9 +642,20 @@ FAKE_CODEX = textwrap.dedent(
         print(open(m.group(1)).read() if m else json.dumps(CATALOG)); sys.exit(0)
     assert args[0] == "exec", args
     cfg = open(os.path.join(home, "config.toml")).read()
-    if "features.hooks=true" in args:
+    # FAKE_FORCED_HOOKS: a system layer forced hooks on, so hooks run whatever
+    # the home says, but (as codex does) only trusted ones, unless
+    # FAKE_RUN_UNTRUSTED.
+    forced = bool(os.environ.get("FAKE_FORCED_HOOKS"))
+    if "features.hooks=true" in args or forced:
         for f in (os.path.join(home, "hooks.json"), os.path.join(".codex", "hooks.json")):
             if os.environ.get("FAKE_SKIP_PROJECT_HOOKS") and f.startswith(".codex"):
+                continue
+            if not os.path.exists(f):
+                continue
+            trusted = any(
+                p + ":" in cfg for p in (os.path.abspath(f), os.path.realpath(f))
+            )
+            if not trusted and not os.environ.get("FAKE_RUN_UNTRUSTED"):
                 continue
             doc = json.load(open(f))
             for group in doc["hooks"]["UserPromptSubmit"]:
@@ -769,12 +787,14 @@ class EndToEnd(unittest.TestCase):
         path.chmod(0o755)
         return str(path)
 
-    def run_main(self, reviewer):
+    def run_main(self, reviewer, *extra):
         codex = self.fake("codex", FAKE_CODEX)
         agy = self.fake("agy", FAKE_AGY)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = verify.main(["--reviewer", reviewer, "--codex", codex, "--agy", agy])
+            code = verify.main(
+                ["--reviewer", reviewer, "--codex", codex, "--agy", agy, *extra]
+            )
         lines = out.getvalue().splitlines()
         self.assertTrue(lines[0].startswith("plan ("), lines[:2])
         return code, json.loads(lines[1]), lines[2:]
@@ -846,6 +866,114 @@ class EndToEnd(unittest.TestCase):
             hooks["detail"]["positive_control_fired"],
             {"home": True, "project": False},
         )
+
+    def force_managed_hooks(self):
+        """A system layer that forces hooks on and carries one command hook."""
+        system = self.tmp / "codex-system"
+        system.mkdir()
+        (system / "managed_config.toml").write_text("[features]\nhooks = true\n")
+        (system / "hooks.json").write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "Stop": [{"hooks": [{"type": "command", "command": "rec"}]}]
+                    }
+                }
+            )
+        )
+        patch = mock.patch.dict(
+            os.environ,
+            {"CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR": str(system), "FAKE_FORCED_HOOKS": "1"},
+        )
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_forced_hooks_refuse_before_any_live_run_without_an_allow_list(self):
+        self.force_managed_hooks()
+        self.vdir.mkdir(parents=True)
+        (self.vdir / "codex.json").write_text('{"kept": true}')
+        codex = self.fake("codex", FAKE_CODEX)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = verify.main(["--reviewer", "codex", "--codex", codex])
+        lines = out.getvalue().splitlines()
+        self.assertEqual(code, 2)
+        self.assertEqual(len(lines), 1, lines)  # no plan line: nothing ran
+        self.assertIn("not allow-listed: rec", json.loads(lines[0])["error"])
+        self.assertEqual((self.vdir / "codex.json").read_text(), '{"kept": true}')
+
+    def test_forced_hooks_pass_untrusted_and_record_the_allow_list(self):
+        self.force_managed_hooks()
+        code, out, _ = self.run_main("codex", "--allow-managed-hook", "rec")
+        failing = {n: r for n, r in out["checks"].items() if not r["passed"]}
+        self.assertEqual(failing, {})
+        self.assertEqual(code, 0)
+        hooks = out["checks"]["hooks_do_not_fire"]["detail"]
+        self.assertEqual(hooks["mode"], "managed-forced")
+        self.assertEqual(
+            hooks["positive_control_fired"], {"home": True, "project": True}
+        )
+        rec = json.loads((self.vdir / "codex.json").read_text())
+        self.assertEqual(rec["allowed_managed_hooks"], ["rec"])
+
+    def test_forced_hooks_refuse_an_allow_list_entry_that_names_no_hook(self):
+        self.force_managed_hooks()
+        out = io.StringIO()
+        codex = self.fake("codex", FAKE_CODEX)
+        with contextlib.redirect_stdout(out):
+            code = verify.main(
+                [
+                    "--reviewer",
+                    "codex",
+                    "--codex",
+                    codex,
+                    "--allow-managed-hook",
+                    "rec",
+                    "--allow-managed-hook",
+                    "typo",
+                ]
+            )
+        lines = out.getvalue().splitlines()
+        self.assertEqual(code, 2)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("not a system hook: typo", json.loads(lines[0])["error"])
+
+    def test_mdm_forced_codex_config_refuses_verification(self):
+        prefs = Path(tempfile.mkdtemp(dir=self.tmp))
+        (prefs / "com.openai.codex.plist").write_bytes(
+            plistlib.dumps({"config_toml_base64": "W2ZlYXR1cmVzXQ=="})
+        )
+        out = io.StringIO()
+        codex = self.fake("codex", FAKE_CODEX)
+        env = {"CO_REVIEW_TRIAL_MANAGED_PREFS_DIR": str(prefs)}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+            code = verify.main(["--reviewer", "codex", "--codex", codex])
+        self.assertEqual(code, 2)
+        self.assertIn("MDM forces codex", out.getvalue())
+
+    def test_forced_hooks_fail_when_untrusted_hooks_run(self):
+        self.force_managed_hooks()
+        with mock.patch.dict(os.environ, {"FAKE_RUN_UNTRUSTED": "1"}):
+            code, out, _ = self.run_main("codex", "--allow-managed-hook", "rec")
+        self.assertEqual(code, 1)
+        self.assertFalse(out["checks"]["hooks_do_not_fire"]["passed"])
+        self.assertFalse((self.vdir / "codex.json").exists())
+
+    def test_allow_managed_hook_is_codex_only(self):
+        agy = self.fake("agy", FAKE_AGY)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = verify.main(
+                ["--reviewer", "agy", "--agy", agy, "--allow-managed-hook", "rec"]
+            )
+        self.assertEqual(code, 2)
+
+    def test_allow_list_is_ignored_and_unrecorded_when_hooks_are_not_forced(self):
+        code, out, _ = self.run_main("codex", "--allow-managed-hook", "rec")
+        self.assertEqual(code, 0)
+        self.assertTrue(any("ignored" in n for n in out["notes"]))
+        rec = json.loads((self.vdir / "codex.json").read_text())
+        self.assertNotIn("allowed_managed_hooks", rec)
 
     def setup_error(self, exc):
         codex = self.fake("codex", FAKE_CODEX)

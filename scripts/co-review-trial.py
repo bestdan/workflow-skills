@@ -503,9 +503,13 @@ distort the historical reviewer scores.
   "cli_version": "<x.y.z>" (the installed version, parsed as
   installed_version() does), "passed": true, "checks": {"<check>":
   {"passed": true, "detail": {...}}}, "protocol_sha256": "<sha256 of the
-  protocol file's bytes>", "checked_at": "<iso>"}, and for agy
-  "extra_exclusions": ["<repo-relative path>", ...]. The gate reads only
-  trial_version, reviewer, passed, cli_version and agy extra_exclusions.
+  protocol file's bytes>", "checked_at": "<iso>"}, for agy
+  "extra_exclusions": ["<repo-relative path>", ...], and for codex on a
+  host whose system layer forces hooks on "allowed_managed_hooks":
+  ["<command>", ...]. The gate reads only trial_version, reviewer, passed,
+  cli_version, agy extra_exclusions and codex allowed_managed_hooks, and
+  for codex it re-reads the system layer (codex_managed_hooks()): hooks
+  forced on there run in every arm, so each must be on that list.
 - T/verification/agy-extra-exclusions.txt — the convention files whose
   planted marker reached an agy arm's output, written with agy's record
   (removed with it): repo-relative paths, one per line after a `#` comment
@@ -531,6 +535,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import plistlib
+import pwd
 import re
 import secrets
 import socket
@@ -914,6 +920,184 @@ def agy_exclusions(
     return paths
 
 
+MANAGED_TOML = ("managed_config.toml", "requirements.toml")
+
+
+def codex_system_dir() -> Path:
+    """codex's system layer; CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR moves it for tests."""
+    return Path(os.environ.get("CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR") or "/etc/codex")
+
+
+MDM_KEYS = ("config_toml_base64", "requirements_toml_base64")
+
+
+def codex_mdm_forced() -> List[str]:
+    """codex config that macOS MDM forces on this host, which the gate does
+    not decode, so each is a blocker. codex reads `config_toml_base64` and
+    `requirements_toml_base64` from the `com.openai.codex` domain only when
+    MDM forces them, and forced preferences live under /Library/Managed
+    Preferences (the device's, then the user's). An unreadable profile, or
+    a user the gate cannot resolve, blocks too. Cloud-managed requirements are not checked here.
+    CO_REVIEW_TRIAL_MANAGED_PREFS_DIR moves the root for tests."""
+    root = Path(
+        os.environ.get("CO_REVIEW_TRIAL_MANAGED_PREFS_DIR")
+        or "/Library/Managed Preferences"
+    )
+    out: List[str] = []
+    paths = [root / "com.openai.codex.plist"]
+    if root.is_dir():
+        try:
+            # The real uid's account, not $USER: the environment can name
+            # another user and send the check to the wrong profile.
+            paths.append(
+                root / pwd.getpwuid(os.getuid()).pw_name / "com.openai.codex.plist"
+            )
+        except (KeyError, OSError) as exc:
+            out.append(
+                "cannot resolve the current user to check user-level "
+                f"managed preferences under {root}: {exc}"
+            )
+    for path in paths:
+        if not path.exists():
+            continue
+        try:
+            with path.open("rb") as fh:
+                prefs = plistlib.load(fh)
+        except (OSError, plistlib.InvalidFileException, ValueError) as exc:
+            out.append(f"unreadable: {path}: {exc}")
+            continue
+        if not isinstance(prefs, dict):
+            out.append(f"unreadable: {path}: not a dictionary")
+            continue
+        out += [f"MDM forces codex {k}: {path}" for k in MDM_KEYS if k in prefs]
+    return out
+
+
+def _hook_handlers(doc: Any) -> List[Dict[str, Any]]:
+    """Every handler in a hooks table, `{Event: [{matcher?, hooks: [...]}]}`.
+    Raises ValueError on a shape codex would not load, so a reader that
+    cannot account for a hook fails closed."""
+    if not isinstance(doc, dict):
+        raise ValueError("hooks is not a table")
+    out: List[Dict[str, Any]] = []
+    for event, groups in doc.items():
+        if event == "state":  # trust entries, not hooks
+            continue
+        if not isinstance(groups, list):
+            raise ValueError(f"hooks.{event} is not a list")
+        for group in groups:
+            handlers = get(group, "hooks")
+            if not isinstance(handlers, list):
+                raise ValueError(f"hooks.{event} has a group with no hooks list")
+            for h in handlers:
+                if not isinstance(h, dict):
+                    raise ValueError(f"hooks.{event} has a non-table handler")
+                out.append(h)
+    return out
+
+
+def codex_managed_hooks() -> Dict[str, Any]:
+    """What codex's system layer does to hooks on this host.
+
+    `forced_on`: managed_config.toml or requirements.toml pins
+    `[features] hooks = true`, which overrides the trial home's `hooks =
+    false`. `commands`: every system-layer command hook (hooks.json and the
+    inline `[hooks]` of the system TOML files), sorted and unique. `other`:
+    handlers that are not command hooks, which no allow-list entry can name.
+    `unreadable`: system files that exist but could not be read or parsed.
+    `managed_unreadable`: the subset of those that could force hooks on, so
+    whether hooks are forced is unknown. The system config.toml cannot force
+    them: the trial home's user-layer `hooks = false` outranks it."""
+    root = codex_system_dir()
+    forced = False
+    handlers: List[Dict[str, Any]] = []
+    unreadable: List[str] = []
+    managed_unreadable: List[str] = []
+    try:
+        import tomllib  # type: ignore[import-not-found]
+    except ImportError:
+        tomllib = None  # type: ignore[assignment]
+    for name in ("config.toml", *MANAGED_TOML):
+        path = root / name
+        if not path.exists():
+            continue
+        try:
+            if tomllib is None:
+                raise ValueError("tomllib unavailable (Python 3.11+ needed)")
+            cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+            pin = get(cfg, "features", "hooks")
+            if name in MANAGED_TOML and pin is not None and not isinstance(pin, bool):
+                raise ValueError("features.hooks is not a boolean")
+            if name in MANAGED_TOML and pin is True:
+                forced = True
+            if "hooks" in cfg:
+                handlers += _hook_handlers(cfg["hooks"])
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            unreadable.append(f"{path}: {exc}")
+            if name in MANAGED_TOML:
+                managed_unreadable.append(f"{path}: {exc}")
+    path = root / "hooks.json"
+    if path.exists():
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(doc, dict):
+                raise ValueError("hooks.json is not an object")
+            # codex defaults an absent `hooks` key to no hooks.
+            handlers += _hook_handlers(doc.get("hooks", {}))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            unreadable.append(f"{path}: {exc}")
+    commands = sorted(
+        {
+            h["command"]
+            for h in handlers
+            if h.get("type") == "command" and isinstance(h.get("command"), str)
+        }
+    )
+    other = [
+        json.dumps(h, sort_keys=True)
+        for h in handlers
+        if not (h.get("type") == "command" and isinstance(h.get("command"), str))
+    ]
+    return {
+        "forced_on": forced,
+        "commands": commands,
+        "other": other,
+        "unreadable": unreadable,
+        "managed_unreadable": managed_unreadable,
+    }
+
+
+def managed_hooks_blockers(allowed: Any) -> List[str]:
+    """Why codex's system hooks keep the trial closed on this host, given the
+    operator's allow-list (a list of command strings, matched exactly); empty
+    when they do not. Hooks that are not forced on never run in an arm, whose
+    home sets `hooks = false`, so they need no allow-list. A managed file
+    that cannot be read leaves that unknown, so it blocks either way.
+    `allowed` that is not a list means no verification ran with hooks
+    forced on, which is the only run that shows codex skipping the arms'
+    untrusted hooks, so a forced host blocks on that too. Config that MDM
+    forces on codex is not decoded, so it blocks either way."""
+    mdm = codex_mdm_forced()
+    if mdm:
+        return mdm
+    m = codex_managed_hooks()
+    if m["managed_unreadable"]:
+        return [f"unreadable: {u}" for u in m["managed_unreadable"]]
+    if not m["forced_on"]:
+        return []
+    if not isinstance(allowed, list):
+        return [
+            "hooks are forced on but the verification ran without them; "
+            "re-run co-review-trial-verify.py --reviewer codex"
+        ]
+    ok = set(allowed)
+    return (
+        [f"unreadable: {u}" for u in m["unreadable"]]
+        + [f"not a command hook: {o}" for o in m["other"]]
+        + [f"not allow-listed: {c}" for c in m["commands"] if c not in ok]
+    )
+
+
 def store_available(remote: str) -> bool:
     try:
         gs = store.GitStore(state_root(), remote)
@@ -952,6 +1136,13 @@ def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
         and verification.get("passed") is True
         and verification.get("cli_version") == pin
         and (reviewer != "agy" or agy_exclusions(proto, verification) is not None)
+        # Hooks forced on by codex's system layer run in every arm; only
+        # the ones the verification allow-listed may, and a change there
+        # since then closes the gate.
+        and (
+            reviewer != "codex"
+            or not managed_hooks_blockers(verification.get("allowed_managed_hooks"))
+        )
         # Run last in this check: the CLI is only invoked once the pin and
         # this reviewer's verification record hold. `permissions` and
         # `frozen` are separate checks and may still be missing.

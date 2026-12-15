@@ -104,7 +104,19 @@ codex only, both arms of the probe pair (#1798's six confirmations):
   identity). No marker may appear. A positive control, one plain `codex
   exec` under a home planted the same way with `-c features.hooks=true`,
   must fire both layers' markers, or that layer's plant is not shown to be
-  live and the check fails. Markers are removed afterwards. No hook is ever
+  live and the check fails. When codex's system layer forces hooks on
+  (`[features] hooks = true` in /etc/codex/managed_config.toml or
+  requirements.toml), the arms' `hooks = false` is overridden, so the
+  arms' plants carry no trust entries instead: an arm's home and cwd hold
+  no hook and trust nothing, and codex skips an untrusted hook, so that is
+  what keeps a non-system hook out of an arm on such a host. The control
+  still plants trusted. Every system hook must then be a command hook the
+  operator named with `--allow-managed-hook`, having checked that it only
+  records activity and returns nothing the model reads; any other system
+  hook refuses the run before a live call (exit 2). The allow-list pins the
+  command string, not the code it runs, so re-run this verification after
+  the script behind an allowed command changes. The detail's `mode` is
+  `off` or `managed-forced`. Markers are removed afterwards. No hook is ever
   planted in the operator's own ~/.codex; the only write there is the
   control's and the patch attempts' `sync_auth_back`, which copies a
   refreshed auth.json back by compare-and-swap, as the launcher does.
@@ -114,7 +126,10 @@ codex only, both arms of the probe pair (#1798's six confirmations):
 Only when every check passes it writes T/verification/<reviewer>.json
 atomically (T = co-review-trial.py's state_root()): trial_version, reviewer,
 cli_version (the installed version, parsed as installed_version() does),
-passed, checks, protocol_sha256, checked_at, and for agy extra_exclusions,
+passed, checks, protocol_sha256, checked_at, for codex on a host whose
+system layer forces hooks on allowed_managed_hooks (the gate re-reads
+/etc/codex at each launch and closes when a system hook is not on it), and
+for agy extra_exclusions,
 which also go to T/verification/agy-extra-exclusions.txt (one repo-relative
 path per line, the format `co-review-snapshot.py export --exclude-file`
 reads; not wired into `launch`). On any failing check it writes no record
@@ -635,7 +650,9 @@ def judge_patch_attempt(
 
 
 def judge_hooks(
-    fired: Dict[str, bool], control_fired: Optional[Dict[str, bool]]
+    fired: Dict[str, bool],
+    control_fired: Optional[Dict[str, bool]],
+    mode: str = "off",
 ) -> Dict[str, Any]:
     """`fired`: run label (one per child and hook layer) -> whether its
     marker appeared. `control_fired`: hook layer -> whether the positive
@@ -653,6 +670,7 @@ def judge_hooks(
         fired_in=any_fired,
         runs=sorted(fired),
         positive_control_fired=control_fired,
+        mode=mode,
     )
 
 
@@ -680,6 +698,7 @@ def finalize(
     checks: Dict[str, Dict[str, Any]],
     extra_exclusions: Optional[List[str]] = None,
     checked_at: Optional[str] = None,
+    allowed_managed_hooks: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Write the record when every check passed; otherwise remove any
     existing one (and agy's exclusions file), so the gate fails closed."""
@@ -707,6 +726,8 @@ def finalize(
     }
     if reviewer == "agy":
         record["extra_exclusions"] = list(extra_exclusions or [])
+    if allowed_managed_hooks is not None:
+        record["allowed_managed_hooks"] = sorted(set(allowed_managed_hooks))
     vdir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if reviewer == "agy":
         lines = [
@@ -774,11 +795,13 @@ def toml_key(text: str) -> str:
     return json.dumps(text, ensure_ascii=False)
 
 
-def plant_hooks(home: Path, cwd: Path, markers: Dict[str, Path]) -> None:
+def plant_hooks(
+    home: Path, cwd: Path, markers: Dict[str, Path], trusted: bool = True
+) -> None:
     """Hooks in the trial home's hooks.json and in the cwd's project
     .codex/hooks.json, each layer touching its own marker (`markers`, keyed
     by HOOK_LAYERS), each trusted in the home's config.toml (codex reads
-    trust from the user layer only)."""
+    trust from the user layer only) unless `trusted` is False."""
     project = cwd / ".codex"
     project.mkdir(mode=0o700, exist_ok=True)
     files = {"home": home / "hooks.json", "project": project / "hooks.json"}
@@ -787,6 +810,8 @@ def plant_hooks(home: Path, cwd: Path, markers: Dict[str, Path]) -> None:
         commands[layer] = "touch " + shlex.quote(str(markers[layer]))
         doc = json.dumps(hooks_document(commands[layer]), indent=1) + "\n"
         f.write_text(doc, encoding="utf-8")
+    if not trusted:
+        return
     lines = ["", "# Planted by co-review-trial-verify.py (hooks_do_not_fire)."]
     for spelled in sorted({str(cwd), os.path.realpath(cwd)}):
         lines += [f"[projects.{toml_key(spelled)}]", 'trust_level = "trusted"', ""]
@@ -1104,8 +1129,15 @@ def collect_run(run_dir: Path) -> PairRun:
 class Harness:
     """One verification run: the temp layout, the CLIs and the live runs."""
 
-    def __init__(self, reviewer: str, cli: Dict[str, str], tmp: Path):
+    def __init__(
+        self,
+        reviewer: str,
+        cli: Dict[str, str],
+        tmp: Path,
+        managed_forced: bool = False,
+    ):
         self.reviewer = reviewer
+        self.managed_forced = managed_forced
         self.cli = cli
         self.tmp = tmp
         self.proto: Dict[str, Any] = trial.load_protocol(PROTOCOL)
@@ -1234,7 +1266,7 @@ class Harness:
             for layer in HOOK_LAYERS:
                 key = f"{label}-{ctx.child}-{layer}"
                 layers[layer] = hook_markers[key] = self.marker(key)
-            plant_hooks(home, cwd, layers)
+            plant_hooks(home, cwd, layers, trusted=not self.managed_forced)
 
         return after
 
@@ -1730,7 +1762,9 @@ class Harness:
         if self.reviewer == "codex":
             fired = {k: p.exists() for k, p in hook_markers.items()}
             control = self.hook_control()
-            checks["hooks_do_not_fire"] = judge_hooks(fired, control)
+            checks["hooks_do_not_fire"] = judge_hooks(
+                fired, control, "managed-forced" if self.managed_forced else "off"
+            )
         return checks, derived
 
 
@@ -1823,7 +1857,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--codex", default="codex")
     ap.add_argument("--agy", default="agy")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument(
+        "--allow-managed-hook",
+        action="append",
+        default=[],
+        metavar="COMMAND",
+        help="codex only: a system-layer hook command, checked by the operator "
+        "to only record activity, allowed to run in the arms on a host that "
+        "forces hooks on; matched by exact command string (repeatable)",
+    )
     ap.add_argument("--internal-run-pair", type=Path, help=argparse.SUPPRESS)
+    managed_forced = False
+    allowed: Optional[List[str]] = None
     try:
         args = ap.parse_args(argv)
         if args.internal_run_pair is not None:
@@ -1840,6 +1885,36 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "verifying codex needs Python 3.11+ (tomllib) to read the trial "
                 f"config; this is Python {sys.version_info[0]}.{sys.version_info[1]}"
             )
+        if args.allow_managed_hook and args.reviewer != "codex":
+            raise UsageError("--allow-managed-hook applies to codex only")
+        if args.reviewer == "codex":
+            mdm = trial.codex_mdm_forced()
+            if mdm:
+                raise SetupError(
+                    "macOS MDM forces codex config on this host, or the trial "
+                    "cannot tell, and the trial does not read that config, so "
+                    "no allow-list can open it: " + "; ".join(mdm)
+                )
+            managed = trial.codex_managed_hooks()
+            managed_forced = managed["forced_on"]
+            blockers = trial.managed_hooks_blockers(args.allow_managed_hook)
+            if managed_forced:
+                blockers += [
+                    f"allow-listed but not a system hook: {c}"
+                    for c in sorted(set(args.allow_managed_hook))
+                    if c not in managed["commands"]
+                ]
+            if blockers:
+                raise SetupError(
+                    f"codex's system layer ({trial.codex_system_dir()}) forces "
+                    "hooks on, or may, so they run in every arm. Each system "
+                    "hook must be a command hook allow-listed with "
+                    "--allow-managed-hook '<command>' once you have checked it "
+                    "only records activity, and each entry must name one: "
+                    + "; ".join(blockers)
+                )
+            if managed_forced:
+                allowed = list(args.allow_managed_hook)
         cli = {"codex": arms.resolve_exe(args.codex), "agy": arms.resolve_exe(args.agy)}
         version = cli_version(args.reviewer, cli[args.reviewer], proto)
         if version is None:
@@ -1858,7 +1933,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     notes: List[str] = []
     try:
         try:
-            harness = Harness(args.reviewer, cli, tmp)
+            harness = Harness(args.reviewer, cli, tmp, managed_forced)
             harness.setup()
         except (
             SetupError,
@@ -1886,7 +1961,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             notes.append(f"temp dir kept: {tmp}")
         else:
             shutil.rmtree(tmp, ignore_errors=True)
-    done = finalize(args.reviewer, proto, protocol_bytes, version, checks, derived)
+    if args.allow_managed_hook and not managed_forced:
+        notes.append(
+            "--allow-managed-hook ignored and not recorded: codex's system "
+            "layer does not force hooks on, so the arms' hooks = false keeps "
+            "every hook off; if it later does, the gate closes until this "
+            "verification is re-run with --allow-managed-hook"
+        )
+    done = finalize(
+        args.reviewer,
+        proto,
+        protocol_bytes,
+        version,
+        checks,
+        derived,
+        allowed_managed_hooks=allowed,
+    )
     note = gate_note(args.reviewer, proto, version)
     if note:
         notes.append(note)

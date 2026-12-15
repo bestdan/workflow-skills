@@ -17,6 +17,8 @@ import importlib.util
 import io
 import json
 import os
+import plistlib
+import pwd
 import shutil
 import subprocess
 import sys
@@ -29,6 +31,12 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-trial.py"
 SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v1.json"
+# An empty codex system layer, so a host whose /etc/codex forces hooks on
+# does not close the gate these tests expect open.
+_NO_CODEX_SYSTEM = tempfile.TemporaryDirectory()
+os.environ["CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR"] = _NO_CODEX_SYSTEM.name
+_NO_MANAGED_PREFS = tempfile.TemporaryDirectory()
+os.environ["CO_REVIEW_TRIAL_MANAGED_PREFS_DIR"] = _NO_MANAGED_PREFS.name
 
 _spec = importlib.util.spec_from_file_location("co_review_trial", SCRIPT)
 assert _spec is not None and _spec.loader is not None, f"cannot load {SCRIPT}"
@@ -310,6 +318,159 @@ class EligibleTests(TrialCase):
         (self.state / "store.json").unlink()
         self.assertEqual(self.eligible()[0], 0)
         self.assertEqual(self.version_calls, [])
+
+
+AIWATCH = "/usr/local/bin/recorder hook --client codex"
+
+
+class ManagedHookGateTests(TrialCase):
+    """codex's system layer can force hooks on past the arms' `hooks = false`;
+    the gate then needs every system hook on the record's allow-list."""
+
+    def setUp(self):
+        super().setUp()
+        self.system = self.tmp / "codex-system"
+        self.system.mkdir()
+        self.prefs = self.tmp / "managed-prefs"
+        (self.prefs / pwd.getpwuid(os.getuid()).pw_name).mkdir(parents=True)
+        patch = mock.patch.dict(
+            os.environ,
+            {
+                "CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR": str(self.system),
+                "CO_REVIEW_TRIAL_MANAGED_PREFS_DIR": str(self.prefs),
+            },
+        )
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def force_on(self, name="managed_config.toml"):
+        (self.system / name).write_text("[features]\nhooks = true\n")
+
+    def hooks(self, *commands, kind="command"):
+        groups = [{"hooks": [{"type": kind, "command": c}]} for c in commands]
+        write(self.system / "hooks.json", {"hooks": {"PreToolUse": groups}})
+
+    def allow(self, *commands):
+        path = self.state / "verification" / "codex.json"
+        rec = json.loads(path.read_text())
+        rec["allowed_managed_hooks"] = list(commands)
+        write(path, rec)
+
+    def missing(self):
+        return self.gate()[1]["missing"]
+
+    def test_hooks_not_forced_on_need_no_allow_list(self):
+        self.hooks(AIWATCH)
+        self.assertEqual(self.missing(), [])
+
+    def test_forced_on_closes_without_an_allow_list(self):
+        for name in ("managed_config.toml", "requirements.toml"):
+            with self.subTest(name):
+                self.setUp()
+                self.force_on(name)
+                self.hooks(AIWATCH)
+                self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_forced_on_opens_when_every_hook_is_allowed(self):
+        self.force_on()
+        self.hooks(AIWATCH)
+        self.allow(AIWATCH)
+        self.assertEqual(self.missing(), [])
+
+    def test_a_hook_added_after_verification_closes_the_gate(self):
+        self.force_on()
+        self.allow(AIWATCH)
+        for change in (
+            lambda: self.hooks(AIWATCH, "inject-context"),
+            lambda: (self.system / "requirements.toml").write_text(
+                '[[hooks.UserPromptSubmit]]\nhooks = [{type = "command", '
+                'command = "inject-context"}]\n'
+            ),
+            lambda: self.hooks(AIWATCH, kind="mcp_tool"),
+            lambda: (self.system / "hooks.json").write_text("{not json"),
+        ):
+            with self.subTest(change):
+                for f in ("hooks.json", "requirements.toml"):
+                    (self.system / f).unlink(missing_ok=True)
+                self.hooks(AIWATCH)
+                change()
+                self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_forced_on_closes_on_a_record_verified_with_hooks_off(self):
+        self.force_on()  # no system hooks at all
+        self.assertEqual(self.missing(), ["cli_verification"])
+        self.allow()  # an empty list: a managed-forced verification ran
+        self.assertEqual(self.missing(), [])
+
+    def test_an_unreadable_managed_file_closes_even_when_not_forced(self):
+        self.allow(AIWATCH)
+        for name in ("managed_config.toml", "requirements.toml"):
+            with self.subTest(name):
+                for f in ("managed_config.toml", "requirements.toml"):
+                    (self.system / f).unlink(missing_ok=True)
+                for bad in ("tru", '"true"', "1"):
+                    (self.system / name).write_text(f"[features]\nhooks = {bad}\n")
+                    self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_mdm_forced_codex_config_closes_the_gate(self):
+        self.allow(AIWATCH)
+        for where in (self.prefs, self.prefs / pwd.getpwuid(os.getuid()).pw_name):
+            for key in ("config_toml_base64", "requirements_toml_base64"):
+                with self.subTest(where=where, key=key):
+                    plist = where / "com.openai.codex.plist"
+                    plist.write_bytes(plistlib.dumps({"other": 1}))
+                    self.assertEqual(self.missing(), [])
+                    plist.write_bytes(plistlib.dumps({key: "W2ZlYXR1cmVzXQ=="}))
+                    self.assertEqual(self.missing(), ["cli_verification"])
+                    plist.write_bytes(b"not a plist")
+                    self.assertEqual(self.missing(), ["cli_verification"])
+                    plist.unlink()
+
+    def test_user_level_mdm_check_ignores_the_environment_username(self):
+        self.allow(AIWATCH)
+        user = self.prefs / pwd.getpwuid(os.getuid()).pw_name
+        (user / "com.openai.codex.plist").write_bytes(
+            plistlib.dumps({"config_toml_base64": "W2ZlYXR1cmVzXQ=="})
+        )
+        stale = {"LOGNAME": "stale", "USER": "stale"}
+        with mock.patch.dict(os.environ, stale):
+            self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_an_unresolvable_user_closes_the_gate(self):
+        self.allow(AIWATCH)
+        with mock.patch.object(trial.pwd, "getpwuid", side_effect=KeyError(1)):
+            self.assertEqual(self.missing(), ["cli_verification"])
+            self.assertTrue(
+                any(
+                    "cannot resolve the current user" in b
+                    for b in trial.managed_hooks_blockers([AIWATCH])
+                )
+            )
+
+    def test_hooks_json_without_a_hooks_key_holds_no_hooks(self):
+        self.force_on()
+        self.allow()
+        (self.system / "hooks.json").write_text("{}")
+        self.assertEqual(self.missing(), [])
+        (self.system / "hooks.json").write_text("[]")
+        self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_other_system_files_that_add_or_hide_hooks_close_the_gate(self):
+        self.allow(AIWATCH)
+        for name, text in (
+            (
+                "managed_config.toml",
+                "[features]\nhooks = true\n\n[[hooks.Stop]]\nhooks = [{type = "
+                '"command", command = "inject-context"}]\n',
+            ),
+            ("config.toml", "[hooks\n"),
+        ):
+            with self.subTest(name):
+                for f in ("managed_config.toml", "config.toml"):
+                    (self.system / f).unlink(missing_ok=True)
+                self.force_on()
+                (self.system / name).write_text(text)
+                self.assertEqual(self.missing(), ["cli_verification"])
 
 
 class GateTests(TrialCase):
