@@ -9,7 +9,7 @@ status: proposed
 and then stops: the owner reads it and edits `.co-review.yml` by hand. This
 design adds a `--recommend` mode to `scripts/co-review-stats.py` that turns the
 same numbers into a proposed `local_reviewers:` block for one repo, with a
-diff below it giving the reason for each change. The owner still applies it. Nothing
+diff below it giving the reason for each entry. The owner still applies it. Nothing
 here edits config, and nothing here lets an agent in the review path see a
 score.
 
@@ -65,7 +65,8 @@ three parts to stdout:
 
    An entry that carries a `model:` key in the current roster keeps it, in the
    object form, so pasting the block never changes which model a reviewer
-   runs; the diff in part 2 flags any change to that key. A model name is
+   runs; a model change is suggested only in the pin advice (part 3), never
+   made by the block. A model name is
    config, not a score. Reasons and figures stay out of the block. The file is read by
    `co-review-args.py`, and an agent in a review session can open it; a block
    that carried scores in comments would put the ledger in the review path,
@@ -98,16 +99,17 @@ three parts to stdout:
 ### The decision rule
 
 The rule is code in `co-review-stats.py` with a test per branch, not judgement
-in a prompt. It judges every built-in reviewer the window has rows for, on the
-roster or off it, on the model it runs today (the model of its most recent row
-in the window):
+in a prompt. It judges every built-in reviewer (`codex`, `agy`, `copilot`,
+`crush`, `grok`, `book`), on the roster or off it, whether or not the window
+has rows for it, on the model it runs today (the model of its most recent row
+in the window). A built-in with no rows in the window classes `trial`:
 
-| Class    | When                                                                                                                                    |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `keep`   | enough dispatches, a paired `Δ claude` cohort of at least the minimum size, and `score` above zero at **every** point of the grid below |
-| `drop`   | enough dispatches, a paired `Δ claude` cohort of at least the minimum size, and `score` below zero at every grid point                  |
-| `trial`  | every other built-in: too few dispatches, too small a paired cohort, a `score` that is zero or changes sign, or no `score`              |
-| `absent` | not a built-in reviewer (bots, `claude`, custom commands), or a name the alias table cannot place; listed, never recommended            |
+| Class    | When                                                                                                                                              |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `keep`   | enough dispatches, a paired `Δ claude` cohort of at least the minimum size, and `score` above zero at **every** point of the grid below           |
+| `drop`   | enough dispatches, a paired `Δ claude` cohort of at least the minimum size, and `score` below zero at every grid point                            |
+| `trial`  | every other built-in: no rows in the window, too few dispatches, too small a paired cohort, a `score` that is zero or changes sign, or no `score` |
+| `absent` | not a built-in reviewer (bots, `claude`, custom commands), or a name the alias table cannot place; listed, never recommended                      |
 
 `absent` is checked first, then `keep` and `drop`, which are mutually
 exclusive; `trial` is the catch-all. "Enough dispatches" is a `--recommend`
