@@ -124,8 +124,9 @@ working directory, an environment or a remote URL from its caller.
        "matcher_input_tokens", "matcher_output_tokens",
        "grader_cli_version": <x.y.z>|null}
 
-  `grader_cli_version` is the `claude` version the graders and matcher ran
-  on (protocol cli.claude, version_policy "recorded": not pinned, since it
+  `grader_cli_version` is the `claude` version installed when the grading
+  attempt began; the graders and matcher run whatever is installed when
+  each starts (protocol cli.claude, version_policy "recorded": not pinned, since it
   updates itself; null when it could not be read). A graded run whose grader returned no verdict objects gets one row with
   every verdict field null, so every dispatched run leaves at least one row.
   `stderr_tail` names the run-dir file holding the last 8 KiB of the grader's
@@ -1682,7 +1683,13 @@ def maybe_reverify(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
                 )
                 + "\n",
             )
-        spawn_reverify(reviewer, vdir / f"{reviewer}.reverify.log")
+        try:
+            spawn_reverify(reviewer, vdir / f"{reviewer}.reverify.log")
+        except OSError:
+            # Nothing started: drop the claim so the next gate tries again
+            # instead of waiting out REVERIFY_RETRY_SECONDS.
+            attempt_path.unlink(missing_ok=True)
+            raise
     except OSError:
         return None
     return installed

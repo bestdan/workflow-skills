@@ -309,6 +309,7 @@ class CodexSpecs(ArmCase):
         self.assertEqual(denv, renv)
         self.assertEqual(denv["CODEX_HOME"], "<WS>/codex-home")
         self.assertEqual(denv["CMUX_COMPUTER_USE_MCP_DISABLED"], "1")
+        self.assertEqual(denv["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
         # The input: control byte for byte, treatment the patched rubric.
         self.assertEqual(d.stdin.read_bytes(), self.review_input)
         self.assertEqual(
@@ -410,6 +411,7 @@ class AgySpecs(ArmCase):
         self.assertEqual(rn, expected)
         self.assertEqual(d.env, r.env)
         self.assertEqual(d.env["CMUX_COMPUTER_USE_MCP_DISABLED"], "1")
+        self.assertEqual(d.env["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
         self.assertIsNone(d.stdin)
         self.assertEqual(self.normal(d.cwd, ctxs["diff"]), "<WS>/cwd")
         self.assertEqual(self.normal(r.cwd, ctxs["repo"]), "<WS>/cwd")

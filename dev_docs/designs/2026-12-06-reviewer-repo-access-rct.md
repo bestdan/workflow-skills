@@ -486,11 +486,13 @@ pins with a rule:
 - The verifier must derive the protocol's agy exclusion list. A version that
   needs a different list is a protocol change.
 - `launch` reads the verified version once and stamps it on both children's
-  records. Both children run with agy's self-update off, so the two arms of
-  a pair run one binary. The verifier fails a run whose version moved part
-  way through.
+  records. Both children run with agy's self-update off, so neither can
+  replace the binary its sibling starts. Another agy process on the host
+  can still update it mid-pair; the children start a minute or so apart, so
+  that is rare, and it is accepted rather than detected. The verifier fails
+  a run whose version moved part way through.
 - The grader and matcher run on whichever `claude` is installed. Each
-  grading records its version.
+  grading records the version installed when it began.
 
 Version drift adds variance across pairs but cannot favor either arm,
 because both arms of a pair share a version. The report gives counts by

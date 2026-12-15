@@ -542,6 +542,20 @@ class GateTests(TrialCase):
         self.assertEqual(self.gate()[1]["reverify"], "0.175.0")
         self.assertEqual(self.reverify_calls, ["codex", "codex"])
 
+    def test_a_spawn_that_fails_leaves_no_claim(self):
+        self.installed = "codex-cli 0.175.0"
+
+        def refuse(reviewer, log):
+            raise OSError("no such file")
+
+        with mock.patch.object(trial, "spawn_reverify", refuse):
+            self.assertIsNone(self.gate()[1]["reverify"])
+        path = self.state / "verification" / "codex.attempt.json"
+        self.assertFalse(path.exists())
+        # So the next review tries again rather than waiting a day.
+        self.assertEqual(self.gate()[1]["reverify"], "0.175.0")
+        self.assertEqual(self.reverify_calls, ["codex"])
+
     def test_no_reverification_while_another_record_is_missing(self):
         self.installed = "codex-cli 0.175.0"
         (self.state / "permissions" / "codex.json").unlink()
@@ -1646,6 +1660,26 @@ class SubprocessTests(unittest.TestCase):
             )
             self.assertEqual(bad.returncode, 2)
             self.assertIn("error", json.loads(bad.stdout))
+
+
+class SpawnReverifyTests(unittest.TestCase):
+    """The real seam every gate test replaces: the verifier it names exists
+    and takes the flag, detached, with its output in the log."""
+
+    def test_starts_the_verifier_detached_into_the_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "agy.reverify.log"
+            with mock.patch.object(trial.subprocess, "Popen") as popen:
+                trial.spawn_reverify("agy", log)
+            (argv,), kwargs = popen.call_args
+            self.assertEqual(argv[0], sys.executable)
+            self.assertTrue(Path(argv[1]).is_file(), argv[1])
+            self.assertEqual(Path(argv[1]).name, "co-review-trial-verify.py")
+            self.assertEqual(argv[2:], ["--reviewer", "agy"])
+            self.assertIn("--reviewer", Path(argv[1]).read_text())
+            self.assertTrue(kwargs["start_new_session"])
+            self.assertEqual(kwargs["stdout"].name, str(log))
+            self.assertTrue(log.exists())
 
 
 if __name__ == "__main__":
