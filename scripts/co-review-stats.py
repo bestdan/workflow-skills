@@ -221,7 +221,7 @@ trial_descriptive = _trial_module("co_review_trial_descriptive", "descriptive.py
 TRIAL_PROTOCOLS = {
     "repo-access": Path(__file__).resolve().parent
     / "co-review-trial"
-    / "repo-access-v1.json"
+    / "repo-access-v2.json"
 }
 
 
@@ -977,6 +977,23 @@ def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[st
     lines += ["", "  counts by repo (from the ledger run rows):"]
     table = [
         ["repo", "pairs", "diff grades", "diff wrong", "diff high", "diff fail",
+         "repo grades", "repo wrong", "repo high", "repo fail"],
+    ]  # fmt: skip
+    for row in rows:
+        d, r = row.arms["diff"], row.arms["repo"]
+        table.append([
+            row.repo, str(row.pairs),
+            str(d.grades), str(d.wrong), str(d.high), str(d.failures),
+            str(r.grades), str(r.wrong), str(r.high), str(r.failures),
+        ])  # fmt: skip
+    lines += ["    " + line for line in table_lines(table)]
+
+    # The protocol pins no CLI version, so pairs span the versions that
+    # passed verification; this is where a version effect would show.
+    rows = ts.repo_counts(pairs, rec.cli_versions)
+    lines += ["", f"  counts by {rec.reviewer} CLI version (from the store):"]
+    table = [
+        ["version", "pairs", "diff grades", "diff wrong", "diff high", "diff fail",
          "repo grades", "repo wrong", "repo high", "repo fail"],
     ]  # fmt: skip
     for row in rows:

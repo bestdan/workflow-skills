@@ -113,7 +113,7 @@ def make_pair(slot_order=("diff", "repo"), deadline_s=60, run_id="run-1"):
     deadline = iso(now + timedelta(seconds=deadline_s))
     return {
         "pair_key": {
-            "trial_version": "repo-access-v1",
+            "trial_version": "repo-access-v2",
             "host": "testhost",
             "run_id": run_id,
             "reviewer": "codex",
@@ -681,6 +681,7 @@ class NoCommandInput(unittest.TestCase):
 
 
 RUBRIC = ROOT / "skills" / "co-review" / "review_prompt.md"
+CLI_VERSION = "9.9.9"
 
 
 class LaunchCli(LaunchCase):
@@ -690,6 +691,13 @@ class LaunchCli(LaunchCase):
         patch = mock.patch.dict(trial.ARM_BUILDERS)
         patch.start()
         self.addCleanup(patch.stop)
+        # The gate's version check has its own tests; here every CLI is
+        # verified unless a test says otherwise.
+        verified = mock.patch.object(
+            trial, "verified_version", return_value=CLI_VERSION
+        )
+        verified.start()
+        self.addCleanup(verified.stop)
 
     def write_pair(self, pair):
         path = self.tmp / "pair.json"
@@ -715,6 +723,20 @@ class LaunchCli(LaunchCase):
                 str(run_dir),
             ]
         )
+
+    def test_an_unverified_cli_version_launches_nothing(self):
+        trial.ARM_BUILDERS["codex"] = {
+            "diff": lambda ctx: None,
+            "repo": lambda ctx: None,
+        }
+        run_dir = self.tmp / "unverified"
+        with (
+            mock.patch.object(trial, "verified_version", return_value=None),
+            mock.patch.object(trial, "detach", side_effect=AssertionError("ran")),
+        ):
+            with self.assertRaisesRegex(trial.TrialError, "not verified"):
+                trial.cmd_launch(self.launch_args(make_pair(), run_dir))
+        self.assertFalse(any(run_dir.iterdir()) if run_dir.exists() else False)
 
     def test_refuses_a_reviewer_with_no_arm_builders(self):
         with mock.patch.dict(trial.ARM_BUILDERS, {}, clear=True):
@@ -876,6 +898,7 @@ class LaunchCli(LaunchCase):
             def build(ctx):
                 return mod.launcher.ChildSpec(argv=[sys.executable, {str(self.fake)!r}, "fast"])
             mod.ARM_BUILDERS["codex"] = {{"diff": build, "repo": build}}
+            mod.verified_version = lambda reviewer, proto: {CLI_VERSION!r}
             sys.exit(mod.main(sys.argv[1:]))
             """
             )
@@ -939,6 +962,8 @@ class LaunchCli(LaunchCase):
                 ]
             ),
         )
+        # Every update carries the verified version the pair ran on.
+        self.assertEqual({q["data"]["cli_version"] for q in queued}, {CLI_VERSION})
         self.assertEqual(oct(run_dir.stat().st_mode & 0o777), "0o700")
         # launch.json reads done before the detached flush runs; wait for
         # its receipt so it does not write into HOME during cleanup.

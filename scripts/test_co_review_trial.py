@@ -24,18 +24,19 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import List, Optional
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-trial.py"
-SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v1.json"
+SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v2.json"
 
 _spec = importlib.util.spec_from_file_location("co_review_trial", SCRIPT)
 assert _spec is not None and _spec.loader is not None, f"cannot load {SCRIPT}"
 trial = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(trial)
 
-VERSION = "repo-access-v1"
+VERSION = "repo-access-v2"
 REPO = "owner/name"
 CLI_PIN = "0.174.0"
 KEY = b"trial secret key bytes"
@@ -87,10 +88,19 @@ class TrialCase(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.version_calls = []
-        self.installed = "codex-cli " + CLI_PIN
+        self.installed: Optional[str] = "codex-cli " + CLI_PIN
         seam = mock.patch.object(trial, "run_version", self.fake_run_version)
         seam.start()
         self.addCleanup(seam.stop)
+        # `gate` may start a re-verification; never a real one here.
+        self.reverify_calls: List[str] = []
+        spawn = mock.patch.object(
+            trial,
+            "spawn_reverify",
+            lambda reviewer, log: self.reverify_calls.append(reviewer),
+        )
+        spawn.start()
+        self.addCleanup(spawn.stop)
 
         shipped = json.loads(SHIPPED.read_text())
         self.origin = str(self.tmp / "origin.git")
@@ -99,7 +109,6 @@ class TrialCase(unittest.TestCase):
         self.proto["frozen"] = True
         self.proto["reservation_store"]["remote"] = self.origin
         self.proto["launch_slots"]["key_commitment"] = hashlib.sha256(KEY).hexdigest()
-        self.proto["cli"]["codex"]["version"] = CLI_PIN
         pins = {}
         for rel in (
             "skills/co-review/review_prompt.md",
@@ -323,6 +332,7 @@ class GateTests(TrialCase):
                     "reviewer": "codex",
                     "gate": "open",
                     "missing": [],
+                    "reverify": None,
                     "trial_version": VERSION,
                 },
             ),
@@ -399,7 +409,7 @@ class GateTests(TrialCase):
                     },
                 ),
             ),
-            # The verified version differs from the pin.
+            # The verified version is not the installed one.
             (
                 "cli_verification",
                 lambda: write(
@@ -412,12 +422,12 @@ class GateTests(TrialCase):
                     },
                 ),
             ),
-            # The installed CLI differs from the verified (and pinned) one.
+            # The installed CLI differs from the verified one.
             ("cli_verification", set_installed("codex-cli 0.175.0")),
             ("cli_verification", set_installed(None)),
             (
                 "cli_verification",
-                proto(lambda p: p["cli"]["codex"].update(version=None)),
+                proto(lambda p: p["cli"]["codex"].update(version_policy=None)),
             ),
             (
                 "permissions",
@@ -476,11 +486,85 @@ class GateTests(TrialCase):
                 self.save_protocol()
                 self.assertEqual(self.gate()[1]["missing"], ["frozen"])
 
-    def test_null_pin_never_runs_the_cli(self):
-        self.proto["cli"]["codex"]["version"] = None
+    def test_unknown_version_policy_never_runs_the_cli(self):
+        self.proto["cli"]["codex"]["version_policy"] = "pinned"
         self.save_protocol()
         self.gate()
         self.assertEqual(self.version_calls, [])
+        self.assertEqual(self.reverify_calls, [])
+
+    def verified(self, version):
+        write(
+            self.state / "verification" / "codex.json",
+            {
+                "trial_version": VERSION,
+                "reviewer": "codex",
+                "cli_version": version,
+                "passed": True,
+            },
+        )
+
+    def test_any_verified_version_opens_the_gate(self):
+        # No pin: an update the verifier has passed opens the gate as the
+        # old version did.
+        self.installed = "codex-cli 0.199.2"
+        self.verified("0.199.2")
+        code, out = self.gate()
+        self.assertEqual((code, out["missing"], out["reverify"]), (0, [], None))
+
+    def test_an_update_starts_one_reverification_per_version(self):
+        self.installed = "codex-cli 0.175.0"
+        code, out = self.gate()
+        self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+        self.assertEqual(out["reverify"], "0.175.0")
+        self.assertEqual(self.reverify_calls, ["codex"])
+        attempt = json.loads(
+            (self.state / "verification" / "codex.attempt.json").read_text()
+        )
+        self.assertEqual(
+            (attempt["trial_version"], attempt["cli_version"]), (VERSION, "0.175.0")
+        )
+        # The next review does not start a second run for the same version.
+        self.assertIsNone(self.gate()[1]["reverify"])
+        self.assertEqual(self.reverify_calls, ["codex"])
+        # A further update does.
+        self.installed = "codex-cli 0.176.0"
+        self.assertEqual(self.gate()[1]["reverify"], "0.176.0")
+        self.assertEqual(self.reverify_calls, ["codex", "codex"])
+
+    def test_a_failed_version_is_retried_after_a_day(self):
+        self.installed = "codex-cli 0.175.0"
+        self.gate()
+        path = self.state / "verification" / "codex.attempt.json"
+        attempt = json.loads(path.read_text())
+        attempt["started_at"] -= trial.REVERIFY_RETRY_SECONDS + 1
+        write(path, attempt)
+        self.assertEqual(self.gate()[1]["reverify"], "0.175.0")
+        self.assertEqual(self.reverify_calls, ["codex", "codex"])
+
+    def test_no_reverification_while_another_record_is_missing(self):
+        self.installed = "codex-cli 0.175.0"
+        (self.state / "permissions" / "codex.json").unlink()
+        out = self.gate()[1]
+        self.assertEqual(out["missing"], ["cli_verification", "permissions"])
+        self.assertIsNone(out["reverify"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_a_failed_record_is_rerun_and_an_unreadable_version_is_not(self):
+        # Closed for a reason re-running the verifier would not change.
+        self.verified("0.174.0")
+        record = self.state / "verification" / "codex.json"
+        data = json.loads(record.read_text())
+        data["passed"] = False
+        write(record, data)
+        out = self.gate()[1]
+        self.assertEqual(out["missing"], ["cli_verification"])
+        self.assertEqual(out["reverify"], "0.174.0")
+        data["passed"] = True
+        write(record, data)
+        (self.state / "verification" / "codex.attempt.json").unlink()
+        self.installed = None
+        self.assertIsNone(self.gate()[1]["reverify"])
 
     def test_agy_uses_its_own_records(self):
         code, out = self.gate("agy")
@@ -1418,7 +1502,7 @@ class OutboxTests(LocalRemoteCase):
             shutil.copy(SCRIPT.parent / name, script.parent)
         shutil.copy(
             self.protocol_path,
-            script.parent / "co-review-trial" / "repo-access-v1.json",
+            script.parent / "co-review-trial" / "repo-access-v2.json",
         )
         env = dict(os.environ, HOME=str(self.home))
         started = time.monotonic()

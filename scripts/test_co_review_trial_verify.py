@@ -9,7 +9,6 @@ and `agy` executables written per test: no real CLI runs, no network.
 """
 
 import contextlib
-import copy
 import importlib.util
 import io
 import json
@@ -23,7 +22,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-trial-verify.py"
-SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v1.json"
+SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v2.json"
 
 
 def load(name, path):
@@ -525,7 +524,7 @@ class Records(RecordCase):
         self.assertEqual(
             rec,
             {
-                "trial_version": "repo-access-v1",
+                "trial_version": "repo-access-v2",
                 "reviewer": "codex",
                 "cli_version": "0.174.0",
                 "passed": True,
@@ -569,17 +568,20 @@ class Records(RecordCase):
         self.assertFalse(verify.finalize("codex", self.proto, b"p", "1", {})["passed"])
 
     def test_gate_note(self):
-        unpinned = copy.deepcopy(self.proto)
-        unpinned["cli"]["codex"]["version"] = None
-        self.assertIn("stays closed", verify.gate_note("codex", unpinned, "0.174.0"))
-        pinned = copy.deepcopy(self.proto)
-        pinned["cli"]["codex"]["version"] = "0.174.0"
-        self.assertIsNone(verify.gate_note("codex", pinned, "0.174.0"))
+        # Only agy's derived exclusions can keep a passing record's gate
+        # closed: the protocol pins no CLI version.
+        expected = self.proto["snapshot_policy"]["agy_extra_exclusions"]
+        self.assertIsNone(verify.gate_note("codex", self.proto, None))
+        self.assertIsNone(verify.gate_note("agy", self.proto, list(expected)))
+        self.assertIn(
+            "stays closed", verify.gate_note("agy", self.proto, ["GEMINI.md"])
+        )
 
 
 class GateAfterVersionBump(RecordCase):
-    """A passing record opens cli_verification only while the probed version,
-    the record's and the pin agree: a bump closes it until a re-run."""
+    """A passing record opens cli_verification only while the probed version
+    is the record's: an update closes it until a re-run passes on the new
+    version. No pin is involved."""
 
     def setUp(self):
         super().setUp()
@@ -588,33 +590,29 @@ class GateAfterVersionBump(RecordCase):
         seam.start()
         self.addCleanup(seam.stop)
 
-    def missing(self, pin):
-        proto = copy.deepcopy(self.proto)
-        proto["cli"]["codex"]["version"] = pin
-        return trial.gate_missing("codex", proto, ROOT)
+    def missing(self):
+        return trial.gate_missing("codex", self.proto, ROOT)
 
     def record_run(self):
         version = verify.cli_version("codex", "codex", self.proto)
         verify.finalize("codex", self.proto, b"p", version, self.passing())
         return version
 
-    def test_bump_closes_until_rerun_and_repin(self):
+    def test_update_closes_until_rerun(self):
         self.assertEqual(self.record_run(), "0.174.0")
-        self.assertNotIn("cli_verification", self.missing("0.174.0"))
+        self.assertNotIn("cli_verification", self.missing())
         self.installed = "codex-cli 0.175.0"
-        self.assertIn("cli_verification", self.missing("0.174.0"))
-        # Moving the pin alone is not enough: the record is still 0.174.0.
-        self.assertIn("cli_verification", self.missing("0.175.0"))
+        self.assertIn("cli_verification", self.missing())
         self.assertEqual(self.record_run(), "0.175.0")
-        self.assertNotIn("cli_verification", self.missing("0.175.0"))
+        self.assertNotIn("cli_verification", self.missing())
 
     def test_failed_rerun_closes_the_gate(self):
         self.record_run()
-        self.assertNotIn("cli_verification", self.missing("0.174.0"))
+        self.assertNotIn("cli_verification", self.missing())
         verify.finalize(
             "codex", self.proto, b"p", "0.174.0", {"x": verify.result(False)}
         )
-        self.assertIn("cli_verification", self.missing("0.174.0"))
+        self.assertIn("cli_verification", self.missing())
 
 
 # --- end to end against fake CLIs -----------------------------------------------------
@@ -748,19 +746,6 @@ class EndToEnd(unittest.TestCase):
         tempfile.tempdir = None
         self.addCleanup(setattr, tempfile, "tempdir", None)
         self.vdir = self.home / ".claude" / "co-review-trial" / "verification"
-        # Pin both CLIs to null whatever the shipped protocol says, so the
-        # "gate stays closed" note does not follow the shipped pin.
-        real_load = trial.load_protocol
-
-        def unpinned(path):
-            proto = real_load(path)
-            for r in ("codex", "agy"):
-                proto["cli"][r]["version"] = None
-            return proto
-
-        unpin = mock.patch.object(trial, "load_protocol", unpinned)
-        unpin.start()
-        self.addCleanup(unpin.stop)
 
     def fake(self, name, body):
         path = self.tmp / "bin" / name
@@ -799,12 +784,15 @@ class EndToEnd(unittest.TestCase):
                 "patch_refused",
                 "apply_patch_absent_on_call",
                 "hooks_do_not_fire",
+                "cli_version_stable",
             },
         )
         rec = json.loads((self.vdir / "codex.json").read_text())
         self.assertEqual(rec["cli_version"], "0.174.0")
         self.assertTrue(rec["passed"])
-        self.assertTrue(any("stays closed" in n for n in out["notes"]))
+        self.assertEqual(out["notes"], [])
+        # The run, and every CLI it starts, runs with agy's updater off.
+        self.assertEqual(os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE"), "true")
         self.assertTrue(summary[0].startswith("PASS"))
         # No trial state was touched, and every hook marker is gone.
         state = self.home / ".claude" / "co-review-trial"
@@ -835,6 +823,22 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rec["extra_exclusions"], ["pkg/sub/GEMINI.md"])
         excl = (self.vdir / verify.EXCLUSIONS_FILE).read_text().splitlines()
         self.assertEqual(excl[1:], ["pkg/sub/GEMINI.md"])
+        # Not the protocol's list, so the record cannot open the gate.
+        self.assertTrue(any("stays closed" in n for n in out["notes"]))
+
+    def test_a_version_that_moves_mid_run_records_nothing(self):
+        self.vdir.mkdir(parents=True)
+        (self.vdir / "codex.json").write_text('{"earlier": true}')
+        with mock.patch.object(
+            verify, "cli_version", side_effect=["0.174.0", "0.175.0"]
+        ):
+            code, out, _ = self.run_main("codex")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out["checks"]["cli_version_stable"],
+            {"passed": False, "detail": {"before": "0.174.0", "after": "0.175.0"}},
+        )
+        self.assertFalse((self.vdir / "codex.json").exists())
 
     def test_codex_control_must_fire_both_hook_layers(self):
         with mock.patch.dict(os.environ, {"FAKE_SKIP_PROJECT_HOOKS": "1"}):

@@ -119,11 +119,21 @@ which also go to T/verification/agy-extra-exclusions.txt (one repo-relative
 path per line, the format `co-review-snapshot.py export --exclude-file`
 reads; not wired into `launch`). On any failing check it writes no record
 and removes the reviewer's existing record (and agy's exclusions file), so
-the gate fails closed. When the protocol's pin is null or is not the
-installed version, the record still carries the installed version, and the
-output says the gate stays closed until cli.<reviewer>.version matches.
+the gate fails closed. The protocol pins no CLI version: the gate opens on
+whatever version is installed once a record names it
+(co-review-trial.py's verified_version()). For agy the gate also needs the
+derived exclusions to equal the protocol's snapshot_policy.agy_extra_exclusions;
+when they do not, the record is still written and a note says the gate stays
+closed.
 
-stdout: the plan line (once setup succeeds), then one JSON line {"reviewer", "trial_version", "cli_version", "pin",
+The whole run sets AGY_CLI_DISABLE_AUTO_UPDATE=true, so its own agy runs
+cannot replace the binary under test. The version is read again after the
+live runs: if it moved anyway (something outside the run updated it), the
+`cli_version_stable` check fails, since the runs cannot be tied to one
+version. `co-review-trial.py gate` starts this script detached when the
+installed version has no record (maybe_reverify there).
+
+stdout: the plan line (once setup succeeds), then one JSON line {"reviewer", "trial_version", "cli_version",
 "passed", "checks": {name: {"passed", "detail"}}, "record", "removed",
 "notes"}, then a human summary naming each failing check. Exit 0 when all
 pass, 1 on any failure, 2 on a usage or setup error ({"error": ...}): that
@@ -720,14 +730,19 @@ def finalize(
     return {"passed": True, "record": str(path), "removed": []}
 
 
-def gate_note(reviewer: str, proto: Dict[str, Any], installed: str) -> Optional[str]:
-    pin = trial.get(proto, "cli", reviewer, "version")
-    if pin == installed:
+def gate_note(
+    reviewer: str, proto: Dict[str, Any], derived: Optional[List[str]]
+) -> Optional[str]:
+    """Why a passing agy record still leaves the gate closed: its derived
+    exclusions are not the protocol's, which only a new protocol can change."""
+    if reviewer != "agy":
+        return None
+    expected = trial.get(proto, "snapshot_policy", "agy_extra_exclusions")
+    if list(derived or []) == expected:
         return None
     return (
-        f"the protocol pins cli.{reviewer}.version to {json.dumps(pin)}, not the "
-        f"installed {installed}: the gate stays closed until "
-        f"cli.{reviewer}.version is {json.dumps(installed)}"
+        f"derived exclusions {json.dumps(list(derived or []))} are not the "
+        f"protocol's {json.dumps(expected)}: the gate stays closed"
     )
 
 
@@ -1824,6 +1839,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--agy", default="agy")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--internal-run-pair", type=Path, help=argparse.SUPPRESS)
+    # Before any agy runs, this process's and every child's: see the
+    # docstring, "The record".
+    os.environ["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     try:
         args = ap.parse_args(argv)
         if args.internal_run_pair is not None:
@@ -1879,6 +1897,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             # A run that broke part-way verified nothing: fail closed.
             checks = {"harness_error": result(False, error=repr(exc)[:500])}
             derived = []
+        after = cli_version(args.reviewer, cli[args.reviewer], proto)
+        checks["cli_version_stable"] = result(
+            after == version, before=version, after=after
+        )
     finally:
         if harness is not None:
             harness.cleanup_markers()
@@ -1887,14 +1909,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             shutil.rmtree(tmp, ignore_errors=True)
     done = finalize(args.reviewer, proto, protocol_bytes, version, checks, derived)
-    note = gate_note(args.reviewer, proto, version)
+    note = gate_note(args.reviewer, proto, derived) if done["passed"] else None
     if note:
         notes.append(note)
     out = {
         "reviewer": args.reviewer,
         "trial_version": proto["trial_version"],
         "cli_version": version,
-        "pin": trial.get(proto, "cli", args.reviewer, "version"),
         "passed": done["passed"],
         "checks": checks,
         "record": done["record"],

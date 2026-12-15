@@ -123,14 +123,15 @@ persist the capture itself (HEAD, the captured local bytes and their digest)
 so the export can be rebuilt on demand. A `--local` capture holds uncommitted
 and untracked bytes, so delete it when the recovery window closes, at the
 latest when the cohort's results are published.
-Before enrollment, exercise both arms separately with each pinned CLI. Confirm a known
+Before enrollment, exercise both arms separately on each CLI version (see
+[CLI versions](#cli-versions)). Confirm a known
 file can be read only in treatment, an outside canary is inaccessible in
 both, local changes match the capture and interruption releases the export.
 
 Agy’s print mode reads the rubric and diff from a file using `--add-dir`.
 Give the siblings separate input directories, locks and output files. Only treatment can
 also read its private export. Preserve the file-input guard and the auth
-probe. Before enrolling agy, verify on the pinned CLI that neither arm can
+probe. Before enrolling agy, verify on its CLI version that neither arm can
 retrieve a marker from a preceding session or read a sibling reviewer’s input.
 `--add-dir` makes the export part of agy's workspace, and agy has no known
 flag that turns project discovery off. Its configuration and plugin paths
@@ -457,7 +458,7 @@ additional seconds and tokens alongside the quality changes. The proposed
 rule sets no separate adoption threshold for either cost.
 
 Before the first slot, version the eligibility, allocation and stopping rules,
-each CLI version and both of its invocations, reviewer and grader models, rubrics and
+each CLI's version policy and both of its invocations, reviewer and grader models, rubrics and
 conventions, diff and snapshot policy, tool permissions, shared deadline,
 grading deadline, reservation store,
 launch-slot assignment, grading packets, grade mapping, analysis and thresholds.
@@ -468,9 +469,42 @@ can authorize its adoption. Report each result when ready. After its last
 pair, return that reviewer to its usual diff-only dispatch until both
 cohorts close, so an early rollout cannot change the other comparison.
 
+### CLI versions
+
+The protocol pins models, not CLI versions. codex, agy and `claude` update
+themselves, often daily. A pin would stall enrollment, or hold the reviewers
+on releases nobody else runs. `repo-access-v1` pinned agy 1.5.30 and codex
+0.177.4. agy's 1.5.31 self-update closed agy's gate within a day of
+enrollment opening, with two pairs collected. `repo-access-v2` replaces the
+pins with a rule:
+
+- A reviewer CLI may enroll at any version that has passed the checks under
+  [The snapshot](#the-snapshot) on this host. An update closes the gate.
+  `gate` then starts the verifier for the new version in the background, at
+  most once a day per version, and the gate reopens when it passes. Until
+  then the reviewer runs diff-only, as it does outside the trial.
+- The verifier must derive the protocol's agy exclusion list. A version that
+  needs a different list is a protocol change.
+- `launch` reads the verified version once and stamps it on both children's
+  records. Both children run with agy's self-update off, so the two arms of
+  a pair run one binary. The verifier fails a run whose version moved part
+  way through.
+- The grader and matcher run on whichever `claude` is installed. Each
+  grading records its version.
+
+Version drift adds variance across pairs but cannot favor either arm,
+because both arms of a pair share a version. The report gives counts by
+reviewer CLI version beside the counts by repo. A release that breaks
+isolation fails the verifier rather than showing up in the outcomes.
+
+Models, invocations, rubrics and every other frozen input are unchanged from
+v1. v1's cohorts are closed and not analysed. v2 counts its own pairs toward
+the same targets, and keeps v1's launch-slot key, which is released after
+v2's cohorts close.
+
 ## After the trial
 
-Report which repos, modes, model pins and grader each result covers. Retain
+Report which repos, modes, model pins, CLI versions and grader each result covers. Retain
 per-provider consent for any rollout. Copilot, grok, crush, devin, the main
 agent and `--post` are outside this experiment. The
 [reconciler panel](2026-12-06-reconciler-panel.md) can reuse

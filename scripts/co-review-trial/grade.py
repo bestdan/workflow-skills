@@ -113,6 +113,8 @@ WORKDIR_LINE = (
 TRIAL_EVIDENCE = ("static", "hypothesis", "contradicted")
 SNAPSHOT = Path(__file__).resolve().parents[1] / "co-review-snapshot.py"
 MATCHER_PROMPT = Path(__file__).resolve().parent / "matcher-prompt.md"
+VERSION_RE = re.compile(r"\d+(?:\.\d+)+\S*")
+VERSION_TIMEOUT_S = 15
 LIVE_FINDINGS = "live-findings.json"
 MATCHER_LOG = "matcher.jsonl"
 APPENDIX = "appendix.json"
@@ -720,6 +722,35 @@ def matcher_argv(model: str, prompt: str) -> List[str]:
     ]
 
 
+def run_version(argv: List[str]) -> Optional[str]:
+    """The version subprocess seam; tests replace it. None when the CLI is
+    absent, fails or hangs."""
+    try:
+        proc = subprocess.run(
+            argv, capture_output=True, text=True, timeout=VERSION_TIMEOUT_S
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout + proc.stderr if proc.returncode == 0 else None
+
+
+def claude_version(proto: Dict[str, Any]) -> Optional[str]:
+    """The installed `claude` version, through the protocol's
+    cli.claude.version_command, or None. The protocol pins no grader CLI
+    version (version_policy "recorded"): it auto-updates, so each grading
+    records the one it ran on (`grader_cli_version`)."""
+    argv = ((proto.get("cli") or {}).get("claude") or {}).get("version_command")
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or not all(isinstance(a, str) for a in argv)
+    ):
+        return None
+    out = run_version(argv)
+    match = VERSION_RE.search(out) if out is not None else None
+    return match.group(0) if match else None
+
+
 def check_matcher_prompt(prompt_path: Path, prompt_sha256: str) -> bytes:
     """The frozen matcher prompt's bytes; raises MatcherError when it cannot
     be read or its sha256 is not `prompt_sha256`."""
@@ -1203,6 +1234,8 @@ class Grading:
         # This attempt's matcher calls, and the usage each reported.
         self.matcher_calls = 0
         self.matcher_usage: List[Optional[Dict[str, int]]] = []
+        # The `claude` CLI version the graders and matcher run (config()).
+        self.claude_version: Optional[str] = None
 
     def _deadline_s(self, key: str) -> float:
         value = (self.proto.get("deadlines") or {}).get(key)
@@ -1218,7 +1251,9 @@ class Grading:
             self.sleep(self.poll_s)
 
     def config(self) -> Tuple[str, List[str], float, str]:
-        """(grader model, verdict labels, grading seconds, instructions)."""
+        """(grader model, verdict labels, grading seconds, instructions).
+        Also reads the grader CLI's version once, for the record."""
+        self.claude_version = claude_version(self.proto)
         model = (self.proto.get("models") or {}).get("grader")
         verdicts = (self.proto.get("grade_mapping") or {}).get("labels")
         if not isinstance(model, str) or not model:
@@ -1313,6 +1348,7 @@ class Grading:
             "created_at": _iso(self.clock()),
             "base_matches_live": self.base_matches_live,
             "diff_no_output": list(self.diff_no_output),
+            "grader_cli_version": self.claude_version,
             "enrolled": [
                 {"reviewer": e.reviewer, "label": e.label, "pair_key": e.pair_key}
                 for e in self.inp.enrolled
@@ -1673,6 +1709,7 @@ class Grading:
             "pair_keys": {e.reviewer: e.pair_key for e in self.inp.enrolled},
             "base_matches_live": base_matches_live,
             "diff_no_output": list(self.diff_no_output),
+            "grader_cli_version": self.claude_version,
         }
         if self.recovered:
             common["recovered"] = True

@@ -97,7 +97,7 @@ def make_pair(reviewer):
     deadline = iso(now + timedelta(seconds=60))
     return {
         "pair_key": {
-            "trial_version": "repo-access-v1",
+            "trial_version": "repo-access-v2",
             "host": "testhost",
             "run_id": "run-1",
             "reviewer": reviewer,

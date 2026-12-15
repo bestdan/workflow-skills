@@ -67,6 +67,14 @@ cmux's documented opt-out, `CMUX_COMPUTER_USE_MCP_DISABLED=1`, for a wrapper
 reached any other way. The verification harness's `tool_list` check fails
 any MCP tool other than the reader's, whatever put it there.
 
+CHILD_ENV also sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` (agy's documented
+switch; only the literal `true` works). agy checks for a release on launch
+and swaps its binary, so without it the first child of a pair could update
+the binary its sibling then starts. The protocol pins no CLI version
+(cli.<reviewer>.version_policy "verified"), so updates from outside the
+trial are expected; they only must not land inside a pair or a verification
+run.
+
 ## Token usage
 
 codex_usage() and agy_usage() turn each CLI's stdout into a usage record
@@ -88,7 +96,10 @@ from typing import Any, Callable, Dict, Optional
 READER = Path(__file__).resolve().parents[1] / "co-review-snapshot-reader.py"
 
 SHIM_DIR_MARKER = "cmux-cli-shims"
-CHILD_ENV = {"CMUX_COMPUTER_USE_MCP_DISABLED": "1"}
+CHILD_ENV = {
+    "CMUX_COMPUTER_USE_MCP_DISABLED": "1",
+    "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+}
 
 
 def resolve_exe(name: str, path: Optional[str] = None) -> str:

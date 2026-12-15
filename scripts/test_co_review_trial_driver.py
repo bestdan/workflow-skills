@@ -34,7 +34,7 @@ _spec.loader.exec_module(trial)
 driver = trial.driver
 accounting = trial.accounting
 
-VERSION = "repo-access-v1"
+VERSION = "repo-access-v2"
 HOST = "testhost"
 RUN = "run-1"
 CAPTURE = "0123456789abcdef-20261209T000000Z-a1b2c3"

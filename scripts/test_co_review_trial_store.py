@@ -35,7 +35,7 @@ assert _spec is not None and _spec.loader is not None, f"cannot load {STORE}"
 store = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(store)
 
-VERSION = "repo-access-v1"
+VERSION = "repo-access-v2"
 DIGEST = "ab" * 32
 KEY = b"k" * 32
 NOW = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
@@ -704,7 +704,7 @@ class SlotOrderTests(unittest.TestCase):
     def test_deterministic_and_defined_by_the_hmac(self):
         key = pk("run-7", host="mini")
         self.assertEqual(store.slot_order(KEY, key), store.slot_order(KEY, key))
-        message = b'["repo-access-v1","mini","run-7","codex"]'
+        message = b'["repo-access-v2","mini","run-7","codex"]'
         self.assertEqual(store.canonical(key), message)
         bit = hmac.new(KEY, message, hashlib.sha256).digest()[-1] & 1
         self.assertEqual(
