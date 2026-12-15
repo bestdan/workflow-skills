@@ -8,8 +8,8 @@ status: proposed
 `/co-review-stats` prints a table that says which reviewers earn their place,
 and then stops: the owner reads it and edits `.co-review.yml` by hand. This
 design adds a `--recommend` mode to `scripts/co-review-stats.py` that turns the
-same numbers into a proposed `local_reviewers:` block for one repo, with the
-reason for each entry printed beside it. The owner still applies it. Nothing
+same numbers into a proposed `local_reviewers:` block for one repo, with a
+diff below it giving the reason for each change. The owner still applies it. Nothing
 here edits config, and nothing here lets an agent in the review path see a
 score.
 
@@ -22,7 +22,8 @@ score.
   reviewers). A recommendation therefore lands in a per-machine, per-repo file
   the owner already edits.
 - **The stats script holds the arithmetic.** `scripts/co-review-stats.py`
-  computes every column, including `score`, and is the only script that reports on the ledger. It
+  computes every column, including `score`, and is the script that reports
+  per-reviewer stats from the ledger. It
   already filters by `--repo` and `--since`, splits rows by `name@model`, and
   folds known aliases through `scripts/co-review-names.py`.
 - **Acting on the table is a human decision**, and the command says so: it
@@ -69,6 +70,14 @@ three parts to stdout:
    `co-review-args.py`, and an agent in a review session can open it; a block
    that carried scores in comments would put the ledger in the review path,
    which the firewall forbids.
+
+   Each class has a fixed place in the block. A `keep` entry is in it. A
+   `drop` entry is left out. A `trial` entry stays in when it is already on
+   the roster; otherwise it is listed in the diff as a candidate and not
+   added. An `absent` entry already on the roster, such as a custom reviewer,
+   is carried through unchanged and shown in the diff as _keep_ with the
+   reason "not scored", so pasting the block never removes a reviewer the
+   recommender cannot judge.
 
 2. **A diff against the current roster**, read through
    `coreview-config-dir.sh` the same way co-review resolves it: each reviewer
@@ -127,7 +136,7 @@ recommender: it changes the existing table too.
 
 A reviewer marked `drop` stops getting runs. Once its rows age out of the
 default window it has too few dispatches and is classed `trial`, so the
-recommender does suggest it again. But a `trial` reviewer, like a new model,
+recommender lists it in the diff again as a trial candidate. But a `trial` reviewer, like a new model,
 gets no runs unless someone puts it on the roster, so it never gathers the
 runs that would settle it. The fix is for co-review to run a `trial` reviewer
 on a sample of reviews, or to rotate one probation slot. That changes how
