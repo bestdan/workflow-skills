@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.300.1] - 2026-12-16
+
+### Fixes
+
+- keep issues open while a linked PR is open [#2048] (#2058) (b9cc758d)
+
 ## [2.300.0] - 2026-12-16
 
 ### Features
