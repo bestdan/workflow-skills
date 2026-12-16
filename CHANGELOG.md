@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.298.1] - 2026-12-16
+
+### Fixes
+
+- hide done and canceled epics on Initiatives [#2063] (#2065) (9fecfaa2)
+
 ## [2.298.0] - 2026-12-15
 
 ### Features
