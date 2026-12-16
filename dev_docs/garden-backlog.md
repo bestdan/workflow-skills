@@ -98,11 +98,12 @@ consumer of the same rules `/promote-tasks` and `/add-task` use:
   company's content, so it lives in an overlay file the
   `garden.importance_overlay` key points at, outside this repo. The overlay may
   add harms and examples but never change the levels or their tests.
-- **Importance is never written until the PM / EM sign-off.** Importance lands
-  in the priority field, which the PM and EM use to trade work off. A rubric
-  they have not agreed to would overwrite their field with someone else's
-  judgment. Until the sign-off table in `importance.md` is filled, the report
-  shows the level and proposes no write.
+- **Importance is written only where the repo opts in.** Importance lands in
+  the priority field, which the PM and EM use to trade work off, so writing it
+  is the repo owner's call: `garden.importance_writes`, off by default, and
+  enforced in `garden-checks.py finalize`. An opt-in rather than a one-time
+  PM / EM sign-off lets the rubric be corrected from real use. A human-set
+  priority is never overwritten.
 - **Kind is written only at high confidence, through `apply`, and never over a
   human-set kind.** On Jira a kind write changes the issue type, which changes
   how the ticket is worked and can be refused across workflows. A human who set
