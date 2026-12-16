@@ -89,7 +89,8 @@ a negative one, as GitHub treats a missing label.
 The box becomes an editable combobox with a list popup, following the WAI-ARIA
 Authoring Practices pattern ([APG combobox][apg]): `aria-expanded`,
 `aria-controls` and `aria-activedescendant` on the input, arrow keys to move,
-Enter or Tab to accept, Escape to close.
+Enter or Tab to accept the highlighted option (with none highlighted, Tab
+leaves the box), Escape to close.
 
 - **Empty box, or a new term begun:** the qualifiers this page's cards carry,
   each with an example (`status:  e.g. "In Progress"`).

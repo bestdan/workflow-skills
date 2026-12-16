@@ -1262,6 +1262,8 @@ JS = """
       var limit = +lists[l].dataset.limit || 4;
       var rows = Array.prototype.slice.call(lists[l].querySelectorAll('li[data-qitem]'));
       Q.order(rows, q.sort);
+      // order() moves the elements, not this array: read them back sorted.
+      rows = Array.prototype.slice.call(lists[l].querySelectorAll('li[data-qitem]'));
       var left = rows.filter(function (li) { return Q.matchFields(li, q); });
       rows.forEach(function (li) {
         var at = left.indexOf(li);

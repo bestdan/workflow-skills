@@ -575,7 +575,11 @@ JS = r"""
     var it = items[i], t = pending;
     if (!it || !t) return;
     var v = box.value;
-    box.value = v.slice(0, t.start) + it.text + v.slice(t.end).replace(/^\s+/, '');
+    // A value brings its own trailing space; a key ('status:') keeps the one
+    // before the next term.
+    var rest = v.slice(t.end);
+    if (/\s$/.test(it.text)) rest = rest.replace(/^\s+/, '');
+    box.value = v.slice(0, t.start) + it.text + rest;
     var at = t.start + it.text.length;
     box.setSelectionRange(at, at);
     remember();
@@ -589,10 +593,11 @@ JS = r"""
   box.addEventListener('keydown', function (e) {
     if (e.key === 'ArrowDown') { e.preventDefault(); if (list.hidden) open(); else move(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
+    // Only a highlighted option is accepted, so Tab still leaves the box.
     else if ((e.key === 'Enter' || e.key === 'Tab') && !list.hidden && items.length
-      && (active >= 0 || e.key === 'Tab')) {
+      && active >= 0) {
       e.preventDefault();
-      accept(active >= 0 ? active : 0);
+      accept(active);
     } else if (e.key === 'Escape' && !list.hidden) { e.preventDefault(); close(); }
   });
 

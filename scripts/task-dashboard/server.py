@@ -443,6 +443,7 @@ def board_rows(conn: sqlite3.Connection, me: str = "") -> list[dict[str, Any]]:
                 "sprint_name": sp,
                 "flagged": bool(flagged),
                 "epic": views.epic_name({"raw_json": raw_json}),
+                "issue_type": views.issue_type({"raw_json": raw_json}),
                 "parent_key": parent_key,
             }
         )
@@ -718,7 +719,11 @@ def _card(
             if v
         ],
         above=[views.epic_line(row.get("epic"))] if row.get("epic") else [],
-        data=query_box.from_row(row, None, ["blocked"] if row.get("flagged") else []),
+        data=query_box.from_row(
+            row,
+            (row.get("issue_type") or "ticket").lower(),
+            ["blocked"] if row.get("flagged") else [],
+        ),
     )
     if ov is not None and now is not None:
         c.controls = overlay.card_controls(item, ov, now, reorder=reorder)

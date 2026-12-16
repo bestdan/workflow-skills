@@ -69,6 +69,20 @@ class HiddenWinsTest(unittest.TestCase):
         self.assertIn("[hidden] { display:none !important; }", query_box.CSS)
 
 
+class BoardCardTest(unittest.TestCase):
+    def test_a_board_card_carries_its_issue_type(self):
+        import server  # type: ignore[import-not-found]
+
+        row = {
+            "id": "AB-1",
+            "summary": "s",
+            "category": "new",
+            "status_name": "To Do",
+            "issue_type": "Story",
+        }
+        self.assertIn('data-f-type="story"', server._card(row, "example.invalid"))
+
+
 class FieldsTest(unittest.TestCase):
     def test_a_jira_row_carries_its_status_and_category(self):
         row = {
