@@ -125,8 +125,8 @@ class TrialWiringTests(unittest.TestCase):
                     )
 
     def test_enrollment_does_not_depend_on_the_route(self):
-        # #2053: a T3 session enrolls codex and agy through the local
-        # launcher; only a reviewer that does not enroll uses its route.
+        # A T3 session enrolls codex and agy through the local launcher;
+        # only a reviewer that does not enroll uses its route.
         step4 = hook(span(*HOOKS["4"][0]))
         step5 = hook(span(*HOOKS["5"][0]))
         for where, text in (("step 4", step4), ("step 5", step5)):
