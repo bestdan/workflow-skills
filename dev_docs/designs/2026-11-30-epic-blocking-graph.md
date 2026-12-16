@@ -230,7 +230,8 @@ These are requirements, not choices:
   `view initiatives --json`) still holds every item, flagged `ignored`.
 - **Done counts are windowed.** The done segment and count cover done items
   the mirror holds, and the card says so ("done in the last N days", N from
-  `sync.done_window_days`).
+  `sync.done_window_days`). A done or canceled epic is not shown at all,
+  however recently it closed.
 - **Internal depth excludes outside blockers.** The summary card's "chain N
   deep" counts only edges within the epic. The graph may still place a task
   below an outside stub.
