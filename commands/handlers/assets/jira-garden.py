@@ -756,16 +756,19 @@ def inferred_refinement(issues: List[Dict[str, Any]], cfg: argparse.Namespace) -
 
 # ---------------------------------------------------------------- own-prs
 
-STATE_RANK = ("merged", "open", "unresolved", "closed_unmerged", "no_pr")
+# The resolver's own precedence (`classify()` and `resolve_issue()` in
+# linear-pr-resolve.py), so one repo or several give the same verdict.
+STATE_RANK = ("open", "unresolved", "merged", "closed_unmerged", "no_pr")
 
 
 def own_prs(rows: List[Dict[str, Any]], repos: List[str]) -> List[Dict[str, Any]]:
     """Each row with `own_pr`: rung 1's verdict across every repo searched.
 
     `linear-pr-resolve.py` takes one repo per issue, and an epic can span
-    several, so each repo is resolved in turn and the strongest verdict kept,
-    in its own precedence: positive evidence from one repo stands over a probe
-    failure in another, and a failure anywhere outranks a clean "no PR".
+    several, so each repo is resolved in turn and the verdicts combined in the
+    resolver's precedence, as for one repo: an open PR in any repo wins, then
+    a failure anywhere (it may hide an open PR), then a merge. A failure
+    anywhere also outranks a clean "no PR".
     """
     if not repos:
         raise InputError("own-prs needs at least one --repo")

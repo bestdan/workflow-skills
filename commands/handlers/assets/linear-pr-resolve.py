@@ -60,10 +60,11 @@ Output (stdout): a JSON array, one row per input issue, in input order:
 `state` is one of:
 
   open             -- at least one resolved PR is open
-  merged           -- at least one resolved PR merged and none are open
   unresolved       -- a probe or a merge-state read failed, or a resolved PR's
-                      state could not be read. Fail-closed: never completed,
-                      never demoted.
+                      state could not be read, and no resolved PR is open.
+                      Fail-closed: never completed, never demoted.
+  merged           -- at least one resolved PR merged, none are open, and
+                      every probe and merge-state read succeeded
   closed_unmerged  -- every resolved PR read cleanly and is closed unmerged
   no_pr            -- every probe succeeded and found nothing ("no-PR skipped")
 
@@ -321,9 +322,10 @@ def resolve_prs(issue, repo):
     """Walk the three sources in order; stop at the first that resolves a PR.
 
     Returns (prs, resolved_via, errors). A source that *fails* resolves
-    nothing, so the walk continues to the next one -- positive evidence from a
-    later source is still evidence, and the recorded error keeps the run
-    fail-closed if none arrives.
+    nothing, so the walk continues to the next one: a later source can still
+    find an open PR, which stands over the failure. The recorded error keeps
+    every other verdict (merged, no_pr, closed_unmerged) fail-closed in
+    resolve_issue, because the failed source may have hidden an open PR.
     """
     errors: List[str] = []
 

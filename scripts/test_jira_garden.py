@@ -876,6 +876,41 @@ class OwnPrsTest(unittest.TestCase):
         self.assertEqual(out["state"], "unresolved")
         self.assertTrue(out["probe_errors"])
 
+    def per_repo(self, states: dict[str, str]):
+        def fake(_src, _repos, repo):
+            return {
+                "state": states[repo],
+                "repo": repo,
+                "resolved_via": "title",
+                "prs": [],
+                "probe_errors": ["HTTP 502"] if states[repo] == "unresolved" else [],
+            }
+
+        return mock.patch.object(garden.pr_resolve, "resolve_issue", fake)
+
+    def test_an_open_pr_in_another_repo_beats_a_merge(self) -> None:
+        for states in (
+            {"acme/api": "merged", "acme/web": "open"},
+            {"acme/api": "open", "acme/web": "merged"},
+        ):
+            with self.subTest(states=states), self.per_repo(states):
+                out = garden.own_prs([row(issue("PROJ-12"))], list(states))
+                self.assertEqual(out[0]["own_pr"]["state"], "open")
+
+    def test_a_failed_repo_beats_a_merge_in_another(self) -> None:
+        states = {"acme/api": "merged", "acme/web": "unresolved"}
+        with self.per_repo(states):
+            out = garden.own_prs([row(issue("PROJ-12"))], list(states))
+        self.assertEqual(out[0]["own_pr"]["state"], "unresolved")
+        self.assertTrue(out[0]["own_pr"]["probe_errors"])
+
+    def test_a_merge_beats_a_clean_no_pr_in_another_repo(self) -> None:
+        states = {"acme/api": "no_pr", "acme/web": "merged"}
+        with self.per_repo(states):
+            out = garden.own_prs([row(issue("PROJ-12"))], list(states))
+        self.assertEqual(out[0]["own_pr"]["state"], "merged")
+        self.assertEqual(out[0]["own_pr"]["repo"], "acme/web")
+
     def test_needs_a_repo(self) -> None:
         with self.assertRaises(garden.InputError):
             garden.own_prs([row(issue())], [])

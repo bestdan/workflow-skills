@@ -432,6 +432,10 @@ Three properties of it are load-bearing:
   `closed_unmerged` verdict to `unresolved`, because a missed PR would make
   each of them destructive. Only `open` rests on positive evidence that a
   missed PR cannot overturn, so an error alongside it changes nothing.
+- A linked PR that stays unreadable (deleted, or in a repo the sweep cannot
+  read) leaves the issue `left: unresolved` on every sweep until access is
+  restored or the stale link is removed. Name the failing PR URL from the
+  read error in that issue's report line.
 
 **In a `claude-web` environment, where the `gh pr view` read is refused as a
 GraphQL query** (and the script cannot run at all), read the same fields with

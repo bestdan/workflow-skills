@@ -443,6 +443,27 @@ class TestProbeFailureIsUnresolved(SeamTestCase):
         self.assertEqual(resolve.classify(row["prs"]), "closed_unmerged")
         self.assertEqual(row["state"], "unresolved")
 
+    def test_an_open_pr_stands_over_an_earlier_probe_failure(self):
+        """The title probe erred and the branch probe found an open PR. A
+        missed PR cannot make an open issue less open, so the row stays open
+        and the error is still reported."""
+        pr = {
+            "number": 5,
+            "url": "https://github.com/bestdan/finplan/pull/5",
+            "state": "OPEN",
+        }
+        self.stub(fail("HTTP 502"), ok([pr]), ok({**pr, "mergedAt": None}))
+        row = self.row(
+            {
+                "id": "u1",
+                "identifier": "PRE-73",
+                "attachments": [],
+                "branchName": "b",
+            }
+        )
+        self.assertEqual(row["state"], "open")
+        self.assertNotEqual(row["probe_errors"], [])
+
     def test_a_clean_run_of_closed_prs_stays_closed_unmerged(self):
         """The complement: with no probe error the demote bucket is reachable."""
         closed = {
