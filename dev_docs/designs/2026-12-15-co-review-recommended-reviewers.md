@@ -85,7 +85,9 @@ three parts to stdout:
 2. **A diff against the current roster**, read through
    `coreview-config-dir.sh` the same way co-review resolves it: each reviewer
    is _add_, _keep_, _drop_ or _trial_, with a one-line reason (which rule
-   fired, on how many runs, pooled or per-repo).
+   fired, on how many runs, pooled or per-repo). A _trial_ entry's
+   reason also says where it stands: "on roster, kept" when it is already on
+   the roster, "candidate, not added" when it is not.
 
 3. **Pin advice**, separate from the roster: when another model of a reviewer
    beats the one it runs today, say so, and say where the change goes. For
