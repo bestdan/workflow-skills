@@ -600,6 +600,8 @@ class DoneEpics(unittest.TestCase):
             ("EP-NEW", "done", "INI-1", stamp(2), raw("Epic")),
             ("EP-OLD", "done", "INI-1", stamp(60), raw("Epic")),
             ("EP-NODATE", "done", "INI-1", None, raw("Epic")),
+            ("INI-2", "new", None, None, raw("Initiative")),
+            ("EP-CLOSED", "done", "INI-2", stamp(2), raw("Epic")),
             ("UN-NEW", "done", None, stamp(2), raw("Epic")),
             ("UN-OLD", "done", None, stamp(60), raw("Epic")),
             ("UN-OPEN", "new", None, None, raw("Epic")),
@@ -617,7 +619,7 @@ class DoneEpics(unittest.TestCase):
 
     def test_every_done_epic_is_left_out_however_recent(self):
         model = self.build()
-        [ini] = model["themes"]
+        ini = next(t for t in model["themes"] if t["key"] == "INI-1")
         self.assertEqual([e["key"] for e in ini["works"]], ["EP-OPEN"])
         un = model["unattached"]
         self.assertEqual([e["key"] for e in un["works"]], ["UN-OPEN"])
@@ -625,9 +627,15 @@ class DoneEpics(unittest.TestCase):
 
     def test_open_epics_are_unchanged(self):
         model = self.build()
-        [epic] = model["themes"][0]["works"]
+        ini = next(t for t in model["themes"] if t["key"] == "INI-1")
+        [epic] = ini["works"]
         self.assertIsNone(epic["lane"])
         self.assertEqual(epic["open"], 1)
+
+    def test_an_initiative_whose_epics_are_all_done_stays_listed(self):
+        model = self.build()
+        ini = next(t for t in model["themes"] if t["key"] == "INI-2")
+        self.assertEqual(ini["works"], [])
 
 
 class Page(unittest.TestCase):
