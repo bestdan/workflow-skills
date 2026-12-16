@@ -42,6 +42,7 @@ import github_gh  # type: ignore[import-not-found]  # noqa: E402
 import needs  # type: ignore[import-not-found]  # noqa: E402
 import overlay  # type: ignore[import-not-found]  # noqa: E402
 import refresh  # type: ignore[import-not-found]  # noqa: E402
+import query_box  # type: ignore[import-not-found]  # noqa: E402
 import server  # type: ignore[import-not-found]  # noqa: E402
 import test_task_dashboard_fleet_tabs as tabs_fx  # noqa: E402
 import test_task_dashboard_server as server_harness  # noqa: E402
@@ -582,7 +583,7 @@ class CardTests(Case):
         self.assertIn("var n = lane.querySelectorAll('.card').length;", js)
         self.assertIn("window.laneTabs.refresh('')", js)
         self.assertIn("window.cardFilter.apply()", js)
-        self.assertIn("window.cardFilter = { apply: apply };", server.JS)
+        self.assertIn("window.cardFilter = { apply: apply,", query_box.JS)
         # The only reload: a lane this page did not draw.
         self.assertEqual(js.count("location.reload()"), 1)
         page = server.render_page("t", "", "", "x", False)
