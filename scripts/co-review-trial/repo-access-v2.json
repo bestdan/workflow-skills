@@ -277,13 +277,13 @@
     "observed_operational_failure_increase_max_pp": 5
   },
   "pinned_files": {
-    "agents/co-review-reconciler.md": "4b8c24ea9dedd5e203493e562bdfaae32f30c6745d831eac7701e30cddeb4bdc",
+    "agents/co-review-reconciler.md": "ece4c79fcf779f73f66c8b00f362096f9611f7aff382549225ade4c0f8e2d9b7",
     "scripts/agy_roster.py": "6bb35e10cc7008cf15a46fc4b2134449b23e030229d012a0baf3fbdeced147a5",
     "scripts/co-review-record.py": "ce8df1ddedf796b6a27b4e67442012b4e0865ecf5c15bcf14cc4832a3fe21f82",
     "scripts/co-review-snapshot-reader.py": "75c0fe082e1373dae3d0b75c25afb2a62692780daf299f89396928fddd3ad37e",
     "scripts/co-review-snapshot.py": "305f1d78cbf41adef74443e74619e4ee36f3365d22382dccc6b61975de13ef57",
     "scripts/co-review-stats.py": "dbf6106aeb7e12803cd130c909e76f435712d08790e3ce01847a452b6c51b942",
-    "scripts/co-review-trial.py": "b63ac69b23fd35987b37fc1415aaa985c392518c70bd50573b75cd135d405904",
+    "scripts/co-review-trial.py": "36dc2949817f197de8cfb58391fce69add460d948df9556a3fb43e3fdd055448",
     "scripts/co-review-trial/accounting.py": "aabb8a012daa6a3d1eeb821bba3258ff10254494f9be238c99afa4dfb5399fe8",
     "scripts/co-review-trial/analysis.py": "ec99bcec776344d945ac2e9e02a8a7a1ac07a12db70a8df634068a7988ab76e4",
     "scripts/co-review-trial/arms.py": "c3628793318770e04ff68ed5b81b1dcffca5a69411f9b79761c077f7a0e3512c",
@@ -303,13 +303,13 @@
     "scripts/coreview-reviewer-diff.py": "fd4ba6e16117d4557f8a1f8236b6999f96bcad8a5fba9583f39c9701c41ca3e9",
     "scripts/coreview-reviewer-gate.py": "8d05eded25dff03ff0e8a1f7d95453410f1c96bb5bae7cd23939c25e19831d79",
     "scripts/coreview-rule-drift.py": "fcc2bb012b923d8c4bbb4a6b8fb5f04900d12c0a2395cf338e6069fa5fd5572b",
-    "skills/co-review/SKILL.md": "e4328693a87cb6b50a9db4da2bcc8d99d8c12ebb4ceafb8f4ffae3d1f6c9028e",
+    "skills/co-review/SKILL.md": "4dfead9a0c4b80c4e31cf9fab887ebfb1a6abc4c1d224bcc4e46e04177c0d263",
     "skills/co-review/references/generated-files.md": "977e171c122679b86bc4644ebb4ebc72aaf1bc4a19c0be03da0fa4cdc848bc76",
     "skills/co-review/references/permissions.md": "a53721529a50aaec29f4b2f8d5c517aeadb65723f691a8e47479df7b0c227333",
     "skills/co-review/references/recording.md": "bab965d3f4e7d902a5904d4ad82d4d4db5000b99fb8c9d556c520b6ac1a3d647",
     "skills/co-review/review_prompt.md": "196f8fdf5b176c0b21f146c062792ed2f17615933a63a7e578d84c731b1f2032",
     "skills/co-review/reviewers/agy.md": "594f62cb53f725d60a88d40eca7d6c5d23aef5f73d47f9ea5fa1dcf2dbe6d91f",
     "skills/co-review/reviewers/codex.md": "f15463982d1c901f0657a4d5438c8d0a4c1765ef9aab8fa20dd9abbc7f89a603",
-    "scripts/co-review-trial-verify.py": "7f3d9ce79e68f95e52acb399c6f0c7d707fe69054f940d63af2a20726ec65203"
+    "scripts/co-review-trial-verify.py": "0b92c8bf6308360525debe9ede2d8d0bc58efd61e219a5d0715eec5fb842d483"
   }
 }

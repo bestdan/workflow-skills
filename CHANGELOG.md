@@ -4,6 +4,30 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.298.1] - 2026-12-16
+
+### Fixes
+
+- hide done and canceled epics on Initiatives [#2063] (#2065) (9fecfaa2)
+
+## [2.298.0] - 2026-12-15
+
+### Features
+
+- allow-list managed codex hooks in trial arms [#1769] (#1998) (ba29cc1b)
+
+## [2.297.17] - 2026-12-15
+
+### Fixes
+
+- match agy's pin to T3's Hydrogen model and level [N/A] (#2049) (08f2a429)
+
+## [2.297.16] - 2026-12-15
+
+### Fixes
+
+- tell graders where a static citation goes [N/A] (#2050) (55f8c4d5)
+
 ## [2.297.15] - 2026-12-14
 
 ### Fixes

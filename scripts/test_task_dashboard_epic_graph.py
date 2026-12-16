@@ -577,6 +577,67 @@ class Initiatives(unittest.TestCase):
             self.assertEqual(ini["section"], want, spaces)
 
 
+class DoneEpics(unittest.TestCase):
+    """A done or canceled epic is left out, however recently it closed."""
+
+    def build(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        conn = db.connect(Path(tmp.name) / "d.db")
+        self.addCleanup(conn.close)
+
+        def stamp(days):
+            return (NOW - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        gone = {
+            "summary": "Old parent-only epic",
+            "issuetype": {"name": "Epic"},
+            "status": {"name": "Done", "statusCategory": {"key": "done"}},
+        }
+        rows = [
+            ("INI-1", "new", None, None, raw("Initiative")),
+            ("EP-OPEN", "new", "INI-1", None, raw("Epic")),
+            ("EP-NEW", "done", "INI-1", stamp(2), raw("Epic")),
+            ("EP-OLD", "done", "INI-1", stamp(60), raw("Epic")),
+            ("EP-NODATE", "done", "INI-1", None, raw("Epic")),
+            ("INI-2", "new", None, None, raw("Initiative")),
+            ("EP-CLOSED", "done", "INI-2", stamp(2), raw("Epic")),
+            ("UN-NEW", "done", None, stamp(2), raw("Epic")),
+            ("UN-OLD", "done", None, stamp(60), raw("Epic")),
+            ("UN-OPEN", "new", None, None, raw("Epic")),
+            ("T-1", "new", "EP-OPEN", None, raw("Task")),
+            ("T-2", "new", "EP-GONE", None, raw("Task", ("EP-GONE", gone))),
+        ]
+        conn.executemany(
+            "INSERT INTO issues (source, kind, key, summary, status_category,"
+            " parent_key, resolution_date, raw_json, priority)"
+            " VALUES ('jira', 'ticket', ?, ?, ?, ?, ?, ?, 'Medium')",
+            [(k, k, c, p, r, j) for k, c, p, r, j in rows],
+        )
+        conn.commit()
+        return jira_themes.build(views.Mirror(conn, CFG, NOW))
+
+    def test_every_done_epic_is_left_out_however_recent(self):
+        model = self.build()
+        ini = next(t for t in model["themes"] if t["key"] == "INI-1")
+        self.assertEqual([e["key"] for e in ini["works"]], ["EP-OPEN"])
+        un = model["unattached"]
+        self.assertEqual([e["key"] for e in un["works"]], ["UN-OPEN"])
+        self.assertEqual(un["count"], 1)
+
+    def test_open_epics_are_unchanged(self):
+        model = self.build()
+        ini = next(t for t in model["themes"] if t["key"] == "INI-1")
+        [epic] = ini["works"]
+        self.assertIsNone(epic["lane"])
+        self.assertEqual(epic["open"], 1)
+
+    def test_an_initiative_whose_epics_are_all_done_stays_listed(self):
+        model = self.build()
+        ini = next(t for t in model["themes"] if t["key"] == "INI-2")
+        self.assertEqual(ini["works"], [])
+
+
 class Page(unittest.TestCase):
     """The Initiatives tab over the Initiatives fixture, plus OUT-1, an
     outside blocker of T-2."""
