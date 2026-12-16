@@ -261,11 +261,16 @@ def candidates(
     repo: Optional[str],
     review_mode: str,
     reconciler_model: str,
+    reconciler_available: bool,
     selected: Dict[str, str],
     root: Path,
 ) -> Result:
     """`eligible`, then `gate`, for every reviewer the
-    protocol enrolls. Exit 0 when any reviewer is a candidate, else 1."""
+    protocol enrolls. Exit 0 when any reviewer is a candidate, else 1.
+
+    `reconciler_model` is the planned reconciler, fixed before this call,
+    not the coordinator's model. When its path is unavailable no reviewer is
+    a candidate, so no pair is reserved against a reconciler that cannot run."""
     unknown = sorted(set(selected) - set(env.proto["reviewers"]))
     if unknown:
         raise DriverError(f"not a trial reviewer: {', '.join(unknown)}")
@@ -287,6 +292,9 @@ def candidates(
             continue
         if repo is None:
             entry["reason"] = "no GitHub origin"
+            continue
+        if not reconciler_available:
+            entry["reason"] = f"planned reconciler {reconciler_model} unavailable"
             continue
         el = env.run(
             env.trial_argv(

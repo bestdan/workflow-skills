@@ -212,10 +212,10 @@ round starts, including when it later stops early.
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" mint
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" init --run-id <id> --repo <owner/name> --head-sha <sha> --pr <n> --metadata <step-3-json> --invoked-at <epoch> --reconciler-model <model>
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" init --run-id <id> --repo <owner/name> --head-sha <sha> --pr <n> --metadata <step-3-json> --invoked-at <epoch> --coordinator-model <model>
 ```
 
-Pass `--post` and `--non-interactive` as applicable. For local reviews use
+`--coordinator-model` is this session's model. Pass `--post` and `--non-interactive` as applicable. For local reviews use
 `--local --base-sha <sha> --diff-lines <n>` instead of `--pr` and
 `--metadata`. Use the base and size of the diff actually reviewed.
 
@@ -237,10 +237,52 @@ Pass `--post` and `--non-interactive` as applicable. For local reviews use
   non-review inputs became ready. Use `timing --run-id <id> --reconciled-at
   <epoch>` with the time the reconciler returned.
 
+## The coordinator and the reconciler
+
+The run records two models. `coordinator_model` is the session running the
+review. `reconciler_model` is the model that produced the verdicts. They differ
+when the coordinator hands reconciliation to a child on another model, such as
+a Codex session that dispatches an Opus reconciler.
+
+**Plan the reconciler before step 4.** Decide which model will reconcile, and
+whether its path can run now. A `co-review-reconciler` subagent inherits this
+session's model and is always available. A child on another model or harness
+is available only when the host confirms it can dispatch that model now, such
+as a provider listed by the host's capability check. When you cannot confirm
+it, plan it as unavailable. Save the plan:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" reconciler-plan --run-id <id> --model <planned model> --available|--unavailable
+```
+
+Its receipt prints the `--reconciler-model` and `--reconciler-available` flags
+that step 4's `co-review-trial.py candidates` takes. Pass those, never the
+coordinator's model. An unavailable plan enrolls no reviewer.
+
+**Record the reconciler that ran.** Once the reconciler returns, save the model
+that produced the verdicts:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" reconciler --run-id <id> --model <model>
+```
+
+- For a dispatched child, take the model from the child's execution metadata,
+  never from the model you requested. A subagent that inherits this session's
+  model ran on this session's model.
+- If the planned path failed and another reconciler ran, record the model that
+  ran. The receipt notes that it differs from the plan.
+- If the metadata names no model, pass `--unknown` instead of `--model`. The
+  run then records `null`, never the planned or requested model.
+
+`build` and `finish` refuse a run with no `reconciler` decision. Runs recorded
+before `coordinator_model` existed have no such field, and the stats still read
+them.
+
 ## Record on return
 
 Save the original reconciler array with `findings --run-id <id> --findings
-<reconciler.json>`. After the tree-state check, record before presenting or
+<reconciler.json>`, and the model that produced it with `reconciler`
+([above](#the-coordinator-and-the-reconciler)). After the tree-state check, record before presenting or
 applying any fixes, in all modes.
 
 ```bash

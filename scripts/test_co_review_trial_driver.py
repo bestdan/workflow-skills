@@ -297,19 +297,56 @@ class DriverCase(unittest.TestCase):
 
 
 class CandidatesTests(DriverCase):
-    def candidates(self, *extra, mode="pr", repo="owner/name"):
+    def candidates(
+        self,
+        *extra,
+        mode="pr",
+        repo="owner/name",
+        reconciler="claude-opus-5-5",
+        available="yes",
+    ):
         argv = ["candidates", "--mode", mode]
         if repo is not None:
             argv += ["--repo", repo]
-        argv += [
-            "--review-mode",
-            "unattended",
-            "--reconciler-model",
-            "claude-opus-5-5",
-            "--root",
-            str(self.checkout),
-        ]
+        argv += ["--review-mode", "unattended", "--reconciler-model", reconciler]
+        if available is not None:
+            argv += ["--reconciler-available", available]
+        argv += ["--root", str(self.checkout)]
         return self.main(*argv, *extra)
+
+    def test_codex_coordinator_with_available_opus_reconciler(self):
+        # A Codex coordinator that plans an Opus reconciler passes the plan,
+        # never its own model: eligible sees only the planned reconciler.
+        self.fx.handlers.update(
+            {
+                "eligible:codex": proc(0, {"eligible": "yes", "reasons": []}),
+                "gate:codex": proc(0, {"gate": "open", "missing": []}),
+            }
+        )
+        code, out = self.candidates("--reviewer", "codex=m1")
+        self.assertEqual(code, 0)
+        self.assertTrue(out["candidates"][0]["candidate"])
+        el = dict(self.fx.calls)["eligible:codex"]
+        self.assertEqual(el[el.index("--reconciler-model") + 1], "claude-opus-5-5")
+
+    def test_unavailable_reconciler_path_runs_nothing(self):
+        # The Opus path is unavailable, so no reviewer is a candidate and
+        # neither eligible nor gate runs: nothing can reach reservation.
+        code, out = self.candidates(
+            "--reviewer", "codex=m1", "--reviewer", "agy=m2", available="no"
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(self.fx.calls, [])
+        self.assertEqual(
+            [c["reason"] for c in out["candidates"]],
+            ["planned reconciler claude-opus-5-5 unavailable"] * 2,
+        )
+
+    def test_reconciler_availability_is_required(self):
+        code, out = self.candidates("--reviewer", "codex=m1", available=None)
+        self.assertEqual(code, 2)
+        self.assertIn("--reconciler-available", out["error"])
+        self.assertEqual(self.fx.calls, [])
 
     def test_eligible_then_gate(self):
         self.fx.handlers.update(

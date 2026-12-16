@@ -21,7 +21,7 @@ Usage:
   co-review-trial.py purge [--trial-version V]
   co-review-trial.py candidates --mode {pr,local} [--repo OWNER/NAME]
       --review-mode {interactive,unattended,post} --reconciler-model M
-      [--reviewer NAME=MODEL]... [--root DIR]
+      --reconciler-available {yes,no} [--reviewer NAME=MODEL]... [--root DIR]
   co-review-trial.py start --run-id ID --mode {pr,local} --reviewer-diff OUT
       [--input-part FILE]... (--head SHA --raw-diff F | --base SHA)
       --config YML --root DIR --candidate R [--candidate R]
@@ -2539,6 +2539,7 @@ def cmd_candidates(args: argparse.Namespace) -> int:
         args.repo,
         args.review_mode,
         args.reconciler_model,
+        args.reconciler_available == "yes",
         parse_models(args.reviewer),
         args.root,
     )
@@ -2679,7 +2680,17 @@ def build_parser() -> Parser:
     p.add_argument("--mode", required=True, choices=("pr", "local"))
     p.add_argument("--repo", help="OWNER/NAME; under --mode local, origin's")
     p.add_argument("--review-mode", required=True, choices=MODES)
-    p.add_argument("--reconciler-model", required=True)
+    p.add_argument(
+        "--reconciler-model",
+        required=True,
+        help="the planned reconciler's model, never the coordinator's",
+    )
+    p.add_argument(
+        "--reconciler-available",
+        required=True,
+        choices=("yes", "no"),
+        help="whether the planned reconciler's path can run now",
+    )
     p.add_argument(
         "--reviewer",
         action="append",
