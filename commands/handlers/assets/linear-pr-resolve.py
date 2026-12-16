@@ -59,11 +59,12 @@ Output (stdout): a JSON array, one row per input issue, in input order:
 
 `state` is one of:
 
-  merged           -- some PR of this issue merged; a completion candidate
-  open             -- no merged PR, but some PR is open
+  open             -- at least one resolved PR is open
   unresolved       -- a probe or a merge-state read failed, or a resolved PR's
-                      state could not be read. Fail-closed: never completed,
-                      never demoted.
+                      state could not be read, and no resolved PR is open.
+                      Fail-closed: never completed, never demoted.
+  merged           -- at least one resolved PR merged, none are open, and
+                      every probe and merge-state read succeeded
   closed_unmerged  -- every resolved PR read cleanly and is closed unmerged
   no_pr            -- every probe succeeded and found nothing ("no-PR skipped")
 
@@ -321,9 +322,10 @@ def resolve_prs(issue, repo):
     """Walk the three sources in order; stop at the first that resolves a PR.
 
     Returns (prs, resolved_via, errors). A source that *fails* resolves
-    nothing, so the walk continues to the next one -- positive evidence from a
-    later source is still evidence, and the recorded error keeps the run
-    fail-closed if none arrives.
+    nothing, so the walk continues to the next one: a later source can still
+    find an open PR, which stands over the failure. The recorded error keeps
+    every other verdict (merged, no_pr, closed_unmerged) fail-closed in
+    resolve_issue, because the failed source may have hidden an open PR.
     """
     errors: List[str] = []
 
@@ -365,7 +367,7 @@ def read_merge_state(pr):
     whatever same-numbered PR exists in the current checkout -- and a false
     MERGED completes an issue whose real PR never merged.
 
-    A read that fails leaves `state` None, which precedence rule 3 treats as an
+    A read that fails leaves `state` None, which the precedence treats as an
     unread PR: the issue lands in `unresolved` rather than falling through to
     `closed_unmerged`.
     """
@@ -398,12 +400,12 @@ def read_merge_state(pr):
 def classify(prs):
     """The issue's state, by merge-state precedence, checked in order.
 
-    1. Any PR MERGED  -> "merged": a completion candidate, whatever the others say.
-    2. Else any OPEN   -> "open": /reconcile-tasks row 2's concern, not this flow's.
-    3. Else any unread -> "unresolved". An unread PR does NOT fall through to
-       closed_unmerged: a missing read is not a confirmed closed-unmerged read,
-       and row 3 demotes only closed_unmerged, so this keeps the demote path
-       fail-closed.
+    1. Any PR OPEN     -> "open": leave the issue in flight.
+    2. Else any unread -> "unresolved". An unread PR may be the open one, so it
+       blocks "merged" as well as closed_unmerged: a missing read is neither a
+       confirmed "none are open" nor a confirmed closed-unmerged read, and
+       both completion and row 3's demote stay fail-closed.
+    3. Else any MERGED -> "merged": a completion candidate.
     4. Else            -> "closed_unmerged": every PR read cleanly and none merged.
 
     An empty list is "no_pr" -- the caller decides whether that is a true
@@ -412,12 +414,12 @@ def classify(prs):
     if not prs:
         return "no_pr"
     states = [pr.get("state") for pr in prs]
-    if any(s == MERGED for s in states):
-        return "merged"
     if any(s == OPEN for s in states):
         return "open"
     if any(s is None for s in states):
         return "unresolved"
+    if any(s == MERGED for s in states):
+        return "merged"
     return "closed_unmerged"
 
 
@@ -439,11 +441,12 @@ def resolve_issue(issue, repos, fallback_repo):
         read.append(got)
 
     state = classify(read)
-    # A failed probe is not a confirmed absence. Promote only the two verdicts a
-    # missed PR would make destructive: "no_pr" is GC'd by /reconcile-tasks row
-    # 4 and "closed_unmerged" is demoted by row 3. "open" and "merged" already
-    # rest on positive evidence.
-    if errors and state in ("no_pr", "closed_unmerged"):
+    # A failed probe is not a confirmed absence. Promote every verdict a missed
+    # PR would make destructive: "merged" is completed by step 6 and a missed PR
+    # may be open, "no_pr" is GC'd by /reconcile-tasks row 4 and
+    # "closed_unmerged" is demoted by row 3. Only "open" rests on positive
+    # evidence that no missed PR can overturn.
+    if errors and state in ("merged", "no_pr", "closed_unmerged"):
         state = "unresolved"
 
     return {
