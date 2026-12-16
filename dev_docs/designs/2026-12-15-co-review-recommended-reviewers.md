@@ -31,9 +31,11 @@ score.
 - **The firewall.** No agent in the review path may read the ledger, or it
   starts grading reviewers instead of findings. The control is policy: the
   stats command tells the session not to run `/co-review` afterwards.
-- **Only `copilot` reads a `model:` key.** `codex` and `agy` pin their model in
-  the shipped invocation, which an exact-match allow rule approves byte for
-  byte; a `model:` on either is accepted and silently ignored
+- **Only `copilot` reads a `model:` key.** `codex`, `agy`, `crush` and `grok`
+  pin their model in the shipped invocation, which an exact-match allow rule
+  approves byte for byte; the dispatch renderer holds those pins in `PINS` in
+  `scripts/coreview-dispatch.py`. A `model:` on any of them is accepted and
+  silently ignored
   ([`reviewers/codex.md`](../../skills/co-review/reviewers/codex.md)). So the
   roster file can choose _which_ reviewers run, but for most of them not _which
   model_.
@@ -87,9 +89,9 @@ three parts to stdout:
 
 3. **Pin advice**, separate from the roster: when another model of a reviewer
    beats the one it runs today, say so, and say where the change goes. For
-   `copilot` that is a `model:` key; for `codex` and `agy` it is the plugin's
-   invocation and the matching allow rule, which is a plugin change and not a
-   config edit.
+   `copilot` that is a `model:` key; for `codex`, `agy`, `crush` and `grok` it
+   is the plugin's invocation and the matching allow rule, which is a plugin
+   change and not a config edit.
 
    "Beats" is a rule: the other `name@model` classes `keep` on its own rows,
    and its `score` is above the current model's at every grid point. The
@@ -108,8 +110,10 @@ in a prompt. It judges every built-in reviewer (`codex`, `agy`, `copilot`,
 `crush`, `grok`, `book`), on the roster or off it, whether or not the window
 has rows for it, on the model it runs today. That model is read from config, not
 the ledger, so a pin change takes effect at once: `copilot`'s `model:` key, or
-the pin in the shipped invocation for `codex` and `agy`. Only a reviewer with
-neither falls back to the model of its most recent row in the window. A built-in with no rows in the window classes `trial`:
+the shipped pin in `PINS` for `codex`, `agy`, `crush` and `grok`. Only a
+reviewer with neither (`copilot` without a `model:` key, which runs `auto`
+routing, and `book`) falls back to the model of its most recent row in the
+window. A built-in with no rows in the window classes `trial`:
 
 | Class    | When                                                                                                                                              |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -177,11 +181,11 @@ design.
 
 ## Open questions
 
-- Where the script reads the shipped pin for `codex` and `agy`. Today it
-  exists only in the invocation line of `skills/co-review/reviewers/<name>.md`
-  and in the allow rule that matches it; no script holds it. Parsing the
-  markdown couples the stats to prose, so the likelier answer is a pin constant
-  that the dispatch renderer and the stats both read, which is its own change.
+- How the stats script loads the shipped pins. `PINS` in
+  `scripts/coreview-dispatch.py` already holds them for the dispatch renderer,
+  so the stats can load that module the way `co-review-stats.py` already loads
+  `co-review-names.py`, or both can import a small shared module. Either way
+  the stats never parse the reviewer playbooks' prose.
 - The thresholds: minimum dispatches, minimum paired cohort, and the default
   window. Proposed starting values are 30 dispatches, 20 paired runs and 60
   days, to be checked against the ledger before the PR that builds this.
