@@ -2685,7 +2685,7 @@ def build_parser() -> Parser:
     p.add_argument(
         "--reconciler-model",
         required=True,
-        help="the planned reconciler's model, never the coordinator's",
+        help="the planned reconciler's model, even when it is the coordinator's",
     )
     p.add_argument(
         "--reconciler-available",

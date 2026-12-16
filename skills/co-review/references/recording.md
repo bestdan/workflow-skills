@@ -256,8 +256,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" reconciler-pl
 ```
 
 Its receipt prints the `--reconciler-model` and `--reconciler-available` flags
-that step 4's `co-review-trial.py candidates` takes. Pass those, never the
-coordinator's model. An unavailable plan enrolls no reviewer.
+that step 4's `co-review-trial.py candidates` takes. Pass those: the planned
+reconciler's model, even when it is also the coordinator's. An unavailable plan enrolls no reviewer.
 
 **Record the reconciler that ran.** Once the reconciler returns, save the model
 that produced the verdicts:
