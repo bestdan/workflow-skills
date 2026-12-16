@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.300.0] - 2026-12-16
+
+### Features
+
+- query language in the filter box [N/A] (#2073) (da82da34)
+
 ## [2.299.0] - 2026-12-16
 
 ### Features
