@@ -151,7 +151,7 @@ class RegistryTests(RegistryCase):
             trial.registry()
 
     def test_a_version_naming_a_state_entry_is_an_error(self):
-        for bad in ("runs", "../x", ".hidden"):
+        for bad in ("runs", "store.json", "../x", ".hidden"):
             data = json.loads(self.other_path.read_text())
             data["trial_version"] = bad
             write_json(self.other_path, data)

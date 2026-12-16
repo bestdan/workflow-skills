@@ -716,12 +716,19 @@ RESERVED_ROOT_NAMES = frozenset(
     (
         "captures",
         "children",
+        "cohorts.json",
+        "consent.json",
         "exports",
         "gradings",
+        "hmac.key",
+        "last-flush.log",
         "outbox",
+        "outbox.lock",
         "permissions",
         "runs",
         "store-clone",
+        "store.json",
+        "store.lock",
         "verification",
     )
 )
