@@ -380,7 +380,9 @@ calling again resumes the wait.
   means no candidate. Prints {"mode", "repo", "candidates": [{"reviewer",
   "candidate": bool, "reason", "eligible": <its line>|null, "gate": <its
   line>|null}]}; exit 0 when any is a candidate, else 1. An exit 2 from
-  either check is that reviewer's reason, never fatal.
+  either check is that reviewer's reason, never fatal. With
+  --reconciler-available no, neither check runs and every selected
+  reviewer's reason is "planned reconciler <M> unavailable".
 - `start` captures once (co-review-snapshot.py `capture`), writes OUT from
   the capture (`diff --json`, written beside OUT and renamed into place),
   then for each --candidate: `reserve`, the input (review_prompt.md, each
