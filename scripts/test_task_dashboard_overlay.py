@@ -959,7 +959,11 @@ class RouteTests(server_harness.ServerCase):
         self.assertEqual(set(self.ROUTES), set(overlay.ACTIONS))
 
     def gauge(self, page, name):
-        m = re.search(rf'data-gauge="{name}"[^>]*>(.*?)</span><input', page, re.S)
+        m = re.search(
+            rf'data-gauge="{name}"[^>]*>(.*?)</span><div class="qbox"><input',
+            page,
+            re.S,
+        )
         return m and re.sub(r"<[^>]+>", "", m.group(1))
 
     def test_the_header_has_no_side_quest_gauge_even_with_a_tag(self):

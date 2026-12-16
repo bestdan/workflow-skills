@@ -67,6 +67,7 @@ import lane_tabs
 import needs
 import overlay
 import plan_ticks
+import query_box
 import refresh
 import sync
 import view_model
@@ -485,14 +486,12 @@ header .sync-note { margin-left:-10px; }
 header h1 { font-size:16px; margin:0; }
 header .alert { margin-top:8px; padding:6px 10px; border-radius:6px;
   background:var(--badbg); color:var(--bad); }
-header #filter { margin-left:auto; }
 @media (max-width:600px) {
   /* Two lines: what is fresh, then the filter with the buttons after it,
      so the mode and sync buttons never fall off the edge. */
   header .bar { gap:8px; }
   header .sync-note { margin-left:0; }
   header h1, header .lbl { display:none; }
-  header #filter { flex:1 1 8em; min-width:0; margin-left:0; }
 }
 header button { font:inherit; padding:4px 12px; border-radius:6px;
   border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:pointer; }
@@ -610,50 +609,6 @@ JS = """
     if (ev.key === 'Escape') set(false);
   });
 })();
-(function () {
-  var box = document.getElementById('filter');
-  if (!box) return;
-  function text(card) {
-    return Array.prototype.map.call(
-      card.querySelectorAll('.title, .ref, .epic, .meta'),
-      function (el) { return el.textContent; }).join(' ').toLowerCase();
-  }
-  // A heading's title without its count; read again for a heading a card
-  // refresh (refresh.py) put back.
-  function base(h) {
-    if (!h.dataset.base) h.dataset.base = h.textContent.replace(/\\s*\\(\\d+\\)$/, '');
-    return h.dataset.base;
-  }
-  document.querySelectorAll('.lane > h2').forEach(base);
-  // Every card action reloads the page; keep the filter across that, per tab.
-  var saved = 'filter:' + location.pathname;
-  function apply() {
-    var q = box.value.trim().toLowerCase();
-    document.querySelectorAll('.lane').forEach(function (lane) {
-      var cards = lane.querySelectorAll('.card'), shown = 0;
-      cards.forEach(function (c) {
-        var hit = !q || text(c).indexOf(q) !== -1;
-        c.hidden = !hit;
-        if (hit) shown++;
-      });
-      var h = lane.querySelector('h2');
-      if (h) h.textContent = base(h) + ' (' + shown + ')';
-      lane.dataset.shown = shown;
-      lane.classList.toggle('filtered-empty', !!q && shown === 0);
-    });
-    // Pages without lanes (epic_graph_view.py) filter their own markup.
-    (window.filterHooks || []).forEach(function (fn) { fn(q); });
-    // The lane tabs (lane_tabs.py) recount from each lane's data-shown.
-    if (window.laneTabs) window.laneTabs.refresh(q);
-  }
-  box.addEventListener('input', function () {
-    try { sessionStorage.setItem(saved, box.value); } catch (e) {}
-    apply();
-  });
-  try { box.value = sessionStorage.getItem(saved) || ''; } catch (e) {}
-  window.cardFilter = { apply: apply };
-  if (box.value) apply();
-})();
 """
 
 
@@ -763,6 +718,7 @@ def _card(
             if v
         ],
         above=[views.epic_line(row.get("epic"))] if row.get("epic") else [],
+        data=query_box.from_row(row, None, ["blocked"] if row.get("flagged") else []),
     )
     if ov is not None and now is not None:
         c.controls = overlay.card_controls(item, ov, now, reorder=reorder)
@@ -841,10 +797,7 @@ def render_board(
     return "".join(parts)
 
 
-FILTER = (
-    '<input id="filter" type="search" placeholder="Filter this page"'
-    ' aria-label="Filter cards" autocomplete="off">'
-)
+FILTER = query_box.BOX
 
 
 # The tab icon: a yellow target on navy, one bold shape that reads at 16px.
@@ -869,10 +822,10 @@ def render_page(
         f'<meta name="dashboard-token" content="{_e(token)}">'
         f"<title>{_e(title)}</title>"
         f'<link rel="icon" type="image/svg+xml" href="{FAVICON}">'
-        f"<style>{CSS}{cards.CSS}{views.CSS}{fleet_views.CSS}{needs.CSS}{fleet_now.CSS}{overlay.CSS}{gauges.CSS}{freshness.CSS}{include.CSS}{lane_tabs.CSS}{whynot.CSS}{refresh.CSS}{epic_graph_view.CSS}</style></head>"
+        f"<style>{CSS}{cards.CSS}{views.CSS}{fleet_views.CSS}{needs.CSS}{fleet_now.CSS}{overlay.CSS}{gauges.CSS}{freshness.CSS}{include.CSS}{lane_tabs.CSS}{whynot.CSS}{refresh.CSS}{epic_graph_view.CSS}{query_box.CSS}</style></head>"
         f'<body data-busy="{1 if busy else 0}" data-synced="{_e(synced)}">'
         f"{header}<main>{body}</main>"
-        f"<script>{JS}{overlay.JS}{include.JS}{lane_tabs.JS}{refresh.JS}{epic_graph_view.JS}</script></body></html>"
+        f"<script>{JS}{query_box.JS}{overlay.JS}{include.JS}{lane_tabs.JS}{refresh.JS}{epic_graph_view.JS}</script></body></html>"
     )
 
 

@@ -52,6 +52,7 @@ import cards
 import icons
 import include
 import overlay
+import query_box
 import score
 import themes
 import views
@@ -105,6 +106,24 @@ def _q(bits: "list[Any]") -> str:
     """The text the header's filter box matches, as a data-q attribute."""
     text = " ".join(str(b) for b in bits if b).lower()
     return f' data-q="{_e(text)}"'
+
+
+def _qitem(e: dict[str, Any], key: bool = True, scope: str = "") -> str:
+    """A work's query-box fields (query_box.py), marked as an element the box
+    filters and sorts; `data-key`, which sorts it by key, is left to `_item`
+    where the element already has one. A `scope` aims only that scope's
+    qualifiers at it (`epic-status:` for an initiative's epic rows)."""
+    data = query_box.fields(
+        status=e.get("status"),
+        category=e.get("status_category"),
+        kind=e.get("kind_label"),
+        priority=e.get("priority"),
+        updated=e.get("last_activity"),
+        flags=["ignored"] if e.get("ignored") else [],
+    )
+    ref = f' data-key="{_e(e["key"])}"' if key else ""
+    sc = f' data-qscope="{_e(scope)}"' if scope else ""
+    return f" data-qitem{ref}{sc}{query_box.attrs(data)}"
 
 
 def _ref(n: dict[str, Any]) -> str:
@@ -451,19 +470,26 @@ def _ini_card(
         meta = f"{_ext(g['url'], _e(g['ref']), REF)}{_pill(g['status'])}"
         control = _ignore_button(key, g["ignored"], g["theme_label"])
         item = _item(g)
-    shown = g["works"][:INI_EPICS_SHOWN]
+    # Every work is drawn, past the first INI_EPICS_SHOWN hidden: the query
+    # box filters and sorts the rows, then shows the first INI_EPICS_SHOWN
+    # left (epic_graph_view.JS).
     dim = ' class="ignored"'
     rows = "".join(
-        f"<li{dim if e['ignored'] else ''}>"
+        f"<li{dim if e['ignored'] else ''}{_qitem(e, scope='epic')}"
+        f"{_q([e['key'], e['summary']])}{' hidden' if i >= INI_EPICS_SHOWN else ''}>"
         f"{_work_link(e, to_epic, _e(e['summary'] or e['key']))}"
         f'<span class="eg-li-n" title="{e["open"]} open tasks">'
         f"{_icon('open')}{e['open']}</span></li>"
-        for e in shown
+        for i, e in enumerate(g["works"])
     )
-    more = len(g["works"]) - len(shown)
-    if more:
-        rows += f'<li class="note">+{more} more</li>'
-    epics = f'<ul class="eg-ini-epics">{rows}</ul>' if rows else ""
+    more = len(g["works"]) - INI_EPICS_SHOWN
+    if more > 0:
+        rows += f'<li class="note eg-more">+{more} more</li>'
+    epics = (
+        f'<ul class="eg-ini-epics" data-limit="{INI_EPICS_SHOWN}">{rows}</ul>'
+        if rows
+        else ""
+    )
     cls = "eg-none" if none else _priority_class(g["priority"])
     ignored = " ignored" if g["ignored"] else ""
     bits = [key, g["summary"]] + [
@@ -476,7 +502,7 @@ def _ini_card(
     )
     return (
         f'<div class="eg-card eg-ini-card {cls}{ignored}{" ov-item" if item else ""}"'
-        f' data-initiative="{_e(key)}"{_q(bits)}{item}>'
+        f' data-initiative="{_e(key)}"{_q(bits)}{item}{_qitem(g, key=False)}>'
         f'<a class="eg-title" href="{_e(pg.href(kept + [(THEME, key)]))}">'
         f"{_e(g['summary'] or key)}</a>"
         f'<div class="note">{meta}</div>{_bar(r, scale)}'
@@ -753,7 +779,7 @@ def _card(
     title = _work_link(e, to_epic, _e(e["summary"] or key), ' class="eg-title"')
     return (
         f'<div class="eg-card {_priority_class(e["priority"])}{flags} ov-item"'
-        f' data-epic="{_e(key)}"{_q(q)}{_item(e)}>{title}'
+        f' data-epic="{_e(key)}"{_q(q)}{_item(e)}{_qitem(e, key=False)}>{title}'
         f'<div class="note">{_ext(e["url"], _e(e["ref"]), REF)}{_pill(e["status"])}'
         f"{_lane_pill(e)}</div>"
         f"{_bar(e, scale)}{counts}{_next(e)}{_warnings(e)}{_meta(pg, e)}"
@@ -1223,19 +1249,46 @@ JS = """
     }
     showCard(node);
   }
-  // The header's filter box (server.py) calls this with its lower-cased
-  // query: the cards page hides what misses, the epic page only dims it.
+  // The header's query box (query_box.py) calls this with the checked query.
+  // A card answers the query's words and unscoped terms (an initiative's
+  // status: is its own); epic- terms pick the epic rows on an initiative,
+  // hiding one none of whose rows answer. The sort orders cards and rows. The epic
+  // page's graph only dims what the words miss.
   function filter(q) {
-    var cards = root.querySelectorAll('.eg-card'), shown = 0;
-    for (var i = 0; i < cards.length; i++) {
-      var hit = !q || (cards[i].getAttribute('data-q') || '').indexOf(q) !== -1;
-      cards[i].hidden = !hit;
-      if (hit) shown++;
+    var Q = window.dashQuery;
+    var cards = Array.prototype.slice.call(root.querySelectorAll('.eg-card')), shown = 0;
+    var lists = root.querySelectorAll('.eg-ini-epics');
+    for (var l = 0; l < lists.length; l++) {
+      var limit = +lists[l].dataset.limit || 4;
+      var rows = Array.prototype.slice.call(lists[l].querySelectorAll('li[data-qitem]'));
+      Q.order(rows, q.sort);
+      var left = rows.filter(function (li) { return Q.matchFields(li, q); });
+      rows.forEach(function (li) {
+        var at = left.indexOf(li);
+        li.hidden = at < 0 || at >= limit;
+      });
+      lists[l].dataset.left = left.length;
+      var more = lists[l].querySelector('.eg-more'), extra = left.length - limit;
+      if (more) {
+        more.textContent = '+' + extra + ' more';
+        more.hidden = extra <= 0;
+      }
     }
+    var rowTerms = q.terms.some(function (t) { return t.scope === 'epic'; });
+    cards.forEach(function (c) {
+      var hit = Q.matches(c, q);
+      if (hit && rowTerms && c.classList.contains('eg-ini-card')) {
+        var list = c.querySelector('.eg-ini-epics');
+        hit = !!list && +list.dataset.left > 0;
+      }
+      c.hidden = !hit;
+      if (hit) shown++;
+    });
+    Q.order(cards, q.sort);
     var grids = root.querySelectorAll('.eg-grid');
     for (var g = 0; g < grids.length; g++) {
       var n = grids[g].querySelectorAll('.eg-card:not([hidden])').length;
-      grids[g].hidden = !!q && n === 0;
+      grids[g].hidden = q.filtering && n === 0;
       var h = grids[g].previousElementSibling;
       if (h && h.classList.contains('eg-group')) {
         if (!h.dataset.base) h.dataset.base = h.textContent.replace(/\\s*\\(\\d+\\)$/, '');
@@ -1244,12 +1297,13 @@ JS = """
       }
     }
     var none = root.querySelector('.eg-nomatch');
-    if (none) none.hidden = !(q && cards.length && shown === 0);
+    if (none) none.hidden = !(q.filtering && cards.length && shown === 0);
+    var words = q.words.length > 0;
     var svgs = root.querySelectorAll('.eg-svg');
     for (var s = 0; s < svgs.length; s++) {
       var hits = {}, nodes = svgs[s].querySelectorAll('.eg-node');
       for (var j = 0; j < nodes.length; j++) {
-        var on = !!q && (nodes[j].getAttribute('data-q') || '').indexOf(q) !== -1;
+        var on = words && Q.matchText(nodes[j], q);
         nodes[j].classList.toggle('hit', on);
         if (on) hits[nodes[j].getAttribute('data-key')] = true;
       }
@@ -1258,12 +1312,11 @@ JS = """
         edges[k].classList.toggle('hit', !!(hits[edges[k].getAttribute('data-from')]
           && hits[edges[k].getAttribute('data-to')]));
       }
-      svgs[s].classList.toggle('filtering', !!q);
+      svgs[s].classList.toggle('filtering', words);
     }
   }
   (window.filterHooks = window.filterHooks || []).push(filter);
-  var box = document.getElementById('filter');
-  if (box && box.value.trim() && window.cardFilter) window.cardFilter.apply();
+  if (window.cardFilter) window.cardFilter.apply();
   window.addEventListener('scroll', hideCards, true);
   root.addEventListener('mouseover', function (e) {
     var node = e.target.closest('.eg-node');

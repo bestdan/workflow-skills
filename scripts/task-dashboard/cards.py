@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 
 import icons
 import overlay
+import query_box
 import view_model
 
 _e = html.escape
@@ -258,6 +259,15 @@ def _score(c: Card) -> str:
 
 
 def _attrs(c: Card, ov: "overlay.Overlay | None", now: datetime) -> str:
+    data = dict(c.data)
+    if c.item is not None and ov is not None:
+        # The query box's is:pinned and is:snoozed (query_box.py).
+        for flag, on in (
+            ("pinned", ov.is_pinned(c.item)),
+            ("snoozed", ov.is_snoozed(c.item, now)),
+        ):
+            if on:
+                query_box.add_flag(data, flag)
     if c.item is not None and ov is not None:
         attrs = overlay.card_attrs(c.item, ov, now)
     elif c.item is not None:
@@ -266,7 +276,7 @@ def _attrs(c: Card, ov: "overlay.Overlay | None", now: datetime) -> str:
         attrs = 'class="card"'
     if c.cls:
         attrs = attrs.replace('class="card', f'class="card {c.cls}', 1)
-    return attrs + "".join(f' data-{k}="{_e(v)}"' for k, v in c.data.items())
+    return attrs + "".join(f' data-{k}="{_e(v)}"' for k, v in data.items())
 
 
 def render(c: Card, ov: "overlay.Overlay | None", now: datetime) -> str:

@@ -826,9 +826,10 @@ class Page(unittest.TestCase):
             ["EP-1", "EP-2"],
         )
         # Shown on request, the overview card's row for it is dimmed.
-        self.assertIn(
-            '<li class="ignored"><a href="?ignored=1&amp;theme=INI-1&amp;work=EP-2">',
+        self.assertRegex(
             self.render(ignored="1"),
+            r'<li class="ignored" data-qitem data-key="EP-2"[^>]*>'
+            r'<a href="\?ignored=1&amp;theme=INI-1&amp;work=EP-2">',
         )
 
     def test_initiative_goes_when_every_epic_is_ignored(self):
@@ -848,7 +849,7 @@ class Page(unittest.TestCase):
         card = self.page.split('data-initiative="INI-1"')[1].split("data-initiative=")[
             0
         ]
-        self.assertIn(' data-source="jira" data-key="INI-1">', card)
+        self.assertIn(' data-source="jira" data-key="INI-1"', card)
         self.assertIn('data-ov="ignore" aria-label="Ignore INI-1"', card)
         # The No initiative card is not a Jira item, so there is nothing to ignore.
         self.assertNotIn('aria-label="Ignore none"', self.page)
@@ -965,22 +966,22 @@ class Page(unittest.TestCase):
         self.assertNotIn("nodes[j].hidden", js)
 
     def test_lane_filter_is_unchanged_by_the_hook(self):
+        import query_box  # type: ignore[import-not-found]
         import server  # type: ignore[import-not-found]
 
-        self.assertEqual(
-            server.FILTER,
-            '<input id="filter" type="search" placeholder="Filter this page"'
-            ' aria-label="Filter cards" autocomplete="off">',
-        )
-        lanes = server.JS.split("function apply() {")[1].split("(window.filterHooks")[0]
+        # The header's box is the query box, on every page.
+        self.assertEqual(server.FILTER, query_box.BOX)
+        lanes = query_box.JS.split("function apply() {")[1].split(
+            "(window.filterHooks"
+        )[0]
         for want in ("document.querySelectorAll('.lane').forEach(function (lane) {",
-                     "var hit = !q || text(c).indexOf(q) !== -1;",
-                     "lane.classList.toggle('filtered-empty', !!q && shown === 0);"):  # fmt: skip
+                     "var hit = Q.matches(c, q);",
+                     "lane.classList.toggle('filtered-empty', q.filtering && shown === 0);"):  # fmt: skip
             self.assertIn(want, lanes)
-        self.assertIn("var saved = 'filter:' + location.pathname;", server.JS)
+        self.assertIn("var saved = 'filter:' + location.pathname;", query_box.JS)
         # A page registers no hook unless the Initiatives script runs on it,
         # and that script returns at once without #epic-graph.
-        self.assertIn("(window.filterHooks || []).forEach(", server.JS)
+        self.assertIn("(window.filterHooks || []).forEach(", query_box.JS)
         self.assertTrue(epic_graph_view.JS.split("if (!root) return;")[0].strip()
                         .endswith("var root = document.getElementById('epic-graph');"))  # fmt: skip
 
