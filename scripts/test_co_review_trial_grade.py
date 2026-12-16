@@ -140,6 +140,15 @@ class GradeCase(unittest.TestCase):
         self.grade_dir.mkdir()
         self.proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
         self.addCleanup(self.kill_leftovers)
+        # The grader CLI's version probe; never the real `claude` here.
+        self.version_calls = []
+        probe = mock.patch.object(grade, "run_version", self.fake_version)
+        probe.start()
+        self.addCleanup(probe.stop)
+
+    def fake_version(self, argv):
+        self.version_calls.append(argv)
+        return "2.1.346 (Claude Code)\n"
 
     def kill_leftovers(self):
         if self.pids.exists():
@@ -500,6 +509,25 @@ class Grading(GradeCase):
         data = json.loads((self.grade_dir / "grade.json").read_text())
         live = grade.render_packet(data["live"]["diff"], data["live"]["sources"])
         self.assertIn(live, [s["packet"] for s in seen])
+
+    def test_rows_and_manifest_record_the_grader_cli_version(self):
+        self.write_input()
+        _, code = self.run_grading()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.version_calls, [["claude", "--version"]])
+        self.assertEqual({r["grader_cli_version"] for r in self.rows()}, {"2.1.346"})
+        manifests = list((self.home / ".claude" / "co-review-trial" / "gradings")
+                         .glob("*/manifest.json"))  # fmt: skip
+        self.assertEqual(len(manifests), 1)
+        manifest = json.loads(manifests[0].read_text())
+        self.assertEqual(manifest["grader_cli_version"], "2.1.346")
+
+    def test_an_unreadable_grader_version_is_recorded_as_null(self):
+        self.write_input()
+        with mock.patch.object(grade, "run_version", return_value=None):
+            _, code = self.run_grading()
+        self.assertEqual(code, 0)
+        self.assertEqual({r["grader_cli_version"] for r in self.rows()}, {None})
 
     def test_a_differing_diff_out_is_graded_and_flagged(self):
         self.write_input(codex_live="1. something else\n")

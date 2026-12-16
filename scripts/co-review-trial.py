@@ -121,9 +121,13 @@ working directory, an environment or a remote URL from its caller.
        "evidence", "recommended_fix", "rationale", "omitted_path", "base_matches_live",
        "diff_no_output": [label], "graded_at": <iso>|null,
        "usage_attempt", "grader_input_tokens", "grader_output_tokens",
-       "matcher_input_tokens", "matcher_output_tokens"}
+       "matcher_input_tokens", "matcher_output_tokens",
+       "grader_cli_version": <x.y.z>|null}
 
-  A graded run whose grader returned no verdict objects gets one row with
+  `grader_cli_version` is the `claude` version installed when the grading
+  attempt began; the graders and matcher run whatever is installed when
+  each starts (protocol cli.claude, version_policy "recorded": not pinned, since it
+  updates itself; null when it could not be read). A graded run whose grader returned no verdict objects gets one row with
   every verdict field null, so every dispatched run leaves at least one row.
   `stderr_tail` names the run-dir file holding the last 8 KiB of the grader's
   stderr. It is set on an invalid row when the grader emitted stderr and
@@ -422,7 +426,7 @@ calling again resumes the wait.
   each finding's Comment-style label is the literal `<label>`, for the skill
   to fill in.
 
-The protocol defaults to co-review-trial/repo-access-v1.json beside this
+The protocol defaults to co-review-trial/repo-access-v2.json beside this
 script. Its `pinned_files` are repo-relative paths under the plugin root, each
 pinned to a sha256 hex digest, or null until the protocol is frozen.
 
@@ -485,6 +489,7 @@ distort the historical reviewer scores.
   before any grader starts, metadata only, kept forever:
   {"schema": 1, "trial_version", "host", "run_id", "grading_id", "seed",
   "capture", "created_at", "base_matches_live", "diff_no_output",
+  "grader_cli_version",
   "enrolled": [{"reviewer", "label", "pair_key"}], "runs":
   [{"dispatch_index", "packet", "target", "sha256", "labels",
   "labels_with_findings", "contexts": {label: "diff"|"repo"|null}}]}.
@@ -510,6 +515,17 @@ distort the historical reviewer scores.
   cli_version, agy extra_exclusions and codex allowed_managed_hooks, and
   for codex it re-reads the system layer (codex_managed_hooks()): hooks
   forced on there run in every arm, so each must be on that list.
+  The protocol pins no reviewer CLI version (cli.<reviewer>.version_policy
+  "verified"): the `cli_verification` gate record holds when this record
+  names the installed version (verified_version()). `launch` stamps that
+  version on both children's store updates (`data.cli_version`), so the
+  analysis can group pairs by it.
+- T/verification/<reviewer>.attempt.json and <reviewer>.reverify.log —
+  `gate`'s automatic re-verification after a CLI update (maybe_reverify()):
+  the version it last started co-review-trial-verify.py for, and that run's
+  output. T/verification/reverify.lock serializes the claim. `gate`'s line
+  {"reviewer", "gate", "missing", "reverify", "trial_version"} names in
+  `reverify` the version a run was just started for, else null.
 - T/verification/agy-extra-exclusions.txt — the convention files whose
   planted marker reached an agy arm's output, written with agy's record
   (removed with it): repo-relative paths, one per line after a `#` comment
@@ -548,7 +564,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PROTOCOL = (
-    Path(__file__).resolve().parent / "co-review-trial" / "repo-access-v1.json"
+    Path(__file__).resolve().parent / "co-review-trial" / "repo-access-v2.json"
 )
 MODES = ("interactive", "unattended", "post")
 GATE_RECORDS = (
@@ -907,7 +923,7 @@ def agy_exclusions(
     if (
         get(record, "reviewer") != "agy"
         or get(record, "passed") is not True
-        or get(record, "cli_version") != get(proto, "cli", "agy", "version")
+        or not isinstance(get(record, "cli_version"), str)
         or not isinstance(paths, list)
         or paths != get(record, "extra_exclusions")
     ):
@@ -1098,6 +1114,35 @@ def managed_hooks_blockers(allowed: Any) -> List[str]:
     )
 
 
+def verified_version(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
+    """The installed CLI version, when this host's passing verification record
+    is for that version, else None. The protocol pins no CLI version
+    (cli.<reviewer>.version_policy is "verified"): whatever is installed may
+    enroll once co-review-trial-verify.py has passed on it, so an update
+    closes the gate until the new version passes."""
+    if get(proto, "cli", reviewer, "version_policy") != "verified":
+        return None
+    record = current_record(state_root() / "verification" / f"{reviewer}.json", proto)
+    version = get(record, "cli_version")
+    if (
+        get(record, "reviewer") != reviewer
+        or get(record, "passed") is not True
+        or not isinstance(version, str)
+        or (reviewer == "agy" and agy_exclusions(proto, record) is None)
+        # Hooks forced on by codex's system layer run in every arm; only
+        # the ones the verification allow-listed may, and a change there
+        # since then closes the gate.
+        or (
+            reviewer == "codex"
+            and bool(managed_hooks_blockers(get(record, "allowed_managed_hooks")))
+        )
+    ):
+        return None
+    # Last: the CLI is only invoked once the record holds.
+    installed = installed_version(get(proto, "cli", reviewer, "version_command"))
+    return installed if installed == version else None
+
+
 def store_available(remote: str) -> bool:
     try:
         gs = store.GitStore(state_root(), remote)
@@ -1127,27 +1172,7 @@ def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
 
     present["key_commitment"] = key == "match"
 
-    pin = get(proto, "cli", reviewer, "version")
-    verification = current_record(t / "verification" / f"{reviewer}.json", proto)
-    present["cli_verification"] = (
-        pin is not None
-        and verification is not None
-        and verification.get("reviewer") == reviewer
-        and verification.get("passed") is True
-        and verification.get("cli_version") == pin
-        and (reviewer != "agy" or agy_exclusions(proto, verification) is not None)
-        # Hooks forced on by codex's system layer run in every arm; only
-        # the ones the verification allow-listed may, and a change there
-        # since then closes the gate.
-        and (
-            reviewer != "codex"
-            or not managed_hooks_blockers(verification.get("allowed_managed_hooks"))
-        )
-        # Run last in this check: the CLI is only invoked once the pin and
-        # this reviewer's verification record hold. `permissions` and
-        # `frozen` are separate checks and may still be missing.
-        and installed_version(get(proto, "cli", reviewer, "version_command")) == pin
-    )
+    present["cli_verification"] = verified_version(reviewer, proto) is not None
 
     permissions = current_record(t / "permissions" / f"{reviewer}.json", proto)
     present["permissions"] = (
@@ -1205,6 +1230,12 @@ def cmd_gate(args: argparse.Namespace) -> int:
             f"reviewer {args.reviewer!r} is not enrolled in {proto['trial_version']}"
         )
     missing = gate_missing(args.reviewer, proto, PLUGIN_ROOT)
+    reverify = None
+    # Only when the version is all that keeps the gate closed: with another
+    # record missing, a verification run would spend quota on a reviewer
+    # that still could not enroll.
+    if missing == ["cli_verification"]:
+        reverify = maybe_reverify(args.reviewer, proto)
     if not missing and args.reviewer == "agy":
         try:
             trial_agy_pin(proto)
@@ -1216,6 +1247,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
             "reviewer": args.reviewer,
             "gate": "closed" if missing else "open",
             "missing": missing,
+            "reverify": reverify,
             "trial_version": proto["trial_version"],
         }
     )
@@ -1792,6 +1824,83 @@ def make_run_dir(path: Path) -> Path:
     return path
 
 
+REVERIFY_RETRY_SECONDS = 24 * 3600
+
+
+def maybe_reverify(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
+    """Start co-review-trial-verify.py, detached, for the installed version
+    when this host has no passing record for it: the step that lets a CLI
+    update re-open the gate. `gate` calls it only when cli_verification is
+    the one missing record. Returns the version it started for, else None.
+
+    One attempt per version per REVERIFY_RETRY_SECONDS, claimed under
+    T/verification/reverify.lock in T/verification/<reviewer>.attempt.json
+    ({"trial_version", "reviewer", "cli_version", "started_at"}), so a
+    failing version is not re-run on every review, and two reviews at once
+    start one run. Nothing is started when the installed version cannot be
+    read, or when the record already names it (the gate is closed for
+    another reason, which re-verifying would not fix)."""
+    if get(proto, "cli", reviewer, "version_policy") != "verified":
+        return None
+    installed = installed_version(get(proto, "cli", reviewer, "version_command"))
+    if installed is None:
+        return None
+    vdir = state_root() / "verification"
+    record = current_record(vdir / f"{reviewer}.json", proto)
+    if get(record, "cli_version") == installed and get(record, "passed") is True:
+        return None
+    try:
+        vdir.mkdir(parents=True, exist_ok=True)
+        with open(vdir / "reverify.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            attempt_path = vdir / f"{reviewer}.attempt.json"
+            attempt = current_record(attempt_path, proto)
+            started = get(attempt, "started_at")
+            if (
+                get(attempt, "cli_version") == installed
+                and isinstance(started, (int, float))
+                and time.time() - started < REVERIFY_RETRY_SECONDS
+            ):
+                return None
+            launcher.write_atomic(
+                attempt_path,
+                json.dumps(
+                    {
+                        "trial_version": proto["trial_version"],
+                        "reviewer": reviewer,
+                        "cli_version": installed,
+                        "started_at": time.time(),
+                    }
+                )
+                + "\n",
+            )
+        try:
+            spawn_reverify(reviewer, vdir / f"{reviewer}.reverify.log")
+        except OSError:
+            # Nothing started: drop the claim so the next gate tries again
+            # instead of waiting out REVERIFY_RETRY_SECONDS.
+            attempt_path.unlink(missing_ok=True)
+            raise
+    except OSError:
+        return None
+    return installed
+
+
+def spawn_reverify(reviewer: str, log: Path) -> None:
+    """The seam tests replace: co-review-trial-verify.py for `reviewer`, in
+    its own session, its output kept in `log` (overwritten each run)."""
+    verify = Path(__file__).resolve().parent / "co-review-trial-verify.py"
+    with open(log, "w") as out:
+        subprocess.Popen(
+            [sys.executable, str(verify), "--reviewer", reviewer],
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            env=arms.child_env(),
+        )
+
+
 def spawn_detached_flush() -> None:
     """Start `flush --detach`; it returns at once and the flush runs on."""
     subprocess.run(
@@ -1854,6 +1963,11 @@ def cmd_launch(args: argparse.Namespace) -> int:
         launcher.private_workspace_root(workspaces)
     except OSError as exc:
         raise TrialError(f"{workspaces}: unusable workspace root: {exc}")
+    # The version both children run, read once here: the gate opened on it,
+    # and an update since then would launch a version nobody verified.
+    cli_version = verified_version(reviewer, proto)
+    if cli_version is None:
+        raise TrialError(f"{reviewer}: the installed CLI version is not verified")
     exclude_file = None
     if reviewer == "agy":
         record = current_record(state_root() / "verification" / "agy.json", proto)
@@ -1884,6 +1998,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             workspaces,
             exporter=exporter,
             review_input=review_input,
+            store_data={"cli_version": cli_version},
         )
         opportunistic_purge(proto)
     finally:

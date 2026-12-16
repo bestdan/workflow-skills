@@ -38,7 +38,7 @@ stats = _load("co_review_stats_for_records", ROOT / "scripts" / "co-review-stats
 an = sys.modules["co_review_trial_analysis"]
 store = rec._store()
 
-TV = "repo-access-v1"
+TV = "repo-access-v2"
 LABEL = {"codex": "Reviewer C", "agy": "Reviewer A"}
 
 
@@ -225,7 +225,8 @@ class Fixture:
 
 
 def two_reviewer_grading(fx: Fixture, host: str = "h1", run_id: str = "r1",
-                         gid: str = "g1", dno: Optional[List[str]] = None) -> None:  # fmt: skip
+                         gid: str = "g1", dno: Optional[List[str]] = None,
+                         cli: Optional[str] = None) -> None:  # fmt: skip
     """One review with codex and agy enrolled: a base packet and a swap per
     reviewer, graded. Expected, by hand:
       base: C high; A wrong; C+A high (a duplicate both labels carry).
@@ -235,7 +236,8 @@ def two_reviewer_grading(fx: Fixture, host: str = "h1", run_id: str = "r1",
     """
     both = ["codex", "agy"]
     C, A = LABEL["codex"], LABEL["agy"]
-    fx.enroll(host, run_id, "codex")
+    stamp = {"cli_version": cli} if cli else None
+    fx.enroll(host, run_id, "codex", diff_data=stamp, repo_data=stamp)
     fx.enroll(host, run_id, "agy")
     fx.manifest(host, gid, run_id, both, [
         {"dispatch_index": 0, "packet": "swap", "target": "agy", "labels": [C, A],
@@ -273,7 +275,7 @@ class Case(unittest.TestCase):
 
     def run_stats(self, *args: str, targets: Optional[Dict[str, int]] = None):
         self.fx.write()
-        proto = json.loads((TRIAL / "repo-access-v1.json").read_text())
+        proto = json.loads((TRIAL / "repo-access-v2.json").read_text())
         if targets is not None:
             proto["allocation"]["target_pairs"] = targets
         path = self.root / "protocol.json"
@@ -528,8 +530,8 @@ class ReportTests(Case):
         two_reviewer_grading(self.fx)
         code, out, _ = self.run_stats(targets={"codex": 1, "agy": 1})
         self.assertEqual(code, 0, out)
-        self.assertIn("repo-access trial (repo-access-v1): agy", out)
-        self.assertIn("repo-access trial (repo-access-v1): codex", out)
+        self.assertIn("repo-access trial (repo-access-v2): agy", out)
+        self.assertIn("repo-access trial (repo-access-v2): codex", out)
         # codex: diff 2 grades (0 wrong), repo 1 grade (1 wrong) -> +100.0 pp.
         self.assertRegex(out, r"wrong share \(pp\)\s+\+100\.0")
         self.assertIn("missing data: none", out)
@@ -544,7 +546,7 @@ class ReportTests(Case):
         self.assertIn("reservation store (codex)", err)
 
     def test_unset_store_remote_is_exit_2(self):
-        proto = json.loads((TRIAL / "repo-access-v1.json").read_text())
+        proto = json.loads((TRIAL / "repo-access-v2.json").read_text())
         proto["reservation_store"]["remote"] = None
         path = self.root / "protocol.json"
         path.write_text(json.dumps(proto))
@@ -856,6 +858,21 @@ class UniqueHighTests(Case):
         for pair in got["codex"].all_pairs:  # the pair dicts keep their form
             an.pair_from_dict(pair)
 
+    def test_cli_versions_come_from_both_childrens_stamps(self):
+        self.fx.enroll("h1", "r1", "codex",
+                       diff_data={"cli_version": "0.177.4"},
+                       repo_data={"cli_version": "0.177.4"})  # fmt: skip
+        self.fx.enroll("h1", "r2", "codex",
+                       diff_data={"cli_version": "0.177.4"},
+                       repo_data={"cli_version": "0.178.0"})  # fmt: skip
+        self.fx.enroll("h1", "r3", "codex")
+        got = self.fx.records()["codex"].cli_versions
+        # Matching stamps give the version; a mismatch or none is None.
+        self.assertEqual(
+            got,
+            {"h1/r1/codex": "0.177.4", "h1/r2/codex": None, "h1/r3/codex": None},
+        )
+
 
 class SensitivityReportTests(Case):
     def sensitivity_fixture(self, **second: Any) -> None:
@@ -910,6 +927,21 @@ class SensitivityReportTests(Case):
         self.assertIn(
             "primary, repo − diff, wrong share: +100.0 pp [+100.0, +100.0]", out
         )
+
+    def test_counts_by_cli_version(self):
+        """The two reviews ran on different codex versions, so each version
+        row holds one pair: diff [high, high], repo [wrong]."""
+        two_reviewer_grading(self.fx, cli="0.177.4")
+        two_reviewer_grading(self.fx, run_id="r2", gid="g2", cli="0.178.0")
+        self.fx.run("h1", "r1", 0, {}, repo="A", pr=5)
+        self.fx.run("h1", "r2", 0, {}, repo="A", pr=6)
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("counts by codex CLI version (from the store):", out)
+        self.assertRegex(out, r"0\.177\.4\s+1\s+2\s+0\s+2\s+0\s+1\s+1\s+0\s+0")
+        self.assertRegex(out, r"0\.178\.0\s+1\s+2\s+0\s+2\s+0\s+1\s+1\s+0\s+0")
 
     def test_a_synced_row_without_a_pr_is_not_identifiable(self):
         """r2's row has no pr (the sync drops it), so neither pair is

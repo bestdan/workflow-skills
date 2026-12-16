@@ -70,6 +70,12 @@ run, or one whose findings are missing, counts 0. `pair_runs` is
 `(host, run_id)`, the live run the pair was enrolled from, which keys the
 ledger's run rows (repo and PR identity). Both cover every store pair.
 
+A third sidecar, `cli_versions`, is `{pair_id: version or None}`: the
+reviewer CLI version `launch` stamps on every child update (store `data`
+key `cli_version`). The protocol pins no CLI version, so it is what the
+by-version counts group on. Both children carry the same stamp; a pair
+whose children name none, or name different ones, is None.
+
 ## Grading usage
 
 Every row one grading attempt (a `grade` or a `recover`) appends carries the
@@ -423,6 +429,8 @@ class ReviewerRecords:
     unique_high   {pair_id: {arm: unique-high count}} for every store pair
                   (module docstring, "Unique high and run identity").
     pair_runs     {pair_id: (host, run_id)} for every store pair.
+    cli_versions  {pair_id: reviewer CLI version or None} for every store
+                  pair (module docstring, "Unique high and run identity").
     """
 
     reviewer: str
@@ -434,6 +442,20 @@ class ReviewerRecords:
     gradings: List[Optional[Grading]] = field(default_factory=list)
     unique_high: Dict[str, Dict[str, int]] = field(default_factory=dict)
     pair_runs: Dict[str, Tuple[str, str]] = field(default_factory=dict)
+    cli_versions: Dict[str, Optional[str]] = field(default_factory=dict)
+
+
+def pair_cli_version(pair: Dict[str, Any]) -> Optional[str]:
+    """The `cli_version` both children's store data carry, else None."""
+    children = pair.get("children")
+    if not isinstance(children, dict):
+        return None
+    seen = set()
+    for child in children.values():
+        data = child.get("data") if isinstance(child, dict) else None
+        version = data.get("cli_version") if isinstance(data, dict) else None
+        seen.add(version if isinstance(version, str) and version else None)
+    return seen.pop() if len(seen) == 1 else None
 
 
 def _pair_id(pk: PairKey) -> str:
@@ -673,6 +695,7 @@ def build(
         gradings: List[Optional[Grading]] = []
         unique_high: Dict[str, Dict[str, int]] = {}
         pair_runs: Dict[str, Tuple[str, str]] = {}
+        cli_versions: Dict[str, Optional[str]] = {}
         for pair in pairs:
             record, gaps, unique = builder.pair(pair, reviewer)
             key = _pair_key(pair.get("pair_key"))
@@ -680,6 +703,7 @@ def build(
             gradings.append(builder.grading_of(key))
             unique_high[record["pair_id"]] = unique
             pair_runs[record["pair_id"]] = (key[1], key[2])
+            cli_versions[record["pair_id"]] = pair_cli_version(pair)
             all_pairs.append(record)
             if gaps:
                 missing_pairs += 1
@@ -696,6 +720,7 @@ def build(
             gradings,
             unique_high,
             pair_runs,
+            cli_versions,
         )
     return out
 

@@ -43,7 +43,7 @@ PRIMITIVES = [
     ("a hand-written stamp", re.compile(r"date \+%s")),
     ("a child's done file", re.compile(r"diff\.done|repo\.done")),
     ("a grade file", re.compile(r"grade\.json|live-findings\.json|appendix\.json")),
-    ("the protocol's deadlines", re.compile(r"_deadline_seconds|repo-access-v1")),
+    ("the protocol's deadlines", re.compile(r"_deadline_seconds|repo-access-v2")),
 ]
 
 
