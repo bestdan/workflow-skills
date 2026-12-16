@@ -19,11 +19,14 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from typing import Optional
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-trial-verify.py"
 SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v2.json"
+# main() sets this for its whole process; EndToEnd checks it stays inside a test.
+AGY_VAR = "AGY_CLI_DISABLE_AUTO_UPDATE"
 # An empty codex system layer, so a host whose /etc/codex forces hooks on
 # does not change what these tests see; ManagedHooks writes its own.
 _NO_CODEX_SYSTEM = tempfile.TemporaryDirectory()
@@ -749,6 +752,11 @@ class EndToEnd(unittest.TestCase):
         operator = self.tmp / "operator-codex"
         operator.mkdir()
         (operator / "auth.json").write_text('{"tokens": "v1"}')
+        # main() sets AGY_VAR for the whole process. The
+        # patch below restores os.environ in full, which scopes that to the
+        # test; registered first, this check runs after the restore and
+        # fails if a later test could inherit the variable.
+        self.addCleanup(self.assert_agy_var_is, os.environ.get(AGY_VAR))
         patch = mock.patch.dict(
             os.environ,
             {
@@ -764,6 +772,11 @@ class EndToEnd(unittest.TestCase):
         tempfile.tempdir = None
         self.addCleanup(setattr, tempfile, "tempdir", None)
         self.vdir = self.home / ".claude" / "co-review-trial" / "verification"
+
+    def assert_agy_var_is(self, before: Optional[str]) -> None:
+        self.assertEqual(
+            os.environ.get(AGY_VAR), before, f"{AGY_VAR} leaked out of the test"
+        )
 
     def fake(self, name, body):
         path = self.tmp / "bin" / name
@@ -811,8 +824,9 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rec["cli_version"], "0.174.0")
         self.assertTrue(rec["passed"])
         self.assertEqual(out["notes"], [])
-        # The run, and every CLI it starts, runs with agy's updater off.
-        self.assertEqual(os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE"), "true")
+        # The run, and every CLI it starts, runs with agy's updater off. The
+        # setUp patch takes the variable away again when this test ends.
+        self.assertEqual(os.environ.get(AGY_VAR), "true")
         self.assertTrue(summary[0].startswith("PASS"))
         # No trial state was touched, and every hook marker is gone.
         state = self.home / ".claude" / "co-review-trial"
