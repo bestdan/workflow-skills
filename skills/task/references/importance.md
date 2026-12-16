@@ -5,13 +5,10 @@ ticket's problem is for a user or the business while it stays open, the inputs
 a judge may use to pick one, and when the verdict is too uncertain to write.
 Importance is an objective property of the ticket, like severity. A bug that
 silently corrupts users' saved data is important whatever else is in the
-backlog; a slightly misaligned button is not. It is **draft pending PM / EM review**:
-no command writes a verdict from it until the sign-off below is filled in.
-
-| Sign-off | Name | Date |
-| -------- | ---- | ---- |
-| PM       |      |      |
-| EM       |      |      |
+backlog; a slightly misaligned button is not. A consumer writes a verdict
+only where the repo has opted in (`garden.importance_writes` in
+`commands/task-config.md`); elsewhere the verdict is reported, not written.
+The rubric is expected to change as its verdicts are corrected in use.
 
 ## Levels
 
@@ -56,6 +53,13 @@ The boundaries between adjacent levels, stated once:
   (`unsure`, `reproduce across users`, in `validity.md` rung 3).
 - `major` / `minor` — **a task is harder or fails vs it only looks wrong**.
   Something a user or operator cannot do, or does slower, is `major`.
+- **Stated breadth raises a verdict below `critical` by one level, to `major`
+  at most.** When the ticket, its comments or the code path show that the
+  consequence reaches most users of a flow, or a population the ticket counts,
+  in thousands, rate it one level above the test alone. Breadth never lowers a
+  verdict (an unknown reach is the single-reporter rule above), and never
+  lifts one into `critical`: that takes a harm class or a core flow broken
+  with no workaround.
 - `minor` / `trivial` — **observable, or a real cost to the people maintaining
   the code, vs neither**. If nobody sees the difference and it costs no one
   anything, it is `trivial`.
@@ -130,6 +134,9 @@ The judge may use:
   harm can occur and how many paths reach it.
 - **The parent epic's stated purpose** — it says what the affected flow is for,
   which can settle whether it is core.
+- **Stated reach** — how many users the consequence reaches, when the ticket,
+  its comments or the code path say. It feeds the breadth rule above and
+  nothing else.
 
 The judge may not use:
 

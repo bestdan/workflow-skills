@@ -99,6 +99,11 @@ Without the
 overlay, importance would be judged on the generic harms the repo has said are
 incomplete.
 
+Then read `garden.importance_writes` the same way (`get --key
+garden.importance_writes`). Exit `0` with `true` → importance writes are on;
+exit `1`, or any other value → off. Exit `4` → stop with "`garden.importance_writes`:
+`<stderr>`. Fix the config or unset the key." §4's **After** step passes it on.
+
 ## 2. The handler contract
 
 The handler implements four operations. Everything it returns is symbolic.
@@ -254,9 +259,9 @@ description.
   the row's `kind` is human-set, the disagreement goes to `human_queue`
   (`kind <verdict> disagrees with human-set <kind>`) instead. A `kind: null`
   row gets no kind write: the report carries the verdict alone.
-- **Importance is written only once `importance.md` is signed off.** While its
-  PM / EM sign-off table is empty, record the level and propose no importance
-  write; the report says why once, not per ticket.
+- **Importance is written only where the repo opted in.** With
+  `garden.importance_writes` off, record the level and propose no importance
+  write; the report says why once, not per ticket. `finalize` enforces it.
 - **Validity not settled holds the status, kind and importance writes.** While
   validity is `unsure` (or a sub-`high` closure verdict), show the status
   target, the kind verdict and the importance level in the record but propose
@@ -293,7 +298,8 @@ the **Write** tool.
    record, or a record that fails §3's shape, gets one whose `human_queue`
    says so.
 3. **After.** Write the merged records to a JSON file and run
-   `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/garden-checks.py" finalize --rows <prejudged rows file> --records <records file>`.
+   `python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/garden-checks.py" finalize --rows <prejudged rows file> --records <records file>`,
+   adding `--importance-writes` when §1 found them on.
    Its output is the record set the report carries: it reconciles quality with
    the check, sets each status target, applies the holds above, and rebuilds
    the `status`, `human-queue` and `gardened` writes. It exits `2` on bad
