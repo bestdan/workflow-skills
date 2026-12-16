@@ -127,8 +127,14 @@ class TestClassifyPrecedence(SeamTestCase):
             with self.subTest(prs=ordered_prs):
                 self.assertEqual(resolve.classify(ordered_prs), "open")
 
-    def test_merged_wins_over_closed_and_unread_when_none_are_open(self):
+    def test_an_unread_pr_blocks_merged_because_it_may_be_open(self):
         prs = [{"state": "CLOSED"}, {"state": None}, {"state": "MERGED"}]
+        for ordered_prs in (prs, prs[::-1]):
+            with self.subTest(prs=ordered_prs):
+                self.assertEqual(resolve.classify(ordered_prs), "unresolved")
+
+    def test_merged_wins_over_closed_when_every_pr_was_read(self):
+        prs = [{"state": "CLOSED"}, {"state": "MERGED"}]
         self.assertEqual(resolve.classify(prs), "merged")
 
     def test_open_wins_over_unread_and_closed(self):
@@ -382,9 +388,10 @@ class TestProbeFailureIsUnresolved(SeamTestCase):
         self.assertEqual(row["state"], "unresolved")
         self.assertIsNone(row["prs"][0]["state"])
 
-    def test_a_probe_failure_does_not_shadow_a_merged_pr(self):
-        """Positive evidence still wins: a later source found a merged PR, and
-        a merged read is not made less true by an earlier probe erroring."""
+    def test_a_probe_failure_blocks_completion_on_a_later_merged_pr(self):
+        """The title probe erred and the branch probe found a merged PR. The
+        failed probe may have hidden an open PR, which would block completion,
+        so the row is unresolved rather than merged."""
         self.stub(
             fail("HTTP 502"),
             ok(
@@ -413,7 +420,7 @@ class TestProbeFailureIsUnresolved(SeamTestCase):
                 "branchName": "b",
             }
         )
-        self.assertEqual(row["state"], "merged")
+        self.assertEqual(row["state"], "unresolved")
 
     def test_a_probe_failure_blocks_the_closed_unmerged_demote(self):
         """The title probe erred and the branch probe found only a closed PR.

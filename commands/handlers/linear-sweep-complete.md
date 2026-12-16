@@ -413,8 +413,8 @@ but never that it merged. (`number` and `url` come back on each row, so step
 | `state`           | meaning                                                    | outcome                                  |
 | ----------------- | ---------------------------------------------------------- | ---------------------------------------- |
 | `open`            | **any** resolved PR is open                                | leave untouched, `left: open`            |
-| `merged`          | at least one resolved PR merged and none are open          | step-5 candidate → step 6 completes it   |
 | `unresolved`      | a probe failed, or a resolved PR's state could not be read | leave untouched, `left: unresolved`      |
+| `merged`          | at least one resolved PR merged and none are open          | step-5 candidate → step 6 completes it   |
 | `closed_unmerged` | **every** resolved PR read cleanly and is closed unmerged  | leave untouched, `left: closed unmerged` |
 | `no_pr`           | every probe succeeded and found nothing                    | `skipped: no PR found` — not an error    |
 
@@ -424,14 +424,14 @@ Three properties of it are load-bearing:
 - `left: open` is `/reconcile-tasks` row 2's concern and `left: closed
   unmerged` is row 3's, which **demotes** the issue back to Backlog. This file
   only classifies and reports; do not add either behavior here.
-- An **unread** PR does not fall through to `closed_unmerged`. A missing read
-  is not a confirmed closed-unmerged read, and since row 3 demotes only
-  `closed_unmerged`, keeping the unread case in `unresolved` is what makes the
-  demote path fail-closed.
-- For the same reason, a recorded probe error promotes a `no_pr` or
-  `closed_unmerged` verdict to `unresolved` — the two verdicts a missed PR
-  would make destructive. `merged` and `open` already rest on positive
-  evidence, so an error alongside them changes nothing.
+- An **unread** PR falls through to neither `merged` nor `closed_unmerged`.
+  It may be the open PR that blocks completion, and it is not a confirmed
+  closed-unmerged read either, so keeping it in `unresolved` makes both
+  completion and row 3's demote fail-closed.
+- For the same reason, a recorded probe error promotes a `merged`, `no_pr` or
+  `closed_unmerged` verdict to `unresolved`, because a missed PR would make
+  each of them destructive. Only `open` rests on positive evidence that a
+  missed PR cannot overturn, so an error alongside it changes nothing.
 
 **In a `claude-web` environment, where the `gh pr view` read is refused as a
 GraphQL query** (and the script cannot run at all), read the same fields with

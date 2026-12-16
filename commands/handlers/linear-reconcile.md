@@ -187,7 +187,7 @@ closed without merging.
    no resolvable PR URL lands in row 1's "no-PR skipped" bucket, and an issue
    whose PR URL resolved but whose state could not be read (deleted PR, `gh`
    failure, etc.) lands in `left: unresolved` (`linear-sweep-complete.md` "Check
-   merge state" precedence step 3) — **neither** feeds `left: closed
+   merge state" precedence) — **neither** feeds `left: closed
    unmerged`, so a demote never fires on an unread or unresolvable PR. That
    fail-closed split is enforced by the shared scan, not re-checked here: row 3
    consumes only `left: closed unmerged`, so there is no separate ambiguous
