@@ -243,13 +243,18 @@ caller.
   fetches every enrolled reviewer's pairs from the reservation store and
   reads R and T/gradings/, and prints {"trial_version", "clean",
   "non_terminal": [{"pair_key", "child", "disposition", "deadline",
-  "past_deadline"}], "runs": [{"grading_id", "packet", "target",
+  "past_deadline"}], "aborted": [{"pair_key", "child", "stage", "reason"}],
+  "runs": [{"grading_id", "packet", "target",
   "dispatch_index", "status", "reason"?, "recoverable", "lost"?}],
   "ungraded": [{"grading_id", "packet", "target", "dispatch_index",
   "label", "reviewer", "arm"}], "no_input": [{"grading_id", "target",
   "reason"}], "counts": {reviewer: {"diff"|"repo": {"non_terminal",
-  "missing", "lost", "ungraded", "no_input"}}}, "unattributed_ungraded",
-  "bad_gradings", "skipped_lines"}. `runs` holds every run whose state is
+  "aborted", "missing", "lost", "ungraded", "no_input"}}},
+  "unattributed_ungraded", "bad_gradings", "skipped_lines"}. `aborted` lists
+  each child `start` recorded `abandoned` because its pair was reserved and
+  then refused before launch (its data's `aborted_stage`): the slot is
+  spent and there is nothing to recover, so it does not make the audit
+  unclean. `runs` holds every run whose state is
   missing or invalid, a manifest's run with no row at all included (its
   reason "no row": the grader died before its append). A run is
   `recoverable` when its manifest, its packet file with the manifest's
@@ -391,12 +396,17 @@ calling again resumes the wait.
   "reviewer_diff": {"written", "path", "exit"?, "report"?: diff's line},
   "reviewers": [{"reviewer", "status": "enrolled"|"fallback", "stage"?:
   "capture"|"diff"|"reserve"|"input"|"launch", "reason"?, "reserved",
-  "outcome"?: reserve's outcome, "pair_key"?, "run_dir"?}]}; exit 0 when any
-  reviewer is enrolled, else 1. A fallback reviewer is dispatched the
-  ordinary way. A capture or diff failure enrolls nobody and leaves OUT
+  "outcome"?: reserve's outcome, "abandoned"?, "pair_key"?, "run_dir"?}]};
+  exit 0 when any reviewer is enrolled, else 1. A fallback reviewer is
+  dispatched the ordinary way, on its own route. A capture or diff failure enrolls nobody and leaves OUT
   unwritten (the skill writes it the ordinary way); an empty diff (exit 3)
   enrolls nobody either. `reserved: true` on a fallback means the slot is
-  consumed and the pair stays non-terminal for `audit`: do not mark it.
+  consumed. When its input or its launch was refused (a launch exit other
+  than 0 or a timeout, with no launch.json written), `start` queues both
+  children `abandoned` with data {"aborted_stage", "reason", "usage":
+  "zero"} and starts the flush; `abandoned` says whether that was queued.
+  `audit` lists such a pair under `aborted`. Any other reserved fallback
+  stays non-terminal for `audit`. Never mark one yourself.
 - `wait-diff` waits for the reviewer's `diff.done` up to
   deadlines.shared_deadline_seconds plus 60s from its opening stamp, then
   appends the closing stamp and, only when the diff child `ran`, runs
@@ -2099,6 +2109,22 @@ def spawn_reverify(reviewer: str, log: Path) -> None:
         )
 
 
+def abandon_pair(pair_key: Dict[str, Any], stage: str, reason: str) -> None:
+    """Queue both children of a reserved pair that never launched as
+    `abandoned`, then start the flush. `aborted_stage` is what `audit` lists
+    it by; usage is zero because no child was spawned, as the launcher
+    records for a child that never spawned."""
+    data: Dict[str, Any] = {
+        "aborted_stage": stage,
+        "reason": launcher.clip(reason),
+        "usage": "zero",
+    }
+    data.update({k: 0 for k in launcher.USAGE_COUNTS})
+    for child in store.CHILDREN:
+        queue_child_update(pair_key, child, "abandoned", data)
+    spawn_detached_flush()
+
+
 def spawn_detached_flush() -> None:
     """Start `flush --detach`; it returns at once and the flush runs on."""
     subprocess.run(
@@ -2499,6 +2525,7 @@ def driver_env() -> Any:
         check_grade_input=check_grade_input,
         append_rows=grade.append_rows,
         spawn_grade=lambda d: driver.spawn_grade_process(sys.executable, script, d),
+        abandon=abandon_pair,
     )
 
 

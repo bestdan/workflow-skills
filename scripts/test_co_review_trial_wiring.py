@@ -124,6 +124,23 @@ class TrialWiringTests(unittest.TestCase):
                         "the driver runs it",
                     )
 
+    def test_enrollment_does_not_depend_on_the_route(self):
+        # #2053: a T3 session enrolls codex and agy through the local
+        # launcher; only a reviewer that does not enroll uses its route.
+        step4 = hook(span(*HOOKS["4"][0]))
+        step5 = hook(span(*HOOKS["5"][0]))
+        for where, text in (("step 4", step4), ("step 5", step5)):
+            with self.subTest(where=where):
+                self.assertNotRegex(text, r"host-managed|CLI-routed|over the CLI route")
+        self.assertIn("whatever its route", step4)
+        self.assertIn("on any route", step5)
+        reference = REFERENCE.read_text()
+        self.assertNotIn("Only CLI-routed reviewers enroll", reference)
+        self.assertIn("never dispatched again on its\n  route", reference)
+        self.assertIn("permissions.md#repo-access-trial-in-codex", reference)
+        permissions = (SKILL_DIR / "references" / "permissions.md").read_text()
+        self.assertIn('<a id="repo-access-trial-in-codex"></a>', permissions)
+
     def test_skill_grants_the_trial_script(self):
         frontmatter = SKILL.read_text().split("\n---\n", 1)[0]
         grant = 'Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py":*)'

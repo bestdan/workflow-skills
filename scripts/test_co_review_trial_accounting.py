@@ -190,6 +190,38 @@ class Audit(Case):
         )
         self.assertEqual(out["counts"]["codex"]["diff"]["ungraded"], 0)
 
+    def test_a_pair_abandoned_before_launch_is_listed_not_outstanding(self):
+        # start's abandon path, end to end: queue, flush, fold, audit.
+        pk = self.pair_key("codex")
+        out = self.gs.reserve(pk, 10, "ab" * 32, 900, b"key")
+        self.assertEqual(out["outcome"], "reserved", out)
+        self.pair("agy")
+        with mock.patch.object(trial, "spawn_detached_flush") as flush:
+            trial.abandon_pair(pk, "launch", "launch error: refused")
+        flush.assert_called_once_with()
+        self.assertEqual(trial.flush_outbox()["flushed"], 2)
+        code, out = self.cli("audit")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out["clean"])
+        self.assertEqual(out["non_terminal"], [])
+        self.assertEqual(
+            sorted((a["pair_key"]["reviewer"], a["child"], a["stage"], a["reason"])
+                   for a in out["aborted"]),
+            [("codex", c, "launch", "launch error: refused") for c in ("diff", "repo")],
+        )  # fmt: skip
+        self.assertEqual(out["counts"]["codex"]["diff"]["aborted"], 1)
+        self.assertEqual(out["counts"]["codex"]["repo"]["aborted"], 1)
+        self.assertEqual(out["counts"]["agy"]["diff"]["aborted"], 0)
+
+    def test_a_launcher_abandoned_child_is_not_aborted(self):
+        # A child the launcher itself ended `abandoned` (a signal) has no
+        # aborted_stage, so audit does not list it.
+        self.pair("codex", repo="abandoned")
+        self.pair("agy")
+        code, out = self.cli("audit")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["aborted"], [])
+
     def test_a_hung_child_and_an_ungraded_finding_exit_1(self):
         self.pair("codex", repo="launched")
         self.pair("agy")

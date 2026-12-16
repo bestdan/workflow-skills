@@ -34,7 +34,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 STATUSES = ("graded", "missing", "invalid", "no-input")
 ARMS = ("diff", "repo")
-COUNT_FIELDS = ("non_terminal", "missing", "lost", "ungraded", "no_input")
+COUNT_FIELDS = ("non_terminal", "aborted", "missing", "lost", "ungraded", "no_input")
 DAY_S = 86400.0
 
 RunKey = Tuple[str, str, Optional[str], Optional[int]]
@@ -262,10 +262,25 @@ def audit(
         counts.setdefault(reviewer, {a: _zero() for a in ARMS})[arm][what] += 1
 
     children: List[Dict[str, Any]] = []
+    aborted: List[Dict[str, Any]] = []
     for reviewer, pairs in pairs_by_reviewer.items():
         for pair in pairs:
             for child, state in sorted((pair.get("children") or {}).items()):
                 disposition = (state or {}).get("disposition")
+                data = (state or {}).get("data") or {}
+                if disposition == "abandoned" and data.get("aborted_stage"):
+                    # Reserved, then refused before launch: its slot is spent
+                    # and it has no result, so it is listed, not outstanding.
+                    aborted.append(
+                        {
+                            "pair_key": pair.get("pair_key"),
+                            "child": child,
+                            "stage": data.get("aborted_stage"),
+                            "reason": data.get("reason"),
+                        }
+                    )
+                    count(reviewer, child, "aborted")
+                    continue
                 if disposition in terminal:
                     continue
                 deadline = (state or {}).get("deadline")
@@ -357,6 +372,7 @@ def audit(
         "trial_version": proto["trial_version"],
         "clean": clean,
         "non_terminal": children,
+        "aborted": aborted,
         "runs": runs,
         "ungraded": ungraded,
         "no_input": no_input,
