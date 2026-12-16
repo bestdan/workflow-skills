@@ -86,23 +86,30 @@ three parts to stdout:
    fired, on how many runs, pooled or per-repo).
 
 3. **Pin advice**, separate from the roster: when another model of a reviewer
-   beats the one it runs today, say so, and say where the change goes.
+   beats the one it runs today, say so, and say where the change goes. For
+   `copilot` that is a `model:` key; for `codex` and `agy` it is the plugin's
+   invocation and the matching allow rule, which is a plugin change and not a
+   config edit.
+
    "Beats" is a rule: the other `name@model` classes `keep` on its own rows,
-   and its `score` is above the current model's at every grid point. When the
-   current model has no `score`, there is nothing to beat, and the advice says
-   the comparison lacks runs rather than recommending a switch. The two
-   models' rows come from different runs, so the comparison is unpaired; each
-   still has to clear its own `Δ claude` cohort to class `keep`. For `copilot` that is a `model:` key; for `codex` and `agy` it
-   is the plugin's invocation and the matching allow rule, which is a plugin
-   change and not a config edit.
+   and its `score` is above the current model's at every grid point. The
+   current model needs a defined `score`, not a `keep` class, so a current
+   model classed `trial` because its score changes sign can still be beaten,
+   which is the case pin advice exists for. When the current model has no
+   `score`, there is nothing to beat, and the advice says the comparison lacks
+   runs rather than recommending a switch. The two models' rows come from
+   different runs, so the comparison is unpaired; each still has to clear its
+   own `Δ claude` cohort to class `keep`.
 
 ### The decision rule
 
 The rule is code in `co-review-stats.py` with a test per branch, not judgement
 in a prompt. It judges every built-in reviewer (`codex`, `agy`, `copilot`,
 `crush`, `grok`, `book`), on the roster or off it, whether or not the window
-has rows for it, on the model it runs today (the model of its most recent row
-in the window). A built-in with no rows in the window classes `trial`:
+has rows for it, on the model it runs today. That model is read from config, not
+the ledger, so a pin change takes effect at once: `copilot`'s `model:` key, or
+the pin in the shipped invocation for `codex` and `agy`. Only a reviewer with
+neither falls back to the model of its most recent row in the window. A built-in with no rows in the window classes `trial`:
 
 | Class    | When                                                                                                                                              |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -170,6 +177,11 @@ design.
 
 ## Open questions
 
+- Where the script reads the shipped pin for `codex` and `agy`. Today it
+  exists only in the invocation line of `skills/co-review/reviewers/<name>.md`
+  and in the allow rule that matches it; no script holds it. Parsing the
+  markdown couples the stats to prose, so the likelier answer is a pin constant
+  that the dispatch renderer and the stats both read, which is its own change.
 - The thresholds: minimum dispatches, minimum paired cohort, and the default
   window. Proposed starting values are 30 dispatches, 20 paired runs and 60
   days, to be checked against the ledger before the PR that builds this.
