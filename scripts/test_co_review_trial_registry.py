@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""Tests for co-review-trial.py's protocol registry and per-version state
+roots (#2052).
+
+A second protocol is registered beside a copy of the shipped one, in a temp
+protocol dir, and HOME is a temp dir, so T is a fixture. The cases show that
+the second version's verification, permissions, key, outbox and runs live
+under T/<trial_version>/, that the default's records at T are untouched,
+and that the shared consent file stays at T. No network: both protocols
+have reservation_store.remote unset.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "co-review-trial.py"
+VERIFY = ROOT / "scripts" / "co-review-trial-verify.py"
+SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v2.json"
+
+DEFAULT = "repo-access-v2"
+OTHER = "repo-access-other-v1"
+OTHER_RECONCILER = "other-reconciler-model"
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None, f"cannot load {path}"
+    mod = importlib.util.module_from_spec(spec)
+    # dataclasses resolve a class's module through sys.modules.
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+trial = load("co_review_trial_registry_under_test", SCRIPT)
+verify = load("co_review_trial_verify_registry_under_test", VERIFY)
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+class RegistryCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.t = self.home / ".claude" / "co-review-trial"
+        self.protocols = self.tmp / "protocols"
+        shipped = json.loads(SHIPPED.read_text())
+        shipped["reservation_store"]["remote"] = None
+        self.default_path = self.protocols / "repo-access-v2.json"
+        write_json(self.default_path, shipped)
+        other = copy.deepcopy(shipped)
+        other["trial_version"] = OTHER
+        other["eligibility"]["reconciler_model"] = OTHER_RECONCILER
+        other["launch_slots"]["key_commitment"] = None
+        self.other_path = self.protocols / "repo-access-other-v1.json"
+        write_json(self.other_path, other)
+        for mod in (trial, verify.trial):
+            for name, value in (
+                ("DEFAULT_PROTOCOL", self.default_path),
+                ("PROTOCOL_DIR", self.protocols),
+            ):
+                patch = mock.patch.object(mod, name, value)
+                patch.start()
+                self.addCleanup(patch.stop)
+        for env_patch in (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "HOME": str(self.home),
+                    "CO_REVIEW_TRIAL_HOME": str(self.t),
+                    "GIT_CONFIG_GLOBAL": "/dev/null",
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                },
+            ),
+            mock.patch.object(verify, "PROTOCOL", self.default_path),
+        ):
+            env_patch.start()
+            self.addCleanup(env_patch.stop)
+        self.addCleanup(trial.activate, None)
+        self.addCleanup(verify.trial.activate, None)
+
+    def run_main(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = trial.main(list(argv))
+        return code, out.getvalue().splitlines()
+
+    def run_json(self, *argv):
+        code, lines = self.run_main(*argv)
+        self.assertEqual(len(lines), 1, f"expected one JSON line, got {lines!r}")
+        return code, json.loads(lines[0])
+
+
+class RegistryTests(RegistryCase):
+    def test_lists_the_default_first_then_the_others(self):
+        self.assertEqual(
+            trial.registry(),
+            {DEFAULT: self.default_path, OTHER: self.other_path},
+        )
+
+    def test_a_superseded_protocol_is_not_registered(self):
+        data = json.loads(self.other_path.read_text())
+        data["superseded_by"] = DEFAULT
+        write_json(self.other_path, data)
+        self.assertEqual(list(trial.registry()), [DEFAULT])
+        with self.assertRaisesRegex(trial.TrialError, "not registered"):
+            trial.activate(OTHER)
+
+    def test_shipped_dir_registers_only_the_default(self):
+        with (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", SHIPPED),
+            mock.patch.object(trial, "PROTOCOL_DIR", SHIPPED.parent),
+        ):
+            self.assertEqual(list(trial.registry()), [DEFAULT])
+
+    def test_looks_up_by_reconciler_model(self):
+        self.assertEqual(trial.protocol_for_reconciler("claude-opus-5-5"), DEFAULT)
+        self.assertEqual(trial.protocol_for_reconciler(OTHER_RECONCILER), OTHER)
+        self.assertIsNone(trial.protocol_for_reconciler("no-such-model"))
+
+    def test_two_versions_claiming_one_reconciler_is_an_error(self):
+        data = json.loads(self.other_path.read_text())
+        data["eligibility"]["reconciler_model"] = "claude-opus-5-5"
+        write_json(self.other_path, data)
+        with self.assertRaisesRegex(trial.TrialError, "claimed by"):
+            trial.protocol_for_reconciler("claude-opus-5-5")
+
+    def test_a_duplicate_version_is_an_error(self):
+        write_json(
+            self.protocols / "zz-copy.json", json.loads(self.other_path.read_text())
+        )
+        with self.assertRaisesRegex(trial.TrialError, "already registered"):
+            trial.registry()
+
+    def test_a_version_naming_a_state_entry_is_an_error(self):
+        for bad in ("runs", "store.json", "../x", ".hidden"):
+            data = json.loads(self.other_path.read_text())
+            data["trial_version"] = bad
+            write_json(self.other_path, data)
+            with self.assertRaisesRegex(trial.TrialError, "cannot name a state root"):
+                trial.registry()
+
+    def test_state_roots(self):
+        trial.activate(None)
+        self.assertEqual(trial.state_root(), self.t)
+        trial.activate(DEFAULT)
+        self.assertEqual(trial.state_root(), self.t)
+        self.assertEqual(trial.active_protocol()["trial_version"], DEFAULT)
+        trial.activate(OTHER)
+        self.assertEqual(trial.state_root(), self.t / OTHER)
+        self.assertEqual(trial.active_protocol()["trial_version"], OTHER)
+        with self.assertRaisesRegex(trial.TrialError, "not registered"):
+            trial.activate("repo-access-v9")
+
+    def test_unknown_version_is_exit_2(self):
+        code, out = self.run_json("check-key", "--trial-version", "repo-access-v9")
+        self.assertEqual(code, 2)
+        self.assertIn("not registered", out["error"])
+
+
+class VersionStateTests(RegistryCase):
+    def test_keygen_and_check_key_use_the_version_root(self):
+        code, out = self.run_json("keygen", "--trial-version", OTHER)
+        self.assertEqual(code, 0)
+        self.assertEqual(out["path"], str(self.t / OTHER / "hmac.key"))
+        self.assertFalse((self.t / "hmac.key").exists())
+        # The other protocol has no commitment; the default's key is absent.
+        code, out = self.run_json("check-key", "--trial-version", OTHER)
+        self.assertEqual(out["key"], "no-commitment")
+        code, out = self.run_json("check-key")
+        self.assertEqual((code, out["key"]), (1, "absent"))
+        self.assertEqual(out["path"], str(self.t / "hmac.key"))
+
+    def test_a_later_call_without_the_flag_is_back_at_t(self):
+        self.run_json("keygen", "--trial-version", OTHER)
+        code, out = self.run_json("keygen")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["path"], str(self.t / "hmac.key"))
+
+    def test_permissions_records_are_kept_apart(self):
+        default_record = {"trial_version": DEFAULT, "reviewer": "codex", "passed": True}
+        write_json(self.t / "permissions" / "codex.json", default_record)
+        before = (self.t / "permissions" / "codex.json").read_bytes()
+
+        class Drift:
+            @staticmethod
+            def load_allow_rules(paths):
+                return [], None
+
+            @staticmethod
+            def default_settings_paths():
+                return []
+
+            @staticmethod
+            def analyze_trial(root, rules):
+                return {"skill_grant": True, "settings_rule": "missing"}
+
+        with mock.patch.object(trial, "load_drift", lambda: Drift):
+            code, out = self.run_json(
+                "permissions-check", "codex", "--trial-version", OTHER
+            )
+        self.assertEqual((code, out["passed"]), (0, True))
+        record = json.loads((self.t / OTHER / "permissions" / "codex.json").read_text())
+        self.assertEqual(record["trial_version"], OTHER)
+        self.assertEqual((self.t / "permissions" / "codex.json").read_bytes(), before)
+
+    def test_verification_goes_to_the_version_root(self):
+        verify.use_trial_version(OTHER)
+        self.assertEqual(verify.PROTOCOL, self.other_path)
+        self.assertEqual(verify.verification_dir(), self.t / OTHER / "verification")
+        verify.use_trial_version(None)
+        self.assertEqual(verify.verification_dir(), self.t / "verification")
+
+    def test_verify_refuses_an_unknown_version(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = verify.main(
+                ["--reviewer", "codex", "--trial-version", "repo-access-v9"]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("not registered", json.loads(out.getvalue())["error"])
+
+    def test_flush_locks_the_version_outbox(self):
+        code, out = self.run_json("flush", "--trial-version", OTHER)
+        # Remote unset: an error, but the lock it took is the version's own.
+        self.assertEqual((code, out["outcome"]), (2, "error"))
+        self.assertTrue((self.t / OTHER / "outbox.lock").exists())
+        self.assertFalse((self.t / "outbox.lock").exists())
+
+    def test_consent_stays_shared(self):
+        write_json(self.t / "consent.json", {"owner/name": ["codex"]})
+        trial.activate(OTHER)
+        self.assertEqual(trial.load_consent(), {"owner/name": ["codex"]})
+
+
+class StoreCheckTests(RegistryCase):
+    def test_reports_every_registered_version(self):
+        code, lines = self.run_main("store-check")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            lines,
+            [
+                "PASS  co-review trial store — off (reservation_store.remote unset)",
+                f"PASS  co-review trial store ({OTHER}) — off"
+                " (reservation_store.remote unset)",
+            ],
+        )
+
+    def test_one_warn_fails_the_check(self):
+        queued = self.t / OTHER / "outbox" / "00000000000000000001-1-abcd.json"
+        write_json(queued, {})
+        code, lines = self.run_main("store-check")
+        self.assertEqual(code, 1)
+        self.assertTrue(lines[0].startswith("PASS"))
+        self.assertTrue(lines[1].startswith(f"WARN  co-review trial store ({OTHER})"))
+
+    def test_one_version(self):
+        code, lines = self.run_main("store-check", "--trial-version", OTHER)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 1)
+        self.assertIn(f"({OTHER})", lines[0])
+
+    def test_unknown_version_is_a_warn(self):
+        code, lines = self.run_main("store-check", "--trial-version", "repo-access-v9")
+        self.assertEqual(code, 1)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("WARN  co-review trial store — "))
+
+
+class RunLookupTests(RegistryCase):
+    def seen_by_driver(self, *argv):
+        seen = {}
+
+        def fake_run_driver(fn, *args):
+            seen["root"] = trial.state_root()
+            seen["version"] = trial.active_protocol()["trial_version"]
+            trial.emit({})
+            return 0
+
+        with mock.patch.object(trial, "run_driver", fake_run_driver):
+            self.run_json(*argv)
+        return seen
+
+    def test_hooks_find_the_run_in_its_version_root(self):
+        (self.t / OTHER / "runs" / "r1").mkdir(parents=True)
+        for argv in (
+            ("wait-diff", "--run-id", "r1", "--reviewer", "codex"),
+            ("submit", "--run-id", "r1", "--sources", "s", "--findings", "f"),
+            ("appendix", "--run-id", "r1"),
+        ):
+            self.assertEqual(
+                self.seen_by_driver(*argv),
+                {"root": self.t / OTHER, "version": OTHER},
+                argv,
+            )
+
+    def test_a_default_run_and_an_unknown_run_stay_at_t(self):
+        (self.t / "runs" / "r1").mkdir(parents=True)
+        for run_id in ("r1", "nowhere"):
+            self.assertEqual(
+                self.seen_by_driver("appendix", "--run-id", run_id),
+                {"root": self.t, "version": DEFAULT},
+            )
+
+    def test_a_run_under_two_roots_is_exit_2(self):
+        (self.t / "runs" / "r1").mkdir(parents=True)
+        (self.t / OTHER / "runs" / "r1").mkdir(parents=True)
+        code, out = self.run_json("appendix", "--run-id", "r1")
+        self.assertEqual(code, 2)
+        self.assertIn("exists under", out["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

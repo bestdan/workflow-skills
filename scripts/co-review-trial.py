@@ -8,16 +8,17 @@ Usage:
       [--own-repo] [--selected] [--skipped] [--protocol PATH]
   co-review-trial.py gate <reviewer>
   co-review-trial.py reserve --reviewer R --run-id ID --capture-digest SHA256
-  co-review-trial.py keygen
-  co-review-trial.py check-key
-  co-review-trial.py flush [--detach]
-  co-review-trial.py store-check
+  co-review-trial.py keygen [--trial-version V]
+  co-review-trial.py check-key [--trial-version V]
+  co-review-trial.py flush [--detach] [--trial-version V]
+  co-review-trial.py store-check [--trial-version V]
   co-review-trial.py launch --pair FILE --capture ID --input FILE --run-dir DIR
   co-review-trial.py grade --run-dir DIR
-  co-review-trial.py permissions-check <reviewer>
-  co-review-trial.py audit
+  co-review-trial.py permissions-check <reviewer> [--trial-version V]
+  co-review-trial.py audit [--trial-version V]
   co-review-trial.py recover (--pair HOST/RUN_ID/REVIEWER | --all)
-  co-review-trial.py purge
+      [--trial-version V]
+  co-review-trial.py purge [--trial-version V]
   co-review-trial.py candidates --mode {pr,local} [--repo OWNER/NAME]
       --review-mode {interactive,unattended,post} --reconciler-model M
       [--reviewer NAME=MODEL]... [--root DIR]
@@ -40,10 +41,15 @@ and exits 0, with no JSON line.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
 `eligible` does not evaluate the gate: the skill calls both.
 
-`gate`, `reserve`, `check-key`, `flush`, `store-check`, `launch`, `grade`,
-`permissions-check`, `audit`, `recover` and `purge` always read the default
-protocol, `keygen` reads none, and no subcommand takes a command, a
-working directory, an environment or a remote URL from its caller.
+`gate`, `reserve`, `launch` and `grade` always read the default protocol.
+`check-key`, `flush`, `permissions-check`, `audit`, `recover` and `purge`
+read the protocol --trial-version names, the default's when it is absent,
+and keep their state in that version's state root (State records, below);
+`keygen` reads no protocol but writes to that root. `store-check` checks
+every registered version unless --trial-version names one. A version that
+is not registered is exit 2 (`store-check`: a WARN). No subcommand takes a
+command, a working directory, an environment or a remote URL from its
+caller.
 
 - `launch` runs both children of one reserved pair, detached (double fork,
   setsid), and returns at once with {"detached": true, "run_dir"}. FILE holds
@@ -336,9 +342,13 @@ working directory, an environment or a remote URL from its caller.
   failed after its first fork. When the first fork itself fails, the flush
   runs in the foreground instead: it prints the plain `flush` line and exits
   as `flush` does, and writes the same line to T/last-flush.log.
-- `store-check` is what makes the `store` gate record hold. It reads the
-  default protocol, builds T/store-clone for reservation_store.remote, runs a
-  live `ls-remote` and writes T/store.json. Its one line is
+- `store-check` is what makes the `store` gate record hold. For each
+  registered version in registry order (or --trial-version's alone) it
+  reads that protocol, builds T/store-clone in that version's root for
+  reservation_store.remote, runs a live `ls-remote` and writes T/store.json
+  there, and prints one line; the default protocol's line is the one below,
+  and another version's names it, `co-review trial store (<version>)`. It
+  exits 0 only when every line is a PASS. Each line is
   `PASS  co-review trial store — ...` (exit 0: the store is off because the
   remote is unset and the outbox holds nothing, queued or rejected, or the
   remote is reachable, the key matches and the outbox is empty) or
@@ -354,6 +364,9 @@ working directory, an environment or a remote URL from its caller.
 
 co-review calls these five and branches on their JSON
 (co-review-trial/driver.py holds the logic and T/runs/<run_id>/'s layout).
+`wait-diff`, `submit` and `appendix` act for the registered version whose
+state root holds runs/<run_id>, with that version's protocol, and for the
+default when none does; a run under two roots is exit 2.
 Each runs the primitives above as subprocesses, so their exit codes are
 exactly the CLI's. Exit 2 is `{"error"}` as everywhere, a failed read or
 write of the run state included; 3 is --max-wait
@@ -430,10 +443,29 @@ The protocol defaults to co-review-trial/repo-access-v2.json beside this
 script. Its `pinned_files` are repo-relative paths under the plugin root, each
 pinned to a sha256 hex digest, or null until the protocol is frozen.
 
+The registry (registry()) is every *.json in co-review-trial/, keyed by its
+trial_version: the default first, then the others by file name. A protocol
+whose `superseded_by` names its successor is closed and is not registered:
+repo-access-v1.json is kept for the record, and repo-access-v2 took over its
+store, key and state root (dev_docs/designs/2026-12-06-reviewer-repo-access-
+rct.md, "CLI versions"). A second
+file with a registered version is an error, and so is a version that is not
+a safe path segment or that names one of T's own entries.
+protocol_for_reconciler() finds the version whose
+eligibility.reconciler_model is a given model, and two versions claiming
+one model is an error.
+
 ## State records
 
 This file is the one home of the record layout. Everything lives under
-T = $HOME/.claude/co-review-trial/, resolved at call time. Nothing here reads
+T = $HOME/.claude/co-review-trial/, resolved at call time. T is the default
+protocol's state root: its records are the T/ paths below. Every other
+registered version keeps the same records under its own root,
+T/<trial_version>/, so two protocols never overwrite each other's
+verification, permissions, cohorts, key, store or runs. Three things stay
+shared at T: T/consent.json (operator consent does not depend on the
+protocol), T/gradings/ (each manifest names its trial_version) and the
+capture store. Nothing here reads
 $HOME/.claude/co-review/ but R, and only the owner-run `audit`, `recover`
 and `purge` read that: the trial keeps its records apart so they cannot
 distort the historical reviewer scores.
@@ -566,6 +598,8 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PROTOCOL = (
     Path(__file__).resolve().parent / "co-review-trial" / "repo-access-v2.json"
 )
+# The registry: every protocol file here, the default included (registry()).
+PROTOCOL_DIR = DEFAULT_PROTOCOL.parent
 MODES = ("interactive", "unattended", "post")
 GATE_RECORDS = (
     "consent",
@@ -665,8 +699,146 @@ class Parser(argparse.ArgumentParser):
         raise TrialError(message)
 
 
-def state_root() -> Path:
+def trial_home() -> Path:
+    """T: the default protocol's state root, and home of the shared consent."""
     return Path.home() / ".claude" / "co-review-trial"
+
+
+# --- the protocol registry -------------------------------------------------------
+
+# The version this process acts for, with its protocol file, when it is not
+# the default protocol's. main() resets it; activate() and activate_run() set
+# it. None keeps every path where it has always been, at T.
+_active: Optional[Tuple[str, Path]] = None
+VERSION_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# T's own entries, which a version's root T/<trial_version> must never shadow.
+RESERVED_ROOT_NAMES = frozenset(
+    (
+        "captures",
+        "children",
+        "cohorts.json",
+        "consent.json",
+        "exports",
+        "gradings",
+        "hmac.key",
+        "last-flush.log",
+        "outbox",
+        "outbox.lock",
+        "permissions",
+        "runs",
+        "store-clone",
+        "store.json",
+        "store.lock",
+        "verification",
+    )
+)
+
+
+def registry() -> Dict[str, Path]:
+    """Every registered protocol, trial_version -> file: the default protocol
+    first, then each other *.json in PROTOCOL_DIR by name, except one whose
+    `superseded_by` names its successor (a closed protocol kept for the
+    record). A version other than the default's names a directory under T,
+    so it must be a safe path segment and not one of T's own entries; two
+    files with one version are an error. A default protocol outside
+    PROTOCOL_DIR (a test's stand-in) shadows the file there that carries its
+    version."""
+    default = load_protocol(DEFAULT_PROTOCOL)["trial_version"]
+    out: Dict[str, Path] = {default: DEFAULT_PROTOCOL}
+    outside = DEFAULT_PROTOCOL.resolve().parent != PROTOCOL_DIR.resolve()
+    for path in sorted(PROTOCOL_DIR.glob("*.json")):
+        if path.resolve() == DEFAULT_PROTOCOL.resolve():
+            continue
+        proto = load_protocol(path)
+        version = proto["trial_version"]
+        if (version == default and outside) or proto.get("superseded_by"):
+            continue
+        if version in out:
+            raise TrialError(
+                f"{path}: trial_version {version!r} is already registered by"
+                f" {out[version]}"
+            )
+        if not VERSION_SEGMENT_RE.match(version) or version in RESERVED_ROOT_NAMES:
+            raise TrialError(
+                f"{path}: trial_version {version!r} cannot name a state root"
+            )
+        out[version] = path
+    return out
+
+
+def protocol_for_reconciler(model: str) -> Optional[str]:
+    """The registered trial_version whose eligibility.reconciler_model is
+    `model`, or None. TrialError when more than one claims it: which cohort
+    a review enrolls in must never depend on file order."""
+    found = [
+        version
+        for version, path in registry().items()
+        if get(load_protocol(path), "eligibility", "reconciler_model") == model
+    ]
+    if len(found) > 1:
+        raise TrialError(f"reconciler model {model!r} is claimed by {', '.join(found)}")
+    return found[0] if found else None
+
+
+def version_root(version: str, default: str) -> Path:
+    """The state root of `version`, given the default protocol's version."""
+    return trial_home() if version == default else trial_home() / version
+
+
+def activate(version: Optional[str]) -> None:
+    """Act for `version` from here on: its protocol and its state root. None,
+    or the default protocol's version, is the default. TrialError when the
+    version is not registered."""
+    global _active
+    if version is None:
+        _active = None
+        return
+    protocols = registry()
+    if version not in protocols:
+        raise TrialError(
+            f"trial version {version!r} is not registered"
+            f" (registered: {', '.join(protocols)})"
+        )
+    default = next(iter(protocols))
+    _active = None if version == default else (version, protocols[version])
+
+
+def activate_run(run_id: str) -> None:
+    """Act for the version whose state root holds runs/<run_id>, so the
+    driver's later hooks find the run `start` made. None holding it leaves
+    the default, so the driver reports the missing run as it always has."""
+    activate(None)
+    if not store.is_segment(run_id):
+        return
+    protocols = registry()
+    default = next(iter(protocols))
+    try:
+        holders = [
+            v
+            for v in protocols
+            if (version_root(v, default) / "runs" / run_id).is_dir()
+        ]
+    except OSError as exc:
+        raise TrialError(f"run state: {exc}")
+    if len(holders) > 1:
+        raise TrialError(f"run {run_id!r} exists under {', '.join(holders)}")
+    if holders:
+        activate(holders[0])
+
+
+def state_root() -> Path:
+    """The active version's state root: T for the default protocol, else
+    T/<trial_version>."""
+    return trial_home() if _active is None else trial_home() / _active[0]
+
+
+def active_protocol() -> Dict[str, Any]:
+    return load_protocol(DEFAULT_PROTOCOL if _active is None else _active[1])
+
+
+def version_args() -> List[str]:
+    """The flag that carries the active version to a child of this script."""
+    return [] if _active is None else ["--trial-version", _active[0]]
 
 
 def read_json(path: Path) -> Optional[Any]:
@@ -713,7 +885,7 @@ def load_protocol(path: Path) -> Dict[str, Any]:
 
 
 def load_consent() -> Dict[str, List[str]]:
-    path = state_root() / "consent.json"
+    path = trial_home() / "consent.json"
     data = read_object(path)
     if data is None:
         return {}
@@ -1224,7 +1396,7 @@ def require_trial_pin(reviewer: str, proto: Dict[str, Any]) -> None:
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
-    proto = load_protocol(DEFAULT_PROTOCOL)
+    proto = active_protocol()
     if args.reviewer not in proto["reviewers"]:
         raise TrialError(
             f"reviewer {args.reviewer!r} is not enrolled in {proto['trial_version']}"
@@ -1287,7 +1459,7 @@ def cmd_keygen(args: argparse.Namespace) -> int:
 
 
 def cmd_check_key(args: argparse.Namespace) -> int:
-    proto = load_protocol(DEFAULT_PROTOCOL)
+    proto = active_protocol()
     status = key_status(proto)
     emit(
         {
@@ -1470,7 +1642,7 @@ def flush_outbox() -> Dict[str, Any]:
 
 
 def _flush_locked(result: Dict[str, Any]) -> Dict[str, Any]:
-    proto = load_protocol(DEFAULT_PROTOCOL)
+    proto = active_protocol()
     remote = get(proto, "reservation_store", "remote")
     if not isinstance(remote, str) or not remote:
         raise TrialError("the protocol has no reservation_store.remote")
@@ -1606,8 +1778,9 @@ def write_store_record(proto: Dict[str, Any], remote: str, reachable: bool) -> N
     os.replace(tmp, root / "store.json")
 
 
-def store_check_line() -> str:
-    proto = load_protocol(DEFAULT_PROTOCOL)
+def store_check_line(name: str = STORE_CHECK_NAME) -> str:
+    """The active version's /doctor line, under `name`."""
+    proto = active_protocol()
     remote = get(proto, "reservation_store", "remote")
     if not isinstance(remote, str) or not remote:
         queued, rejected = outbox_depth(), rejected_depth()
@@ -1615,10 +1788,10 @@ def store_check_line() -> str:
             # Updates queued for a store that is now switched off are never
             # sent; that is worth a look, not a quiet PASS.
             return (
-                f"WARN  {STORE_CHECK_NAME} — off (reservation_store.remote unset),"
+                f"WARN  {name} — off (reservation_store.remote unset),"
                 f" but the outbox holds {queued} queued, {rejected} rejected"
             )
-        return f"PASS  {STORE_CHECK_NAME} — off (reservation_store.remote unset)"
+        return f"PASS  {name} — off (reservation_store.remote unset)"
     problems = []
     reachable = False
     if is_ledger_remote(remote):
@@ -1662,19 +1835,42 @@ def store_check_line() -> str:
     elif problems or rejected:
         problems.append(outbox)
     if problems:
-        return f"WARN  {STORE_CHECK_NAME} — " + "; ".join(problems)
-    return f"PASS  {STORE_CHECK_NAME} — remote reachable, key matches, {outbox}"
+        return f"WARN  {name} — " + "; ".join(problems)
+    return f"PASS  {name} — remote reachable, key matches, {outbox}"
 
 
 def cmd_store_check(args: argparse.Namespace) -> int:
-    # The one subcommand that prints a /doctor line, not JSON, and never exits
-    # 2: every failure is a WARN naming its reason.
+    # The one subcommand that prints /doctor lines, not JSON, and never exits
+    # 2: every failure is a WARN naming its reason. One line per registered
+    # version, or for --trial-version alone; the default's line is unnamed,
+    # so with one protocol registered the output is the one line it was.
     try:
-        line = store_check_line()
-    except (TrialError, store.StoreError, OSError) as exc:
-        line = f"WARN  {STORE_CHECK_NAME} — {exc}"
-    print(line)
-    return 0 if line.startswith("PASS") else 1
+        protocols = registry()
+        default = next(iter(protocols))
+        versions = list(protocols)
+        if args.trial_version is not None:
+            activate(args.trial_version)
+            versions = [args.trial_version]
+    except (TrialError, OSError) as exc:
+        print(f"WARN  {STORE_CHECK_NAME} — {exc}")
+        return 1
+    lines = []
+    for version in versions:
+        name = (
+            STORE_CHECK_NAME
+            if version == default
+            else f"{STORE_CHECK_NAME} ({version})"
+        )
+        try:
+            activate(version)
+            line = store_check_line(name)
+        except (TrialError, store.StoreError, OSError) as exc:
+            line = f"WARN  {name} — {exc}"
+        lines.append(line)
+    activate(None)
+    for line in lines:
+        print(line)
+    return 0 if all(line.startswith("PASS") for line in lines) else 1
 
 
 def is_ledger_remote(remote: str) -> bool:
@@ -1689,7 +1885,7 @@ def resolve_host() -> str:
 
 
 def cmd_reserve(args: argparse.Namespace) -> int:
-    proto = load_protocol(DEFAULT_PROTOCOL)
+    proto = active_protocol()
     reviewer = args.reviewer
     if reviewer not in proto["reviewers"]:
         raise TrialError(
@@ -1892,7 +2088,7 @@ def spawn_reverify(reviewer: str, log: Path) -> None:
     verify = Path(__file__).resolve().parent / "co-review-trial-verify.py"
     with open(log, "w") as out:
         subprocess.Popen(
-            [sys.executable, str(verify), "--reviewer", reviewer],
+            [sys.executable, str(verify), "--reviewer", reviewer, *version_args()],
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=subprocess.STDOUT,
@@ -1904,7 +2100,13 @@ def spawn_reverify(reviewer: str, log: Path) -> None:
 def spawn_detached_flush() -> None:
     """Start `flush --detach`; it returns at once and the flush runs on."""
     subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "flush", "--detach"],
+        [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "flush",
+            "--detach",
+            *version_args(),
+        ],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -1944,7 +2146,7 @@ def read_review_input(path: Path) -> bytes:
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
-    proto = load_protocol(DEFAULT_PROTOCOL)
+    proto = active_protocol()
     pair = load_pair(args.pair, proto)
     reviewer = pair["pair_key"]["reviewer"]
     builders = complete_builders(reviewer)
@@ -2027,7 +2229,7 @@ def permissions_dir() -> Path:
 
 
 def cmd_permissions_check(args: argparse.Namespace) -> int:
-    proto = load_protocol(DEFAULT_PROTOCOL)
+    proto = active_protocol()
     reviewer = args.reviewer
     missing: List[str] = []
     if reviewer not in proto["reviewers"]:
@@ -2093,7 +2295,7 @@ def load_grade_input(run_dir: Path, proto: Dict[str, Any]) -> Any:
 
 
 def cmd_grade(args: argparse.Namespace) -> int:
-    proto = load_protocol(DEFAULT_PROTOCOL)
+    proto = active_protocol()
     inp = load_grade_input(args.run_dir.absolute(), proto)
     lease_seconds = get(proto, "snapshot_policy", "export_lease_seconds")
     if type(lease_seconds) is not int or lease_seconds <= 0:
@@ -2178,7 +2380,7 @@ def accounting_call(fn: Any, *args: Any) -> Any:
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
-    proto = load_protocol(DEFAULT_PROTOCOL)
+    proto = active_protocol()
     pairs = store_pairs(proto)
     folded, manifests, bad = load_accounts(proto)
     result, code = accounting_call(
@@ -2198,7 +2400,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
 
 def cmd_recover(args: argparse.Namespace) -> int:
-    proto = load_protocol(DEFAULT_PROTOCOL)
+    proto = active_protocol()
     pair = None
     if args.pair is not None:
         try:
@@ -2248,7 +2450,7 @@ def cmd_recover(args: argparse.Namespace) -> int:
 
 
 def cmd_purge(args: argparse.Namespace) -> int:
-    proto = load_protocol(DEFAULT_PROTOCOL)
+    proto = active_protocol()
     folded, manifests, bad = load_accounts(proto)
     result, code = accounting_call(
         accounting.purge,
@@ -2269,7 +2471,7 @@ def cmd_purge(args: argparse.Namespace) -> int:
 
 def check_grade_input(packet: Any) -> None:
     """`grade`'s own input check, run before submit starts it."""
-    proto = load_protocol(DEFAULT_PROTOCOL)
+    proto = active_protocol()
     try:
         grade.parse_input(packet, proto, CAPTURE_ID_RE, store.make_pair_key)
     except grade.GradeError as exc:
@@ -2287,7 +2489,7 @@ def driver_env() -> Any:
         review_prompt=PLUGIN_ROOT / "skills" / "co-review" / "review_prompt.md",
         state_root=state_root(),
         rows_path=grade.rows_path(),
-        proto=load_protocol(DEFAULT_PROTOCOL),
+        proto=active_protocol(),
         host=resolve_host(),
         capture_re=CAPTURE_ID_RE,
         sha_re=SHA256_RE,
@@ -2359,21 +2561,31 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 
 def cmd_wait_diff(args: argparse.Namespace) -> int:
+    activate_run(args.run_id)
     return run_driver(driver.wait_diff, args.run_id, args.reviewer, args.max_wait)
 
 
 def cmd_submit(args: argparse.Namespace) -> int:
+    activate_run(args.run_id)
     return run_driver(
         driver.submit, args.run_id, args.sources, args.findings, args.diff
     )
 
 
 def cmd_appendix(args: argparse.Namespace) -> int:
+    activate_run(args.run_id)
     return run_driver(driver.appendix, args.run_id, args.max_wait)
 
 
 def emit(obj: Dict[str, Any]) -> None:
     print(json.dumps(obj, separators=(",", ":")))
+
+
+def add_trial_version(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--trial-version",
+        help="a registered trial_version (default: the default protocol's)",
+    )
 
 
 def build_parser() -> Parser:
@@ -2411,9 +2623,13 @@ def build_parser() -> Parser:
 
     p = sub.add_parser("flush", help="send queued child updates to the store")
     p.add_argument("--detach", action="store_true")
+    add_trial_version(p)
     p.set_defaults(func=cmd_flush)
 
-    p = sub.add_parser("store-check", help="check the store; one /doctor line")
+    p = sub.add_parser(
+        "store-check", help="check the store; a /doctor line per version"
+    )
+    add_trial_version(p)
     p.set_defaults(func=cmd_store_check)
 
     p = sub.add_parser("launch", help="run both children of a reserved pair")
@@ -2429,6 +2645,7 @@ def build_parser() -> Parser:
         "permissions-check", help="check the trial grant; write the gate record"
     )
     p.add_argument("reviewer")
+    add_trial_version(p)
     p.set_defaults(func=cmd_permissions_check)
 
     p = sub.add_parser("grade", help="grade an enrolled review's packets")
@@ -2436,21 +2653,26 @@ def build_parser() -> Parser:
     p.set_defaults(func=cmd_grade)
 
     p = sub.add_parser("audit", help="list unfinished children and grades")
+    add_trial_version(p)
     p.set_defaults(func=cmd_audit)
 
     p = sub.add_parser("recover", help="re-run missing grading runs")
     which = p.add_mutually_exclusive_group(required=True)
     which.add_argument("--pair", help="<host>/<run_id>/<reviewer>")
     which.add_argument("--all", action="store_true")
+    add_trial_version(p)
     p.set_defaults(func=cmd_recover)
 
     p = sub.add_parser("purge", help="purge graded and expired captures")
+    add_trial_version(p)
     p.set_defaults(func=cmd_purge)
 
     p = sub.add_parser("keygen", help="write a new launch-slot key")
+    add_trial_version(p)
     p.set_defaults(func=cmd_keygen)
 
     p = sub.add_parser("check-key", help="does the launch-slot key match")
+    add_trial_version(p)
     p.set_defaults(func=cmd_check_key)
 
     p = sub.add_parser("candidates", help="eligible and gate for codex and agy")
@@ -2501,8 +2723,13 @@ def build_parser() -> Parser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    activate(None)
     try:
         args = build_parser().parse_args(argv)
+        version = getattr(args, "trial_version", None)
+        # store-check activates each version itself: it must never exit 2.
+        if version is not None and args.func is not cmd_store_check:
+            activate(version)
         return int(args.func(args))
     except TrialError as exc:
         emit({"error": str(exc)})
