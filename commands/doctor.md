@@ -671,8 +671,10 @@ repo-access trial's reservation store, so the `store` gate record holds. Run it
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py" store-check
 ```
 
-It prints exactly one line, already in this report's shape, and never prints
-the remote URL; quote it as is. Exit `0` is a `PASS`, including the trial being
+It prints one line per registered trial protocol (one today), already in this
+report's shape, and never prints the remote URL; quote each as is. A protocol
+other than the default names itself in its line. Exit `0` means every line is
+a `PASS`, including the trial being
 off because `reservation_store.remote` is unset. Exit `1` is a `WARN`: the
 remote is unreachable, `reservation_store.remote` is the co-review ledger
 remote, the store clone pushes elsewhere, the launch-slot key is absent or does

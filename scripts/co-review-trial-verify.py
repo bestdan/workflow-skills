@@ -4,7 +4,10 @@ host and per pinned CLI (#1767; design: dev_docs/designs/
 2026-12-06-reviewer-repo-access-rct.md, "Before enrollment").
 
   co-review-trial-verify.py --reviewer codex|agy [--codex PATH] [--agy PATH]
-                            [--keep]
+                            [--keep] [--trial-version V]
+
+`--trial-version` names a registered protocol (co-review-trial.py's
+registry); without it the default protocol is verified.
 
 It makes live CLI runs, which spend the operator's quota: it prints its plan
 of live runs on one line before the first. It drives each run through the
@@ -124,7 +127,9 @@ codex only, both arms of the probe pair (#1798's six confirmations):
 ## The record
 
 Only when every check passes it writes T/verification/<reviewer>.json
-atomically (T = co-review-trial.py's state_root()): trial_version, reviewer,
+atomically (T = co-review-trial.py's state_root() for the verified
+version: T itself for the default protocol, else T/<trial_version>):
+trial_version, reviewer,
 cli_version (the installed version, parsed as installed_version() does),
 passed, checks, protocol_sha256, checked_at, for codex on a host whose
 system layer forces hooks on allowed_managed_hooks (the gate re-reads
@@ -230,6 +235,7 @@ def _load(name: str, path: Path) -> Any:
 trial = _load("co_review_trial_for_verify", SCRIPTS / "co-review-trial.py")
 launcher = trial.launcher
 arms = trial.arms
+# The protocol verified: the default, or --trial-version's (main sets it).
 PROTOCOL: Path = trial.DEFAULT_PROTOCOL
 
 
@@ -1437,6 +1443,7 @@ class Harness:
             "exports": str(exports),
             "workspaces": str(self.workspaces),
             "lease_seconds": self.lease_seconds,
+            "protocol": str(PROTOCOL),
         }
         spec_path = self.tmp / "interrupt-spec.json"
         spec_path.write_text(json.dumps(spec), encoding="utf-8")
@@ -1796,7 +1803,7 @@ def internal_run_pair(spec_path: Path) -> int:
     builders = arms.arm_builders(
         launcher,
         PLUGIN_ROOT,
-        PROTOCOL,
+        Path(spec.get("protocol") or PROTOCOL),
         codex=spec["cli"]["codex"],
         agy=spec["cli"]["agy"],
     )[spec["reviewer"]]
@@ -1866,6 +1873,15 @@ def cli_version(reviewer: str, cli: str, proto: Dict[str, Any]) -> Optional[str]
     return trial.installed_version([cli] + [str(a) for a in argv[1:]])
 
 
+def use_trial_version(version: Optional[str]) -> None:
+    """Verify `version`'s protocol and write to its state root
+    (trial.activate); None is the default protocol, whose root is T."""
+    global PROTOCOL
+    trial.activate(version)
+    if version is not None:
+        PROTOCOL = trial.registry()[version]
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = Parser(prog="co-review-trial-verify.py", add_help=True)
     ap.add_argument("--reviewer", choices=REVIEWERS)
@@ -1881,6 +1897,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         "to only record activity, allowed to run in the arms on a host that "
         "forces hooks on; matched by exact command string (repeatable)",
     )
+    ap.add_argument(
+        "--trial-version",
+        help="a registered trial_version (default: the default protocol's); "
+        "its record goes to that version's state root",
+    )
     ap.add_argument("--internal-run-pair", type=Path, help=argparse.SUPPRESS)
     # Before any agy runs, this process's and every child's: see the
     # docstring, "The record".
@@ -1893,6 +1914,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             return internal_run_pair(args.internal_run_pair)
         if args.reviewer is None:
             raise UsageError("--reviewer is required")
+        use_trial_version(args.trial_version)
         proto = trial.load_protocol(PROTOCOL)
         if args.reviewer not in proto["reviewers"]:
             raise UsageError(

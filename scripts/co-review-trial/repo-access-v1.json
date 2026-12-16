@@ -1,6 +1,7 @@
 {
   "trial_version": "repo-access-v1",
   "frozen": true,
+  "superseded_by": "repo-access-v2",
   "design": "dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md",
   "reviewers": [
     "codex",
