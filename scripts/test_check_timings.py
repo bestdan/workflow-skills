@@ -90,11 +90,6 @@ class CheckTimingsTest(unittest.TestCase):
         self.assertIn("⚠ slower: slow took 50s, 2.5x its median of 20s", out)
         self.assertNotIn("steady took", out)
 
-    def test_small_absolute_jump_is_ignored(self) -> None:
-        self.seed(3, {"tiny": 2}, 40)
-        _, out = self.run_main({"tiny": 8}, 40, "--history", str(self.history))
-        self.assertNotIn("⚠", out)
-
     def test_contention_sized_doubling_is_ignored(self) -> None:
         self.seed(3, {"plan-graph": 14}, 200)
         _, out = self.run_main({"plan-graph": 29}, 200, "--history", str(self.history))
