@@ -64,7 +64,7 @@ Key = Tuple[str, str]
 # field added to the ledger later stays local until someone adds it on purpose.
 RUN_FIELDS = (
     "type", "schema", "run_id", "host", "ts", "repo", "mode", "diff_lines",
-    "co_review_version", "reconciler_model",
+    "co_review_version", "coordinator_model", "reconciler_model",
 )  # fmt: skip
 REVIEWER_FIELDS = ("name", "disposition", "model", "duration_s")
 FINDING_FIELDS = ("type", "run_id", "host", "sources", "human_corroborated", "verdict")

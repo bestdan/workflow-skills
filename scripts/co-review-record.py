@@ -38,6 +38,9 @@ and the readiness fields and the run's timing fields pass through on the run
 row as given, so a run without them writes exactly the rows it always did. The
 timing fields are epoch seconds on the coordinator's clock: `invoked_at` when
 the co-review run began, `reconciled_at` when its reconciler first returned.
+The run's `coordinator_model` (the session that ran the review) and
+`reconciler_model` (the model that produced the verdicts) are each a non-empty
+string or null; a run recorded before `coordinator_model` existed has none.
 """
 
 from __future__ import annotations
@@ -139,6 +142,10 @@ def validate_run(run) -> dict:
         raise InputError("run: host must be a non-empty string")
     for key in ("prereqs_ready_at", "invoked_at", "reconciled_at"):
         check_timestamp(run.get(key), key)
+    for key in ("coordinator_model", "reconciler_model"):
+        model = run.get(key)
+        if model is not None and (not isinstance(model, str) or not model.strip()):
+            raise InputError(f"run: {key} must be a non-empty string or null")
     reviewers = run.get("reviewers", [])
     if not isinstance(reviewers, list):
         raise InputError("run: reviewers must be a list")

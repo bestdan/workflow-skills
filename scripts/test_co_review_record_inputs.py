@@ -60,7 +60,7 @@ class InputsCase(unittest.TestCase):
         self.assertEqual(code, 0, err)
         return out
 
-    def init(self, run_id=RUN, metadata=None, *extra):
+    def init(self, run_id=RUN, metadata=None, *extra, coordinator="claude-opus-5-5"):
         return self.ok(
             "init",
             "--repo",
@@ -71,8 +71,8 @@ class InputsCase(unittest.TestCase):
             str(metadata or FIXTURES / "pr-view.json"),
             "--head-sha",
             HEAD,
-            "--reconciler-model",
-            "claude-opus-5-5",
+            "--coordinator-model",
+            coordinator,
             "--non-interactive",
             "--invoked-at",
             "1765666700",
@@ -136,6 +136,7 @@ class InputsCase(unittest.TestCase):
         self.ok(
             "findings", "--findings", str(FIXTURES / "reconciler.json"), run_id=run_id
         )
+        self.ok("reconciler", "--model", "claude-opus-5-5", run_id=run_id)
         self.ok("timing", "--reconciled-at", "1765667000", run_id=run_id)
 
     def outputs(self, run_id=RUN):
@@ -776,7 +777,7 @@ class BuildTests(InputsCase):
             BASE,
             "--diff-lines",
             "7",
-            "--reconciler-model",
+            "--coordinator-model",
             "claude-opus-5-5",
         )
         self.ok("reviewer", "--name", "claude", "--disposition", "ran")
@@ -792,6 +793,7 @@ class BuildTests(InputsCase):
             )
         )
         self.ok("findings", "--findings", str(self.tmp / "f.json"))
+        self.ok("reconciler", "--model", "claude-opus-5-5")
         self.ok("build", "--head-sha", HEAD)
         run = json.loads(self.outputs()["run"].read_text())
         self.assertEqual(
@@ -816,6 +818,135 @@ class BuildTests(InputsCase):
         self.assertIsNone(copilot["duration_s"])
 
 
+class ModelTests(InputsCase):
+    """coordinator_model and reconciler_model are recorded apart (#2051)."""
+
+    CODEX = "gpt-6.3-astra"
+    OPUS = "claude-opus-5-5"
+
+    def run_with(self, coordinator, plan, ran, available=True):
+        """Decide a whole run under `coordinator`, planning `plan` as the
+        reconciler and recording `ran` (None for --unknown) as the model that
+        produced the verdicts. Returns the plan and reconciler receipts."""
+        self.decide()  # the fixture run, coordinated and reconciled by Opus
+        meta = self.dir / f"{RUN}.inputs" / "meta.json"
+        saved = json.loads(meta.read_text())
+        saved["coordinator_model"] = coordinator
+        del saved["reconciler_model"]
+        meta.write_text(json.dumps(saved))
+        planned = self.ok(
+            "reconciler-plan",
+            "--model",
+            plan,
+            "--available" if available else "--unavailable",
+        )
+        which = ["--unknown"] if ran is None else ["--model", ran]
+        recorded = self.ok("reconciler", *which)
+        return planned, recorded
+
+    def built_run(self):
+        self.ok("build", "--head-sha", HEAD)
+        checked = self.record(RUN, "--check")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        return json.loads(self.outputs()["run"].read_text())
+
+    def test_codex_coordinator_with_opus_reconciler(self):
+        planned, _ = self.run_with(self.CODEX, self.OPUS, self.OPUS)
+        self.assertIn(
+            f"--reconciler-model {self.OPUS} --reconciler-available yes", planned
+        )
+        run = self.built_run()
+        self.assertEqual(
+            (run["coordinator_model"], run["reconciler_model"]),
+            (self.CODEX, self.OPUS),
+        )
+        self.assertNotIn("reconciler_plan", run)
+
+    def test_codex_coordinator_that_reconciles_itself(self):
+        self.run_with(self.CODEX, self.CODEX, self.CODEX)
+        run = self.built_run()
+        self.assertEqual(
+            (run["coordinator_model"], run["reconciler_model"]),
+            (self.CODEX, self.CODEX),
+        )
+
+    def test_fallback_records_the_model_that_ran_not_the_plan(self):
+        # Opus was planned, but the Codex coordinator fell back to reconciling
+        # itself: the record names Codex, never Opus.
+        _, recorded = self.run_with(self.CODEX, self.OPUS, self.CODEX)
+        self.assertIn(f"planned {self.OPUS}, recorded as the model that ran", recorded)
+        run = self.built_run()
+        self.assertEqual(run["reconciler_model"], self.CODEX)
+        # The fixture's main review ran on Opus; no run-level field may.
+        del run["reviewers"]
+        self.assertNotIn(self.OPUS, json.dumps(run))
+
+    def test_unreported_reconciler_model_is_null_not_the_plan(self):
+        self.run_with(self.CODEX, self.OPUS, None)
+        self.assertIsNone(self.built_run()["reconciler_model"])
+
+    def test_unavailable_plan_is_exposed_for_candidates(self):
+        planned, _ = self.run_with(self.CODEX, self.OPUS, self.CODEX, available=False)
+        self.assertIn(
+            f"--reconciler-model {self.OPUS} --reconciler-available no", planned
+        )
+
+    def test_a_plan_never_stands_in_for_the_reconciler(self):
+        self.decide()
+        meta = self.dir / f"{RUN}.inputs" / "meta.json"
+        saved = json.loads(meta.read_text())
+        del saved["reconciler_model"]
+        meta.write_text(json.dumps(saved))
+        self.ok("reconciler-plan", "--model", self.OPUS, "--available")
+        code, _, err = self.cli("build", "--head-sha", HEAD)
+        self.assertEqual(code, 1)
+        self.assertIn("no reconciler model saved", err)
+
+    def test_saved_decisions_need_replace_to_change(self):
+        self.decide()
+        code, _, err = self.cli("reconciler", "--model", self.CODEX)
+        self.assertEqual(code, 1)
+        self.assertIn("--replace", err)
+        self.ok("reconciler", "--model", self.CODEX, "--replace")
+        self.ok("reconciler-plan", "--model", self.OPUS, "--available")
+        code, _, err = self.cli(
+            "reconciler-plan", "--model", self.OPUS, "--unavailable"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("--replace", err)
+
+    def test_coordinator_model_is_required_and_non_empty(self):
+        with self.assertRaises(SystemExit):
+            self.cli(
+                "init",
+                "--repo",
+                "o/n",
+                "--local",
+                "--head-sha",
+                HEAD,
+                "--base-sha",
+                BASE,
+                "--diff-lines",
+                "1",
+            )
+        code, _, err = self.cli(
+            "init",
+            "--repo",
+            "o/n",
+            "--local",
+            "--head-sha",
+            HEAD,
+            "--base-sha",
+            BASE,
+            "--diff-lines",
+            "1",
+            "--coordinator-model",
+            " ",
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("--coordinator-model", err)
+
+
 class RefusalTests(InputsCase):
     def assert_refused(self, fragment, *argv, run_id=RUN):
         code, _, err = self.cli(*argv, run_id=run_id)
@@ -837,7 +968,7 @@ class RefusalTests(InputsCase):
             str(self.tmp / "m.json"),
             "--head-sha",
             HEAD,
-            "--reconciler-model",
+            "--coordinator-model",
             "m",
         )
         self.assertFalse(self.dir.exists())
@@ -863,7 +994,7 @@ class RefusalTests(InputsCase):
             str(self.tmp / "m.json"),
             "--head-sha",
             "c" * 40,
-            "--reconciler-model",
+            "--coordinator-model",
             "claude-opus-5-5",
         )
         saved = json.loads((self.dir / f"{RUN}.inputs" / "meta.json").read_text())
