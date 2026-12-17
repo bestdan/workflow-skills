@@ -2695,9 +2695,9 @@ def build_parser() -> Parser:
         help="are all of this reviewer's pre-enrollment gates present",
         description=(
             "Report whether all of this reviewer's pre-enrollment gates are"
-            " present. When cli_verification is the only missing record, also"
-            " start the verifier for the installed CLI version in the"
-            " background, at most once a day per version."
+            " present. When cli_verification is the only missing record, it"
+            " may also start the verifier for the installed CLI version in"
+            " the background, at most once a day per version."
         ),
     )
     p.add_argument("reviewer")
