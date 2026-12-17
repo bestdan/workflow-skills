@@ -527,11 +527,11 @@ v2's cohorts close.
 
 ## Codex-reconciled cohort
 
-v2 enrolls only reviews whose live reconciler is `claude-opus-5-5`. A review
-run from a Codex-driven session is reconciled by `gpt-6.3-astra`, so it
-cannot enroll in v2. These reviews form a separate cohort under a sibling
-protocol built on v2
-([#2055](https://github.com/bestdan/workflow-skills/issues/2055)).
+v2 enrolls only reviews whose planned live reconciler is `claude-opus-5-5`.
+A review whose planned live reconciler is `gpt-6.3-astra` (a Codex-driven
+session that reconciles itself) cannot enroll in v2. These reviews form a
+separate cohort under a sibling protocol built on v2
+([issue #2055](https://github.com/bestdan/workflow-skills/issues/2055)).
 
 **Why it is separate.** The ledger table under [Why](#why) shows the
 self-preference effect this cohort guards against. Codex findings graded by a
@@ -546,7 +546,7 @@ two would mix that difference into the arm comparison.
 `trial_version`, its own pair targets, its own launch-slot key and key
 commitment, and its own reservation store. `candidates` selects the protocol
 by the planned live reconciler model
-([#2076](https://github.com/bestdan/workflow-skills/issues/2076)). Every
+([issue #2076](https://github.com/bestdan/workflow-skills/issues/2076)). Every
 other frozen input is v2's, including the grader: trial grades in both cohorts
 come from `claude-opus-5-5` grading reconcilers (`models.grader`), never from
 the live reconciler. The protocol is frozen and keyed in a separate,
@@ -561,7 +561,7 @@ reviews, and the reverse holds too.
 
 **Live-reconciler substitution.** The live reconciler can fall back to
 another agent type, or change model, after a pair is reserved
-([#2054](https://github.com/bestdan/workflow-skills/issues/2054)). Such a
+([issue #2054](https://github.com/bestdan/workflow-skills/issues/2054)). Such a
 pair still consumes its slot, as an aborted pair does. It **stays in the
 primary analysis**: trial grades come only from the pinned grading
 reconcilers, so the swap changes no graded outcome. The pair's record keeps
