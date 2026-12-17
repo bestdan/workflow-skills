@@ -93,9 +93,15 @@ reconciler got, in label order, as `[{"label", "findings", "reviewer"?}]`:
 it, and `reviewer` names the enrolled reviewer whose `output` that source
 is; leave it out of every other source. Pass the full diff the reconciler
 got as `--diff`: without it, `submit` reads the stubbed `<REVIEWER-DIFF>`.
+Pass the model the run's `reconciler` decision recorded
+([recording](recording.md#the-coordinator-and-the-reconciler)) as
+`--reconciler-model`, or `--reconciler-unknown` when it recorded none. When
+the reconciler that ran is not the one planned at step 4, add
+`--reconciler-reason "<why the plan failed>"`. The pair is still graded;
+`audit` flags it.
 
 ```bash
-<TRIAL> submit --run-id <run_id> --sources <sources.json> --findings <the recorded findings.json> --diff "<the diff file the reconciler got>"
+<TRIAL> submit --run-id <run_id> --sources <sources.json> --findings <the recorded findings.json> --diff "<the diff file the reconciler got>" --reconciler-model <model>
 ```
 
 Whatever it exits, `appendix` reports the outcome; never run `submit` twice.

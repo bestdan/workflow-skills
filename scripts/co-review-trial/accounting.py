@@ -384,6 +384,50 @@ def audit(
     return out, 0 if clean else 1
 
 
+def reconciler_flags(runs: Path) -> Dict[str, Any]:
+    """The runs under `runs` whose submit.json records a substituted
+    reconciler, with the pair keys `start` reserved for them, and the run
+    dirs whose submit.json or start.json could not be read. A run with no
+    submit.json has nothing to flag yet. A missing `runs` is no run."""
+    flagged: List[Dict[str, Any]] = []
+    unreadable: List[str] = []
+    try:
+        dirs = sorted(d for d in runs.iterdir() if d.is_dir())
+    except FileNotFoundError:
+        dirs = []
+    for d in dirs:
+        sub = d / "submit.json"
+        if not sub.exists():
+            continue
+        try:
+            state = json.loads(sub.read_text(encoding="utf-8"))
+            start = json.loads((d / "start.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            unreadable.append(d.name)
+            continue
+        if not isinstance(state, dict) or not isinstance(start, dict):
+            unreadable.append(d.name)
+            continue
+        rec = state.get("reconciler")
+        if not isinstance(rec, dict) or rec.get("substituted") is not True:
+            continue
+        pair_keys = {
+            r.get("reviewer"): r.get("pair_key")
+            for r in start.get("reviewers") or []
+            if isinstance(r, dict) and r.get("reserved") is True
+        }
+        line = {
+            "run_id": d.name,
+            "planned": rec.get("planned"),
+            "actual": rec.get("actual"),
+            "pair_keys": pair_keys,
+        }
+        if isinstance(rec.get("reason"), str):
+            line["reason"] = rec["reason"]
+        flagged.append(line)
+    return {"reconciler_substituted": flagged, "unreadable_runs": unreadable}
+
+
 # --- purge -------------------------------------------------------------------
 
 

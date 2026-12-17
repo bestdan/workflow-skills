@@ -31,7 +31,9 @@ Under T/runs/<run_id>/ (T is co-review-trial.py's state root), 0700:
     <reviewer>/         launch's run dir (diff.done, diff.out, ...)
     <reviewer>.wait.json  wait-diff's result, so a repeat call never re-stamps
     submit.json         {"started", "skipped_line", "grade_started_at"?,
-                        "shown_at"?, "enrolled", "not_enrolled"}
+                        "shown_at"?, "enrolled", "not_enrolled",
+                        "reconciler": {"planned", "actual", "substituted",
+                        "reason"?}}
     grade/              grade.json and live-findings.json (submit), and
                         grade's own appendix.json; grade.out, grade.err and
                         grade.exit come from the detached wrapper
@@ -884,17 +886,40 @@ def _skip_rows(
     return rows
 
 
+def reconciler_record(
+    env: Env, actual: Optional[str], reason: Optional[str]
+) -> Dict[str, Any]:
+    """The reconciler that ran against the one the pair was reserved for.
+    Every enrolled pair's planned reconciler is the protocol's: `candidates`
+    enrolls no reviewer under any other. `actual` None is a reconciler whose
+    model is unknown, which counts as substituted. A substituted pair keeps
+    its slot and is still graded; `audit` lists it (#2054)."""
+    planned = (env.proto.get("eligibility") or {}).get("reconciler_model")
+    rec: Dict[str, Any] = {
+        "planned": planned,
+        "actual": actual,
+        "substituted": actual is None or actual != planned,
+    }
+    if reason:
+        rec["reason"] = reason
+    return rec
+
+
 def submit(
     env: Env,
     run_id: str,
     sources_path: Path,
     findings_path: Path,
     diff_path: Optional[Path],
+    reconciler_model: Optional[str] = None,
+    reconciler_reason: Optional[str] = None,
 ) -> Result:
     """Write grade.json and live-findings.json and start `grade` detached;
     with no enrolled reviewer left, record the skip and start nothing. Exit 0
-    when grade started, 1 when it did not."""
+    when grade started, 1 when it did not. `reconciler_model` is the model
+    that produced the live verdicts, None when unknown."""
     tdir = run_dir(env, run_id)
+    reconciler = reconciler_record(env, reconciler_model, reconciler_reason)
     start_state = load_start(env, run_id)
     marker = tdir / "submit.json"
     if marker.exists():
@@ -914,6 +939,7 @@ def submit(
             "skipped_line": NONE_ENROLLED,
             "enrolled": [],
             "not_enrolled": [],
+            "reconciler": reconciler,
         }, 1
 
     enrolled: List[Dict[str, Any]] = []
@@ -942,6 +968,7 @@ def submit(
         "not_enrolled": [
             {"reviewer": e["reviewer"], "reason": r} for e, r in not_enrolled
         ],
+        "reconciler": reconciler,
     }
     out: Dict[str, Any] = dict(state)
 
