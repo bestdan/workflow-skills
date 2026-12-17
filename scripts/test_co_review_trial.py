@@ -265,7 +265,7 @@ class EligibleTests(TrialCase):
             ),
             (
                 # A Codex coordinator that reconciles itself plans its own
-                # model, so it is never a candidate (#2054).
+                # model, so it is never a candidate.
                 "codex reconciles itself",
                 {"reconciler_model": "gpt-6-astra"},
                 None,

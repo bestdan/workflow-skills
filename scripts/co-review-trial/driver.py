@@ -893,7 +893,7 @@ def reconciler_record(
     Every enrolled pair's planned reconciler is the protocol's: `candidates`
     enrolls no reviewer under any other. `actual` None is a reconciler whose
     model is unknown, which counts as substituted. A substituted pair keeps
-    its slot and is still graded; `audit` lists it (#2054)."""
+    its slot and is still graded; `audit` lists it."""
     planned = (env.proto.get("eligibility") or {}).get("reconciler_model")
     rec: Dict[str, Any] = {
         "planned": planned,
