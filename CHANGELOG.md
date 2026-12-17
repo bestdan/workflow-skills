@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.302.0] - 2026-12-17
+
+### Features
+
+- record coordinator and reconciler models separately [#2051] (#2071) (100e79a7)
+
 ## [2.301.0] - 2026-12-16
 
 ### Features
