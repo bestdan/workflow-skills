@@ -1843,5 +1843,22 @@ class SpawnReverifyTests(unittest.TestCase):
             self.assertTrue(log.exists())
 
 
+class RunVersionTests(unittest.TestCase):
+    """The real version probe every gate test replaces: it runs the CLI with
+    agy's updater off, so a launch-time update cannot change the version
+    between the probe and the children."""
+
+    def test_probe_runs_with_agy_auto_update_disabled(self):
+        argv = [
+            sys.executable,
+            "-c",
+            "import os; print(os.environ.get('AGY_CLI_DISABLE_AUTO_UPDATE'))",
+        ]
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AGY_CLI_DISABLE_AUTO_UPDATE", None)
+            out = trial.run_version(argv)
+        self.assertEqual(out, "true\n")
+
+
 if __name__ == "__main__":
     unittest.main()

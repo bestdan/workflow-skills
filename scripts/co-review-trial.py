@@ -921,13 +921,15 @@ def current_record(path: Path, proto: Dict[str, Any]) -> Optional[Dict[str, Any]
 
 def run_version(argv: List[str]) -> Optional[str]:
     """The single subprocess seam; tests replace it. None when the CLI is
-    absent, fails or hangs."""
+    absent, fails or hangs. It runs with the children's environment, so agy's
+    updater is off and the probe reports the version the children run."""
     try:
         proc = subprocess.run(
             argv,
             capture_output=True,
             text=True,
             timeout=VERSION_TIMEOUT_SECONDS,
+            env=arms.child_env(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
