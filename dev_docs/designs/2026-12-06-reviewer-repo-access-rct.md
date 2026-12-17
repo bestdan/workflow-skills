@@ -510,7 +510,10 @@ pins with a rule:
   records. Both children run with agy's self-update off, so neither can
   replace the binary its sibling starts. Another agy process on the host
   can still update it mid-pair; the children start a minute or so apart, so
-  that is rare, and it is accepted rather than detected. The verifier fails
+  that is rare, and it is accepted rather than detected. codex updates
+  itself too, and the trial does not switch that off, so a codex update
+  mid-pair is possible as well; it is likewise accepted rather than
+  detected. The verifier fails
   a run whose version moved part way through.
 - The grader and matcher run on whichever `claude` is installed. Each
   grading records the version installed when it began.
