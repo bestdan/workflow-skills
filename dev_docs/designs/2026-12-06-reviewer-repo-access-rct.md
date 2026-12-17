@@ -533,13 +533,17 @@ session that reconciles itself) cannot enroll in v2. These reviews form a
 separate cohort under a sibling protocol built on v2
 ([issue #2055](https://github.com/bestdan/workflow-skills/issues/2055)).
 
-**Why it is separate.** The ledger table under [Why](#why) shows the
-self-preference effect this cohort guards against. Codex findings graded by a
-gpt-astra reconciler were 0% wrong (n = 19), against 23% under Opus
-(n = 732). In these sessions the main review and the live reconciler share
-codex's model family, and the main review sits in every grading packet. So
-the population differs from v2's in a way known to move grades. Pooling the
-two would mix that difference into the arm comparison.
+**Why it is separate.** The ledger table under [Why](#why) motivated the
+split. Codex findings graded by a gpt-astra reconciler were 0% wrong
+(n = 19), against 23% under Opus (n = 732). Zero of 19 is a small sample:
+its 95% upper bound is about 17.6%, which is still below 23%. That figure
+measures a gpt-astra reconciler grading its own model family, which the trial
+never does, because Opus grading reconcilers grade both cohorts. What differs
+between the cohorts is the packet the grader sees. In a Codex-driven review
+the main review comes from codex's model family, and the main review sits in
+every grading packet. The ledger shows that model family can move grades.
+Whether this packet difference moves Opus grades is unmeasured, so the two
+cohorts are kept apart rather than pooled.
 
 **Protocol.** The cohort runs under `repo-access-astra-v1`, which is v2 with
 `eligibility.reconciler_model` set to `gpt-6.3-astra`. It has its own
