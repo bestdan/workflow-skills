@@ -510,8 +510,15 @@ pins with a rule:
   records. Both children run with agy's self-update off, so neither can
   replace the binary its sibling starts. Another agy process on the host
   can still update it mid-pair; the children start a minute or so apart, so
-  that is rare, and it is accepted rather than detected. The verifier fails
-  a run whose version moved part way through.
+  that is rare, and it is accepted rather than detected. codex updates
+  itself too, and the trial does not switch that off: codex 0.178.0 lists
+  `daemon_updates` and `in_app_updates` among its feature flags (`codex
+  features list`), the trial disables neither, and OpenAI's docs do not
+  say whether disabling them stops the binary being replaced. So either
+  codex child, not only another process on the host, can update the
+  binary its sibling starts. That risk is larger than agy's and
+  unmeasured, and it too is accepted rather than detected. The verifier
+  fails a run whose version moved part way through.
 - The grader and matcher run on whichever `claude` is installed. Each
   grading records the version installed when it began.
 
