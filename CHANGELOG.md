@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.304.0] - 2026-12-17
+
+### Features
+
+- record the live reconciler at trial submit and flag substitutions [#2054] (#2081) (bf6f265e)
+
 ## [2.303.1] - 2026-12-17
 
 ### Fixes
