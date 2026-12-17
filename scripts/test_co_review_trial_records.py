@@ -1212,5 +1212,126 @@ class SafetyLookTests(Case):
         self.assertIn("verdict: continue", out)
 
 
+ASTRA = "repo-access-astra-v1"
+
+
+class CohortTests(Case):
+    """v2 and repo-access-astra-v1 are separate cohorts: each is analysed from
+    its own records and reported as its own section, and a cohort with no
+    enrolled pair leaves the default's report exactly as it was."""
+
+    def protocols(self, targets: Dict[str, int]) -> List[Path]:
+        paths = []
+        for name in ("repo-access-v2.json", "repo-access-astra-v1.json"):
+            proto = json.loads((TRIAL / name).read_text())
+            proto["allocation"]["target_pairs"] = targets
+            path = self.root / name
+            path.write_text(json.dumps(proto))
+            paths.append(path)
+        return paths
+
+    def stats(self, protocols: List[Path], *args: str):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = stats.main(
+                ["--trial", "repo-access"]
+                + [a for p in protocols for a in ("--protocol", str(p))]
+                + [
+                    "--store-dir", str(self.fx.store),
+                    "--trial-dir", str(self.fx.trial),
+                    "--ledger", str(self.fx.ledger),
+                    "--rows-file", str(self.fx.rows_file),
+                    "--record-dir", str(self.fx.record_dir),
+                    "--runs-dir", str(self.fx.runs_dir),
+                    *args,
+                ]
+            )  # fmt: skip
+        return code, out.getvalue(), err.getvalue()
+
+    def add_astra(self) -> None:
+        """An astra cohort of its own: two codex pairs, graded on another
+        host, written beside v2's records as that cohort's store file and
+        that host's trial file. Built as a v2 fixture, then relabelled."""
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Fixture(Path(tmp))
+            two_reviewer_grading(other, host="h7", run_id="a1", gid="ga1")
+            two_reviewer_grading(other, host="h7", run_id="a2", gid="ga2")
+            other.write()
+            relabel = lambda text: text.replace(f'"{TV}"', f'"{ASTRA}"')  # noqa: E731
+            for path in sorted((other.store / "pairs" / TV).glob("*.jsonl")):
+                dest = self.fx.store / "pairs" / ASTRA / path.name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(relabel(path.read_text()))
+            for path in sorted(other.trial.glob("*.jsonl")):
+                (self.fx.trial / path.name).write_text(relabel(path.read_text()))
+
+    def test_shipped_protocols_leave_the_v2_report_unchanged(self):
+        # The real cohort list, against the real v2 protocol alone: with no
+        # astra pair enrolled, not one byte of the report differs.
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex")
+        self.fx.write()
+        v2 = TRIAL / "repo-access-v2.json"
+        self.assertEqual(stats.TRIAL_PROTOCOLS["repo-access"][0], v2)
+        alone = self.stats([v2])
+        both = self.stats([])
+        self.assertEqual(alone, both)
+        self.assertEqual(both[0], 0, both)
+        self.assertNotIn(ASTRA, both[1])
+
+    def test_v2_report_unchanged_at_target_without_astra_pairs(self):
+        two_reviewer_grading(self.fx)
+        self.fx.write()
+        v2, astra = self.protocols({"codex": 1, "agy": 1})
+        alone = self.stats([v2])
+        both = self.stats([v2, astra])
+        self.assertEqual(alone, both)
+        self.assertIn("decision: ", both[1])
+
+    def test_cohorts_are_reported_separately_and_never_pooled(self):
+        two_reviewer_grading(self.fx)  # v2: one pair per reviewer
+        self.fx.write()
+        self.add_astra()  # astra: two pairs per reviewer
+        v2, astra = self.protocols({"codex": 1, "agy": 1})
+        code, out, err = self.stats([v2, astra])
+        self.assertEqual(code, 0, err)
+        # The v2 section is the v2-only report, byte for byte.
+        _, v2_only, _ = self.stats([v2])
+        self.assertTrue(out.startswith(v2_only.rstrip("\n") + "\n\n"), out)
+        astra_section = out[len(v2_only.rstrip("\n")) + 2 :]
+        self.assertTrue(
+            astra_section.startswith(f"cohort {ASTRA}: analysed on its own")
+        )
+        self.assertNotIn(TV + ")", astra_section)
+        self.assertNotIn(ASTRA, v2_only)
+        for reviewer in ("codex", "agy"):
+            self.assertIn(f"repo-access trial ({TV}): {reviewer}", v2_only)
+            self.assertIn(f"repo-access trial ({ASTRA}): {reviewer}", astra_section)
+        # Each cohort counts its own pairs: 1 in v2, 2 in astra, never 3.
+        self.assertIn("enrolled 1 of 1 pairs; analysed 1", v2_only)
+        self.assertNotIn("enrolled 2", v2_only)
+        self.assertIn("enrolled 2 of 1 pairs; analysed 2", astra_section)
+        self.assertNotIn("enrolled 1 ", astra_section)
+        self.assertNotIn("enrolled 3", out)
+        self.assertNotIn("analysed 3", out)
+
+    def test_astra_alone_for_a_reviewer(self):
+        self.add_astra()
+        v2, astra = self.protocols({"codex": 5, "agy": 5})
+        code, out, err = self.stats([v2, astra], "--reviewer", "agy")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"repo-access trial ({TV}): agy", out)
+        self.assertIn(f"repo-access trial ({ASTRA}): agy", out)
+        self.assertNotIn("codex", out)
+
+    def test_astra_without_a_store_remote_is_not_read(self):
+        # The shipped astra protocol names no remote yet: with no local store
+        # to stand in, it is left out rather than failing the v2 report.
+        astra = TRIAL / "repo-access-astra-v1.json"
+        self.assertIsNone(json.loads(astra.read_text())["reservation_store"]["remote"])
+        args = stats.argparse.Namespace(store_dir=None)
+        self.assertIsNone(stats.cohort_report(args, astra, ["codex"], False))
+
+
 if __name__ == "__main__":
     unittest.main()

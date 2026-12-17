@@ -84,8 +84,16 @@ The trial report (owner-run; never from inside a review):
 It reads the reservation store (a live fetch, as co-review-trial.py `audit`
 does) and every host's synced trial/<host>.jsonl, which
 co-review-ledger-sync.py --pull leaves in the shared clone; records.py's
-docstring says how a grade is credited to a reviewer and an arm. Each
-reviewer is reported separately, over every enrolled pair:
+docstring says how a grade is credited to a reviewer and an arm.
+
+Each cohort, one protocol file in TRIAL_PROTOCOLS (repo-access-v2, then
+repo-access-astra-v1), is analysed on its own from its own records and
+reported as its own section: no line pools two cohorts, and neither's result
+says anything about the other's. A cohort other than the first keeps its
+state under T/<trial_version> and is left out until it has enrolled a pair,
+so the first cohort's report reads as it did before the second existed.
+Within a cohort, each reviewer is reported separately, over every enrolled
+pair:
 
   accounting   pairs enrolled, analysed and missing (by arm and reason), and
                non-terminal children. A pair with a missing arm is left out
@@ -163,8 +171,10 @@ enrolled or any of their children is non-terminal. Exit 2 when the store or a
 trial file cannot be read, or a ledger or a host file the descriptive
 section reads cannot be read once a replay is due: those are read only then.
 --trial-dir, --store-dir (a local copy of the store,
-pairs/<trial_version>/<reviewer>.jsonl), --protocol, --rows-file,
---record-dir and --runs-dir override the inputs, for tests.
+pairs/<trial_version>/<reviewer>.jsonl), --protocol (repeatable, one per
+cohort, the first the default), --rows-file, --record-dir and --runs-dir
+(T/runs; another cohort's is <runs-dir>/<trial_version>) override the
+inputs, for tests.
 """
 
 from __future__ import annotations
@@ -218,10 +228,14 @@ trial_waits = _trial_module("co_review_trial_waits", "waits.py")
 trial_costs = _trial_module("co_review_trial_costs", "costs.py")
 trial_sensitivity = _trial_module("co_review_trial_sensitivity", "sensitivity.py")
 trial_descriptive = _trial_module("co_review_trial_descriptive", "descriptive.py")
+# Each trial's cohorts, one protocol file each, the default cohort first. A
+# cohort is analysed alone, from its own records, and reported as its own
+# section: no line combines two of them.
 TRIAL_PROTOCOLS = {
-    "repo-access": Path(__file__).resolve().parent
-    / "co-review-trial"
-    / "repo-access-v2.json"
+    "repo-access": tuple(
+        Path(__file__).resolve().parent / "co-review-trial" / name
+        for name in ("repo-access-v2.json", "repo-access-astra-v1.json")
+    )
 }
 
 
@@ -584,7 +598,11 @@ def table_lines(table: List[List[str]]) -> List[str]:
 
 
 def load_trial(
-    protocol: Path, trial_dir: Path, store_dir: Optional[Path], reviewers: List[str]
+    protocol: Path,
+    trial_dir: Path,
+    store_dir: Optional[Path],
+    reviewers: List[str],
+    state_root: Optional[Path] = None,
 ) -> Tuple[
     Dict[str, Any],
     Dict[str, Any],
@@ -612,7 +630,9 @@ def load_trial(
                     "the protocol has no reservation_store.remote, so there is "
                     "no store to read"
                 )
-            pairs = tr.store_pairs_from_remote(remote, tv, reviewers, tr.STATE_ROOT)
+            pairs = tr.store_pairs_from_remote(
+                remote, tv, reviewers, state_root or tr.STATE_ROOT
+            )
         files = tr.read_trial_files(trial_dir)
         folded = tr.fold_grades(files.grades, tv)
         manifests, bad = tr.index_manifests(files.manifests, tv)
@@ -1119,26 +1139,48 @@ def render_safety(rec: Any, tv: str) -> Tuple[List[str], bool]:
     return lines, False
 
 
-def trial_main(args: argparse.Namespace) -> int:
-    protocol = args.protocol or TRIAL_PROTOCOLS[args.trial]
+def protocol_reviewers(protocol: Path) -> List[str]:
     try:
+        proto = json.loads(protocol.read_text(encoding="utf-8"))
+        reviewers = proto["reviewers"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise TrialInputError(f"{protocol}: {exc}")
+    if not isinstance(reviewers, list) or not all(
+        isinstance(r, str) for r in reviewers
+    ):
+        raise TrialInputError(f"{protocol}: reviewers must be a list of names")
+    return reviewers
+
+
+def cohort_report(
+    args: argparse.Namespace, protocol: Path, reviewers: List[str], default: bool
+) -> Optional[Tuple[str, List[str], bool]]:
+    """(trial_version, report lines, whether its safety look refused) for one
+    cohort, or None for a cohort other than the default that has enrolled no
+    pair: it has not started, and leaving it out keeps the default's report
+    as it was. Such a cohort has no store until its protocol names a remote.
+    A cohort other than the default keeps its state under T/<trial_version>,
+    as co-review-trial.py's version_root does."""
+    state_root = Path(trial_records.STATE_ROOT)
+    if not default:
         try:
-            proto_reviewers = json.loads(protocol.read_text(encoding="utf-8"))[
-                "reviewers"
-            ]
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+            proto = json.loads(protocol.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
             raise TrialInputError(f"{protocol}: {exc}")
-        if not isinstance(proto_reviewers, list) or not all(
-            isinstance(r, str) for r in proto_reviewers
-        ):
-            raise TrialInputError(f"{protocol}: reviewers must be a list of names")
-        if args.reviewer and args.reviewer not in proto_reviewers:
-            raise TrialInputError(f"{args.reviewer} is not enrolled in this trial")
-        reviewers = [args.reviewer] if args.reviewer else proto_reviewers
+        tv = proto.get("trial_version") if isinstance(proto, dict) else None
+        if not isinstance(tv, str) or not tv or "/" in tv or tv.startswith("."):
+            raise TrialInputError(f"{protocol}: no usable trial_version")
+        remote = (proto.get("reservation_store") or {}).get("remote")
+        if args.store_dir is None and not (isinstance(remote, str) and remote):
+            return None
+        state_root = state_root / tv
+    try:
         trial_dir = args.trial_dir or trial_records.TRIAL_DIR
         proto, records, files, store_pairs, usage = load_trial(
-            protocol, trial_dir, args.store_dir, reviewers
+            protocol, trial_dir, args.store_dir, reviewers, state_root
         )
+        if not default and not any(store_pairs.values()):
+            return None
         ledgers = args.ledger or [str(DEFAULT_LEDGER), str(SHARED_LEDGERS)]
         where = ", ".join(str(Path(v).expanduser()) for v in ledgers)
         targets = (proto.get("allocation") or {}).get("target_pairs") or {}
@@ -1162,7 +1204,7 @@ def trial_main(args: argparse.Namespace) -> int:
                     rows_file,
                     expand(ledgers),
                     args.record_dir or td.RECORD_DIR,
-                    args.runs_dir or td.runs_root(),
+                    cohort_runs_dir(args, proto["trial_version"], default),
                     proto["trial_version"],
                 )
             except (OSError, UnicodeDecodeError) as exc:
@@ -1171,8 +1213,9 @@ def trial_main(args: argparse.Namespace) -> int:
                 files.manifests, proto["trial_version"]
             )
     except TrialInputError as exc:
-        print(f"co-review-stats --trial: {exc}", file=sys.stderr)
-        return 2
+        if default:
+            raise
+        raise TrialInputError(f"{protocol.name}: {exc}")
     tv = proto["trial_version"]
     out: List[str] = []
     refused = False
@@ -1221,7 +1264,54 @@ def trial_main(args: argparse.Namespace) -> int:
             f"rows file: {rows_file}, {local_skipped} line(s) skipped; the "
             "descriptive section reads this host's files only."
         )
-    print("\n".join(out))
+    return tv, out, refused
+
+
+def cohort_runs_dir(args: argparse.Namespace, tv: str, default: bool) -> Path:
+    """T/runs for the default cohort, T/<trial_version>/runs for another;
+    --runs-dir stands in for T/runs, and another cohort reads
+    <runs-dir>/<trial_version>."""
+    if default:
+        return args.runs_dir or trial_descriptive.runs_root()
+    if args.runs_dir is not None:
+        return args.runs_dir / tv
+    return Path(trial_records.STATE_ROOT) / tv / "runs"
+
+
+def trial_main(args: argparse.Namespace) -> int:
+    protocols = args.protocol or list(TRIAL_PROTOCOLS[args.trial])
+    sections: List[List[str]] = []
+    refused = False
+    try:
+        cohorts = [(p, protocol_reviewers(p)) for p in protocols]
+        if args.reviewer and all(args.reviewer not in r for _, r in cohorts):
+            raise TrialInputError(f"{args.reviewer} is not enrolled in this trial")
+        default_tv: Optional[str] = None
+        for i, (protocol, enrolled) in enumerate(cohorts):
+            if args.reviewer and args.reviewer not in enrolled:
+                continue
+            reviewers = [args.reviewer] if args.reviewer else enrolled
+            result = cohort_report(args, protocol, reviewers, i == 0)
+            if result is None:
+                continue
+            tv, lines, waiting = result
+            refused = refused or waiting
+            if i == 0:
+                default_tv = tv
+            else:
+                # A cohort is its own trial: its results say nothing about the
+                # default cohort's, and are never pooled with them.
+                lines = [
+                    f"cohort {tv}: analysed on its own, apart from "
+                    f"{default_tv or 'the default cohort'}; neither cohort's "
+                    "result says anything about the other.",
+                    "",
+                ] + lines
+            sections.append(lines)
+    except TrialInputError as exc:
+        print(f"co-review-stats --trial: {exc}", file=sys.stderr)
+        return 2
+    print("\n\n".join("\n".join(lines) for lines in sections))
     return 1 if refused else 0
 
 
@@ -1283,7 +1373,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     ap.add_argument("--trial-dir", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--store-dir", type=Path, help=argparse.SUPPRESS)
-    ap.add_argument("--protocol", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--protocol", type=Path, action="append", help=argparse.SUPPRESS)
     ap.add_argument("--rows-file", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--record-dir", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--runs-dir", type=Path, help=argparse.SUPPRESS)
