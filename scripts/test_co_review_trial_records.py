@@ -273,11 +273,18 @@ class Case(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def run_stats(self, *args: str, targets: Optional[Dict[str, int]] = None):
+    def run_stats(
+        self,
+        *args: str,
+        targets: Optional[Dict[str, int]] = None,
+        reconciler: Optional[str] = None,
+    ):
         self.fx.write()
         proto = json.loads((TRIAL / "repo-access-v2.json").read_text())
         if targets is not None:
             proto["allocation"]["target_pairs"] = targets
+        if reconciler is not None:
+            proto["eligibility"]["reconciler_model"] = reconciler
         path = self.root / "protocol.json"
         path.write_text(json.dumps(proto))
         out, err = io.StringIO(), io.StringIO()
@@ -1087,6 +1094,21 @@ class DescriptiveReportTests(Case):
             "the repo instance only: 1",
         ):
             self.assertIn(line, out)
+
+    def test_grader_noise_label_names_model_difference_when_models_differ(self):
+        # The rendered report, not noise_sources() alone: a live reconciler
+        # that is not the grader's model (astra's) adds model difference.
+        self.descriptive_fixture()
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2}, reconciler="gpt-6.3-astra"
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "grader noise (model difference plus harness difference plus noise): "
+            "live grade versus base-run grade",
+            out,
+        )
+        self.assertNotIn("grader noise (harness difference plus noise)", out)
 
     def test_without_the_mapping_only_enrolled_labels_are_known(self):
         """With r1's mapping gone, Reviewer B (claude) is unmapped: f.py:1
