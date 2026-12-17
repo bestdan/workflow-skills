@@ -32,7 +32,8 @@ input opens, and `appendix` about 35 minutes after grading starts.
 After the pre-flight gates and `coreview-dispatch.py input`, run `start`.
 A candidate on a host-managed route runs its CLI pre-flight gate too, as on
 the CLI route; one that fails it dispatches on its route. Then:
-one `--candidate` per candidate whose gate passed, `input`'s
+`candidates`' `trial_version` as `--trial-version`, one `--candidate` per
+candidate whose gate passed, `input`'s
 `reviewer_diff` as `<REVIEWER-DIFF>`, its `--config`, `--root` and, in PR
 mode, its `raw` as `<RAW>`, and one `--input-part` per
 `conventions.files` path, in order, then any `<REQUESTS>`. Input parts
@@ -40,7 +41,7 @@ apply to every candidate: when candidates' requests differ, enroll one.
 When no candidate passed its pre-flight gate, skip `start`.
 
 ```bash
-<TRIAL> start --run-id <run_id> --mode <pr|local> --reviewer-diff "<REVIEWER-DIFF>" [--input-part "<CONVENTIONS path>"]... [--input-part "<REQUESTS>"] (--head <headRefOid> --raw-diff "<RAW>" | --base <merge-base>) --config "<config>" --root "<checkout>" --candidate <reviewer> [--candidate <reviewer>]...
+<TRIAL> start --run-id <run_id> --mode <pr|local> --reviewer-diff "<REVIEWER-DIFF>" [--input-part "<CONVENTIONS path>"]... [--input-part "<REQUESTS>"] (--head <headRefOid> --raw-diff "<RAW>" | --base <merge-base>) --config "<config>" --root "<checkout>" --trial-version <trial_version> --candidate <reviewer> [--candidate <reviewer>]...
 ```
 
 - `reviewer_diff.exit` 3 → the diff is empty. Check it first: `written` is

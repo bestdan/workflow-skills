@@ -115,18 +115,21 @@ def run_process(argv: List[str], timeout: Optional[float]) -> Proc:
     return Proc(proc.returncode, proc.stdout, proc.stderr)
 
 
-def spawn_grade_process(python: str, script: Path, grade_dir: Path) -> None:
-    """The default Env.spawn_grade: start `grade --run-dir` in its own
-    session and return at once. A small sh wrapper outlives this process and
+def spawn_grade_process(
+    python: str, script: Path, grade_dir: Path, *extra: str
+) -> None:
+    """The default Env.spawn_grade: start `grade --run-dir` and `extra` (the
+    active version's flag) in its own session and return at once. A small sh wrapper outlives this process and
     records grade's stdout, stderr and exit status in grade_dir, the exit
     status last and atomically, so `appendix` can tell a running grade from
     one that exited."""
     wrapper = (
-        '"$1" "$2" grade --run-dir "$3" > "$3/grade.out" 2> "$3/grade.err"; '
-        'echo $? > "$3/.grade.exit.tmp" && mv -f "$3/.grade.exit.tmp" "$3/grade.exit"'
+        'py="$1" s="$2" d="$3"; shift 3; '
+        '"$py" "$s" grade --run-dir "$d" "$@" > "$d/grade.out" 2> "$d/grade.err"; '
+        'echo $? > "$d/.grade.exit.tmp" && mv -f "$d/.grade.exit.tmp" "$d/grade.exit"'
     )
     subprocess.Popen(
-        ["sh", "-c", wrapper, "sh", python, str(script), str(grade_dir)],
+        ["sh", "-c", wrapper, "sh", python, str(script), str(grade_dir), *extra],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -160,9 +163,11 @@ class Env:
     # reason, and starts the outbox flush; raises on failure.
     abandon: Optional[Callable[[Dict[str, Any], str, str], None]] = None
     python: str = sys.executable
+    # The active version's flag, which every child of this script inherits.
+    version_args: Tuple[str, ...] = ()
 
     def trial_argv(self, *args: str) -> List[str]:
-        return [self.python, str(self.trial), *args]
+        return [self.python, str(self.trial), *args, *self.version_args]
 
 
 # --- helpers -------------------------------------------------------------------
@@ -344,7 +349,12 @@ def candidates(
             )
         else:
             entry["reason"] = f"gate error: {error_of(gt)}"
-    out = {"mode": mode, "repo": repo, "candidates": entries}
+    out = {
+        "mode": mode,
+        "repo": repo,
+        "trial_version": env.proto["trial_version"],
+        "candidates": entries,
+    }
     return out, 0 if any(e["candidate"] for e in entries) else 1
 
 

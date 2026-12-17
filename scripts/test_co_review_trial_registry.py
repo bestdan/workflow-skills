@@ -28,8 +28,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-trial.py"
 VERIFY = ROOT / "scripts" / "co-review-trial-verify.py"
 SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v2.json"
+SHIPPED_ASTRA = ROOT / "scripts" / "co-review-trial" / "repo-access-astra-v1.json"
 
 DEFAULT = "repo-access-v2"
+ASTRA = "repo-access-astra-v1"
+ASTRA_RECONCILER = "gpt-6.3-astra"
 OTHER = "repo-access-other-v1"
 OTHER_RECONCILER = "other-reconciler-model"
 
@@ -124,12 +127,14 @@ class RegistryTests(RegistryCase):
         with self.assertRaisesRegex(trial.TrialError, "not registered"):
             trial.activate(OTHER)
 
-    def test_shipped_dir_registers_only_the_default(self):
+    def test_shipped_dir_registers_the_default_and_astra(self):
         with (
             mock.patch.object(trial, "DEFAULT_PROTOCOL", SHIPPED),
             mock.patch.object(trial, "PROTOCOL_DIR", SHIPPED.parent),
         ):
-            self.assertEqual(list(trial.registry()), [DEFAULT])
+            self.assertEqual(list(trial.registry()), [DEFAULT, ASTRA])
+            self.assertEqual(trial.protocol_for_reconciler(ASTRA_RECONCILER), ASTRA)
+            self.assertEqual(trial.protocol_for_reconciler("claude-opus-5-5"), DEFAULT)
 
     def test_looks_up_by_reconciler_model(self):
         self.assertEqual(trial.protocol_for_reconciler("claude-opus-5-5"), DEFAULT)
@@ -174,6 +179,182 @@ class RegistryTests(RegistryCase):
         code, out = self.run_json("check-key", "--trial-version", "repo-access-v9")
         self.assertEqual(code, 2)
         self.assertIn("not registered", out["error"])
+
+
+class ShippedAstraTests(RegistryCase):
+    def test_is_v2_with_its_own_reconciler_and_no_freeze(self):
+        v2 = json.loads(SHIPPED.read_text())
+        astra = json.loads(SHIPPED_ASTRA.read_text())
+        self.assertEqual(astra["trial_version"], ASTRA)
+        self.assertEqual(astra["eligibility"]["reconciler_model"], ASTRA_RECONCILER)
+        self.assertEqual(
+            astra["allocation"]["target_pairs"], {"codex": 285, "agy": 100}
+        )
+        # Unfrozen and keyless until the owner-run freeze slice (#2080).
+        self.assertIs(astra["frozen"], False)
+        self.assertIsNone(astra["launch_slots"]["key_commitment"])
+        # No store remote either, so /doctor's store-check reaches no store
+        # and writes no state for it before the freeze.
+        self.assertIsNone(astra["reservation_store"]["remote"])
+        self.assertNotIn("superseded_by", astra)
+        for proto in (v2, astra):
+            del proto["trial_version"], proto["frozen"]
+            del proto["eligibility"]["reconciler_model"]
+            del proto["launch_slots"]["key_commitment"]
+            del proto["reservation_store"]["remote"]
+        self.assertEqual(astra, v2)
+
+    def test_its_gate_is_closed(self):
+        with (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", SHIPPED),
+            mock.patch.object(trial, "PROTOCOL_DIR", SHIPPED.parent),
+            mock.patch.object(trial, "PLUGIN_ROOT", ROOT),
+        ):
+            for reviewer in ("codex", "agy"):
+                code, out = self.run_json("gate", reviewer, "--trial-version", ASTRA)
+                self.assertEqual(code, 1)
+                self.assertIn("frozen", out["missing"])
+                self.assertIn("key_commitment", out["missing"])
+            code, lines = self.run_main("store-check", "--trial-version", ASTRA)
+            self.assertEqual(code, 0)
+            self.assertIn("off (reservation_store.remote unset)", lines[0])
+            self.assertFalse((self.t / ASTRA).exists())
+
+
+class CandidatesVersionTests(RegistryCase):
+    """`candidates` picks the cohort from the planned reconciler. `eligible`
+    runs for real, in process; `gate` is a fixture that reports open."""
+
+    def setUp(self):
+        super().setUp()
+        astra = json.loads(SHIPPED_ASTRA.read_text())
+        astra["reservation_store"]["remote"] = None
+        write_json(self.protocols / "repo-access-astra-v1.json", astra)
+        write_json(self.t / "consent.json", {"owner/name": ["codex"]})
+        self.calls = []
+        real_env = trial.make_env
+
+        def make_env():
+            import dataclasses
+
+            return dataclasses.replace(real_env(), run=self.run_child)
+
+        patch = mock.patch.object(trial, "make_env", make_env)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def cohort(self, version, status):
+        root = self.t if version == DEFAULT else self.t / version
+        write_json(root / "cohorts.json", {"codex": {"status": status, "enrolled": 0}})
+
+    def run_child(self, argv, timeout):
+        self.calls.append(argv[2:])
+        if argv[2] == "gate":
+            return trial.driver.Proc(0, '{"gate": "open", "missing": []}\n', "")
+        assert argv[2] == "eligible", argv
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = trial.main(argv[2:])
+        return trial.driver.Proc(code, out.getvalue(), "")
+
+    def candidates(self, reconciler):
+        return self.run_json(
+            "candidates",
+            "--mode",
+            "pr",
+            "--repo",
+            "owner/name",
+            "--review-mode",
+            "unattended",
+            "--reconciler-model",
+            reconciler,
+            "--reconciler-available",
+            "yes",
+            "--reviewer",
+            "codex=gpt-6.1-terra",
+        )
+
+    def test_astra_reconciler_enrolls_under_astra(self):
+        # The default's cohort is closed, so only astra's own root can pass.
+        self.cohort(DEFAULT, "closed")
+        self.cohort(ASTRA, "open")
+        code, out = self.candidates(ASTRA_RECONCILER)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["trial_version"], ASTRA)
+        codex = out["candidates"][0]
+        self.assertTrue(codex["candidate"])
+        self.assertEqual(codex["eligible"]["reasons"], [])
+        self.assertEqual([c[0] for c in self.calls], ["eligible", "gate"])
+        for argv in self.calls:
+            self.assertEqual(argv[-2:], ["--trial-version", ASTRA])
+
+    def test_opus_reconciler_stays_on_the_default(self):
+        self.cohort(DEFAULT, "open")
+        self.cohort(ASTRA, "closed")
+        code, out = self.candidates("claude-opus-5-5")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["trial_version"], DEFAULT)
+        self.assertTrue(out["candidates"][0]["candidate"])
+        for argv in self.calls:
+            self.assertNotIn("--trial-version", argv)
+
+    def test_an_unclaimed_reconciler_is_a_mismatch(self):
+        self.cohort(DEFAULT, "open")
+        self.cohort(ASTRA, "open")
+        code, out = self.candidates("no-such-model")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out["trial_version"], DEFAULT)
+        codex = out["candidates"][0]
+        self.assertFalse(codex["candidate"])
+        self.assertEqual(codex["eligible"]["reasons"], ["reconciler-model-mismatch"])
+        self.assertEqual([c[0] for c in self.calls], ["eligible"])
+
+
+class DriverVersionTests(RegistryCase):
+    def test_children_inherit_the_active_version(self):
+        trial.activate(OTHER)
+        env = trial.driver_env()
+        self.assertEqual(env.state_root, self.t / OTHER)
+        self.assertEqual(env.proto["trial_version"], OTHER)
+        self.assertEqual(
+            env.trial_argv("reserve", "--reviewer", "codex")[-2:],
+            ["--trial-version", OTHER],
+        )
+        trial.activate(None)
+        self.assertEqual(trial.driver_env().trial_argv("gate", "codex")[-1], "codex")
+
+    def test_start_and_its_children_take_the_flag(self):
+        for argv in (
+            ("eligible", "codex", "--repo", "o/n", "--mode", "interactive")
+            + ("--reconciler-model", "m", "--model", "m"),
+            ("gate", "codex"),
+            (
+                "reserve",
+                "--reviewer",
+                "codex",
+                "--run-id",
+                "r",
+                "--capture-digest",
+                "d",
+            ),
+            (
+                "launch",
+                "--pair",
+                "p",
+                "--capture",
+                "c",
+                "--input",
+                "i",
+                "--run-dir",
+                "d",
+            ),
+            ("grade", "--run-dir", "d"),
+            ("start", "--run-id", "r", "--mode", "pr", "--reviewer-diff", "o")
+            + ("--config", "c", "--root", "."),
+        ):
+            code, out = self.run_json(*argv, "--trial-version", "repo-access-v9")
+            self.assertEqual(code, 2, argv)
+            self.assertIn("not registered", out["error"], argv)
 
 
 class VersionStateTests(RegistryCase):

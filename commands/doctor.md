@@ -671,7 +671,7 @@ repo-access trial's reservation store, so the `store` gate record holds. Run it
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py" store-check
 ```
 
-It prints one line per registered trial protocol (one today), already in this
+It prints one line per registered trial protocol, already in this
 report's shape, and never prints the remote URL; quote each as is. A protocol
 other than the default names itself in its line. Exit `0` means every line is
 a `PASS`, including the trial being
