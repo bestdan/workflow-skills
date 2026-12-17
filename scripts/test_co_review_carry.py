@@ -202,7 +202,9 @@ class CarryTests(unittest.TestCase):
             ],
         )
 
-    def test_saved_unresolved_high_refuses_carry(self):
+    def test_saved_optional_high_left_unfixed_still_carries(self):
+        # A non-blocking or if-minor finding never holds the lander,
+        # whatever its verdict, so it does not stop the carry either.
         medium = {
             "verdict": "medium",
             "disposition": "deferred",
@@ -210,14 +212,26 @@ class CarryTests(unittest.TestCase):
         }
         for disposition in ("deferred", "dropped"):
             with self.subTest(disposition=disposition):
-                self.assert_refused(
-                    "1 high finding(s) unresolved",
-                    rec=record(unresolved_findings=2),
+                self.fake.posted.clear()
+                code, out, _ = self.run_main(
                     findings=[
                         medium,
-                        {**medium, "verdict": "high", "disposition": disposition},
+                        {
+                            **medium,
+                            "verdict": "high",
+                            "disposition": disposition,
+                            "decoration": "if-minor",
+                        },
                     ],
                     extra=("--applied-behavioural", "0"),
+                )
+                self.assertEqual(code, 0, out)
+                ((_, payload),) = self.fake.posted
+                self.assertTrue(
+                    payload["description"].startswith(
+                        f"carried from {REVIEWED[:7]}, 2 suggestion(s) deferred"
+                    ),
+                    payload["description"],
                 )
 
     def test_saved_deferred_medium_carries_with_explicit_behavioural_judgment(self):
@@ -228,7 +242,7 @@ class CarryTests(unittest.TestCase):
                 "decoration": "non-blocking",
             }
         ]
-        rec = record(unresolved_findings=1)
+        rec = record()
         self.assert_refused("needs --applied-behavioural", rec=rec, findings=findings)
         self.assert_refused(
             "changed behaviour",
@@ -242,12 +256,12 @@ class CarryTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, out)
         self.assertIn("eligible (pass with suggestions)", err)
-        self.assertEqual(reader.read_evidence(REPO, PR, FIX)["unresolved_findings"], 1)
+        self.assertEqual(reader.read_evidence(REPO, PR, FIX)["unresolved_findings"], 0)
 
     def test_saved_dropped_blocker_refuses_even_with_a_deferred_suggestion(self):
         self.assert_refused(
             "1 dropped blocking finding(s) unresolved",
-            rec=record(unresolved_findings=2),
+            rec=record(unresolved_findings=1),
             findings=[
                 {
                     "verdict": "medium",
@@ -267,7 +281,6 @@ class CarryTests(unittest.TestCase):
         for extra in (
             ("--verdict", "pass"),
             ("--applied-blocking", "0"),
-            ("--unresolved-high", "0"),
         ):
             with self.subTest(extra=extra):
                 code, _, err = self.run_main(findings=[], extra=extra)
@@ -315,24 +328,21 @@ class CarryTests(unittest.TestCase):
         self.assertIn("issues", writes[0][3])
         self.assertIn("/statuses/", writes[-1][3])
 
-    def suggestions(self, behavioural="0", high="0", **kwargs):
-        extra = ("--applied-behavioural", behavioural, "--unresolved-high", high)
-        kwargs.setdefault("rec", record(unresolved_findings=2))
+    def suggestions(self, behavioural="0", **kwargs):
+        extra = ("--applied-behavioural", behavioural)
         return {"verdict": "pass with suggestions", "extra": extra, **kwargs}
 
-    def test_suggestions_with_wording_fixes_carry_and_keep_the_deferred(self):
+    def test_suggestions_with_wording_fixes_carry(self):
         code, out, _ = self.run_main(**self.suggestions())
         self.assertEqual(code, 0, out)
         ((sha, payload),) = self.fake.posted
         self.assertEqual(sha, FIX)
         self.assertTrue(
-            payload["description"].startswith(
-                f"carried from {REVIEWED[:7]}, 2 suggestion(s) deferred"
-            ),
+            payload["description"].startswith(f"carried from {REVIEWED[:7]} — "),
             payload["description"],
         )
         got = reader.read_evidence(REPO, PR, FIX)
-        self.assertEqual(got["unresolved_findings"], 2)
+        self.assertEqual(got["unresolved_findings"], 0)
         self.assertEqual(got["carried_from"], REVIEWED)
 
     def test_suggestions_with_a_behavioural_fix_are_refused(self):
@@ -419,8 +429,11 @@ class CarryTests(unittest.TestCase):
         self.fake.files = ["dev_docs/plan.md"]
         self.assert_refused("blocking", applied_blocking="1")
 
-    def test_suggestions_with_an_unresolved_high_are_refused(self):
-        self.assert_refused("high finding(s) unresolved", **self.suggestions(high="1"))
+    def test_suggestions_with_an_unresolved_blocking_finding_are_refused(self):
+        self.assert_refused(
+            "1 finding(s) unresolved",
+            **self.suggestions(rec=record(unresolved_findings=1)),
+        )
 
     def test_suggestions_without_the_counts_are_refused(self):
         self.assert_refused(
@@ -492,7 +505,6 @@ class CarryTests(unittest.TestCase):
             {"rec": record(head=FIX)},
             {"rec": record(carried_from="c" * 40)},
             {"applied_blocking": "-1"},
-            {"extra": ("--unresolved-high", "-1")},
             {"extra": ("--applied-behavioural", "-1")},
         ):
             code, _, _ = self.run_main(**kwargs)

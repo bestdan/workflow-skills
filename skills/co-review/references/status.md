@@ -106,17 +106,17 @@ documentation: a `.md` under the top-level `dev_docs/` or `docs/`, or a root
 `agents`, `.claude`, `.codex` or `.github` in any letter case, never counts.
 Any other `.md` keeps the count, because a prompt can live anywhere. It never raises the count. Pass the verdict as it
 is: the script decides, so a round that is not carryable gets a refusal
-rather than a status. It carries when the verdict is `pass` and the record counts no
-unresolved finding, or when it is `pass with suggestions`, every applied fix
-was wording and no high finding is left, so only deferred mediums remain. In
-both cases no applied fix was blocking, the record says `no further round`,
+rather than a status. It carries when the record counts no unresolved
+(`blocking`) finding and the verdict is `pass`, or `pass with suggestions` with
+every applied fix wording, so only optional findings remain. In both cases no
+applied fix was blocking, the record says `no further round`,
 the reviewed head's own `co-review` status is `success`, and the fix commit is
 exactly one commit on top of the reviewed head. Then it
 re-stamps the PR for the fix commit, with `carried_from` naming the reviewed
 head in the record, and posts `success` on the fix commit described as
-`carried from <short sha>`, with the count of deferred suggestions when
-there are any; the carried record keeps them in `unresolved_findings`. It
-writes to GitHub, so run it unsandboxed.
+`carried from <short sha>`, with the count of optional findings left unfixed
+when there are any (the count comes from `--findings`, so an explicit-input
+carry omits it). It writes to GitHub, so run it unsandboxed.
 
 - **Exit 0** prints `CARRY: carried from=<short> to=<short> …`. Put
   `status ✅ carried to <short>` on the Next round section's fix-commit line.
