@@ -36,6 +36,7 @@ accounting = trial.accounting
 
 VERSION = "repo-access-v2"
 HOST = "testhost"
+OPUS = "claude-opus-5-5"
 RUN = "run-1"
 CAPTURE = "0123456789abcdef-20261209T000000Z-a1b2c3"
 DIGEST = "d" * 64
@@ -972,11 +973,12 @@ class SubmitCase(DriverCase):
         f.write_text(json.dumps(findings if findings is not None else []))
         return s, f
 
-    def submit(self, sources, findings=None):
+    def submit(self, sources, findings=None, reconciler=("--reconciler-model", OPUS)):
         s, f = self.write_inputs(sources, findings)
         return self.main(
-            "submit", "--run-id", RUN, "--sources", str(s), "--findings", str(f)
-        )
+            "submit", "--run-id", RUN, "--sources", str(s), "--findings", str(f),
+            *reconciler,
+        )  # fmt: skip
 
     def rows(self):
         path = self.home / ".claude" / "co-review" / "trial-repo-access.jsonl"
@@ -1163,6 +1165,59 @@ class SubmitTests(SubmitCase):
         self.assertEqual([r["target"] for r in self.rows()], ["agy"])
         self.assertEqual(len(self.spawned), 1)
 
+    def substituted(self, reconciler):
+        self.enroll("codex")
+        self.ran("codex")
+        sources = [
+            {"label": "Reviewer A", "findings": "mine"},
+            {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
+        ]
+        code, out = self.submit(sources, reconciler=reconciler)
+        self.assertEqual(code, 0, out)
+        # A substituted reconciler never drops the pair: grade still starts.
+        self.assertEqual(out["enrolled"], ["codex"])
+        self.assertEqual(len(self.spawned), 1)
+        state = json.loads((self.tdir / "submit.json").read_text())
+        self.assertEqual(state["reconciler"], out["reconciler"])
+        return out["reconciler"], accounting.reconciler_flags(self.tdir.parent)
+
+    def test_the_planned_reconciler_is_not_flagged(self):
+        rec, flags = self.substituted(("--reconciler-model", OPUS))
+        self.assertEqual(rec, {"planned": OPUS, "actual": OPUS, "substituted": False})
+        self.assertEqual(flags, {"reconciler_substituted": [], "unreadable_runs": []})
+
+    def test_a_substituted_reconciler_is_recorded_and_flagged(self):
+        rec, flags = self.substituted(
+            ("--reconciler-model", "gpt-5.5", "--reconciler-reason", "opus failed")
+        )
+        self.assertEqual(
+            rec,
+            {
+                "planned": OPUS,
+                "actual": "gpt-5.5",
+                "substituted": True,
+                "reason": "opus failed",
+            },
+        )
+        [flag] = flags["reconciler_substituted"]
+        self.assertEqual(
+            (flag["run_id"], flag["planned"], flag["actual"], flag["reason"]),
+            (RUN, OPUS, "gpt-5.5", "opus failed"),
+        )
+        self.assertEqual(flag["pair_keys"]["codex"]["run_id"], RUN)
+
+    def test_an_unknown_reconciler_counts_as_substituted(self):
+        rec, flags = self.substituted(("--reconciler-unknown",))
+        self.assertEqual((rec["actual"], rec["substituted"]), (None, True))
+        self.assertEqual(len(flags["reconciler_substituted"]), 1)
+
+    def test_the_reconciler_that_ran_is_required(self):
+        self.enroll("codex")
+        code, out = self.submit([], reconciler=())
+        self.assertEqual(code, 2)
+        self.assertIn("--reconciler-model", out["error"])
+        self.assertFalse((self.tdir / "submit.json").exists())
+
     def test_diff_flag_replaces_the_reviewer_diff(self):
         self.enroll("codex")
         self.ran("codex")
@@ -1176,7 +1231,7 @@ class SubmitTests(SubmitCase):
         )
         code, out = self.main(
             "submit", "--run-id", RUN, "--sources", str(s), "--findings", str(f),
-            "--diff", str(other),
+            "--diff", str(other), "--reconciler-model", OPUS,
         )  # fmt: skip
         self.assertEqual(code, 0, out)
         packet = json.loads((self.tdir / "grade" / "grade.json").read_text())

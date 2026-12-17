@@ -263,6 +263,14 @@ class EligibleTests(TrialCase):
                 None,
                 "reconciler-model-mismatch",
             ),
+            (
+                # A Codex coordinator that reconciles itself plans its own
+                # model, so it is never a candidate.
+                "codex reconciles itself",
+                {"reconciler_model": "gpt-6-astra"},
+                None,
+                "reconciler-model-mismatch",
+            ),
             ("unselected", {"selected": False}, None, "not-selected"),
             ("skipped", {"skipped": True}, None, "skipped"),
             ("model", {"model": "gpt-6-astra"}, None, "model-mismatch"),

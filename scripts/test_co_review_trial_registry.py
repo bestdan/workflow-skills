@@ -303,7 +303,16 @@ class RunLookupTests(RegistryCase):
         (self.t / OTHER / "runs" / "r1").mkdir(parents=True)
         for argv in (
             ("wait-diff", "--run-id", "r1", "--reviewer", "codex"),
-            ("submit", "--run-id", "r1", "--sources", "s", "--findings", "f"),
+            (
+                "submit",
+                "--run-id",
+                "r1",
+                "--sources",
+                "s",
+                "--findings",
+                "f",
+                "--reconciler-unknown",
+            ),  # fmt: skip
             ("appendix", "--run-id", "r1"),
         ):
             self.assertEqual(

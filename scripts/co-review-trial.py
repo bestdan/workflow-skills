@@ -27,6 +27,7 @@ Usage:
       --config YML --root DIR --candidate R [--candidate R]
   co-review-trial.py wait-diff --run-id ID --reviewer R [--max-wait S]
   co-review-trial.py submit --run-id ID --sources FILE --findings FILE
+      (--reconciler-model M | --reconciler-unknown) [--reconciler-reason R]
       [--diff FILE]
   co-review-trial.py appendix --run-id ID [--max-wait S]
 
@@ -250,11 +251,18 @@ caller.
   "label", "reviewer", "arm"}], "no_input": [{"grading_id", "target",
   "reason"}], "counts": {reviewer: {"diff"|"repo": {"non_terminal",
   "aborted", "missing", "lost", "ungraded", "no_input"}}},
-  "unattributed_ungraded", "bad_gradings", "skipped_lines"}. `aborted` lists
+  "unattributed_ungraded", "bad_gradings", "skipped_lines",
+  "reconciler_substituted": [{"run_id", "planned", "actual", "reason"?,
+  "pair_keys": {reviewer: pair_key}}], "unreadable_runs": [run_id]}.
+  `aborted` lists
   each child `start` recorded `abandoned` because its pair was reserved and
   then refused before launch (its data's `aborted_stage`): the slot is
   spent and there is nothing to recover, so it does not make the audit
-  unclean. `runs` holds every run whose state is
+  unclean. `reconciler_substituted` lists this host's
+  runs whose submit recorded a substituted reconciler, with every pair
+  `start` reserved for the run; it flags them and never changes `clean` or
+  the exit. `unreadable_runs` names run dirs whose submit.json or
+  start.json could not be read. `runs` holds every run whose state is
   missing or invalid, a manifest's run with no row at all included (its
   reason "no row": the grader died before its append). A run is
   `recoverable` when its manifest, its packet file with the manifest's
@@ -433,8 +441,15 @@ calling again resumes the wait.
   grade/live-findings.json, starts `grade` detached, and records the time
   the live report is shown. Prints {"started", "skipped_line": "➖ skipped —
   <why>"|"➖ none — no reviewer enrolled"|null, "enrolled": [reviewer],
-  "not_enrolled": [{"reviewer", "reason"}], "record_error"?,
-  "shown_at_error"?}; exit 0 when grade started, 1 when it did not. When
+  "not_enrolled": [{"reviewer", "reason"}], "reconciler": {"planned",
+  "actual", "substituted", "reason"?}, "record_error"?,
+  "shown_at_error"?}; exit 0 when grade started, 1 when it did not.
+  --reconciler-model names the model that produced the live verdicts
+  (--reconciler-unknown when no metadata names one, recorded as null);
+  `planned` is the protocol's eligibility.reconciler_model, the only one
+  `candidates` enrolls under. A different or unknown one is `substituted`:
+  the pair keeps its slot and is graded as usual, submit.json keeps the
+  record, and `audit` lists it. --reconciler-reason says why. When
   `grade` itself cannot be started, that is exit 1 too: the skip line names
   the error and each graded reviewer also gets a no-input row, so `appendix`
   returns at once. A source tagged with a reviewer `start` did not launch is
@@ -2427,6 +2442,10 @@ def cmd_audit(args: argparse.Namespace) -> int:
         now_s(),
         store.TERMINAL,
     )
+    try:
+        result.update(accounting.reconciler_flags(state_root() / "runs"))
+    except OSError as exc:
+        raise TrialError(f"run state: {exc}")
     emit(result)
     return code
 
@@ -2602,7 +2621,13 @@ def cmd_wait_diff(args: argparse.Namespace) -> int:
 def cmd_submit(args: argparse.Namespace) -> int:
     activate_run(args.run_id)
     return run_driver(
-        driver.submit, args.run_id, args.sources, args.findings, args.diff
+        driver.submit,
+        args.run_id,
+        args.sources,
+        args.findings,
+        args.diff,
+        None if args.reconciler_unknown else args.reconciler_model,
+        args.reconciler_reason,
     )
 
 
@@ -2757,6 +2782,10 @@ def build_parser() -> Parser:
     p.add_argument("--sources", required=True, type=Path)
     p.add_argument("--findings", required=True, type=Path)
     p.add_argument("--diff", type=Path, help="default: start's reviewer diff")
+    who = p.add_mutually_exclusive_group(required=True)
+    who.add_argument("--reconciler-model", help="the model that reconciled")
+    who.add_argument("--reconciler-unknown", action="store_true")
+    p.add_argument("--reconciler-reason", help="why it differs from the plan")
     p.set_defaults(func=cmd_submit)
 
     p = sub.add_parser("appendix", help="wait for grade and render the appendix")
