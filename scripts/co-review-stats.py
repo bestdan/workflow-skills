@@ -1323,11 +1323,23 @@ def trial_main(args: argparse.Namespace) -> int:
     errors: List[str] = []
     refused = False
     try:
-        cohorts = [(p, protocol_reviewers(p)) for p in protocols]
-        if args.reviewer and all(args.reviewer not in r for _, r in cohorts):
-            raise TrialInputError(f"{args.reviewer} is not enrolled in this trial")
+        # Read every cohort's reviewers first; a cohort other than the default
+        # whose protocol cannot be read is left out with its error, as one
+        # whose store cannot be read is below.
+        cohorts: List[Tuple[int, Path, List[str]]] = []
+        for i, p in enumerate(protocols):
+            try:
+                cohorts.append((i, p, protocol_reviewers(p)))
+            except TrialInputError as exc:
+                if i == 0:
+                    raise
+                errors.append(str(exc))
+        if args.reviewer and all(args.reviewer not in r for _, _, r in cohorts):
+            if not errors:
+                raise TrialInputError(f"{args.reviewer} is not enrolled in this trial")
+            cohorts = []  # it may be enrolled in a cohort that could not be read
         default_tv: Optional[str] = None
-        for i, (protocol, enrolled) in enumerate(cohorts):
+        for i, protocol, enrolled in cohorts:
             if args.reviewer and args.reviewer not in enrolled:
                 continue
             reviewers = [args.reviewer] if args.reviewer else enrolled
