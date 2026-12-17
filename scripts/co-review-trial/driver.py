@@ -119,10 +119,10 @@ def spawn_grade_process(
     python: str, script: Path, grade_dir: Path, *extra: str
 ) -> None:
     """The default Env.spawn_grade: start `grade --run-dir` and `extra` (the
-    active version's flag) in its own session and return at once. A small sh wrapper outlives this process and
-    records grade's stdout, stderr and exit status in grade_dir, the exit
-    status last and atomically, so `appendix` can tell a running grade from
-    one that exited."""
+    active version's flag) in its own session and return at once. A small
+    sh wrapper outlives this process and records grade's stdout, stderr and
+    exit status in grade_dir, the exit status last and atomically, so
+    `appendix` can tell a running grade from one that exited."""
     wrapper = (
         'py="$1" s="$2" d="$3"; shift 3; '
         '"$py" "$s" grade --run-dir "$d" "$@" > "$d/grade.out" 2> "$d/grade.err"; '

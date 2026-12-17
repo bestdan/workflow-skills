@@ -2540,7 +2540,8 @@ def check_grade_input(packet: Any) -> None:
 
 def driver_env() -> Any:
     """The driver's Env: this script, its sibling scripts and the active
-    version's protocol, whose flag every child of the driver inherits. Tests replace `run`, `now`, `sleep` and `spawn_grade`."""
+    version's protocol, whose flag every child of the driver inherits.
+    Tests replace `run`, `now`, `sleep` and `spawn_grade`."""
     script = Path(__file__).resolve()
     flags = tuple(version_args())
     return driver.Env(
