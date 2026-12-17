@@ -13,7 +13,6 @@
 | 2026-12-03 | [One Workstreams tab: the epic graph for every tracker](2026-12-03-unified-workstreams-view.md)                     |                                                           |
 | 2026-11-30 | [Epic blocking graph: initiatives as summaries, epics as a top-down DAG](2026-11-30-epic-blocking-graph.md)         | <https://github.com/bestdan/workflow-skills/issues/1587>  |
 | 2026-11-11 | [Give agent-guidance ownership of review criteria](2026-11-11-review-criteria-ownership.md)                         | <https://github.com/bestdan/workflow-skills/milestone/20> |
-| 2026-11-06 | [Re-promote a completed item's dependents as part of completing it](2026-11-06-promote-after-complete.md)           |                                                           |
 | 2026-11-03 | [One jail for the orchestrator on macOS and Linux: nono](2026-11-03-orchestrator-jail.md)                           | <https://github.com/bestdan/workflow-skills/issues/956>   |
 | 2026-10-30 | [The task dashboard as a data source an agent can query](2026-10-30-dashboard-as-agent-data-source.md)              | <https://github.com/bestdan/workflow-skills/issues/1281>  |
 | 2026-10-27 | [One Now ranker for every task-dashboard instance](2026-10-27-shared-now-ranker.md)                                 | <https://github.com/bestdan/workflow-skills/issues/1225>  |
