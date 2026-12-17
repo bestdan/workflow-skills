@@ -1490,7 +1490,9 @@ class AstraSubstitutionTests(SubmitCase):
             },
         )
         out = self.audit("--trial-version", ASTRA)
-        self.assertEqual(out["reconciler_substituted"], [])
+        self.assertEqual(
+            (out["reconciler_substituted"], out["unreadable_runs"]), ([], [])
+        )
 
 
 class AppendixTests(SubmitCase):
