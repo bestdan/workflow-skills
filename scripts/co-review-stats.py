@@ -149,7 +149,9 @@ pair:
                that host's own ledger. co-review-trial/sensitivity.py's
                docstring has the definitions.
   descriptive  shown with the estimates; it never changes a grade. Grader
-               noise, labelled harness difference plus noise: over the
+               noise, labelled harness difference plus noise (and model
+               difference too where the live reconciler is not the
+               grader's model, as in repo-access-astra-v1): over the
                gradings of the reviewer's enrolled pairs, how often the base
                run gave a finding the grade the live reconciler gave it, a
                finding being its sources and location. Findings citing an
@@ -170,6 +172,9 @@ pairs, and refuses (exit 1) for a reviewer while fewer than 50 pairs are
 enrolled or any of their children is non-terminal. Exit 2 when the store or a
 trial file cannot be read, or a ledger or a host file the descriptive
 section reads cannot be read once a replay is due: those are read only then.
+When that happens in a cohort other than the default, the other cohorts'
+sections still print unchanged and its error goes to stderr; the exit is
+still 2.
 --trial-dir, --store-dir (a local copy of the store,
 pairs/<trial_version>/<reviewer>.jsonl), --protocol (repeatable, one per
 cohort, the first the default), --rows-file, --record-dir and --runs-dir
@@ -1057,9 +1062,26 @@ def _reasons(counts: Any) -> str:
     return ", ".join(f"{why} {n}" for why, n in sorted(counts.items())) or "none"
 
 
-def render_descriptive(rec: Any, manifests: Dict[Any, Any], local: Any) -> List[str]:
+def noise_sources(proto: Dict[str, Any]) -> str:
+    """What live-versus-base disagreement measures, for the grader-noise
+    label: harness difference plus noise, and model difference too when the
+    live reconciler and the grader are different models."""
+    live = (proto.get("eligibility") or {}).get("reconciler_model")
+    grader = (proto.get("models") or {}).get("grader")
+    if live is not None and live != grader:
+        return "model difference plus harness difference plus noise"
+    return "harness difference plus noise"
+
+
+def render_descriptive(
+    rec: Any,
+    manifests: Dict[Any, Any],
+    local: Any,
+    sources: str = "harness difference plus noise",
+) -> List[str]:
     """Grader noise and the overlap of high findings for one reviewer
-    (co-review-trial/descriptive.py's docstring has the definitions)."""
+    (co-review-trial/descriptive.py's docstring has the definitions).
+    `sources` is noise_sources() of the cohort's protocol."""
     td = trial_descriptive
     inputs, missed = td.noise_inputs(rec, manifests, local)
     noise = td.grader_noise(inputs)
@@ -1067,7 +1089,7 @@ def render_descriptive(rec: Any, manifests: Dict[Any, Any], local: Any) -> List[
         "",
         f"descriptive ({rec.reviewer}): grader noise and high-finding overlap; "
         "neither changes a grade",
-        "  grader noise (harness difference plus noise): live grade versus "
+        f"  grader noise ({sources}): live grade versus "
         "base-run grade of the same finding (sources and location)",
         f"    gradings: {noise.gradings} covered on this host; not covered: "
         f"{_reasons(missed)}; base packet not the live input: "
@@ -1257,7 +1279,9 @@ def cohort_report(
                 )
                 lines += render_sensitivity(rec, run_rows.rows)
                 if local is not None:
-                    lines += render_descriptive(rec, manifests, local)
+                    lines += render_descriptive(
+                        rec, manifests, local, noise_sources(proto)
+                    )
         out.extend(lines)
     out += [
         "",
@@ -1289,8 +1313,14 @@ def cohort_runs_dir(args: argparse.Namespace, tv: str, default: bool) -> Path:
 
 
 def trial_main(args: argparse.Namespace) -> int:
+    """Print each cohort's section. A cohort other than the default that cannot
+    be read (its store unreachable, say) never costs the default's report:
+    the sections that could be read print exactly as they would without it,
+    its error goes to stderr, and the exit is still 2. The default cohort's
+    own error prints nothing, as before."""
     protocols = args.protocol or list(TRIAL_PROTOCOLS[args.trial])
     sections: List[List[str]] = []
+    errors: List[str] = []
     refused = False
     try:
         cohorts = [(p, protocol_reviewers(p)) for p in protocols]
@@ -1301,7 +1331,13 @@ def trial_main(args: argparse.Namespace) -> int:
             if args.reviewer and args.reviewer not in enrolled:
                 continue
             reviewers = [args.reviewer] if args.reviewer else enrolled
-            result = cohort_report(args, protocol, reviewers, enrolled, i == 0)
+            try:
+                result = cohort_report(args, protocol, reviewers, enrolled, i == 0)
+            except TrialInputError as exc:
+                if i == 0:
+                    raise
+                errors.append(str(exc))
+                continue
             if result is None:
                 continue
             tv, lines, waiting = result
@@ -1322,6 +1358,10 @@ def trial_main(args: argparse.Namespace) -> int:
         print(f"co-review-stats --trial: {exc}", file=sys.stderr)
         return 2
     print("\n\n".join("\n".join(lines) for lines in sections))
+    for error in errors:
+        print(f"co-review-stats --trial: {error}", file=sys.stderr)
+    if errors:
+        return 2
     return 1 if refused else 0
 
 
