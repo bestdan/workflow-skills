@@ -503,10 +503,11 @@ pins with a rule:
   [The snapshot](#the-snapshot) on this host. An update closes the gate.
   `gate` then starts the verifier for the new version in the background, at
   most once a day per version, and the gate reopens when it passes. Until
-  then the reviewer runs diff-only, as it does outside the trial. One
-  exception: the background run passes no `--allow-managed-hook`, so on a
-  host whose codex system layer forces hooks on and has system hooks, it
-  fails at setup and uses up that version's attempt for the day. There the
+  then the reviewer runs diff-only, as it does outside the trial. The
+  background run cannot reopen the gate on a host whose codex system layer
+  forces hooks on and has system hooks: it passes no
+  `--allow-managed-hook`, so it fails at setup and uses up that version's
+  attempt for the day. There the
   operator re-runs `co-review-trial-verify.py --reviewer codex
   --allow-managed-hook '<command>'` after each codex update. That one run
   repeats `--allow-managed-hook` for every system hook, and adds
