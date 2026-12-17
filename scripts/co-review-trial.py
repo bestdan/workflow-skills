@@ -6,14 +6,17 @@ Usage:
   co-review-trial.py eligible <reviewer> --repo OWNER/NAME
       --mode {interactive,unattended,post} --reconciler-model M --model M
       [--own-repo] [--selected] [--skipped] [--protocol PATH]
-  co-review-trial.py gate <reviewer>
+      [--trial-version V]
+  co-review-trial.py gate <reviewer> [--trial-version V]
   co-review-trial.py reserve --reviewer R --run-id ID --capture-digest SHA256
+      [--trial-version V]
   co-review-trial.py keygen [--trial-version V]
   co-review-trial.py check-key [--trial-version V]
   co-review-trial.py flush [--detach] [--trial-version V]
   co-review-trial.py store-check [--trial-version V]
   co-review-trial.py launch --pair FILE --capture ID --input FILE --run-dir DIR
-  co-review-trial.py grade --run-dir DIR
+      [--trial-version V]
+  co-review-trial.py grade --run-dir DIR [--trial-version V]
   co-review-trial.py permissions-check <reviewer> [--trial-version V]
   co-review-trial.py audit [--trial-version V]
   co-review-trial.py recover (--pair HOST/RUN_ID/REVIEWER | --all)
@@ -24,7 +27,7 @@ Usage:
       --reconciler-available {yes,no} [--reviewer NAME=MODEL]... [--root DIR]
   co-review-trial.py start --run-id ID --mode {pr,local} --reviewer-diff OUT
       [--input-part FILE]... (--head SHA --raw-diff F | --base SHA)
-      --config YML --root DIR --candidate R [--candidate R]
+      --config YML --root DIR --candidate R [--candidate R] [--trial-version V]
   co-review-trial.py wait-diff --run-id ID --reviewer R [--max-wait S]
   co-review-trial.py submit --run-id ID --sources FILE --findings FILE
       (--reconciler-model M | --reconciler-unknown) [--reconciler-reason R]
@@ -42,9 +45,9 @@ and exits 0, with no JSON line.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
 `eligible` does not evaluate the gate: the skill calls both.
 
-`gate`, `reserve`, `launch` and `grade` always read the default protocol.
-`check-key`, `flush`, `permissions-check`, `audit`, `recover` and `purge`
-read the protocol --trial-version names, the default's when it is absent,
+`eligible`, `gate`, `reserve`, `launch`, `grade`, `start`, `check-key`,
+`flush`, `permissions-check`, `audit`, `recover` and `purge` read the
+protocol --trial-version names, the default's when it is absent,
 and keep their state in that version's state root (State records, below);
 `keygen` reads no protocol but writes to that root. `store-check` checks
 every registered version unless --trial-version names one. A version that
@@ -396,6 +399,12 @@ calling again resumes the wait.
   either check is that reviewer's reason, never fatal. With
   --reconciler-available no, neither check runs and every selected
   reviewer's reason is "planned reconciler <M> unavailable".
+  It acts for the registered version whose eligibility.reconciler_model is
+  M (protocol_for_reconciler), else the default, whose `eligible` then
+  reports reconciler-model-mismatch. Both checks run for that version, and
+  the line adds its "trial_version", which `start` takes as --trial-version.
+  A registry error (a malformed protocol file, or two versions claiming M)
+  exits 2 for the whole command, before any reviewer is checked.
 - `start` captures once (co-review-snapshot.py `capture`), writes OUT from
   the capture (`diff --json`, written beside OUT and renamed into place),
   then for each --candidate: `reserve`, the input (review_prompt.md, each
@@ -482,7 +491,9 @@ file with a registered version is an error, and so is a version that is not
 a safe path segment or that names one of T's own entries.
 protocol_for_reconciler() finds the version whose
 eligibility.reconciler_model is a given model, and two versions claiming
-one model is an error.
+one model is an error. repo-access-astra-v1 is v2 for reviews gpt-6.3-astra
+reconciles, a cohort of its own; it stays unfrozen, keyless and
+without a store remote until the owner freezes it.
 
 ## State records
 
@@ -1399,7 +1410,7 @@ def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
 def cmd_eligible(args: argparse.Namespace) -> int:
     if not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
         raise TrialError("--repo must be OWNER/NAME")
-    proto = load_protocol(args.protocol)
+    proto = active_protocol() if args.protocol is None else load_protocol(args.protocol)
     reasons = eligibility_reasons(args, proto)
     emit(
         {
@@ -2530,9 +2541,11 @@ def check_grade_input(packet: Any) -> None:
 
 
 def driver_env() -> Any:
-    """The driver's Env: this script, its sibling scripts and the default
-    protocol. Tests replace `run`, `now`, `sleep` and `spawn_grade`."""
+    """The driver's Env: this script, its sibling scripts and the active
+    version's protocol, whose flag every child of the driver inherits.
+    Tests replace `run`, `now`, `sleep` and `spawn_grade`."""
     script = Path(__file__).resolve()
+    flags = tuple(version_args())
     return driver.Env(
         trial=script,
         snapshot=script.parent / "co-review-snapshot.py",
@@ -2547,8 +2560,11 @@ def driver_env() -> Any:
         is_segment=store.is_segment,
         check_grade_input=check_grade_input,
         append_rows=grade.append_rows,
-        spawn_grade=lambda d: driver.spawn_grade_process(sys.executable, script, d),
+        spawn_grade=lambda d: driver.spawn_grade_process(
+            sys.executable, script, d, *flags
+        ),
         abandon=abandon_pair,
+        version_args=flags,
     )
 
 
@@ -2585,6 +2601,9 @@ def parse_models(pairs: List[str]) -> Dict[str, str]:
 def cmd_candidates(args: argparse.Namespace) -> int:
     if args.repo is not None and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
         raise TrialError("--repo must be OWNER/NAME")
+    # The planned reconciler picks the cohort; an unclaimed model stays on
+    # the default, where `eligible` reports reconciler-model-mismatch.
+    activate(protocol_for_reconciler(args.reconciler_model))
     return run_driver(
         driver.candidates,
         args.mode,
@@ -2656,7 +2675,9 @@ def build_parser() -> Parser:
         "eligible", help="is this review eligible to enroll this reviewer"
     )
     p.add_argument("reviewer")
-    p.add_argument("--protocol", type=Path, default=DEFAULT_PROTOCOL)
+    p.add_argument(
+        "--protocol", type=Path, help="default: the active version's protocol"
+    )
     p.add_argument("--repo", required=True, help="OWNER/NAME")
     p.add_argument("--mode", required=True, choices=MODES)
     p.add_argument("--reconciler-model", required=True)
@@ -2666,18 +2687,21 @@ def build_parser() -> Parser:
     p.add_argument(
         "--skipped", action="store_true", help="skip known before enrollment"
     )
+    add_trial_version(p)
     p.set_defaults(func=cmd_eligible)
 
     p = sub.add_parser(
         "gate", help="are all of this reviewer's pre-enrollment gates present"
     )
     p.add_argument("reviewer")
+    add_trial_version(p)
     p.set_defaults(func=cmd_gate)
 
     p = sub.add_parser("reserve", help="reserve a pair in the reservation store")
     p.add_argument("--reviewer", required=True)
     p.add_argument("--run-id", required=True)
     p.add_argument("--capture-digest", required=True)
+    add_trial_version(p)
     p.set_defaults(func=cmd_reserve)
 
     p = sub.add_parser("flush", help="send queued child updates to the store")
@@ -2698,6 +2722,7 @@ def build_parser() -> Parser:
         "--input", required=True, type=Path, help="the assembled review input"
     )
     p.add_argument("--run-dir", required=True, type=Path)
+    add_trial_version(p)
     p.set_defaults(func=cmd_launch)
 
     p = sub.add_parser(
@@ -2709,6 +2734,7 @@ def build_parser() -> Parser:
 
     p = sub.add_parser("grade", help="grade an enrolled review's packets")
     p.add_argument("--run-dir", required=True, type=Path, help="holds grade.json")
+    add_trial_version(p)
     p.set_defaults(func=cmd_grade)
 
     p = sub.add_parser("audit", help="list unfinished children and grades")
@@ -2769,6 +2795,7 @@ def build_parser() -> Parser:
     p.add_argument("--config", required=True, type=Path)
     p.add_argument("--root", required=True, type=Path)
     p.add_argument("--candidate", action="append", default=[])
+    add_trial_version(p)
     p.set_defaults(func=cmd_start)
 
     p = sub.add_parser("wait-diff", help="wait for diff.done and classify it")

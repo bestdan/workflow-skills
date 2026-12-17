@@ -1342,9 +1342,16 @@ class StoreCheckTests(TrialCase):
     def setUp(self):
         super().setUp()
         self.remote = str(self.tmp / "store.git")
-        patch = mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path)
-        patch.start()
-        self.addCleanup(patch.stop)
+        # An empty protocol dir: the shipped siblings would add their own
+        # lines, and this class checks the default's line alone.
+        siblings = self.tmp / "no-siblings"
+        siblings.mkdir()
+        for patch in (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path),
+            mock.patch.object(trial, "PROTOCOL_DIR", siblings),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
         os.environ.pop("CO_REVIEW_LEDGER_REMOTE", None)
         subprocess.run(
             ["git", "init", "-q", "--bare", self.remote],

@@ -1604,6 +1604,27 @@ class SpawnGradeTests(unittest.TestCase):
             self.assertEqual((grade_dir / "grade.exit").read_text().strip(), "2")
             self.assertEqual(driver._grade_failure(grade_dir), "grade.json: not found")
 
+    def test_wrapper_passes_the_version_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake = tmp_path / "fake-trial.py"
+            fake.write_text(
+                "import json, sys\n"
+                "assert sys.argv[1:3] == ['grade', '--run-dir'], sys.argv\n"
+                "assert sys.argv[4:] == ['--trial-version', 'v x'], sys.argv\n"
+                "print(json.dumps({}))\n"
+            )
+            grade_dir = tmp_path / "grade dir"
+            grade_dir.mkdir()
+            driver.spawn_grade_process(
+                sys.executable, fake, grade_dir, "--trial-version", "v x"
+            )
+            deadline = time.monotonic() + 20
+            while not (grade_dir / "grade.exit").exists():
+                self.assertLess(time.monotonic(), deadline, "wrapper never exited")
+                time.sleep(0.05)
+            self.assertEqual((grade_dir / "grade.exit").read_text().strip(), "0")
+
 
 class CliTests(unittest.TestCase):
     def test_usage_documents_every_driver_subcommand(self):
