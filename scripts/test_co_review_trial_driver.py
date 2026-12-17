@@ -55,7 +55,7 @@ def proc(code=0, out=None, err=""):
     return driver.Proc(code, stdout, err)
 
 
-def pair_line(reviewer, outcome="reserved"):
+def pair_line(reviewer, outcome="reserved", repo="reserved"):
     pk = {"trial_version": VERSION, "host": HOST, "run_id": RUN, "reviewer": reviewer}
     return {
         "outcome": outcome,
@@ -63,8 +63,8 @@ def pair_line(reviewer, outcome="reserved"):
             "pair_key": pk,
             "slot_order": ["diff", "repo"],
             "children": {
-                "diff": {"deadline": "2027-01-01T00:00:00Z"},
-                "repo": {"deadline": "2027-01-01T00:00:00Z"},
+                "diff": {"deadline": "2027-01-01T00:00:00Z", "disposition": "reserved"},
+                "repo": {"deadline": "2027-01-01T00:00:00Z", "disposition": repo},
             },
             "position": 1,
         },
@@ -157,6 +157,7 @@ class DriverCase(unittest.TestCase):
             self.addCleanup(patch.stop)
         self.fx = Fakes()
         self.spawned = []
+        self.abandoned = []
         self.checkout = self.tmp / "checkout"
         self.checkout.mkdir()
         self.out = self.tmp / "reviewer.diff"
@@ -190,6 +191,9 @@ class DriverCase(unittest.TestCase):
             now=self.fx.now,
             sleep=self.fx.sleep,
             spawn_grade=self.spawned.append,
+            abandon=lambda pk, stage, reason: self.abandoned.append(
+                (pk, stage, reason)
+            ),
         )
 
     def main(self, *argv):
@@ -612,20 +616,24 @@ class StartTests(DriverCase):
         self.assertEqual((r["stage"], r["reserved"]), ("reserve", True))
         self.assertNotIn("launch:codex", self.fx.keys())
 
-    def test_every_launch_failure_leaves_the_pair_for_audit(self):
+    def test_a_refused_launch_is_abandoned_and_a_possibly_detached_one_is_not(self):
         cases = [
             (
                 proc(2, {"error": "input does not open with review_prompt.md"}),
                 "launch error: input does not open with review_prompt.md",
+                True,
             ),
-            (proc(1, "", "Killed"), "launch failed: Killed"),
-            (proc(0, {"detached": True}), "launch failed: exit 0"),
+            (proc(1, "", "Killed"), "launch failed: Killed", True),
+            # Exit 0 may have detached, and a timeout may have detached after
+            # the kill: either launcher can still record its children.
+            (proc(0, {"detached": True}), "launch failed: exit 0", None),
             (
                 proc(124, "", "timed out after 120.0s"),
                 "launch failed: timed out after 120.0s",
+                None,
             ),
         ]
-        for response, reason in cases:
+        for response, reason, abandoned in cases:
             with self.subTest(reason=reason):
                 self.setUp()
                 self.ok_capture()
@@ -638,18 +646,96 @@ class StartTests(DriverCase):
                     (r["status"], r["stage"], r["reason"], r["reserved"]),
                     ("fallback", "launch", reason, True),
                 )
-                # Nothing is marked failed: no other child runs.
+                self.assertEqual(r.get("abandoned"), abandoned)
+                pk = pair_line("codex")["pair"]["pair_key"]
+                want = [(pk, "launch", reason)] if abandoned else []
+                self.assertEqual(self.abandoned, want)
+                saved = json.loads((self.tdir / "start.json").read_text())
+                self.assertEqual(saved["reviewers"][0].get("abandoned"), abandoned)
+                # No other child process runs.
                 self.assertEqual(self.fx.keys()[-1], "launch:codex")
 
-    def test_input_failure_after_reserve(self):
+    def test_a_launch_that_wrote_launch_json_is_never_abandoned(self):
+        self.ok_capture()
+        self.ok_reserve("codex")
+
+        def launch(argv):
+            d = Path(argv[argv.index("--run-dir") + 1])
+            d.mkdir(parents=True)
+            (d / "launch.json").write_text("{}")
+            return proc(1, "", "crashed after starting")
+
+        self.fx.handlers["launch:codex"] = launch
+        code, out = self.start("codex")
+        self.assertEqual(code, 1)
+        self.assertNotIn("abandoned", out["reviewers"][0])
+        self.assertEqual(self.abandoned, [])
+
+    def test_a_failed_abandon_is_noted_and_never_fatal(self):
+        def fail(pk, stage, reason):
+            raise RuntimeError("outbox unwritable")
+
+        def failing_env():
+            return dataclasses.replace(self.make_env(), abandon=fail)
+
+        self.ok_capture()
+        self.ok_reserve("codex")
+        self.ok_reserve("agy")
+        self.ok_launch("agy")
+        self.fx.handlers["launch:codex"] = proc(2, {"error": "refused"})
+        with mock.patch.object(trial, "make_env", failing_env):
+            code, out = self.start("codex", "agy")
+        self.assertEqual(code, 0)
+        by = {r["reviewer"]: r for r in out["reviewers"]}
+        self.assertIs(by["codex"]["abandoned"], False)
+        self.assertEqual(
+            by["codex"]["reason"],
+            "launch error: refused; not recorded abandoned: outbox unwritable",
+        )
+        self.assertEqual(by["agy"]["status"], "enrolled")
+
+    def test_a_refused_launch_of_a_pair_that_moved_on_is_not_abandoned(self):
+        # A retried reservation can return a pair an earlier launch already
+        # took past `reserved`; that launch owns its outcome.
+        self.ok_capture()
+        self.fx.handlers["reserve:codex"] = proc(
+            0, pair_line("codex", "existing", repo="launched")
+        )
+        self.fx.handlers["launch:codex"] = proc(2, {"error": "refused"})
+        code, out = self.start("codex")
+        self.assertEqual(code, 1)
+        r = out["reviewers"][0]
+        self.assertIs(r["abandoned"], False)
+        self.assertEqual(
+            r["reason"],
+            "launch error: refused; not recorded abandoned: repo not reserved",
+        )
+        self.assertEqual(self.abandoned, [])
+
+    def test_input_failure_after_reserve_is_abandoned(self):
         self.ok_capture()
         self.ok_reserve("codex")
         self.part.unlink()
         code, out = self.start("codex")
         self.assertEqual(code, 1)
         r = out["reviewers"][0]
-        self.assertEqual((r["stage"], r["reserved"]), ("input", True))
+        self.assertEqual(
+            (r["stage"], r["reserved"], r["abandoned"]), ("input", True, True)
+        )
         self.assertNotIn("launch:codex", self.fx.keys())
+        self.assertEqual([a[1] for a in self.abandoned], ["input"])
+
+    def test_a_fallback_before_reservation_spends_no_slot(self):
+        # A refused reserve and a capture failure both happen before any
+        # slot exists: the reviewer dispatches on its own route, unrecorded.
+        self.ok_capture()
+        self.fx.handlers["reserve:codex"] = proc(3, {"outcome": "unreachable"})
+        code, out = self.start("codex")
+        self.assertEqual(code, 1)
+        r = out["reviewers"][0]
+        self.assertEqual((r["status"], r["reserved"]), ("fallback", False))
+        self.assertNotIn("abandoned", r)
+        self.assertEqual(self.abandoned, [])
 
     def test_a_run_starts_once(self):
         self.enroll("codex")

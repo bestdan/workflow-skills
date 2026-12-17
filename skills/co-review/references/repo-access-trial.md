@@ -18,14 +18,20 @@ input opens, and `appendix` about 35 minutes after grading starts.
 - **No trial identity reaches the live reconciler**: never the word trial, an
   arm, a timing, a pair key or a path.
 - **No step reads `$HOME/.claude/co-review/`**, the ledger firewall.
-- **Only CLI-routed reviewers enroll.** A reviewer on a host-managed route
-  dispatches through [`routes.md`](routes.md) and is never a candidate.
-- **A reviewer that is not enrolled is dispatched the ordinary way.** Never
-  mark a pair failed and never run `grade` yourself: the driver owns both.
+- **The route does not decide enrollment.** A selected codex or agy is a
+  candidate on any route, T3 included: `gate` stays closed unless this
+  host's CLI is installed at its verified version. An enrolled reviewer runs
+  both arms through the local launcher and is never dispatched again on its
+  route.
+- **A reviewer that is not enrolled is dispatched the ordinary way, on its
+  own route** ([`routes.md`](routes.md) for a host-managed one). Never mark a
+  pair failed and never run `grade` yourself: the driver owns both.
 
 ## Step 5: `start`, then `wait-diff`
 
-After the pre-flight gates and `coreview-dispatch.py input`, run `start`:
+After the pre-flight gates and `coreview-dispatch.py input`, run `start`.
+A candidate on a host-managed route runs its CLI pre-flight gate too, as on
+the CLI route; one that fails it dispatches on its route. Then:
 one `--candidate` per candidate whose gate passed, `input`'s
 `reviewer_diff` as `<REVIEWER-DIFF>`, its `--config`, `--root` and, in PR
 mode, its `raw` as `<RAW>`, and one `--input-part` per
@@ -48,6 +54,14 @@ When no candidate passed its pre-flight gate, skip `start`.
   `input`. Take `omitted` from `start`'s `reviewer_diff.report`.
 - Each `reviewers[]` entry: `enrolled` → no ordinary dispatch; `fallback`
   (every candidate, on exit 2) → dispatch it ordinarily, noting `reason`.
+  A fallback with `reserved: false` consumed no slot. One with `reserved:
+  true` did: when its input or launch was refused and both children were
+  still `reserved`, `start` recorded the pair `abandoned` (`abandoned: true`)
+  and `audit` lists it under `aborted`.
+- When the host refuses the `start` call itself, nothing is reserved:
+  dispatch every candidate ordinarily. In a Codex session, the
+  [`permissions.md`](permissions.md#repo-access-trial-in-codex) rule takes
+  it out of Auto-review.
 
 Start every ordinary dispatch, then wait on each enrolled reviewer:
 

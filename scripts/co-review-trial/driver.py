@@ -23,8 +23,8 @@ Under T/runs/<run_id>/ (T is co-review-trial.py's state root), 0700:
     start.json          {"run_id", "mode", "capture": {"capture_id",
                         "digest"}|null, "reviewer_diff": <path>, "reviewers":
                         [{"reviewer", "status": "enrolled"|"fallback",
-                        "stage"?, "reason"?, "reserved", "pair_key"?,
-                        "run_dir"?}]}
+                        "stage"?, "reason"?, "reserved", "abandoned"?,
+                        "pair_key"?, "run_dir"?}]}
     <reviewer>.pair.json  reserve's output line, launch's --pair
     <reviewer>.time     the opening stamp, then the closing one wait-diff adds
     <reviewer>.input    the assembled review input, launch's --input
@@ -68,6 +68,10 @@ RESERVE_TIMEOUT_S = 300.0
 LAUNCH_TIMEOUT_S = 120.0
 QUICK_TIMEOUT_S = 120.0
 CHILD_DISPOSITIONS = ("ran", "failed", "timed-out", "abandoned")
+# A pair's two children, as store.CHILDREN names them.
+PAIR_CHILDREN = ("diff", "repo")
+# run_process's exit code for a child it killed at its timeout.
+TIMED_OUT = 124
 NONE_ENROLLED = "➖ none — no reviewer enrolled"
 HEADING = "## Repo-access appendix"
 LABEL_PLACEHOLDER = "<label>"
@@ -103,7 +107,7 @@ def run_process(argv: List[str], timeout: Optional[float]) -> Proc:
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        return Proc(124, "", f"timed out after {timeout}s")
+        return Proc(TIMED_OUT, "", f"timed out after {timeout}s")
     except OSError as exc:
         return Proc(127, "", str(exc))
     return Proc(proc.returncode, proc.stdout, proc.stderr)
@@ -150,6 +154,9 @@ class Env:
     now: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     spawn_grade: Optional[Callable[[Path], None]] = None
+    # Queues both children of a reserved pair `abandoned`, with the stage and
+    # reason, and starts the outbox flush; raises on failure.
+    abandon: Optional[Callable[[Dict[str, Any], str, str], None]] = None
     python: str = sys.executable
 
     def trial_argv(self, *args: str) -> List[str]:
@@ -527,10 +534,11 @@ def _start_one(
     if res.code != 0:
         e.update(stage="reserve", reason=_reserve_reason(res))
         return
-    pair = line.get("pair")
-    pk = pair.get("pair_key") if isinstance(pair, dict) else None
-    # From here the slot is consumed: every later failure leaves the pair
-    # non-terminal for the owner's `audit`, and nothing marks it failed.
+    raw_pair = line.get("pair")
+    pair: Dict[str, Any] = raw_pair if isinstance(raw_pair, dict) else {}
+    pk = pair.get("pair_key")
+    # From here the slot is consumed, whatever happens next (the design: "an
+    # aborted pair consumes its slot").
     e["reserved"] = True
     if not isinstance(pk, dict):
         e.update(stage="reserve", reason="reserve printed no pair")
@@ -538,6 +546,7 @@ def _start_one(
     e["pair_key"] = pk
     stamps = tdir / f"{reviewer}.time"
     input_file = tdir / f"{reviewer}.input"
+    child_dir = tdir / reviewer
     try:
         write_atomic(pair_file, (json.dumps(line) + "\n").encode())
         write_atomic(stamps, f"{int(env.now())}\n".encode())
@@ -549,8 +558,8 @@ def _start_one(
         write_atomic(input_file, data)
     except OSError as exc:
         e.update(stage="input", reason=f"input: {exc}")
+        _abandon(env, e, pair, child_dir)
         return
-    child_dir = tdir / reviewer
     lau = env.run(
         env.trial_argv(
             "launch",
@@ -570,10 +579,51 @@ def _start_one(
     ):
         what = "error" if lau.code == 2 else "failed"
         e.update(stage="launch", reason=f"launch {what}: {error_of(lau)}")
+        # A launch that exited 0 without its run dir may have detached, and
+        # one that timed out may have detached after the kill: either can
+        # still record its children, so only a refused launch is abandoned.
+        if lau.code not in (0, TIMED_OUT):
+            _abandon(env, e, pair, child_dir)
         return
     e.update(status="enrolled", run_dir=str(child_dir))
     e.pop("stage", None)
     e.pop("reason", None)
+
+
+def _abandon(
+    env: Env, e: Dict[str, Any], pair: Dict[str, Any], child_dir: Path
+) -> None:
+    """Record a reserved pair that never launched as `abandoned` (both
+    children), so the store holds its outcome and `audit` lists it under
+    `aborted`. A run dir with launch.json means a launcher started and owns
+    the children's dispositions, so it is left alone. So is a pair whose
+    children reserve did not report as all still `reserved`: a retried
+    reservation (`existing`) can return a pair an earlier launch already
+    moved on, and its outcome is that launch's to record."""
+    if (child_dir / "launch.json").exists():
+        return
+    children = pair.get("children")
+    moved = [
+        c
+        for c in PAIR_CHILDREN
+        if not isinstance(children, dict)
+        or not isinstance(children.get(c), dict)
+        or children[c].get("disposition") != "reserved"
+    ]
+    if moved:
+        e["abandoned"] = False
+        e["reason"] += f"; not recorded abandoned: {', '.join(moved)} not reserved"
+        return
+    if env.abandon is None:
+        e["abandoned"] = False
+        return
+    try:
+        env.abandon(pair["pair_key"], e["stage"], e["reason"])
+    except Exception as exc:  # a store problem never fails the review
+        e["abandoned"] = False
+        e["reason"] += f"; not recorded abandoned: {exc}"
+        return
+    e["abandoned"] = True
 
 
 # --- wait-diff -------------------------------------------------------------------
