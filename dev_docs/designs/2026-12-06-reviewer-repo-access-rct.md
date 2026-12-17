@@ -534,8 +534,9 @@ separate cohort under a sibling protocol built on v2
 ([issue #2055](https://github.com/bestdan/workflow-skills/issues/2055)).
 
 **Why it is separate.** The ledger table under [Why](#why) motivated the
-split. Codex findings graded by a gpt-astra reconciler were 0% wrong
-(n = 19), against 23% under Opus (n = 732). Zero of 19 is a small sample:
+split. Codex findings graded by a gpt-6-astra reconciler (the Why table's
+row; this cohort pins the later `gpt-6.3-astra`) were 0% wrong (n = 19),
+against 23% under Opus (n = 732). Zero of 19 is a small sample:
 its 95% upper bound is about 17.6%, which is still below 23%. That figure
 measures a gpt-astra reconciler grading its own model family, which the trial
 never does, because Opus grading reconcilers grade both cohorts. What differs
