@@ -1153,14 +1153,20 @@ def protocol_reviewers(protocol: Path) -> List[str]:
 
 
 def cohort_report(
-    args: argparse.Namespace, protocol: Path, reviewers: List[str], default: bool
+    args: argparse.Namespace,
+    protocol: Path,
+    reviewers: List[str],
+    enrolled: List[str],
+    default: bool,
 ) -> Optional[Tuple[str, List[str], bool]]:
     """(trial_version, report lines, whether its safety look refused) for one
     cohort, or None for a cohort other than the default that has enrolled no
     pair: it has not started, and leaving it out keeps the default's report
     as it was. Such a cohort has no store until its protocol names a remote.
     A cohort other than the default keeps its state under T/<trial_version>,
-    as co-review-trial.py's version_root does."""
+    as co-review-trial.py's version_root does. `reviewers` are the ones
+    reported; whether such a cohort has started is read from every reviewer
+    it `enrolled`, so --reviewer never hides a cohort another has started."""
     state_root = Path(trial_records.STATE_ROOT)
     if not default:
         try:
@@ -1177,7 +1183,11 @@ def cohort_report(
     try:
         trial_dir = args.trial_dir or trial_records.TRIAL_DIR
         proto, records, files, store_pairs, usage = load_trial(
-            protocol, trial_dir, args.store_dir, reviewers, state_root
+            protocol,
+            trial_dir,
+            args.store_dir,
+            reviewers if default else enrolled,
+            state_root,
         )
         if not default and not any(store_pairs.values()):
             return None
@@ -1291,7 +1301,7 @@ def trial_main(args: argparse.Namespace) -> int:
             if args.reviewer and args.reviewer not in enrolled:
                 continue
             reviewers = [args.reviewer] if args.reviewer else enrolled
-            result = cohort_report(args, protocol, reviewers, i == 0)
+            result = cohort_report(args, protocol, reviewers, enrolled, i == 0)
             if result is None:
                 continue
             tv, lines, waiting = result

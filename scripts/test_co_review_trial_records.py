@@ -1249,7 +1249,7 @@ class CohortTests(Case):
         return code, out.getvalue(), err.getvalue()
 
     def add_astra(self) -> None:
-        """An astra cohort of its own: two codex pairs, graded on another
+        """An astra cohort of its own: two pairs per reviewer, graded on another
         host, written beside v2's records as that cohort's store file and
         that host's trial file. Built as a v2 fixture, then relabelled."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -1324,13 +1324,26 @@ class CohortTests(Case):
         self.assertIn(f"repo-access trial ({ASTRA}): agy", out)
         self.assertNotIn("codex", out)
 
+    def test_reviewer_filter_keeps_a_cohort_another_reviewer_started(self):
+        two_reviewer_grading(self.fx)
+        self.fx.write()
+        self.add_astra()
+        (self.fx.store / "pairs" / ASTRA / "codex.jsonl").unlink()  # agy only
+        v2, astra = self.protocols({"codex": 5, "agy": 5})
+        code, out, err = self.stats([v2, astra], "--reviewer", "codex")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"repo-access trial ({ASTRA}): codex", out)
+        astra_section = out[out.index(f"cohort {ASTRA}") :]
+        self.assertIn("enrolled 0 of 5 pairs", astra_section)
+        self.assertNotIn("agy", out)
+
     def test_astra_without_a_store_remote_is_not_read(self):
         # The shipped astra protocol names no remote yet: with no local store
         # to stand in, it is left out rather than failing the v2 report.
         astra = TRIAL / "repo-access-astra-v1.json"
         self.assertIsNone(json.loads(astra.read_text())["reservation_store"]["remote"])
         args = stats.argparse.Namespace(store_dir=None)
-        self.assertIsNone(stats.cohort_report(args, astra, ["codex"], False))
+        self.assertIsNone(stats.cohort_report(args, astra, ["codex"], ["codex"], False))
 
 
 if __name__ == "__main__":
