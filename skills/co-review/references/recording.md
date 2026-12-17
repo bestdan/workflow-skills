@@ -249,7 +249,9 @@ whether its path can run now. A `co-review-reconciler` subagent inherits this
 session's model and is always available. A child on another model or harness
 is available only when the host confirms it can dispatch that model now, such
 as a provider listed by the host's capability check. When you cannot confirm
-it, plan it as unavailable. Save the plan:
+it, plan it as unavailable. If no run is initialized yet (the `--local`
+flow), `mint` and `init` it first per
+[Save the run decisions](#save-the-run-decisions). Save the plan:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" reconciler-plan --run-id <id> --model <planned model> --available|--unavailable
