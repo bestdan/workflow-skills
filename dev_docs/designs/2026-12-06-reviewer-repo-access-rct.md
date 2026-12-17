@@ -525,6 +525,50 @@ v1. v1's cohorts are closed and not analysed. v2 counts its own pairs toward
 the same targets, and keeps v1's launch-slot key, which is released after
 v2's cohorts close.
 
+## Codex-reconciled cohort
+
+v2 enrolls only reviews whose live reconciler is `claude-opus-5-5`. A review
+run from a Codex-driven session is reconciled by `gpt-6.3-astra`, so it
+cannot enroll in v2. These reviews form a separate cohort under a sibling
+protocol built on v2
+([#2055](https://github.com/bestdan/workflow-skills/issues/2055)).
+
+**Why it is separate.** The ledger table under [Why](#why) shows the
+self-preference effect this cohort guards against. Codex findings graded by a
+gpt-astra reconciler were 0% wrong (n = 19), against 23% under Opus
+(n = 732). In these sessions the main review and the live reconciler share
+codex's model family, and the main review sits in every grading packet. So
+the population differs from v2's in a way known to move grades. Pooling the
+two would mix that difference into the arm comparison.
+
+**Protocol.** The cohort runs under `repo-access-astra-v1`, which is v2 with
+`eligibility.reconciler_model` set to `gpt-6.3-astra`. It has its own
+`trial_version`, its own pair targets, its own launch-slot key and key
+commitment, and its own reservation store. `candidates` selects the protocol
+by the planned live reconciler model
+([#2076](https://github.com/bestdan/workflow-skills/issues/2076)). Every
+other frozen input is v2's, including the grader: trial grades in both cohorts
+come from `claude-opus-5-5` grading reconcilers (`models.grader`), never from
+the live reconciler. The protocol is frozen and keyed in a separate,
+owner-run step, and the cohort enrolls nothing until then.
+
+**Analysis and decision.** Each cohort is analysed separately, with its own
+safety look, intervals and adoption decision under
+[Decision and freeze](#decision-and-freeze). Results are never pooled across
+the two versions. A decision in one cohort says nothing about the other:
+repo access adopted for codex under v2 does not carry to Codex-reconciled
+reviews, and the reverse holds too.
+
+**Live-reconciler substitution.** The live reconciler can fall back to
+another agent type, or change model, after a pair is reserved
+([#2054](https://github.com/bestdan/workflow-skills/issues/2054)). Such a
+pair still consumes its slot, as an aborted pair does. It **stays in the
+primary analysis**: trial grades come only from the pinned grading
+reconcilers, so the swap changes no graded outcome. The pair's record keeps
+the actual reconciler and the reason, and `audit` flags it. There is no
+exclusion rule. The same rule applies in v2 and in this cohort (owner
+decision, 2026-12-16).
+
 ## After the trial
 
 Report which repos, modes, model pins, CLI versions and grader each result covers. Retain
