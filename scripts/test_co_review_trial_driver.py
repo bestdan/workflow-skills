@@ -35,6 +35,8 @@ driver = trial.driver
 accounting = trial.accounting
 
 VERSION = "repo-access-v2"
+ASTRA = "repo-access-astra-v1"
+ASTRA_RECONCILER = "gpt-6.3-astra"
 HOST = "testhost"
 OPUS = "claude-opus-5-5"
 RUN = "run-1"
@@ -56,8 +58,8 @@ def proc(code=0, out=None, err=""):
     return driver.Proc(code, stdout, err)
 
 
-def pair_line(reviewer, outcome="reserved", repo="reserved"):
-    pk = {"trial_version": VERSION, "host": HOST, "run_id": RUN, "reviewer": reviewer}
+def pair_line(reviewer, outcome="reserved", repo="reserved", version=VERSION):
+    pk = {"trial_version": version, "host": HOST, "run_id": RUN, "reviewer": reviewer}
     return {
         "outcome": outcome,
         "pair": {
@@ -131,6 +133,9 @@ class Fakes:
 
 
 class DriverCase(unittest.TestCase):
+    # The cohort `start` enrolls in; a subclass names another to run there.
+    trial_version = VERSION
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -207,7 +212,12 @@ class DriverCase(unittest.TestCase):
 
     @property
     def tdir(self):
-        return self.state / "runs" / RUN
+        root = (
+            self.state
+            if self.trial_version == VERSION
+            else self.state / self.trial_version
+        )
+        return root / "runs" / RUN
 
     # -- fixtures for the start path
 
@@ -223,7 +233,9 @@ class DriverCase(unittest.TestCase):
         self.fx.handlers["snapshot:diff"] = diff
 
     def ok_reserve(self, reviewer):
-        self.fx.handlers[f"reserve:{reviewer}"] = proc(0, pair_line(reviewer))
+        self.fx.handlers[f"reserve:{reviewer}"] = proc(
+            0, pair_line(reviewer, version=self.trial_version)
+        )
 
     def ok_launch(self, reviewer):
         def launch(argv):
@@ -233,7 +245,9 @@ class DriverCase(unittest.TestCase):
                 json.dumps(
                     {
                         "status": "running",
-                        "pair_key": pair_line(reviewer)["pair"]["pair_key"],
+                        "pair_key": pair_line(reviewer, version=self.trial_version)[
+                            "pair"
+                        ]["pair_key"],
                     }
                 )
             )
@@ -263,6 +277,8 @@ class DriverCase(unittest.TestCase):
         ]
         for c in candidates:
             argv += ["--candidate", c]
+        if self.trial_version != VERSION:
+            argv += ["--trial-version", self.trial_version]
         return self.main(*argv, *extra)
 
     def enroll(self, *reviewers):
@@ -1407,6 +1423,74 @@ class SubmitTests(SubmitCase):
 
 
 # --- appendix -----------------------------------------------------------------------
+
+
+class AstraSubstitutionTests(SubmitCase):
+    """A reconciler change after reservation in the astra cohort (#2078).
+    `submit` finds the run under the astra root, so the change is measured
+    against astra's planned reconciler, not v2's Opus."""
+
+    trial_version = ASTRA
+
+    def submit_as(self, *reconciler):
+        self.enroll("codex")
+        self.ran("codex")
+        sources = [
+            {"label": "Reviewer A", "findings": "mine"},
+            {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
+        ]
+        code, out = self.submit(sources, reconciler=reconciler)
+        self.assertEqual(code, 0, out)
+        # The change never drops the pair: it keeps its slot and is graded.
+        self.assertEqual(out["enrolled"], ["codex"])
+        self.assertEqual(len(self.spawned), 1)
+        state = json.loads((self.tdir / "submit.json").read_text())
+        self.assertEqual(state["reconciler"], out["reconciler"])
+        return out["reconciler"]
+
+    def audit(self, *argv):
+        # The store is a live fetch; an empty one leaves only the run flags.
+        def no_pairs(proto):
+            return {r: [] for r in proto["reviewers"]}
+
+        with mock.patch.object(trial, "store_pairs", no_pairs):
+            _, out = self.main("audit", *argv)
+        return out
+
+    def test_a_change_to_opus_is_recorded_and_flagged(self):
+        rec = self.submit_as(
+            "--reconciler-model", OPUS, "--reconciler-reason", "astra unavailable"
+        )
+        self.assertEqual(
+            rec,
+            {
+                "planned": ASTRA_RECONCILER,
+                "actual": OPUS,
+                "substituted": True,
+                "reason": "astra unavailable",
+            },
+        )
+        [flag] = self.audit("--trial-version", ASTRA)["reconciler_substituted"]
+        self.assertEqual(
+            (flag["run_id"], flag["planned"], flag["actual"], flag["reason"]),
+            (RUN, ASTRA_RECONCILER, OPUS, "astra unavailable"),
+        )
+        self.assertEqual(flag["pair_keys"]["codex"]["trial_version"], ASTRA)
+        # v2's audit reads its own root and never sees an astra run.
+        self.assertEqual(self.audit()["reconciler_substituted"], [])
+
+    def test_the_planned_astra_reconciler_is_not_flagged(self):
+        rec = self.submit_as("--reconciler-model", ASTRA_RECONCILER)
+        self.assertEqual(
+            rec,
+            {
+                "planned": ASTRA_RECONCILER,
+                "actual": ASTRA_RECONCILER,
+                "substituted": False,
+            },
+        )
+        out = self.audit("--trial-version", ASTRA)
+        self.assertEqual(out["reconciler_substituted"], [])
 
 
 class AppendixTests(SubmitCase):
