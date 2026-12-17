@@ -55,7 +55,7 @@ def proc(code=0, out=None, err=""):
     return driver.Proc(code, stdout, err)
 
 
-def pair_line(reviewer, outcome="reserved"):
+def pair_line(reviewer, outcome="reserved", repo="reserved"):
     pk = {"trial_version": VERSION, "host": HOST, "run_id": RUN, "reviewer": reviewer}
     return {
         "outcome": outcome,
@@ -63,8 +63,8 @@ def pair_line(reviewer, outcome="reserved"):
             "pair_key": pk,
             "slot_order": ["diff", "repo"],
             "children": {
-                "diff": {"deadline": "2027-01-01T00:00:00Z"},
-                "repo": {"deadline": "2027-01-01T00:00:00Z"},
+                "diff": {"deadline": "2027-01-01T00:00:00Z", "disposition": "reserved"},
+                "repo": {"deadline": "2027-01-01T00:00:00Z", "disposition": repo},
             },
             "position": 1,
         },
@@ -693,6 +693,24 @@ class StartTests(DriverCase):
             "launch error: refused; not recorded abandoned: outbox unwritable",
         )
         self.assertEqual(by["agy"]["status"], "enrolled")
+
+    def test_a_refused_launch_of_a_pair_that_moved_on_is_not_abandoned(self):
+        # A retried reservation can return a pair an earlier launch already
+        # took past `reserved`; that launch owns its outcome.
+        self.ok_capture()
+        self.fx.handlers["reserve:codex"] = proc(
+            0, pair_line("codex", "existing", repo="launched")
+        )
+        self.fx.handlers["launch:codex"] = proc(2, {"error": "refused"})
+        code, out = self.start("codex")
+        self.assertEqual(code, 1)
+        r = out["reviewers"][0]
+        self.assertIs(r["abandoned"], False)
+        self.assertEqual(
+            r["reason"],
+            "launch error: refused; not recorded abandoned: repo not reserved",
+        )
+        self.assertEqual(self.abandoned, [])
 
     def test_input_failure_after_reserve_is_abandoned(self):
         self.ok_capture()

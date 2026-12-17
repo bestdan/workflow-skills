@@ -403,7 +403,8 @@ calling again resumes the wait.
   way); an empty diff (exit 3) enrolls nobody either. `reserved: true` on a
   fallback means the slot is consumed. When its input or its launch was
   refused (a launch exit other than 0 or a timeout, with no launch.json
-  written), `start` queues both children `abandoned` with data
+  written) and reserve reported both children still `reserved`, `start`
+  queues both children `abandoned` with data
   {"aborted_stage", "reason", "usage": "zero"} and starts the flush;
   `abandoned` says whether that was queued.
   `audit` lists such a pair under `aborted`. Any other reserved fallback

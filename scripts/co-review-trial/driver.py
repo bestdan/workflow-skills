@@ -68,6 +68,8 @@ RESERVE_TIMEOUT_S = 300.0
 LAUNCH_TIMEOUT_S = 120.0
 QUICK_TIMEOUT_S = 120.0
 CHILD_DISPOSITIONS = ("ran", "failed", "timed-out", "abandoned")
+# A pair's two children, as store.CHILDREN names them.
+PAIR_CHILDREN = ("diff", "repo")
 # run_process's exit code for a child it killed at its timeout.
 TIMED_OUT = 124
 NONE_ENROLLED = "➖ none — no reviewer enrolled"
@@ -532,8 +534,9 @@ def _start_one(
     if res.code != 0:
         e.update(stage="reserve", reason=_reserve_reason(res))
         return
-    pair = line.get("pair")
-    pk = pair.get("pair_key") if isinstance(pair, dict) else None
+    raw_pair = line.get("pair")
+    pair: Dict[str, Any] = raw_pair if isinstance(raw_pair, dict) else {}
+    pk = pair.get("pair_key")
     # From here the slot is consumed, whatever happens next (the design: "an
     # aborted pair consumes its slot").
     e["reserved"] = True
@@ -555,7 +558,7 @@ def _start_one(
         write_atomic(input_file, data)
     except OSError as exc:
         e.update(stage="input", reason=f"input: {exc}")
-        _abandon(env, e, pk, child_dir)
+        _abandon(env, e, pair, child_dir)
         return
     lau = env.run(
         env.trial_argv(
@@ -580,25 +583,42 @@ def _start_one(
         # one that timed out may have detached after the kill: either can
         # still record its children, so only a refused launch is abandoned.
         if lau.code not in (0, TIMED_OUT):
-            _abandon(env, e, pk, child_dir)
+            _abandon(env, e, pair, child_dir)
         return
     e.update(status="enrolled", run_dir=str(child_dir))
     e.pop("stage", None)
     e.pop("reason", None)
 
 
-def _abandon(env: Env, e: Dict[str, Any], pk: Dict[str, Any], child_dir: Path) -> None:
+def _abandon(
+    env: Env, e: Dict[str, Any], pair: Dict[str, Any], child_dir: Path
+) -> None:
     """Record a reserved pair that never launched as `abandoned` (both
     children), so the store holds its outcome and `audit` lists it under
     `aborted`. A run dir with launch.json means a launcher started and owns
-    the children's dispositions, so it is left alone."""
+    the children's dispositions, so it is left alone. So is a pair whose
+    children reserve did not report as all still `reserved`: a retried
+    reservation (`existing`) can return a pair an earlier launch already
+    moved on, and its outcome is that launch's to record."""
     if (child_dir / "launch.json").exists():
+        return
+    children = pair.get("children")
+    moved = [
+        c
+        for c in PAIR_CHILDREN
+        if not isinstance(children, dict)
+        or not isinstance(children.get(c), dict)
+        or children[c].get("disposition") != "reserved"
+    ]
+    if moved:
+        e["abandoned"] = False
+        e["reason"] += f"; not recorded abandoned: {', '.join(moved)} not reserved"
         return
     if env.abandon is None:
         e["abandoned"] = False
         return
     try:
-        env.abandon(pk, e["stage"], e["reason"])
+        env.abandon(pair["pair_key"], e["stage"], e["reason"])
     except Exception as exc:  # a store problem never fails the review
         e["abandoned"] = False
         e["reason"] += f"; not recorded abandoned: {exc}"
