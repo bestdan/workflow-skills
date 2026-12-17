@@ -1315,7 +1315,7 @@ class CohortTests(Case):
         self.assertNotIn("enrolled 3", out)
         self.assertNotIn("analysed 3", out)
 
-    def test_astra_alone_for_a_reviewer(self):
+    def test_reviewer_filter_applies_to_each_cohort(self):
         self.add_astra()
         v2, astra = self.protocols({"codex": 5, "agy": 5})
         code, out, err = self.stats([v2, astra], "--reviewer", "agy")
