@@ -2077,7 +2077,13 @@ def maybe_reverify(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
     failing version is not re-run on every review, and two reviews at once
     start one run. Nothing is started when the installed version cannot be
     read, or when the record already names it (the gate is closed for
-    another reason, which re-verifying would not fix)."""
+    another reason, which re-verifying would not fix).
+
+    The run passes no --allow-managed-hook. On a host whose codex system
+    layer forces hooks on and has system hooks, it therefore fails at setup
+    and spends the day's attempt; the operator re-runs
+    `co-review-trial-verify.py --reviewer codex --allow-managed-hook
+    '<command>' ...` after each codex update."""
     if get(proto, "cli", reviewer, "version_policy") != "verified":
         return None
     installed = installed_version(get(proto, "cli", reviewer, "version_command"))

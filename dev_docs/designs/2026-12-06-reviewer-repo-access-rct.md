@@ -503,7 +503,13 @@ pins with a rule:
   [The snapshot](#the-snapshot) on this host. An update closes the gate.
   `gate` then starts the verifier for the new version in the background, at
   most once a day per version, and the gate reopens when it passes. Until
-  then the reviewer runs diff-only, as it does outside the trial.
+  then the reviewer runs diff-only, as it does outside the trial. One
+  exception: the background run passes no `--allow-managed-hook`, so on a
+  host whose codex system layer forces hooks on and has system hooks, it
+  fails at setup and uses up that version's attempt for the day. There the
+  operator re-runs `co-review-trial-verify.py --reviewer codex
+  --allow-managed-hook '<command>'`, once per system hook, after each codex
+  update.
 - The verifier must derive the protocol's agy exclusion list. A version that
   needs a different list is a protocol change.
 - `launch` reads the verified version once and stamps it on both children's
