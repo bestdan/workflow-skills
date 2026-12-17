@@ -508,8 +508,9 @@ pins with a rule:
   host whose codex system layer forces hooks on and has system hooks, it
   fails at setup and uses up that version's attempt for the day. There the
   operator re-runs `co-review-trial-verify.py --reviewer codex
-  --allow-managed-hook '<command>'`, once per system hook, after each codex
-  update.
+  --allow-managed-hook '<command>'` after each codex update. That one run
+  repeats `--allow-managed-hook` for every system hook, and adds
+  `--trial-version <v>` when the active protocol is not the default.
 - The verifier must derive the protocol's agy exclusion list. A version that
   needs a different list is a protocol change.
 - `launch` reads the verified version once and stamps it on both children's

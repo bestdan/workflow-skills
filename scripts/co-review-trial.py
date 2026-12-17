@@ -2083,7 +2083,9 @@ def maybe_reverify(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
     layer forces hooks on and has system hooks, it therefore fails at setup
     and spends the day's attempt; the operator re-runs
     `co-review-trial-verify.py --reviewer codex --allow-managed-hook
-    '<command>' ...` after each codex update."""
+    '<command>'` after each codex update. That one run repeats
+    --allow-managed-hook for every system hook, and adds --trial-version
+    when the active protocol is not the default."""
     if get(proto, "cli", reviewer, "version_policy") != "verified":
         return None
     installed = installed_version(get(proto, "cli", reviewer, "version_command"))
