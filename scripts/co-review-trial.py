@@ -45,9 +45,9 @@ and exits 0, with no JSON line.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
 `eligible` does not evaluate the gate: the skill calls both.
 
-`gate`, `reserve`, `launch` and `grade` always read the default protocol.
-`check-key`, `flush`, `permissions-check`, `audit`, `recover` and `purge`
-read the protocol --trial-version names, the default's when it is absent,
+`eligible`, `gate`, `reserve`, `launch`, `grade`, `start`, `check-key`,
+`flush`, `permissions-check`, `audit`, `recover` and `purge` read the
+protocol --trial-version names, the default's when it is absent,
 and keep their state in that version's state root (State records, below);
 `keygen` reads no protocol but writes to that root. `store-check` checks
 every registered version unless --trial-version names one. A version that
@@ -403,6 +403,8 @@ calling again resumes the wait.
   M (protocol_for_reconciler), else the default, whose `eligible` then
   reports reconciler-model-mismatch. Both checks run for that version, and
   the line adds its "trial_version", which `start` takes as --trial-version.
+  A registry error (a malformed protocol file, or two versions claiming M)
+  exits 2 for the whole command, before any reviewer is checked.
 - `start` captures once (co-review-snapshot.py `capture`), writes OUT from
   the capture (`diff --json`, written beside OUT and renamed into place),
   then for each --candidate: `reserve`, the input (review_prompt.md, each
@@ -490,7 +492,7 @@ a safe path segment or that names one of T's own entries.
 protocol_for_reconciler() finds the version whose
 eligibility.reconciler_model is a given model, and two versions claiming
 one model is an error. repo-access-astra-v1 is v2 for reviews gpt-6.3-astra
-reconciles, a cohort of its own (#2055); it stays unfrozen, keyless and
+reconciles, a cohort of its own; it stays unfrozen, keyless and
 without a store remote until the owner freezes it.
 
 ## State records

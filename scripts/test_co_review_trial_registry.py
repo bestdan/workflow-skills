@@ -190,7 +190,7 @@ class ShippedAstraTests(RegistryCase):
         self.assertEqual(
             astra["allocation"]["target_pairs"], {"codex": 285, "agy": 100}
         )
-        # Unfrozen and keyless until the owner-run freeze slice (#2080).
+        # Unfrozen and keyless until the owner freezes the protocol.
         self.assertIs(astra["frozen"], False)
         self.assertIsNone(astra["launch_slots"]["key_commitment"])
         # No store remote either, so /doctor's store-check reaches no store
