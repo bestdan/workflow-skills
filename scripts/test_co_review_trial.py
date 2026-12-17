@@ -102,11 +102,13 @@ class TrialCase(unittest.TestCase):
         self.addCleanup(seam.stop)
         # `gate` may start a re-verification; never a real one here.
         self.reverify_calls: List[str] = []
-        spawn = mock.patch.object(
-            trial,
-            "spawn_reverify",
-            lambda reviewer, log: self.reverify_calls.append(reviewer),
-        )
+        self.reverify_hooks: List[List[str]] = []
+
+        def fake_spawn(reviewer: str, log: Path, hooks: List[str]) -> None:
+            self.reverify_calls.append(reviewer)
+            self.reverify_hooks.append(list(hooks))
+
+        spawn = mock.patch.object(trial, "spawn_reverify", fake_spawn)
         spawn.start()
         self.addCleanup(spawn.stop)
 
@@ -413,6 +415,27 @@ class ManagedHookGateTests(TrialCase):
                 change()
                 self.assertEqual(self.missing(), ["cli_verification"])
 
+    def test_an_update_reverifies_with_the_earlier_allow_list(self):
+        # Without it the verifier refuses every automatic run on this host.
+        self.force_on()
+        self.hooks(AIWATCH)
+        self.allow(AIWATCH)
+        self.installed = "codex-cli 0.199.0"
+        self.assertEqual(self.gate()[1]["reverify"], "0.199.0")
+        self.assertEqual(self.reverify_hooks, [[AIWATCH]])
+        attempt = self.state / "verification" / "codex.attempt.json"
+        self.assertEqual(
+            json.loads(attempt.read_text())["allowed_managed_hooks"], [AIWATCH]
+        )
+        # That run fails and removes the record; the next day's retry still
+        # has the list, from the attempt.
+        (self.state / "verification" / "codex.json").unlink()
+        data = json.loads(attempt.read_text())
+        data["started_at"] -= trial.REVERIFY_RETRY_SECONDS + 1
+        write(attempt, data)
+        self.assertEqual(self.gate()[1]["reverify"], "0.199.0")
+        self.assertEqual(self.reverify_hooks, [[AIWATCH], [AIWATCH]])
+
     def test_forced_on_closes_on_a_record_verified_with_hooks_off(self):
         self.force_on()  # no system hooks at all
         self.assertEqual(self.missing(), ["cli_verification"])
@@ -687,6 +710,7 @@ class GateTests(TrialCase):
         self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
         self.assertEqual(out["reverify"], "0.175.0")
         self.assertEqual(self.reverify_calls, ["codex"])
+        self.assertEqual(self.reverify_hooks, [[]])
         attempt = json.loads(
             (self.state / "verification" / "codex.attempt.json").read_text()
         )
@@ -714,7 +738,7 @@ class GateTests(TrialCase):
     def test_a_spawn_that_fails_leaves_no_claim(self):
         self.installed = "codex-cli 0.175.0"
 
-        def refuse(reviewer, log):
+        def refuse(reviewer, log, hooks):
             raise OSError("no such file")
 
         with mock.patch.object(trial, "spawn_reverify", refuse):
@@ -1846,7 +1870,7 @@ class SpawnReverifyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "agy.reverify.log"
             with mock.patch.object(trial.subprocess, "Popen") as popen:
-                trial.spawn_reverify("agy", log)
+                trial.spawn_reverify("agy", log, [])
             (argv,), kwargs = popen.call_args
             self.assertEqual(argv[0], sys.executable)
             self.assertTrue(Path(argv[1]).is_file(), argv[1])
@@ -1856,6 +1880,24 @@ class SpawnReverifyTests(unittest.TestCase):
             self.assertTrue(kwargs["start_new_session"])
             self.assertEqual(kwargs["stdout"].name, str(log))
             self.assertTrue(log.exists())
+
+    def test_each_allowed_hook_becomes_one_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "codex.reverify.log"
+            with mock.patch.object(trial.subprocess, "Popen") as popen:
+                trial.spawn_reverify("codex", log, ["a hook", "b"])
+            (argv,), _ = popen.call_args
+            self.assertEqual(
+                argv[2:],
+                [
+                    "--reviewer",
+                    "codex",
+                    "--allow-managed-hook",
+                    "a hook",
+                    "--allow-managed-hook",
+                    "b",
+                ],
+            )
 
 
 class RunVersionTests(unittest.TestCase):

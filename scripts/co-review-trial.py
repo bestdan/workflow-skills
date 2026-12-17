@@ -594,8 +594,8 @@ distort the historical reviewer scores.
   analysis can group pairs by it.
 - T/verification/<reviewer>.attempt.json and <reviewer>.reverify.log —
   `gate`'s automatic re-verification after a CLI update (maybe_reverify()):
-  the version it last started co-review-trial-verify.py for, and that run's
-  output. T/verification/reverify.lock serializes the claim. `gate`'s line
+  the version it last started co-review-trial-verify.py for (with, for
+  codex, the allowed_managed_hooks it passed on), and that run's output. T/verification/reverify.lock serializes the claim. `gate`'s line
   {"reviewer", "gate", "missing", "reverify", "trial_version"} names in
   `reverify` the version a run was just started for, else null.
 - T/verification/agy-extra-exclusions.txt — the convention files whose
@@ -2077,7 +2077,12 @@ def maybe_reverify(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
     failing version is not re-run on every review, and two reviews at once
     start one run. Nothing is started when the installed version cannot be
     read, or when the record already names it (the gate is closed for
-    another reason, which re-verifying would not fix)."""
+    another reason, which re-verifying would not fix).
+
+    For codex the run gets the operator's earlier allow-list
+    (carried_managed_hooks()): without it, a host whose system layer forces
+    hooks on refuses every automatic run. The attempt keeps a copy, since a
+    failed run removes the record it came from."""
     if get(proto, "cli", reviewer, "version_policy") != "verified":
         return None
     installed = installed_version(get(proto, "cli", reviewer, "version_command"))
@@ -2100,20 +2105,18 @@ def maybe_reverify(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
                 and time.time() - started < REVERIFY_RETRY_SECONDS
             ):
                 return None
-            launcher.write_atomic(
-                attempt_path,
-                json.dumps(
-                    {
-                        "trial_version": proto["trial_version"],
-                        "reviewer": reviewer,
-                        "cli_version": installed,
-                        "started_at": time.time(),
-                    }
-                )
-                + "\n",
-            )
+            hooks = carried_managed_hooks(reviewer, record, attempt)
+            claim: Dict[str, Any] = {
+                "trial_version": proto["trial_version"],
+                "reviewer": reviewer,
+                "cli_version": installed,
+                "started_at": time.time(),
+            }
+            if hooks:
+                claim["allowed_managed_hooks"] = hooks
+            launcher.write_atomic(attempt_path, json.dumps(claim) + "\n")
         try:
-            spawn_reverify(reviewer, vdir / f"{reviewer}.reverify.log")
+            spawn_reverify(reviewer, vdir / f"{reviewer}.reverify.log", hooks)
         except OSError:
             # Nothing started: drop the claim so the next gate tries again
             # instead of waiting out REVERIFY_RETRY_SECONDS.
@@ -2124,13 +2127,42 @@ def maybe_reverify(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
     return installed
 
 
-def spawn_reverify(reviewer: str, log: Path) -> None:
+def carried_managed_hooks(
+    reviewer: str, record: Optional[Any], attempt: Optional[Any]
+) -> List[str]:
+    """The codex system hooks the operator allow-listed in this version's
+    last passing record, else in the last attempt; empty for agy or when
+    neither names any. Commands match exactly, so a hook added or changed
+    since still blocks the run."""
+    if reviewer != "codex":
+        return []
+    for source in (record, attempt):
+        hooks = get(source, "allowed_managed_hooks")
+        if (
+            isinstance(hooks, list)
+            and hooks
+            and all(isinstance(h, str) and h for h in hooks)
+        ):
+            return sorted(set(hooks))
+    return []
+
+
+def spawn_reverify(reviewer: str, log: Path, allowed_hooks: List[str]) -> None:
     """The seam tests replace: co-review-trial-verify.py for `reviewer`, in
-    its own session, its output kept in `log` (overwritten each run)."""
+    its own session, its output kept in `log` (overwritten each run), with
+    one --allow-managed-hook per command in `allowed_hooks`."""
     verify = Path(__file__).resolve().parent / "co-review-trial-verify.py"
+    allow = [a for h in allowed_hooks for a in ("--allow-managed-hook", h)]
     with open(log, "w") as out:
         subprocess.Popen(
-            [sys.executable, str(verify), "--reviewer", reviewer, *version_args()],
+            [
+                sys.executable,
+                str(verify),
+                "--reviewer",
+                reviewer,
+                *allow,
+                *version_args(),
+            ],
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=subprocess.STDOUT,
