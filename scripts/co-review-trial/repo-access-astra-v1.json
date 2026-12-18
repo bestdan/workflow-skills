@@ -247,7 +247,7 @@
     "swap": "one per enrolled reviewer: the base packet with that reviewer's diff-only findings replaced by its repo-access sibling's",
     "dispatch": "concurrent, random order, identical setup, neutral labels and positions",
     "judge_against": "the frozen reviewed tree",
-    "harness": "claude -p --restricted, tools Read/Glob/Grep, no Bash: the reconciler body's gh api check on Action pins cannot run, so live-versus-base agreement is harness difference plus noise",
+    "harness": "claude -p --restricted, tools Read/Glob/Grep, no Bash: the reconciler body's gh api check on Action pins cannot run, and the live reconciler (gpt-6.3-astra) and the grader (claude-opus-5-5) are different models, so live-versus-base disagreement is model difference plus harness difference plus noise",
     "section_builder": "one function for diff.out and repo.out"
   },
   "grade_mapping": {
@@ -282,7 +282,7 @@
     "scripts/co-review-record.py": "94066d2b118774ab1cc73068983e6d8b9529594fdd2936187c46068e9851b5e1",
     "scripts/co-review-snapshot-reader.py": "75c0fe082e1373dae3d0b75c25afb2a62692780daf299f89396928fddd3ad37e",
     "scripts/co-review-snapshot.py": "305f1d78cbf41adef74443e74619e4ee36f3365d22382dccc6b61975de13ef57",
-    "scripts/co-review-stats.py": "08ed809f7a707dbcc16a77778c2720c277b758deeae010645303df310e9ebf9c",
+    "scripts/co-review-stats.py": "6cac259a7f2740ba000a86805bc812be5b76a1234054bb402b4bcf85cb7d9366",
     "scripts/co-review-trial.py": "bc81a3cacc2daa5f4e0db35c35e75b77dcf96a35f74be7ecc810ea7091af899a",
     "scripts/co-review-trial/accounting.py": "8aa7c77ed930c6e229501ae3e1a9a9baa5eb0430e90a086e8d2a0792c84ee558",
     "scripts/co-review-trial/analysis.py": "ec99bcec776344d945ac2e9e02a8a7a1ac07a12db70a8df634068a7988ab76e4",

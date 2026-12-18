@@ -199,7 +199,12 @@ class ShippedAstraTests(RegistryCase):
         self.assertTrue(remote)
         self.assertNotEqual(remote, v2["reservation_store"]["remote"])
         self.assertNotIn("superseded_by", astra)
+        # Its live reconciler is not the grader's model, so its harness text
+        # names model difference as well; v2's does not.
+        self.assertIn("model difference", astra["grading_packets"]["harness"])
+        self.assertNotIn("model difference", v2["grading_packets"]["harness"])
         for proto in (v2, astra):
+            del proto["grading_packets"]["harness"]
             del proto["trial_version"], proto["frozen"]
             del proto["eligibility"]["reconciler_model"]
             del proto["launch_slots"]["key_commitment"]

@@ -15,6 +15,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -273,11 +274,18 @@ class Case(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def run_stats(self, *args: str, targets: Optional[Dict[str, int]] = None):
+    def run_stats(
+        self,
+        *args: str,
+        targets: Optional[Dict[str, int]] = None,
+        reconciler: Optional[str] = None,
+    ):
         self.fx.write()
         proto = json.loads((TRIAL / "repo-access-v2.json").read_text())
         if targets is not None:
             proto["allocation"]["target_pairs"] = targets
+        if reconciler is not None:
+            proto["eligibility"]["reconciler_model"] = reconciler
         path = self.root / "protocol.json"
         path.write_text(json.dumps(proto))
         out, err = io.StringIO(), io.StringIO()
@@ -1088,6 +1096,21 @@ class DescriptiveReportTests(Case):
         ):
             self.assertIn(line, out)
 
+    def test_grader_noise_label_names_model_difference_when_models_differ(self):
+        # The rendered report, not noise_sources() alone: a live reconciler
+        # that is not the grader's model (astra's) adds model difference.
+        self.descriptive_fixture()
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2}, reconciler="gpt-6.3-astra"
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "grader noise (model difference plus harness difference plus noise): "
+            "live grade versus base-run grade",
+            out,
+        )
+        self.assertNotIn("grader noise (harness difference plus noise)", out)
+
     def test_without_the_mapping_only_enrolled_labels_are_known(self):
         """With r1's mapping gone, Reviewer B (claude) is unmapped: f.py:1
         leaves the comparison, so 1 of 2 (50.0%)."""
@@ -1337,6 +1360,16 @@ class CohortTests(Case):
         self.assertIn("enrolled 0 of 5 pairs", astra_section)
         self.assertNotIn("agy", out)
 
+    def protocol_copy(self, name: str, **store: Any) -> Path:
+        """A temporary copy of a shipped protocol with reservation_store
+        patched, so a test never depends on what the shipped file names."""
+        proto = json.loads((TRIAL / name).read_text())
+        proto["reservation_store"].update(store)
+        path = self.root / "copies" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(proto))
+        return path
+
     def test_astra_without_a_store_remote_is_not_read(self):
         # A cohort whose protocol names no remote, with no local store to
         # stand in, is left out rather than failing the v2 report.
@@ -1346,6 +1379,133 @@ class CohortTests(Case):
         astra.write_text(json.dumps(proto))
         args = stats.argparse.Namespace(store_dir=None)
         self.assertIsNone(stats.cohort_report(args, astra, ["codex"], ["codex"], False))
+
+    def test_unreadable_astra_store_dir_keeps_the_v2_report(self):
+        two_reviewer_grading(self.fx)
+        self.fx.write()
+        self.add_astra()
+        v2, astra = self.protocols({"codex": 1, "agy": 1})
+        alone = self.stats([v2])
+        bad = self.fx.store / "pairs" / ASTRA / "codex.jsonl"
+        bad.unlink()
+        bad.mkdir()  # reading it raises, as an unreadable store copy does
+        code, out, err = self.stats([v2, astra])
+        self.assertEqual(alone[0], 0, alone)
+        self.assertEqual(out, alone[1])  # v2's section, byte for byte
+        self.assertNotIn(ASTRA, out)
+        self.assertEqual(code, 2)
+        self.assertIn("repo-access-astra-v1.json: reservation store (codex)", err)
+
+    def test_unreadable_astra_protocol_keeps_the_v2_report(self):
+        two_reviewer_grading(self.fx)
+        self.fx.write()
+        v2, _ = self.protocols({"codex": 1, "agy": 1})
+        alone = self.stats([v2])
+        malformed = self.root / "malformed.json"
+        malformed.write_text(json.dumps({"trial_version": ASTRA}))  # no reviewers
+        for second in (self.root / "missing.json", malformed):
+            for args in ((), ("--reviewer", "agy")):
+                with self.subTest(protocol=second.name, args=args):
+                    code, out, err = self.stats([v2, second], *args)
+                    self.assertEqual(out, self.stats([v2], *args)[1])
+                    self.assertEqual(code, 2)
+                    self.assertIn(f"co-review-stats --trial: {second}", err)
+        self.assertEqual(alone[0], 0, alone)
+
+    def unreachable_astra(self, *args: str):
+        """v2 and astra read from their remotes, T in a temp dir: v2's remote
+        answers with the fixture's pairs, astra's is a path with no repo, so
+        its fetch fails for real. Returns the stats result, the state root
+        each cohort's store read was given, and T."""
+        state = self.root / "T"
+        v2 = self.protocol_copy("repo-access-v2.json", remote="unused-v2-remote")
+        astra = self.protocol_copy(
+            "repo-access-astra-v1.json", remote=str(self.root / "missing.git")
+        )
+        real = rec.store_pairs_from_remote
+        roots: Dict[str, Path] = {}
+
+        def from_remote(remote, tv, reviewers, state_root):
+            roots[tv] = Path(state_root)
+            if tv == TV:
+                return rec.store_pairs_from_dir(self.fx.store, tv, reviewers)
+            return real(remote, tv, reviewers, state_root)
+
+        with (
+            mock.patch.object(rec, "STATE_ROOT", state),
+            mock.patch.object(rec, "store_pairs_from_remote", from_remote),
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = stats.main(
+                    ["--trial", "repo-access", "--protocol", str(v2),
+                     "--protocol", str(astra),
+                     "--trial-dir", str(self.fx.trial),
+                     "--ledger", str(self.fx.ledger), *args]
+                )  # fmt: skip
+        return (code, out.getvalue(), err.getvalue()), roots, state
+
+    def test_unreachable_astra_store_keeps_the_v2_report(self):
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex")
+        self.fx.write()
+        for args in ((), ("--reviewer", "codex"), ("--safety-look",)):
+            with self.subTest(args=args):
+                (code, out, err), _, _ = self.unreachable_astra(*args)
+                v2_only = self.stats([TRIAL / "repo-access-v2.json"], *args)
+                # The v2 section is exactly the v2-only report.
+                self.assertEqual(out, v2_only[1])
+                self.assertNotIn(ASTRA, out)
+                self.assertEqual(code, 2)
+                self.assertTrue(
+                    err.startswith(
+                        "co-review-stats --trial: repo-access-astra-v1.json: "
+                        "reservation store"
+                    ),
+                    err,
+                )
+
+    def test_astra_keeps_its_store_copy_and_run_files_under_its_own_root(self):
+        # T/<trial_version>, as co-review-trial.py's version_root puts it:
+        # the store clone at T/repo-access-astra-v1/store-clone and the runs
+        # at T/repo-access-astra-v1/runs, never v2's T/store-clone or T/runs.
+        two_reviewer_grading(self.fx)
+        self.fx.write()
+        _, roots, state = self.unreachable_astra()
+        self.assertEqual(roots, {TV: state, ASTRA: state / ASTRA})
+        self.assertTrue((state / ASTRA / "store-clone").exists())
+        self.assertFalse((state / "store-clone").exists())
+        with mock.patch.object(rec, "STATE_ROOT", state):
+            ns = stats.argparse.Namespace(runs_dir=None)
+            self.assertEqual(
+                stats.cohort_runs_dir(ns, ASTRA, False), state / ASTRA / "runs"
+            )
+            self.assertEqual(stats.cohort_runs_dir(ns, TV, True), state / "runs")
+        override = stats.argparse.Namespace(runs_dir=self.root / "runs")
+        self.assertEqual(
+            stats.cohort_runs_dir(override, ASTRA, False), self.root / "runs" / ASTRA
+        )
+        self.assertEqual(stats.cohort_runs_dir(override, TV, True), self.root / "runs")
+
+    def test_grader_noise_names_model_difference_only_for_astra(self):
+        v2 = json.loads((TRIAL / "repo-access-v2.json").read_text())
+        astra = json.loads((TRIAL / "repo-access-astra-v1.json").read_text())
+        self.assertEqual(stats.noise_sources(v2), "harness difference plus noise")
+        self.assertEqual(
+            stats.noise_sources(astra),
+            "model difference plus harness difference plus noise",
+        )
+
+    def test_astra_harness_text_names_model_difference(self):
+        v2 = json.loads((TRIAL / "repo-access-v2.json").read_text())
+        astra = json.loads((TRIAL / "repo-access-astra-v1.json").read_text())
+        text = astra["grading_packets"]["harness"]
+        live = astra["eligibility"]["reconciler_model"]
+        grader = astra["models"]["grader"]
+        self.assertNotEqual(live, grader)
+        for part in (live, grader, "model difference", "harness difference", "noise"):
+            self.assertIn(part, text)
+        self.assertNotIn("model difference", v2["grading_packets"]["harness"])
 
 
 if __name__ == "__main__":
