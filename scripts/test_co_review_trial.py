@@ -26,7 +26,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -435,6 +435,58 @@ class ManagedHookGateTests(TrialCase):
         write(attempt, data)
         self.assertEqual(self.gate()[1]["reverify"], "0.199.0")
         self.assertEqual(self.reverify_hooks, [[AIWATCH], [AIWATCH]])
+
+    def test_carried_hooks_follow_the_record_then_the_attempt(self):
+        self.force_on()
+        self.hooks(AIWATCH)
+        carried = trial.carried_managed_hooks
+        listed = {"allowed_managed_hooks": [AIWATCH]}
+        self.assertEqual(carried("agy", listed, listed), [])
+        self.assertEqual(carried("codex", None, listed), [AIWATCH])
+        self.assertEqual(carried("codex", {"passed": True}, listed), [AIWATCH])
+        # A record's list decides, even empty: no revival from the attempt.
+        empty: Dict[str, List[str]] = {"allowed_managed_hooks": []}
+        self.assertEqual(carried("codex", empty, listed), [])
+        for bad in ("x", [""], [1], None):
+            with self.subTest(bad=bad):
+                record = {"allowed_managed_hooks": bad}
+                self.assertEqual(carried("codex", record, listed), [])
+
+    def test_a_hook_removed_since_approval_is_not_carried(self):
+        # The verifier refuses an allow-listed entry that is no longer a
+        # system hook; carrying it would fail every automatic run.
+        self.force_on()
+        self.hooks(AIWATCH, "old-recorder")
+        self.allow(AIWATCH, "old-recorder")
+        self.hooks(AIWATCH)
+        self.installed = "codex-cli 0.199.0"
+        self.assertEqual(self.gate()[1]["reverify"], "0.199.0")
+        self.assertEqual(self.reverify_hooks, [[AIWATCH]])
+
+    def test_a_failed_spawn_keeps_the_only_copy_of_the_allow_list(self):
+        self.force_on()
+        self.hooks(AIWATCH)
+        self.allow(AIWATCH)
+        self.installed = "codex-cli 0.199.0"
+        self.gate()
+        # The run fails and removes the record; the attempt holds the list.
+        (self.state / "verification" / "codex.json").unlink()
+        attempt = self.state / "verification" / "codex.attempt.json"
+        data = json.loads(attempt.read_text())
+        data["started_at"] -= trial.REVERIFY_RETRY_SECONDS + 1
+        write(attempt, data)
+
+        def refuse(reviewer, log, hooks):
+            raise OSError("no such file")
+
+        with mock.patch.object(trial, "spawn_reverify", refuse):
+            self.assertIsNone(self.gate()[1]["reverify"])
+        kept = json.loads(attempt.read_text())
+        self.assertEqual(kept["allowed_managed_hooks"], [AIWATCH])
+        self.assertNotIn("started_at", kept)
+        # The next review retries at once, still with the list.
+        self.assertEqual(self.gate()[1]["reverify"], "0.199.0")
+        self.assertEqual(self.reverify_hooks[-1], [AIWATCH])
 
     def test_forced_on_closes_on_a_record_verified_with_hooks_off(self):
         self.force_on()  # no system hooks at all
