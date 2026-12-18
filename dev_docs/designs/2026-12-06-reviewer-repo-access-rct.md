@@ -561,8 +561,8 @@ by the planned live reconciler model
 ([issue #2076](https://github.com/bestdan/workflow-skills/issues/2076)). Every
 other frozen input is v2's, including the grader: trial grades in both cohorts
 come from `claude-opus-5-5` grading reconcilers (`models.grader`), never from
-the live reconciler. The protocol is frozen and keyed in a separate,
-owner-run step, and the cohort enrolls nothing until then.
+the live reconciler. The protocol was frozen and keyed in a separate,
+owner-run step on 2026-12-18, and the cohort enrolled nothing before then.
 
 **Analysis and decision.** Each cohort is analysed separately, with its own
 safety look, intervals and adoption decision under

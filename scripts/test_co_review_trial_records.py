@@ -1338,10 +1338,12 @@ class CohortTests(Case):
         self.assertNotIn("agy", out)
 
     def test_astra_without_a_store_remote_is_not_read(self):
-        # The shipped astra protocol names no remote yet: with no local store
-        # to stand in, it is left out rather than failing the v2 report.
-        astra = TRIAL / "repo-access-astra-v1.json"
-        self.assertIsNone(json.loads(astra.read_text())["reservation_store"]["remote"])
+        # A cohort whose protocol names no remote, with no local store to
+        # stand in, is left out rather than failing the v2 report.
+        proto = json.loads((TRIAL / "repo-access-astra-v1.json").read_text())
+        proto["reservation_store"]["remote"] = None
+        astra = self.root / "repo-access-astra-v1.json"
+        astra.write_text(json.dumps(proto))
         args = stats.argparse.Namespace(store_dir=None)
         self.assertIsNone(stats.cohort_report(args, astra, ["codex"], ["codex"], False))
 
