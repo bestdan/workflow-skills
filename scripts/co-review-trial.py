@@ -492,8 +492,8 @@ a safe path segment or that names one of T's own entries.
 protocol_for_reconciler() finds the version whose
 eligibility.reconciler_model is a given model, and two versions claiming
 one model is an error. repo-access-astra-v1 is v2 for reviews gpt-6.3-astra
-reconciles, a cohort of its own; it stays unfrozen, keyless and
-without a store remote until the owner freezes it.
+reconciles, a cohort of its own, with its own key commitment and store
+remote.
 
 ## State records
 

@@ -182,7 +182,7 @@ class RegistryTests(RegistryCase):
 
 
 class ShippedAstraTests(RegistryCase):
-    def test_is_v2_with_its_own_reconciler_and_no_freeze(self):
+    def test_is_v2_with_its_own_reconciler_key_and_store(self):
         v2 = json.loads(SHIPPED.read_text())
         astra = json.loads(SHIPPED_ASTRA.read_text())
         self.assertEqual(astra["trial_version"], ASTRA)
@@ -190,12 +190,14 @@ class ShippedAstraTests(RegistryCase):
         self.assertEqual(
             astra["allocation"]["target_pairs"], {"codex": 285, "agy": 100}
         )
-        # Unfrozen and keyless until the owner freezes the protocol.
-        self.assertIs(astra["frozen"], False)
-        self.assertIsNone(astra["launch_slots"]["key_commitment"])
-        # No store remote either, so /doctor's store-check reaches no store
-        # and writes no state for it before the freeze.
-        self.assertIsNone(astra["reservation_store"]["remote"])
+        # Frozen, with its own launch-slot key and its own reservation store.
+        self.assertIs(astra["frozen"], True)
+        commitment = astra["launch_slots"]["key_commitment"]
+        self.assertRegex(commitment, r"\A[0-9a-f]{64}\Z")
+        self.assertNotEqual(commitment, v2["launch_slots"]["key_commitment"])
+        remote = astra["reservation_store"]["remote"]
+        self.assertTrue(remote)
+        self.assertNotEqual(remote, v2["reservation_store"]["remote"])
         self.assertNotIn("superseded_by", astra)
         for proto in (v2, astra):
             del proto["trial_version"], proto["frozen"]
@@ -213,12 +215,11 @@ class ShippedAstraTests(RegistryCase):
             for reviewer in ("codex", "agy"):
                 code, out = self.run_json("gate", reviewer, "--trial-version", ASTRA)
                 self.assertEqual(code, 1)
-                self.assertIn("frozen", out["missing"])
+                # The shipped pins hold, so only this host's records are
+                # missing: here, no key under the astra root.
+                self.assertNotIn("frozen", out["missing"])
                 self.assertIn("key_commitment", out["missing"])
-            code, lines = self.run_main("store-check", "--trial-version", ASTRA)
-            self.assertEqual(code, 0)
-            self.assertIn("off (reservation_store.remote unset)", lines[0])
-            self.assertFalse((self.t / ASTRA).exists())
+                self.assertIn("store", out["missing"])
 
 
 class CandidatesVersionTests(RegistryCase):
