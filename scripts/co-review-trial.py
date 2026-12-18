@@ -594,8 +594,9 @@ distort the historical reviewer scores.
   analysis can group pairs by it.
 - T/verification/<reviewer>.attempt.json and <reviewer>.reverify.log —
   `gate`'s automatic re-verification after a CLI update (maybe_reverify()):
-  the version it last started co-review-trial-verify.py for, and that run's
-  output. T/verification/reverify.lock serializes the claim. `gate`'s line
+  the version it last started co-review-trial-verify.py for (with, for
+  codex, the allowed_managed_hooks it passed on), and that run's output.
+  T/verification/reverify.lock serializes the claim. `gate`'s line
   {"reviewer", "gate", "missing", "reverify", "trial_version"} names in
   `reverify` the version a run was just started for, else null.
 - T/verification/agy-extra-exclusions.txt — the convention files whose
@@ -2077,7 +2078,12 @@ def maybe_reverify(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
     failing version is not re-run on every review, and two reviews at once
     start one run. Nothing is started when the installed version cannot be
     read, or when the record already names it (the gate is closed for
-    another reason, which re-verifying would not fix)."""
+    another reason, which re-verifying would not fix).
+
+    For codex the run gets the operator's earlier allow-list
+    (carried_managed_hooks()): without it, a host whose system layer forces
+    hooks on refuses every automatic run. The attempt keeps a copy, since a
+    failed run removes the record it came from."""
     if get(proto, "cli", reviewer, "version_policy") != "verified":
         return None
     installed = installed_version(get(proto, "cli", reviewer, "version_command"))
@@ -2100,37 +2106,98 @@ def maybe_reverify(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
                 and time.time() - started < REVERIFY_RETRY_SECONDS
             ):
                 return None
-            launcher.write_atomic(
-                attempt_path,
-                json.dumps(
-                    {
-                        "trial_version": proto["trial_version"],
-                        "reviewer": reviewer,
-                        "cli_version": installed,
-                        "started_at": time.time(),
-                    }
-                )
-                + "\n",
-            )
+            hooks = carried_managed_hooks(reviewer, record, attempt)
+            claim: Dict[str, Any] = {
+                "trial_version": proto["trial_version"],
+                "reviewer": reviewer,
+                "cli_version": installed,
+                "started_at": time.time(),
+            }
+            if hooks:
+                claim["allowed_managed_hooks"] = hooks
+            launcher.write_atomic(attempt_path, json.dumps(claim) + "\n")
         try:
-            spawn_reverify(reviewer, vdir / f"{reviewer}.reverify.log")
+            spawn_reverify(reviewer, vdir / f"{reviewer}.reverify.log", hooks)
         except OSError:
             # Nothing started: drop the claim so the next gate tries again
-            # instead of waiting out REVERIFY_RETRY_SECONDS.
-            attempt_path.unlink(missing_ok=True)
+            # instead of waiting out REVERIFY_RETRY_SECONDS, but keep the
+            # allow-list, which may be its only copy.
+            if not keep_hooks_only(attempt_path, proto, reviewer, hooks):
+                attempt_path.unlink(missing_ok=True)
             raise
     except OSError:
         return None
     return installed
 
 
-def spawn_reverify(reviewer: str, log: Path) -> None:
+def keep_hooks_only(
+    attempt_path: Path, proto: Dict[str, Any], reviewer: str, hooks: List[str]
+) -> bool:
+    """Rewrite the attempt as the allow-list alone, with no cli_version or
+    started_at, so it no longer claims a run. False when there is no list
+    to keep or the write fails; the caller then removes the attempt."""
+    if not hooks:
+        return False
+    kept = {
+        "trial_version": proto["trial_version"],
+        "reviewer": reviewer,
+        "allowed_managed_hooks": hooks,
+    }
+    try:
+        launcher.write_atomic(attempt_path, json.dumps(kept) + "\n")
+    except OSError:
+        return False
+    return True
+
+
+def carried_managed_hooks(
+    reviewer: str, record: Optional[Any], attempt: Optional[Any]
+) -> List[str]:
+    """The codex system hooks to pass to an automatic re-verification: the
+    operator's allow-list from this version's last passing record, or from
+    the last attempt when no record carries one (a failed run removed it).
+    A record's list decides even when empty, so a hook the operator dropped
+    is not revived from an older attempt. When the system layer forces hooks
+    on, only entries that are still system hooks are kept: the verifier
+    refuses a stale entry, and filtering can only narrow the operator's
+    approval. Empty for agy. Commands match exactly, so a hook added or
+    changed since still blocks the run."""
+    if reviewer != "codex":
+        return []
+    if isinstance(record, dict) and "allowed_managed_hooks" in record:
+        hooks = _hook_list(record["allowed_managed_hooks"])
+    else:
+        hooks = _hook_list(get(attempt, "allowed_managed_hooks"))
+    managed = codex_managed_hooks()
+    if managed["forced_on"]:
+        hooks = [h for h in hooks if h in managed["commands"]]
+    return hooks
+
+
+def _hook_list(value: Any) -> List[str]:
+    """`value` as a sorted, unique list of commands; empty unless it is a
+    list of non-empty strings."""
+    if isinstance(value, list) and all(isinstance(h, str) and h for h in value):
+        return sorted(set(value))
+    return []
+
+
+def spawn_reverify(reviewer: str, log: Path, allowed_hooks: List[str]) -> None:
     """The seam tests replace: co-review-trial-verify.py for `reviewer`, in
-    its own session, its output kept in `log` (overwritten each run)."""
+    its own session, its output kept in `log` (overwritten each run), with
+    one --allow-managed-hook per command in `allowed_hooks`."""
     verify = Path(__file__).resolve().parent / "co-review-trial-verify.py"
+    allow = [a for h in allowed_hooks for a in ("--allow-managed-hook", h)]
     with open(log, "w") as out:
         subprocess.Popen(
-            [sys.executable, str(verify), "--reviewer", reviewer, *version_args()],
+            [
+                sys.executable,
+                str(verify),
+                "--reviewer",
+                reviewer,
+                *allow,
+                *version_args(),
+            ],
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=subprocess.STDOUT,
