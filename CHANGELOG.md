@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.306.1] - 2026-12-18
+
+### Fixes
+
+- keep the codex hook allow-list on trial re-verify [N/A] (#2091) (66ab0e3b)
+
 ## [2.306.0] - 2026-12-17
 
 ### Features
