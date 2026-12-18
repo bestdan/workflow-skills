@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.307.0] - 2026-12-18
+
+### Features
+
+- freeze and key the repo-access-astra-v1 cohort [#2055] (#2094) (d82cb048)
+
 ## [2.306.1] - 2026-12-18
 
 ### Fixes
