@@ -44,6 +44,10 @@ and drop `--repo`.
 <TRIAL> candidates --mode pr --repo <owner>/<name> --review-mode interactive --reconciler-model gpt-6.3-astra --reconciler-available yes --reviewer codex=gpt-6.1-terra --reviewer "agy=Gemini 4 Hydrogen (High)" --root "<checkout>"
 ```
 
+This check is not read-only. When `cli_verification` is the only gate record
+missing, `gate` starts a detached verification run, which makes live CLI calls,
+and the gate line's `reverify` names the version it started.
+
 A T3-routed review runs the same command, since `candidates` has no route
 flag ([the route does not decide enrollment](#invariants)). Any other
 reconciler model stays on the default protocol and adds
