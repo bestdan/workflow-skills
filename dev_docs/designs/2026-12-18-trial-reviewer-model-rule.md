@@ -80,7 +80,10 @@ normalisation.
 
 The allowed set is per reviewer and lives in the protocol:
 
-- **agy:** the Gemini models, at any effort level. Never a Claude model
+- **agy:** the Gemini models, at any effort level. Effort is recorded but
+  never blocks: when the preferred model is missing only at its preferred
+  effort, the fallback list tries the same model at other efforts first.
+  Never a Claude model
   through agy: the trial's grader and live reconciler are Claude, and a Claude
   reviewer would grade its own family, which the design avoids.
 - **codex:** the `gpt-*-terra` line at any effort level. Not `*-astra`, which
@@ -332,20 +335,29 @@ one freeze of the new versions, not as two re-freezes.
 - **codex's fallback list.** codex's roster has not been read for this
   design. Its preferred model stays `gpt-6.1-terra`.
 
-### Open after the 2026-12-19 review
+### After the 2026-12-19 review
 
 Three consultants reviewed this design blind: Fable, `gpt-6.3-astra` at high
 effort, and agy's Gemini Neon (High). Neon saw the key files pasted into its
 prompt, because agy's print mode refused its read-only shell commands. They
 agreed on the core/operations split, narrowed to the lists above, and on the
-rehearsal. They disagreed with this design on three points, which stay open
-for the owner:
+rehearsal. They disagreed with this design on three points. The owner decided
+two of them on 2026-12-19:
 
-- **Per-pair resolution, or an exact pin by model ID.** Fable and Neon chose
-  per-pair resolution. Astra chose an exact ID pin with the gate closing when
-  the model is missing, because pooling across models confounds the primary.
-  The stratified primary above answers that objection. The choice left is
-  whether enrollment should continue on a fallback model or wait.
+- **Per-pair resolution: kept.** Fable and Neon chose it; Astra chose an exact
+  ID pin with the gate closing when the model is missing, because pooling
+  across models confounds the primary. The stratified primary above answers
+  that objection, and the owner chose to keep enrolling on a fallback rather
+  than wait.
+- **Effort never blocks enrollment.** Astra and Neon would have allowed
+  Hydrogen at high effort only, and Fable Hydrogen at any effort. The owner's
+  call: effort is recorded on every child and analysed as a secondary split,
+  but a different effort level is never a reason to skip a pair. The 100-pair
+  target was sized on Hydrogen High alone, so the fallback share is reported
+  beside the primary, as above.
+
+One point stays open:
+
 - **Minor and patch CLI updates.** All three would keep v2's rule: the gate
   closes until the verifier passes. Their reasons:
   - the verifier can fail without the CLI ever running, as it did here;
@@ -356,7 +368,5 @@ for the owner:
 
   They proposed cutting the cost instead, by running the verifier as soon as
   an update is detected rather than at the next review. The `not_run` status
-  fixes the false failures under either rule.
-- **agy's allowed set.** Astra and Neon would allow Hydrogen at high effort
-  only. Fable would allow Hydrogen at any effort. None chose "any Gemini". The
-  100-pair target was sized on Hydrogen High alone.
+  fixes the false failures under either rule. A second consult, run as full
+  agent sessions rather than through the CLIs, is taking this question.
