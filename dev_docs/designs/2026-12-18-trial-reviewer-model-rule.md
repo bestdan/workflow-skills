@@ -111,8 +111,15 @@ condition this rule cannot relax.
 
 Written before the freeze, so the split is not chosen after seeing results:
 
-- **Primary:** pooled across models, exactly as the current primary analysis.
-  It estimates the effect of repo access averaged over the models that ran.
+- **Primary:** stratified by `model_id`. The current primary pools each arm's
+  findings before taking the ratio (total wrong over total grades,
+  `scripts/co-review-trial/analysis.py` `contrasts()`). With more than one
+  model, that pooled figure can move with the model mix alone: if repo access
+  changes how many findings one model produces, the pooled wrong share shifts
+  even when the effect within every model is zero. So the primary computes
+  the repo − diff difference within each model and averages those
+  differences, weighting each model by its number of pairs. With one model,
+  this equals the current primary.
 - **Secondary:** the same estimate by `model_family`, and by `effort` within
   family, reported only for cells with n ≥ 15 pairs, the threshold the
   design's [Why](2026-12-06-reviewer-repo-access-rct.md#why) table uses.
@@ -206,8 +213,12 @@ operational bindings each pair ran under.
 The frozen core states which operational changes are allowed without a new
 cohort. A change to the operations file is allowed when all of these hold:
 
-1. **Symmetric.** It applies identically to both arms of every pair. A change
-   to one arm's prompt or tools fails this test.
+1. **Equivalent in effect, not just applied to both arms.** It applies
+   identically to both arms and cannot plausibly change one arm's behaviour
+   more than the other's. Applying a change to both arms is not enough: a
+   deadline applies to both, but the repo arm builds a snapshot and reads
+   files, so it runs longer and a shorter deadline fails it more often. A
+   change to one arm's prompt or tools fails this test outright.
 2. **Recorded.** Each pair records the value it ran with, as the model and
    CLI version fields above do.
 3. **Anticipated.** The core's analysis already says how the field is
@@ -222,20 +233,48 @@ cohort, as today.
 
 What sits where:
 
-| Core (frozen)                                | Operations (amendable)                         |
-| -------------------------------------------- | ---------------------------------------------- |
-| Arms, and what differs between them          | CLI argument lists common to both arms         |
-| Eligibility and consent rules                | Preferred model, fallback list                 |
-| Allowed model sets per reviewer              | Model ID and label aliases                     |
-| Allocation, launch-slot key commitment       | Reservation store remote                       |
-| Rubric, grading packets, grade mapping       | Timeouts and deadlines that apply to both arms |
-| Grader model line and matcher prompt hash    | CLI version rule and verifier schedule         |
-| Outcomes, analysis, thresholds, pair targets | Exclusion-list derivation inputs for agy       |
-| The amendment rule itself                    |                                                |
+**Core (frozen):**
+
+- the arms and what differs between them, including each arm's prompt and
+  isolation flags;
+- eligibility and consent rules;
+- the allowed model set per reviewer;
+- allocation and the launch-slot key commitment;
+- the rubric, grading packets, grade mapping, grader model line and matcher
+  prompt hash;
+- deadlines and timeouts;
+- the CLI version rule and the verifier's checks;
+- agy's export exclusions, which apply to the repo arm only;
+- code that builds what a reviewer sees, grades it or computes outcomes;
+- outcomes, analysis, thresholds and pair targets;
+- the amendment rule itself.
+
+**Operations (amendable):**
+
+- the preferred model and fallback list;
+- model ID and label aliases;
+- the reservation store remote, where a migration keeps the global slot order;
+- the verifier's schedule;
+- CLI plumbing that is neither a prompt nor an isolation flag, such as output
+  paths and JSON mode;
+- orchestration code, with the plugin version stamped on each pair.
 
 The allowed model set stays in the core. It bounds what the operations layer
 may choose, so a fallback can never become a model outside the scientific
 commitment.
+
+`pinned_files` is split along the same line. Today it lists 36 paths, and the
+frozen protocols have been re-pinned in place for code fixes:
+`repo-access-v2.json` has 12 commits since it was first frozen, and
+`repo-access-astra-v1.json` was edited by `876206e4` hours after its freeze
+in `d82cb048`, under the same version name. Code that decides what a reviewer
+sees, how it is graded or how outcomes are computed stays in the core.
+Orchestration code moves to the operations side, so a bugfix to it becomes a
+logged amendment instead of an unlogged re-pin.
+
+A verification record binds to both hashes. `gate` treats a record made under
+a different operations hash as missing, so an amendment that touches how the
+CLI is invoked forces a fresh verifier run.
 
 ### Rehearsal before the freeze
 
@@ -292,3 +331,32 @@ one freeze of the new versions, not as two re-freezes.
   pass exactly one.
 - **codex's fallback list.** codex's roster has not been read for this
   design. Its preferred model stays `gpt-6.1-terra`.
+
+### Open after the 2026-12-19 review
+
+Three consultants reviewed this design blind: Fable, `gpt-6.3-astra` at high
+effort, and agy's Gemini Neon (High). Neon saw the key files pasted into its
+prompt, because agy's print mode refused its read-only shell commands. They
+agreed on the core/operations split, narrowed to the lists above, and on the
+rehearsal. They disagreed with this design on three points, which stay open
+for the owner:
+
+- **Per-pair resolution, or an exact pin by model ID.** Fable and Neon chose
+  per-pair resolution. Astra chose an exact ID pin with the gate closing when
+  the model is missing, because pooling across models confounds the primary.
+  The stratified primary above answers that objection. The choice left is
+  whether enrollment should continue on a fallback model or wait.
+- **Minor and patch CLI updates.** All three would keep v2's rule: the gate
+  closes until the verifier passes. Their reasons:
+  - the verifier can fail without the CLI ever running, as it did here;
+  - dropping pairs afterwards contradicts the design's "include every
+    enrolled pair";
+  - an isolation breach cannot be undone by excluding a pair;
+  - codex is on `0.x`, so a major-version rule would never close its gate.
+
+  They proposed cutting the cost instead, by running the verifier as soon as
+  an update is detected rather than at the next review. The `not_run` status
+  fixes the false failures under either rule.
+- **agy's allowed set.** Astra and Neon would allow Hydrogen at high effort
+  only. Fable would allow Hydrogen at any effort. None chose "any Gemini". The
+  100-pair target was sized on Hydrogen High alone.
