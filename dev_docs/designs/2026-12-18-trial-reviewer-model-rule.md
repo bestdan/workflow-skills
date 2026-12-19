@@ -10,7 +10,8 @@ It does three things:
 
 - replaces the exact reviewer model pin with a model resolved once per pair,
   given to both arms and recorded;
-- stops minor and patch CLI updates from closing the gate;
+- keeps CLI updates closing the gate, but shortens the closure: the verifier
+  runs on detection, and only a completed failure backs off;
 - splits the protocol into a frozen scientific core and an amendable
   operations layer, so the next operational change does not need a new cohort.
 
@@ -55,8 +56,12 @@ reviewers), so replacing the versions now loses no data.
 
 ### One model per pair, resolved before launch
 
-`launch` resolves the reviewer's model once per pair, before either child
-starts, and passes the same value to both. The protocol names a **preferred
+The reviewer's model is resolved once per pair, before `reserve` consumes a
+slot, and persisted with the reservation so `launch` passes the same value to
+both children. (`reserve` runs before `launch` today, in
+`scripts/co-review-trial/driver.py` `_start_one`, and a reserved slot is
+consumed whatever happens next, so resolving inside `launch` would be too
+late to skip.) The protocol names a **preferred
 model** and an **allowed set**. Resolution reads the CLI's roster
 (`agy models`, `codex debug models`):
 
@@ -122,7 +127,12 @@ Written before the freeze, so the split is not chosen after seeing results:
   even when the effect within every model is zero. So the primary computes
   the repo − diff difference within each model and averages those
   differences, weighting each model by its number of pairs. With one model,
-  this equals the current primary.
+  this equals the current primary. Models with fewer than 15 pairs are merged
+  into one residual stratum before the analysis, and the bootstrap resamples
+  pairs within strata, so no draw can leave a stratum empty. Today any
+  undefined draw makes the whole interval undefined
+  (`analysis.py` `percentile_interval()`), which a sparse fallback stratum
+  would trigger.
 - **Secondary:** the same estimate by `model_family`, and by `effort` within
   family, reported only for cells with n ≥ 15 pairs, the threshold the
   design's [Why](2026-12-06-reviewer-repo-access-rct.md#why) table uses.
@@ -143,22 +153,25 @@ verifier passes on the new version. That was the right response to v1's
 version pin, but it still stalls enrollment on every release, and agy releases
 most days.
 
-Proposed:
+Kept, with the stall cut at its source. Any CLI version change closes the
+reviewer's gate until the verifier passes on the new version, as in v2. Semver
+says nothing about whether isolation survived: codex is on `0.x`, so a
+major-version rule would never close its gate, and agy's minor release broke
+its invocation. An isolation breach also cannot be undone afterwards: the
+diff-only child feeds the live reconciler before any grading, and excluding a
+pair from the analysis does not take back what it read or sent.
 
-- **Major version change** (`1.x` to `2.0`): the gate closes until the
-  verifier passes, as today.
-- **Minor or patch change** (`1.6.0` to `1.6.1`, or `1.5.32` to `1.6.1`): the
-  gate stays open. `gate` starts the verifier in the background as today, and
-  `launch` stamps each child with its CLI version as today.
-- **If the verifier fails on a version**, the gate closes from then on, and
-  every pair launched on that version is flagged. Those pairs stay in the
-  record but leave the primary analysis, which then reports how many were
-  removed. This rule is fixed before the freeze, so the decision to exclude
-  does not depend on outcomes.
+What changes is how long the gate stays closed:
 
-The risk this accepts: a minor release that breaks isolation can enroll pairs
-before its verifier finishes. The verifier takes about two minutes, so the
-exposure is a few pairs at most, and the exclusion rule removes them.
+- **Verify on detection.** The verifier starts as soon as a new version is
+  seen on an enrolling host, not at the next review that happens to call
+  `gate`. Ordinary diff-only co-review keeps running while it is pending.
+- **Back off only on a completed failure.** Today the 24-hour retry window
+  (`REVERIFY_RETRY_SECONDS`) counts from when an attempt started, so a crashed
+  or `not_run` attempt shuts the gate for a day. A `not_run` result retries as
+  soon as its cause clears; only a run whose checks executed and failed waits
+  out the window.
+- **A `not_run` result never deletes the previous passing record.**
 
 A CLI update is never a model change. The model rule above decides the model;
 the CLI version is recorded beside it.
@@ -275,16 +288,42 @@ sees, how it is graded or how outcomes are computed stays in the core.
 Orchestration code moves to the operations side, so a bugfix to it becomes a
 logged amendment instead of an unlogged re-pin.
 
-A verification record binds to both hashes. `gate` treats a record made under
-a different operations hash as missing, so an amendment that touches how the
-CLI is invoked forces a fresh verifier run.
+A verification record stores both hashes for provenance, but is keyed for
+reuse on the isolation-relevant bindings only: the CLI invocation, exclusions
+and verifier code. An amendment to aliases, fallback order or scheduling does
+not close a gate; one that touches how the CLI is invoked forces a fresh
+verifier run. The verifier's own hash is pinned in the frozen protocols today
+(`repo-access-v2.json:313`), so the verifier changes in this design land with
+the new versions, not before.
+
+### Verification per model family
+
+A verification record is keyed by reviewer, CLI version and **model family**,
+not by CLI version alone. Some checks depend on the model, not only the
+harness: agy's export exclusions are derived from which planted instructions
+the model actually follows (`derive_exclusions` in
+`scripts/co-review-trial-verify.py`), and codex's positive control needs the
+model to invoke the patch handler. One model ignoring a leaked instruction is
+weak evidence about another.
+
+- Structural checks (sandbox flags, canary readability, export bytes) run once
+  per CLI version and are shared across families.
+- Model-dependent probes run per family. Effort is not part of the key, so an
+  effort fallback never re-closes the gate.
+- The verifier runs the preferred family and the first fallback family on
+  detection, so a fallback is usually verified before it is needed. A pair
+  whose resolved family is unverified is skipped as `verification_pending`.
+- For codex, each resolved model ID is also checked against the stripped model
+  catalog at launch, which costs no model calls.
 
 ### Rehearsal before the freeze
 
 The core is frozen only after a rehearsal: one full pair per reviewer per
 enrolling host, run with the real CLIs against a test store named in the
-operations file, graded and audited. The test store keeps rehearsal pairs out
-of the cohort. A rehearsal would have caught the model rename before the
+operations file, graded and audited. The rehearsal runs under its own
+`trial_version` and state root, not only a different store: the ledger
+(`trial-repo-access.jsonl`) and `T/gradings/` are keyed by trial version, so
+swapping the store alone would mix rehearsal rows into the cohort's. A rehearsal would have caught the model rename before the
 astra-v1 freeze. It also replaces the end-to-end test-store runs that
 [issue #2056](https://github.com/bestdan/workflow-skills/issues/2056) could not
 do, because the store address is frozen today.
@@ -292,7 +331,7 @@ do, because the store address is frozen today.
 ### Gate reasons
 
 `gate` reports one named cause per closed reviewer, so a closed gate reads as
-a diagnosis: `model_unavailable`, `cli_major_update`, `verification_pending`,
+a diagnosis: `model_unavailable`, `verification_pending`,
 `isolation_failed`, `key_mismatch`, `consent_missing`. `candidates` reports the
 same names.
 
@@ -332,8 +371,12 @@ one freeze of the new versions, not as two re-freezes.
   (`gemini-4-hydrogen-high`), and agy also has an `--effort` flag. Which one
   is authoritative when both are given is unmeasured. The protocol should
   pass exactly one.
-- **codex's fallback list.** codex's roster has not been read for this
-  design. Its preferred model stays `gpt-6.1-terra`.
+- **codex's fallback list and availability.** codex's roster has not been
+  read for this design; its preferred model stays `gpt-6.1-terra`.
+  `codex debug models` lists a catalog, not what the account can run (a
+  refusal arrives server-side after `turn.started`), and codex's effort is a
+  config setting, not part of the model ID. Resolution for codex needs an
+  availability signal of its own.
 
 ### After the 2026-12-19 review
 
@@ -356,17 +399,14 @@ two of them on 2026-12-19:
   target was sized on Hydrogen High alone, so the fallback share is reported
   beside the primary, as above.
 
-One point stays open:
-
-- **Minor and patch CLI updates.** All three would keep v2's rule: the gate
-  closes until the verifier passes. Their reasons:
-  - the verifier can fail without the CLI ever running, as it did here;
-  - dropping pairs afterwards contradicts the design's "include every
-    enrolled pair";
-  - an isolation breach cannot be undone by excluding a pair;
-  - codex is on `0.x`, so a major-version rule would never close its gate.
-
-  They proposed cutting the cost instead, by running the verifier as soon as
-  an update is detected rather than at the next review. The `not_run` status
-  fixes the false failures under either rule. A second consult, run as full
-  agent sessions rather than through the CLIs, is taking this question.
+The third, minor and patch CLI updates, went to a second consult the same
+day, run as full agent sessions: `gpt-6.3-astra` at high effort and Gemini
+Neon at high thought level. Both kept v2's rule (Astra 96%, Neon 85%), for
+the reasons in [CLI updates](#cli-updates), and both proposed keying
+verification below the CLI version: Astra by model family, Neon by CLI
+version with a per-model catalog check for codex. This design takes Astra's
+key, because agy's exclusions depend on model behaviour, and Neon's catalog
+check. The same consult found that resolution sat after `reserve`, that the
+24-hour backoff counted from an attempt's start, that a sparse stratum would
+leave the interval undefined, and that a rehearsal sharing the live trial
+version would leak into its ledger. Each is fixed above.
