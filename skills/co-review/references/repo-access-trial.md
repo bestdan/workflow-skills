@@ -58,8 +58,11 @@ On a host with no trial state, every selected reviewer reports
 
 Each `candidates[].reason`, the host state behind it, and the fix. `T` is
 `$HOME/.claude/co-review-trial/`, and `T/<trial_version>/` for
-any version but the default. Every fix under `T` is the owner's; an agent never
-writes there.
+any version but the default, except `consent.json`, which every version reads
+from `$HOME/.claude/co-review-trial/`. Every fix under `T` is the owner's, and
+an agent edits nothing there by hand. `gate` itself can write there: when it
+starts a verification run, it records the attempt under that version's
+`verification/`.
 
 | `reason`                                  | Host state                                                                                | Fix                                                                                          |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -68,7 +71,7 @@ writes there.
 | `no GitHub origin`                        | `--mode local` and `--root` has no GitHub `origin`                                        | none: such a review never enrolls                                                            |
 | `planned reconciler <M> unavailable`      | `--reconciler-available no`; nothing else is checked                                      | none this round                                                                              |
 | `not eligible: reconciler-model-mismatch` | no registered protocol names `<M>` as its `reconciler_model`                              | plan `claude-opus-5-5` or `gpt-6.3-astra`, or accept the round unenrolled                    |
-| `not eligible: no-consent`                | `T/consent.json` absent, or its `<owner>/<name>` list lacks the reviewer                  | owner adds the reviewer under the repo, e.g. `{"<owner>/<name>": ["codex", "agy"]}`          |
+| `not eligible: no-consent`                | `T/consent.json`, shared by every version, absent, or its `<owner>/<name>` list lacks it  | owner adds the reviewer under the repo, e.g. `{"<owner>/<name>": ["codex", "agy"]}`          |
 | `not eligible: cohort-not-open`           | the version's `cohorts.json` is absent, lacks the reviewer, or its `status` is not `open` | owner opens the cohort: `{"<reviewer>": {"status": "open", "enrolled": <n>}}`                |
 | `not eligible: cohort-full`               | `enrolled` is at or past the protocol's `allocation.target_pairs`, or is not an integer   | none: that cohort is done                                                                    |
 | `not eligible: model-mismatch`            | the `--reviewer` model differs from the protocol's `models.reviewers` pin                 | dispatch the pinned model, or accept the round unenrolled                                    |
