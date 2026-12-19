@@ -4,6 +4,7 @@
 
 | Date       | Design                                                                                                              | Tracks                                                    |
 | ---------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| 2026-12-18 | [Trial reviewer models, CLI updates and an amendable protocol](2026-12-18-trial-reviewer-model-rule.md)             |                                                           |
 | 2026-12-16 | [A query language in the dashboard's filter box](2026-12-16-filter-query-language.md)                               |                                                           |
 | 2026-12-15 | [Recommended reviewers from co-review stats](2026-12-15-co-review-recommended-reviewers.md)                         |                                                           |
 | 2026-12-11 | [Local config in linked worktrees](2026-12-11-local-config-in-worktrees.md)                                         |                                                           |
