@@ -852,6 +852,38 @@ class ModelTests(InputsCase):
 
     def test_routed_review_keeps_pin_dispatch_options_and_execution_id(self):
         self.decide()
+        args = self.tmp / "args.json"
+        args.write_text(json.dumps({"reviewers": [{"name": "agy", "kind": "builtin"}]}))
+        provider = {
+            "driverKind": "antigravity",
+            "providerInstanceId": "agy",
+            "canRunChildTask": True,
+            "models": [
+                {
+                    "id": "gemini-4-hydrogen",
+                    "label": "Gemini Hydrogen",
+                    "options": [{"id": "thought_level", "values": ["low", "high"]}],
+                }
+            ],
+        }
+        selection = subprocess.check_output(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "co-review-route.py"),
+                "select",
+                "--args",
+                str(args),
+                "--route",
+                "t3",
+                "--pin",
+                "agy=Gemini 4 Hydrogen (High)",
+                "--capabilities",
+                "-",
+            ],
+            input=json.dumps({"providers": [provider]}),
+            text=True,
+        )
+        (target,) = json.loads(selection)["selected"]
         self.ok(
             "reviewer",
             "--name",
@@ -862,11 +894,11 @@ class ModelTests(InputsCase):
             "--route",
             "t3",
             "--requested-model",
-            "Gemini 4 Hydrogen (High)",
+            target["requested_model"],
             "--dispatch-model",
-            "gemini-4-hydrogen",
+            target["model"],
             "--dispatch-options",
-            '{"thought_level":"high"}',
+            json.dumps(target["options"]),
             "--model",
             "gemini-4-hydrogen-high",
         )

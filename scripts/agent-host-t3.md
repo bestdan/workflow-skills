@@ -14,9 +14,11 @@ Co-review accepts the native payload
 with `--route t3`. It maps reviewer `codex` to driver `codex` and reviewer
 `agy` to `antigravity`. Other drivers require an explicit provider instance.
 A leveled pin requires one matching model ID and a runnable account offering
-the requested `thought_level`. Labels match exactly. For `Gemini 4 Hydrogen (High)`,
+the requested `thought_level`. A label alone needs a complete listing or a
+complete search across eligible accounts. For `Gemini 4 Hydrogen (High)`,
 Antigravity must list `gemini-4-hydrogen` with label `Gemini 4 Hydrogen` or
-`Gemini Hydrogen` and offer `high`. The result names the account and `options`.
+`Gemini Hydrogen` and offer `high`. That ID can match even in a partial listing.
+The result includes the account and `"options": {"thought_level": "high"}`.
 
 If resolution requests a lookup, call `orchestrator_capabilities` with `search`
 set to the returned search term. For a leveled pin this is the base label

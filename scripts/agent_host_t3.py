@@ -8,6 +8,10 @@ from typing import Any, Optional
 from agent_host import Provider
 
 
+def _partial(data: dict, row: dict) -> bool:
+    return bool(row.get("omittedModels") or data.get("omittedModels"))
+
+
 def matching_providers(
     data: Any,
     driver: Optional[str],
@@ -40,7 +44,7 @@ def matching_providers(
                 "disabled": any("disabled" in c.lower() for c in constraints),
                 "detail": "; ".join(constraints),
                 "models": [m for m in models if isinstance(m, str)],
-                "partial": bool(row.get("omittedModels") or data.get("omittedModels")),
+                "partial": _partial(data, row),
             }
         )
         matches.append(provider)
@@ -59,23 +63,12 @@ def pin_search(pin: str) -> str:
     return match.group("label") if match else pin
 
 
-def _matches_model(driver: Optional[str], label: str, model: dict) -> bool:
-    # Antigravity dropped the version from Hydrogen's display name. Keep
-    # the version constraint in the ID, including for the older label.
-    if driver == "antigravity" and label == "Gemini 4 Hydrogen":
-        return model.get("id") == "gemini-4-hydrogen" and model.get("label") in (
-            label,
-            "Gemini Hydrogen",
-        )
-    return model.get("label") == label
-
-
 def pin_equivalent(
     data: Any,
     driver: Optional[str],
     instance: Optional[str],
     pin: str,
-) -> Optional[tuple[str, list[dict[str, str]], str]]:
+) -> Optional[tuple[str, dict[str, str], str]]:
     """The T3 model ID, options and provider instance that run `pin`, or None.
 
     Require one model identity and an explicit level on a runnable account.
@@ -90,7 +83,14 @@ def pin_equivalent(
     ):
         return None
     label, level = m.group("label"), m.group("level").lower()
-    matches: dict[str, tuple[str, list[dict[str, str]], str]] = {}
+    # Antigravity dropped the version from Hydrogen's display name. Both
+    # spellings still require the same versioned ID.
+    required_id = None
+    labels: tuple[str, ...] = (label,)
+    if driver == "antigravity" and label == "Gemini 4 Hydrogen":
+        required_id = "gemini-4-hydrogen"
+        labels = (label, "Gemini Hydrogen")
+    matches: dict[str, tuple[str, dict[str, str], str]] = {}
     for row in providers:
         if not isinstance(row, dict):
             continue
@@ -106,11 +106,16 @@ def pin_equivalent(
             or any("disabled" in c.lower() for c in constraints)
         ):
             continue
+        # An omitted model on any eligible account could share this label.
+        if required_id is None and _partial(data, row):
+            return None
         for model in row.get("models") or []:
-            if not isinstance(model, dict) or not _matches_model(driver, label, model):
+            if not isinstance(model, dict) or model.get("label") not in labels:
                 continue
             model_id = model.get("id")
             if not isinstance(model_id, str) or not model_id:
+                continue
+            if required_id is not None and model_id != required_id:
                 continue
             for option in model.get("options") or []:
                 if not isinstance(option, dict) or option.get("id") != "thought_level":
@@ -120,6 +125,6 @@ def pin_equivalent(
                     continue
                 for value in values:
                     if isinstance(value, str) and value.lower() == level:
-                        options = [{"id": "thought_level", "value": value}]
+                        options = {"thought_level": value}
                         matches.setdefault(model_id, (model_id, options, owner))
     return next(iter(matches.values())) if len(matches) == 1 else None

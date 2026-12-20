@@ -307,7 +307,7 @@ class HostResolutionTests(unittest.TestCase):
                 "ok",
                 pin,
                 "gemini-4-hydrogen",
-                [{"id": "thought_level", "value": "high"}],
+                {"thought_level": "high"},
                 True,
             ),
         )
@@ -333,9 +333,7 @@ class HostResolutionTests(unittest.TestCase):
         code, r = resolve(
             {"providers": [provider]}, reviewer="agy", pin="Gemini 4 Hydrogen (High)"
         )
-        self.assertEqual(
-            (code, r["options"]), (0, [{"id": "thought_level", "value": "High"}])
-        )
+        self.assertEqual((code, r["options"]), (0, {"thought_level": "High"}))
 
     def test_agy_pin_binds_to_the_account_that_offers_the_level(self) -> None:
         disabled = agy_hydrogen(
@@ -875,9 +873,7 @@ class SelectTests(unittest.TestCase):
             self.assertEqual(target["requested_model"], AGY_PIN)
             self.assertEqual(target["model"], "gemini-4-hydrogen")
             self.assertEqual(target["provider_instance"], "antigravity")
-            self.assertEqual(
-                target["options"], [{"id": "thought_level", "value": "high"}]
-            )
+            self.assertEqual(target["options"], {"thought_level": "high"})
 
     def test_agy_label_lookup_does_not_repeat_or_relax_the_pin(self) -> None:
         args = dict(cheap(), interactive=True, reviewers=[AGY_ONLY])
@@ -902,6 +898,51 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(result["skipped"][0]["status"], "model_unconfirmed")
 
     def test_ambiguous_label_requires_approval(self) -> None:
+        label = "Gemini Hydrogen"
+        args = dict(
+            cheap(),
+            interactive=True,
+            reviewers=[dict(AGY_ONLY, model=f"{label} (High)")],
+        )
+        visible = agy_hydrogen(["high"], label=label)
+        hidden = dict(agy([], omittedModels=1), providerInstanceId="second")
+        partial = {"providers": [visible, hidden]}
+        code, result = self.select(args, partial)
+        self.assertEqual(code, 3)
+        self.assertEqual(
+            (result["next"]["action"], result["next"]["model"]), ("search", label)
+        )
+        self.assertNotIn("provider_instance", result["next"])
+
+        lookup = ("--searched", f"agy={label}")
+        code, result = self.select(args, partial, *lookup)
+        self.assertEqual((code, result["next"], result["selected"]), (0, None, []))
+        self.assertEqual(result["skipped"][0]["status"], "model_unconfirmed")
+
+        other = agy_hydrogen(
+            ["high"], label=label, id="gemini-5-hydrogen", providerInstanceId="second"
+        )
+        code, result = self.select(args, {"providers": [visible, other]}, *lookup)
+        self.assertEqual((code, result["next"]["action"]), (3, "approve"))
+        self.assertFalse(result["selected"])
+
+        code, result = self.select(args, {"providers": [visible]}, *lookup)
+        self.assertEqual(
+            (code, result["selected"][0]["model"]), (0, "gemini-4-hydrogen")
+        )
+
+    def test_partial_catalog_only_confirms_the_versioned_hydrogen_pin(self) -> None:
+        provider = agy_hydrogen(["high"], label="Gemini Hydrogen")
+        for caps in (
+            {"providers": [dict(provider, omittedModels=1)]},
+            {"providers": [provider], "omittedModels": 1},
+        ):
+            code, result = resolve(caps, reviewer="agy", pin=AGY_PIN)
+            self.assertEqual((code, result["model"]), (0, "gemini-4-hydrogen"))
+            code, result = resolve(caps, reviewer="agy", pin="Gemini Hydrogen (High)")
+            self.assertEqual((code, result["status"]), (3, "model_unconfirmed"))
+
+    def test_ambiguous_label_on_one_account_requires_approval(self) -> None:
         provider = agy_hydrogen(["high"], label="Gemini Hydrogen")
         provider["models"].append(dict(provider["models"][0], id="gemini-5-hydrogen"))
         code, result = resolve(
