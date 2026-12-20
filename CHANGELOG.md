@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.307.2] - 2026-12-20
+
+### Fixes
+
+- resolve Hydrogen High across T3 catalogs [#2059] (#2102) (5ceb156f)
+
 ## [2.307.1] - 2026-12-18
 
 ### Fixes
