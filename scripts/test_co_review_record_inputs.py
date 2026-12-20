@@ -850,6 +850,63 @@ class ModelTests(InputsCase):
         self.assertEqual(checked.returncode, 0, checked.stderr)
         return json.loads(self.outputs()["run"].read_text())
 
+    def test_routed_review_keeps_pin_dispatch_options_and_execution_id(self):
+        self.decide()
+        self.ok(
+            "reviewer",
+            "--name",
+            "agy",
+            "--disposition",
+            "ran",
+            "--replace",
+            "--route",
+            "t3",
+            "--requested-model",
+            "Gemini 4 Hydrogen (High)",
+            "--dispatch-model",
+            "gemini-4-hydrogen",
+            "--dispatch-options",
+            '{"thought_level":"high"}',
+            "--model",
+            "gemini-4-hydrogen-high",
+        )
+        self.ok("label", "--label", "Reviewer D", "--reviewer", "agy")
+        row = next(r for r in self.built_run()["reviewers"] if r["name"] == "agy")
+        self.assertEqual(row["requested_model"], "Gemini 4 Hydrogen (High)")
+        self.assertEqual(row["dispatch_model"], "gemini-4-hydrogen")
+        self.assertEqual(row["dispatch_options"], {"thought_level": "high"})
+        self.assertEqual(row["model"], "gemini-4-hydrogen-high")
+        # A corrected target must not inherit the previous model's options.
+        self.ok(
+            "reviewer",
+            "--name",
+            "agy",
+            "--replace",
+            "--dispatch-model",
+            "other",
+            "--model",
+            "other",
+        )
+        corrected = next(r for r in self.built_run()["reviewers"] if r["name"] == "agy")
+        self.assertNotIn("dispatch_options", corrected)
+
+    def test_invalid_dispatch_options_are_refused_before_saving(self):
+        self.init()
+        for options in ('["high"]', '{"thought_level":1}', "null"):
+            code, _, err = self.cli(
+                "reviewer",
+                "--name",
+                "agy",
+                "--disposition",
+                "ran",
+                "--dispatch-model",
+                "gemini-4-hydrogen",
+                "--dispatch-options",
+                options,
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("dispatch_options", err)
+
     def test_codex_coordinator_with_opus_reconciler(self):
         planned, _ = self.run_with(self.CODEX, self.OPUS, self.OPUS)
         self.assertIn(

@@ -53,6 +53,23 @@ def matching_providers(
 _LEVELED_PIN = re.compile(r"^(?P<label>.+?) \((?P<level>[A-Za-z]+)\)$")
 
 
+def pin_search(pin: str) -> str:
+    """T3 searches names and IDs, while thinking levels are separate options."""
+    match = _LEVELED_PIN.fullmatch(pin)
+    return match.group("label") if match else pin
+
+
+def _matches_model(driver: Optional[str], label: str, model: dict) -> bool:
+    # Antigravity dropped the version from Hydrogen's display name. Keep
+    # the version constraint in the ID, including for the older label.
+    if driver == "antigravity" and label == "Gemini 4 Hydrogen":
+        return model.get("id") == "gemini-4-hydrogen" and model.get("label") in (
+            label,
+            "Gemini Hydrogen",
+        )
+    return model.get("label") == label
+
+
 def pin_equivalent(
     data: Any,
     driver: Optional[str],
@@ -61,11 +78,8 @@ def pin_equivalent(
 ) -> Optional[tuple[str, list[dict[str, str]], str]]:
     """The T3 model ID, options and provider instance that run `pin`, or None.
 
-    Matches only a model on a runnable, enabled provider whose label is the
-    pin's label and whose thought_level option offers the pin's level, in any
-    letter case; the option carries the catalog's own spelling. A catalog
-    without labels or options proves nothing, so the pin stays unmatched and
-    the usual replacement approval applies.
+    Require one model identity and an explicit level on a runnable account.
+    Keep the first such account and the catalog's spelling of the level.
     """
     m = _LEVELED_PIN.match(pin)
     providers = data.get("providers") if isinstance(data, dict) else None
@@ -76,6 +90,7 @@ def pin_equivalent(
     ):
         return None
     label, level = m.group("label"), m.group("level").lower()
+    matches: dict[str, tuple[str, list[dict[str, str]], str]] = {}
     for row in providers:
         if not isinstance(row, dict):
             continue
@@ -92,15 +107,19 @@ def pin_equivalent(
         ):
             continue
         for model in row.get("models") or []:
-            if not isinstance(model, dict) or model.get("label") != label:
+            if not isinstance(model, dict) or not _matches_model(driver, label, model):
                 continue
-            if not isinstance(model.get("id"), str):
+            model_id = model.get("id")
+            if not isinstance(model_id, str) or not model_id:
                 continue
             for option in model.get("options") or []:
                 if not isinstance(option, dict) or option.get("id") != "thought_level":
                     continue
-                for value in option.get("values") or []:
+                values = option.get("values")
+                if not isinstance(values, list):
+                    continue
+                for value in values:
                     if isinstance(value, str) and value.lower() == level:
                         options = [{"id": "thought_level", "value": value}]
-                        return model["id"], options, owner
-    return None
+                        matches.setdefault(model_id, (model_id, options, owner))
+    return next(iter(matches.values())) if len(matches) == 1 else None

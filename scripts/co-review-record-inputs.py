@@ -15,7 +15,8 @@ Usage:
   co-review-record-inputs.py reviewer --run-id <id> --name <reviewer> \
       [--disposition ran|skipped|timed-out|failed] [--reason <r>] [--model <m>] \
       [--command <tail>] [--duration-s <s> | --stamps <file>] [--route <r>] \
-      [--requested-model <m>] [--ready-at <epoch>] \
+      [--requested-model <m>] [--dispatch-model <id>] [--dispatch-options <json>] \
+      [--ready-at <epoch>] \
       [--ready-disposition ran|failed|timed-out] [--replace]
   co-review-record-inputs.py label --run-id <id> --label "Reviewer A" \
       (--reviewer <name> | --human) [--context diff|repo|null]
@@ -394,6 +395,7 @@ def reviewer_updates(args: argparse.Namespace) -> dict:
         "command",
         "route",
         "requested_model",
+        "dispatch_model",
         "failure_class",
         "ready_at",
         "ready_disposition",
@@ -401,6 +403,8 @@ def reviewer_updates(args: argparse.Namespace) -> dict:
         value = getattr(args, flag)
         if value is not None:
             updates[flag] = value
+    if args.dispatch_options is not None:
+        updates["dispatch_options"] = json.loads(args.dispatch_options)
     if args.stamps is not None:
         updates["duration_s"] = stamps_duration(args.stamps)
     elif args.duration_s is not None:
@@ -409,6 +413,20 @@ def reviewer_updates(args: argparse.Namespace) -> dict:
 
 
 def check_reviewer(entry: dict, name: str) -> None:
+    if "dispatch_model" in entry or "dispatch_options" in entry:
+        model = entry.get("dispatch_model")
+        if not isinstance(model, str) or not model.strip():
+            raise InputError(
+                f"reviewer {name}: dispatch_model must be a non-empty string"
+            )
+        options = entry.get("dispatch_options", {})
+        if not isinstance(options, dict) or any(
+            not key.strip() or not isinstance(value, (str, bool))
+            for key, value in options.items()
+        ):
+            raise InputError(
+                f"reviewer {name}: dispatch_options must map names to strings or booleans"
+            )
     disposition = entry.get("disposition")
     if disposition not in DISPOSITIONS:
         raise InputError(f"reviewer {name}: needs a terminal --disposition")
@@ -444,6 +462,12 @@ def cmd_reviewer(args: argparse.Namespace) -> str:
         entry = next((r for r in meta["reviewers"] if r["name"] == name), None)
         fresh = entry is None
         candidate = copy.deepcopy(entry) if entry else {"name": name}
+        if (
+            args.replace
+            and args.dispatch_model is not None
+            and args.dispatch_model != candidate.get("dispatch_model")
+        ):
+            candidate.pop("dispatch_options", None)
         # A killed reviewer's stamp file can gain its closing stamp after a
         # first record saved duration_s as null (recording.md), so the
         # measurement may fill that null.
@@ -1033,6 +1057,8 @@ def parser() -> argparse.ArgumentParser:
     timing.add_argument("--stamps", help="the reviewer's <INPUT>.<run_id>.time file")
     p.add_argument("--route")
     p.add_argument("--requested-model")
+    p.add_argument("--dispatch-model", help="model ID sent to the launcher")
+    p.add_argument("--dispatch-options", help="launcher options as a JSON object")
     p.add_argument("--ready-at", type=epoch)
     p.add_argument("--ready-disposition", choices=("ran", "failed", "timed-out"))
     p.add_argument("--replace", action="store_true")
