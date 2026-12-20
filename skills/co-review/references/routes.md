@@ -50,7 +50,9 @@ request a read-only review. Apply the completion rule in SKILL.md step 5. For pr
 provider rejections other than `model_unavailable`, call again with
 `--failed <reviewer>=<status>` to skip that reviewer and continue the walk.
 For `model_unavailable`, call again adding `--rejected <reviewer>=<model>` and the
-provider's refreshed choices as `--capabilities <reviewer>=<snapshot>` with
+provider's refreshed choices as `--capabilities <reviewer>=<snapshot>`. Keep
+the listing that authorized that launch (filtered if searched) as
+`--catalog <reviewer>=<listing>` and pass
 `--provider-instance <reviewer>=<instance>` naming the instance that rejected it.
 It retries once with an approved served replacement, else skips that reviewer.
 After calling again, dispatch only what was not already dispatched.
@@ -67,10 +69,13 @@ output, and record `timed-out` with a reason.
 
 ## Recording the outcome
 
-Record the route name, requested model, and the model that returned the review.
-Use the completed child's execution metadata when available. On a skip record
-the status and detail and leave the actual model null. Show substitutions on
-the reviewer line, for example `codex: t3, gpt-6.1-terra requested, gpt-6.2-sol ran`.
+Record the route and original pin as `--route` and `--requested-model`.
+For T3 pass the target ID as `--dispatch-model` and any target options as
+a JSON object with `--dispatch-options` (for example `'{"thought_level":"high"}'`).
+Use the completed child's `executedModel` for `--model` when it returned a review.
+On a skip record the status and detail and leave the actual model null.
+Show substitutions on the reviewer line, for example
+`codex: t3, gpt-6.1-terra requested, gpt-6.2-sol ran`.
 A result with `pin_equivalent` ran the pin itself under the host's ID: no substitution.
 See [the run record](recording.md).
 

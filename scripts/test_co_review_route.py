@@ -55,7 +55,7 @@ def agy_hydrogen(levels: list, **extra: Any) -> Dict[str, Any]:
     row["models"] = [
         {
             "id": model_id,
-            "label": "Gemini 4 Hydrogen",
+            "label": extra.pop("label", "Gemini 4 Hydrogen"),
             "options": [{"id": "thought_level", "values": levels}],
         }
     ]
@@ -307,7 +307,7 @@ class HostResolutionTests(unittest.TestCase):
                 "ok",
                 pin,
                 "gemini-4-hydrogen",
-                [{"id": "thought_level", "value": "high"}],
+                {"thought_level": "high"},
                 True,
             ),
         )
@@ -333,9 +333,7 @@ class HostResolutionTests(unittest.TestCase):
         code, r = resolve(
             {"providers": [provider]}, reviewer="agy", pin="Gemini 4 Hydrogen (High)"
         )
-        self.assertEqual(
-            (code, r["options"]), (0, [{"id": "thought_level", "value": "High"}])
-        )
+        self.assertEqual((code, r["options"]), (0, {"thought_level": "High"}))
 
     def test_agy_pin_binds_to_the_account_that_offers_the_level(self) -> None:
         disabled = agy_hydrogen(
@@ -837,6 +835,146 @@ class SelectTests(unittest.TestCase):
             [("codex", "provider_unavailable")],
         )
         self.assertEqual([s["reviewer"] for s in r["selected"]], ["agy"])
+
+    def test_agy_full_and_filtered_catalogs_use_the_same_target(self) -> None:
+        args = dict(cheap(), interactive=True, reviewers=[AGY_ONLY])
+        partial = {"providers": [agy(["gemini-4-neon"], omittedModels=1)]}
+        full = {
+            "providers": [
+                agy_hydrogen(
+                    ["low", "medium", "high", "xhigh"], label="Gemini Hydrogen"
+                )
+            ]
+        }
+        code, result = self.select(args, partial)
+        action = result["next"]
+        self.assertEqual(
+            (code, action["action"], action["model"]),
+            (3, "search", "Gemini 4 Hydrogen"),
+        )
+        code, filtered = self.select(
+            args,
+            partial,
+            "--catalog",
+            "{tmp}/initial",
+            "--capabilities",
+            "agy={tmp}/found",
+            "--provider-instance",
+            f"agy={action['provider_instance']}",
+            "--searched",
+            f"agy={action['model']}",
+            files={"initial": partial, "found": full},
+        )
+        self.assertEqual(code, 0)
+        for selection in (filtered, self.select(args, full)[1]):
+            self.assertIsNone(selection["next"])
+            (target,) = selection["selected"]
+            self.assertTrue(target["pin_equivalent"])
+            self.assertEqual(target["requested_model"], AGY_PIN)
+            self.assertEqual(target["model"], "gemini-4-hydrogen")
+            self.assertEqual(target["provider_instance"], "antigravity")
+            self.assertEqual(target["options"], {"thought_level": "high"})
+
+    def test_agy_label_lookup_does_not_repeat_or_relax_the_pin(self) -> None:
+        args = dict(cheap(), interactive=True, reviewers=[AGY_ONLY])
+        for provider in (
+            agy(["gemini-4-neon"]),
+            agy_hydrogen(["low"], label="Gemini Hydrogen"),
+            agy_hydrogen(["high"], id="gemini-4-hydrogen-preview"),
+            agy_hydrogen(["high"], id="gemini-5-hydrogen", label="Gemini Hydrogen"),
+        ):
+            code, result = self.select(
+                args, {"providers": [provider]}, "--searched", "agy=Gemini 4 Hydrogen"
+            )
+            self.assertEqual((code, result["next"]["action"]), (3, "approve"))
+            self.assertFalse(result["selected"])
+        code, result = self.select(
+            args,
+            {"providers": [agy([], omittedModels=1)]},
+            "--searched",
+            "agy=Gemini 4 Hydrogen",
+        )
+        self.assertEqual((code, result["next"]), (0, None))
+        self.assertEqual(result["skipped"][0]["status"], "model_unconfirmed")
+
+    def test_ambiguous_label_requires_approval(self) -> None:
+        label = "Gemini Hydrogen"
+        args = dict(
+            cheap(),
+            interactive=True,
+            reviewers=[dict(AGY_ONLY, model=f"{label} (High)")],
+        )
+        visible = agy_hydrogen(["high"], label=label)
+        hidden = dict(agy([], omittedModels=1), providerInstanceId="second")
+        partial = {"providers": [visible, hidden]}
+        code, result = self.select(args, partial)
+        self.assertEqual(code, 3)
+        self.assertEqual(
+            (result["next"]["action"], result["next"]["model"]), ("search", label)
+        )
+        self.assertNotIn("provider_instance", result["next"])
+
+        lookup = ("--searched", f"agy={label}")
+        code, result = self.select(args, partial, *lookup)
+        self.assertEqual((code, result["next"], result["selected"]), (0, None, []))
+        self.assertEqual(result["skipped"][0]["status"], "model_unconfirmed")
+
+        other = agy_hydrogen(
+            ["high"], label=label, id="gemini-5-hydrogen", providerInstanceId="second"
+        )
+        code, result = self.select(args, {"providers": [visible, other]}, *lookup)
+        self.assertEqual((code, result["next"]["action"]), (3, "approve"))
+        self.assertFalse(result["selected"])
+
+        code, result = self.select(args, {"providers": [visible]}, *lookup)
+        self.assertEqual(
+            (code, result["selected"][0]["model"]), (0, "gemini-4-hydrogen")
+        )
+
+    def test_partial_catalog_only_confirms_the_versioned_hydrogen_pin(self) -> None:
+        provider = agy_hydrogen(["high"], label="Gemini Hydrogen")
+        for caps in (
+            {"providers": [dict(provider, omittedModels=1)]},
+            {"providers": [provider], "omittedModels": 1},
+        ):
+            code, result = resolve(caps, reviewer="agy", pin=AGY_PIN)
+            self.assertEqual((code, result["model"]), (0, "gemini-4-hydrogen"))
+            code, result = resolve(caps, reviewer="agy", pin="Gemini Hydrogen (High)")
+            self.assertEqual((code, result["status"]), (3, "model_unconfirmed"))
+
+    def test_ambiguous_label_on_one_account_requires_approval(self) -> None:
+        provider = agy_hydrogen(["high"], label="Gemini Hydrogen")
+        provider["models"].append(dict(provider["models"][0], id="gemini-5-hydrogen"))
+        code, result = resolve(
+            {"providers": [provider]}, reviewer="agy", pin="Gemini Hydrogen (High)"
+        )
+        self.assertEqual((code, result["status"]), (3, "model_unavailable"))
+
+    def test_rejected_id_with_missing_metadata_is_never_its_own_retry(self) -> None:
+        original = {"providers": [agy_hydrogen(["high"], label="Gemini Hydrogen")]}
+        rejected = "gemini-4-hydrogen"
+        other = "gemini-4-neon"
+        for models in ([other], [rejected, other]):
+            for approval in (other, rejected, None):
+                args = dict(cheap(), reviewers=[AGY_ONLY], interactive=True)
+                code, result = self.select(
+                    args,
+                    {"providers": [agy(models)]},
+                    "--catalog",
+                    "agy={tmp}/original",
+                    "--rejected",
+                    f"agy={rejected}",
+                    "--provider-instance",
+                    "agy=antigravity",
+                    *(["--approve", f"agy={approval}"] if approval else []),
+                    files={"original": original},
+                )
+                if approval is None:
+                    self.assertEqual((code, result["next"]["eligible"]), (3, [other]))
+                elif approval == other:
+                    self.assertEqual((code, result["selected"][0]["model"]), (0, other))
+                else:
+                    self.assertFalse(result["selected"])
 
     def test_rejected_pin_equivalent_retries_once(self) -> None:
         hydrogen = {

@@ -24,9 +24,10 @@ dispatch, and `skipped` the terminal misses with their status and detail.
 A launcher rejection with model_unavailable is a fact for the next call:
 --rejected REVIEWER=MODEL with the launcher's choices as --capabilities
 REVIEWER=, plus --provider-instance REVIEWER=ID naming the instance that
-rejected it. MODEL may be the pin or, on t3, the host ID a leveled pin
-resolved to. A rejected pin retries once with an approved served replacement;
-a rejected retry, or a rejection with none, is skipped.
+rejected it. Keep the listing that authorized the launch as --catalog
+REVIEWER= in case the refresh omits the rejected model. MODEL may be the pin
+or, on t3, its resolved host ID. Retry a rejected pin once with an approved
+replacement the provider serves. Skip a rejected retry or an unapproved change.
 For other pre-start launcher rejections, --failed REVIEWER=STATUS skips the
 reviewer with that status before model resolution.
 """
@@ -41,7 +42,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from agent_host import Provider, resolve_model
-from agent_host_t3 import matching_providers, pin_equivalent
+from agent_host_t3 import matching_providers, pin_equivalent, pin_search
 
 # Reviewer -> the T3 driverKind that runs it. A reviewer with no entry has no
 # T3 route unless --provider-instance names one.
@@ -162,14 +163,29 @@ def resolve_one(
                     providers = [p for p in providers if p.instance == owner]
         elif not no_catalog or route == "t3":
             raise InputError(f"--capabilities is required for the {route} route")
+        excluded = {"gpt-5.6-sol"} if reviewer == "codex" else set()
+        if pin_rejected:
+            # A refresh may retain only a bare ID. Never offer or retry the
+            # rejected pin under another name, even with a standing approval.
+            excluded.update(
+                pin_names(
+                    route,
+                    reviewer,
+                    requested,
+                    (capabilities, catalog),
+                    provider_instance,
+                )
+                - {target}
+            )
         result = resolve_model(
             target,
             providers,
             approved=approve,
             searched=searched,
+            pin_search=pin_search(requested) if route == "t3" else None,
             catalog=listing,
             pin_rejected=pin_rejected,
-            excluded=("gpt-5.6-sol",) if reviewer == "codex" else (),
+            excluded=excluded,
         )
         if options is not None:
             # The host's ID and options for the pin itself, not a replacement:

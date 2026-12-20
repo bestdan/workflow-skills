@@ -850,6 +850,95 @@ class ModelTests(InputsCase):
         self.assertEqual(checked.returncode, 0, checked.stderr)
         return json.loads(self.outputs()["run"].read_text())
 
+    def test_routed_review_keeps_pin_dispatch_options_and_execution_id(self):
+        self.decide()
+        args = self.tmp / "args.json"
+        args.write_text(json.dumps({"reviewers": [{"name": "agy", "kind": "builtin"}]}))
+        provider = {
+            "driverKind": "antigravity",
+            "providerInstanceId": "agy",
+            "canRunChildTask": True,
+            "models": [
+                {
+                    "id": "gemini-4-hydrogen",
+                    "label": "Gemini Hydrogen",
+                    "options": [{"id": "thought_level", "values": ["low", "high"]}],
+                }
+            ],
+        }
+        selection = subprocess.check_output(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "co-review-route.py"),
+                "select",
+                "--args",
+                str(args),
+                "--route",
+                "t3",
+                "--pin",
+                "agy=Gemini 4 Hydrogen (High)",
+                "--capabilities",
+                "-",
+            ],
+            input=json.dumps({"providers": [provider]}),
+            text=True,
+        )
+        (target,) = json.loads(selection)["selected"]
+        self.ok(
+            "reviewer",
+            "--name",
+            "agy",
+            "--disposition",
+            "ran",
+            "--replace",
+            "--route",
+            "t3",
+            "--requested-model",
+            target["requested_model"],
+            "--dispatch-model",
+            target["model"],
+            "--dispatch-options",
+            json.dumps(target["options"]),
+            "--model",
+            "gemini-4-hydrogen-high",
+        )
+        self.ok("label", "--label", "Reviewer D", "--reviewer", "agy")
+        row = next(r for r in self.built_run()["reviewers"] if r["name"] == "agy")
+        self.assertEqual(row["requested_model"], "Gemini 4 Hydrogen (High)")
+        self.assertEqual(row["dispatch_model"], "gemini-4-hydrogen")
+        self.assertEqual(row["dispatch_options"], {"thought_level": "high"})
+        self.assertEqual(row["model"], "gemini-4-hydrogen-high")
+        # A corrected target must not inherit the previous model's options.
+        self.ok(
+            "reviewer",
+            "--name",
+            "agy",
+            "--replace",
+            "--dispatch-model",
+            "other",
+            "--model",
+            "other",
+        )
+        corrected = next(r for r in self.built_run()["reviewers"] if r["name"] == "agy")
+        self.assertNotIn("dispatch_options", corrected)
+
+    def test_invalid_dispatch_options_are_refused_before_saving(self):
+        self.init()
+        for options in ('["high"]', '{"thought_level":1}', "null"):
+            code, _, err = self.cli(
+                "reviewer",
+                "--name",
+                "agy",
+                "--disposition",
+                "ran",
+                "--dispatch-model",
+                "gemini-4-hydrogen",
+                "--dispatch-options",
+                options,
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("dispatch_options", err)
+
     def test_codex_coordinator_with_opus_reconciler(self):
         planned, _ = self.run_with(self.CODEX, self.OPUS, self.OPUS)
         self.assertIn(

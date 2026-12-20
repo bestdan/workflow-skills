@@ -51,6 +51,7 @@ def resolve_model(
     approved: Optional[str] = None,
     excluded: Collection[str] = (),
     searched: Optional[str] = None,
+    pin_search: Optional[str] = None,
     catalog: Sequence[Provider] = (),
     pin_rejected: bool = False,
 ) -> dict[str, Any]:
@@ -130,12 +131,13 @@ def resolve_model(
             out, status="ok", model=requested, provider_instance=owners[requested]
         )
     # A targeted replacement lookup follows confirmed absence of the pin.
+    query = pin_search or requested
     if not (
         pin_rejected
-        or complete_for(requested)
+        or complete_for(query)
         or (approved != requested and approved is not None and searched == approved)
     ):
-        return unconfirmed(requested)
+        return unconfirmed(query)
     if not approved or approved == requested:
         return dict(
             out,
