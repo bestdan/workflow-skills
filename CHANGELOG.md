@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.308.0] - 2026-12-21
+
+### Features
+
+- route to Opus 5.6 and Sonnet 5.6 [N/A] (#2104) (fccf4c98)
+
 ## [2.307.2] - 2026-12-20
 
 ### Fixes
