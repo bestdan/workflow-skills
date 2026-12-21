@@ -7,7 +7,7 @@ description: Use when choosing which coder agent and model should execute a codi
 
 Given a task (or a set of orchestrate-coders packets), recommend which coder
 backend and model should execute it. The output is one or more ranked coder
-specs in orchestrate-coders syntax — `opus:claude-sonnet-5-5`,
+specs in orchestrate-coders syntax — `opus:claude-sonnet-5-6`,
 `codex:gpt-6.2-sol`, `agy:Gemini 4 Hydrogen (High)` — with a one-line
 rationale each, directly usable as `--coder` arguments.
 
@@ -44,12 +44,12 @@ config orchestrate-coders uses) under an `availability:` block:
 
 ```yaml
 availability:
-  probed_at: 2026-12-12
+  probed_at: 2026-12-21
   opus: # always available (Agent tool) — models per session availableModels
     models: [
-      claude-opus-5-5,
+      claude-opus-5-6,
+      claude-sonnet-5-6,
       claude-fable-5-2,
-      claude-sonnet-5-5,
       claude-haiku-5-5,
     ]
   codex:
