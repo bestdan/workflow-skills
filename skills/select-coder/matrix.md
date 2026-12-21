@@ -20,9 +20,10 @@ each run:
 - **FrontierCode 2.0** ([board][fc2], [raw data][fc2-data]) scores whether a
   maintainer would merge the change, on 132 private tasks in real repos. It
   publishes every effort level, so it shows what effort costs. Cognition owns
-  it; [Artificial Analysis's independent run][fc2-aa] agrees on the leader
-  (Opus 5.6: 56.2% at `low` in Cognition's run, 54.3% in AA's) but rates GPT-6.2 Astra about 5 points above Cognition
-  (49.0% vs 44.2%), so that row is flagged. AA uses its own harness, so it can
+  it; [Artificial Analysis's independent run][fc2-aa] agrees on the leader:
+  Opus 5.6 scores 54.3% at `low` there, against 56.2% in Cognition's `low`
+  run. AA rates GPT-6.2 Astra about 5 points above Cognition (49.0% vs
+  44.2%), so that row is flagged. AA uses its own harness, so it can
   flag a row, not set one.
 
 The two rank models differently, so read both. SWE-bench Pro is retired as a
@@ -156,8 +157,9 @@ is a candidate only once its gate has been shown not to fire.
 
 `standard-pr` leads with `opus:claude-sonnet-5-6` on FrontierCode: 46.6% at
 `medium` ($0.59 a task) and 52.1% at `xhigh` ($1.61), against
-`codex:gpt-6.2-sol`'s best of 43.8% at `max` ($1.29). On TB 4.1 only
-Anthropic's own figure exists so far (67.9%* against Sol's 61.5%). Sol stays
+`codex:gpt-6.2-sol`'s best of 43.8% at `max` ($1.29). Matched at `medium`,
+Sonnet 5.6 leads 46.6% to 38.3%. On TB 4.1 only Anthropic's own figure exists
+so far (67.9%, vendor-reported, against Sol's 61.5%). Sol stays
 2nd as the cross-vendor, OS-sandboxed option. When a packet is borderline
 hard, escalate to Opus 5.6 at `low` (56.2% for $1.28, about Sol's price)
 rather than raising Sonnet's effort.
@@ -226,19 +228,20 @@ Cost tiers by list output price per Mtok, in USD: `$` under 5, `$$` 5 to under 2
 
 ### opus (native Claude subagent — always available)
 
-| Spec                     | Cost | Speed  | Context | TB 4.1 | FC 2.0                | Best for                                                                                                                                  |
-| ------------------------ | ---- | ------ | ------- | ------ | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `opus:claude-opus-5-6`   | $$$  | medium | 1M      | 73.0%* | 57.6% (xhigh, $3.12)  | **Default for hard packets.** Top FC score of any model, and already 56.2% at `low` ($1.28)                                               |
-| `opus:claude-sonnet-5-6` | $$   | fast   | 1M      | 67.9%* | 52.1% (xhigh, $1.61)  | **Default PR-sized implementation.** 46.6% at `medium` ($0.59) beats every Codex run                                                      |
-| `opus:claude-fable-5-2`  | $$$  | slow   | 1M      | 65.8%  | 50.2% (xhigh, $17.73) | Opus 5.6 now beats it on FC at a fraction of the cost. Keep it for when Opus 5.6 at higher effort still falls short; ask before selecting |
-| `opus:claude-haiku-5-5`  | $    | fast   | 1M      | 40.0%  | 28.9% (max, $0.37)    | Mechanical edits, renames, config churn, high-volume simple packets; cheapest 1M window                                                   |
-| `opus:claude-opus-5-5`   | $$$  | medium | 1M      | 65.8%  | 47.3% (max, $12.82)   | Fallback only, where 5.6 isn't served. Opus 5.6 dominates it at the same price                                                            |
-| `opus:claude-sonnet-5-5` | $$   | fast   | 1M      | 63.9%  | 42.2% (max, $19.94)   | Fallback only, where 5.6 isn't served. Sonnet 5.6 dominates it at the same price                                                          |
+| Spec                     | Cost | Speed  | Context | TB 4.1 | FC 2.0                | Best for                                                                                                                 |
+| ------------------------ | ---- | ------ | ------- | ------ | --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `opus:claude-opus-5-6`   | $$$  | medium | 1M      | 73.0%* | 57.6% (xhigh, $3.12)  | **Default for hard packets.** Top FC score of any model, and already 56.2% at `low` ($1.28)                              |
+| `opus:claude-sonnet-5-6` | $$   | fast   | 1M      | 67.9%* | 52.1% (xhigh, $1.61)  | **Default PR-sized implementation.** 46.6% at `medium` ($0.59) beats every Codex run                                     |
+| `opus:claude-fable-5-2`  | $$$  | slow   | 1M      | 65.8%  | 50.2% (xhigh, $17.73) | Opus 5.6 now beats it on FC at a fraction of the cost. Keep it for when Opus 5.6 still falls short; ask before selecting |
+| `opus:claude-haiku-5-5`  | $    | fast   | 1M      | 40.0%  | 28.9% (max, $0.37)    | Mechanical edits, renames, config churn, high-volume simple packets; cheapest 1M window                                  |
+| `opus:claude-opus-5-5`   | $$$  | medium | 1M      | 65.8%  | 47.3% (max, $12.82)   | Fallback only, where 5.6 isn't served. Opus 5.6 outscores it on FC at the same list price                                |
+| `opus:claude-sonnet-5-5` | $$   | fast   | 1M      | 63.9%  | 42.2% (max, $19.94)   | Fallback only, where 5.6 isn't served. Sonnet 5.6 outscores it on FC at the same list price                              |
 
 \*Vendor-reported, from [Anthropic's launch post][claude-5-6]: the TB 4.1 board
 has no 5.6 run yet. Anthropic's own TB 4.1 figures for the 5.5 models ran 3 to
 5 points above the board's (Opus 5.5 69.2% against 65.8%, Sonnet 5.5 68.8%
-against 63.9%), so read these as upper bounds.
+against 63.9%), so expect the board's figures to come in lower; treat these
+as vendor-reported until the board runs them.
 
 [claude-5-6]: https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6
 
@@ -251,7 +254,9 @@ flat across effort: 56.2% at `low` ($1.28), 56.0% at `medium`, 57.6% at
 at `medium` ($0.59) to 52.1% at `xhigh` ($1.61), but its `medium` already
 beats Sonnet 5.5 at `max` (42.2%, $19.94). So run Opus 5.6 at `low` or
 `medium` (its API default) unless a packet has been shown to need more. Run
-Sonnet 5.6 at `medium` for routine packets and `xhigh` for implementation.
+Sonnet 5.6 at `medium` for routine packets, or `high` (49.5%, $0.96) when a
+packet needs more; past that, escalate to Opus 5.6 at `low` (56.2%, $1.28),
+which beats Sonnet's `xhigh` for less money.
 `max` buys nothing on either. The 5.5 fallbacks keep the old rule: they lose
 most of their score below `xhigh`. Claude models carry the strongest
 consensus on design taste and convention-following, so they are the default for

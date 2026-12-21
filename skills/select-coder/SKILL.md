@@ -44,7 +44,7 @@ config orchestrate-coders uses) under an `availability:` block:
 
 ```yaml
 availability:
-  probed_at: 2026-12-12
+  probed_at: 2026-12-21
   opus: # always available (Agent tool) — models per session availableModels
     models: [
       claude-opus-5-6,
