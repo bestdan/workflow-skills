@@ -278,7 +278,7 @@
   },
   "pinned_files": {
     "agents/co-review-reconciler.md": "ece4c79fcf779f73f66c8b00f362096f9611f7aff382549225ade4c0f8e2d9b7",
-    "scripts/agy_roster.py": "c6105e663a11cac74909760f584351e1633a7a6cc067d5037bf8896781df6a28",
+    "scripts/agy_roster.py": "97f57f77239f177b19e93912d944184b5fa1fc55365c42d919da894b0497bf23",
     "scripts/co-review-record.py": "94066d2b118774ab1cc73068983e6d8b9529594fdd2936187c46068e9851b5e1",
     "scripts/co-review-snapshot-reader.py": "75c0fe082e1373dae3d0b75c25afb2a62692780daf299f89396928fddd3ad37e",
     "scripts/co-review-snapshot.py": "305f1d78cbf41adef74443e74619e4ee36f3365d22382dccc6b61975de13ef57",
@@ -299,7 +299,7 @@
     "scripts/co-review-trial/waits.py": "188ea1b995fdd13a5825d1fd2079caa624e98c59131e5c828dda8a421198129f",
     "scripts/co_review_verdicts.py": "ec8cfda662464f283a48eb9971f81a4e327ba662a6d1e5733459c4715ac88cc5",
     "scripts/coreview-conventions.sh": "5e295bf4da6e2b596d601c1b56013decf1867c50223caf514a7b70e5f2fbe5f5",
-    "scripts/coreview-dispatch.py": "aa8109e504852127fdb73161c9faf2e59792bf4cbf95f8230339fbc6b1c3c761",
+    "scripts/coreview-dispatch.py": "545d8c4655c672e99adace86cbb476883e7314be3d718647137aa5de643c2b53",
     "scripts/coreview-reviewer-diff.py": "fd4ba6e16117d4557f8a1f8236b6999f96bcad8a5fba9583f39c9701c41ca3e9",
     "scripts/coreview-reviewer-gate.py": "8d05eded25dff03ff0e8a1f7d95453410f1c96bb5bae7cd23939c25e19831d79",
     "scripts/coreview-rule-drift.py": "fe85fd7c397a0e72bc7f9d40c80b485aadbce2d7da1021fe9fac1360ff8ca312",
@@ -309,7 +309,7 @@
     "skills/co-review/references/recording.md": "6d597760c63b4d3f5abd573c993aa2bcfdfcd3d3345378c408ca015183cf0ab7",
     "skills/co-review/review_prompt.md": "196f8fdf5b176c0b21f146c062792ed2f17615933a63a7e578d84c731b1f2032",
     "skills/co-review/reviewers/agy.md": "32c104677a449be280be7baa957b5cfa252d1332598121e5242c814d759467ef",
-    "skills/co-review/reviewers/codex.md": "f15463982d1c901f0657a4d5438c8d0a4c1765ef9aab8fa20dd9abbc7f89a603",
+    "skills/co-review/reviewers/codex.md": "5a0e49f62b7c95371f56f3820bb0fdd659992887c0140708d533c8286d501b7f",
     "scripts/co-review-trial-verify.py": "b03b1bb76727ec93a6a5c2588990aeb9c2479f54a384c189b208e060d7aa7b47"
   }
 }
