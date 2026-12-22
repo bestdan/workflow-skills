@@ -108,7 +108,8 @@ pair:
                the decision. The wrong-share contrast is the primary,
                stratified by reviewer model and effort: the within-stratum
                differences averaged by pair count, its interval resampled
-               within strata. Strata under 15 pairs merge into a residual.
+               within strata. When there are several strata, those under 15
+               pairs merge into a residual.
                Under the table: the residual's share of pairs and its counts
                per model, the strata left out, and the draws that dropped a
                stratum or were undefined. co-review-trial/analysis.py's
@@ -802,7 +803,8 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
     lines += [
         f"intervals: pair bootstrap, {boot.draws} draws, seed {boot.seed}, "
         "nearest-rank percentiles; the wrong share resamples pairs within "
-        "strata, the other rows over all pairs",
+        "strata, the other bootstrap rows over all pairs; the Newcombe row is a "
+        "paired score interval",
         "",
         f"failures by pair: neither {f.neither}, diff only {f.diff_only}, "
         f"repo only {f.repo_only}, both {f.both}",

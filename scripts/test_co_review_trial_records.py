@@ -988,7 +988,8 @@ class StratifiedReportTests(Case):
             "  left out: none",
             "  draws that dropped a stratum: 0 of 10000; undefined draws: 0",
             "nearest-rank percentiles; the wrong share resamples pairs within "
-            "strata, the other rows over all pairs",
+            "strata, the other bootstrap rows over all pairs; the Newcombe row is "
+            "a paired score interval",
             "  first review per PR: kept 44 of 45 analysed pairs; dropped 1 repeat",
             "    primary, repo − diff, wrong share: +34.1 pp [",
             "    strata formed again over the kept pairs; 44 of 44 are in a stratum "
