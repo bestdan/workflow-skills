@@ -38,6 +38,8 @@ COUNT_FIELDS = ("non_terminal", "aborted", "missing", "lost", "ungraded", "no_in
 DAY_S = 86400.0
 
 RunKey = Tuple[str, str, Optional[str], Optional[int]]
+# One run's status and the grader models its rows recorded (None: unknown).
+Observed = Tuple[RunKey, str, Optional[Tuple[str, ...]]]
 
 
 def _grade() -> Any:
@@ -124,12 +126,24 @@ class RunState:
 class Folded:
     states: Dict[RunKey, RunState]
     skipped: int
+    # Every row's Observed once, in file order, superseded rows included.
+    observed: List[Observed] = field(default_factory=list)
+
+
+def _row_models(row: Dict[str, Any]) -> Optional[Tuple[str, ...]]:
+    models = row.get("grader_models")
+    if not isinstance(models, list) or not models:
+        return None
+    if not all(isinstance(m, str) for m in models):
+        return None
+    return tuple(models)
 
 
 def fold_rows(rows: List[Dict[str, Any]], trial_version: str, skipped: int) -> Folded:
     """Latest state per run key, for this trial's rows. Rows from another
     trial are ignored; a row missing a key field is skipped and counted."""
     states: Dict[RunKey, RunState] = {}
+    observed: Dict[Observed, None] = {}
     for row in rows:
         if row.get("trial_version") != trial_version:
             continue
@@ -142,6 +156,7 @@ def fold_rows(rows: List[Dict[str, Any]], trial_version: str, skipped: int) -> F
             skipped += 1
             continue
         status = row["status"]
+        observed[(key, status, _row_models(row))] = None
         raw = row.get("pair_keys")
         pks: Dict[str, Any] = raw if isinstance(raw, dict) else {}
         prev = states.get(key)
@@ -161,7 +176,7 @@ def fold_rows(rows: List[Dict[str, Any]], trial_version: str, skipped: int) -> F
             if isinstance(srcs, list):
                 st.verdict_sources.append([s for s in srcs if isinstance(s, str)])
         states[key] = st
-    return Folded(states, skipped)
+    return Folded(states, skipped, list(observed))
 
 
 def run_key(gid: str, run: Dict[str, Any]) -> RunKey:
@@ -238,6 +253,28 @@ def _parse_iso(text: Any) -> Optional[float]:
 
 def _zero() -> Dict[str, int]:
     return {k: 0 for k in COUNT_FIELDS}
+
+
+def grader_flags(folded: Folded, pinned: Optional[str]) -> Dict[str, Any]:
+    """The runs with a row whose observed grader is not exactly `pinned`, and
+    the graded ones whose rows do not say which model graded them. A run that
+    did not grade and names no model has no grade to doubt."""
+    mismatch: List[Dict[str, Any]] = []
+    unrecorded: List[Dict[str, Any]] = []
+    for (gid, packet, target, index), status, models in folded.observed:
+        line: Dict[str, Any] = {
+            "grading_id": gid,
+            "packet": packet,
+            "target": target,
+            "dispatch_index": index,
+            "status": status,
+        }
+        if models is None:
+            if status == "graded":
+                unrecorded.append(line)
+        elif models != (pinned,):
+            mismatch.append(dict(line, planned=pinned, actual=list(models)))
+    return {"grader_mismatch": mismatch, "grader_unrecorded": unrecorded}
 
 
 def audit(
@@ -380,6 +417,7 @@ def audit(
         "unattributed_ungraded": unattributed,
         "bad_gradings": bad_manifests,
         "skipped_lines": folded.skipped,
+        **grader_flags(folded, (proto.get("models") or {}).get("grader")),
     }
     return out, 0 if clean else 1
 

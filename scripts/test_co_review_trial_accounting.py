@@ -190,6 +190,54 @@ class Audit(Case):
         )
         self.assertEqual(out["counts"]["codex"]["diff"]["ungraded"], 0)
 
+    def test_a_row_another_model_graded_is_flagged(self):
+        self.clean_store()
+        result, code = self.grade_once(mode="models:other-model")
+        self.assertEqual(code, 0, result)
+        code, out = self.cli("audit")
+        # One flag per run, not per verdict row.
+        self.assertEqual(
+            sorted((f["packet"], f["target"]) for f in out["grader_mismatch"]),
+            [("base", None), ("swap", "agy"), ("swap", "codex")],
+        )
+        for f in out["grader_mismatch"]:
+            self.assertEqual(f["grading_id"], result["grading_id"])
+            self.assertEqual(f["planned"], self.proto["models"]["grader"])
+            self.assertEqual(f["actual"], ["other-model"])
+        self.assertEqual(out["grader_unrecorded"], [])
+        # A flag, not something left to do.
+        self.assertEqual((code, out["clean"]), (0, True), out)
+
+    def test_only_the_pinned_grader_alone_goes_unflagged(self):
+        pinned = self.proto["models"]["grader"]
+        self.clean_store()
+        self.grade_once(mode=f"models:{pinned}")
+        _, out = self.cli("audit")
+        self.assertEqual((out["grader_mismatch"], out["grader_unrecorded"]), ([], []))
+
+        # An earlier row of the base run, superseded by the good ones above,
+        # whose grader fell back part-way and so names both models.
+        both = [pinned, "other-model"]
+        early = next(r for r in self.rows() if r["packet"] == "base")
+        ledger = self.ledger()
+        ledger.write_text(
+            json.dumps(dict(early, grader_models=both)) + "\n" + ledger.read_text()
+        )
+        _, out = self.cli("audit")
+        [flag] = out["grader_mismatch"]
+        self.assertEqual((flag["packet"], flag["actual"]), ("base", both))
+
+    def test_a_graded_row_that_names_no_model_is_listed_as_unrecorded(self):
+        self.clean_store()
+        self.grade_once(mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n"))
+        _, out = self.cli("audit")
+        self.assertEqual(out["grader_mismatch"], [])
+        # The crashed swap graded nothing, so there is no grade to doubt.
+        self.assertEqual(
+            sorted((f["packet"], f["target"]) for f in out["grader_unrecorded"]),
+            [("base", None), ("swap", "agy")],
+        )
+
     def test_a_pair_abandoned_before_launch_is_listed_not_outstanding(self):
         # start's abandon path, end to end: queue, flush, fold, audit.
         pk = self.pair_key("codex")
