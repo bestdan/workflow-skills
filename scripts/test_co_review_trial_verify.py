@@ -927,10 +927,19 @@ class KeyedRecords(RecordCase):
         )
         self.assertEqual(self.files(), before)
 
-    def test_the_structural_record_is_written_when_the_family_did_not_run(self):
+    def test_each_record_holds_though_the_run_did_not_pass(self):
         out = self.finalize("fam-x", canary_unreadable=verify.not_run({"diff": "q"}))
         self.assertEqual((out["passed"], out["record"]), (False, None))
         self.assertEqual(self.names(), {"structural.json"})
+        shared = trial.keyed_structural_record("agy", self.proto, "1.5.25")
+        self.assertTrue(trial.keyed_record_holds(shared, "agy", "1.5.25", "b" * 64))
+
+        out = self.finalize("fam-x", local_export_bytes=verify.result(False))
+        self.assertEqual((out["passed"], out["structural_record"]), (False, None))
+        own = json.loads(self.files()["agy/1.5.25/fam-x.json"])
+        self.assertTrue(
+            trial.keyed_record_holds(own, "agy", "1.5.25", "b" * 64, "fam-x")
+        )
 
     def test_a_reusing_run_leaves_the_structural_record_unless_it_broke(self):
         self.finalize("fam-x")
