@@ -97,7 +97,13 @@ FAKE = textwrap.dedent(
                                   for m in mode[len("models:"):].split(",") if m}
         if "GARBAGE" in packet:
             envelope["result"] = "not verdicts"
+    prose = "I checked each finding.\\n\\n" + body
+    if mode == "structured":
+        envelope.update(result=prose, structured_output={"verdicts": verdicts})
+    if mode in ("prose", "prose-exit") and "GARBAGE" in packet:
+        envelope["result"] = prose
     print(json.dumps(envelope))
+    sys.exit(1 if mode == "prose-exit" and "GARBAGE" in packet else 0)
     """
 )
 
@@ -796,6 +802,45 @@ class Grading(GradeCase):
                 self.assertIsNone(row["stderr_tail"])
         self.assertNotIn("stderr_tail", runs[("base", None)])
 
+    def test_a_structured_answer_grades_whatever_the_result_text_says(self):
+        self.write_input()
+        result, code = self.run_grading(mode="structured", run_dir=self.grade_dir)
+        self.assertEqual(code, 0, result)
+        self.assertEqual({r["status"] for r in result["runs"]}, {"graded"})
+        self.assertEqual(list(self.grade_dir.glob("grader-*")), [])
+
+    def test_the_reply_of_a_run_that_did_not_grade_is_kept(self):
+        """Prose before the array, with no structured output: the run is
+        invalid, and its text is in the run dir, named by the row. A non-zero
+        exit keeps it too."""
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "GARBAGE\n"))
+        for mode, reason in (
+            ("prose", "Expecting value: line 1 column 1 (char 0)"),
+            ("prose-exit", "exit 1"),
+        ):
+            with self.subTest(mode=mode):
+                if self.ledger().exists():
+                    self.ledger().unlink()
+                with mock.patch.object(grade, "REPLY_BYTES", 40):
+                    result, code = self.run_grading(mode=mode, run_dir=self.grade_dir)
+                self.assertEqual(code, 1, result)
+                runs = {(r["packet"], r["target"]): r for r in result["runs"]}
+                bad = runs[("swap", "codex")]
+                self.assertEqual((bad["status"], bad["reason"]), ("invalid", reason))
+                name = f"grader-{bad['dispatch_index']}.reply"
+                self.assertEqual(bad["reply"], name)
+                self.assertNotIn("reply", runs[("base", None)])
+                for row in self.rows():
+                    if "status" in row:
+                        want = name if row["status"] == "invalid" else None
+                        self.assertEqual(row["reply"], want)
+                path = self.grade_dir / name
+                text = path.read_text()
+                self.assertEqual(len(text), 40)
+                self.assertTrue(text.startswith("I checked each finding.\n\n```json"))
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertNotIn("I checked each finding", self.ledger().read_text())
+
     def test_the_grading_deadline_writes_what_finished(self):
         self.write_input(codex=("1. src/a.py:1 prints b\n", "SLOWME\n"))
         proto = json.loads(json.dumps(self.proto))
@@ -976,6 +1021,8 @@ class Grader(unittest.TestCase):
                 "--no-session-persistence",
                 "--output-format",
                 "json",
+                "--json-schema",
+                json.dumps(grade.GRADER_SCHEMA, separators=(",", ":")),
                 "--append-system-prompt",
                 "INSTR",
             ],
@@ -992,6 +1039,7 @@ class Grader(unittest.TestCase):
         self.assertIn("## What you return", text)
         self.assertNotIn("## You never modify anything", text)
         self.assertIn(grade.WORKDIR_LINE, text)
+        self.assertIn(grade.OUTPUT_LINE, text)
 
     def test_output_validation(self):
         labels = ["Reviewer A", "Reviewer B"]
@@ -1061,6 +1109,72 @@ class Grader(unittest.TestCase):
                         ),
                         (None, f"verdict 0 has a bad {field}"),
                     )
+
+    def test_the_structured_answer_wins_over_the_result_text(self):
+        good = {
+            "verdict": "high",
+            "sources": ["Reviewer A"],
+            "file": "src/a.py",
+            "line": 1,
+            "issue": "claim",
+            "recommended_fix": "fix",
+            "rationale": "because src/a.py:1",
+            "evidence": "static",
+        }
+        uncited = dict(good, rationale="I read the code")
+        prose = "Here are the verdicts:\n" + json.dumps([good])
+        answer = {"verdicts": [good]}
+        void = "verdict 1 needs a file:line citation for static evidence"
+        cases: list = [
+            ({"result": prose, "structured_output": answer}, ([good], None)),
+            ({"structured_output": answer}, ([good], None)),
+            ({"structured_output": {"verdicts": []}}, ([], None)),
+            # One uncited verdict voids the run, the good one included.
+            (
+                {"result": "", "structured_output": {"verdicts": [good, uncited]}},
+                (None, void),
+            ),
+            # A bad structured answer never falls back to the result text.
+            (
+                {"result": json.dumps([good]), "structured_output": {}},
+                (None, "result is not a JSON array"),
+            ),
+            ({"result": prose}, (None, "Expecting value: line 1 column 1 (char 0)")),
+            ({"result": ""}, (None, "Expecting value: line 1 column 1 (char 0)")),
+            ({}, (None, "output has no result string")),
+            (
+                {"is_error": True, "structured_output": answer},
+                (None, "the grader reported an error"),
+            ),
+        ]
+        for envelope, want in cases:
+            with self.subTest(envelope=envelope):
+                got = grade.parse_grader_output(
+                    json.dumps(envelope), ["Reviewer A"], ["high"]
+                )
+                self.assertEqual(got, want)
+
+    def test_the_kept_reply_holds_whatever_was_judged(self):
+        answer: dict = {"verdicts": []}
+        for stdout, want in (
+            (None, ""),
+            ("not json", ""),
+            ("[]", ""),
+            ("{}", ""),
+            (json.dumps({"result": "prose"}), "prose"),
+            (json.dumps({"structured_output": answer}), json.dumps(answer)),
+            # The same JSON twice is kept once; prose beside it is kept too.
+            (
+                json.dumps({"result": '{"verdicts":[]}', "structured_output": answer}),
+                '{"verdicts":[]}',
+            ),
+            (
+                json.dumps({"result": "prose", "structured_output": answer}),
+                "prose\n" + json.dumps(answer),
+            ),
+        ):
+            with self.subTest(stdout=stdout):
+                self.assertEqual(grade.grader_reply(stdout), want)
 
     def test_live_and_trial_evidence_contracts(self):
         finding = {

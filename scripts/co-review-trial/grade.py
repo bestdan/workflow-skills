@@ -39,7 +39,9 @@ review and blinded grading"; the issue is #1761.
    With a run_dir, a run that did not grade leaves the last
    STDERR_TAIL_BYTES of its grader's stderr in
    `<run_dir>/grader-<dispatch_index>.stderr`, named by its row's
-   `stderr_tail`; the rows file never holds stderr text.
+   `stderr_tail`, and the first REPLY_BYTES of the grader's reply
+   (grader_reply()) in `grader-<dispatch_index>.reply`, named by `reply`;
+   the rows file never holds either text.
 8. The appendix (when run_dir is given): each reviewer's swap `high`
    verdicts naming its label are matched against the live report
    (`live-findings.json`) plus the base run's verdicts naming that label;
@@ -102,6 +104,7 @@ WAIT_MARGIN_S = 60.0
 POLL_S = 0.05
 REASON_MAX = 200
 STDERR_TAIL_BYTES = 8192
+REPLY_BYTES = 65536
 CANCEL_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 RECONCILER = Path("agents") / "co-review-reconciler.md"
 INSTRUCTION_SECTIONS = ("## What you return", "## How to judge")
@@ -110,6 +113,7 @@ WORKDIR_LINE = (
     "This grader has no command tool. Use static, hypothesis, or contradicted "
     "evidence only. Reproduced evidence is invalid in trial grades."
 )
+OUTPUT_LINE = "Return that JSON array as the `verdicts` field of the structured output."
 TRIAL_EVIDENCE = ("static", "hypothesis", "contradicted")
 SNAPSHOT = Path(__file__).resolve().parents[1] / "co-review-snapshot.py"
 REVIEWER_GATE = Path(__file__).resolve().parents[1] / "coreview-reviewer-gate.py"
@@ -135,6 +139,42 @@ MATCHER_SCHEMA = {
         }
     },
     "required": ["pairs"],
+    "additionalProperties": False,
+}
+_STRING = {"type": "string"}
+# The grader's answer, enforced the same way. Only the shape: which verdicts,
+# labels and evidence count, and their citations, is validate_verdicts()'s.
+GRADER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdicts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "file": {"type": ["string", "null"]},
+                    "line": {"type": ["integer", "null"]},
+                    "issue": _STRING,
+                    "sources": {"type": "array", "items": _STRING},
+                    "verdict": _STRING,
+                    "evidence": _STRING,
+                    "recommended_fix": _STRING,
+                    "rationale": _STRING,
+                },
+                "required": [
+                    "file",
+                    "line",
+                    "issue",
+                    "sources",
+                    "verdict",
+                    "evidence",
+                    "recommended_fix",
+                    "rationale",
+                ],
+            },
+        }
+    },
+    "required": ["verdicts"],
     "additionalProperties": False,
 }
 
@@ -386,7 +426,8 @@ def assemble_packets(
 
 def grader_instructions(plugin_root: Path) -> str:
     """The reconciler body's "What you return" and "How to judge" sections,
-    read at run time from the installed plugin, plus the working-dir line."""
+    read at run time from the installed plugin, plus the working-dir and
+    output lines."""
     path = plugin_root / RECONCILER
     try:
         text = path.read_text(encoding="utf-8")
@@ -404,14 +445,15 @@ def grader_instructions(plugin_root: Path) -> str:
             len(lines),
         )
         out.append("\n".join(lines[start:end]).strip())
-    out.append(WORKDIR_LINE)
+    out += [WORKDIR_LINE, OUTPUT_LINE]
     return "\n\n".join(out) + "\n"
 
 
 def default_grader_command(model: str, instructions: str, export_path: Path) -> Any:
     """Headless Claude, read-only and confined to the grader export.
     `--restricted` drops Bash and confines the file tools to the working
-    directory; the packet arrives on stdin."""
+    directory; the packet arrives on stdin, and the answer is held to
+    GRADER_SCHEMA."""
     from_launcher = _launcher()
     return from_launcher.ChildSpec(
         argv=[
@@ -426,6 +468,8 @@ def default_grader_command(model: str, instructions: str, export_path: Path) -> 
             "--no-session-persistence",
             "--output-format",
             "json",
+            "--json-schema",
+            json.dumps(GRADER_SCHEMA, separators=(",", ":")),
             "--append-system-prompt",
             instructions,
         ],
@@ -441,28 +485,63 @@ _FENCE_RE = re.compile(r"^```[A-Za-z]*\s*\n(.*)\n```\s*$", re.S)
 def parse_grader_output(
     stdout: str, labels: List[str], verdicts: List[str]
 ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
-    """(verdict objects, None) or (None, why it is invalid)."""
+    """(verdict objects, None) or (None, why it is invalid). As in the
+    matcher, the answer is `structured_output`; an envelope without one is
+    read from `result`, which must then be the bare or fenced array.
+
+    One bad verdict, such as a `static` one with no file:line citation, voids
+    the whole run, on purpose. Scoring the rest would change what a graded run
+    means partway through the trial, so runs graded before and after could not
+    be compared. The missing citations that voided v1 runs had their cause in
+    the reconciler instructions, which now show the citation format."""
     try:
         envelope = json.loads(stdout)
     except ValueError:
         return None, "output is not JSON"
-    if not isinstance(envelope, dict) or not isinstance(envelope.get("result"), str):
+    if not isinstance(envelope, dict):
         return None, "output has no result string"
     if envelope.get("is_error") is True:
         return None, "the grader reported an error"
-    result = envelope["result"].strip()
-    m = _FENCE_RE.match(result)
-    if m:
-        result = m.group(1).strip()
+    structured = envelope.get("structured_output")
     try:
+        if isinstance(structured, dict):
+            answer = structured.get("verdicts")
+        elif isinstance(envelope.get("result"), str):
+            result = envelope["result"].strip()
+            m = _FENCE_RE.match(result)
+            answer = json.loads(m.group(1).strip() if m else result)
+        else:
+            return None, "output has no result string"
         return (
             _verdicts.validate_verdicts(
-                json.loads(result), labels, verdicts, allowed_evidence=TRIAL_EVIDENCE
+                answer, labels, verdicts, allowed_evidence=TRIAL_EVIDENCE
             ),
             None,
         )
     except ValueError as exc:
         return None, str(exc)
+
+
+def grader_reply(stdout: Optional[str]) -> str:
+    """What the grader said, for a run that did not grade: the envelope's
+    `result`, then its `structured_output` when `result` is not that same
+    JSON. "" when the envelope has neither."""
+    try:
+        envelope = json.loads(stdout) if isinstance(stdout, str) else None
+    except ValueError:
+        return ""
+    if not isinstance(envelope, dict):
+        return ""
+    result, structured = envelope.get("result"), envelope.get("structured_output")
+    parts = [result] if isinstance(result, str) and result else []
+    if structured is not None:
+        try:
+            same = bool(parts) and json.loads(parts[0]) == structured
+        except ValueError:
+            same = False
+        if not same:
+            parts.append(json.dumps(structured))
+    return "\n".join(parts)
 
 
 # Input counts cached input, as the reviewers' own usage does.
@@ -1157,6 +1236,7 @@ class _GradeRun:
     proc: Optional[subprocess.Popen] = None
     out_path: Optional[Path] = None
     stderr_tail: Optional[str] = None
+    reply: Optional[str] = None
     files: List[Any] = field(default_factory=list)
     graded_at: Optional[str] = None
     usage: Optional[Dict[str, int]] = None  # envelope_usage() of its output
@@ -1666,6 +1746,14 @@ class Grading:
                     r.stderr_tail = path.name
             except OSError as exc:
                 self.notes.append(_clip(f"stderr tail {path.name}: {exc}"))
+            reply = grader_reply(stdout).encode("utf-8", "replace")
+            path = self.run_dir / f"grader-{r.index}.reply"
+            try:
+                if reply:
+                    write_private(path, reply[:REPLY_BYTES])
+                    r.reply = path.name
+            except OSError as exc:
+                self.notes.append(_clip(f"grader reply {path.name}: {exc}"))
 
     # -- reporting
 
@@ -1692,6 +1780,7 @@ class Grading:
                 dispatch_index=r.index,
                 status=r.status,
                 stderr_tail=r.stderr_tail,
+                reply=r.reply,
                 grader_models=r.models,
                 source_contexts=ctx,
             )
@@ -1783,6 +1872,8 @@ class Grading:
             line["reason"] = r.reason
         if r.stderr_tail:
             line["stderr_tail"] = r.stderr_tail
+        if r.reply:
+            line["reply"] = r.reply
         return line
 
     def _omitted(self, runs: List[_GradeRun]) -> Dict[str, int]:
