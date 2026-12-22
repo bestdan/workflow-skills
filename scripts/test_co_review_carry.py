@@ -258,6 +258,22 @@ class CarryTests(unittest.TestCase):
         self.assertIn("eligible (pass with suggestions)", err)
         self.assertEqual(reader.read_evidence(REPO, PR, FIX)["unresolved_findings"], 0)
 
+    def test_saved_dropped_optional_finding_still_needs_wording_only_fixes(self):
+        findings = [
+            {"verdict": "high", "disposition": "fixed", "decoration": "non-blocking"},
+            {
+                "verdict": "medium",
+                "disposition": "dropped",
+                "decoration": "non-blocking",
+            },
+        ]
+        self.assert_refused("needs --applied-behavioural", findings=findings)
+        self.assert_refused(
+            "changed behaviour",
+            findings=findings,
+            extra=("--applied-behavioural", "1"),
+        )
+
     def test_saved_dropped_blocker_refuses_even_with_a_deferred_suggestion(self):
         self.assert_refused(
             "1 dropped blocking finding(s) unresolved",

@@ -108,7 +108,9 @@ Any other `.md` keeps the count, because a prompt can live anywhere. It never ra
 is: the script decides, so a round that is not carryable gets a refusal
 rather than a status. It carries when the record counts no unresolved
 (`blocking`) finding and the verdict is `pass`, or `pass with suggestions` with
-every applied fix wording, so only optional findings remain. In both cases no
+every applied fix wording, so only optional findings remain. From `--findings`,
+an optional finding marked `dropped` makes the verdict `pass with suggestions`
+here, as a `deferred` one does. In both cases no
 applied fix was blocking, the record says `no further round`,
 the reviewed head's own `co-review` status is `success`, and the fix commit is
 exactly one commit on top of the reviewed head. Then it

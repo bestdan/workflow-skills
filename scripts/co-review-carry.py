@@ -18,7 +18,8 @@ judgment stays explicit. The script checks the evidence and GitHub:
    prompt text (a skill, command or agent page) is behavioural
    (`--applied-behavioural` is 0). What remains is optional findings
    (`non-blocking` or `if-minor`), which a later round would only
-   re-litigate and which never hold the lander. The count is the
+   re-litigate and which never hold the lander. With `--findings`, one
+   marked `dropped` counts like a `deferred` one here. The count is the
    agent's, and an agent can miscount, so the script also reads the fix
    commit's paths: when every one is known documentation (a `.md` under the
    top-level `dev_docs/` or `docs/`, or a root README.md, CHANGELOG.md or
@@ -336,6 +337,10 @@ def derive_counts(args, record, findings):
         f["disposition"] == "fixed" and f["decoration"] == "blocking" for f in findings
     )
     args.deferred_suggestions = len(evidence_mod.optional_findings(findings))
+    if args.verdict == "pass" and args.deferred_suggestions:
+        # The roll-up leaves `dropped` findings out, so without this a dropped
+        # optional finding would skip the behavioural check a deferred one gets.
+        args.verdict = "pass with suggestions"
     args.dropped_blocking = sum(
         f["disposition"] == "dropped" and f["decoration"] == "blocking"
         for f in unresolved

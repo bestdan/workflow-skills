@@ -389,7 +389,7 @@ esac
         final.write_text(json.dumps(decisions))
         self.ok(*finish)
         evidence = self.dir / f"{RUN}.evidence.json"
-        self.assertEqual(json.loads(evidence.read_text())["unresolved_findings"], 2)
+        self.assertEqual(json.loads(evidence.read_text())["unresolved_findings"], 0)
         stamp_args = [
             "--repo",
             repo,
