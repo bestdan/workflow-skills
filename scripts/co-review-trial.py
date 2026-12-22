@@ -523,7 +523,9 @@ calling again resumes the wait.
   "candidate": bool, "reason", "eligible": <its line>|null, "model":
   {"model_id", "model_family", "effort"}|null, "gate": <its
   line>|null}]}; exit 0 when any is a candidate, else 1. A reviewer with no
-  usable model has the reason `model_unavailable: <why>`. An exit 2 from
+  usable model has the reason `model_unavailable: <why>`. A closed gate's is
+  `gate closed: <cause>` when `gate`'s `cause` is one of driver.NAMED_CAUSES,
+  else `gate closed: <missing records>`. An exit 2 from
   either check is that reviewer's reason, never fatal, and so is the
   resolver's refusal (`resolve error: <why>`). With
   --reconciler-available no, neither check runs and every selected
@@ -823,12 +825,14 @@ distort the historical reviewer scores.
 - T/verification/<reviewer>.attempt.json — the last verification run:
   {"trial_version", "reviewer", "cli_version", "started_at": <epoch s>,
   "outcome": "passed"|"failed"|"not_run"|"setup_error",
-  "finished_at": <epoch s>}, under the keyed layout the "model_family" it
-  ran, and for codex the "allowed_managed_hooks" the run was given. There is
-  one attempt file per reviewer, so under the keyed layout it also has
-  "families" when other families ran on that CLI version: {<model_family>:
-  {"cli_version", "started_at", "outcome"?, "finished_at"?}}, each one's last
-  run (other_families()). The attempt's own family is never in it.
+  "finished_at": <epoch s>, "error"?: "<why>"}, under the keyed layout the
+  "model_family" it ran, and for codex the "allowed_managed_hooks" the run was
+  given. "error" is what a `not_run` or `setup_error` run printed, clipped to
+  500 characters; verification_cause() reads it. There is one attempt file per
+  reviewer, so under the keyed layout it also has "families" when other
+  families ran on that CLI version: {<model_family>: {"cli_version",
+  "started_at", "outcome"?, "finished_at"?, "error"?}}, each one's last run
+  (other_families()). The attempt's own family is never in it.
   maybe_reverify() (from `gate`, `detect` or `reserve`) writes it without
   `outcome` and `finished_at` when it starts a run, and so does
   co-review-trial-verify.py before its live runs (record_start()); as it ends
@@ -844,8 +848,11 @@ distort the historical reviewer scores.
   whole run, so a held lock is a run in flight.
 - T/verification/<reviewer>.reverify.log — an automatic run's output.
   T/verification/reverify.lock serializes the claim. `gate`'s line
-  {"reviewer", "gate", "missing", "reverify", "trial_version"} names in
-  `reverify` the version a run was just started for, else null.
+  {"reviewer", "gate", "missing", "cause", "reverify", "trial_version"} names
+  in `reverify` the version a run was just started for, else null, and in
+  `cause` the one thing that keeps the gate closed (gate_cause(), and
+  verification_cause() when only `cli_verification` is missing), null when it
+  is open: one of driver.NAMED_CAUSES, or the record's own name.
 - T/verification/agy-extra-exclusions.txt, or under the keyed layout
   T/verification/agy/<cli_version>/<model_family>.agy-extra-exclusions.txt —
   the convention files whose planted marker reached an agy arm's output,
@@ -2031,12 +2038,14 @@ def gate_checks(
     proto: Dict[str, Any],
     root: Path,
     files: Optional[Dict[str, Optional[Path]]] = None,
-) -> Dict[str, Callable[[], bool]]:
+) -> Dict[str, Callable[[], Any]]:
     """Each gate record's check, run when called: `gate` calls them all,
-    `detect` only as many as it needs. `store_record` is no gate record but
+    `detect` only as many as it needs. Two are no gate record: `store_record`,
     the local half of `store`, for a caller that is not ready to go to the
-    network. `files` is the protocol's protocol_files(); without it a split
-    protocol is never `frozen`."""
+    network; and `resolved`, what co-review's resolver answered, asked once:
+    (the model family, None) or (None, resolve_failure()). `files` is the
+    protocol's protocol_files(); without it a split protocol is never
+    `frozen`."""
     t = state_root()
 
     @functools.lru_cache(maxsize=None)
@@ -2070,12 +2079,18 @@ def gate_checks(
             and record.get("passed") is True
         )
 
+    @functools.lru_cache(maxsize=None)
+    def resolved() -> Tuple[Optional[str], Optional[str]]:
+        try:
+            return driver.trial_model(reviewer, proto)["model_family"], None
+        except (driver.ModelUnavailable, driver.ResolveRefused) as exc:
+            return None, driver.resolve_failure(exc)
+
     def cli_verification() -> bool:
         family = None
         if keyed_verification(proto, reviewer):
-            try:
-                family = driver.trial_model(reviewer, proto)["model_family"]
-            except (driver.ModelUnavailable, driver.ResolveRefused):
+            family, failure = resolved()
+            if failure is not None:
                 return False
         return verified_version(reviewer, proto, family) is not None
 
@@ -2100,11 +2115,17 @@ def gate_checks(
         "consent": consent,
         "store": store,
         "store_record": store_record,
+        "resolved": resolved,
         "key_commitment": key_matches,
         "cli_verification": cli_verification,
         "permissions": permissions,
         "frozen": frozen,
     }
+
+
+def missing_records(checks: Dict[str, Callable[[], Any]]) -> List[str]:
+    """The gate records that do not hold, of gate_checks()'s."""
+    return [name for name in GATE_RECORDS if not checks[name]()]
 
 
 def gate_missing(
@@ -2115,8 +2136,7 @@ def gate_missing(
     files: Optional[Dict[str, Optional[Path]]] = None,
 ) -> List[str]:
     """The gate records that do not hold (gate_checks())."""
-    checks = gate_checks(reviewer, proto, root, files)
-    return [name for name in GATE_RECORDS if not checks[name]()]
+    return missing_records(gate_checks(reviewer, proto, root, files))
 
 
 # --- commands ----------------------------------------------------------------
@@ -2139,18 +2159,101 @@ def cmd_eligible(args: argparse.Namespace) -> int:
 
 def missing_and_reverify(
     reviewer: str, proto: Dict[str, Any]
-) -> Tuple[List[str], Optional[str]]:
-    """The gate records that do not hold, and the version a verification run
-    was just started for, else None. A run starts only when the version is all
-    that keeps the gate closed: with another record missing it would spend
-    quota on a reviewer that still could not enroll."""
+) -> Tuple[List[str], Optional[str], Optional[str]]:
+    """The gate records that do not hold, the version a verification run was
+    just started for, else None, and `gate`'s `cause`. A run starts only when
+    the version is all that keeps the gate closed: with another record missing
+    it would spend quota on a reviewer that still could not enroll."""
     files = protocol_files(active_protocol_path())
-    missing = gate_missing(reviewer, proto, PLUGIN_ROOT, files=files)
-    reverify = None
-    if missing == ["cli_verification"]:
-        installed = reverifiable_version(reviewer, proto)
-        reverify, _ = maybe_reverify(reviewer, proto, installed)
-    return missing, reverify
+    checks = gate_checks(reviewer, proto, PLUGIN_ROOT, files)
+    missing = missing_records(checks)
+    if missing != ["cli_verification"]:
+        return missing, None, gate_cause(missing)
+    installed = reverifiable_version(reviewer, proto)
+    reverify, reason = maybe_reverify(reviewer, proto, installed)
+    if reverify is not None:
+        return missing, reverify, "verification_pending"
+    family = None
+    failures = [reason]
+    if keyed_verification(proto, reviewer):
+        # Already asked by the check: this makes no other call. maybe_reverify()
+        # asked again only when a run could be due.
+        family, failure = checks["resolved"]()
+        failures.append(failure)
+    cause = verification_cause(
+        reviewer, proto, installed, family, [f for f in failures if f is not None]
+    )
+    return missing, None, cause
+
+
+def gate_cause(missing: List[str]) -> Optional[str]:
+    """The one name for why the gate is closed, by precedence; None when it is
+    open. A bad key also closes `store`, so it comes first of the two. The
+    others go by their own names, but `cli_verification`, whose cause is
+    verification_cause()'s and only matters once no other record is missing:
+    `gate` starts no run before that."""
+    if "consent" in missing:
+        return "consent_missing"
+    if "key_commitment" in missing:
+        return "key_mismatch"
+    own_name = ("store", "permissions", "frozen")
+    return next((name for name in own_name if name in missing), None)
+
+
+def verification_cause(
+    reviewer: str,
+    proto: Dict[str, Any],
+    installed: Optional[str],
+    family: Optional[str],
+    failures: List[str],
+) -> str:
+    """Why `cli_verification` alone keeps the gate closed when `gate` started
+    no run, the first that applies:
+
+    - `model_unavailable`: the resolver has no model this version can run
+      (`failures`, what it and maybe_reverify() gave as the reason);
+    - `cli_verification`: no run can start as things are;
+    - `verification_pending`: a run is in flight;
+    - `isolation_failed`: the record passed and is current, so agy's
+      exclusions or codex's hooks close the gate, or this key's last run
+      failed;
+    - by the `error` of this key's last run, `model_unavailable`, or
+      `cli_verification` when someone has to read it;
+    - `verification_pending`: anything else, which heals by itself.
+
+    "This key" is `installed` and, under a keyed protocol, `family`. The files
+    are read in reverify_due()'s order, the lock first, so that a malformed one
+    is an error only where it already was."""
+    if any(f.startswith(MODEL_UNAVAILABLE_TEXTS) for f in failures):
+        return "model_unavailable"
+    # A key or a binding is asked for again because a run in flight stops
+    # maybe_reverify() before it looks.
+    if (
+        installed is None
+        or failures
+        or key_problem(reviewer, proto, installed, family) is not None
+    ):
+        return "cli_verification"
+    try:
+        if verifying(reviewer):
+            return "verification_pending"
+    except OSError:  # reverify_due() starts no run on it either
+        return "cli_verification"
+    if record_passed(reviewer, proto, installed, family):
+        return "isolation_failed"
+    run = last_run(reviewer, proto, installed, family)
+    outcome, error = get(run, "outcome"), get(run, "error")
+    if outcome == "failed":
+        return "isolation_failed"
+    if outcome not in ("setup_error", "not_run"):
+        return "verification_pending"
+    if not isinstance(error, str):  # an attempt from before errors were kept
+        error = ""
+    if any(text in error for text in MODEL_UNAVAILABLE_TEXTS):
+        return "model_unavailable"
+    if outcome == "not_run" and (not error or error.startswith(quota_error(reviewer))):
+        return "verification_pending"
+    return "cli_verification"
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
@@ -2159,13 +2262,14 @@ def cmd_gate(args: argparse.Namespace) -> int:
         raise TrialError(
             f"reviewer {args.reviewer!r} is not enrolled in {proto['trial_version']}"
         )
-    missing, reverify = missing_and_reverify(args.reviewer, proto)
+    missing, reverify, cause = missing_and_reverify(args.reviewer, proto)
     opportunistic_purge(proto)
     emit(
         {
             "reviewer": args.reviewer,
             "gate": "closed" if missing else "open",
             "missing": missing,
+            "cause": cause,
             "reverify": reverify,
             "trial_version": proto["trial_version"],
         }
@@ -2861,6 +2965,15 @@ def make_run_dir(path: Path) -> Path:
 # maybe_reverify()'s two backoffs, by what the last run showed.
 REVERIFY_RETRY_SECONDS = 24 * 3600
 REVERIFY_NOT_RUN_SECONDS = 15 * 60
+# How an attempt's `error` says the model is unavailable: driver.py's
+# resolve_failure() and arms.py's codex catalog check, then arms.py's agy
+# roster check. A builder's text sits inside not_run_error()'s sentence.
+MODEL_UNAVAILABLE_TEXTS = ("model_unavailable: ", "agy model unavailable: ")
+
+
+def quota_error(reviewer: str, detail: str = "") -> str:
+    """The verifier's `error` for an exhausted quota, or how it starts."""
+    return f"{reviewer} quota exhausted: {detail}"
 
 
 def reverifiable_version(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
@@ -2907,14 +3020,18 @@ def record_outcome(
     started_at: float,
     allowed_hooks: Optional[List[str]] = None,
     model_family: Optional[str] = None,
+    error: Optional[str] = None,
 ) -> None:
     """Write how a verification run ended to the attempt record, before the
     run releases its running lock. A run that never read the CLI version or
     never resolved a model (None) keeps the one its claim names, and one that
     recorded no allow-list of its own (None) keeps the attempt's, which may be
     the only copy. `model_family` and the other families' runs
-    (other_families()) are written under a keyed protocol only."""
+    (other_families()) are written under a keyed protocol only. `error` is why
+    it did not complete, when it did not."""
     ended = {"outcome": outcome, "finished_at": time.time()}
+    if error is not None:
+        ended["error"] = error
     _write_attempt(
         reviewer, proto, cli_version, started_at, allowed_hooks, model_family, ended
     )
@@ -2988,6 +3105,8 @@ def _family_run(run: Any) -> Optional[Dict[str, Any]]:
         if not isinstance(run["outcome"], str) or not is_time(run.get("finished_at")):
             return None
         entry.update({k: run[k] for k in ("outcome", "finished_at")})
+        if isinstance(run.get("error"), str):
+            entry["error"] = run["error"]
     return entry
 
 
@@ -3016,6 +3135,58 @@ def other_families(
     }
 
 
+def record_passed(
+    reviewer: str, proto: Dict[str, Any], installed: str, family: Optional[str]
+) -> Optional[bool]:
+    """Whether a passing, current record exists for this key: `installed`, and
+    under a keyed protocol `family` and the isolation binding now, in both
+    records (keyed_record_holds()). When it does and the gate is still closed,
+    agy's exclusions or codex's hook blockers close it, which are not asked
+    here. None when the binding cannot be computed; TrialError when the key is
+    no safe path."""
+    record = current_record(record_file(reviewer, proto, installed, family), proto)
+    if not keyed_verification(proto, reviewer):
+        return get(record, "cli_version") == installed and get(record, "passed") is True
+    try:
+        binding = isolation_binding_sha256(proto, reviewer)
+    except TrialError:
+        return None
+    structural = keyed_structural_record(reviewer, proto, installed)
+    return keyed_record_holds(
+        structural, reviewer, installed, binding
+    ) and keyed_record_holds(record, reviewer, installed, binding, family)
+
+
+def last_run(
+    reviewer: str, proto: Dict[str, Any], installed: str, family: Optional[str]
+) -> Optional[Dict[str, Any]]:
+    """The last run for this key, `installed` and under a keyed protocol
+    `family`: the attempt's own when it was this key's, else `family`'s entry
+    in `families`. None when there is none."""
+    attempt = current_record(attempt_file(reviewer), proto)
+    runs = [attempt]
+    if keyed_verification(proto, reviewer):
+        if get(attempt, "model_family") != family:
+            runs = []
+        if family is not None:
+            runs.append(get(attempt, "families", family))
+    return next((r for r in runs if get(r, "cli_version") == installed), None)
+
+
+def key_problem(
+    reviewer: str, proto: Dict[str, Any], installed: str, family: Optional[str]
+) -> Optional[str]:
+    """Why no verification can be recorded under this key, else None: it is no
+    safe path, or a keyed protocol's isolation binding cannot be computed."""
+    try:
+        record_file(reviewer, proto, installed, family)
+        if keyed_verification(proto, reviewer):
+            isolation_binding_sha256(proto, reviewer)
+    except TrialError as exc:
+        return str(exc)
+    return None
+
+
 def reverify_due(
     reviewer: str,
     proto: Dict[str, Any],
@@ -3027,14 +3198,11 @@ def reverify_due(
     gate is then closed for another reason, which re-verifying would not
     fix. Reads files only.
 
-    Under a keyed protocol that takes the structural record and `family`'s,
-    each with the isolation binding the protocol has now
-    (keyed_record_holds()). agy's exclusions and codex's hook blockers are
-    not asked here: they are such other reasons. So is a binding that cannot
-    be computed, which gives False. A backoff counts only when it is
-    `family`'s: the attempt's own run when that was `family`'s, else its entry
-    in `families`. Without a family, before the model is resolved, only a run
-    in flight says no. TrialError when the key is no safe path."""
+    record_passed() says what that takes under a keyed protocol. agy's
+    exclusions and codex's hook blockers are such other reasons. So is a
+    binding that cannot be computed, which gives False. A backoff counts only
+    when it is `family`'s (last_run()). Without a family, before the model is
+    resolved, only a run in flight says no. TrialError when the key is no safe path."""
     # The lock first: a verifier writes its record and outcome before it lets
     # go, so once the lock is free both reads below see them.
     try:
@@ -3046,30 +3214,12 @@ def reverify_due(
     if keyed and family is None:
         return True
 
-    def same_key(record: Optional[Dict[str, Any]]) -> bool:
-        return get(record, "cli_version") == installed and (
-            not keyed or get(record, "model_family") == family
-        )
-
-    record = current_record(record_file(reviewer, proto, installed, family), proto)
-    if keyed:
-        try:
-            binding = isolation_binding_sha256(proto, reviewer)
-        except TrialError:
-            return False
-        structural = keyed_structural_record(reviewer, proto, installed)
-        verified = keyed_record_holds(
-            structural, reviewer, installed, binding
-        ) and keyed_record_holds(record, reviewer, installed, binding, family)
-    else:
-        verified = same_key(record) and get(record, "passed") is True
-    if verified:
+    passed = record_passed(reviewer, proto, installed, family)
+    if passed is None or passed:
         return False
-    run = current_record(attempt_file(reviewer), proto)
-    if not same_key(run):
-        run = get(run, "families", family) if keyed and family else None
-        if get(run, "cli_version") != installed:
-            return True
+    run = last_run(reviewer, proto, installed, family)
+    if run is None:
+        return True
     outcome = get(run, "outcome")
     if outcome == "passed" and not keyed:
         return True  # its record is gone
@@ -3127,12 +3277,10 @@ def maybe_reverify(
     family = None
     if keyed_verification(proto, reviewer):
         family = model["model_family"]
-    try:
-        record_path = record_file(reviewer, proto, installed, family)
-        if family is not None:
-            isolation_binding_sha256(proto, reviewer)
-    except TrialError as exc:  # the verifier would refuse it too
-        return None, str(exc)
+    problem = key_problem(reviewer, proto, installed, family)
+    if problem is not None:  # the verifier would refuse it too
+        return None, problem
+    record_path = record_file(reviewer, proto, installed, family)
     # The first call knew no family, so a keyed protocol's records are unread.
     if family is not None and not reverify_due(reviewer, proto, installed, family):
         return None, None
@@ -3927,7 +4075,10 @@ def build_parser() -> Parser:
             "Report whether all of this reviewer's pre-enrollment gates are"
             " present. When cli_verification is the only missing record, it"
             " may also start the verifier for the installed CLI version in"
-            " the background, as `detect` does."
+            " the background, as `detect` does. `cause` names the one thing"
+            " that keeps the gate closed: consent_missing, key_mismatch,"
+            " model_unavailable, verification_pending, isolation_failed, or a"
+            " record's own name."
         ),
     )
     p.add_argument("reviewer")

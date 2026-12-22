@@ -268,13 +268,15 @@ class TrialCase(unittest.TestCase):
         path = self.state / "verification" / f"{reviewer}.attempt.json"
         return json.loads(path.read_text())
 
-    def end_run(self, outcome, version, reviewer="codex"):
+    def end_run(self, outcome, version, reviewer="codex", error=None):
         """What a stub verifier leaves behind when it exits. The start is the
         claim's, so a test can tell the two times apart."""
         path = self.state / "verification" / f"{reviewer}.attempt.json"
         claim = json.loads(path.read_text()) if path.exists() else {}
         started = claim.get("started_at", time.time())
-        trial.record_outcome(reviewer, self.proto, outcome, version, started)
+        trial.record_outcome(
+            reviewer, self.proto, outcome, version, started, error=error
+        )
 
     def age_attempt(self, seconds, reviewer="codex"):
         """The attempt as it reads `seconds` later."""
@@ -497,6 +499,11 @@ class ManagedHookGateTests(TrialCase):
                 self.hooks(AIWATCH)
                 change()
                 self.assertEqual(self.missing(), ["cli_verification"])
+                # The record passed, and only the owner can approve the hook.
+                out = self.gate()[1]
+                self.assertEqual(
+                    (out["cause"], out["reverify"]), ("isolation_failed", None)
+                )
 
     def test_an_update_reverifies_with_the_earlier_allow_list(self):
         # Without it the verifier refuses every automatic run on this host.
@@ -653,6 +660,7 @@ class GateTests(TrialCase):
                     "reviewer": "codex",
                     "gate": "open",
                     "missing": [],
+                    "cause": None,
                     "reverify": None,
                     "trial_version": VERSION,
                 },
@@ -1058,6 +1066,141 @@ class GateTests(TrialCase):
         self.assertEqual(code, 2)
         self.assertIn("error", out)
         self.assertIn("--protocol", out["error"])
+
+
+class GateCauseTests(TrialCase):
+    """`gate`'s `cause`: the first of the precedence that applies."""
+
+    NEW = "1.6.1"
+
+    def setUp(self):
+        super().setUp()
+        for directory in ("verification", "permissions"):
+            record = json.loads((self.state / directory / "codex.json").read_text())
+            record.update(reviewer="agy", extra_exclusions=["AGENTS.md", "GEMINI.md"])
+            write(self.state / directory / "agy.json", record)
+
+    def cause(self, reviewer="codex"):
+        code, out = self.gate(reviewer)
+        self.assertEqual((code, out["gate"]), (1, "closed"), out)
+        return out["cause"]
+
+    def test_another_missing_record_comes_before_the_verification(self):
+        def drop(*names):
+            for name in names:
+                (self.state / name).unlink()
+
+        def bad_key():
+            write(self.state / "hmac.key", b"wrong")
+
+        def no_consent_and_bad_key():
+            write(self.state / "consent.json", {REPO: []})
+            bad_key()
+
+        def edit_a_pinned_file():
+            write(self.plugin / SHARED_TRIAL_PINS[0], "edited")
+
+        cases = (
+            (no_consent_and_bad_key, "consent_missing"),
+            (bad_key, "key_mismatch"),
+            (lambda: drop("hmac.key", "permissions/codex.json"), "key_mismatch"),
+            (lambda: drop("store.json", "permissions/codex.json"), "store"),
+            (
+                lambda: drop("permissions/codex.json", "verification/codex.json"),
+                "permissions",
+            ),
+            (edit_a_pinned_file, "frozen"),
+        )
+        for i, (mutate, want) in enumerate(cases):
+            with self.subTest(i, want=want):
+                self.setUp()
+                mutate()
+                self.assertEqual(self.cause(), want)
+                self.assertEqual(self.reverify_calls, [])
+
+    def test_the_last_runs_end_is_the_cause_while_no_run_is_due(self):
+        cases = (
+            ("codex", "failed", None, "isolation_failed"),
+            ("codex", "setup_error", "model_unavailable: no effort", "model_unavailable"),
+            ("codex", "not_run", "codex did not run: model_unavailable: gpt-9 is not in"
+             " codex's catalog", "model_unavailable"),
+            ("agy", "not_run", "agy did not run: setup: agy model unavailable: X",
+             "model_unavailable"),
+            ("codex", "setup_error", "codex's system layer (/etc/codex) forces hooks on:"
+             " not allow-listed: rec", "cli_verification"),
+            ("codex", "not_run", "codex did not run: no operator codex auth.json to copy",
+             "cli_verification"),
+            ("agy", "not_run", "agy quota exhausted: RESOURCE_EXHAUSTED",
+             "verification_pending"),
+            # Attempts from before errors were kept.
+            ("codex", "setup_error", None, "cli_verification"),
+            ("codex", "not_run", None, "verification_pending"),
+            # A crash, or a run started a moment ago.
+            ("codex", None, None, "verification_pending"),
+        )  # fmt: skip
+        for reviewer, outcome, error, want in cases:
+            with self.subTest(reviewer, outcome=outcome, error=error):
+                self.setUp()
+                self.installed = self.NEW
+                out = self.gate(reviewer)[1]
+                # The `gate` that starts the run already reads as pending.
+                self.assertEqual(
+                    (out["reverify"], out["cause"]), (self.NEW, "verification_pending")
+                )
+                if outcome is not None:
+                    self.end_run(outcome, self.NEW, reviewer, error)
+                self.assertEqual(self.cause(reviewer), want)
+                self.assertEqual(self.reverify_calls, [reviewer])
+
+    def test_a_resolver_that_raises_when_a_run_is_due(self):
+        dispatch = trial.driver._DISPATCH
+        self.installed = self.NEW
+        for error, want in (
+            (dispatch.Unresolvable("gone"), "model_unavailable"),
+            (dispatch.Refused("no"), "cli_verification"),
+        ):
+            with self.subTest(want):
+                self.resolve.side_effect = error
+                self.assertEqual(self.cause("agy"), want)
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_an_unreadable_version_is_cli_verification(self):
+        self.installed = None
+        self.assertEqual(self.cause(), "cli_verification")
+
+    def test_a_run_in_flight_is_pending_and_no_record_is_read(self):
+        self.installed = self.NEW
+        write(self.state / "verification" / "codex.attempt.json", "{")
+        lock = trial.hold_running_lock("codex")
+        self.addCleanup(lock.close)
+        self.assertEqual(self.cause(), "verification_pending")
+
+    def test_a_lock_that_cannot_be_read_is_not_pending(self):
+        # No run ever starts on such a host, so waiting would not help.
+        self.installed = self.NEW
+        with mock.patch.object(trial, "verifying", side_effect=OSError("no locks")):
+            self.assertEqual(self.cause(), "cli_verification")
+
+    def test_a_run_that_could_not_be_spawned_is_pending(self):
+        self.installed = self.NEW
+        with mock.patch.object(trial, "spawn_reverify", side_effect=OSError("no")):
+            self.assertEqual(self.cause(), "verification_pending")
+
+    def test_a_passing_record_with_other_exclusions_is_isolation_failed(self):
+        self.proto["snapshot_policy"]["agy_extra_exclusions"] = ["GEMINI.md"]
+        self.save_protocol()
+        self.assertEqual(self.cause("agy"), "isolation_failed")
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_the_resolver_is_asked_only_when_a_run_is_due(self):
+        self.gate()
+        self.assertEqual(self.resolve.call_count, 0)
+        self.installed = self.NEW
+        self.assertEqual(self.gate()[1]["reverify"], self.NEW)
+        self.assertEqual(self.resolve.call_count, 1)
+        self.end_run("failed", self.NEW)
+        self.gate()
+        self.assertEqual(self.resolve.call_count, 1)
 
 
 class ShippedProtocolTests(TrialCase):
@@ -2633,6 +2776,77 @@ class KeyedVerificationTests(TrialCase):
         self.turn(NEON, "failed")
         self.assertNotIn("families", self.attempt("agy"))
 
+    def cause(self):
+        return self.gate("agy")[1]["cause"]
+
+    def test_the_cause_is_the_resolved_familys_last_run(self):
+        self.resolves_to(HYDROGEN)
+        self.gate("agy")
+        login = "agy did not run: not logged in"
+        self.end_run("not_run", self.AGY, "agy", login)
+        self.turn(NEON, "failed")
+        self.assertEqual(self.attempt("agy")["families"][HYDROGEN]["error"], login)
+        self.assertEqual(self.cause(), "isolation_failed")
+        self.resolves_to(HYDROGEN)
+        self.assertEqual(self.cause(), "cli_verification")
+        self.assertEqual(self.reverify_calls, ["agy", "agy"])
+        # Another family's run, or another version's, is not this key's.
+        for version, family in (
+            (self.AGY, "gemini-4-other"),
+            ("1.6.2", NEON),
+            ("1.6.2", HYDROGEN),
+        ):
+            with self.subTest(version=version, family=family):
+                self.assertIsNone(trial.last_run("agy", self.proto, version, family))
+
+    def test_the_resolvers_answer_comes_before_a_run_in_flight(self):
+        lock = trial.hold_running_lock("agy")
+        self.addCleanup(lock.close)
+        self.assertEqual(self.cause(), "verification_pending")
+        dispatch = trial.driver._DISPATCH
+        self.resolve.side_effect = dispatch.Unresolvable("gone")
+        self.assertEqual(self.cause(), "model_unavailable")
+        self.resolve.side_effect = dispatch.Refused("no")
+        self.assertEqual(self.cause(), "cli_verification")
+
+    def test_a_key_or_a_binding_that_cannot_be_computed_is_cli_verification(self):
+        lock = trial.hold_running_lock("agy")
+        self.resolves_to("a/b")
+        self.assertEqual(self.cause(), "cli_verification")
+        self.resolves_to(NEON)
+        self.edit_protocol(lambda p: p["cli"]["agy"].pop("invocations"))
+        self.assertEqual(self.cause(), "cli_verification")
+        lock.close()
+        self.assertEqual(self.cause(), "cli_verification")
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_a_passing_keyed_record_that_is_not_enough_is_isolation_failed(self):
+        self.record(NEON, extra_exclusions=["GEMINI.md"])
+        self.assertEqual(self.cause(), "isolation_failed")
+
+    def test_a_pass_whose_record_is_not_current_is_pending(self):
+        self.turn(NEON, "passed")
+        self.record(NEON, binding_sha256="0" * 64)
+        self.assertEqual(self.cause(), "verification_pending")
+        self.assertEqual(self.reverify_calls, ["agy"])
+
+    def test_a_run_just_started_outweighs_an_earlier_resolver_failure(self):
+        model = {"model_id": f"{NEON}-high", "model_family": NEON, "effort": "high"}
+        self.resolve.side_effect = [trial.driver._DISPATCH.Unresolvable("busy"), model]
+        out = self.gate("agy")[1]
+        self.assertEqual(
+            (out["reverify"], out["cause"]), (self.AGY, "verification_pending")
+        )
+
+    def test_a_keyed_gate_asks_the_resolver_no_more_than_it_did(self):
+        self.gate("agy")
+        self.assertEqual(self.reverify_calls, ["agy"])
+        self.assertEqual(self.resolve.call_count, 2)
+        self.record(NEON)
+        self.resolve.reset_mock()
+        self.assertEqual(self.gate("agy")[0], 0)
+        self.assertEqual(self.resolve.call_count, 1)
+
     def test_malformed_family_entries_are_dropped(self):
         run = {"cli_version": self.AGY, "started_at": 1.0}
         bad: List[object] = [
@@ -2644,6 +2858,9 @@ class KeyedVerificationTests(TrialCase):
         ]
         last = {"families": {"good": run, **{str(i): b for i, b in enumerate(bad)}}}
         self.assertEqual(trial.other_families(last, NEON, self.AGY), {"good": run})
+        ended = dict(run, outcome="not_run", finished_at=2.0)
+        last = {"families": {"good": dict(ended, error=1)}}
+        self.assertEqual(trial.other_families(last, NEON, self.AGY), {"good": ended})
         self.assertEqual(trial.other_families({"families": []}, NEON, self.AGY), {})
 
     def test_a_pass_under_another_binding_is_retried_after_the_short_floor(self):

@@ -448,6 +448,27 @@ class CandidatesTests(DriverCase):
             by["agy"]["reason"], "eligible error: consent.json: malformed JSON"
         )
 
+    def test_a_named_cause_replaces_the_missing_records(self):
+        cli = ["cli_verification"]
+        for cause, missing, want in (
+            ("verification_pending", cli, "verification_pending"),
+            ("key_mismatch", ["store", "key_commitment"], "key_mismatch"),
+            ("store", ["store", "frozen"], "store, frozen"),
+            ("cli_verification", cli, "cli_verification"),
+        ):
+            with self.subTest(cause):
+                line = {"gate": "closed", "missing": missing, "cause": cause}
+                self.fx.handlers.update(
+                    {
+                        "eligible:codex": proc(0, {"eligible": "yes", "reasons": []}),
+                        "gate:codex": proc(1, line),
+                    }
+                )
+                code, out = self.candidates("--reviewer", "codex")
+                self.assertEqual(code, 1)
+                by = {c["reviewer"]: c for c in out["candidates"]}
+                self.assertEqual(by["codex"]["reason"], f"gate closed: {want}")
+
     def test_a_new_cli_version_is_looked_for_even_when_nothing_is_eligible(self):
         no = proc(1, {"eligible": "no", "reasons": ["no-consent"]})
         self.fx.handlers.update({"eligible:codex": no, "eligible:agy": no})

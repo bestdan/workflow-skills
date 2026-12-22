@@ -1324,7 +1324,8 @@ class EndToEnd(unittest.TestCase):
             lock.close()
             self.assertEqual(verify.main(["--reviewer", "codex", "--codex", codex]), 2)
         self.assertEqual(seen, [True])
-        self.assert_outcome("codex", "setup_error")
+        attempt = self.assert_outcome("codex", "setup_error")
+        self.assertEqual(attempt["error"], "setup: stop here")
 
     def test_an_uncaught_exception_leaves_no_outcome(self):
         # Such a run is a crash: no outcome, and its lock is free. An earlier
@@ -1660,6 +1661,9 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(record.read_text(), '{"earlier": true}')
         self.assertEqual((out["passed"], out["removed"]), (False, []))
         self.assertTrue(summary[0].startswith("NOT RUN"), summary)
+        # `gate` reads the reason from the attempt.
+        attempt = self.assert_outcome(reviewer, "not_run")
+        self.assertEqual(attempt["error"], verify.clip_error(out["error"]))
         return out["error"]
 
     def test_agy_quota_is_a_setup_error(self):
@@ -1693,7 +1697,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((code, len(lines)), (2, 1), lines)
         self.assertIn(message, json.loads(lines[0])["error"])
         run_pair.assert_not_called()
-        self.assert_outcome("agy", "setup_error")
+        self.assertIn(message, self.assert_outcome("agy", "setup_error")["error"])
 
     def test_a_model_the_protocol_does_not_pin_is_a_setup_error(self):
         self.assert_no_model_is_a_setup_error(
@@ -1793,7 +1797,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(len(lines), 1, lines)  # no plan line: nothing ran
         self.assertIn("not allow-listed: rec", json.loads(lines[0])["error"])
         # For the installed version, so the short wait applies to it.
-        self.assert_outcome("codex", "setup_error")
+        attempt = self.assert_outcome("codex", "setup_error")
+        self.assertIn("not allow-listed: rec", attempt["error"])
         self.assertEqual((self.vdir / "codex.json").read_text(), '{"kept": true}')
 
     def test_forced_hooks_pass_untrusted_and_record_the_allow_list(self):
