@@ -233,11 +233,12 @@ class RegistryTests(RegistryCase):
             trial.protocol_for_reconciler("claude-opus-5-5")
 
     def test_an_unusable_vendor_pattern_names_its_version(self):
-        for bad in ("(", 5, None):
+        # A model no other version claims: "" would match it, not collide.
+        for bad in ("(", "", 5, None):
             with self.subTest(bad):
                 self.vendor_versions(bad=bad)
                 with self.assertRaisesRegex(trial.TrialError, "repo-access-bad-v1"):
-                    trial.protocol_for_reconciler("claude-opus-5-5")
+                    trial.protocol_for_reconciler("gemini-4-hydrogen-high")
 
     def test_a_duplicate_version_is_an_error(self):
         write_json(

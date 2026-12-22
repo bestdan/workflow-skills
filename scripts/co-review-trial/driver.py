@@ -331,8 +331,9 @@ def reconciler_matches(proto: Dict[str, Any], model: str) -> bool:
         return bool(model == eligibility.get("reconciler_model"))
     vendor = eligibility["reconciler_vendor"]
     where = f"{proto.get('trial_version')}: eligibility.reconciler_vendor {vendor!r}"
-    if not isinstance(vendor, str):
-        raise ValueError(f"{where} is not a string")
+    if not isinstance(vendor, str) or not vendor:
+        # "" would match every model.
+        raise ValueError(f"{where} is not a non-empty string")
     try:
         return re.match(vendor, model) is not None
     except re.error as exc:
