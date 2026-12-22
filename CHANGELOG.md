@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.315.0] - 2026-12-22
+
+### Features
+
+- match the trial's reconciler cohort by vendor [#2138] (#2155) (45a79772)
+
 ## [2.314.0] - 2026-12-22
 
 ### Features
