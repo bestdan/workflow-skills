@@ -991,6 +991,19 @@ class LaunchCli(LaunchCase):
         )
         # Every update carries the verified version the pair ran on.
         self.assertEqual({q["data"]["cli_version"] for q in queued}, {CLI_VERSION})
+        # And the protocol and plugin it ran under. A single-file protocol has
+        # no operations file: the key is there, and null.
+        plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
+        protocol = SCRIPT.parent / "co-review-trial" / "repo-access-v2.json"
+        for q in queued:
+            self.assertEqual(
+                {k: q["data"][k] for k in trial.accounting.STAMPS},
+                {
+                    "core_sha256": hashlib.sha256(protocol.read_bytes()).hexdigest(),
+                    "ops_sha256": None,
+                    "plugin_version": plugin["version"],
+                },
+            )
         self.assertEqual(oct(run_dir.stat().st_mode & 0o777), "0o700")
         # launch.json reads done before the detached flush runs; wait for
         # its receipt so it does not write into HOME during cleanup.
