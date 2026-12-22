@@ -998,6 +998,8 @@ class EndToEnd(unittest.TestCase):
         self.tmp = Path(tmp.name)
         self.home = self.tmp / "home"
         self.home.mkdir()
+        self.scratch = self.tmp / "scratch"
+        self.scratch.mkdir()
         operator = self.tmp / "operator-codex"
         operator.mkdir()
         (operator / "auth.json").write_text('{"tokens": "v1"}')
@@ -1013,7 +1015,7 @@ class EndToEnd(unittest.TestCase):
                 "CODEX_HOME": str(operator),
                 "GIT_CONFIG_GLOBAL": os.devnull,
                 "GIT_CONFIG_NOSYSTEM": "1",
-                "TMPDIR": str(self.tmp),
+                "TMPDIR": str(self.scratch),
             },
         )
         patch.start()
@@ -1044,6 +1046,8 @@ class EndToEnd(unittest.TestCase):
             )
         lines = out.getvalue().splitlines()
         self.assertTrue(lines[0].startswith("plan ("), lines[:2])
+        # Without --keep, a run leaves nothing in TMPDIR.
+        self.assertEqual(list(self.scratch.iterdir()), [])
         return code, json.loads(lines[1]), lines[2:]
 
     def test_codex_passes_and_records(self):
@@ -1159,6 +1163,20 @@ class EndToEnd(unittest.TestCase):
             ),
         )
         self.assertEqual(error, "codex did not run: model refused")
+
+    def test_debug_models_killed_by_a_signal_is_not_its_own_error(self):
+        # An error here makes the check not_run; without one it fails.
+        for body, want in (
+            ("import sys; sys.exit('bad config')", (None, "bad config")),
+            ("import os; os.kill(os.getpid(), 9)", (None, None)),
+        ):
+            with self.subTest(body):
+                run = self.tmp / f"run-{want[1]}"
+                run.mkdir()
+                harness = verify.Harness(
+                    "codex", {"codex": self.fake("codex", body)}, run
+                )
+                self.assertEqual(harness.debug_models(run, run), want)
 
     def test_a_version_that_moves_mid_run_records_nothing(self):
         self.vdir.mkdir(parents=True)
