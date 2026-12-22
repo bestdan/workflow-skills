@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.313.0] - 2026-12-22
+
+### Features
+
+- stamp protocol hashes on each launched trial child [#2132] (#2153) (32d71022)
+
 ## [2.312.1] - 2026-12-22
 
 ### Fixes
