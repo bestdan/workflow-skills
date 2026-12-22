@@ -56,6 +56,32 @@ def write_json(path, data):
     path.write_text(json.dumps(data))
 
 
+def split_protocol(version):
+    """The shipped v2 as a (core, ops) pair under `version`."""
+    core = json.loads(SHIPPED.read_text())
+    models = core["models"]
+    del models["reviewers"]
+    ops = {
+        "trial_version": version,
+        "models": {k: models.pop(k) for k in ("grader", "matcher")},
+        "reservation_store": {"remote": None},
+        "pinned_files": {},
+    }
+    del core["reservation_store"]["remote"]
+    core["trial_version"] = version
+    core["eligibility"]["reconciler_model"] = "split-reconciler-model"
+    core["model_requirements"] = list(trial.MODEL_REQUIREMENTS)
+    core["amendment_rule"] = {
+        "fields": {
+            "models.grader": "reported_by:grader_model",
+            "models.matcher": "reported_by:matcher_model",
+            "reservation_store.remote": "recorded",
+            "pinned_files": "recorded",
+        }
+    }
+    return core, ops
+
+
 class RegistryCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -135,6 +161,39 @@ class RegistryTests(RegistryCase):
             self.assertEqual(list(trial.registry()), [DEFAULT, ASTRA])
             self.assertEqual(trial.protocol_for_reconciler(ASTRA_RECONCILER), ASTRA)
             self.assertEqual(trial.protocol_for_reconciler("claude-opus-5-5"), DEFAULT)
+
+    def test_a_split_protocol_registers_once_by_its_core(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            protocols = Path(tmp)
+            for shipped in (SHIPPED, SHIPPED_ASTRA):
+                (protocols / shipped.name).write_bytes(shipped.read_bytes())
+            core, ops = split_protocol("repo-access-split-v1")
+            write_json(protocols / "split.core.json", core)
+            write_json(protocols / "split.ops.json", ops)
+            (protocols / "split.amendments.jsonl").write_text("{}\n")
+            with (
+                mock.patch.object(trial, "DEFAULT_PROTOCOL", protocols / SHIPPED.name),
+                mock.patch.object(trial, "PROTOCOL_DIR", protocols),
+            ):
+                self.assertEqual(
+                    trial.registry(),
+                    {
+                        DEFAULT: protocols / SHIPPED.name,
+                        ASTRA: protocols / SHIPPED_ASTRA.name,
+                        "repo-access-split-v1": protocols / "split.core.json",
+                    },
+                )
+                # The active protocol is the merged one.
+                trial.activate("repo-access-split-v1")
+                self.assertEqual(
+                    trial.active_protocol()["models"]["grader"],
+                    ops["models"]["grader"],
+                )
+
+    def test_an_operations_file_without_its_core_is_an_error(self):
+        write_json(self.protocols / "y.ops.json", {"trial_version": "y"})
+        with self.assertRaisesRegex(trial.TrialError, "y.ops.json: .*no y.core.json"):
+            trial.registry()
 
     def test_looks_up_by_reconciler_model(self):
         self.assertEqual(trial.protocol_for_reconciler("claude-opus-5-5"), DEFAULT)
