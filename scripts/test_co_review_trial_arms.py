@@ -446,7 +446,7 @@ class CodexSpecs(ArmCase):
     def test_a_catalog_with_no_default_for_the_model_fails_setup(self):
         for model_id, why in (
             ("gpt-6.2-sol", "no default_reasoning_level for gpt-6.2-sol"),
-            ("gpt-9", "gpt-9 is not listed"),
+            ("gpt-9", "model_unavailable: gpt-9 is not in codex's catalog"),
         ):
             with self.subTest(model_id):
                 ctx = self.ctx("diff")
@@ -454,6 +454,27 @@ class CodexSpecs(ArmCase):
                 with self.assertRaisesRegex(launcher.SetupError, why):
                     self.builders["codex"]["diff"](ctx)
                 shutil.rmtree(ctx.workspace)
+
+    def test_a_model_not_in_the_catalog_fails_setup_with_the_effort_passed(self):
+        self.write_protocol(take_model_and_effort)
+        reader = arms._load_reader()
+        with mock.patch.object(reader, "build_codex_home") as build_home:
+            builders = arms.arm_builders(
+                launcher,
+                ROOT,
+                lambda: self.protocol_path,
+                codex=str(self.codex),
+                reader=reader,
+            )
+            for arm in ("diff", "repo"):
+                ctx = self.ctx(arm)
+                ctx.pair["model"]["model_id"] = "gpt-9"
+                with self.assertRaisesRegex(
+                    launcher.SetupError,
+                    "^model_unavailable: gpt-9 is not in codex's catalog$",
+                ):
+                    builders["codex"][arm](ctx)
+        build_home.assert_not_called()
 
     def test_the_shipped_builders_read_the_active_versions_protocol(self):
         reads = []

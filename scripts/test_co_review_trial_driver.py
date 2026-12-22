@@ -749,6 +749,10 @@ class StartTests(DriverCase):
             (proc(3, {"outcome": "unreachable", "pair": None}), "reserve unreachable"),
             (proc(4, {"outcome": "contended", "pair": None}), "reserve contended"),
             (
+                proc(5, {"outcome": "verification_pending", "reason": "agy x: not"}),
+                "reserve verification_pending",
+            ),
+            (
                 proc(124, "", "timed out after 300.0s"),
                 "reserve failed: timed out after 300.0s",
             ),

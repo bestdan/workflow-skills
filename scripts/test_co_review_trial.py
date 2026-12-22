@@ -915,6 +915,20 @@ class GateTests(TrialCase):
         self.assertEqual(self.attempt()["cli_version"], "0.175.0")
         self.assertIsNone(self.gate()[1]["reverify"])
 
+    def test_a_pinned_protocols_attempt_has_no_families(self):
+        self.installed = "codex-cli 0.175.0"
+        run = {"cli_version": "0.175.0", "started_at": time.time()}
+        previous = {"trial_version": VERSION, "reviewer": "codex", **run,
+                    "model_family": "old", "families": {"older": run}}  # fmt: skip
+        path = self.state / "verification" / "codex.attempt.json"
+        write(path, previous)
+        self.end_run("passed", "0.175.0")
+        self.assertNotIn("families", self.attempt())
+        write(path, dict(previous, outcome="passed", finished_at=time.time()))
+        # A pass with no current record is retried at once.
+        self.assertEqual(self.gate()[1]["reverify"], "0.175.0")
+        self.assertNotIn("families", self.attempt())
+
     def test_a_claim_made_during_the_slow_checks_starts_one_run(self):
         self.installed = "codex-cli 0.175.0"
         other = []
@@ -1363,6 +1377,13 @@ class ReserveCliTests(TrialCase):
                 self.assertIn(f"co-review resolves {model['model_id']}", out["error"])
                 self.assertEqual(self.store_events(reviewer), [])
                 self.assertFalse((self.state / "store-clone" / "FETCH_HEAD").exists())
+
+    def test_a_pinned_protocol_reserves_whatever_version_is_installed(self):
+        # `gate` and `launch` check it; only a keyed protocol does here too.
+        self.installed = "codex-cli 0.175.0"
+        code, out = self.reserve()
+        self.assertEqual((code, out["outcome"]), (0, "reserved"))
+        self.assertEqual(self.reverify_calls, [])
 
     def test_an_empty_model_field_is_an_error(self):
         code, out = self.reserve(model=dict(CODEX_MODEL, effort=""))
@@ -2525,6 +2546,157 @@ class KeyedVerificationTests(TrialCase):
         attempt = self.attempt()
         self.assertEqual(attempt["allowed_managed_hooks"], [AIWATCH])
         self.assertEqual(attempt["model_family"], "new")
+
+    def clock(self):
+        """Stop the clock; the result moves it on by some seconds."""
+        now = [time.time()]
+        patch = mock.patch.object(trial.time, "time", lambda: now[0])
+        patch.start()
+        self.addCleanup(patch.stop)
+
+        def later(seconds):
+            now[0] += seconds
+
+        return later
+
+    def turn(self, family, outcome, ran=None):
+        """A review resolves `family` and starts a run, whose verifier then
+        resolves `ran` (the same one by default) and ends as `outcome`; None
+        is a run that crashed."""
+        self.resolves_to(family)
+        self.assertEqual(self.gate("agy")[1]["reverify"], self.installed)
+        self.assertEqual(self.attempt("agy")["model_family"], family)
+        trial.record_start("agy", self.proto, self.installed, time.time(), None,
+                           ran or family)  # fmt: skip
+        if outcome is not None:
+            self.end_run(outcome, self.installed, "agy")
+
+    def refuse_to_spawn(self, reviewer="agy"):
+        """A review whose run cannot be spawned."""
+        with mock.patch.object(trial, "spawn_reverify", side_effect=OSError("no")):
+            self.assertIsNone(self.gate(reviewer)[1]["reverify"])
+
+    def test_a_familys_backoff_outlives_another_familys_run(self):
+        later = self.clock()
+        for outcome, wait in (
+            ("failed", trial.REVERIFY_RETRY_SECONDS),
+            ("not_run", trial.REVERIFY_NOT_RUN_SECONDS),
+            (None, trial.REVERIFY_NOT_RUN_SECONDS),
+        ):
+            with self.subTest(outcome):
+                self.turn(HYDROGEN, outcome)
+                self.turn(NEON, "failed")
+                later(wait - 60)
+                self.assertFalse(self.due(HYDROGEN))
+                later(60)
+                self.assertTrue(self.due(HYDROGEN))
+                later(trial.REVERIFY_RETRY_SECONDS)
+
+    def test_a_claim_whose_run_verified_another_family_waits_as_a_crash_does(self):
+        later = self.clock()
+        self.turn(HYDROGEN, "failed")
+        self.turn(NEON, "not_run", ran=HYDROGEN)
+        self.assertEqual(list(self.attempt("agy")["families"]), [NEON])
+        later(trial.REVERIFY_NOT_RUN_SECONDS - 60)
+        self.assertEqual((self.due(NEON), self.due(HYDROGEN)), (False, False))
+        later(60)
+        # HYDROGEN's day-long wait went with the run this one replaced.
+        self.assertEqual((self.due(NEON), self.due(HYDROGEN)), (True, True))
+
+    def test_a_spawn_that_fails_keeps_the_other_families_waits(self):
+        self.turn(HYDROGEN, "failed")
+        self.resolves_to(NEON)
+        self.refuse_to_spawn()
+        self.assertNotIn("allowed_managed_hooks", self.attempt("agy"))
+        self.assertEqual((self.due(HYDROGEN), self.due(NEON)), (False, True))
+        # Nor does a setup error lose them, with no run to name itself after.
+        self.end_run("setup_error", None, "agy")
+        self.assertIsNone(self.attempt("agy")["model_family"])
+        self.assertFalse(self.due(HYDROGEN))
+
+    def test_a_spawn_that_fails_keeps_the_waits_and_the_allow_list(self):
+        self.force_codex_hooks(AIWATCH)
+        trial.record_outcome("codex", self.proto, "failed", CLI_PIN, time.time(),
+                             [AIWATCH], "old")  # fmt: skip
+        self.resolves_to("new", "codex")
+        self.refuse_to_spawn("codex")
+        self.assertEqual(self.attempt()["allowed_managed_hooks"], [AIWATCH])
+        self.assertFalse(self.due("old", "codex", CLI_PIN))
+        self.assertTrue(self.due("new", "codex", CLI_PIN))
+
+    def test_another_cli_versions_runs_hold_nothing_back(self):
+        self.turn(HYDROGEN, "failed")
+        self.turn(NEON, "failed")
+        self.installed = "1.6.2"
+        self.assertFalse(self.due(HYDROGEN))
+        self.assertTrue(self.due(HYDROGEN, version="1.6.2"))
+        self.turn(NEON, "failed")
+        self.assertNotIn("families", self.attempt("agy"))
+
+    def test_malformed_family_entries_are_dropped(self):
+        run = {"cli_version": self.AGY, "started_at": 1.0}
+        bad: List[object] = [
+            None,
+            {"cli_version": self.AGY},
+            dict(run, started_at="x"),
+            dict(run, outcome="failed"),
+            dict(run, outcome=1),
+        ]
+        last = {"families": {"good": run, **{str(i): b for i, b in enumerate(bad)}}}
+        self.assertEqual(trial.other_families(last, NEON, self.AGY), {"good": run})
+        self.assertEqual(trial.other_families({"families": []}, NEON, self.AGY), {})
+
+    def test_a_pass_under_another_binding_is_retried_after_the_short_floor(self):
+        later = self.clock()
+        self.turn(NEON, "passed")
+        self.record(NEON, binding_sha256="0" * 64)
+        later(trial.REVERIFY_NOT_RUN_SECONDS - 60)
+        self.assertFalse(self.due())
+        # A family that did not just pass is not delayed.
+        self.assertTrue(self.due(HYDROGEN))
+        later(60)
+        self.assertTrue(self.due())
+
+    def reserve(self, family, run_id="run-1"):
+        model = {"model_id": f"{family}-high", "model_family": family, "effort": "high"}
+        with (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path),
+            mock.patch.dict(os.environ, {"CO_REVIEW_HOST": "host-a"}),
+        ):
+            os.environ.pop("CO_REVIEW_LEDGER_REMOTE", None)
+            return self.run_main(
+                "reserve", "--reviewer", "agy", "--run-id", run_id,
+                "--capture-digest", "ab" * 32, *model_args(model),
+            )  # fmt: skip
+
+    def store_commits(self):
+        argv = ["git", f"--git-dir={self.origin}", "rev-list", "--all", "--count"]
+        return int(subprocess.run(argv, check=True, capture_output=True).stdout)
+
+    def test_reserve_takes_no_slot_for_an_unverified_family_and_starts_its_run(self):
+        self.record(HYDROGEN)
+        pending = {
+            "outcome": "verification_pending",
+            "reason": f"agy {NEON}: not verified for the installed CLI version",
+        }
+        for _ in range(2):  # the second is inside the first one's backoff
+            self.assertEqual(self.reserve(NEON), (5, pending))
+            self.assertEqual(self.reverify_calls, ["agy"])
+        self.assertEqual(self.attempt("agy")["model_family"], NEON)
+        self.assertEqual(self.store_commits(), 0)
+        code, out = self.reserve(HYDROGEN)
+        self.assertEqual((code, out["outcome"]), (0, "reserved"))
+        self.assertGreater(self.store_commits(), 0)
+
+    def test_reserve_starts_no_run_that_gate_would_not(self):
+        # The model changed again since the pair's was resolved, to a
+        # verified family; then another gate record is missing.
+        self.record(NEON)
+        self.assertEqual(self.reserve(HYDROGEN)[0], 5)
+        self.resolves_to(HYDROGEN)
+        (self.state / "permissions" / "agy.json").unlink()
+        self.assertEqual(self.reserve(HYDROGEN)[0], 5)
+        self.assertEqual((self.reverify_calls, self.store_commits()), ([], 0))
 
 
 class SpawnReverifyTests(unittest.TestCase):
