@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.319.0] - 2026-12-22
+
+### Features
+
+- share structural trial checks per CLI version [#2136] (#2160) (d6f47dbe)
+
 ## [2.318.0] - 2026-12-22
 
 ### Features
