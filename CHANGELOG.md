@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.308.7] - 2026-12-22
+
+### Fixes
+
+- remove the trial verifier's temp dir after a run [#1931] (#2128) (a3098830)
+
 ## [2.308.6] - 2026-12-22
 
 ### Fixes
