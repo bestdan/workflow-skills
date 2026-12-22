@@ -8,10 +8,11 @@ status: proposed
 An amendment to the [repo-access trial](2026-12-06-reviewer-repo-access-rct.md).
 It does three things:
 
-- replaces the exact reviewer model pin with a model resolved once per pair,
-  given to both arms and recorded, and turns every other exact model pin
-  (reconciler, grader, matcher) into a family bound, so a new model release
-  is adopted without a new cohort;
+- replaces the exact reviewer model pin with the model co-review resolves,
+  fixed once per pair, given to both arms and recorded; the reconciler's
+  cohort is matched by vendor, and the grader and matcher become logged
+  operational settings, so a new model release is adopted without a new
+  cohort;
 - keeps CLI updates closing the gate, but shortens the closure: the verifier
   runs on detection, and only a completed failure backs off;
 - splits the protocol into a frozen scientific core and an amendable
@@ -56,132 +57,115 @@ reviewers), so replacing the versions now loses no data.
 
 ## The rule
 
-### One model per pair, resolved before launch
+The trial constrains only what the comparison needs. It does not choose
+reviewer models, and it does not repeat rules that co-review already
+enforces for every review. If codex or agy ships a new model and co-review
+starts using it, the trial uses it too, with no amendment.
 
-The reviewer's model is resolved once per pair, before `reserve` consumes a
-slot, and persisted with the reservation so `launch` passes the same value to
-both children. (`reserve` runs before `launch` today, in
-`scripts/co-review-trial/driver.py` `_start_one`, and a reserved slot is
-consumed whatever happens next, so resolving inside `launch` would be too
-late to skip.) The protocol names a **preferred
-model** and an **allowed set**. Resolution reads the CLI's roster
-(`agy models`, `codex debug models`):
+### What the frozen core requires
 
-1. If the preferred model is on the roster and in the allowed set, use it.
-2. Otherwise use the first model on the protocol's ordered fallback list that
-   is on the roster and in the allowed set.
-3. Otherwise skip the pair before reserving a slot, with reason
-   `model_unavailable`, as for any skip known before enrollment. `candidates`
-   reports the same reason, so the "Am I enrolling?" table in
-   `skills/co-review/references/repo-access-trial.md` gains a row for it.
+1. **Both halves of a pair run the same model at the same effort.** This is
+   what keeps the model out of the within-pair difference.
+2. **The exact models are recorded:** the reviewer model and effort on each
+   child, the reconciler on each pair, and the grader and matcher on each
+   grading (#2098).
+3. **Both halves of a pair are graded by the same grader model.**
+4. **A reviewer model passes the isolation check before it enrolls**
+   ([Verification per model family](#verification-per-model-family)).
 
-Protocol load and `audit` both reject an operations file whose preferred,
-fallback, grader or matcher model falls outside its core family bound.
+Nothing else about the models is a trial rule. Which models a reviewer may
+run, and which it must not, are co-review's rules (for example
+`skills/co-review/reviewers/codex.md` on Sol), and apply to the trial because
+the trial uses co-review's choice.
+
+### One model per pair, taken from co-review before reserve
+
+The reviewer's model is the one co-review resolves for that reviewer, through
+the shared resolver in #2113. The trial keeps no model list, allowed set or
+fallback order of its own. The model is resolved once per pair, before
+`reserve` consumes a slot, and persisted with the reservation, so `launch`
+passes the same model and effort to both children. (`reserve` runs before
+`launch` today, in `scripts/co-review-trial/driver.py` `_start_one`, and a
+reserved slot is consumed whatever happens next, so resolving inside
+`launch` would be too late to skip.) If co-review resolves no model, the
+pair is skipped before reserving a slot, with reason `model_unavailable`.
+`candidates` reports the same reason, so the "Am I enrolling?" table in
+`skills/co-review/references/repo-access-trial.md` gains a row for it.
 
 Resolution matches the **model ID**, never the display name. Display names are
 labels for people and change without the model changing. Where a CLI offers
-only display names, the protocol stores the ID and a list of known labels, and
-the resolver normalises by casefolding and collapsing whitespace before it
-compares. `scripts/agy_roster.py` already reads both columns of `agy models`;
-its `resolve()` needs an exact string today, and would gain this
-normalisation.
+only display names, the resolver stores the ID and a list of known labels,
+and normalises by casefolding and collapsing whitespace before it compares.
+`scripts/agy_roster.py` already reads both columns of `agy models`; its
+`resolve()` needs an exact string today, and would gain this normalisation.
+That resolver belongs to co-review (#2113), not to the trial.
 
-### What may be resolved
+Effort never blocks enrollment. Whatever effort co-review resolves is used on
+both halves and recorded.
 
-The allowed set is per reviewer and lives in the protocol:
+### Other model roles
 
-- **agy:** the Gemini models, at any effort level. Effort is recorded but
-  never blocks: when the preferred model is missing only at its preferred
-  effort, the fallback list tries the same model at other efforts first.
-  Never a Claude model through agy: the grader and the main cohort's
-  reconciler are Claude, and a Claude reviewer would be judged by its own
-  family, which the design avoids.
-- **codex:** any GPT model at any effort level, except the Astra family, which
-  is the Codex-reconciled cohort's reconciler family, and the Sol family,
-  which `skills/co-review/reviewers/codex.md` excludes from every review.
-  codex enrollment under v3 waits on the availability signal in
-  [Open questions](#open-questions): its catalog does not show what the
-  account can run.
-
-A model outside the allowed set never enrolls, whatever the roster offers.
-Changing the allowed set is a protocol change.
-
-### Every model pin is a family bound
-
-The same principle covers every model the trial names, not only the
-reviewers: **the frozen core bounds each role by a family bound, the
-operations layer names the exact model in use, and every pair records the
-exact model that ran.** A new model release in an allowed family (Opus 5.6,
-say) is then adopted by a logged operations edit, with no new freeze and no
-new cohort. The comparison is within a pair, so model effects are handled in
-the analysis.
-
-| Role                                | Family bound (core) | Exact model (operations)      | Recorded on          |
-| ----------------------------------- | ------------------- | ----------------------------- | -------------------- |
-| codex reviewer                      | GPT, not Astra/Sol  | preferred and fallbacks       | each child           |
-| agy reviewer                        | Gemini              | preferred and fallbacks       | each child           |
-| reconciler, main cohort (v3)        | Claude Opus         | none: whatever the review ran | each pair            |
-| reconciler, Astra cohort (astra-v2) | GPT Astra           | none: whatever the review ran | each pair            |
-| grader                              | Claude Opus         | the current grader            | each grading (#2098) |
-| matcher                             | Claude Opus         | the current matcher           | each grading         |
-
-A family bound is a pattern over model IDs (`^claude-opus-`, `^gpt-[0-9.]+-astra$`), so
-whether a model is in it never depends on a list someone has to keep current.
-A family bound can cover several model families as `model_family` records
-them (below): the Gemini bound covers `gemini-4-hydrogen` and
-`gemini-4-neon`. Elsewhere in this design, "model family" always means
-`model_family`, and a bare "family" (the Astra family, the reconciler's
-family) means a family bound.
+| Role                    | What the trial fixes                                     | Recorded on          |
+| ----------------------- | -------------------------------------------------------- | -------------------- |
+| codex and agy reviewers | nothing beyond the core requirements; co-review's choice | each child           |
+| reconciler              | its vendor decides the cohort (below)                    | each pair            |
+| grader                  | named in the operations file, changed by a logged edit   | each grading (#2098) |
+| matcher                 | named in the operations file, changed by a logged edit   | each grading         |
 
 #### Reconciler
 
-Eligibility matches the reconciler's **family**, not its exact version:
+The two cohorts exist because the main review's reconciler is in the grading
+packet, so the reconciler's vendor is part of what is graded. Eligibility
+therefore matches the reconciler's **vendor**, not its exact version:
 `eligibility.reconciler_model` (an exact string, compared at
 `scripts/co-review-trial.py` `eligibility_reasons()` and
-`protocol_for_reconciler()`) becomes `eligibility.reconciler_family`. A review
-reconciled by any Claude Opus enrolls in v3, and by any GPT Astra in
-astra-v2. Two registered versions whose families overlap is a `TrialError`,
-as two claiming one model is today, so the cohort a review enrolls in never
-depends on file order.
+`protocol_for_reconciler()`) becomes `eligibility.reconciler_vendor`, a
+pattern over model IDs. A review reconciled by any Claude model (`^claude-`)
+enrolls in v3, and by any GPT model (`^gpt-`) in astra-v2. A review whose
+reconciler matches neither enrolls in neither. Two registered versions whose
+patterns overlap is a `TrialError`, as two claiming one model is today, so the
+cohort a review enrolls in never depends on file order.
 
 The substitution flag keeps its job. Today `reconciler_record()` in
 `scripts/co-review-trial/driver.py` compares the reconciler that actually ran
-against the protocol's exact model, so a same-family upgrade would mark every
+against the protocol's exact model, so a same-vendor upgrade would mark every
 pair substituted. Instead each pair records:
 
 - `planned`: the exact model `candidates` enrolled under;
 - `actual`: the exact model that produced the live verdicts, or null;
 - `substituted`: true when `actual` is unknown or outside the cohort's
-  family, the cross-family switch the flag exists to catch;
-- `changed`: true when `actual` is in the family but differs from `planned`.
-  That pair stays in the analysis, as a substituted pair does today, and
-  `audit` lists both kinds.
+  vendor, the cross-cohort switch the flag exists to catch;
+- `changed`: true when `actual` is the cohort's vendor but differs from
+  `planned`. That pair stays in the analysis, as a substituted pair does
+  today, and `audit` lists both kinds.
 
 #### Grader and matcher
 
 The grader and the matcher move out of the core's exact pin into the
-operations layer, under the core's Claude Opus bound. They change only by a
-logged operations edit, never automatically: a grader whose model is
-unavailable never falls back to another. Both halves of a pair are graded by
-the same grader model: grading a pair's second half uses the grader model
-recorded on its first, even if the operations layer has changed since, and
-`audit` fails a pair whose halves differ as a backstop. Each grading row records the grader
-and matcher models that ran (#2098). The matcher gets the same treatment
-because it is the same kind of instrument: it compares both arms' findings in
-one call, so one matcher per pair is automatic, and only drift across pairs
-needs recording.
+operations layer, with no model bound. Opus is the current grader by
+convenience, not as a scientific commitment, and any model may grade any
+reviewer, including one from its own vendor. The grader and matcher change
+only by a logged operations edit, never automatically: a grader whose model
+is unavailable never falls back to another. Grading a pair's second half uses
+the grader model recorded on its first, even if the operations layer has
+changed since, and `audit` fails a pair whose halves differ as a backstop.
+Each grading row records the grader and matcher models that ran (#2098). The
+matcher gets the same treatment because it is the same kind of instrument: it
+compares both arms' findings in one call, so one matcher per pair is
+automatic, and only drift across pairs needs recording.
 
 #### Other exact pins
 
 - **Reviewer eligibility.** `eligibility_reasons()` reports `model-mismatch`
-  when the live review's reviewer model is not the exact pin. It becomes
-  `model-not-allowed`, checked against the allowed set.
+  when the live review's reviewer model is not the exact pin. The check is
+  removed: the trial accepts whatever model co-review resolved.
 - **CLI invocations.** Both arms' argv embed the model string
   (`cli.codex.invocations.*`, `cli.agy.invocations.*`). They take a `{model}`
   placeholder that `launch` fills with the pair's resolved model. codex's
   argv also takes an `{effort}` placeholder, passed as a config override,
-  because codex effort is a setting rather than part of the model ID; its
-  fallback entries are `(model_id, effort)` pairs.
+  because codex effort is a setting rather than part of the model ID. `launch`
+  passes it explicitly to both children, so neither inherits a different
+  default from local config.
 - **Sample size.** The pair targets were sized on specific models. That is a
   statement about power, not a pin, and stays as written below.
 
@@ -200,31 +184,36 @@ it: `agy -p --output-format json` returns `conversation_id`, `status`,
 Where a CLI reports the model it ran, `launch` stores that too, and `audit`
 flags a pair whose reported model differs from its requested one.
 
-`audit` fails a pair whose siblings' model fields differ. That is the one
-condition this rule cannot relax.
+`audit` fails a pair whose siblings' model or effort differ, or whose model
+fields are missing. Those are the conditions this rule cannot relax.
 
 ### Analysis
 
 Written before the freeze, so the split is not chosen after seeing results:
 
-- **Primary:** stratified by `model_id`. The current primary pools each arm's
+- **Primary:** stratified by model and effort, the pair (`model_family`,
+  `effort`), for both reviewers. (agy's `model_id` already carries the
+  effort; codex's does not, so stratifying by `model_id` alone would pool
+  codex efforts.) The current primary pools each arm's
   findings before taking the ratio (total wrong over total grades,
   `scripts/co-review-trial/analysis.py` `contrasts()`). With more than one
   model, that pooled figure can move with the model mix alone: if repo access
   changes how many findings one model produces, the pooled wrong share shifts
   even when the effect within every model is zero. So the primary computes
-  the repo − diff difference within each model and averages those
-  differences, weighting each model by its number of pairs. With one model,
-  this equals the current primary. Models with fewer than 15 pairs are merged
+  the repo − diff difference within each stratum and averages those
+  differences, weighting each stratum by its number of pairs. With one model
+  at one effort, this equals the current primary. Strata with fewer than 15
+  pairs are merged
   into one residual stratum before the analysis, and the bootstrap resamples
   pairs within strata, so no draw can leave a stratum empty. Today any
   undefined draw makes the whole interval undefined
-  (`analysis.py` `percentile_interval()`), which a sparse fallback stratum
+  (`analysis.py` `percentile_interval()`), which a sparse stratum
   would trigger. A non-empty stratum can still have zero grades in one arm.
   Any stratum, model or residual, with zero grades in an arm of the point
   estimate is left out of the primary and its raw counts are reported beside
   it; the residual is also left out when it has fewer than 15 pairs. If no
-  stratum remains, the primary is reported as unavailable. A bootstrap draw in which any stratum has zero grades
+  stratum remains, the primary is reported as unavailable. A bootstrap draw
+  in which any stratum has zero grades
   in an arm drops that stratum's term and renormalises the pair weights, and
   the report gives the number of such draws. A draw in which no stratum has
   grades in both arms is undefined; the report counts undefined draws, and
@@ -232,9 +221,9 @@ Written before the freeze, so the split is not chosen after seeing results:
   `percentile_interval()` does today. The residual stratum pools its
   models, so its own contrast carries the model-mix bias the stratification
   removes elsewhere. That bias is bounded by the residual's share of pairs,
-  which the fallback-share note below flags when it is material.
+  which the model-share note below flags when it is material.
 - **Secondary:** the same estimate by `model_family`, by `effort` within
-  family, by reconciler model and by grader model, reported only for cells
+  model family, by reconciler model and by grader model, reported only for cells
   with n ≥ 15 pairs, the threshold the design's
   [Why](2026-12-06-reviewer-repo-access-rct.md#why) table uses.
 - **Cost outcomes:** seconds and tokens are compared within `effort`, because
@@ -242,10 +231,14 @@ Written before the freeze, so the split is not chosen after seeing results:
   per-effort figures, not alone.
 - **Drift:** the report gives counts by `model_id` and by enrollment order, so
   a reader can see whether the mix shifted over the cohort.
+- **Reviewer by grader:** the report gives pair counts for each reviewer model
+  and grader model combination, so same-vendor grading is visible. It is
+  descriptive only, not an exclusion.
 
 The pair targets stay at 285 codex and 100 agy. They were sized on the
-preferred models' wrong-finding rates. If more than a fifth of a cohort's
-pairs resolve to a fallback, the report says so beside the primary result.
+wrong-finding rates of `gpt-6.1-terra` and Gemini 4 Hydrogen High. If more
+than a fifth of a cohort's pairs ran a different model or effort, the report
+says so beside the primary result.
 
 ## CLI updates
 
@@ -354,9 +347,8 @@ What sits where:
 
 - the arms and what differs between them, including each arm's prompt and
   isolation flags;
-- eligibility and consent rules, including the reconciler family per cohort;
-- the family bound for every model role: each reviewer's allowed set, the
-  grader and the matcher;
+- eligibility and consent rules, including the reconciler vendor per cohort;
+- the four model requirements in [the rule](#what-the-frozen-core-requires);
 - allocation and the launch-slot key commitment;
 - the rubric, grading packets, grade mapping and matcher prompt hash;
 - deadlines and timeouts;
@@ -368,18 +360,16 @@ What sits where:
 
 **Operations (amendable):**
 
-- the preferred reviewer model and fallback list;
 - the exact grader and matcher models;
-- model ID and label aliases;
 - the reservation store remote, where a migration keeps the global slot order;
 - the verifier's schedule;
 - CLI plumbing that is neither a prompt nor an isolation flag, such as output
   paths and JSON mode;
 - orchestration code, with the plugin version stamped on each pair.
 
-The family bounds stay in the core. They bound what the operations layer may
-choose, so neither a fallback nor a grader edit can become a model outside the
-scientific commitment.
+The reviewer models are in neither file: they are co-review's, so changing
+them needs no trial amendment. The grader and matcher have no model bound;
+an edit to either is a logged amendment, tested like any other.
 
 `pinned_files` is split along the same line. Today it lists 36 paths, and the
 frozen protocols have been re-pinned in place for code fixes:
@@ -392,8 +382,8 @@ logged amendment instead of an unlogged re-pin.
 
 A verification record stores both hashes for provenance, but is keyed for
 reuse on the isolation-relevant bindings only: the CLI invocation, exclusions
-and verifier code. An amendment to aliases, fallback order or scheduling does
-not close a gate; one that touches how the CLI is invoked forces a fresh
+and verifier code. An amendment to scheduling or the grader does not close a
+gate; one that touches how the CLI is invoked forces a fresh
 verifier run. The verifier's own hash is pinned in the frozen protocols today
 (`repo-access-v2.json:313`), so the verifier changes in this design land with
 the new versions, not before.
@@ -411,13 +401,12 @@ weak evidence about another.
 - Structural checks (sandbox flags, canary readability, export bytes) run once
   per CLI version and are shared across model families.
 - Model-dependent probes run per model family. Effort is not part of the key, so an
-  effort fallback never re-closes the gate.
-- The verifier runs the preferred model family and the first fallback model
-  family on detection, so a fallback is usually verified before it is needed.
-  A pair whose resolved model family is unverified is skipped as
+  effort change never re-closes the gate.
+- On detection of a new CLI version, the verifier runs the model family
+  co-review currently resolves for that reviewer. A pair whose resolved model
+  family is unverified, such as a newly released model, is skipped as
   `verification_pending`, and that skip enqueues verification for that model
-  family, under the same
-  completed-failure backoff.
+  family, under the same completed-failure backoff.
 - For codex, each resolved model ID is also checked against the stripped model
   catalog at launch, which costs no model calls.
 
@@ -477,12 +466,12 @@ one freeze of the new versions, not as two re-freezes.
   (`gemini-4-hydrogen-high`), and agy also has an `--effort` flag. Which one
   is authoritative when both are given is unmeasured. The protocol should
   pass exactly one.
-- **codex's fallback list and availability.** codex's roster has not been
-  read for this design; its preferred model stays `gpt-6.1-terra`.
-  `codex debug models` lists a catalog, not what the account can run (a
-  refusal arrives server-side after `turn.started`), and codex's effort is a
-  config setting, not part of the model ID. Resolution for codex needs an
-  availability signal of its own.
+- **codex availability.** `codex debug models` lists a catalog, not what the
+  account can run: a refusal arrives server-side after `turn.started`, which
+  is after `reserve`. Until #2113 finds an availability signal, a model
+  co-review resolves but the account cannot run fails the pair after its
+  slot is consumed. Both arms fail alike, so it costs slots, not validity.
+  This is co-review's resolver question, not a trial rule.
 
 ### After the 2026-12-19 review
 
@@ -517,3 +506,28 @@ check. The same consult found that resolution sat after `reserve`, that the
 leave the interval undefined (the zero-grade case was fixed after
 co-review), and that a rehearsal sharing the live trial
 version would leak into its ledger. Each is fixed above.
+
+### After the 2026-12-22 revision
+
+The owner set a principle: the trial constrains nothing it does not
+specifically need, and does not repeat rules that live elsewhere in
+co-review. Three calls followed directly. The bans on Astra and Sol as
+reviewers are gone: Sol is co-review's own rule, and Astra is not graded by
+Astra, because the grader is Claude. There is no rule that a reviewer is never
+graded by its own vendor: Opus may grade Opus, and Opus is the grader for
+convenience. The "never a Claude model through agy" restriction went with it.
+
+Four proposals from the milestone orchestrator follow from the same
+principle and are written in above, open for the owner's confirmation at
+merge: the trial takes the reviewer model from co-review and keeps no list of
+its own; the reconciler's cohort is matched by vendor (any Claude, any GPT);
+the primary is stratified by model and effort for both reviewers; and the
+grader and matcher have no model bound.
+
+Removing the allowed sets removed three checks that depended on them: the
+ops-file load check, `audit`'s check of ops models against a bound, and the
+reviewer-eligibility `model-not-allowed` reason. Nothing else needed them.
+The amendment rule's "anticipated" test still holds for a grader change,
+because the secondary analysis reports by grader model. A new reviewer model
+needs no amendment at all, and the isolation check still runs before it
+enrolls.
