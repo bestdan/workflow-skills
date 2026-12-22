@@ -146,6 +146,9 @@ caller.
   keys of its JSON envelope's `modelUsage`, sorted), not the one asked for;
   null when it reported none, a run that never started included. A row
   without the field predates it. It stays on this host: the sync drops it.
+  The model asked for is the grading's, in its manifest's `grader_model`. A
+  model the CLI refuses leaves its run `invalid`, with what the CLI said in
+  `reason`; no run is ever sent to another model instead.
   `stderr_tail` names the run-dir file holding the last 8 KiB of the grader's
   stderr. It is set on an invalid row when the grader emitted stderr and
   grading had a run dir. `reply` names the one holding the first 64 KiB of
@@ -223,7 +226,8 @@ caller.
   the base run graded them; none when the base run did not grade). The
   survivors are then matched across reviewers and merged. Matching is a
   same-file prefilter (file stripped, a leading "./" dropped), then one
-  `claude -p` call per comparison with any candidate, on models.matcher
+  `claude -p` call per comparison with any candidate, on the grading's
+  matcher (models.matcher when it started, its manifest's `matcher_model`)
   with the prompt co-review-trial/matcher-prompt.md, whose sha256 must
   equal models.matcher_prompt_sha256 (checked before any comparison, so a
   grading that makes no call checks it too); a comparison with no
@@ -305,10 +309,14 @@ caller.
   `start` reserved for the run; it flags them and never changes `clean` or
   the exit. `unreadable_runs` names run dirs whose submit.json or
   start.json could not be read. `grader_mismatch` lists each run with a row
-  whose `grader_models` is anything but the protocol's models.grader alone,
-  a row a later recovery superseded included; `grader_unrecorded` lists the
-  graded runs with a row that names no model, so nothing shows who graded
-  them. Both only flag: no recovery clears them, so neither changes `clean`
+  whose `grader_models` is anything but its grading's `grader_model` alone,
+  a row a later recovery superseded included: `planned` is that model, from
+  the grading's manifest, so a logged change of models.grader flags no
+  grading started before it. A grading whose manifest has no `grader_model`
+  (it predates the field) is held to the protocol's models.grader. A
+  mismatch makes the audit unclean, and no recovery clears it.
+  `grader_unrecorded` lists the graded runs with a row that names no model,
+  so nothing shows who graded them; it only flags, and never changes `clean`
   or the exit. `runs` holds every run whose state is
   missing or invalid, a manifest's run with no row at all included (its
   reason "no row": the grader died before its append). A run is
@@ -324,8 +332,9 @@ caller.
   reviewer's arm in that packet (a label of no enrolled reviewer counts
   only in unattributed_ungraded). `skipped_lines` counts lines of R that
   are not a row (a torn last line). Exit 0 when nothing is non-terminal,
-  missing, lost or ungraded, every grading dir has a readable manifest, and
-  `unanticipated` and `amendment_log` are empty or absent; 1 otherwise, 2 on error, an unset or unreadable store included (the
+  missing, lost or ungraded, every grading dir has a readable manifest,
+  `grader_mismatch` is empty, and `unanticipated` and `amendment_log` are
+  empty or absent; 1 otherwise, 2 on error, an unset or unreadable store included (the
   reservation store or the capture store).
 - `amend` (owner-run) records the operations file as it now stands in the
   amendment log beside it (State records, below), and prints the entry it
@@ -342,7 +351,9 @@ caller.
   is the protocol's). Each run is sent its stored packet bytes, checked
   against the manifest's sha256, under the original grading_id and seed,
   against a fresh `--purpose grader` export of the manifest's capture; no
-  child is waited on, and the grading deadline applies. A run that is not
+  child is waited on, and the grading deadline applies. The grader is the
+  manifest's `grader_model`, even when models.grader has changed since; a
+  manifest without one (it predates the field) uses models.grader. A run that is not
   recoverable (as in `audit`) is not run. Prints {"gradings": [ids],
   "runs": [{"grading_id", "packet", "target", "dispatch_index", "status":
   "graded"|"missing"|"invalid"|"lost", "reason"?}], "purged_captures",
@@ -663,13 +674,17 @@ distort the historical reviewer scores.
   before any grader starts, metadata only, kept forever:
   {"schema": 1, "trial_version", "host", "run_id", "grading_id", "seed",
   "capture", "created_at", "base_matches_live", "live_text_differs",
-  "diff_no_output", "grader_cli_version",
+  "diff_no_output", "grader_cli_version", "grader_model",
+  "matcher_model": <model>|null,
   "enrolled": [{"reviewer", "label", "pair_key"}], "runs":
   [{"dispatch_index", "packet", "target", "sha256", "labels",
   "labels_with_findings", "contexts": {label: "diff"|"repo"|null}}]}.
   `runs` lists the dispatched runs (no-input runs are only in R); `labels`
   is the packet's labels in position order, `labels_with_findings` those
   whose findings section is not "(none)", and `sha256` the packet's bytes.
+  `grader_model` and `matcher_model` are models.grader and models.matcher as
+  the grading started (null: no matcher set). Every run of the grading uses
+  that grader, `recover`'s included. A manifest without them predates them.
   Dirs 0700, files 0600.
 - T/gradings/<grading_id>/packets/<dispatch_index>.in — each dispatched
   packet's exact bytes, what `recover` resends. They hold repo content, so
