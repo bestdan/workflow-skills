@@ -1061,16 +1061,13 @@ def registry() -> Dict[str, Path]:
 
 def live_registry() -> Dict[str, Path]:
     """registry() without the rehearsals: the versions a command acts for when
-    no --trial-version names one. TrialError when the default is a
-    rehearsal."""
-    out = {
+    no --trial-version names one. load_protocol() refuses a default that is
+    a rehearsal, so the default is always here."""
+    return {
         version: path
         for version, path in registry().items()
         if not load_protocol(path).get("rehearsal", False)
     }
-    if DEFAULT_PROTOCOL not in out.values():
-        raise TrialError(f"{DEFAULT_PROTOCOL}: the default cannot be a rehearsal")
-    return out
 
 
 def reconciler_matches(proto: Dict[str, Any], model: str) -> bool:
@@ -1342,6 +1339,8 @@ def load_protocol(path: Path) -> Dict[str, Any]:
     # Read as "not a rehearsal", a malformed marker would enroll live reviews.
     if not isinstance(proto.get("rehearsal", False), bool):
         raise TrialError(f"{path}: rehearsal must be true or false")
+    if proto.get("rehearsal", False) and path == DEFAULT_PROTOCOL:
+        raise TrialError(f"{path}: the default cannot be a rehearsal")
     return proto
 
 

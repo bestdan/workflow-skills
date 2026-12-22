@@ -532,17 +532,22 @@ class RehearsalTests(CandidatesCase):
         data = json.loads(self.default_path.read_text())
         data["rehearsal"] = True
         write_json(self.default_path, data)
+        named = ("--trial-version", DEFAULT)
         for run in (
             lambda: self.candidates("claude-opus-5-5"),
+            lambda: self.candidates("claude-opus-5-5", *named),
             lambda: self.run_json("detect"),
+            lambda: self.run_json("detect", *named),
+            lambda: self.run_json("check-key"),
         ):
             code, out = run()
             self.assertEqual(code, 2, out)
-            self.assertIn(f"{self.default_path}: ", out["error"])
+            self.assertIn(f"{self.default_path}: the default cannot", out["error"])
         # store-check never exits 2: its line names the file.
-        code, lines = self.run_main("store-check")
-        self.assertEqual((code, len(lines)), (1, 1), lines)
-        self.assertIn(f"{self.default_path}: ", lines[0])
+        for argv in ((), named):
+            code, lines = self.run_main("store-check", *argv)
+            self.assertEqual((code, len(lines)), (1, 1), lines)
+            self.assertIn(f"{self.default_path}: the default cannot", lines[0])
 
 
 class DriverVersionTests(RegistryCase):
