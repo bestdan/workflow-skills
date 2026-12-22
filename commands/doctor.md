@@ -9,7 +9,7 @@ argument-hint: "[--fix]"
 One explicit "diagnose and fix my setup" entry point. It runs a set of checks
 against `dev_docs/tasks/` and the configured handler — plus one over co-review's and the teardown scripts'
 allow-rules, Check 7, one over the worktree root and branch prefix, Check 8, one over co-review ledger sync, Check 9, one over the task-dashboard agent, Check 10, one over the active `gh` account's role, Check 11, and one over the co-review trial store, Check 12 — prints a `PASS` / `WARN` / `FAIL` line per check with a
-remediation hint, and changes **nothing** unless invoked with `--fix`.
+remediation hint, and changes **nothing** unless invoked with `--fix`, apart from the trial's own state in Check 12.
 
 Most of what it checks is the task loop. Checks 7 to 12 are not, and that is deliberate:
 each covers a failure that is **silent by construction**, so the only way anyone
@@ -33,6 +33,8 @@ safe mechanical repairs. Both reference the single migration procedure in
 ## Modes
 
 - `/doctor` — run every check and report. Read-only: never writes, moves, or deletes.
+  Check 12 is the one exception: it updates the co-review trial's own state and
+  may start a background verification run.
 - `/doctor --fix` — run every check, then apply the **safe, mechanical** fixes
   (run the legacy migration, prune expired tasks, fill defaulted fields). Judgment
   calls (unknown `handler:`, failing auth/MCP) stay reported as `WARN` — never
@@ -697,7 +699,7 @@ per protocol and reviewer; report each as `co-review trial verification
 - `reverify` names a version → `WARN`: a run for it has started, and that
   reviewer's gate stays closed until it passes.
 - `reason` is set → `WARN`, quoting it: the protocol's agy model is not
-  available, so nothing can be verified.
+  available, or a trial state record cannot be read, so nothing can be verified.
 - both null → `PASS`, saying only that no run was started. It does not show that
   the gate is open; `co-review-trial.py gate <reviewer>` does.
 
@@ -705,7 +707,7 @@ Collapse the last kind into one line. A non-zero exit → `WARN` with its `error
 
 ### 3. Report (and fix under `--fix`)
 
-**Report-only (default).** Print the status block and stop — no writes. Group
+**Report-only (default).** Print the status block and stop — no writes beyond Check 12's. Group
 the lines by status, not by check number: every `PASS` first, then `FAIL` (what
 `--fix` repairs), then `WARN` (what needs a human), each with its remediation
 hint, and the tally line last. A failing early check then still lands next to

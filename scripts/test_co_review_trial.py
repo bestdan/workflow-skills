@@ -2130,6 +2130,27 @@ class DetectTests(TrialCase):
         self.agy_pin.side_effect = None
         self.assertEqual(self.agy()["reverify"], "1.6.1")
 
+    def test_the_agy_roster_is_not_asked_without_the_store_record(self):
+        self.permit_agy()
+        self.installed = "1.6.1"
+        (self.state / "store.json").unlink()
+        self.agy_pin.side_effect = trial.agy_roster.RosterError("agy model gone")
+        with mock.patch.object(trial, "store_available") as store_available:
+            self.assertIsNone(self.agy()["reason"])
+        self.agy_pin.assert_not_called()
+        store_available.assert_not_called()
+
+    def test_a_malformed_record_stops_only_its_own_reviewer(self):
+        self.permit_agy()
+        self.installed = "1.6.1"
+        write(self.state / "verification" / "codex.attempt.json", "{")
+        lines = self.detect()
+        self.assertEqual(len(lines), 4)
+        self.assertIn("malformed JSON", lines[0]["reason"])
+        self.assertIsNone(lines[0]["reverify"])
+        self.assertEqual(lines[1]["reverify"], "1.6.1")
+        self.assertEqual(self.reverify_calls, ["agy"])
+
     def test_the_agy_roster_is_not_asked_during_a_backoff(self):
         self.permit_agy()
         self.installed = "1.6.1"

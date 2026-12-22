@@ -434,10 +434,11 @@ caller.
   `installed` is the installed version, null when it cannot be read or was
   not asked for (no consent names the reviewer); `reverify` is the version a
   run was just started for, else null; `reason` is the agy pin guard's
-  message when it refused the reviewer, else null. Exit 0 whether or not a
-  run started. The cheap checks come first: the agy guard (`agy models`) and
-  the store probe (`git ls-remote`) run only when a run would otherwise
-  start.
+  message when it refused the reviewer, or the error when one of the
+  reviewer's state records is unreadable or malformed, else null. Exit 0
+  whether or not a run started. The cheap checks come first: the agy guard
+  (`agy models`) and the store probe (`git ls-remote`) run only when a run
+  would otherwise start.
 - `keygen` writes a new 32-byte T/hmac.key (mode 0600) and prints
   {"commitment": "<sha256 hex>", "path"}; it refuses (2) when a key exists.
 - `check-key` prints {"key": "match"|"mismatch"|"absent"|"no-commitment",
@@ -1751,8 +1752,10 @@ def gate_checks(
     files: Optional[Dict[str, Optional[Path]]] = None,
 ) -> Dict[str, Callable[[], bool]]:
     """Each gate record's check, run when called: `gate` calls them all,
-    `detect` only as many as it needs. `files` is the protocol's
-    protocol_files(); without it a split protocol is never `frozen`."""
+    `detect` only as many as it needs. `store_record` is no gate record but
+    the local half of `store`, for a caller that is not ready to go to the
+    network. `files` is the protocol's protocol_files(); without it a split
+    protocol is never `frozen`."""
     t = state_root()
 
     @functools.lru_cache(maxsize=None)
@@ -1772,8 +1775,11 @@ def gate_checks(
             and record.get("remote") == remote
             and record.get("reachable") is True
             and key_matches()
-            and store_available(remote)
         )
+
+    def store() -> bool:
+        remote = get(proto, "reservation_store", "remote")
+        return store_record() and store_available(remote)
 
     def permissions() -> bool:
         record = current_record(t / "permissions" / f"{reviewer}.json", proto)
@@ -1802,7 +1808,8 @@ def gate_checks(
 
     return {
         "consent": consent,
-        "store": store_record,
+        "store": store,
+        "store_record": store_record,
         "key_commitment": key_matches,
         "cli_verification": lambda: verified_version(reviewer, proto) is not None,
         "permissions": permissions,
@@ -1900,7 +1907,7 @@ def detect_reviewer(reviewer: str, proto: Dict[str, Any]) -> Dict[str, Any]:
     if (
         installed is not None
         and reverify_due(reviewer, proto, installed)
-        and all(checks[n]() for n in ("key_commitment", "permissions", "frozen"))
+        and all(checks[n]() for n in ("store_record", "permissions", "frozen"))
     ):
         reverify, reason = maybe_reverify(reviewer, proto, installed, checks["store"])
     return {
@@ -1918,7 +1925,17 @@ def cmd_detect(args: argparse.Namespace) -> int:
         activate(version)
         proto = active_protocol()
         for reviewer in proto["reviewers"]:
-            emit(detect_reviewer(reviewer, proto))
+            try:
+                line = detect_reviewer(reviewer, proto)
+            except TrialError as exc:  # its records; the others still count
+                line = {
+                    "reviewer": reviewer,
+                    "installed": None,
+                    "reverify": None,
+                    "reason": str(exc),
+                    "trial_version": version,
+                }
+            emit(line)
     activate(None)
     return 0
 
