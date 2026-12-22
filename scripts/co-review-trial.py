@@ -289,9 +289,10 @@ caller.
   `after_safety_look` lists each entry dated after the safety look of the
   `reviewers` it names, and never changes `clean` or the exit. A reviewer's
   safety look is the latest `ended_at` among the children of its first 50
-  pairs. With fewer pairs, or one of those children not terminal or with no
-  `ended_at` (a pair `start` abandoned included), the reviewer has no safety
-  look and is never named.
+  pairs. A terminal child with no `ended_at` never ran (a pair `start`
+  abandoned) and is passed over. With fewer pairs, one of those children not
+  terminal, or no `ended_at` among them, the reviewer has no safety look and
+  is not named.
   `aborted` lists
   each child `start` recorded `abandoned` because its pair was reserved and
   then refused before launch (its data's `aborted_stage`): the slot is
@@ -605,7 +606,7 @@ distort the historical reviewer scores.
   amendment_log_problems() is the check `gate` and `audit` share: every line
   is such an object, `seq` has no gap, each `previous_ops_sha256` is the
   entry before's `ops_sha256`, each `changed` is the recomputed one, entry 0
-  is the frozen file, and the last entry's hash and `ops` are the operations
+  is the frozen file with `reason` "freeze", and the last entry's hash and `ops` are the operations
   file's. A hash is of bytes, which `ops` does not keep, so an earlier
   entry's `ops` is not checked against its `ops_sha256`.
 - T/consent.json — operator consent per provider and repo:
@@ -1242,6 +1243,8 @@ def log_chain_problems(
         problems.append("the core has no operations.initial_ops_sha256")
     elif entries and entries[0]["ops_sha256"] != initial:
         problems.append("entry 0 is not the core's operations.initial_ops_sha256")
+    if entries and entries[0]["reason"] != "freeze":
+        problems.append(f"entry 0: reason is {entries[0]['reason']!r}, not 'freeze'")
     return problems
 
 

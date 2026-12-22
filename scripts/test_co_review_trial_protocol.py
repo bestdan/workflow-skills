@@ -345,6 +345,7 @@ class SplitGateTests(SplitTrialCase):
             ("changed is not", lambda: break_entry(1, changed=[])),
             ("changed is not", lambda: break_entry(0, changed=[["models"]])),
             ("seq is 3", lambda: break_entry(2, seq=3)),
+            ("entry 0: reason is 'x'", lambda: break_entry(0, reason="x")),
             ("line 2 is not", lambda: break_entry(1, date="yesterday")),
             ("the last entry's ops is not", lambda: break_entry(2, ops=good[1]["ops"])),
             ("not the last entry's", lambda: self.write_log(good[:2])),
@@ -565,16 +566,31 @@ class SplitAuditTests(SplitTrialCase):
         self.assertEqual(len(self.flagged(late, 60)), 1)
 
     def test_no_safety_look_no_listing(self):
-        running, unended = self.pairs(50), self.pairs(50)
+        running, never_ran = self.pairs(50), self.pairs(50)
         running[9]["children"]["repo"]["disposition"] = "launched"
-        del unended[9]["children"]["repo"]["data"]["ended_at"]
+        for pair in never_ran:
+            self.abandon(pair)
         for name, pairs in (
             ("49 pairs", self.pairs(49)),
             ("a child not terminal", running),
-            ("a child with no ended_at", unended),
+            ("no child with an ended_at", never_ran),
         ):
             with self.subTest(name):
                 self.assertEqual(self.flagged(pairs, 60), [])
+
+    def abandon(self, pair):
+        """`pair` as abandon_pair() leaves it: terminal, with no `ended_at`."""
+        for arm in pair["children"]:
+            pair["children"][arm] = {
+                "disposition": "abandoned",
+                "data": {"aborted_stage": "launch", "usage": "zero"},
+            }
+
+    def test_a_pair_abandoned_before_launch_is_passed_over(self):
+        pairs = self.pairs(50)
+        self.abandon(pairs[9])
+        self.assertEqual(len(self.flagged(pairs, 60)), 1)
+        self.assertEqual(self.flagged(pairs, -60), [])
 
     def test_a_single_file_protocol_has_no_log(self):
         self.protocol_path = base.SHIPPED

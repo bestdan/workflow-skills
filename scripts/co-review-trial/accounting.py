@@ -485,8 +485,8 @@ def changed_leaves(old: Dict[str, Any], new: Dict[str, Any]) -> List[KeyPath]:
 
 def safety_look_time(pairs: List[Dict[str, Any]], terminal: Any) -> Optional[float]:
     """When the last child of the safety look's pairs ended. None while there
-    are too few pairs, or a child of theirs is not terminal or has no
-    `ended_at`."""
+    are too few pairs or a child of theirs is not terminal. A terminal child
+    with no `ended_at` never ran, so it is passed over; None if none has one."""
     size = _analysis().SAFETY_LOOK_PAIRS
     if len(pairs) < size:
         return None
@@ -497,10 +497,9 @@ def safety_look_time(pairs: List[Dict[str, Any]], terminal: Any) -> Optional[flo
             ended = (state.get("data") or {}).get("ended_at")
             if state.get("disposition") not in terminal:
                 return None
-            if isinstance(ended, bool) or not isinstance(ended, (int, float)):
-                return None
-            ends.append(ended)
-    return max(ends)
+            if isinstance(ended, (int, float)) and not isinstance(ended, bool):
+                ends.append(ended)
+    return max(ends, default=None)
 
 
 def amendment_checks(
