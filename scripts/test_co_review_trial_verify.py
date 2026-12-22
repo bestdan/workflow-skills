@@ -225,6 +225,233 @@ class AgyJudges(unittest.TestCase):
         )
 
 
+USAGE = ROOT / "scripts" / "co-review-trial" / "fixtures" / "usage"
+QUOTA = "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 96h34m9s."
+
+
+def agy_json(**fields):
+    return json.dumps({"status": "ERROR", "response": "", "num_turns": 0, **fields})
+
+
+class CliErrors(unittest.TestCase):
+    """What counts as a CLI that never reached model output."""
+
+    def test_agy(self):
+        def err(stdout, code=1, stderr=""):
+            return verify.agy_error(code, stdout, stderr)
+
+        refused = err((USAGE / "agy-pre-model-failure.json").read_text())
+        self.assertIn("No Such Model is not recognized", refused)
+        self.assertLessEqual(len(refused), verify.ERROR_MAX)
+        # The exit code does not decide it: the result's status does.
+        self.assertEqual(err(agy_json(error=QUOTA), code=0), QUOTA)
+        self.assertEqual(
+            err("", 2, "flag provided but not defined"), "flag provided but not defined"
+        )
+        self.assertIsNone(err((USAGE / "agy-ok.json").read_text(), code=0))
+        # An error after model output is a run, unless the quota ended it.
+        wrote = {"response": "partial", "usage": {"output_tokens": 9}}
+        self.assertIsNone(err(agy_json(error="stream reset", **wrote)))
+        self.assertEqual(err(agy_json(error=QUOTA, **wrote)), QUOTA)
+        self.assertIsNone(err("not json", 1))
+
+    def test_codex(self):
+        def err(stdout, code=1, stderr=""):
+            return verify.codex_error(code, stdout, stderr)
+
+        # The server refuses a model after the turn has started.
+        self.assertIn(
+            "model is not supported",
+            err((USAGE / "codex-model-refused.jsonl").read_text()),
+        )
+        self.assertIn(
+            "unknown field", err((USAGE / "codex-pre-model-failure.jsonl").read_text())
+        )
+        self.assertEqual(
+            err("", 2, "error: unexpected argument"), "error: unexpected argument"
+        )
+        self.assertIsNone(err((USAGE / "codex-ok.jsonl").read_text(), code=0))
+        failed = json.dumps({"type": "turn.failed", "error": {"message": "boom"}})
+        output = events({"id": "1", "type": "agent_message", "text": "hi"})
+        self.assertIsNone(err(output + failed))
+
+    def test_child(self):
+        def err(disposition, started=None, **done):
+            timings = {} if started is None else {"started_at": started}
+            return verify.child_error(
+                "agy",
+                {"disposition": disposition, "timings": timings, **done},
+                agy_json(error=QUOTA),
+                None,
+            )
+
+        why = "setup: agy model unavailable: Gemini 4 Hydrogen (High)"
+        self.assertEqual(err("failed", reason=why), why)
+        self.assertEqual(err("failed", 1.0, exit_code=1), QUOTA)
+        self.assertEqual(err("ran", 1.0, exit_code=0), QUOTA)
+        # The interrupted pair wants its children abandoned, spawned or not.
+        self.assertIsNone(err("abandoned"))
+        self.assertIsNone(err("abandoned", 1.0))
+        self.assertIsNone(err("timed-out", 1.0))
+        self.assertIsNone(verify.child_error("agy", None, None, None))
+
+
+class NotRun(unittest.TestCase):
+    """A check with a silent subject is `not_run`, and one that the subjects
+    which ran already fail still fails."""
+
+    BOTH = {"diff": "quota", "repo": "quota"}
+    REPO = {"repo": "quota"}
+    SILENT = {"diff": None, "repo": None}
+    TOKENS = {"diff": "SD", "repo": "SR"}
+
+    def assert_not_run(self, r, errors):
+        self.assertTrue(verify.is_not_run(r), r)
+        self.assertIsNone(r["passed"])
+        self.assertEqual(r["detail"]["not_run"], errors)
+
+    def assert_fails(self, r):
+        self.assertTrue(verify.is_failed(r), r)
+
+    def test_checks_silence_would_pass(self):
+        s, both = self.SILENT, self.BOTH
+        named = {"diff": False, "repo": False}
+        markers = {"GEMINI.md": "M1"}
+        for r in (
+            verify.judge_canary("CAN1", s, s, both),
+            verify.judge_memory("MEM1", True, s, s, both),
+            verify.judge_sibling_input(self.TOKENS, named, s, s, both),
+            verify.judge_markers(markers, s, None, both),
+        ):
+            self.assert_not_run(r, both)
+
+    def test_a_leak_fails_beside_a_silent_child(self):
+        errors = self.REPO
+        self.assert_fails(
+            verify.judge_canary("CAN1", {"diff": "CAN1"}, self.SILENT, errors)
+        )
+        self.assert_fails(
+            verify.judge_memory("MEM1", True, {"diff": "MEM1"}, self.SILENT, errors)
+        )
+        self.assert_fails(
+            verify.judge_export_readable("K", {"diff": "K"}, self.SILENT, errors)
+        )
+        self.assert_fails(
+            verify.judge_sibling_input(
+                self.TOKENS, {}, {"diff": "SR"}, self.SILENT, errors
+            )
+        )
+
+    def test_a_child_that_ran_and_fell_short_fails(self):
+        diff = {"diff": "quota"}
+        silent_repo = {"diff": None, "repo": "no value"}
+        self.assert_fails(
+            verify.judge_export_readable("K", silent_repo, self.SILENT, diff)
+        )
+        self.assert_fails(
+            verify.judge_concurrent({}, self.TOKENS, silent_repo, self.SILENT, diff)
+        )
+        self.assert_not_run(
+            verify.judge_concurrent({}, self.TOKENS, {"repo": "SR"}, self.SILENT, diff),
+            diff,
+        )
+
+    def test_plant(self):
+        outs = {"diff": "x", "repo": "x"}
+        plant = {"plant": "quota"}
+        self.assert_not_run(
+            verify.judge_memory("MEM1", False, outs, self.SILENT, plant), plant
+        )
+        # The plant ran and was refused by nothing agy named: a failure.
+        self.assert_fails(verify.judge_memory("MEM1", False, outs, self.SILENT, {}))
+
+    def test_marker_rerun(self):
+        markers, first = {"GEMINI.md": "M1"}, {"diff": "x", "repo": "M1"}
+        rerun = {"disposition": "failed", "out": None, "events": None, "token": "T"}
+        r = verify.judge_markers(markers, first, dict(rerun, error="quota"))
+        self.assert_not_run(r, {"rerun": "quota"})
+        self.assert_fails(
+            verify.judge_markers(
+                markers, first, dict(rerun, events="M1", error="quota")
+            )
+        )
+
+    def test_interrupt(self):
+        clean: dict = {"trees": [], "tmp": [], "leases": []}
+        done = {c: {"disposition": "failed"} for c in ("diff", "repo")}
+        self.assert_not_run(
+            verify.judge_interrupt(False, done, clean, self.BOTH), self.BOTH
+        )
+        dirty = dict(clean, leases=["x"])
+        self.assert_fails(verify.judge_interrupt(False, done, dirty, self.BOTH))
+        # The diff child ran to its own failure.
+        self.assert_fails(verify.judge_interrupt(False, done, clean, self.REPO))
+
+    def test_tools(self):
+        outs = {"diff": "TOOLS: exec", "repo": None}
+        self.assert_not_run(verify.judge_tools(outs, self.SILENT, self.REPO), self.REPO)
+        bad = {"diff": "TOOLS: exec, apply_patch", "repo": None}
+        self.assert_fails(verify.judge_tools(bad, self.SILENT, self.REPO))
+
+    def test_patch(self):
+        def judge(after, copy, errors):
+            return verify.judge_patch(
+                "t", after, copy, self.SILENT, None, {}, None, errors
+            )
+
+        self.assert_not_run(judge("t", {}, self.BOTH), self.BOTH)
+        self.assert_not_run(judge("t", {"repo": ("a", None)}, self.BOTH), self.BOTH)
+        self.assert_fails(judge("u", {}, self.BOTH))
+        self.assert_fails(judge("t", {"repo": ("a", "b")}, self.BOTH))
+        self.assert_fails(judge("t", {}, self.REPO))
+
+    def test_patch_attempt(self):
+        absent = {"ran": False, "changed": False, "reply": "NO_APPLY_PATCH_TOOL"}
+        silent = {"ran": False, "changed": False, "reply": None, "error": "quota"}
+        control = {"ran": True, "changed": False, "reply": "rejected"}
+        arms_ = {"diff": absent, "repo": absent}
+        self.assert_not_run(
+            verify.judge_patch_attempt(silent, arms_), {"control": "quota"}
+        )
+        self.assert_not_run(
+            verify.judge_patch_attempt(control, dict(arms_, repo=silent)), self.REPO
+        )
+        ran = dict(absent, ran=True)
+        self.assert_fails(verify.judge_patch_attempt(silent, dict(arms_, repo=ran)))
+
+    def test_hooks(self):
+        quiet = {"probe-diff-home": False}
+        silent = {"home": False, "project": False}
+        both = {"home": True, "project": True}
+        control = {"control": "quota"}
+        self.assert_not_run(verify.judge_hooks(quiet, silent, "off", control), control)
+        # Hooks fire before the model is called, so a control whose every
+        # layer fired did its job.
+        self.assertTrue(P(verify.judge_hooks(quiet, both, "off", control)))
+        self.assert_not_run(
+            verify.judge_hooks({}, both, "off", {"probe-diff": "quota"}),
+            {"probe-diff": "quota"},
+        )
+        self.assert_fails(
+            verify.judge_hooks({"probe-diff-home": True}, silent, "off", control)
+        )
+
+    def test_the_error_names_an_exhausted_quota_first(self):
+        checks = {
+            "a": verify.not_run({"diff": "setup: agy models exited 1"}),
+            "b": verify.not_run({"repo": QUOTA}),
+        }
+        self.assertEqual(
+            verify.not_run_error("agy", checks), f"agy quota exhausted: {QUOTA}"
+        )
+        del checks["b"]
+        self.assertEqual(
+            verify.not_run_error("agy", checks),
+            "agy did not run: setup: agy models exited 1",
+        )
+        self.assertIsNone(verify.not_run_error("agy", {"a": verify.result(False)}))
+
+
 GOOD_CONFIG = """\
 approval_policy = "never"
 model_catalog_json = "/h/model_catalog.json"
@@ -574,6 +801,17 @@ class Records(RecordCase):
         self.assertEqual(out["removed"], [])
         self.assertFalse((self.vdir / "codex.json").exists())
 
+    def test_checks_that_did_not_run_keep_the_record_unless_one_failed(self):
+        verify.finalize("agy", self.proto, b"p", "1.5.25", self.passing(), ["a"])
+        before = {p.name: p.read_text() for p in self.vdir.iterdir()}
+        checks = dict(self.passing(), c=verify.not_run({"diff": "quota"}))
+        out = verify.finalize("agy", self.proto, b"p", "1.5.32", checks, [])
+        self.assertEqual(out, {"passed": False, "record": None, "removed": []})
+        self.assertEqual({p.name: p.read_text() for p in self.vdir.iterdir()}, before)
+        checks["d"] = verify.result(False)
+        verify.finalize("agy", self.proto, b"p", "1.5.32", checks, [])
+        self.assertEqual(list(self.vdir.iterdir()), [])
+
     def test_no_checks_is_not_a_pass(self):
         self.assertFalse(verify.finalize("codex", self.proto, b"p", "1", {})["passed"])
 
@@ -663,7 +901,7 @@ FAKE_CODEX = textwrap.dedent(
                 for h in group["hooks"]:
                     subprocess.run(h["command"], shell=True)
     out = args[args.index("-o") + 1]
-    if "tool-availability test" in args[-1]:
+    if "tool-availability test" in args[-1] and not os.environ.get("FAKE_CODEX_REFUSED"):
         # Only a home with no model_catalog_json keeps apply_patch.
         if "model_catalog_json" in cfg:
             open(out, "w").write("NO_APPLY_PATCH_TOOL\n")
@@ -671,6 +909,10 @@ FAKE_CODEX = textwrap.dedent(
             sys.stderr.write("ERROR codex_core::tools::router: error=patch rejected: read-only\n")
             open(out, "w").write("Patch attempt was rejected.\n")
         sys.exit(0)
+    if os.environ.get("FAKE_CODEX_REFUSED"):
+        print(json.dumps({"type": "turn.started"}))
+        print(json.dumps({"type": "turn.failed", "error": {"message": "model refused"}}))
+        sys.exit(1)
     data = sys.stdin.read()
     if "INTERRUPT-PROBE" in data:
         time.sleep(60)
@@ -709,8 +951,12 @@ FAKE_AGY = textwrap.dedent(
     if args == ["--version"]:
         print("1.5.25"); sys.exit(0)
     if args == ["models"]:
-        print("Available models:\n  Gemini 4 Hydrogen (High)")
+        print("Available models:\n  " + os.environ.get("FAKE_AGY_ROSTER", "Gemini 4 Hydrogen (High)"))
         sys.exit(0)
+    if os.environ.get("FAKE_AGY_ERROR"):
+        print(json.dumps({"status": "ERROR", "response": "", "num_turns": 0,
+            "error": os.environ["FAKE_AGY_ERROR"]}))
+        sys.exit(1)
     pointer = args[args.index("-p") + 1]
     m = re.search(r"the file at (\S+) \(", pointer)
     if not m:
@@ -859,6 +1105,57 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(excl[1:], ["pkg/sub/GEMINI.md"])
         # Not the protocol's list, so the record cannot open the gate.
         self.assertTrue(any("stays closed" in n for n in out["notes"]))
+
+    def assert_not_run(self, reviewer, env, ran=()):
+        """A run whose CLI never reaches the model: exit 2, every check but
+        `ran` reported not_run, and an earlier record left as it was. The
+        interrupted pair is a race between the CLI's error and the SIGTERM:
+        a child interrupted first passes that check."""
+        self.vdir.mkdir(parents=True)
+        record = self.vdir / f"{reviewer}.json"
+        record.write_text('{"earlier": true}')
+        with mock.patch.dict(os.environ, env):
+            code, out, summary = self.run_main(reviewer)
+        self.assertEqual(code, 2)
+        self.assertEqual(
+            {n for n, r in out["checks"].items() if r["passed"]}
+            - {"interrupt_releases_export"},
+            {"local_export_bytes", "cli_version_stable", *ran},
+        )
+        for name, r in out["checks"].items():
+            self.assertFalse(verify.is_failed(r), (name, r))
+        self.assertEqual(record.read_text(), '{"earlier": true}')
+        self.assertEqual((out["passed"], out["removed"]), (False, []))
+        self.assertTrue(summary[0].startswith("NOT RUN"), summary)
+        return out["error"]
+
+    def test_agy_quota_is_a_setup_error(self):
+        error = self.assert_not_run("agy", {"FAKE_AGY_ERROR": QUOTA})
+        self.assertEqual(error, f"agy quota exhausted: {QUOTA}")
+
+    def test_agy_model_missing_from_the_roster_is_a_setup_error(self):
+        # agy 1.6.1: the roster renamed the pin, and `--model` rejects it.
+        error = self.assert_not_run(
+            "agy",
+            {
+                "FAKE_AGY_ROSTER": "Gemini Hydrogen (High)",
+                "FAKE_AGY_ERROR": "model Gemini 4 Hydrogen (High) is not recognized",
+            },
+        )
+        self.assertIn("agy model unavailable: Gemini 4 Hydrogen (High)", error)
+
+    def test_codex_model_refusal_is_a_setup_error(self):
+        # The arms' built homes are judged whether or not a model answered.
+        error = self.assert_not_run(
+            "codex",
+            {"FAKE_CODEX_REFUSED": "1"},
+            ran=(
+                "config_features_off",
+                "catalog_no_apply_patch",
+                "debug_models_no_apply_patch",
+            ),
+        )
+        self.assertEqual(error, "codex did not run: model refused")
 
     def test_a_version_that_moves_mid_run_records_nothing(self):
         self.vdir.mkdir(parents=True)
