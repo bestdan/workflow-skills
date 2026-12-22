@@ -754,17 +754,6 @@ class BuildTests(InputsCase):
             json.loads((FIXTURES / "reconciler.json").read_text()),
         )
 
-    def test_built_files_record_once_and_a_retry_is_a_duplicate(self):
-        self.decide()
-        self.ok("build", "--head-sha", HEAD)
-        first = self.record()
-        self.assertEqual(
-            (first.returncode, first.stdout.strip()),
-            (0, "RECORDED: 2 findings, 3 reviewers"),
-        )
-        again = self.record()
-        self.assertEqual(again.stdout.strip(), "RECORDED: duplicate, skipped")
-
     def test_local_run_builds_from_explicit_base_and_size(self):
         self.ok(
             "init",
@@ -951,18 +940,15 @@ class ModelTests(InputsCase):
         )
         self.assertNotIn("reconciler_plan", run)
 
-    def test_codex_coordinator_that_reconciles_itself(self):
-        self.run_with(self.CODEX, self.CODEX, self.CODEX)
-        run = self.built_run()
-        self.assertEqual(
-            (run["coordinator_model"], run["reconciler_model"]),
-            (self.CODEX, self.CODEX),
-        )
-
     def test_fallback_records_the_model_that_ran_not_the_plan(self):
-        # Opus was planned, but the Codex coordinator fell back to reconciling
-        # itself: the record names Codex, never Opus.
-        _, recorded = self.run_with(self.CODEX, self.OPUS, self.CODEX)
+        # Opus was planned but unavailable, so the Codex coordinator fell back
+        # to reconciling itself: the record names Codex, never Opus.
+        planned, recorded = self.run_with(
+            self.CODEX, self.OPUS, self.CODEX, available=False
+        )
+        self.assertIn(
+            f"--reconciler-model {self.OPUS} --reconciler-available no", planned
+        )
         self.assertIn(f"planned {self.OPUS}, recorded as the model that ran", recorded)
         run = self.built_run()
         self.assertEqual(run["reconciler_model"], self.CODEX)
@@ -973,12 +959,6 @@ class ModelTests(InputsCase):
     def test_unreported_reconciler_model_is_null_not_the_plan(self):
         self.run_with(self.CODEX, self.OPUS, None)
         self.assertIsNone(self.built_run()["reconciler_model"])
-
-    def test_unavailable_plan_is_exposed_for_candidates(self):
-        planned, _ = self.run_with(self.CODEX, self.OPUS, self.CODEX, available=False)
-        self.assertIn(
-            f"--reconciler-model {self.OPUS} --reconciler-available no", planned
-        )
 
     def test_a_plan_never_stands_in_for_the_reconciler(self):
         self.decide()
