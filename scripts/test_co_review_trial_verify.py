@@ -17,6 +17,7 @@ import plistlib
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from typing import Optional
@@ -1046,9 +1047,66 @@ class EndToEnd(unittest.TestCase):
             )
         lines = out.getvalue().splitlines()
         self.assertTrue(lines[0].startswith("plan ("), lines[:2])
+        # Every run that got this far says how it ended, and lets go.
+        self.assert_outcome(reviewer, {0: "passed", 1: "failed", 2: "not_run"}[code])
         # Without --keep, a run leaves nothing in TMPDIR.
         self.assertEqual(list(self.scratch.iterdir()), [])
         return code, json.loads(lines[1]), lines[2:]
+
+    def assert_outcome(self, reviewer, outcome):
+        attempt = json.loads((self.vdir / f"{reviewer}.attempt.json").read_text())
+        self.assertEqual(attempt["trial_version"], "repo-access-v2")
+        self.assertEqual(attempt["reviewer"], reviewer)
+        self.assertEqual(attempt["outcome"], outcome)
+        self.assertGreaterEqual(attempt["finished_at"], attempt["started_at"])
+        want = {"codex": "0.174.0", "agy": "1.5.25"}[reviewer]
+        self.assertEqual(attempt["cli_version"], want)
+        self.assertFalse(trial.verifying(reviewer))
+        return attempt
+
+    def test_a_run_holds_its_lock_and_a_second_is_refused(self):
+        codex = self.fake("codex", FAKE_CODEX)
+        seen = []
+
+        def capture(*args, **kwargs):
+            seen.append(trial.verifying("codex"))
+            raise OSError("stop here")
+
+        lock = trial.hold_running_lock("codex")
+        out = io.StringIO()
+        with (
+            contextlib.redirect_stdout(out),
+            mock.patch.object(verify, "capture", capture),
+            mock.patch.object(trial, "RUNNING_LOCK_WAIT_SECONDS", 0),
+        ):
+            self.assertEqual(verify.main(["--reviewer", "codex", "--codex", codex]), 2)
+            self.assertIn("is running", json.loads(out.getvalue())["error"])
+            # The outcome is the other run's to write.
+            self.assertFalse((self.vdir / "codex.attempt.json").exists())
+            lock.close()
+            self.assertEqual(verify.main(["--reviewer", "codex", "--codex", codex]), 2)
+        self.assertEqual(seen, [True])
+        self.assert_outcome("codex", "setup_error")
+
+    def test_an_uncaught_exception_leaves_no_outcome(self):
+        # Such a run is a crash: no outcome, and its lock is free. An earlier
+        # run's failure is gone, but not the allow-list only it holds.
+        codex = self.fake("codex", FAKE_CODEX)
+        self.vdir.mkdir(parents=True, exist_ok=True)
+        old = time.time() - 3600
+        trial.record_outcome(
+            "codex", trial.active_protocol(), "failed", "0.174.0", old, ["rec"]
+        )
+        with mock.patch.object(verify, "Harness", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                verify.main(["--reviewer", "codex", "--codex", codex])
+        attempt = json.loads((self.vdir / "codex.attempt.json").read_text())
+        self.assertNotIn("outcome", attempt)
+        self.assertNotIn("finished_at", attempt)
+        self.assertEqual(attempt["cli_version"], "0.174.0")
+        self.assertGreater(attempt["started_at"], old)
+        self.assertEqual(attempt["allowed_managed_hooks"], ["rec"])
+        self.assertFalse(trial.verifying("codex"))
 
     def test_codex_passes_and_records(self):
         code, out, summary = self.run_main("codex")
@@ -1236,6 +1294,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(len(lines), 1, lines)  # no plan line: nothing ran
         self.assertIn("not allow-listed: rec", json.loads(lines[0])["error"])
+        # For the installed version, so the short wait applies to it.
+        self.assert_outcome("codex", "setup_error")
         self.assertEqual((self.vdir / "codex.json").read_text(), '{"kept": true}')
 
     def test_forced_hooks_pass_untrusted_and_record_the_allow_list(self):
@@ -1294,6 +1354,9 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertFalse(out["checks"]["hooks_do_not_fire"]["passed"])
         self.assertFalse((self.vdir / "codex.json").exists())
+        # The operator's list outlives the record the failure removed.
+        attempt = json.loads((self.vdir / "codex.attempt.json").read_text())
+        self.assertEqual(attempt["allowed_managed_hooks"], ["rec"])
 
     def test_allow_managed_hook_is_codex_only(self):
         agy = self.fake("agy", FAKE_AGY)
@@ -1303,13 +1366,16 @@ class EndToEnd(unittest.TestCase):
                 ["--reviewer", "agy", "--agy", agy, "--allow-managed-hook", "rec"]
             )
         self.assertEqual(code, 2)
+        # A usage error is no run.
+        self.assertFalse((self.vdir / "agy.attempt.json").exists())
 
     def test_allow_list_is_ignored_and_unrecorded_when_hooks_are_not_forced(self):
         code, out, _ = self.run_main("codex", "--allow-managed-hook", "rec")
         self.assertEqual(code, 0)
         self.assertTrue(any("ignored" in n for n in out["notes"]))
-        rec = json.loads((self.vdir / "codex.json").read_text())
-        self.assertNotIn("allowed_managed_hooks", rec)
+        for name in ("codex.json", "codex.attempt.json"):
+            rec = json.loads((self.vdir / name).read_text())
+            self.assertNotIn("allowed_managed_hooks", rec)
 
     def setup_error(self, exc):
         codex = self.fake("codex", FAKE_CODEX)
@@ -1323,6 +1389,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("error", json.loads(lines[0]))
+        self.assert_outcome("codex", "setup_error")
         # Setup verified nothing, so the earlier record stays.
         self.assertTrue((self.vdir / "codex.json").exists())
 

@@ -165,8 +165,19 @@ The whole run sets AGY_CLI_DISABLE_AUTO_UPDATE=true, so its own agy runs
 cannot replace the binary under test. The version is read again after the
 live runs: if it moved anyway (something outside the run updated it), the
 `cli_version_stable` check fails, since the runs cannot be tied to one
-version. `co-review-trial.py gate` starts this script detached when the
-installed version has no record (maybe_reverify there).
+version. `co-review-trial.py`'s `detect` and `gate` start this script detached
+when the installed version has no record (maybe_reverify there).
+
+A run, automatic or by hand, holds T/verification/<reviewer>.running.lock
+from start to end and writes its outcome to
+T/verification/<reviewer>.attempt.json before it lets go (record_outcome in
+co-review-trial.py, whose docstring has the layout): `passed` for exit 0,
+`failed` for exit 1, and for exit 2 `not_run` when the checks were reached and
+`setup_error` when they were not. Before its live runs it replaces an earlier
+run's attempt with one that has no outcome, so a crash is not read as that
+run's failure. The outcome sets how long the automatic runs wait. A run that
+finds the lock held is refused (exit 2) and writes nothing; so does a usage
+error, or any error before the state folder is known.
 
 ## Output and exit codes
 
@@ -273,6 +284,17 @@ PROTOCOL: Path = trial.DEFAULT_PROTOCOL
 
 class SetupError(Exception):
     """Exit 2: the harness could not set up a run."""
+
+
+@dataclasses.dataclass
+class Attempt:
+    """What a run has learned so far, for its attempt record. It is a setup
+    error until its checks are reached."""
+
+    outcome: str = "setup_error"
+    cli_version: Optional[str] = None
+    # Set only when hooks are forced on, as in the verification record.
+    allowed_managed_hooks: Optional[List[str]] = None
 
 
 def toml_loads(text: str) -> Any:
@@ -2270,8 +2292,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     # Before any agy runs, this process's and every child's: see the
     # docstring, "The record".
     os.environ["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
-    managed_forced = False
-    allowed: Optional[List[str]] = None
     try:
         args = ap.parse_args(argv)
         if args.internal_run_pair is not None:
@@ -2284,13 +2304,54 @@ def main(argv: Optional[List[str]] = None) -> int:
             raise UsageError(
                 f"{args.reviewer} is not enrolled in {proto['trial_version']}"
             )
+        if args.allow_managed_hook and args.reviewer != "codex":
+            raise UsageError("--allow-managed-hook applies to codex only")
+        lock = trial.hold_running_lock(args.reviewer)
+        if lock is None:
+            raise SetupError(
+                f"another {args.reviewer} verification of {proto['trial_version']}"
+                " is running"
+            )
+    except (UsageError, SetupError, trial.TrialError, OSError) as exc:
+        emit({"error": str(exc)})
+        return 2
+    with lock:
+        started = time.time()
+        attempt = Attempt()
+        code = run_verification(args, proto, attempt, started)
+        try:
+            trial.record_outcome(
+                args.reviewer,
+                proto,
+                attempt.outcome,
+                attempt.cli_version,
+                started,
+                attempt.allowed_managed_hooks,
+            )
+        except OSError as exc:
+            # The run then counts as crashed, which only shortens the wait.
+            print(f"attempt record not written: {exc}", file=sys.stderr)
+        return code
+
+
+def run_verification(
+    args: argparse.Namespace, proto: Dict[str, Any], attempt: Attempt, started: float
+) -> int:
+    """The run itself, under the running lock: the exit code, with what the
+    attempt record needs left in `attempt`."""
+    managed_forced = False
+    try:
+        # First, so that a setup error below is recorded for this version.
+        cli = {"codex": arms.resolve_exe(args.codex), "agy": arms.resolve_exe(args.agy)}
+        version = cli_version(args.reviewer, cli[args.reviewer], proto)
+        if version is None:
+            raise SetupError(f"cannot read the installed {args.reviewer} version")
+        attempt.cli_version = version
         if args.reviewer == "codex" and not tomllib_available():
             raise SetupError(
                 "verifying codex needs Python 3.11+ (tomllib) to read the trial "
                 f"config; this is Python {sys.version_info[0]}.{sys.version_info[1]}"
             )
-        if args.allow_managed_hook and args.reviewer != "codex":
-            raise UsageError("--allow-managed-hook applies to codex only")
         if args.reviewer == "codex":
             mdm = trial.codex_mdm_forced()
             if mdm:
@@ -2318,15 +2379,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                     + "; ".join(blockers)
                 )
             if managed_forced:
-                allowed = list(args.allow_managed_hook)
-        cli = {"codex": arms.resolve_exe(args.codex), "agy": arms.resolve_exe(args.agy)}
-        version = cli_version(args.reviewer, cli[args.reviewer], proto)
-        if version is None:
-            raise SetupError(f"cannot read the installed {args.reviewer} version")
+                attempt.allowed_managed_hooks = list(args.allow_managed_hook)
         protocol_bytes = PROTOCOL.read_bytes()
-    except (UsageError, SetupError, trial.TrialError, OSError) as exc:
+    except (SetupError, trial.TrialError, OSError) as exc:
         emit({"error": str(exc)})
         return 2
+    try:
+        # An earlier run's outcome must not stand for this one if it crashes.
+        trial.record_start(
+            args.reviewer, proto, version, started, attempt.allowed_managed_hooks
+        )
+    except OSError as exc:
+        print(f"attempt record not written: {exc}", file=sys.stderr)
     try:
         tmp = Path(tempfile.mkdtemp(prefix="co-review-verify-"))
         os.chmod(tmp, 0o700)
@@ -2388,7 +2452,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         version,
         checks,
         derived,
-        allowed_managed_hooks=allowed,
+        allowed_managed_hooks=attempt.allowed_managed_hooks,
     )
     note = gate_note(args.reviewer, proto, derived) if done["passed"] else None
     if note:
@@ -2411,6 +2475,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if error is not None:
             out["error"] = error
             code = 2
+    attempt.outcome = {0: "passed", 1: "failed", 2: "not_run"}[code]
     emit(out)
     for line in summary(out):
         print(line)

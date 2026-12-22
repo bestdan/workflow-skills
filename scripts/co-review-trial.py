@@ -8,6 +8,7 @@ Usage:
       [--own-repo] [--selected] [--skipped] [--protocol PATH]
       [--trial-version V]
   co-review-trial.py gate <reviewer> [--trial-version V]
+  co-review-trial.py detect [--trial-version V]
   co-review-trial.py reserve --reviewer R --run-id ID --capture-digest SHA256
       [--trial-version V]
   co-review-trial.py keygen [--trial-version V]
@@ -35,12 +36,12 @@ Usage:
       [--diff FILE]
   co-review-trial.py appendix --run-id ID [--max-wait S]
 
-Every subcommand but `store-check` prints exactly one JSON line on stdout and
-exits 0 for yes/open, 1 for no/closed, and 2 on error (bad arguments, or an
-unreadable or malformed protocol or state file), when the line is
-`{"error": "<reason>"}`. `reserve` and `flush` also exit 3 and 4, described
+Every subcommand but `store-check` and `detect` prints exactly one JSON line
+on stdout and exits 0 for yes/open, 1 for no/closed, and 2 on error (bad
+arguments, or an unreadable or malformed protocol or state file), when the
+line is `{"error": "<reason>"}`. `reserve` and `flush` also exit 3 and 4, described
 below. `store-check` prints one plain /doctor line instead and exits 0 (PASS)
-or 1 (WARN); it never exits 2.
+or 1 (WARN); it never exits 2. `detect` prints one JSON line per reviewer.
 `-h` and `--help` are the exception: argparse prints its usage text to stdout
 and exits 0, with no JSON line.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
@@ -50,8 +51,8 @@ and exits 0, with no JSON line.
 `flush`, `permissions-check`, `audit`, `amend`, `recover` and `purge` read the
 protocol --trial-version names, the default's when it is absent,
 and keep their state in that version's state root (State records, below);
-`keygen` reads no protocol but writes to that root. `store-check` checks
-every registered version unless --trial-version names one. A version that
+`keygen` reads no protocol but writes to that root. `store-check` and `detect`
+cover every registered version unless --trial-version names one. A version that
 is not registered is exit 2 (`store-check`: a WARN). No subcommand takes a
 command, a working directory, an environment or a remote URL from its
 caller.
@@ -434,6 +435,21 @@ caller.
   remote is reachable, the key matches and the outbox is empty) or
   `WARN  ...` (exit 1, naming each problem; with the remote unset, the
   queued and rejected counts). It never prints the remote URL.
+- `detect` starts a re-verification as soon as a new CLI version is seen,
+  whether or not the review at hand is eligible. For each registered version
+  (or --trial-version's alone) and each reviewer it enrolls, it starts
+  co-review-trial-verify.py in the background when every gate record but
+  `cli_verification` holds, the installed version has no passing record and
+  maybe_reverify()'s backoff allows it. It never waits for a run. Each line is
+  {"reviewer", "installed", "reverify", "reason", "trial_version"}:
+  `installed` is the installed version, null when it cannot be read or was
+  not asked for (no consent names the reviewer); `reverify` is the version a
+  run was just started for, else null; `reason` is the agy pin guard's
+  message when it refused the reviewer, or the error when one of the
+  reviewer's state records is unreadable or malformed, else null. Exit 0
+  whether or not a run started. The cheap checks come first: the agy guard
+  (`agy models`) and the store probe (`git ls-remote`) run only when a run
+  would otherwise start.
 - `keygen` writes a new 32-byte T/hmac.key (mode 0600) and prints
   {"commitment": "<sha256 hex>", "path"}; it refuses (2) when a key exists.
 - `check-key` prints {"key": "match"|"mismatch"|"absent"|"no-commitment",
@@ -453,7 +469,8 @@ write of the run state included; 3 is --max-wait
 running out first, `{"pending": true}`, with nothing stamped or recorded, so
 calling again resumes the wait.
 
-- `candidates` runs `eligible` (with --own-repo --selected) and then, on exit
+- `candidates` runs `detect` once, for every registered version, and ignores
+  its result; then `eligible` (with --own-repo --selected) and, on exit
   0, `gate`, for each protocol reviewer. A reviewer not
   named by --reviewer NAME=MODEL is not selected. Under --mode local with no
   --repo, the repo is origin's OWNER/NAME read in --root; no GitHub origin
@@ -709,10 +726,21 @@ distort the historical reviewer scores.
   names the installed version (verified_version()). `launch` stamps that
   version on both children's store updates (`data.cli_version`), so the
   analysis can group pairs by it.
-- T/verification/<reviewer>.attempt.json and <reviewer>.reverify.log —
-  `gate`'s automatic re-verification after a CLI update (maybe_reverify()):
-  the version it last started co-review-trial-verify.py for (with, for
-  codex, the allowed_managed_hooks it passed on), and that run's output.
+- T/verification/<reviewer>.attempt.json — the last verification run:
+  {"trial_version", "reviewer", "cli_version", "started_at": <epoch s>,
+  "outcome": "passed"|"failed"|"not_run"|"setup_error",
+  "finished_at": <epoch s>}, and for codex the "allowed_managed_hooks" the
+  run was given. maybe_reverify() (from `gate` or `detect`) writes it without
+  the last two when it starts a run, and so does co-review-trial-verify.py
+  before its live runs (record_start()); as it ends that script writes it
+  whole (record_outcome()), also when the owner ran it by hand.
+  `failed` is its exit 1, a check that executed and failed; `not_run` and
+  `setup_error` are its exit 2. No `outcome` and a free running lock is a run
+  that crashed, or stopped before it knew this folder. "Backoff" in
+  maybe_reverify() says when each is retried.
+- T/verification/<reviewer>.running.lock — flock the verifier holds for its
+  whole run, so a held lock is a run in flight.
+- T/verification/<reviewer>.reverify.log — an automatic run's output.
   T/verification/reverify.lock serializes the claim. `gate`'s line
   {"reviewer", "gate", "missing", "reverify", "trial_version"} names in
   `reverify` the version a run was just started for, else null.
@@ -737,6 +765,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import functools
 import hashlib
 import importlib.util
 import json
@@ -772,6 +801,8 @@ VERSION_RE = re.compile(r"\d+(?:\.\d+)+\S*")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 VERSION_TIMEOUT_SECONDS = 15
 OUTBOX_LOCK_WAIT_SECONDS = 2.0
+# Longer than verifying()'s momentary probe of the same lock.
+RUNNING_LOCK_WAIT_SECONDS = 2.0
 KEY_BYTES = 32
 RESERVE_EXIT = {
     "reserved": 0,
@@ -1730,6 +1761,78 @@ def store_available(remote: str) -> bool:
         return False
 
 
+def gate_checks(
+    reviewer: str,
+    proto: Dict[str, Any],
+    root: Path,
+    files: Optional[Dict[str, Optional[Path]]] = None,
+) -> Dict[str, Callable[[], bool]]:
+    """Each gate record's check, run when called: `gate` calls them all,
+    `detect` only as many as it needs. `store_record` is no gate record but
+    the local half of `store`, for a caller that is not ready to go to the
+    network. `files` is the protocol's protocol_files(); without it a split
+    protocol is never `frozen`."""
+    t = state_root()
+
+    @functools.lru_cache(maxsize=None)
+    def key_matches() -> bool:  # one read, for both records that need it
+        return key_status(proto) == "match"
+
+    def consent() -> bool:
+        return any(reviewer in r for r in load_consent().values())
+
+    def store_record() -> bool:
+        record = current_record(t / "store.json", proto)
+        remote = get(proto, "reservation_store", "remote")
+        return (
+            record is not None
+            and isinstance(remote, str)
+            and bool(remote)
+            and record.get("remote") == remote
+            and record.get("reachable") is True
+            and key_matches()
+        )
+
+    def store() -> bool:
+        remote = get(proto, "reservation_store", "remote")
+        return store_record() and store_available(remote)
+
+    def permissions() -> bool:
+        record = current_record(t / "permissions" / f"{reviewer}.json", proto)
+        return (
+            record is not None
+            and record.get("reviewer") == reviewer
+            and record.get("passed") is True
+        )
+
+    def frozen() -> bool:
+        holds = (
+            proto.get("frozen") is True
+            and pins_hold(proto.get("pinned_files"), root)
+            and input_hashes_hold(proto, root)
+        )
+        if "pinned_files_core" in proto:
+            # Each side on its own: the union would hide a side that pins
+            # nothing.
+            holds = (
+                holds
+                and pins_hold(proto["pinned_files_core"], root)
+                and pins_hold(proto.get("pinned_files_ops"), root)
+                and not amendment_log_problems(proto, files)
+            )
+        return holds
+
+    return {
+        "consent": consent,
+        "store": store,
+        "store_record": store_record,
+        "key_commitment": key_matches,
+        "cli_verification": lambda: verified_version(reviewer, proto) is not None,
+        "permissions": permissions,
+        "frozen": frozen,
+    }
+
+
 def gate_missing(
     reviewer: str,
     proto: Dict[str, Any],
@@ -1737,52 +1840,9 @@ def gate_missing(
     *,
     files: Optional[Dict[str, Optional[Path]]] = None,
 ) -> List[str]:
-    """The gate records that do not hold. `files` is the protocol's
-    protocol_files(); without it a split protocol is never `frozen`."""
-    t = state_root()
-    present = {}
-
-    present["consent"] = any(reviewer in r for r in load_consent().values())
-
-    record = current_record(t / "store.json", proto)
-    remote = get(proto, "reservation_store", "remote")
-    key = key_status(proto)
-    present["store"] = (
-        record is not None
-        and isinstance(remote, str)
-        and bool(remote)
-        and record.get("remote") == remote
-        and record.get("reachable") is True
-        and key == "match"
-        and store_available(remote)
-    )
-
-    present["key_commitment"] = key == "match"
-
-    present["cli_verification"] = verified_version(reviewer, proto) is not None
-
-    permissions = current_record(t / "permissions" / f"{reviewer}.json", proto)
-    present["permissions"] = (
-        permissions is not None
-        and permissions.get("reviewer") == reviewer
-        and permissions.get("passed") is True
-    )
-
-    present["frozen"] = (
-        proto.get("frozen") is True
-        and pins_hold(proto.get("pinned_files"), root)
-        and input_hashes_hold(proto, root)
-    )
-    if "pinned_files_core" in proto:
-        # Each side on its own: the union would hide a side that pins nothing.
-        present["frozen"] = (
-            present["frozen"]
-            and pins_hold(proto["pinned_files_core"], root)
-            and pins_hold(proto.get("pinned_files_ops"), root)
-            and not amendment_log_problems(proto, files)
-        )
-
-    return [name for name in GATE_RECORDS if not present[name]]
+    """The gate records that do not hold (gate_checks())."""
+    checks = gate_checks(reviewer, proto, root, files)
+    return [name for name in GATE_RECORDS if not checks[name]()]
 
 
 # --- commands ----------------------------------------------------------------
@@ -1831,7 +1891,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
     # record missing, a verification run would spend quota on a reviewer
     # that still could not enroll.
     if missing == ["cli_verification"]:
-        reverify = maybe_reverify(args.reviewer, proto)
+        installed = reverifiable_version(args.reviewer, proto)
+        reverify, _ = maybe_reverify(args.reviewer, proto, installed)
     if not missing and args.reviewer == "agy":
         try:
             trial_agy_pin(proto)
@@ -1848,6 +1909,51 @@ def cmd_gate(args: argparse.Namespace) -> int:
         }
     )
     return 1 if missing else 0
+
+
+def detect_reviewer(reviewer: str, proto: Dict[str, Any]) -> Dict[str, Any]:
+    """`detect`'s line for one reviewer of the active version."""
+    checks = gate_checks(
+        reviewer, proto, PLUGIN_ROOT, protocol_files(active_protocol_path())
+    )
+    installed = reverify = reason = None
+    if checks["consent"]():
+        installed = reverifiable_version(reviewer, proto)
+    # The other local records, before maybe_reverify() asks agy and the store.
+    if (
+        installed is not None
+        and reverify_due(reviewer, proto, installed)
+        and all(checks[n]() for n in ("store_record", "permissions", "frozen"))
+    ):
+        reverify, reason = maybe_reverify(reviewer, proto, installed, checks["store"])
+    return {
+        "reviewer": reviewer,
+        "installed": installed,
+        "reverify": reverify,
+        "reason": reason,
+        "trial_version": proto["trial_version"],
+    }
+
+
+def cmd_detect(args: argparse.Namespace) -> int:
+    versions = list(registry()) if args.trial_version is None else [args.trial_version]
+    for version in versions:
+        activate(version)
+        proto = active_protocol()
+        for reviewer in proto["reviewers"]:
+            try:
+                line = detect_reviewer(reviewer, proto)
+            except TrialError as exc:  # its records; the others still count
+                line = {
+                    "reviewer": reviewer,
+                    "installed": None,
+                    "reverify": None,
+                    "reason": str(exc),
+                    "trial_version": version,
+                }
+            emit(line)
+    activate(None)
+    return 0
 
 
 def cmd_keygen(args: argparse.Namespace) -> int:
@@ -2030,12 +2136,18 @@ def dead_letter(path: Path) -> None:
 
 def lock_outbox() -> Optional[Any]:
     """The held outbox lock, or None when another flush keeps it past a short
-    wait. Only a held lock is waited on: any other OSError (a filesystem
-    without flock) is raised at once, which flush reports as `error`."""
+    wait. flush reports an OSError here as `error`."""
     root = state_root()
     root.mkdir(parents=True, exist_ok=True)
-    fh = (root / "outbox.lock").open("a")
-    deadline = time.monotonic() + OUTBOX_LOCK_WAIT_SECONDS
+    return lock_within(root / "outbox.lock", OUTBOX_LOCK_WAIT_SECONDS)
+
+
+def lock_within(path: Path, seconds: float) -> Optional[Any]:
+    """`path`, open and exclusively flocked, or None when another process
+    keeps the lock past `seconds`. Only a held lock is waited on: any other
+    OSError (a filesystem without flock) is raised at once."""
+    fh = path.open("a")
+    deadline = time.monotonic() + seconds
     while True:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -2444,50 +2556,180 @@ def make_run_dir(path: Path) -> Path:
     return path
 
 
+# maybe_reverify()'s two backoffs, by what the last run showed.
 REVERIFY_RETRY_SECONDS = 24 * 3600
+REVERIFY_NOT_RUN_SECONDS = 15 * 60
 
 
-def maybe_reverify(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
+def reverifiable_version(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
+    """The installed CLI version, or None when it cannot be read or the
+    protocol's version_policy leaves nothing to verify."""
+    if get(proto, "cli", reviewer, "version_policy") != "verified":
+        return None
+    return installed_version(get(proto, "cli", reviewer, "version_command"))
+
+
+def attempt_file(reviewer: str) -> Path:
+    return state_root() / "verification" / f"{reviewer}.attempt.json"
+
+
+def running_lock_file(reviewer: str) -> Path:
+    return state_root() / "verification" / f"{reviewer}.running.lock"
+
+
+def hold_running_lock(reviewer: str) -> Optional[Any]:
+    """The verifier's hold on its running lock; closing it releases it. None
+    when another run has it."""
+    path = running_lock_file(reviewer)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return lock_within(path, RUNNING_LOCK_WAIT_SECONDS)
+
+
+def verifying(reviewer: str) -> bool:
+    """Is a verification run in flight (its running lock held)?"""
+    try:
+        with open(running_lock_file(reviewer)) as fh:
+            fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
+def record_outcome(
+    reviewer: str,
+    proto: Dict[str, Any],
+    outcome: str,
+    cli_version: Optional[str],
+    started_at: float,
+    allowed_hooks: Optional[List[str]] = None,
+) -> None:
+    """Write how a verification run ended to the attempt record, before the
+    run releases its running lock. A run that never read the CLI version
+    (None) keeps the one its claim names, and one that recorded no allow-list
+    of its own (None) keeps the attempt's, which may be the only copy."""
+    ended = {"outcome": outcome, "finished_at": time.time()}
+    _write_attempt(reviewer, proto, cli_version, started_at, allowed_hooks, ended)
+
+
+def record_start(
+    reviewer: str,
+    proto: Dict[str, Any],
+    cli_version: str,
+    started_at: float,
+    allowed_hooks: Optional[List[str]] = None,
+) -> None:
+    """Write the attempt record of a run that has not ended, in place of any
+    earlier run's. `allowed_hooks` is as in record_outcome()."""
+    _write_attempt(reviewer, proto, cli_version, started_at, allowed_hooks, {})
+
+
+def _write_attempt(
+    reviewer: str,
+    proto: Dict[str, Any],
+    cli_version: Optional[str],
+    started_at: float,
+    allowed_hooks: Optional[List[str]],
+    ended: Dict[str, Any],
+) -> None:
+    path = attempt_file(reviewer)
+    try:
+        last = current_record(path, proto)
+    except TrialError:
+        last = None
+    attempt: Dict[str, Any] = {
+        "trial_version": proto["trial_version"],
+        "reviewer": reviewer,
+        "cli_version": cli_version or get(last, "cli_version"),
+        "started_at": started_at,
+        **ended,
+    }
+    hooks = _hook_list(
+        get(last, "allowed_managed_hooks") if allowed_hooks is None else allowed_hooks
+    )
+    if hooks:
+        attempt["allowed_managed_hooks"] = hooks
+    launcher.write_atomic(path, json.dumps(attempt) + "\n")
+
+
+def reverify_due(reviewer: str, proto: Dict[str, Any], installed: str) -> bool:
+    """Whether the records allow a run for `installed` now (maybe_reverify()'s
+    backoff). False when its passing record already names that version: the
+    gate is then closed for another reason, which re-verifying would not
+    fix. Reads files only."""
+    # The lock first: a verifier writes its record and outcome before it lets
+    # go, so once the lock is free both reads below see them.
+    try:
+        if verifying(reviewer):
+            return False
+    except OSError:
+        return False
+    record = current_record(state_root() / "verification" / f"{reviewer}.json", proto)
+    if get(record, "cli_version") == installed and get(record, "passed") is True:
+        return False
+    attempt = current_record(attempt_file(reviewer), proto)
+    if get(attempt, "cli_version") != installed:
+        return True
+    outcome = get(attempt, "outcome")
+    if outcome == "passed":
+        return True  # its record is gone
+    since = get(attempt, "started_at" if outcome is None else "finished_at")
+    wait = REVERIFY_RETRY_SECONDS if outcome == "failed" else REVERIFY_NOT_RUN_SECONDS
+    return not isinstance(since, (int, float)) or time.time() - since >= wait
+
+
+def maybe_reverify(
+    reviewer: str,
+    proto: Dict[str, Any],
+    installed: Optional[str],
+    store_holds: Optional[Callable[[], bool]] = None,
+) -> Tuple[Optional[str], Optional[str]]:
     """Start co-review-trial-verify.py, detached, for the installed version
-    when this host has no passing record for it: the step that lets a CLI
-    update re-open the gate. `gate` calls it only when cli_verification is
-    the one missing record. Returns the version it started for, else None.
+    (reverifiable_version()) when this host has no passing record for it: the
+    step that lets a CLI update re-open the gate. The caller has checked
+    every other gate record but the one `store_holds` checks, which runs last
+    because it goes to the network. Returns the version a run was started
+    for, else None, and the agy pin guard's message when that is why not: a
+    verification of a model the protocol cannot run could only end `not_run`.
 
-    One attempt per version per REVERIFY_RETRY_SECONDS, claimed under
-    T/verification/reverify.lock in T/verification/<reviewer>.attempt.json
-    ({"trial_version", "reviewer", "cli_version", "started_at"}), so a
-    failing version is not re-run on every review, and two reviews at once
-    start one run. Nothing is started when the installed version cannot be
-    read, or when the record already names it (the gate is closed for
-    another reason, which re-verifying would not fix).
+    Backoff, from the attempt record of a run for the installed version:
+    - a run in flight, of any version: nothing starts;
+    - it `failed`: nothing until REVERIFY_RETRY_SECONDS after it finished;
+    - it ended `not_run` or `setup_error`: REVERIFY_NOT_RUN_SECONDS after it
+      finished, so a CLI out of quota is not re-run on every review;
+    - it has no outcome: REVERIFY_NOT_RUN_SECONDS after it started. It
+      crashed, or it was started a moment ago and does not hold its lock yet.
+
+    The claim is made under T/verification/reverify.lock, so two reviews at
+    once start one run.
 
     For codex the run gets the operator's earlier allow-list
     (carried_managed_hooks()): without it, a host whose system layer forces
     hooks on refuses every automatic run. The attempt keeps a copy, since a
     failed run removes the record it came from."""
-    if get(proto, "cli", reviewer, "version_policy") != "verified":
-        return None
-    installed = installed_version(get(proto, "cli", reviewer, "version_command"))
-    if installed is None:
-        return None
-    vdir = state_root() / "verification"
-    record = current_record(vdir / f"{reviewer}.json", proto)
-    if get(record, "cli_version") == installed and get(record, "passed") is True:
-        return None
+    if installed is None or not reverify_due(reviewer, proto, installed):
+        return None, None
+    try:
+        require_trial_pin(reviewer, proto)
+    except TrialError as exc:
+        return None, str(exc)
+    if store_holds is not None and not store_holds():
+        return None, None
+    attempt_path = attempt_file(reviewer)
+    vdir = attempt_path.parent
     try:
         vdir.mkdir(parents=True, exist_ok=True)
         with open(vdir / "reverify.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            attempt_path = vdir / f"{reviewer}.attempt.json"
-            attempt = current_record(attempt_path, proto)
-            started = get(attempt, "started_at")
-            if (
-                get(attempt, "cli_version") == installed
-                and isinstance(started, (int, float))
-                and time.time() - started < REVERIFY_RETRY_SECONDS
-            ):
-                return None
-            hooks = carried_managed_hooks(reviewer, record, attempt)
+            # Again under the lock: another review may have claimed it since.
+            if not reverify_due(reviewer, proto, installed):
+                return None, None
+            hooks = carried_managed_hooks(
+                reviewer,
+                current_record(vdir / f"{reviewer}.json", proto),
+                current_record(attempt_path, proto),
+            )
             claim: Dict[str, Any] = {
                 "trial_version": proto["trial_version"],
                 "reviewer": reviewer,
@@ -2500,15 +2742,15 @@ def maybe_reverify(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
         try:
             spawn_reverify(reviewer, vdir / f"{reviewer}.reverify.log", hooks)
         except OSError:
-            # Nothing started: drop the claim so the next gate tries again
-            # instead of waiting out REVERIFY_RETRY_SECONDS, but keep the
+            # Nothing started: drop the claim so the next caller tries again
+            # instead of waiting out REVERIFY_NOT_RUN_SECONDS, but keep the
             # allow-list, which may be its only copy.
             if not keep_hooks_only(attempt_path, proto, reviewer, hooks):
                 attempt_path.unlink(missing_ok=True)
             raise
     except OSError:
-        return None
-    return installed
+        return None, None
+    return installed, None
 
 
 def keep_hooks_only(
@@ -3215,12 +3457,25 @@ def build_parser() -> Parser:
             "Report whether all of this reviewer's pre-enrollment gates are"
             " present. When cli_verification is the only missing record, it"
             " may also start the verifier for the installed CLI version in"
-            " the background, at most once a day per version."
+            " the background, as `detect` does."
         ),
     )
     p.add_argument("reviewer")
     add_trial_version(p)
     p.set_defaults(func=cmd_gate)
+
+    p = sub.add_parser(
+        "detect",
+        help="start the verifier for a new CLI version; a line per reviewer",
+        description=(
+            "For every registered version and reviewer whose other gate records"
+            " hold, start the verifier in the background when the installed CLI"
+            " version has no passing record. A version that failed waits a day,"
+            " and one whose checks did not run waits 15 minutes."
+        ),
+    )
+    add_trial_version(p)
+    p.set_defaults(func=cmd_detect)
 
     p = sub.add_parser("reserve", help="reserve a pair in the reservation store")
     p.add_argument("--reviewer", required=True)

@@ -318,6 +318,11 @@ class DriverCase(unittest.TestCase):
 
 
 class CandidatesTests(DriverCase):
+    def setUp(self):
+        super().setUp()
+        # Every `candidates` starts with it, and ignores the answer.
+        self.fx.handlers["detect"] = proc(0, "")
+
     def candidates(
         self,
         *extra,
@@ -351,13 +356,13 @@ class CandidatesTests(DriverCase):
         self.assertEqual(el[el.index("--reconciler-model") + 1], "claude-opus-5-5")
 
     def test_unavailable_reconciler_path_runs_nothing(self):
-        # The Opus path is unavailable, so no reviewer is a candidate and
-        # neither eligible nor gate runs: nothing can reach reservation.
+        # The Opus path is unavailable, so no reviewer is a candidate and,
+        # past detection, neither eligible nor gate runs: nothing can reach reservation.
         code, out = self.candidates(
             "--reviewer", "codex=m1", "--reviewer", "agy=m2", available="no"
         )
         self.assertEqual(code, 1)
-        self.assertEqual(self.fx.calls, [])
+        self.assertEqual(self.fx.keys(), ["detect"])
         self.assertEqual(
             [c["reason"] for c in out["candidates"]],
             ["planned reconciler claude-opus-5-5 unavailable"] * 2,
@@ -412,6 +417,38 @@ class CandidatesTests(DriverCase):
             by["agy"]["reason"], "eligible error: consent.json: malformed JSON"
         )
 
+    def test_a_new_cli_version_is_looked_for_even_when_nothing_is_eligible(self):
+        no = proc(1, {"eligible": "no", "reasons": ["no-consent"]})
+        self.fx.handlers.update({"eligible:codex": no, "eligible:agy": no})
+        for reconciler in ("claude-opus-5-5", ASTRA_RECONCILER):
+            with self.subTest(reconciler):
+                self.fx.calls.clear()
+                code, _ = self.candidates(
+                    "--reviewer",
+                    "codex=m1",
+                    "--reviewer",
+                    "agy=m2",
+                    reconciler=reconciler,
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(
+                    self.fx.keys(), ["detect", "eligible:codex", "eligible:agy"]
+                )
+                # Every registered version, whichever this review picked.
+                self.assertEqual(self.fx.calls[0][1][2:], ["detect"])
+
+    def test_a_failed_detection_changes_nothing(self):
+        self.fx.handlers.update(
+            {
+                "detect": proc(driver.TIMED_OUT, "", "timed out"),
+                "eligible:codex": proc(0, {"eligible": "yes", "reasons": []}),
+                "gate:codex": proc(0, {"gate": "open", "missing": []}),
+            }
+        )
+        code, out = self.candidates("--reviewer", "codex=m1")
+        self.assertEqual(code, 0)
+        self.assertTrue(out["candidates"][0]["candidate"])
+
     def test_gate_error(self):
         self.fx.handlers.update(
             {
@@ -428,7 +465,7 @@ class CandidatesTests(DriverCase):
     def test_unselected_reviewer_runs_nothing(self):
         code, out = self.candidates()
         self.assertEqual(code, 1)
-        self.assertEqual(self.fx.calls, [])
+        self.assertEqual(self.fx.keys(), ["detect"])
         self.assertEqual(
             [c["reason"] for c in out["candidates"]], ["not selected", "not selected"]
         )
@@ -461,7 +498,7 @@ class CandidatesTests(DriverCase):
         self.assertEqual(code, 1)
         self.assertIsNone(out["repo"])
         self.assertEqual(out["candidates"][0]["reason"], "no GitHub origin")
-        self.assertEqual(self.fx.keys(), ["git"])
+        self.assertEqual(self.fx.keys(), ["git", "detect"])
 
     def test_local_with_no_origin(self):
         self.fx.handlers["git"] = proc(2, "", "error: No such remote 'origin'")
