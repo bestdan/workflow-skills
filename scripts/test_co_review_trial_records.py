@@ -13,6 +13,7 @@ import dataclasses
 import importlib.util
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -1263,6 +1264,25 @@ class SecondaryReportTests(Case):
             r"any effort, which the pair target was sized on\n",
         ):
             self.assertRegex(out, pattern)
+
+    def test_a_sparse_cell_says_why_its_interval_is_undefined(self):
+        """15 reviews whose repo child graded a finding in the first alone, so a
+        draw without that pair has no repo grades."""
+        for i in range(15):
+            codex_grading(
+                self.fx, f"r{i:02d}", {"model_family": "m1", "effort": "e1"},
+                ["high"], [] if i else ["wrong"], grader_model="g1",
+            )  # fmt: skip
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 15})
+        self.assertEqual(code, 0, out)
+        found = re.search(
+            r"    g1: \+100\.0 pp undefined; estimate over 15 of 15 pairs, 1 "
+            r"stratum; draws that dropped a stratum: (\d+) of 10000, undefined (\d+)\n",
+            out,
+        )
+        assert found is not None, out
+        self.assertGreater(int(found[1]), 0)
+        self.assertEqual(found[1], found[2])
 
     def test_an_unknown_grader_says_whether_the_pair_was_graded(self):
         codex_grading(self.fx, "r1", {}, ["high"], ["high"])

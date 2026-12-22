@@ -122,10 +122,11 @@ pair:
                (the models the grading asked for), and plugin version. A cell
                under 15 pairs is a count only; an estimated one says how many
                of its pairs the estimate covers, its residual's share when
-               the estimate uses one, and the strata left out. Then store
-               pair counts per reviewer model and grader. Descriptive,
-               unadjusted for the number of cells, and no input to the
-               decision.
+               the estimate uses one, the draws that dropped a stratum or
+               were undefined when there are any, and the strata left out.
+               Then store pair counts per reviewer model and grader.
+               Descriptive, unadjusted for the number of cells, and no input
+               to the decision.
   wait replay  shown with the estimates. Per input, observed and with the
                reviewer's diff-only finish replayed at its repo-access
                finish: how often it was last, median and p90 gap when
@@ -812,6 +813,11 @@ def cell_line(cell: Any, label: str) -> List[str]:
         )
         if any(s is est.residual for s in est.kept):
             head += f"; residual share {share(est.residual_share)} of the cell"
+        if est.dropped_draws:
+            head += (
+                f"; draws that dropped a stratum: {est.dropped_draws} of "
+                f"{est.interval.draws}, undefined {est.interval.undefined_draws}"
+            )
     return [f"    {label}: {head}"] + [
         f"      left out: {left_out_line(s, est)}" for s in est.left_out
     ]

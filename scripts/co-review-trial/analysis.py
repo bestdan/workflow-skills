@@ -72,9 +72,9 @@ and are not stratified: they keep the draws of `bootstrap_indices`.
 ## Secondary cells
 
 `secondary_cells` gives the same estimate within each cell of one dimension
-(reviewer model, effort, reconciler, grader, matcher, plugin version). A cell
-under STRATUM_MIN_PAIRS pairs is counted and not estimated. A larger one is
-passed to `stratified_primary` alone, so its strata, its residual and what is
+(model family, effort within model family, reconciler, grader, matcher, plugin
+version). A cell under STRATUM_MIN_PAIRS pairs is counted and not estimated. A
+larger one is passed to `stratified_primary` alone, so its strata, its residual and what is
 left out are formed from its own pairs, and all of the rules above apply. When
 every stratum of a cell is small they merge into one residual that is the
 whole cell: its estimate is then pooled, with the model-mix bias the primary

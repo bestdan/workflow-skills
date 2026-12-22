@@ -263,7 +263,7 @@ than a fifth of a cohort's pairs ran a different model or effort, the report
 says so beside the primary result. For codex the comparison is on the model
 only, because its target was sized with no effort named. Pairs of unknown
 model or effort stay in the denominator but are not counted as off target;
-the report gives their number.
+a report that says so also gives their number.
 
 ## CLI updates
 
