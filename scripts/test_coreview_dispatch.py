@@ -1470,6 +1470,15 @@ class Resolve(Base):
             "only in a table": ("[foo]\n" + set_to("low"), "cat"),
             "only in profiles": ("[profiles.x]\n" + set_to("low"), "cat"),
             "escaped quote in string": ('s = "a\\"b # c"\n' + set_to("high"), "high"),
+            "line separator in string": ('s = "\u2028["\n' + set_to("high"), "high"),
+            "extra quote ends a literal multiline": (
+                "a = ['''x'''', '[']\n" + set_to("high"),
+                "high",
+            ),
+            "extra quote ends a basic multiline": (
+                'a = ["""x"""", "["]\n' + set_to("high"),
+                "high",
+            ),
         }
         for name, (text, want) in cases.items():
             with self.subTest(name):
@@ -1490,6 +1499,20 @@ class Resolve(Base):
             with self.subTest(value):
                 self.config(f"model_reasoning_effort = {value}\n")
                 with self.assertRaises(DISPATCH.Unresolvable):
+                    self.effort()
+        self.assertFalse(self.calls.exists())
+
+    def test_codex_config_that_could_hide_a_key_raises(self):
+        for text in (
+            '"model_reasoning_\\u0065ffort" = "high"\n',
+            'model_reasoning_effort.x = "high"\n',
+            'profile . x = 1\nmodel_reasoning_effort = "high"\n',
+            '"profile".x = 1\nmodel_reasoning_effort = "high"\n',
+            'a = [\nmodel_reasoning_effort = "high"\n',
+        ):
+            with self.subTest(text):
+                self.config(text)
+                with self.assertRaisesRegex(DISPATCH.Unresolvable, "config.toml"):
                     self.effort()
         self.assertFalse(self.calls.exists())
 
@@ -1609,8 +1632,18 @@ class Resolve(Base):
         self.assertEqual((p.returncode, p.stdout), (2, ""))
         self.assertIn("codex only", p.stderr)
 
+    def test_resolve_refuses_an_empty_codex_home(self):
+        p = self.run_script("resolve", "codex", "--codex-home", "")
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+        self.assertIn("empty", p.stderr)
+        with self.assertRaises(DISPATCH.Refused):
+            self.effort("")
+
 
 class CommandUnchanged(Base):
+    # A deliberate change to `command`'s output, a pin bump included, means
+    # re-capturing the fixture and updating its `commit`. Don't derive the model
+    # names from PINS: users' exact-match allow rules match these literals.
     def test_output_matches_the_capture_from_before_resolve(self):
         golden = json.loads(
             (ROOT / "scripts" / "fixtures" / "coreview-command-golden.json").read_text()

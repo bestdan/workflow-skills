@@ -109,7 +109,8 @@ codex's effort is read as codex_effort()'s docstring says. --codex-home names
 the CODEX_HOME to read (codex only).
 
 Exit: 0 printed; 2 usage (copilot, crush, grok, book and unknown names, which
-have no model and effort to resolve here; --codex-home with another reviewer);
+have no model and effort to resolve here; --codex-home empty or with another
+reviewer);
 3 unresolvable (the agy roster lacks the pin or its ID names no effort, or the
 codex effort is set in a form this cannot read, the config names a `profile`,
 or the catalog gives no default). The reason goes to stderr; stdout is empty unless exit 0.
@@ -1000,8 +1001,9 @@ def pinned_model(reviewer: str) -> Optional[str]:
 
 # Blanks comments and multi-line strings in one left-to-right pass, so a `#` in
 # a string, a quote in a comment and a key inside a """ string are never read.
+# A multi-line string may end in up to two extra quotes, hence the lookaheads.
 _TOML_BLANK = re.compile(
-    r"\"\"\"(?:\\.|[^\\])*?\"\"\"|'''.*?'''|\"(?:\\.|[^\"\\\n])*\"|'[^'\n]*'|#[^\n]*",
+    r"\"\"\"(?:\\.|[^\\])*?\"\"\"(?!\")|'''.*?'''(?!')|\"(?:\\.|[^\"\\\n])*\"|'[^'\n]*'|#[^\n]*",
     re.S,
 )
 _TOML_STR = re.compile(r"\"(?:\\.|[^\"\\])*\"|'[^']*'")
@@ -1014,8 +1016,14 @@ def top_level_toml(text: str, names: Sequence[str]) -> Dict[str, str]:
 
     A line scan rather than `tomllib` (3.11+; the consumer's python3 is 3.9),
     after blanking what hides a key or fakes one. A multi-line string value
-    comes back as a NUL, which no plain-string pattern accepts.
+    comes back as a NUL, which no plain-string pattern accepts. Raises
+    ValueError on a form that could hide one of `names`: a key spelled with
+    escapes, a dotted key under one of them, or brackets that never balance.
     """
+    either = "|".join(names)
+    odd = re.compile(
+        rf"\s*(?:\"[^\"]*\\|(?:{either}|\"(?:{either})\"|'(?:{either})')\s*\.)"
+    )
 
     def blank(m: "re.Match[str]") -> str:
         t = m[0]
@@ -1023,9 +1031,14 @@ def top_level_toml(text: str, names: Sequence[str]) -> Dict[str, str]:
 
     found: Dict[str, str] = {}
     depth = 0
-    for line in _TOML_BLANK.sub(blank, text).splitlines():
+    # Not splitlines(): it also breaks on U+2028 and others TOML allows in a string.
+    for line in _TOML_BLANK.sub(blank, text).split("\n"):
         if depth == 0 and line.lstrip().startswith("["):
             break
+        if depth == 0 and odd.match(line):
+            # The key only: the rest of the line could be a secret.
+            key = line.split("=")[0].strip()
+            raise ValueError(f"a top-level key is in a form not read: {key}")
         m = _TOML_KEY.fullmatch(line) if depth == 0 else None
         if m and m["key"].strip("\"'") in names:
             found.setdefault(m["key"].strip("\"'"), m["value"].strip())
@@ -1033,6 +1046,8 @@ def top_level_toml(text: str, names: Sequence[str]) -> Dict[str, str]:
         opened = sum(bare.count(c) for c in "[{")
         closed = sum(bare.count(c) for c in "]}")
         depth = max(0, depth + opened - closed)
+    if depth:
+        raise ValueError("brackets do not balance")
     return found
 
 
@@ -1049,9 +1064,8 @@ def codex_effort(model: str, codex_home: Optional[str]) -> str:
     returned as written, as codex sends it verbatim; any other form raises.
     A top-level `profile` raises: codex-cli 0.179.0 refuses to start on it
     ("legacy `profile = "x"` config is no longer supported"), and co-review
-    passes no --profile, so no `x.config.toml` applies. That replaces taking
-    the active profile's value, which that measurement contradicts; `[profiles.x]`
-    tables without a top-level `profile` have no effect and are ignored.
+    passes no --profile, so no `x.config.toml` applies. `[profiles.x]` tables
+    without a top-level `profile` have no effect and are ignored.
 
     Unset, the pinned model's `default_reasoning_level` from `codex debug
     models` is used, run in <codex_home> so no project config is read.
@@ -1068,7 +1082,7 @@ def codex_effort(model: str, codex_home: Optional[str]) -> str:
         keys = top_level_toml(text, ("model_reasoning_effort", "profile"))
     except FileNotFoundError:
         keys = {}
-    except (OSError, UnicodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise Unresolvable(f"cannot read {path}: {exc}") from exc
     if "profile" in keys:
         raise Unresolvable(
@@ -1123,6 +1137,8 @@ def resolve_reviewer(reviewer: str, codex_home: Optional[str] = None) -> Dict[st
     """
     if codex_home is not None and reviewer != "codex":
         raise Refused("--codex-home applies to codex only")
+    if codex_home == "":
+        raise Refused("--codex-home must not be empty")
     if reviewer == "codex":
         model = pinned_model("codex")
         assert model is not None
@@ -1150,11 +1166,8 @@ def resolve_reviewer(reviewer: str, codex_home: Optional[str] = None) -> Dict[st
 
 
 def cmd_resolve(args: argparse.Namespace) -> int:
-    codex_home = None
-    if args.codex_home is not None:
-        codex_home = os.path.abspath(expand(args.codex_home))
     try:
-        print(json.dumps(resolve_reviewer(args.reviewer, codex_home)))
+        print(json.dumps(resolve_reviewer(args.reviewer, args.codex_home)))
     except Unresolvable as exc:
         warn(str(exc))
         return EXIT_SKIP
