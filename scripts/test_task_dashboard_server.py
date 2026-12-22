@@ -495,7 +495,11 @@ class HeaderTest(HeaderCase):
 
 def review_gauge(header):
     """The review gauge's text, tags stripped."""
-    m = re.search(r'data-gauge="review-queue"[^>]*>(.*?)</span><input', header, re.S)
+    m = re.search(
+        r'data-gauge="review-queue"[^>]*>(.*?)</span><div class="qbox"><input',
+        header,
+        re.S,
+    )
     assert m is not None, "header has no review-queue gauge"
     return re.sub(r"<[^>]+>", "", m.group(1))
 

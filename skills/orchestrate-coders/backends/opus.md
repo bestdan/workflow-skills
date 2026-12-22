@@ -10,9 +10,11 @@ One Agent call per packet:
 
 - `subagent_type: general-purpose` (full tool access — the coder must edit
   files and run checks).
-- `model:` the pinned model — `claude-opus-5-5` for plain `opus`, or whatever
+- `model:` the pinned model — `claude-opus-5-6` for plain `opus`, or whatever
   the `opus:<model>` suffix named. Any Anthropic alias or full model ID the
-  session's `availableModels` allows is valid here.
+  session's `availableModels` allows is valid here. If it does not include
+  `claude-opus-5-6`, use `claude-opus-5-5`, the matrix's fallback where 5.6
+  isn't served.
 - **Worktree strategy:**
   - _Mixed-backend runs (default)_ — the orchestrator creates the worktree and
     branch itself (reuse the cli-coders step-1 workspace setup) and tells the

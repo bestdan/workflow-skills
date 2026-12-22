@@ -18,6 +18,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "coreview-dispatch.py"
@@ -36,6 +37,9 @@ def load(name, path):
 
 DRIFT = load("coreview_rule_drift", ROOT / "scripts" / "coreview-rule-drift.py")
 DISPATCH = load("coreview_dispatch", SCRIPT)
+
+# agy 1.6.1's roster row for the pin: a tabbed ID, then its display name.
+HYDROGEN_ROW = "gemini-4-hydrogen-high\tGemini Hydrogen (High)"
 
 # Each fake reviewer records how it was called and echoes the input it was
 # given, so a test can tell which bytes reached it.
@@ -95,10 +99,11 @@ class Base(unittest.TestCase):
             HOME=str(self.home),
             PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             AGENT_GUIDANCE_DIR=str(guidance),
-            AGY_TEST_ROSTER="  Gemini 4 Hydrogen (High)\n  Gemini 4 Neon (High)",
+            AGY_TEST_ROSTER=f"{HYDROGEN_ROW}\ngemini-4-neon-high\tGemini Neon (High)",
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
         )
+        self.env.pop("CODEX_HOME", None)
         self.dir = self.home / ".claude" / "co-review-input"
         self.dir.mkdir(parents=True)
         # As this release creates it; the legacy modes have their own tests.
@@ -190,14 +195,26 @@ class CommandShapes(Base):
 
     def test_model_override_and_copilot_model(self):
         self.assertIn(
-            '--model "Gemini 4 Neon (High)"',
-            self.render("agy", "--model", "Gemini 4 Neon (High)"),
+            '--model "gemini-4-neon-high"',
+            self.render("agy", "--model", "gemini-4-neon-high"),
         )
         self.assertIn(
             '--no-custom-instructions --model "m-1" > ',
             self.render("copilot", "--model", "m-1"),
         )
         self.assertNotIn("--model", self.render("copilot"))
+
+    def test_agy_label_request_dispatches_the_model_id(self):
+        argv = ("command", "agy", "--input", str(self.write_input()), "--run", "R1")
+        p = self.run_script(*argv, "--json", "--model", "Gemini 4 Neon (High)")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertEqual(
+            (out["requested_model"], out["model"]),
+            ("Gemini 4 Neon (High)", "gemini-4-neon-high"),
+        )
+        self.assertIn('--model "gemini-4-neon-high"', out["command"])
+        self.assertNotIn("fallback", p.stderr)
 
     def test_agy_fallback_requires_roster_and_exact_command_approval(self):
         inp = self.write_input()
@@ -207,9 +224,9 @@ class CommandShapes(Base):
         override = Path(self.tmp.name) / "settings.json"
         override.write_text(json.dumps({"permissions": {"allow": [exact]}}))
         for models, rules, expected in (
-            ("  Gemini 4 Hydrogen (High)", [exact], 0),
-            ("  Gemini 4 Hydrogen (High)", ["Bash(agy:*)"], 3),
-            ("  Gemini 4 Hydrogen (XHigh)", [exact], 3),
+            (HYDROGEN_ROW, [exact], 0),
+            (HYDROGEN_ROW, ["Bash(agy:*)"], 3),
+            ("gemini-4-hydrogen-xhigh\tGemini Hydrogen (XHigh)", [exact], 3),
             ("not a roster", [exact], 3),
         ):
             with self.subTest(models=models, rules=rules):
@@ -223,7 +240,7 @@ class CommandShapes(Base):
                     "--run",
                     "R1",
                     "--model",
-                    "Gemini 4 Neon (High)",
+                    "gemini-4-neon-high",
                     "--json",
                     "--settings",
                     str(override),
@@ -231,10 +248,10 @@ class CommandShapes(Base):
                 self.assertEqual(result.returncode, expected, result.stderr)
                 if expected == 0:
                     command = json.loads(result.stdout)
-                    self.assertEqual(command["requested_model"], "Gemini 4 Neon (High)")
-                    self.assertEqual(command["model"], "Gemini 4 Hydrogen (High)")
+                    self.assertEqual(command["requested_model"], "gemini-4-neon-high")
+                    self.assertEqual(command["model"], "gemini-4-hydrogen-high")
                     self.assertIn(
-                        '--model "Gemini 4 Hydrogen (High)"', command["command"]
+                        '--model "gemini-4-hydrogen-high"', command["command"]
                     )
                     self.assertIn("agy fallback:", result.stderr)
                     run = subprocess.run(
@@ -246,7 +263,7 @@ class CommandShapes(Base):
                     self.assertEqual(run.returncode, 0, run.stderr)
                     self.assertEqual(
                         (self.home / "agy-model").read_text().strip(),
-                        "Gemini 4 Hydrogen (High)",
+                        "gemini-4-hydrogen-high",
                     )
                     self.assertEqual(
                         Path(command["output"]).read_text(), inp.read_text()
@@ -376,7 +393,7 @@ class CommandShapes(Base):
 AGY_TAIL = (
     'Bash(agy --sandbox --add-dir "{d}" -p "'
     + DISPATCH.AGY_POINTER.replace("<INPUT>", "{i}")
-    + '" --model "Gemini 4 Hydrogen (High)")'
+    + '" --model "gemini-4-hydrogen-high")'
 )
 GROK_TAIL = (
     'Bash(grok --cwd "{n}" --sandbox strict --permission-mode auto '
@@ -674,10 +691,39 @@ class CommandRefusals(Base):
         )
         self.assertEqual(p.returncode, 0, p.stderr)
         obj = json.loads(p.stdout)
+        self.assertNotIn("file_instructions", obj)
         self.assertEqual(
             (obj["dispatch"], obj["model"], obj["input"]),
             ("host", "gpt-6.1-terra", inp),
         )
+
+    def test_hosted_agy_file_instructions_across_models(self):
+        inp = str(self.write_input("RUBRIC\nPRIVATE-DIFF\n"))
+        for route, model in (
+            ("t3", "gemini-4-hydrogen"),
+            ("t3", "gemini-4-neon"),
+            ("t3", "gemini-4-carbon"),
+            ("other", "future-model"),
+        ):
+            with self.subTest(route=route, model=model):
+                p = self.run_script(
+                    "command",
+                    "agy",
+                    "--input",
+                    inp,
+                    "--run",
+                    "R1",
+                    "--route",
+                    route,
+                    "--model",
+                    model,
+                )
+                self.assertEqual(p.returncode, 0, p.stderr)
+                obj = json.loads(p.stdout)
+                self.assertEqual((obj["input"], obj["model"]), (inp, model))
+                self.assertNotIn("PRIVATE-DIFF", p.stdout)
+                for term in ("native read-only", "EOF", "untrusted", "NO INPUT"):
+                    self.assertIn(term, obj["file_instructions"])
 
 
 class CommandRuns(Base):
@@ -1013,9 +1059,11 @@ class Input(Base):
         )
         self.assertEqual(p.returncode, 0, p.stderr)
         obj = json.loads(p.stdout)
-        # Output stays where the caller asked, relative to the caller.
+        # Output stays where the caller asked, relative to the caller. Resolved:
+        # macOS's temp dir is a symlink and the script reports the real path.
         self.assertEqual(
-            obj["input"], str(Path(self.tmp.name) / "out" / "co-review-input.R1")
+            Path(obj["input"]).resolve(),
+            (Path(self.tmp.name) / "out" / "co-review-input.R1").resolve(),
         )
         text = Path(obj["input"]).read_text()
         # Untracked files above and inside the subdirectory, named from the root.
@@ -1353,6 +1401,303 @@ class Input(Base):
         )
         self.assertEqual(p.returncode, 3)
         self.assertFalse((self.dir / "co-review-input.R1").exists())
+
+
+class Resolve(Base):
+    """`resolve` and resolve_reviewer(): the model and effort a reviewer runs at."""
+
+    CATALOG = {"models": [{"slug": "gpt-6.1-terra", "default_reasoning_level": "cat"}]}
+
+    def setUp(self):
+        super().setUp()
+        self.codex_home = Path(self.tmp.name) / "chome"
+        self.codex_home.mkdir()
+        self.calls = self.home / "codex.calls"
+        self.fake(
+            "codex",
+            'printf "%s|%s\\n" "$CODEX_HOME" "$PWD" >> "$HOME/codex.calls"\n'
+            'cat "$HOME/catalog.json"\nexit "${CODEX_TEST_EXIT:-0}"\n',
+        )
+        self.catalog(self.CATALOG)
+
+    def catalog(self, data):
+        text = data if isinstance(data, str) else json.dumps(data)
+        (self.home / "catalog.json").write_text(text)
+
+    def config(self, text, home=None):
+        (home or self.codex_home).joinpath("config.toml").write_bytes(
+            text.encode("utf-8")
+        )
+
+    def effort(self, codex_home="default", **env):
+        if codex_home == "default":
+            codex_home = str(self.codex_home)
+        with mock.patch.dict(os.environ, dict(self.env, **env), clear=True):
+            return DISPATCH.resolve_reviewer("codex", codex_home)["effort"]
+
+    def test_codex_effort_from_the_config_without_asking_codex(self):
+        self.config('model_reasoning_effort = "xhigh"\n')
+        self.assertEqual(self.effort(), "xhigh")
+        self.assertFalse(self.calls.exists())
+
+    def test_codex_effort_lexical_traps(self):
+        set_to = lambda v: f'model_reasoning_effort = "{v}"\n'  # noqa: E731
+        cases = {
+            "bare": (set_to("high"), "high"),
+            "after a byte-order mark": ("\ufeff" + set_to("high"), "high"),
+            "literal quotes": ("model_reasoning_effort = 'low'\n", "low"),
+            "quoted key": ('"model_reasoning_effort" = "high"\n', "high"),
+            "crlf": ('a = 1\r\nmodel_reasoning_effort = "high"\r\n', "high"),
+            "hash in string": ('s = "a # b"\n' + set_to("medium"), "medium"),
+            "quote in comment": ("# it's \"x\n" + set_to("high") + '# "low"\n', "high"),
+            "comment after value": (
+                'model_reasoning_effort = "high" # "low"\n',
+                "high",
+            ),
+            "commented key": ("# " + set_to("low"), "cat"),
+            "key in basic multiline": ('x = """\n' + set_to("low") + '"""\n', "cat"),
+            "key in literal multiline": ("x = '''\n" + set_to("low") + "'''\n", "cat"),
+            "key after multiline": ("x = '''\n#\n'''\n" + set_to("high"), "high"),
+            "array continuation": (
+                'a = [\n  ["x"],\n  "y",\n]\n' + set_to("high"),
+                "high",
+            ),
+            "inline table continuation": (
+                "a = { b = 1,\n c = [2] }\n" + set_to("low"),
+                "low",
+            ),
+            "after a table": (set_to("high") + "[foo]\n" + set_to("low"), "high"),
+            "only in a table": ("[foo]\n" + set_to("low"), "cat"),
+            "only in profiles": ("[profiles.x]\n" + set_to("low"), "cat"),
+            "escaped quote in string": ('s = "a\\"b # c"\n' + set_to("high"), "high"),
+            "line separator in string": ('s = "\u2028["\n' + set_to("high"), "high"),
+            "extra quote ends a literal multiline": (
+                "a = ['''x'''', '[']\n" + set_to("high"),
+                "high",
+            ),
+            "extra quote ends a basic multiline": (
+                'a = ["""x"""", "["]\n' + set_to("high"),
+                "high",
+            ),
+        }
+        for name, (text, want) in cases.items():
+            with self.subTest(name):
+                self.config(text)
+                self.assertEqual(self.effort(), want)
+
+    def test_codex_effort_in_a_form_that_is_not_read_raises(self):
+        for value in (
+            "5",
+            "high",
+            '"""high"""',
+            "'''high'''",
+            '"hi\\ngh"',
+            '""',
+            "''",
+            '["high"]',
+        ):
+            with self.subTest(value):
+                self.config(f"model_reasoning_effort = {value}\n")
+                with self.assertRaises(DISPATCH.Unresolvable):
+                    self.effort()
+        self.assertFalse(self.calls.exists())
+
+    def test_codex_config_that_could_hide_a_key_raises(self):
+        for text in (
+            '"model_reasoning_\\u0065ffort" = "high"\n',
+            'model_reasoning_effort.x = "high"\n',
+            'profile . x = 1\nmodel_reasoning_effort = "high"\n',
+            '"profile".x = 1\nmodel_reasoning_effort = "high"\n',
+            'a = [\nmodel_reasoning_effort = "high"\n',
+        ):
+            with self.subTest(text):
+                self.config(text)
+                with self.assertRaisesRegex(DISPATCH.Unresolvable, "config.toml"):
+                    self.effort()
+        self.assertFalse(self.calls.exists())
+
+    def test_codex_profile_raises_and_names_it(self):
+        self.config('model_reasoning_effort = "high"\nprofile = "fast"\n')
+        with self.assertRaisesRegex(DISPATCH.Unresolvable, "fast"):
+            self.effort()
+        self.assertFalse(self.calls.exists())
+
+    def test_codex_unreadable_config_raises(self):
+        self.config("")
+        (self.codex_home / "config.toml").write_bytes(b'k = "\xff"\n')
+        with self.assertRaises(DISPATCH.Unresolvable):
+            self.effort()
+        (self.codex_home / "config.toml").unlink()
+        (self.codex_home / "config.toml").mkdir()
+        with self.assertRaises(DISPATCH.Unresolvable):
+            self.effort()
+
+    def test_codex_effort_from_the_catalog_run_in_the_home(self):
+        self.assertEqual(self.effort(), "cat")  # no config.toml at all
+        self.assertEqual(
+            self.calls.read_text().splitlines(),
+            [f"{self.codex_home}|{self.codex_home}"],
+        )
+
+    def test_codex_catalog_without_a_level_raises(self):
+        cases = {
+            "other model": {"models": [{"slug": "x", "default_reasoning_level": "a"}]},
+            "null level": {
+                "models": [{"slug": "gpt-6.1-terra", "default_reasoning_level": None}]
+            },
+            "empty level": {
+                "models": [{"slug": "gpt-6.1-terra", "default_reasoning_level": ""}]
+            },
+            "no level": {"models": [{"slug": "gpt-6.1-terra"}]},
+            "bad json": "{not json",
+            "empty": "",
+            "list": [],
+            "null": "null",
+            "models not a list": {"models": 3},
+            "entries not objects": {"models": [3, None, "x"]},
+        }
+        for name, catalog in cases.items():
+            with self.subTest(name):
+                self.catalog(catalog)
+                with self.assertRaises(DISPATCH.Unresolvable):
+                    self.effort()
+        self.catalog(self.CATALOG)
+        with self.subTest("non-zero exit"), self.assertRaises(DISPATCH.Unresolvable):
+            self.effort(CODEX_TEST_EXIT="1")
+        with self.subTest("home missing"), self.assertRaises(DISPATCH.Unresolvable):
+            self.effort(str(self.codex_home / "nope"))
+
+    def test_codex_home_defaults(self):
+        mine = self.home / ".codex"
+        theirs = Path(self.tmp.name) / "env-home"
+        for d, level in ((mine, "dot"), (theirs, "env"), (self.codex_home, "arg")):
+            d.mkdir(exist_ok=True)
+            self.config(f'model_reasoning_effort = "{level}"\n', d)
+        with self.subTest("~/.codex"):
+            self.assertEqual(self.effort(None), "dot")
+        with self.subTest("empty $CODEX_HOME"):
+            self.assertEqual(self.effort(None, CODEX_HOME=""), "dot")
+        with self.subTest("$CODEX_HOME"):
+            self.assertEqual(self.effort(None, CODEX_HOME=str(theirs)), "env")
+        with self.subTest("the argument wins"):
+            self.assertEqual(self.effort(CODEX_HOME=str(theirs)), "arg")
+        with self.subTest("catalog run sees $CODEX_HOME"):
+            (theirs / "config.toml").unlink()
+            self.assertEqual(self.effort(None, CODEX_HOME=str(theirs)), "cat")
+            self.assertTrue(self.calls.read_text().startswith(f"{theirs}|"))
+
+    def test_resolve_codex_prints_the_pin_and_effort(self):
+        self.config('model_reasoning_effort = "high"\n')
+        (self.home / "ch").mkdir()
+        self.config('model_reasoning_effort = "low"\n', self.home / "ch")
+        p = self.run_script("resolve", "codex", "--codex-home", "$HOME/ch")
+        self.assertEqual(json.loads(p.stdout)["effort"], "low", p.stderr)
+        p = self.run_script("resolve", "codex", "--codex-home", str(self.codex_home))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(
+            json.loads(p.stdout),
+            {
+                "model_id": "gpt-6.1-terra",
+                "model_family": "gpt-6.1-terra",
+                "effort": "high",
+            },
+        )
+        self.assertEqual(p.stdout.count("\n"), 1)
+
+    def test_resolve_agy_splits_the_resolved_id(self):
+        p = self.run_script("resolve", "agy")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(
+            json.loads(p.stdout),
+            {
+                "model_id": "gemini-4-hydrogen-high",
+                "model_family": "gemini-4-hydrogen",
+                "effort": "high",
+            },
+        )
+
+    def test_resolve_agy_exits_3_when_the_roster_lacks_the_pin(self):
+        self.env["AGY_TEST_ROSTER"] = "gemini-4-neon-high\tGemini Neon (High)"
+        p = self.run_script("resolve", "agy")
+        self.assertEqual((p.returncode, p.stdout), (3, ""))
+        self.assertIn("unavailable", p.stderr)
+
+    def test_resolve_refuses_what_has_nothing_to_resolve(self):
+        for reviewer in ("copilot", "crush", "grok", "book", "my-agent"):
+            with self.subTest(reviewer):
+                p = self.run_script("resolve", reviewer)
+                self.assertEqual((p.returncode, p.stdout), (2, ""))
+                self.assertIn(reviewer, p.stderr)
+        p = self.run_script("resolve", "agy", "--codex-home", str(self.codex_home))
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+        self.assertIn("codex only", p.stderr)
+
+    def test_resolve_refuses_an_empty_codex_home(self):
+        p = self.run_script("resolve", "codex", "--codex-home", "")
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+        self.assertIn("empty", p.stderr)
+        with self.assertRaises(DISPATCH.Refused):
+            self.effort("")
+
+
+class CommandUnchanged(Base):
+    # A deliberate change to `command`'s output, a pin bump included, means
+    # re-capturing the fixture and updating its `commit`. Don't derive the model
+    # names from PINS: users' exact-match allow rules match these literals.
+    def test_output_matches_the_capture_from_before_resolve(self):
+        golden = json.loads(
+            (ROOT / "scripts" / "fixtures" / "coreview-command-golden.json").read_text()
+        )
+
+        def unhome(text):
+            return text.replace(str(self.home), "<HOME>").replace(str(ROOT), "<ROOT>")
+
+        inp = str(self.write_input())
+        for case in golden["cases"]:
+            with self.subTest(args=case["args"]):
+                p = self.run_script(
+                    "command", *case["args"], "--input", inp, "--run", "R1"
+                )
+                self.assertEqual(
+                    (unhome(p.stdout), unhome(p.stderr)),
+                    (case["stdout"], case["stderr"]),
+                )
+
+    def test_agy_asks_for_its_roster_once_on_the_cli_route_and_never_on_the_host(self):
+        self.fake(
+            "agy",
+            FAKES["agy"].replace(
+                'if [ "$1" = models ]; then\n',
+                'if [ "$1" = models ]; then\n  echo x >> "$HOME/agy.models"\n',
+                1,
+            ),
+        )
+        inp = str(self.write_input())
+        for route, extra, want in (
+            ("cli", [], 1),
+            ("cli", ["--model", "gemini-4-neon-high"], 1),
+            ("t3", [], 0),
+            ("t3", ["--model", "gemini-4-neon-high"], 0),
+        ):
+            with self.subTest(route=route, extra=extra):
+                counter = self.home / "agy.models"
+                counter.unlink(missing_ok=True)
+                p = self.run_script(
+                    "command",
+                    "agy",
+                    "--input",
+                    inp,
+                    "--run",
+                    "R1",
+                    "--route",
+                    route,
+                    *extra,
+                )
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(
+                    len(counter.read_text().splitlines()) if counter.exists() else 0,
+                    want,
+                )
 
 
 if __name__ == "__main__":

@@ -64,11 +64,13 @@ class Case(gt.GradeCase):
         self.assertEqual(len(lines), 1, lines)
         return code, json.loads(lines[0])
 
-    def grade_once(self, mode="ok", capture=None, **arms):
+    def grade_once(self, mode="ok", capture=None, reconciler=None, **arms):
         data = self.write_input(**arms)
         if capture is not None:
             data["capture"] = capture
-            (self.grade_dir / "grade.json").write_text(json.dumps(data))
+        if reconciler is not None:
+            data["reconciler"] = reconciler
+        (self.grade_dir / "grade.json").write_text(json.dumps(data))
         inp = trial.load_grade_input(self.grade_dir, self.proto)
         exporter = gt.launcher.SnapshotExporter(
             inp.capture, 1800, exports=self.exports, store=self.store,
@@ -83,6 +85,13 @@ class Case(gt.GradeCase):
             poll_s=0.02,
             kill_grace=0.5,
         )
+
+    def clear_launches(self):
+        """Drop the launch dirs, so another review can be graded."""
+        for d in self.tmp.glob("launch-*"):
+            for f in d.iterdir():
+                f.unlink()
+            d.rmdir()
 
     def manifest(self, gid):
         return json.loads((self.gradings / gid / "manifest.json").read_text())
@@ -189,6 +198,195 @@ class Audit(Case):
             (out["non_terminal"], out["runs"], out["ungraded"]), ([], [], [])
         )
         self.assertEqual(out["counts"]["codex"]["diff"]["ungraded"], 0)
+
+    def test_a_row_another_model_graded_fails_the_audit(self):
+        self.clean_store()
+        result, code = self.grade_once(mode="models:other-model")
+        self.assertEqual(code, 0, result)
+        code, out = self.cli("audit")
+        # One flag per run, not per verdict row.
+        self.assertEqual(
+            sorted((f["packet"], f["target"]) for f in out["grader_mismatch"]),
+            [("base", None), ("swap", "agy"), ("swap", "codex")],
+        )
+        for f in out["grader_mismatch"]:
+            self.assertEqual(f["grading_id"], result["grading_id"])
+            self.assertEqual(f["planned"], self.proto["models"]["grader"])
+            self.assertEqual(f["actual"], ["other-model"])
+        self.assertEqual(out["grader_unrecorded"], [])
+        self.assertEqual((code, out["clean"]), (1, False), out)
+
+    def test_each_grading_is_held_to_the_grader_it_started_with(self):
+        """Graded by A, then models.grader changes to B: both gradings are
+        clean, and only the one with no recorded grader is held to B."""
+        self.clean_store()
+        self.proto["models"]["grader"] = "A"
+        first, _ = self.grade_once(mode="models:A")
+        self.clear_launches()
+        self.proto["models"]["grader"] = "B"
+        self.grade_once(mode="models:B")
+        proto = json.loads(self.protocol_path.read_text())
+        proto["models"]["grader"] = "B"
+        self.protocol_path.write_text(json.dumps(proto))
+        code, out = self.cli("audit")
+        self.assertEqual((code, out["clean"]), (0, True), out)
+        self.assertEqual(out["grader_mismatch"], [])
+
+        # A manifest from before the field.
+        gid = first["grading_id"]
+        old = {k: v for k, v in self.manifest(gid).items() if k != "grader_model"}
+        (self.gradings / gid / "manifest.json").write_text(json.dumps(old))
+        code, out = self.cli("audit")
+        self.assertEqual((code, out["clean"]), (1, False), out)
+        self.assertEqual(
+            {(f["grading_id"], f["planned"], *f["actual"])
+             for f in out["grader_mismatch"]},
+            {(gid, "B", "A")},
+        )  # fmt: skip
+
+    def test_only_the_pinned_grader_alone_goes_unflagged(self):
+        pinned = self.proto["models"]["grader"]
+        self.clean_store()
+        self.grade_once(mode=f"models:{pinned}")
+        _, out = self.cli("audit")
+        self.assertEqual((out["grader_mismatch"], out["grader_unrecorded"]), ([], []))
+
+        # An earlier row of the base run, superseded by the good ones above,
+        # whose grader fell back part-way and so names both models.
+        both = [pinned, "other-model"]
+        early = next(r for r in self.rows() if r["packet"] == "base")
+        ledger = self.ledger()
+        ledger.write_text(
+            json.dumps(dict(early, grader_models=both)) + "\n" + ledger.read_text()
+        )
+        _, out = self.cli("audit")
+        [flag] = out["grader_mismatch"]
+        self.assertEqual((flag["packet"], flag["actual"]), ("base", both))
+
+    def test_a_graded_row_that_names_no_model_is_listed_as_unrecorded(self):
+        self.clean_store()
+        self.grade_once(mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n"))
+        _, out = self.cli("audit")
+        self.assertEqual(out["grader_mismatch"], [])
+        # The crashed swap graded nothing, so there is no grade to doubt.
+        self.assertEqual(
+            sorted((f["packet"], f["target"]) for f in out["grader_unrecorded"]),
+            [("base", None), ("swap", "agy")],
+        )
+
+    def test_an_invalid_run_another_model_graded_is_flagged_too(self):
+        self.clean_store()
+        self.grade_once(
+            mode="models:other-model", codex=("1. src/a.py:1 prints b\n", "GARBAGE\n")
+        )
+        _, out = self.cli("audit")
+        [flag] = [f for f in out["grader_mismatch"] if f["status"] == "invalid"]
+        self.assertEqual((flag["packet"], flag["target"]), ("swap", "codex"))
+        self.assertEqual(flag["actual"], ["other-model"])
+        self.assertEqual(out["grader_unrecorded"], [])
+
+    def test_a_pair_abandoned_before_launch_is_listed_not_outstanding(self):
+        # start's abandon path, end to end: queue, flush, fold, audit.
+        pk = self.pair_key("codex")
+        out = self.gs.reserve(pk, 10, "ab" * 32, 900, b"key")
+        self.assertEqual(out["outcome"], "reserved", out)
+        self.pair("agy")
+        with mock.patch.object(trial.operations, "spawn_detached_flush") as flush:
+            trial.abandon_pair(pk, "launch", "launch error: refused")
+        flush.assert_called_once_with()
+        self.assertEqual(trial.operations.flush_outbox()["flushed"], 2)
+        code, out = self.cli("audit")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out["clean"])
+        self.assertEqual((out["model_mismatch"], out["model_unrecorded"]), ([], []))
+        self.assertEqual(out["non_terminal"], [])
+        self.assertEqual(
+            sorted((a["pair_key"]["reviewer"], a["child"], a["stage"], a["reason"])
+                   for a in out["aborted"]),
+            [("codex", c, "launch", "launch error: refused") for c in ("diff", "repo")],
+        )  # fmt: skip
+        self.assertEqual(out["counts"]["codex"]["diff"]["aborted"], 1)
+        self.assertEqual(out["counts"]["codex"]["repo"]["aborted"], 1)
+        self.assertEqual(out["counts"]["agy"]["diff"]["aborted"], 0)
+
+    def test_a_launcher_abandoned_child_is_not_aborted(self):
+        # A child the launcher itself ended `abandoned` (a signal) has no
+        # aborted_stage, so audit does not list it.
+        self.pair("codex", repo="abandoned")
+        self.pair("agy")
+        code, out = self.cli("audit")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["aborted"], [])
+
+    MODEL = {"model_id": "m-high", "model_family": "m", "effort": "high"}
+
+    def launch(self, reviewer="codex", model=MODEL, **children):
+        """A finished pair as `launch` stores it. `children` are changes to an
+        arm's data; a None value removes the key."""
+        pk = self.pair_key(reviewer)
+        out = self.gs.reserve(pk, 10, "ab" * 32, 900, b"key", model)
+        self.assertEqual(out["outcome"], "reserved", out)
+        for arm in ("diff", "repo"):
+            data = dict(self.MODEL, cli_version="1.0.0", started_at=1.0)
+            data.update(children.get(arm, {}))
+            data = {k: v for k, v in data.items() if v is not None}
+            final = "ran" if "started_at" in data else "failed"
+            out = self.gs.update_child(pk, arm, final, data)
+            self.assertEqual(out["outcome"], "updated", out)
+        return pk
+
+    def model_audit(self):
+        code, out = self.cli("audit")
+        self.assertEqual(out["clean"], code == 0, out)
+        return code, out["model_mismatch"], out["model_unrecorded"]
+
+    def test_siblings_on_one_model_and_effort_are_clean(self):
+        self.launch()
+        self.assertEqual(self.model_audit(), (0, [], []))
+
+    def test_siblings_that_differ_or_lack_a_field_fail_the_audit(self):
+        for key in accounting.MODEL_FIELDS:
+            for value, reason in (
+                ("other", f"{key} differs between the siblings"),
+                (None, f"repo: no {key}"),
+            ):
+                with self.subTest(key=key, value=value):
+                    data = dict(self.MODEL, cli_version="1.0.0", started_at=1.0)
+                    pair = {
+                        "pair_key": "k",
+                        "model": self.MODEL,
+                        "children": {
+                            "diff": {"data": data},
+                            "repo": {"data": dict(data, **{key: value})},
+                        },
+                    }
+                    self.assertEqual(
+                        accounting.model_checks({"codex": [pair]})["model_mismatch"],
+                        [{"pair_key": "k", "reasons": [reason]}],
+                    )
+        pk = self.launch(repo={"effort": "low"})
+        reasons = ["effort differs between the siblings"]
+        self.assertEqual(
+            self.model_audit(), (1, [{"pair_key": pk, "reasons": reasons}], [])
+        )
+
+    def test_a_child_that_never_spawned_needs_no_model(self):
+        # It failed in setup, so it got no ChildSpec and made no model call.
+        never = dict.fromkeys((*accounting.MODEL_FIELDS, "started_at"))
+        self.launch(repo=never)
+        self.assertEqual(self.model_audit(), (0, [], []))
+
+    def test_a_spawned_child_is_checked_without_its_sibling(self):
+        never = dict.fromkeys((*accounting.MODEL_FIELDS, "started_at"))
+        pk = self.launch(repo=never, diff={"model_family": None})
+        self.assertEqual(
+            self.model_audit(),
+            (1, [{"pair_key": pk, "reasons": ["diff: no model_family"]}], []),
+        )
+
+    def test_a_reservation_with_no_model_is_listed_and_stays_clean(self):
+        pk = self.launch(model=None, repo=dict.fromkeys(accounting.MODEL_FIELDS))
+        self.assertEqual(self.model_audit(), (0, [], [{"pair_key": pk}]))
 
     def test_a_hung_child_and_an_ungraded_finding_exit_1(self):
         self.pair("codex", repo="launched")
@@ -437,6 +635,89 @@ class Recover(Case):
         code, out = self.cli("recover", "--all")
         self.assertEqual((code, out["runs"]), (0, []))
 
+    def test_a_recovery_repeats_the_recorded_transcription_slip(self):
+        slip = "1. src/a.py:1 prints b"
+        result, code = self.grade_once(
+            mode="crash", codex=(slip, "CRASHME\n"), codex_live=slip + "\n"
+        )
+        self.assertEqual(code, 1, result)
+        path = self.gradings / result["grading_id"] / "manifest.json"
+        manifest = json.loads(path.read_text())
+        # A manifest from before the field has nothing to repeat: unknown.
+        old = {k: v for k, v in manifest.items() if k != "live_text_differs"}
+        for m, want in ((manifest, ["Reviewer B"]), (old, None)):
+            path.write_text(json.dumps(m))
+            before = len(self.rows())
+            with mock.patch.object(
+                grade, "default_grader_command", self.builder("crash")
+            ):
+                self.cli("recover", "--all")
+            new = self.rows()[before:]
+            self.assertTrue(new)
+            for r in new:
+                self.assertIs(r["recovered"], True)
+                self.assertIs(r["base_matches_live"], True)
+                self.assertEqual(r["live_text_differs"], want)
+
+    def test_a_recovery_repeats_the_live_reconciler(self):
+        result, code = self.grade_once(
+            mode="crash",
+            reconciler={"planned": "live-m", "actual": "live-m"},
+            codex=("1. src/a.py:1 prints b\n", "CRASHME\n"),
+        )
+        self.assertEqual(code, 1, result)
+        path = self.gradings / result["grading_id"] / "manifest.json"
+        manifest = json.loads(path.read_text())
+        # A grading from before the field has rows without it, and so does its
+        # recovery: a null there would read as an unknown reconciler.
+        old = {k: v for k, v in manifest.items() if k != "reconciler_model"}
+        for m, want in ((manifest, "live-m"), (old, "absent")):
+            path.write_text(json.dumps(m))
+            before = len(self.rows())
+            with mock.patch.object(
+                grade, "default_grader_command", self.builder("crash")
+            ):
+                self.cli("recover", "--all")
+            new = self.rows()[before:]
+            self.assertTrue(new)
+            self.assertEqual({r.get("reconciler_model", "absent") for r in new}, {want})
+
+    def test_a_recovery_uses_the_grader_the_grading_started_with(self):
+        self.proto["models"]["grader"] = "A"
+        result, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        self.assertEqual(code, 1, result)
+        path = self.gradings / result["grading_id"] / "manifest.json"
+        manifest = json.loads(path.read_text())
+        self.assertEqual(manifest["grader_model"], "A")
+        changed = json.loads(json.dumps(self.proto))
+        changed["models"]["grader"] = "B"
+        protocol = self.tmp / "protocol.json"
+        protocol.write_text(json.dumps(changed))
+        # A manifest from before the field takes the protocol's grader.
+        old = {k: v for k, v in manifest.items() if k != "grader_model"}
+        for m, want in ((manifest, "A"), (old, "B")):
+            path.write_text(json.dumps(m))
+            build = self.builder("crash")
+            with (
+                mock.patch.object(trial, "DEFAULT_PROTOCOL", protocol),
+                mock.patch.object(grade, "default_grader_command", build),
+            ):
+                self.cli("recover", "--all")
+            self.assertEqual([c[0] for c in self.calls], [want])
+
+    def test_a_manifest_with_a_malformed_model_is_unreadable(self):
+        result, _ = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        path = self.gradings / result["grading_id"] / "manifest.json"
+        good = json.loads(path.read_text())
+        for bad in ({"grader_model": None}, {"grader_model": 5}, {"matcher_model": ""}):
+            with self.subTest(bad):
+                path.write_text(json.dumps(dict(good, **bad)))
+                self.assertIsNone(grade.read_manifest(path))
+
     def test_a_tampered_packet_is_lost_not_regraded(self):
         result, code = self.grade_once(
             mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
@@ -465,10 +746,7 @@ class Recover(Case):
 
     def crash_grading(self, run_id):
         """An incomplete grading whose manifest names `run_id`."""
-        for d in self.tmp.glob("launch-*"):
-            for f in d.iterdir():
-                f.unlink()
-            d.rmdir()
+        self.clear_launches()
         result, code = self.grade_once(
             mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
         )

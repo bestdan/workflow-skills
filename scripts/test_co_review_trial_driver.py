@@ -34,8 +34,14 @@ _spec.loader.exec_module(trial)
 driver = trial.driver
 accounting = trial.accounting
 
-VERSION = "repo-access-v1"
+VERSION = "repo-access-v2"
+ASTRA = "repo-access-astra-v1"
+ASTRA_RECONCILER = "gpt-6.3-astra"
 HOST = "testhost"
+OPUS = "claude-opus-5-5"
+# A test-only cohort whose rule is a vendor pattern, with no exact model.
+VENDOR = "repo-access-vendor-v1"
+PLANNED = {VERSION: OPUS, ASTRA: ASTRA_RECONCILER, VENDOR: OPUS}
 RUN = "run-1"
 CAPTURE = "0123456789abcdef-20261209T000000Z-a1b2c3"
 DIGEST = "d" * 64
@@ -43,6 +49,26 @@ T0 = 1_800_000_000.0
 SHARED = 900
 GRADING = 1200
 PROMPT = b"RUBRIC\n"
+
+
+CODEX_MODEL = {
+    "model_id": "gpt-6.1-terra",
+    "model_family": "gpt-6.1-terra",
+    "effort": "high",
+}
+# What co-review resolves for agy, which v2 pins by its display label.
+AGY_BY_ID = {
+    "model_id": "gemini-4-hydrogen-high",
+    "model_family": "gemini-4-hydrogen",
+    "effort": "high",
+}
+AGY_PIN = "Gemini 4 Hydrogen (High)"
+AGY_PIN_REASON = f"{VERSION} pins {AGY_PIN}, co-review resolves gemini-4-hydrogen-high"
+
+
+def fake_resolve(reviewer):
+    """co-review's resolver, giving each reviewer the model v2 pins."""
+    return {"codex": CODEX_MODEL, "agy": dict(AGY_BY_ID, model_id=AGY_PIN)}[reviewer]
 
 
 def proc(code=0, out=None, err=""):
@@ -55,16 +81,16 @@ def proc(code=0, out=None, err=""):
     return driver.Proc(code, stdout, err)
 
 
-def pair_line(reviewer, outcome="reserved"):
-    pk = {"trial_version": VERSION, "host": HOST, "run_id": RUN, "reviewer": reviewer}
+def pair_line(reviewer, outcome="reserved", repo="reserved", version=VERSION):
+    pk = {"trial_version": version, "host": HOST, "run_id": RUN, "reviewer": reviewer}
     return {
         "outcome": outcome,
         "pair": {
             "pair_key": pk,
             "slot_order": ["diff", "repo"],
             "children": {
-                "diff": {"deadline": "2027-01-01T00:00:00Z"},
-                "repo": {"deadline": "2027-01-01T00:00:00Z"},
+                "diff": {"deadline": "2027-01-01T00:00:00Z", "disposition": "reserved"},
+                "repo": {"deadline": "2027-01-01T00:00:00Z", "disposition": repo},
             },
             "position": 1,
         },
@@ -130,6 +156,9 @@ class Fakes:
 
 
 class DriverCase(unittest.TestCase):
+    # The cohort `start` enrolls in; a subclass names another to run there.
+    trial_version = VERSION
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -155,8 +184,15 @@ class DriverCase(unittest.TestCase):
         ):
             patch.start()
             self.addCleanup(patch.stop)
+        # Never this machine's `agy models` or codex config.
+        resolver = mock.patch.object(
+            driver._DISPATCH, "resolve_reviewer", side_effect=fake_resolve
+        )
+        self.resolve = resolver.start()
+        self.addCleanup(resolver.stop)
         self.fx = Fakes()
         self.spawned = []
+        self.abandoned = []
         self.checkout = self.tmp / "checkout"
         self.checkout.mkdir()
         self.out = self.tmp / "reviewer.diff"
@@ -190,6 +226,9 @@ class DriverCase(unittest.TestCase):
             now=self.fx.now,
             sleep=self.fx.sleep,
             spawn_grade=self.spawned.append,
+            abandon=lambda pk, stage, reason: self.abandoned.append(
+                (pk, stage, reason)
+            ),
         )
 
     def main(self, *argv):
@@ -202,7 +241,12 @@ class DriverCase(unittest.TestCase):
 
     @property
     def tdir(self):
-        return self.state / "runs" / RUN
+        root = (
+            self.state
+            if self.trial_version == VERSION
+            else self.state / self.trial_version
+        )
+        return root / "runs" / RUN
 
     # -- fixtures for the start path
 
@@ -218,7 +262,9 @@ class DriverCase(unittest.TestCase):
         self.fx.handlers["snapshot:diff"] = diff
 
     def ok_reserve(self, reviewer):
-        self.fx.handlers[f"reserve:{reviewer}"] = proc(0, pair_line(reviewer))
+        self.fx.handlers[f"reserve:{reviewer}"] = proc(
+            0, pair_line(reviewer, version=self.trial_version)
+        )
 
     def ok_launch(self, reviewer):
         def launch(argv):
@@ -228,7 +274,9 @@ class DriverCase(unittest.TestCase):
                 json.dumps(
                     {
                         "status": "running",
-                        "pair_key": pair_line(reviewer)["pair"]["pair_key"],
+                        "pair_key": pair_line(reviewer, version=self.trial_version)[
+                            "pair"
+                        ]["pair_key"],
                     }
                 )
             )
@@ -255,9 +303,13 @@ class DriverCase(unittest.TestCase):
             str(self.config),
             "--root",
             str(self.checkout),
+            "--reconciler-model",
+            PLANNED[self.trial_version],
         ]
         for c in candidates:
             argv += ["--candidate", c]
+        if self.trial_version != VERSION:
+            argv += ["--trial-version", self.trial_version]
         return self.main(*argv, *extra)
 
     def enroll(self, *reviewers):
@@ -297,19 +349,61 @@ class DriverCase(unittest.TestCase):
 
 
 class CandidatesTests(DriverCase):
-    def candidates(self, *extra, mode="pr", repo="owner/name"):
+    def setUp(self):
+        super().setUp()
+        # Every `candidates` starts with it, and ignores the answer.
+        self.fx.handlers["detect"] = proc(0, "")
+
+    def candidates(
+        self,
+        *extra,
+        mode="pr",
+        repo="owner/name",
+        reconciler="claude-opus-5-5",
+        available="yes",
+    ):
         argv = ["candidates", "--mode", mode]
         if repo is not None:
             argv += ["--repo", repo]
-        argv += [
-            "--review-mode",
-            "unattended",
-            "--reconciler-model",
-            "claude-opus-5-5",
-            "--root",
-            str(self.checkout),
-        ]
+        argv += ["--review-mode", "unattended", "--reconciler-model", reconciler]
+        if available is not None:
+            argv += ["--reconciler-available", available]
+        argv += ["--root", str(self.checkout)]
         return self.main(*argv, *extra)
+
+    def test_codex_coordinator_with_available_opus_reconciler(self):
+        # A Codex coordinator that plans an Opus reconciler passes the plan,
+        # never its own model: eligible sees only the planned reconciler.
+        self.fx.handlers.update(
+            {
+                "eligible:codex": proc(0, {"eligible": "yes", "reasons": []}),
+                "gate:codex": proc(0, {"gate": "open", "missing": []}),
+            }
+        )
+        code, out = self.candidates("--reviewer", "codex")
+        self.assertEqual(code, 0)
+        self.assertTrue(out["candidates"][0]["candidate"])
+        el = dict(self.fx.calls)["eligible:codex"]
+        self.assertEqual(el[el.index("--reconciler-model") + 1], "claude-opus-5-5")
+
+    def test_unavailable_reconciler_path_runs_nothing(self):
+        # The Opus path is unavailable, so no reviewer is a candidate and,
+        # past detection, neither eligible nor gate runs: nothing can reach reservation.
+        code, out = self.candidates(
+            "--reviewer", "codex", "--reviewer", "agy", available="no"
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(self.fx.keys(), ["detect"])
+        self.assertEqual(
+            [c["reason"] for c in out["candidates"]],
+            ["planned reconciler claude-opus-5-5 unavailable"] * 2,
+        )
+
+    def test_reconciler_availability_is_required(self):
+        code, out = self.candidates("--reviewer", "codex", available=None)
+        self.assertEqual(code, 2)
+        self.assertIn("--reconciler-available", out["error"])
+        self.assertEqual(self.fx.calls, [])
 
     def test_eligible_then_gate(self):
         self.fx.handlers.update(
@@ -319,7 +413,7 @@ class CandidatesTests(DriverCase):
                 "eligible:agy": proc(1, {"eligible": "no", "reasons": ["no-consent"]}),
             }
         )
-        code, out = self.candidates("--reviewer", "codex=m1", "--reviewer", "agy=m2")
+        code, out = self.candidates("--reviewer", "codex", "--reviewer", "agy")
         self.assertEqual(code, 0)
         by = {c["reviewer"]: c for c in out["candidates"]}
         self.assertTrue(by["codex"]["candidate"])
@@ -332,7 +426,7 @@ class CandidatesTests(DriverCase):
         el = dict(self.fx.calls)["eligible:codex"]
         for flag in ("--own-repo", "--selected"):
             self.assertIn(flag, el)
-        self.assertEqual(el[el.index("--model") + 1], "m1")
+        self.assertNotIn("--model", el)
         self.assertEqual(el[el.index("--mode") + 1], "unattended")
         self.assertEqual(el[el.index("--repo") + 1], "owner/name")
 
@@ -346,13 +440,66 @@ class CandidatesTests(DriverCase):
                 "eligible:agy": proc(2, {"error": "consent.json: malformed JSON"}),
             }
         )
-        code, out = self.candidates("--reviewer", "codex=m1", "--reviewer", "agy=m2")
+        code, out = self.candidates("--reviewer", "codex", "--reviewer", "agy")
         self.assertEqual(code, 1)
         by = {c["reviewer"]: c for c in out["candidates"]}
         self.assertEqual(by["codex"]["reason"], "gate closed: store, frozen")
         self.assertEqual(
             by["agy"]["reason"], "eligible error: consent.json: malformed JSON"
         )
+
+    def test_a_named_cause_replaces_the_missing_records(self):
+        cli = ["cli_verification"]
+        for cause, missing, want in (
+            ("verification_pending", cli, "verification_pending"),
+            ("key_mismatch", ["store", "key_commitment"], "key_mismatch"),
+            ("store", ["store", "frozen"], "store, frozen"),
+            ("cli_verification", cli, "cli_verification"),
+        ):
+            with self.subTest(cause):
+                line = {"gate": "closed", "missing": missing, "cause": cause}
+                self.fx.handlers.update(
+                    {
+                        "eligible:codex": proc(0, {"eligible": "yes", "reasons": []}),
+                        "gate:codex": proc(1, line),
+                    }
+                )
+                code, out = self.candidates("--reviewer", "codex")
+                self.assertEqual(code, 1)
+                by = {c["reviewer"]: c for c in out["candidates"]}
+                self.assertEqual(by["codex"]["reason"], f"gate closed: {want}")
+
+    def test_a_new_cli_version_is_looked_for_even_when_nothing_is_eligible(self):
+        no = proc(1, {"eligible": "no", "reasons": ["no-consent"]})
+        self.fx.handlers.update({"eligible:codex": no, "eligible:agy": no})
+        for reconciler in ("claude-opus-5-5", ASTRA_RECONCILER):
+            with self.subTest(reconciler):
+                self.fx.calls.clear()
+                code, _ = self.candidates(
+                    "--reviewer",
+                    "codex",
+                    "--reviewer",
+                    "agy",
+                    reconciler=reconciler,
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(
+                    self.fx.keys(), ["detect", "eligible:codex", "eligible:agy"]
+                )
+                # Every registered version, whichever this review picked.
+                self.assertEqual(self.fx.calls[0][1][2:], ["detect"])
+
+    def test_a_failed_detection_changes_nothing(self):
+        self.fx.handlers.update(
+            {
+                "detect": proc(driver.TIMED_OUT, "", "timed out"),
+                "eligible:codex": proc(0, {"eligible": "yes", "reasons": []}),
+                "gate:codex": proc(0, {"gate": "open", "missing": []}),
+            }
+        )
+        code, out = self.candidates("--reviewer", "codex")
+        self.assertEqual(code, 0)
+        self.assertTrue(out["candidates"][0]["candidate"])
 
     def test_gate_error(self):
         self.fx.handlers.update(
@@ -361,7 +508,7 @@ class CandidatesTests(DriverCase):
                 "gate:codex": proc(2, {"error": "protocol unreadable"}),
             }
         )
-        code, out = self.candidates("--reviewer", "codex=m1")
+        code, out = self.candidates("--reviewer", "codex")
         self.assertEqual(code, 1)
         self.assertEqual(
             out["candidates"][0]["reason"], "gate error: protocol unreadable"
@@ -370,7 +517,7 @@ class CandidatesTests(DriverCase):
     def test_unselected_reviewer_runs_nothing(self):
         code, out = self.candidates()
         self.assertEqual(code, 1)
-        self.assertEqual(self.fx.calls, [])
+        self.assertEqual(self.fx.keys(), ["detect"])
         self.assertEqual(
             [c["reason"] for c in out["candidates"]], ["not selected", "not selected"]
         )
@@ -383,7 +530,7 @@ class CandidatesTests(DriverCase):
                 "gate:codex": proc(0, {"gate": "open", "missing": []}),
             }
         )
-        code, out = self.candidates("--reviewer", "codex=m1", mode="local", repo=None)
+        code, out = self.candidates("--reviewer", "codex", mode="local", repo=None)
         self.assertEqual(code, 0)
         self.assertEqual(out["repo"], "someone/proj")
         el = dict(self.fx.calls)["eligible:codex"]
@@ -399,29 +546,78 @@ class CandidatesTests(DriverCase):
 
     def test_local_without_github_origin_has_no_candidate(self):
         self.fx.handlers["git"] = proc(0, "https://gitlab.com/a/b.git\n")
-        code, out = self.candidates("--reviewer", "codex=m1", mode="local", repo=None)
+        code, out = self.candidates("--reviewer", "codex", mode="local", repo=None)
         self.assertEqual(code, 1)
         self.assertIsNone(out["repo"])
         self.assertEqual(out["candidates"][0]["reason"], "no GitHub origin")
-        self.assertEqual(self.fx.keys(), ["git"])
+        self.assertEqual(self.fx.keys(), ["git", "detect"])
 
     def test_local_with_no_origin(self):
         self.fx.handlers["git"] = proc(2, "", "error: No such remote 'origin'")
-        code, out = self.candidates("--reviewer", "agy=m2", mode="local", repo=None)
+        code, out = self.candidates("--reviewer", "agy", mode="local", repo=None)
         self.assertEqual(code, 1)
         self.assertEqual(out["candidates"][1]["reason"], "no GitHub origin")
 
     def test_pr_mode_needs_repo(self):
-        code, out = self.candidates("--reviewer", "codex=m1", repo=None)
+        code, out = self.candidates("--reviewer", "codex", repo=None)
         self.assertEqual(code, 2)
         self.assertIn("--repo", out["error"])
 
     def test_bad_reviewer_spec(self):
-        code, out = self.candidates("--reviewer", "codex")
-        self.assertEqual(code, 2)
+        for bad in (("=m",), ("codex", "--reviewer", "codex=m")):
+            code, out = self.candidates("--reviewer", *bad)
+            self.assertEqual(code, 2)
         code, out = self.candidates("--reviewer", "devin=m")
         self.assertEqual(code, 2)
         self.assertIn("devin", out["error"])
+
+    def test_the_model_is_resolved_once_between_eligible_and_gate(self):
+        yes = proc(0, {"eligible": "yes", "reasons": []})
+
+        def gate(argv):
+            self.assertEqual(self.resolve.call_count, 1)
+            return proc(0, {"gate": "open", "missing": []})
+
+        self.fx.handlers.update(
+            {"eligible:codex": yes, "eligible:agy": yes, "gate:codex": gate}
+        )
+        self.resolve.side_effect = {"codex": CODEX_MODEL, "agy": AGY_BY_ID}.get
+        # SKILL.md still names a model; it is not read.
+        code, out = self.candidates("--reviewer", "codex=x", "--reviewer", "agy=y")
+        self.assertEqual(code, 0)
+        by = {c["reviewer"]: c for c in out["candidates"]}
+        self.assertEqual(by["codex"]["model"], CODEX_MODEL)
+        self.assertEqual(
+            by["agy"],
+            {
+                "reviewer": "agy",
+                "candidate": False,
+                "reason": f"model_unavailable: {AGY_PIN_REASON}",
+                "eligible": {"eligible": "yes", "reasons": []},
+                "model": None,
+                "gate": None,
+            },
+        )
+        # Neither call names a codex_home, so the operator's effort is read.
+        self.assertEqual(
+            self.resolve.call_args_list, [mock.call("codex"), mock.call("agy")]
+        )
+        self.assertNotIn("gate:agy", self.fx.keys())
+
+    def test_an_ineligible_reviewer_is_never_resolved(self):
+        no = proc(1, {"eligible": "no", "reasons": ["no-consent"]})
+        self.fx.handlers.update({"eligible:codex": no, "eligible:agy": no})
+        self.candidates("--reviewer", "codex", "--reviewer", "agy")
+        self.resolve.assert_not_called()
+
+    def test_a_resolver_refusal_is_a_reason(self):
+        self.fx.handlers["eligible:codex"] = proc(0, {"eligible": "yes"})
+        self.resolve.side_effect = driver._DISPATCH.Refused("cannot resolve codex")
+        code, out = self.candidates("--reviewer", "codex")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out["candidates"][0]["reason"], "resolve error: cannot resolve codex"
+        )
 
 
 # --- start --------------------------------------------------------------------------
@@ -522,6 +718,44 @@ class StartTests(DriverCase):
         self.assertEqual(out["reviewers"][0]["reason"], "the reviewer diff is empty")
         self.assertNotIn("reserve:codex", self.fx.keys())
 
+    def test_a_reviewer_without_a_usable_model_reserves_nothing(self):
+        dispatch = driver._DISPATCH
+        for result, reason in (
+            (AGY_BY_ID, f"model_unavailable: {AGY_PIN_REASON}"),
+            (dispatch.Unresolvable("no roster"), "model_unavailable: no roster"),
+            (dispatch.Refused("no"), "resolve error: no"),
+        ):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.ok_capture()
+                self.ok_reserve("codex")
+                self.ok_launch("codex")
+                self.resolve.side_effect = [CODEX_MODEL, result]
+                code, out = self.start("codex", "agy")
+                self.assertEqual(code, 0)
+                self.assertEqual(out["reviewers"][0]["status"], "enrolled")
+                self.assertEqual(
+                    out["reviewers"][1],
+                    {
+                        "reviewer": "agy",
+                        "status": "fallback",
+                        "stage": "resolve",
+                        "reason": reason,
+                        "reserved": False,
+                    },
+                )
+                self.assertNotIn("reserve:agy", self.fx.keys())
+
+    def test_reserve_is_given_the_resolved_model(self):
+        self.enroll("codex")
+        res = dict(self.fx.calls)["reserve:codex"]
+        for flag, field in (
+            ("--model-id", "model_id"),
+            ("--model-family", "model_family"),
+            ("--effort", "effort"),
+        ):
+            self.assertEqual(res[res.index(flag) + 1], CODEX_MODEL[field])
+
     def test_every_reserve_exit_code_falls_back_without_launching(self):
         cases = [
             (
@@ -535,6 +769,10 @@ class StartTests(DriverCase):
             ),
             (proc(3, {"outcome": "unreachable", "pair": None}), "reserve unreachable"),
             (proc(4, {"outcome": "contended", "pair": None}), "reserve contended"),
+            (
+                proc(5, {"outcome": "verification_pending", "reason": "agy x: not"}),
+                "reserve verification_pending",
+            ),
             (
                 proc(124, "", "timed out after 300.0s"),
                 "reserve failed: timed out after 300.0s",
@@ -575,20 +813,24 @@ class StartTests(DriverCase):
         self.assertEqual((r["stage"], r["reserved"]), ("reserve", True))
         self.assertNotIn("launch:codex", self.fx.keys())
 
-    def test_every_launch_failure_leaves_the_pair_for_audit(self):
+    def test_a_refused_launch_is_abandoned_and_a_possibly_detached_one_is_not(self):
         cases = [
             (
                 proc(2, {"error": "input does not open with review_prompt.md"}),
                 "launch error: input does not open with review_prompt.md",
+                True,
             ),
-            (proc(1, "", "Killed"), "launch failed: Killed"),
-            (proc(0, {"detached": True}), "launch failed: exit 0"),
+            (proc(1, "", "Killed"), "launch failed: Killed", True),
+            # Exit 0 may have detached, and a timeout may have detached after
+            # the kill: either launcher can still record its children.
+            (proc(0, {"detached": True}), "launch failed: exit 0", None),
             (
                 proc(124, "", "timed out after 120.0s"),
                 "launch failed: timed out after 120.0s",
+                None,
             ),
         ]
-        for response, reason in cases:
+        for response, reason, abandoned in cases:
             with self.subTest(reason=reason):
                 self.setUp()
                 self.ok_capture()
@@ -601,18 +843,96 @@ class StartTests(DriverCase):
                     (r["status"], r["stage"], r["reason"], r["reserved"]),
                     ("fallback", "launch", reason, True),
                 )
-                # Nothing is marked failed: no other child runs.
+                self.assertEqual(r.get("abandoned"), abandoned)
+                pk = pair_line("codex")["pair"]["pair_key"]
+                want = [(pk, "launch", reason)] if abandoned else []
+                self.assertEqual(self.abandoned, want)
+                saved = json.loads((self.tdir / "start.json").read_text())
+                self.assertEqual(saved["reviewers"][0].get("abandoned"), abandoned)
+                # No other child process runs.
                 self.assertEqual(self.fx.keys()[-1], "launch:codex")
 
-    def test_input_failure_after_reserve(self):
+    def test_a_launch_that_wrote_launch_json_is_never_abandoned(self):
+        self.ok_capture()
+        self.ok_reserve("codex")
+
+        def launch(argv):
+            d = Path(argv[argv.index("--run-dir") + 1])
+            d.mkdir(parents=True)
+            (d / "launch.json").write_text("{}")
+            return proc(1, "", "crashed after starting")
+
+        self.fx.handlers["launch:codex"] = launch
+        code, out = self.start("codex")
+        self.assertEqual(code, 1)
+        self.assertNotIn("abandoned", out["reviewers"][0])
+        self.assertEqual(self.abandoned, [])
+
+    def test_a_failed_abandon_is_noted_and_never_fatal(self):
+        def fail(pk, stage, reason):
+            raise RuntimeError("outbox unwritable")
+
+        def failing_env():
+            return dataclasses.replace(self.make_env(), abandon=fail)
+
+        self.ok_capture()
+        self.ok_reserve("codex")
+        self.ok_reserve("agy")
+        self.ok_launch("agy")
+        self.fx.handlers["launch:codex"] = proc(2, {"error": "refused"})
+        with mock.patch.object(trial, "make_env", failing_env):
+            code, out = self.start("codex", "agy")
+        self.assertEqual(code, 0)
+        by = {r["reviewer"]: r for r in out["reviewers"]}
+        self.assertIs(by["codex"]["abandoned"], False)
+        self.assertEqual(
+            by["codex"]["reason"],
+            "launch error: refused; not recorded abandoned: outbox unwritable",
+        )
+        self.assertEqual(by["agy"]["status"], "enrolled")
+
+    def test_a_refused_launch_of_a_pair_that_moved_on_is_not_abandoned(self):
+        # A retried reservation can return a pair an earlier launch already
+        # took past `reserved`; that launch owns its outcome.
+        self.ok_capture()
+        self.fx.handlers["reserve:codex"] = proc(
+            0, pair_line("codex", "existing", repo="launched")
+        )
+        self.fx.handlers["launch:codex"] = proc(2, {"error": "refused"})
+        code, out = self.start("codex")
+        self.assertEqual(code, 1)
+        r = out["reviewers"][0]
+        self.assertIs(r["abandoned"], False)
+        self.assertEqual(
+            r["reason"],
+            "launch error: refused; not recorded abandoned: repo not reserved",
+        )
+        self.assertEqual(self.abandoned, [])
+
+    def test_input_failure_after_reserve_is_abandoned(self):
         self.ok_capture()
         self.ok_reserve("codex")
         self.part.unlink()
         code, out = self.start("codex")
         self.assertEqual(code, 1)
         r = out["reviewers"][0]
-        self.assertEqual((r["stage"], r["reserved"]), ("input", True))
+        self.assertEqual(
+            (r["stage"], r["reserved"], r["abandoned"]), ("input", True, True)
+        )
         self.assertNotIn("launch:codex", self.fx.keys())
+        self.assertEqual([a[1] for a in self.abandoned], ["input"])
+
+    def test_a_fallback_before_reservation_spends_no_slot(self):
+        # A refused reserve and a capture failure both happen before any
+        # slot exists: the reviewer dispatches on its own route, unrecorded.
+        self.ok_capture()
+        self.fx.handlers["reserve:codex"] = proc(3, {"outcome": "unreachable"})
+        code, out = self.start("codex")
+        self.assertEqual(code, 1)
+        r = out["reviewers"][0]
+        self.assertEqual((r["status"], r["reserved"]), ("fallback", False))
+        self.assertNotIn("abandoned", r)
+        self.assertEqual(self.abandoned, [])
 
     def test_a_run_starts_once(self):
         self.enroll("codex")
@@ -628,7 +948,7 @@ class StartTests(DriverCase):
             "start", "--run-id", RUN, "--mode", "local", "--base", "b" * 40,
             "--reviewer-diff", str(self.out), "--input-part", str(self.part),
             "--config", str(self.config), "--root", str(self.checkout),
-            "--candidate", "codex",
+            "--candidate", "codex", "--reconciler-model", OPUS,
         )  # fmt: skip
         self.assertEqual(code, 0, out)
         self.assertEqual(out["reviewers"][0]["status"], "enrolled")
@@ -639,6 +959,7 @@ class StartTests(DriverCase):
         self.assertNotIn("--raw-diff", cap)
         state = json.loads((self.tdir / "start.json").read_text())
         self.assertEqual(state["mode"], "local")
+        self.assertEqual(state["planned_reconciler"], OPUS)
         self.assertEqual(self.out.read_text(), "REVIEWER DIFF\n")
 
     def test_argument_checks(self):
@@ -652,8 +973,23 @@ class StartTests(DriverCase):
             "start", "--run-id", "../x", "--mode", "local", "--base", "b",
             "--reviewer-diff", str(self.out), "--config", str(self.config),
             "--root", str(self.checkout), "--candidate", "codex",
+            "--reconciler-model", OPUS,
         )  # fmt: skip
         self.assertEqual(code, 2)
+        self.assertIn("run", out["error"])
+
+    def test_the_planned_reconciler_is_required(self):
+        argv = (
+            "start", "--run-id", RUN, "--mode", "local", "--base", "b" * 40,
+            "--reviewer-diff", str(self.out), "--config", str(self.config),
+            "--root", str(self.checkout), "--candidate", "codex",
+        )  # fmt: skip
+        for extra in ((), ("--reconciler-model", "")):
+            with self.subTest(extra):
+                code, out = self.main(*argv, *extra)
+                self.assertEqual(code, 2)
+                self.assertIn("--reconciler-model", out["error"])
+        self.assertEqual(self.fx.calls, [])
 
 
 # --- wait-diff ----------------------------------------------------------------------
@@ -849,11 +1185,12 @@ class SubmitCase(DriverCase):
         f.write_text(json.dumps(findings if findings is not None else []))
         return s, f
 
-    def submit(self, sources, findings=None):
+    def submit(self, sources, findings=None, reconciler=("--reconciler-model", OPUS)):
         s, f = self.write_inputs(sources, findings)
         return self.main(
-            "submit", "--run-id", RUN, "--sources", str(s), "--findings", str(f)
-        )
+            "submit", "--run-id", RUN, "--sources", str(s), "--findings", str(f),
+            *reconciler,
+        )  # fmt: skip
 
     def rows(self):
         path = self.home / ".claude" / "co-review" / "trial-repo-access.jsonl"
@@ -1040,6 +1377,78 @@ class SubmitTests(SubmitCase):
         self.assertEqual([r["target"] for r in self.rows()], ["agy"])
         self.assertEqual(len(self.spawned), 1)
 
+    def substituted(self, reconciler):
+        self.enroll("codex")
+        self.ran("codex")
+        sources = [
+            {"label": "Reviewer A", "findings": "mine"},
+            {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
+        ]
+        code, out = self.submit(sources, reconciler=reconciler)
+        self.assertEqual(code, 0, out)
+        # A substituted reconciler never drops the pair: grade still starts.
+        self.assertEqual(out["enrolled"], ["codex"])
+        self.assertEqual(len(self.spawned), 1)
+        state = json.loads((self.tdir / "submit.json").read_text())
+        self.assertEqual(state["reconciler"], out["reconciler"])
+        return out["reconciler"], accounting.reconciler_flags(self.tdir.parent)
+
+    def test_the_planned_reconciler_is_not_flagged(self):
+        rec, flags = self.substituted(("--reconciler-model", OPUS))
+        self.assertEqual(
+            rec,
+            {
+                "planned": OPUS,
+                "actual": OPUS,
+                "substituted": False,
+                "changed": False,
+            },
+        )
+        self.assertEqual(
+            flags,
+            {
+                "reconciler_substituted": [],
+                "reconciler_changed": [],
+                "unreadable_runs": [],
+            },
+        )
+        packet = json.loads((self.tdir / "grade" / "grade.json").read_text())
+        self.assertEqual(packet["reconciler"], {"planned": OPUS, "actual": OPUS})
+
+    def test_a_substituted_reconciler_is_recorded_and_flagged(self):
+        rec, flags = self.substituted(
+            ("--reconciler-model", "gpt-5.5", "--reconciler-reason", "opus failed")
+        )
+        self.assertEqual(
+            rec,
+            {
+                "planned": OPUS,
+                "actual": "gpt-5.5",
+                "substituted": True,
+                "changed": False,
+                "reason": "opus failed",
+            },
+        )
+        self.assertEqual(flags["reconciler_changed"], [])
+        [flag] = flags["reconciler_substituted"]
+        self.assertEqual(
+            (flag["run_id"], flag["planned"], flag["actual"], flag["reason"]),
+            (RUN, OPUS, "gpt-5.5", "opus failed"),
+        )
+        self.assertEqual(flag["pair_keys"]["codex"]["run_id"], RUN)
+
+    def test_an_unknown_reconciler_counts_as_substituted(self):
+        rec, flags = self.substituted(("--reconciler-unknown",))
+        self.assertEqual((rec["actual"], rec["substituted"]), (None, True))
+        self.assertEqual(len(flags["reconciler_substituted"]), 1)
+
+    def test_the_reconciler_that_ran_is_required(self):
+        self.enroll("codex")
+        code, out = self.submit([], reconciler=())
+        self.assertEqual(code, 2)
+        self.assertIn("--reconciler-model", out["error"])
+        self.assertFalse((self.tdir / "submit.json").exists())
+
     def test_diff_flag_replaces_the_reviewer_diff(self):
         self.enroll("codex")
         self.ran("codex")
@@ -1053,7 +1462,7 @@ class SubmitTests(SubmitCase):
         )
         code, out = self.main(
             "submit", "--run-id", RUN, "--sources", str(s), "--findings", str(f),
-            "--diff", str(other),
+            "--diff", str(other), "--reconciler-model", OPUS,
         )  # fmt: skip
         self.assertEqual(code, 0, out)
         packet = json.loads((self.tdir / "grade" / "grade.json").read_text())
@@ -1229,6 +1638,171 @@ class SubmitTests(SubmitCase):
 
 
 # --- appendix -----------------------------------------------------------------------
+
+
+class CohortSubmitCase(SubmitCase):
+    """`submit` and `audit` for a run in a cohort other than the default."""
+
+    def submit_as(self, *reconciler):
+        self.enroll("codex")
+        self.ran("codex")
+        return self.resubmit(*reconciler)
+
+    def resubmit(self, *reconciler):
+        sources = [
+            {"label": "Reviewer A", "findings": "mine"},
+            {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
+        ]
+        code, out = self.submit(sources, reconciler=reconciler)
+        self.assertEqual(code, 0, out)
+        # The change never drops the pair: it keeps its slot and is graded.
+        self.assertEqual(out["enrolled"], ["codex"])
+        self.assertEqual(len(self.spawned), 1)
+        state = json.loads((self.tdir / "submit.json").read_text())
+        self.assertEqual(state["reconciler"], out["reconciler"])
+        return out["reconciler"]
+
+    def forget_the_plan(self):
+        """Rewrite start.json as a run started before it recorded a plan."""
+        path = self.tdir / "start.json"
+        state = json.loads(path.read_text())
+        del state["planned_reconciler"]
+        path.write_text(json.dumps(state))
+
+    def audit(self, *argv):
+        # The store is a live fetch; an empty one leaves only the run flags.
+        def no_pairs(proto):
+            return {r: [] for r in proto["reviewers"]}
+
+        with mock.patch.object(trial, "store_pairs", no_pairs):
+            _, out = self.main("audit", *argv)
+        return out
+
+
+class AstraSubstitutionTests(CohortSubmitCase):
+    """A reconciler change after reservation in the astra cohort (#2078).
+    `submit` finds the run under the astra root, so the change is measured
+    against astra's planned reconciler, not v2's Opus."""
+
+    trial_version = ASTRA
+
+    def test_a_change_to_opus_is_recorded_and_flagged(self):
+        rec = self.submit_as(
+            "--reconciler-model", OPUS, "--reconciler-reason", "astra unavailable"
+        )
+        self.assertEqual(
+            rec,
+            {
+                "planned": ASTRA_RECONCILER,
+                "actual": OPUS,
+                "substituted": True,
+                "changed": False,
+                "reason": "astra unavailable",
+            },
+        )
+        [flag] = self.audit("--trial-version", ASTRA)["reconciler_substituted"]
+        self.assertEqual(
+            (flag["run_id"], flag["planned"], flag["actual"], flag["reason"]),
+            (RUN, ASTRA_RECONCILER, OPUS, "astra unavailable"),
+        )
+        self.assertEqual(flag["pair_keys"]["codex"]["trial_version"], ASTRA)
+        # v2's audit reads its own root and never sees an astra run.
+        self.assertEqual(self.audit()["reconciler_substituted"], [])
+
+    def test_the_planned_astra_reconciler_is_not_flagged(self):
+        rec = self.submit_as("--reconciler-model", ASTRA_RECONCILER)
+        self.assertEqual(
+            rec,
+            {
+                "planned": ASTRA_RECONCILER,
+                "actual": ASTRA_RECONCILER,
+                "substituted": False,
+                "changed": False,
+            },
+        )
+        out = self.audit("--trial-version", ASTRA)
+        self.assertEqual(
+            (out["reconciler_substituted"], out["unreadable_runs"]), ([], [])
+        )
+
+    def test_a_run_started_before_the_plan_was_recorded(self):
+        # The plan is then the version's exact model.
+        self.enroll("codex")
+        self.ran("codex")
+        self.forget_the_plan()
+        rec = self.resubmit("--reconciler-model", ASTRA_RECONCILER)
+        self.assertEqual(
+            (rec["planned"], rec["substituted"], rec["changed"]),
+            (ASTRA_RECONCILER, False, False),
+        )
+
+
+class VendorReconcilerTests(CohortSubmitCase):
+    """A cohort whose rule is `reconciler_vendor`: another model of the vendor
+    is a change, not a substitution."""
+
+    trial_version = VENDOR
+
+    def setUp(self):
+        super().setUp()
+        protocols = self.tmp / "protocols"
+        protocols.mkdir()
+        shipped = trial.DEFAULT_PROTOCOL
+        data = json.loads(shipped.read_text())
+        (protocols / shipped.name).write_text(json.dumps(data))
+        data["trial_version"] = VENDOR
+        del data["eligibility"]["reconciler_model"]
+        data["eligibility"]["reconciler_vendor"] = "^claude-"
+        (protocols / "vendor.json").write_text(json.dumps(data))
+        for name, value in (
+            ("DEFAULT_PROTOCOL", protocols / shipped.name),
+            ("PROTOCOL_DIR", protocols),
+        ):
+            patch = mock.patch.object(trial, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_another_model_of_the_vendor_is_changed(self):
+        rec = self.submit_as("--reconciler-model", "claude-opus-5-6")
+        self.assertEqual(
+            rec,
+            {
+                "planned": OPUS,
+                "actual": "claude-opus-5-6",
+                "substituted": False,
+                "changed": True,
+            },
+        )
+        out = self.audit("--trial-version", VENDOR)
+        [flag] = out["reconciler_changed"]
+        self.assertEqual(
+            (flag["run_id"], flag["planned"], flag["actual"]),
+            (RUN, OPUS, "claude-opus-5-6"),
+        )
+        self.assertEqual(flag["pair_keys"]["codex"]["trial_version"], VENDOR)
+        self.assertEqual(out["reconciler_substituted"], [])
+        self.assertIs(out["clean"], True)
+
+    def test_another_vendor_or_an_unknown_model_is_substituted(self):
+        self.enroll("codex")
+        self.ran("codex")
+        env = trial.make_env()
+        env.proto["eligibility"] = {"reconciler_vendor": "^claude-"}
+        state = {"planned_reconciler": OPUS}
+        for actual in (ASTRA_RECONCILER, None):
+            with self.subTest(actual):
+                rec = driver.reconciler_record(env, state, actual, None)
+                self.assertEqual((rec["substituted"], rec["changed"]), (True, False))
+
+    def test_a_run_started_before_the_plan_was_recorded(self):
+        # No plan and no exact model: nothing to have changed from.
+        self.enroll("codex")
+        self.ran("codex")
+        self.forget_the_plan()
+        rec = self.resubmit("--reconciler-model", "claude-opus-5-6")
+        self.assertEqual(
+            (rec["planned"], rec["substituted"], rec["changed"]), (None, False, False)
+        )
 
 
 class AppendixTests(SubmitCase):
@@ -1425,6 +1999,27 @@ class SpawnGradeTests(unittest.TestCase):
                 time.sleep(0.05)
             self.assertEqual((grade_dir / "grade.exit").read_text().strip(), "2")
             self.assertEqual(driver._grade_failure(grade_dir), "grade.json: not found")
+
+    def test_wrapper_passes_the_version_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake = tmp_path / "fake-trial.py"
+            fake.write_text(
+                "import json, sys\n"
+                "assert sys.argv[1:3] == ['grade', '--run-dir'], sys.argv\n"
+                "assert sys.argv[4:] == ['--trial-version', 'v x'], sys.argv\n"
+                "print(json.dumps({}))\n"
+            )
+            grade_dir = tmp_path / "grade dir"
+            grade_dir.mkdir()
+            driver.spawn_grade_process(
+                sys.executable, fake, grade_dir, "--trial-version", "v x"
+            )
+            deadline = time.monotonic() + 20
+            while not (grade_dir / "grade.exit").exists():
+                self.assertLess(time.monotonic(), deadline, "wrapper never exited")
+                time.sleep(0.05)
+            self.assertEqual((grade_dir / "grade.exit").read_text().strip(), "0")
 
 
 class CliTests(unittest.TestCase):

@@ -9,19 +9,23 @@ one run, and `build` turns the saved decisions into the three files.
 Usage:
   co-review-record-inputs.py mint
   co-review-record-inputs.py init --run-id <id> --repo <owner/name> \
-      --head-sha <sha> --reconciler-model <m> \
+      --head-sha <sha> --coordinator-model <m> \
       (--pr <n> --metadata <gh-pr-view.json> | --local --base-sha <sha> --diff-lines <n>) \
-      [--post] [--non-interactive] [--invoked-at <epoch>]
+      [--post | --github-actions] [--non-interactive] [--invoked-at <epoch>]
   co-review-record-inputs.py reviewer --run-id <id> --name <reviewer> \
       [--disposition ran|skipped|timed-out|failed] [--reason <r>] [--model <m>] \
       [--command <tail>] [--duration-s <s> | --stamps <file>] [--route <r>] \
-      [--requested-model <m>] [--ready-at <epoch>] \
+      [--requested-model <m>] [--dispatch-model <id>] [--dispatch-options <json>] \
+      [--ready-at <epoch>] \
       [--ready-disposition ran|failed|timed-out] [--replace]
   co-review-record-inputs.py label --run-id <id> --label "Reviewer A" \
       (--reviewer <name> | --human) [--context diff|repo|null]
   co-review-record-inputs.py findings --run-id <id> --findings <reconciler.json> [--replace]
   co-review-record-inputs.py timing --run-id <id> [--prereqs-ready-at <epoch>] \
       [--reconciled-at <epoch>] [--replace]
+  co-review-record-inputs.py reconciler-plan --run-id <id> --model <m> \
+      (--available | --unavailable) [--replace]
+  co-review-record-inputs.py reconciler --run-id <id> (--model <m> | --unknown) [--replace]
   co-review-record-inputs.py build --run-id <id> --head-sha <sha>
   co-review-record-inputs.py handoff --run-id <id> --repo <owner/name> --pr <n> --head-sha <sha>
   co-review-record-inputs.py finish --run-id <id> --head-sha <sha> [--pr <n>]
@@ -38,6 +42,17 @@ the plugin's own manifest. --head-sha must equal the metadata's headRefOid, and
 files never describe a head the run did not review. Nothing is filled in by
 guessing: a reviewer's model, reason and timing are what the caller passes, and
 an unmeasured duration is null.
+
+Two models, kept apart. `coordinator_model` is pinned by `init`: the model of
+the session running the review. `reconciler_model` is the model that produced
+the verdicts, saved by `reconciler` once the reconciler has returned, and
+`build` refuses a run without that decision. The two differ when the
+coordinator hands reconciliation to a child on another model. The plan saved
+by `reconciler-plan` (the reconciler the coordinator intends to run, and
+whether its path is available) never fills `reconciler_model`: a reconciler
+that fell back to another model is recorded as the model that ran, and an
+unreported one as `--unknown` (null), never as the planned or requested model.
+The plan stays out of the run record.
 
 Blinding. The reconciler sees only neutral labels. The label -> identity
 mapping is saved apart from the reconciler's array, and `findings` refuses an
@@ -248,6 +263,12 @@ def plugin_version(root: Path) -> str:
 # --- subcommands -----------------------------------------------------------
 
 
+def model_name(value: Any, flag: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise InputError(f"{flag} must be a non-empty model name")
+    return value.strip()
+
+
 def cmd_mint(args: argparse.Namespace) -> str:
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
     return f"{now}-{secrets.token_hex(2)}"
@@ -255,6 +276,9 @@ def cmd_mint(args: argparse.Namespace) -> str:
 
 def pinned_identity(args: argparse.Namespace) -> dict:
     base_branch = None
+    if args.github_actions and (args.local or args.post):
+        raise InputError("--github-actions conflicts with --local and --post")
+    actions = {}
     ts = run_id_ts(args.run_id)
     head = full_sha(args.head_sha, "--head-sha")
     if args.local:
@@ -287,6 +311,11 @@ def pinned_identity(args: argparse.Namespace) -> dict:
         if "number" in meta and meta["number"] != args.pr:
             raise InputError(f"--metadata is PR {meta['number']!r}, not --pr {args.pr}")
         base = full_sha(meta.get("baseRefOid"), "--metadata baseRefOid")
+        if args.github_actions:
+            branch = meta.get("headRefName")
+            if not isinstance(branch, str) or not branch.strip():
+                raise InputError("--github-actions requires headRefName")
+            actions = {"github_actions": True, "head_branch": branch}
         base_branch = meta.get("baseRefName")
         if not isinstance(base_branch, str) or not base_branch.strip():
             raise InputError("--metadata needs baseRefName")
@@ -305,13 +334,14 @@ def pinned_identity(args: argparse.Namespace) -> dict:
         "base_branch": base_branch,
         "head_sha": head,
         "mode": {
+            **actions,
             "local": bool(args.local),
             "post": bool(args.post),
             "non_interactive": bool(args.non_interactive),
         },
         "diff_lines": diff_lines,
         "co_review_version": plugin_version(Path(args.plugin_root)),
-        "reconciler_model": args.reconciler_model,
+        "coordinator_model": model_name(args.coordinator_model, "--coordinator-model"),
     }
 
 
@@ -365,6 +395,7 @@ def reviewer_updates(args: argparse.Namespace) -> dict:
         "command",
         "route",
         "requested_model",
+        "dispatch_model",
         "failure_class",
         "ready_at",
         "ready_disposition",
@@ -372,6 +403,8 @@ def reviewer_updates(args: argparse.Namespace) -> dict:
         value = getattr(args, flag)
         if value is not None:
             updates[flag] = value
+    if args.dispatch_options is not None:
+        updates["dispatch_options"] = json.loads(args.dispatch_options)
     if args.stamps is not None:
         updates["duration_s"] = stamps_duration(args.stamps)
     elif args.duration_s is not None:
@@ -380,6 +413,20 @@ def reviewer_updates(args: argparse.Namespace) -> dict:
 
 
 def check_reviewer(entry: dict, name: str) -> None:
+    if "dispatch_model" in entry or "dispatch_options" in entry:
+        model = entry.get("dispatch_model")
+        if not isinstance(model, str) or not model.strip():
+            raise InputError(
+                f"reviewer {name}: dispatch_model must be a non-empty string"
+            )
+        options = entry.get("dispatch_options", {})
+        if not isinstance(options, dict) or any(
+            not key.strip() or not isinstance(value, (str, bool))
+            for key, value in options.items()
+        ):
+            raise InputError(
+                f"reviewer {name}: dispatch_options must map names to strings or booleans"
+            )
     disposition = entry.get("disposition")
     if disposition not in DISPOSITIONS:
         raise InputError(f"reviewer {name}: needs a terminal --disposition")
@@ -415,6 +462,12 @@ def cmd_reviewer(args: argparse.Namespace) -> str:
         entry = next((r for r in meta["reviewers"] if r["name"] == name), None)
         fresh = entry is None
         candidate = copy.deepcopy(entry) if entry else {"name": name}
+        if (
+            args.replace
+            and args.dispatch_model is not None
+            and args.dispatch_model != candidate.get("dispatch_model")
+        ):
+            candidate.pop("dispatch_options", None)
         # A killed reviewer's stamp file can gain its closing stamp after a
         # first record saved duration_s as null (recording.md), so the
         # measurement may fill that null.
@@ -524,6 +577,11 @@ def validate_completed_review(
     sdir: Path, run_id: str, head: str, ran: list[str]
 ) -> dict:
     run, findings, mapping = validated_inputs(sdir, run_id, head)
+    require_reconciliation(findings, mapping, ran)
+    return run
+
+
+def require_reconciliation(findings: list, mapping: dict, ran: list[str]) -> None:
     _verdicts.validate_verdicts(findings, mapping)
     labeled = {
         reviewer_name(identity["name"])
@@ -533,7 +591,6 @@ def validate_completed_review(
     missing = sorted(set(ran) - labeled)
     if missing:
         raise InputError(f"missing blind labels for: {', '.join(missing)}")
-    return run
 
 
 def cmd_handoff(args: argparse.Namespace) -> str:
@@ -548,9 +605,12 @@ def cmd_handoff(args: argparse.Namespace) -> str:
         if result["state"] != "success":
             raise InputError(result["description"])
         run = validate_completed_review(sdir, args.run_id, head, result["ran"])
-        _carry.stamp_mod.require_pr_base_branch(
-            run["repo"], run["pr"], pinned_base_branch(run)
-        )
+        if run["mode"].get("github_actions"):
+            require_run_pr_target(run, head)
+        else:
+            _carry.stamp_mod.require_pr_base_branch(
+                run["repo"], run["pr"], pinned_base_branch(run)
+            )
         return json.dumps(result)
 
 
@@ -567,6 +627,9 @@ def status_from_run(base: Path, run_id: str, repo: str, head: str) -> Iterator[d
         result = completion(meta)
         if result["state"] == "success":
             run = validate_completed_review(sdir, run_id, head, result["ran"])
+        else:
+            run = meta
+        if result["state"] == "success" or run["mode"].get("github_actions"):
             try:
                 require_run_pr_target(run, head)
             except _carry.stamp_mod.StampError as exc:
@@ -662,6 +725,47 @@ def cmd_timing(args: argparse.Namespace) -> str:
         return "INPUTS: timing unchanged"
 
 
+def cmd_reconciler_plan(args: argparse.Namespace) -> str:
+    plan = {
+        "model": model_name(args.model, "--model"),
+        "available": bool(args.available),
+    }
+    with locked(args.dir, args.run_id) as sdir:
+        meta = load_meta(sdir, args.run_id)
+        saved = meta.get("reconciler_plan")
+        if saved is not None and saved != plan and not args.replace:
+            raise InputError(
+                f"reconciler plan is already saved as {saved!r}, not {plan!r}; "
+                "pass --replace to change a saved decision"
+            )
+        verb = "unchanged" if saved == plan else "saved"
+        if saved != plan:
+            meta["reconciler_plan"] = plan
+            write_json(sdir / "meta.json", meta)
+    available = "yes" if plan["available"] else "no"
+    return (
+        f"INPUTS: reconciler plan {verb}; candidates takes "
+        f"--reconciler-model {plan['model']} --reconciler-available {available}"
+    )
+
+
+def cmd_reconciler(args: argparse.Namespace) -> str:
+    model = None if args.unknown else model_name(args.model, "--model")
+    with locked(args.dir, args.run_id) as sdir:
+        meta = load_meta(sdir, args.run_id)
+        changed = merge(meta, {"reconciler_model": model}, "reconciler", args.replace)
+        if changed:
+            write_json(sdir / "meta.json", meta)
+        plan = (meta.get("reconciler_plan") or {}).get("model")
+    shown = model if model is not None else "unknown (null)"
+    note = (
+        f"; planned {plan}, recorded as the model that ran"
+        if plan is not None and plan != model
+        else ""
+    )
+    return f"INPUTS: reconciler {shown} {'saved' if changed else 'unchanged'}{note}"
+
+
 def assemble(meta: dict, mapping: dict, findings: list) -> dict:
     """The recorder's run object, after checking the decisions are complete."""
     problems: list[str] = []
@@ -682,12 +786,17 @@ def assemble(meta: dict, mapping: dict, findings: list) -> dict:
             problems.append(
                 f"{label} stands for {ident['name']}, which has no `ran` reviewer entry"
             )
+    if "reconciler_model" not in meta:
+        problems.append(
+            "no reconciler model saved; run `reconciler` with the model that "
+            "produced the verdicts, or --unknown"
+        )
     if problems:
         raise InputError("incomplete: " + "; ".join(problems))
     run = {
         k: v
         for k, v in meta.items()
-        if k not in ("reviewers", "timing", "reviewer_plan")
+        if k not in ("reviewers", "timing", "reviewer_plan", "reconciler_plan")
     }
     run["reviewers"] = [{"duration_s": None, **r} for r in meta["reviewers"]]
     run.update(meta["timing"])
@@ -768,6 +877,10 @@ def finish_evidence(
     final = _carry.evidence_mod.validate_findings(
         _carry.evidence_mod.read_build_input(final_path), final=True
     )
+    if run["mode"].get("github_actions") and any(
+        f["disposition"] in ("fixed", "posted") for f in final
+    ):
+        raise InputError("GitHub Actions reviews cannot fix or post findings")
     if [f["verdict"] for f in final] != [f["verdict"] for f in findings]:
         raise InputError(
             "final findings must cover every saved grade in reconciler order"
@@ -807,6 +920,16 @@ def pinned_base_branch(run: dict) -> str:
 
 
 def require_run_pr_target(run: dict, head: str) -> None:
+    if run["mode"].get("github_actions"):
+        _carry.stamp_mod.require_actions_target(
+            run["repo"],
+            run["pr"],
+            head,
+            pinned_base_branch(run),
+            run["mode"]["head_branch"],
+            run["base_sha"],
+        )
+        return
     _carry.stamp_mod.require_pr_head(
         run["repo"], run["pr"], head, expected_base_branch=pinned_base_branch(run)
     )
@@ -840,6 +963,14 @@ def cmd_finish(args: argparse.Namespace) -> str | None:
         run, findings, mapping = validated_inputs(sdir, args.run_id, head)
         if run["pr"] != args.pr:
             raise InputError(f"mismatched PR: run records {run['pr']}, got {args.pr}")
+        if run["mode"].get("github_actions"):
+            if args.fix_head:
+                raise InputError("GitHub Actions reviews cannot carry fixes")
+            if not args.record_only:
+                result = completion(load_meta(sdir, args.run_id))
+                if result["state"] != "success":
+                    raise InputError(result["description"])
+                require_reconciliation(findings, mapping, result["ran"])
         evidence = None
         if not args.record_only:
             if run["mode"]["local"] or run["mode"]["post"]:
@@ -891,13 +1022,16 @@ def parser() -> argparse.ArgumentParser:
     p = add("init", "pin the run's identity from step 3's metadata")
     p.add_argument("--repo", required=True)
     p.add_argument("--head-sha", required=True)
-    p.add_argument("--reconciler-model", required=True)
+    p.add_argument(
+        "--coordinator-model", required=True, help="the model running this review"
+    )
     p.add_argument("--pr", type=int)
     p.add_argument("--metadata", help="step 3's saved `gh pr view` JSON")
     p.add_argument("--local", action="store_true")
     p.add_argument("--base-sha")
     p.add_argument("--diff-lines", type=int)
     p.add_argument("--post", action="store_true")
+    p.add_argument("--github-actions", action="store_true")
     p.add_argument("--non-interactive", action="store_true")
     p.add_argument("--invoked-at", type=epoch)
     p.add_argument("--plugin-root", default=str(PLUGIN_ROOT), help=argparse.SUPPRESS)
@@ -923,6 +1057,8 @@ def parser() -> argparse.ArgumentParser:
     timing.add_argument("--stamps", help="the reviewer's <INPUT>.<run_id>.time file")
     p.add_argument("--route")
     p.add_argument("--requested-model")
+    p.add_argument("--dispatch-model", help="model ID sent to the launcher")
+    p.add_argument("--dispatch-options", help="launcher options as a JSON object")
     p.add_argument("--ready-at", type=epoch)
     p.add_argument("--ready-disposition", choices=("ran", "failed", "timed-out"))
     p.add_argument("--replace", action="store_true")
@@ -941,6 +1077,19 @@ def parser() -> argparse.ArgumentParser:
     p = add("timing", "save run-level readiness and timing stamps")
     for field in TIMING_FIELDS:
         p.add_argument(f"--{field.replace('_', '-')}", type=epoch)
+    p.add_argument("--replace", action="store_true")
+
+    p = add("reconciler-plan", "fix the planned reconciler and its availability")
+    p.add_argument("--model", required=True, help="the model planned to reconcile")
+    path = p.add_mutually_exclusive_group(required=True)
+    path.add_argument("--available", action="store_true")
+    path.add_argument("--unavailable", action="store_true")
+    p.add_argument("--replace", action="store_true")
+
+    p = add("reconciler", "save the model that produced the verdicts")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--model", help="from the reconciler's execution metadata")
+    which.add_argument("--unknown", action="store_true")
     p.add_argument("--replace", action="store_true")
 
     p = add("build", "check the saved decisions and write the recorder's inputs")
@@ -968,6 +1117,8 @@ COMMANDS = {
     "label": cmd_label,
     "findings": cmd_findings,
     "timing": cmd_timing,
+    "reconciler-plan": cmd_reconciler_plan,
+    "reconciler": cmd_reconciler,
     "build": cmd_build,
     "finish": cmd_finish,
 }

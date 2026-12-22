@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Read or build the co-review evidence record for one pull request head.
 
-The record is what the merge lander demotes on: unresolved findings, open
-verification items, consult-decided calls with their confidence and kind, and
-the next-round recommendation. co-review writes it into its stamp comment with
+The record is what the merge lander demotes on: unresolved blocking findings,
+open verification items, consult-decided calls with their confidence and kind,
+and the next-round recommendation. co-review writes it into its stamp comment with
 `co-review-stamp.py --evidence`; this script reads it back. The format, and the
 listing that finds the stamp, live in co-review-stamp.py, which this script
 loads, so the writer and the reader cannot drift apart.
@@ -28,6 +28,11 @@ Roll up a review without reading or writing its stamp:
 Stdin holds an array of objects with decoration and disposition. Stage 9
 counts unresolved findings after planned fixes. Stage 11 counts only the
 final comments. The JSON result includes a proposed event when using --post.
+
+Write the review a --post run submits, with `review-payload --help`. The event
+is the stage-11 roll-up of the posted findings: REQUEST_CHANGES when one is
+blocking, APPROVE otherwise. A COMMENT review tells the author nothing about
+whether the change can merge, so it is refused unless the user asked for one.
 
 Build a stamp record offline with `build --help`.
 """
@@ -79,12 +84,30 @@ def validate_findings(data: object, *, final: bool = False) -> list[dict[str, st
 
 
 def unresolved_findings(findings: list[dict[str, str]]) -> list[dict[str, str]]:
-    # A declined actionable finding still holds the stamp even when it
-    # was dropped from the overview or will never become a PR comment.
+    # Only a `blocking` finding can hold the lander: `non-blocking` and
+    # `if-minor` are optional by definition, so leaving one unfixed is a
+    # follow-up, not a hold. A declined blocking finding still holds
+    # even when it was dropped from the overview or will never become a PR
+    # comment.
     return [
         finding
         for finding in findings
         if finding["verdict"] in ACTIONABLE_VERDICTS
+        and finding["decoration"] == "blocking"
+        and finding["disposition"] != "fixed"
+    ]
+
+
+def optional_findings(findings: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Actionable `non-blocking` or `if-minor` findings left unfixed.
+
+    These never hold the lander; they are follow-up work.
+    """
+    return [
+        finding
+        for finding in findings
+        if finding["verdict"] in ACTIONABLE_VERDICTS
+        and finding["decoration"] != "blocking"
         and finding["disposition"] != "fixed"
     ]
 
@@ -115,8 +138,97 @@ def roll_up(argv: list[str]) -> int:
     verdict = rolled_verdict(findings, included)
     result = {"verdict": verdict}
     if args.post:
-        result["event"] = "REQUEST_CHANGES" if verdict == "blocking" else "APPROVE"
+        result["event"] = post_event(verdict)
     print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+def post_event(verdict: str) -> str:
+    """The review event for a rolled-up verdict; never COMMENT."""
+    return "REQUEST_CHANGES" if verdict == "blocking" else "APPROVE"
+
+
+def validate_comments(data: object) -> list[dict]:
+    if not isinstance(data, list):
+        raise ValueError("comments: expected an array")
+    for index, comment in enumerate(data, start=1):
+        if not (
+            isinstance(comment, dict)
+            and isinstance(comment.get("path"), str)
+            and isinstance(comment.get("line"), int)
+            and not isinstance(comment.get("line"), bool)
+            and comment["line"] >= 1
+            and isinstance(comment.get("body"), str)
+            and comment["body"].strip()
+        ):
+            raise ValueError(
+                f"comment {index}: expected path, positive integer line and non-empty body"
+            )
+    return data
+
+
+def review_payload(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="co-review-evidence.py review-payload",
+        description=(
+            "Write the review JSON a --post run submits. The event is the "
+            "stage-11 roll-up of the posted findings unless --event overrides it."
+        ),
+    )
+    parser.add_argument(
+        "--findings",
+        type=Path,
+        required=True,
+        help="JSON array of findings with decoration and disposition",
+    )
+    parser.add_argument("--body", type=Path, required=True, help="review body file")
+    parser.add_argument(
+        "--comments",
+        type=Path,
+        required=True,
+        help="anchored inline comments: JSON array of {path, line, body}",
+    )
+    parser.add_argument("--commit", required=True, help=stamp.FULL_SHA_HELP)
+    parser.add_argument(
+        "--event",
+        choices=("APPROVE", "REQUEST_CHANGES", "COMMENT"),
+        help="the user's flip of the rolled-up event",
+    )
+    parser.add_argument(
+        "--comment-requested-by-user",
+        action="store_true",
+        help="the user asked for a COMMENT review by name; required with --event COMMENT",
+    )
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if not stamp.SHA_RE.fullmatch(args.commit):
+        parser.error("--commit must be a full 40-character lowercase hex sha")
+    if args.event == "COMMENT" and not args.comment_requested_by_user:
+        parser.error(
+            "refusing a COMMENT review: it gives the author no signal on whether "
+            "the change can merge. Post APPROVE or REQUEST_CHANGES; pass "
+            "--comment-requested-by-user only when the user asked for COMMENT by name"
+        )
+    if args.comment_requested_by_user and args.event != "COMMENT":
+        parser.error("--comment-requested-by-user applies only with --event COMMENT")
+
+    try:
+        findings = validate_findings(read_build_input(args.findings))
+        comments = validate_comments(read_build_input(args.comments))
+        body = args.body.read_text(encoding="utf-8")
+        if not body.strip():
+            raise ValueError(f"{args.body}: review body is empty")
+        rolled = post_event(rolled_verdict(findings, ("posted",)))
+        payload = {
+            "commit_id": args.commit,
+            "event": args.event or rolled,
+            "body": body,
+            "comments": comments,
+        }
+        args.out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(json.dumps({"event": payload["event"], "rolled_up": rolled}, sort_keys=True))
     return 0
 
 
@@ -240,6 +352,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return roll_up(argv[1:])
     if argv[:1] == ["build"]:
         return build(argv[1:])
+    if argv[:1] == ["review-payload"]:
+        return review_payload(argv[1:])
     p = argparse.ArgumentParser(
         description=__doc__.splitlines()[0], epilog=stamp.EVIDENCE_ENUM_HELP
     )

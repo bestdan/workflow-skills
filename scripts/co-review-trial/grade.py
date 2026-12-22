@@ -39,7 +39,9 @@ review and blinded grading"; the issue is #1761.
    With a run_dir, a run that did not grade leaves the last
    STDERR_TAIL_BYTES of its grader's stderr in
    `<run_dir>/grader-<dispatch_index>.stderr`, named by its row's
-   `stderr_tail`; the rows file never holds stderr text.
+   `stderr_tail`, and the first REPLY_BYTES of the grader's reply
+   (grader_reply()) in `grader-<dispatch_index>.reply`, named by `reply`;
+   the rows file never holds either text.
 8. The appendix (when run_dir is given): each reviewer's swap `high`
    verdicts naming its label are matched against the live report
    (`live-findings.json`) plus the base run's verdicts naming that label;
@@ -102,6 +104,7 @@ WAIT_MARGIN_S = 60.0
 POLL_S = 0.05
 REASON_MAX = 200
 STDERR_TAIL_BYTES = 8192
+REPLY_BYTES = 65536
 CANCEL_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 RECONCILER = Path("agents") / "co-review-reconciler.md"
 INSTRUCTION_SECTIONS = ("## What you return", "## How to judge")
@@ -110,9 +113,13 @@ WORKDIR_LINE = (
     "This grader has no command tool. Use static, hypothesis, or contradicted "
     "evidence only. Reproduced evidence is invalid in trial grades."
 )
+OUTPUT_LINE = "Return that JSON array as the `verdicts` field of the structured output."
 TRIAL_EVIDENCE = ("static", "hypothesis", "contradicted")
 SNAPSHOT = Path(__file__).resolve().parents[1] / "co-review-snapshot.py"
+CLASSIFY = Path(__file__).resolve().parents[1] / "coreview_classify.py"
 MATCHER_PROMPT = Path(__file__).resolve().parent / "matcher-prompt.md"
+VERSION_RE = re.compile(r"\d+(?:\.\d+)+\S*")
+VERSION_TIMEOUT_S = 15
 LIVE_FINDINGS = "live-findings.json"
 MATCHER_LOG = "matcher.jsonl"
 APPENDIX = "appendix.json"
@@ -132,6 +139,42 @@ MATCHER_SCHEMA = {
         }
     },
     "required": ["pairs"],
+    "additionalProperties": False,
+}
+_STRING = {"type": "string"}
+# The grader's answer, enforced the same way. Only the shape: which verdicts,
+# labels and evidence count, and their citations, is validate_verdicts()'s.
+GRADER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdicts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "file": {"type": ["string", "null"]},
+                    "line": {"type": ["integer", "null"]},
+                    "issue": _STRING,
+                    "sources": {"type": "array", "items": _STRING},
+                    "verdict": _STRING,
+                    "evidence": _STRING,
+                    "recommended_fix": _STRING,
+                    "rationale": _STRING,
+                },
+                "required": [
+                    "file",
+                    "line",
+                    "issue",
+                    "sources",
+                    "verdict",
+                    "evidence",
+                    "recommended_fix",
+                    "rationale",
+                ],
+            },
+        }
+    },
+    "required": ["verdicts"],
     "additionalProperties": False,
 }
 
@@ -160,6 +203,9 @@ class GradeInput:
     diff: str
     sources: List[Dict[str, str]]
     enrolled: List[Enrolled]
+    # The model that produced the live verdicts, None when unknown. It goes on
+    # the rows and in the manifest, never into a packet.
+    reconciler_model: Optional[str] = None
 
 
 def _text(obj: Dict[str, Any], key: str, where: str) -> str:
@@ -186,6 +232,16 @@ def parse_input(
     capture = _text(data, "capture", "grade.json")
     if not capture_re.match(capture):
         raise GradeError("grade.json: capture must be a capture id")
+    # Absent from a grade.json written before `submit` recorded it.
+    reconciler = data.get("reconciler", {})
+    if not isinstance(reconciler, dict) or not all(
+        reconciler.get(k) is None or _model_name(reconciler[k])
+        for k in ("planned", "actual")
+    ):
+        raise GradeError(
+            "grade.json: reconciler must be an object whose planned and actual"
+            " are each a model name or null"
+        )
     live = data.get("live")
     if not isinstance(live, dict):
         raise GradeError("grade.json: live must be an object")
@@ -260,6 +316,7 @@ def parse_input(
         diff=diff,
         sources=sources,
         enrolled=enrolled,
+        reconciler_model=reconciler.get("actual"),
     )
 
 
@@ -286,6 +343,15 @@ def arm_section(raw: Any) -> str:
     if isinstance(raw, str):
         return raw
     return bytes(raw).decode("utf-8", "replace")
+
+
+def comparable(findings: str) -> str:
+    """`findings` without its trailing newlines and one terminal
+    REVIEW_COMPLETE line. Only for comparing the live text with `diff.out`: an
+    agent copies the live text by hand and slips there. Packets never use it."""
+    text = findings.rstrip("\n")
+    body, _, last = text.rpartition("\n")
+    return body.rstrip("\n") if _classify().VERDICT_RE.match(last) else text
 
 
 def _fence(text: str) -> str:
@@ -374,7 +440,8 @@ def assemble_packets(
 
 def grader_instructions(plugin_root: Path) -> str:
     """The reconciler body's "What you return" and "How to judge" sections,
-    read at run time from the installed plugin, plus the working-dir line."""
+    read at run time from the installed plugin, plus the working-dir and
+    output lines."""
     path = plugin_root / RECONCILER
     try:
         text = path.read_text(encoding="utf-8")
@@ -392,14 +459,15 @@ def grader_instructions(plugin_root: Path) -> str:
             len(lines),
         )
         out.append("\n".join(lines[start:end]).strip())
-    out.append(WORKDIR_LINE)
+    out += [WORKDIR_LINE, OUTPUT_LINE]
     return "\n\n".join(out) + "\n"
 
 
 def default_grader_command(model: str, instructions: str, export_path: Path) -> Any:
     """Headless Claude, read-only and confined to the grader export.
     `--restricted` drops Bash and confines the file tools to the working
-    directory; the packet arrives on stdin."""
+    directory; the packet arrives on stdin, and the answer is held to
+    GRADER_SCHEMA."""
     from_launcher = _launcher()
     return from_launcher.ChildSpec(
         argv=[
@@ -414,6 +482,8 @@ def default_grader_command(model: str, instructions: str, export_path: Path) -> 
             "--no-session-persistence",
             "--output-format",
             "json",
+            "--json-schema",
+            json.dumps(GRADER_SCHEMA, separators=(",", ":")),
             "--append-system-prompt",
             instructions,
         ],
@@ -429,28 +499,85 @@ _FENCE_RE = re.compile(r"^```[A-Za-z]*\s*\n(.*)\n```\s*$", re.S)
 def parse_grader_output(
     stdout: str, labels: List[str], verdicts: List[str]
 ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
-    """(verdict objects, None) or (None, why it is invalid)."""
+    """(verdict objects, None) or (None, why it is invalid). As in the
+    matcher, the answer is `structured_output`; an envelope without one is
+    read from `result`, which must then be the bare or fenced array.
+
+    One bad verdict, such as a `static` one with no file:line citation, voids
+    the whole run, on purpose. Scoring the rest would change what a graded run
+    means partway through the trial, so runs graded before and after could not
+    be compared."""
     try:
         envelope = json.loads(stdout)
     except ValueError:
         return None, "output is not JSON"
-    if not isinstance(envelope, dict) or not isinstance(envelope.get("result"), str):
+    if not isinstance(envelope, dict):
         return None, "output has no result string"
     if envelope.get("is_error") is True:
         return None, "the grader reported an error"
-    result = envelope["result"].strip()
-    m = _FENCE_RE.match(result)
-    if m:
-        result = m.group(1).strip()
+    structured = envelope.get("structured_output")
     try:
+        if structured is not None:
+            answer = (
+                structured.get("verdicts") if isinstance(structured, dict) else None
+            )
+        elif isinstance(envelope.get("result"), str):
+            result = envelope["result"].strip()
+            m = _FENCE_RE.match(result)
+            answer = json.loads(m.group(1).strip() if m else result)
+        else:
+            return None, "output has no result string"
         return (
             _verdicts.validate_verdicts(
-                json.loads(result), labels, verdicts, allowed_evidence=TRIAL_EVIDENCE
+                answer, labels, verdicts, allowed_evidence=TRIAL_EVIDENCE
             ),
             None,
         )
     except ValueError as exc:
         return None, str(exc)
+
+
+def grader_reply(stdout: Optional[str]) -> str:
+    """What the grader said, for a run that did not grade: the envelope's
+    `result`, then its `structured_output` when `result` is not that same
+    JSON, then the `subtype` and `errors` the CLI reports in place of a
+    `result` when it gives up. "" when the envelope has none of them."""
+    try:
+        envelope = json.loads(stdout) if isinstance(stdout, str) else None
+    except ValueError:
+        return ""
+    if not isinstance(envelope, dict):
+        return ""
+    result, structured = envelope.get("result"), envelope.get("structured_output")
+    parts = [result] if isinstance(result, str) and result else []
+    if structured is not None:
+        try:
+            same = bool(parts) and json.loads(parts[0]) == structured
+        except ValueError:
+            same = False
+        if not same:
+            parts.append(json.dumps(structured))
+    if envelope.get("errors"):
+        parts.append(json.dumps({k: envelope.get(k) for k in ("subtype", "errors")}))
+    return "\n".join(parts)
+
+
+def grader_error(stdout: Optional[str]) -> str:
+    """What the CLI reported in an `is_error` envelope, such as a model it
+    refuses, clipped to a reason. "" for any other output: an envelope that is
+    not an error holds the grader's own words, which stay out of the rows'
+    reasons."""
+    try:
+        envelope = json.loads(stdout) if isinstance(stdout, str) else None
+    except ValueError:
+        return ""
+    if not isinstance(envelope, dict) or envelope.get("is_error") is not True:
+        return ""
+    result = envelope.get("result")
+    if isinstance(result, str) and result.strip():
+        return _clip(result)
+    errors = envelope.get("errors")
+    return _clip(json.dumps(errors)) if errors else ""
 
 
 # Input counts cached input, as the reviewers' own usage does.
@@ -480,6 +607,18 @@ def envelope_usage(stdout: Optional[str]) -> Optional[Dict[str, int]]:
     if len(counts) != len(raw):
         return None
     return {"input_tokens": sum(counts[:-1]), "output_tokens": counts[-1]}
+
+
+def envelope_models(stdout: Optional[str]) -> Optional[List[str]]:
+    """The models that ran, from the same envelope's `modelUsage` keys as the
+    CLI spells them, sorted; None when it names none: unknown, never the
+    model that was asked for."""
+    try:
+        envelope = json.loads(stdout) if isinstance(stdout, str) else None
+    except ValueError:
+        return None
+    used = envelope.get("modelUsage") if isinstance(envelope, dict) else None
+    return sorted(used) if isinstance(used, dict) and used else None
 
 
 def attempt_usage(
@@ -718,6 +857,35 @@ def matcher_argv(model: str, prompt: str) -> List[str]:
         "--system-prompt",
         prompt,
     ]
+
+
+def run_version(argv: List[str]) -> Optional[str]:
+    """The version subprocess seam; tests replace it. None when the CLI is
+    absent, fails or hangs."""
+    try:
+        proc = subprocess.run(
+            argv, capture_output=True, text=True, timeout=VERSION_TIMEOUT_S
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout + proc.stderr if proc.returncode == 0 else None
+
+
+def claude_version(proto: Dict[str, Any]) -> Optional[str]:
+    """The installed `claude` version, through the protocol's
+    cli.claude.version_command, or None. The protocol pins no grader CLI
+    version (version_policy "recorded"): it auto-updates, so each grading
+    records the one it ran on (`grader_cli_version`)."""
+    argv = ((proto.get("cli") or {}).get("claude") or {}).get("version_command")
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or not all(isinstance(a, str) for a in argv)
+    ):
+        return None
+    out = run_version(argv)
+    match = VERSION_RE.search(out) if out is not None else None
+    return match.group(0) if match else None
 
 
 def check_matcher_prompt(prompt_path: Path, prompt_sha256: str) -> bytes:
@@ -986,6 +1154,10 @@ def _str_list(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
 
+def _model_name(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
 def read_manifest(path: Path) -> Optional[Dict[str, Any]]:
     """The grading manifest at `path`, None when absent or not one."""
     data = _read_json(path)
@@ -999,6 +1171,13 @@ def read_manifest(path: Path) -> Optional[Dict[str, Any]]:
             for k in ("grading_id", "capture", "trial_version", "run_id", "host")
         )
         or type(data.get("seed")) is not int
+        # Absent from a manifest written before the models were recorded.
+        or ("grader_model" in data and not _model_name(data["grader_model"]))
+        or not (data.get("matcher_model") is None or _model_name(data["matcher_model"]))
+        or not (
+            data.get("reconciler_model") is None
+            or _model_name(data["reconciler_model"])
+        )
         or not isinstance(runs, list)
         or not isinstance(enrolled, list)
     ):
@@ -1104,9 +1283,11 @@ class _GradeRun:
     proc: Optional[subprocess.Popen] = None
     out_path: Optional[Path] = None
     stderr_tail: Optional[str] = None
+    reply: Optional[str] = None
     files: List[Any] = field(default_factory=list)
     graded_at: Optional[str] = None
     usage: Optional[Dict[str, int]] = None  # envelope_usage() of its output
+    models: Optional[List[str]] = None  # envelope_models() of its output
 
 
 def _launcher() -> Any:
@@ -1198,11 +1379,25 @@ class Grading:
         self.matcher_prompt = MATCHER_PROMPT
         self.deadline = float("inf")
         self.base_matches_live = True
+        # Labels whose live text is not diff.out byte for byte; None: unknown.
+        self.live_text_differs: Optional[List[str]] = []
         # A recovery re-runs an earlier grading's runs; its rows say so.
         self.recovered = False
         # This attempt's matcher calls, and the usage each reported.
         self.matcher_calls = 0
         self.matcher_usage: List[Optional[Dict[str, int]]] = []
+        # The `claude` CLI version the graders and matcher run (config()).
+        self.claude_version: Optional[str] = None
+        # The models this grading asks for, fixed when it starts and recorded
+        # in its manifest. run() sets the grader; a recovery leaves it None and
+        # grades with the manifest's. No matcher (None) skips the appendix.
+        self.grader_model: Optional[str] = None
+        matcher = (proto.get("models") or {}).get("matcher")
+        self.matcher_model: Optional[str] = matcher if _model_name(matcher) else None
+        # False only for a recovery whose manifest predates the live
+        # reconciler's record: its rows then lack the field, as the
+        # original's do.
+        self.has_reconciler = True
 
     def _deadline_s(self, key: str) -> float:
         value = (self.proto.get("deadlines") or {}).get(key)
@@ -1218,7 +1413,9 @@ class Grading:
             self.sleep(self.poll_s)
 
     def config(self) -> Tuple[str, List[str], float, str]:
-        """(grader model, verdict labels, grading seconds, instructions)."""
+        """(the protocol's grader model, verdict labels, grading seconds,
+        instructions). Also reads the grader CLI's version once, for the record."""
+        self.claude_version = claude_version(self.proto)
         model = (self.proto.get("models") or {}).get("grader")
         verdicts = (self.proto.get("grade_mapping") or {}).get("labels")
         if not isinstance(model, str) or not model:
@@ -1230,6 +1427,7 @@ class Grading:
 
     def run(self) -> Tuple[Dict[str, Any], int]:
         model, verdicts, grading_s, instructions = self.config()
+        self.grader_model = model
         self._deadline_s("shared_deadline_seconds")  # checked before any wait
 
         self.wait_for_children(self.clock())
@@ -1277,8 +1475,15 @@ class Grading:
             s["label"] for s in self.inp.sources if s["label"] in diff_no_output
         ]
         self.base_matches_live = all(
-            s["diff"] == live_by_label[s["label"]] for s in sections
+            comparable(s["diff"]) == comparable(live_by_label[s["label"]])
+            for s in sections
         )
+        differs = {
+            s["label"] for s in sections if s["diff"] != live_by_label[s["label"]]
+        }
+        self.live_text_differs = [
+            s["label"] for s in self.inp.sources if s["label"] in differs
+        ]
         live = {"diff": self.inp.diff, "sources": self.inp.sources}
         packets = assemble_packets(live, sections)
         rng = random.Random(self.seed)
@@ -1312,7 +1517,12 @@ class Grading:
             "capture": self.inp.capture,
             "created_at": _iso(self.clock()),
             "base_matches_live": self.base_matches_live,
+            "live_text_differs": self.live_text_differs,
             "diff_no_output": list(self.diff_no_output),
+            "grader_cli_version": self.claude_version,
+            "grader_model": self.grader_model,
+            "matcher_model": self.matcher_model,
+            "reconciler_model": self.inp.reconciler_model,
             "enrolled": [
                 {"reviewer": e.reviewer, "label": e.label, "pair_key": e.pair_key}
                 for e in self.inp.enrolled
@@ -1471,6 +1681,7 @@ class Grading:
             "runs": [self._run_line(r) for r in runs],
             "deadline_hit": deadline_hit,
             "base_matches_live": self.base_matches_live,
+            "live_text_differs": self.live_text_differs,
             "diff_no_output": self.diff_no_output,
             "omitted": self._omitted(runs),
             "appendix": None
@@ -1572,6 +1783,7 @@ class Grading:
         except OSError as exc:
             stdout, unreadable = None, _clip(f"output unreadable: {exc}")
         r.usage = envelope_usage(stdout)
+        r.models = envelope_models(stdout)
         if r.proc.returncode != 0:
             r.status, r.reason = "invalid", f"exit {r.proc.returncode}"
         elif stdout is None:
@@ -1582,6 +1794,10 @@ class Grading:
                 r.status, r.verdicts = "graded", arr
                 return
             r.status, r.reason = "invalid", why
+        # A model the CLI refuses ends here: the run is never sent to another.
+        error = grader_error(stdout)
+        if error:
+            r.reason = _clip(f"{r.reason}: {error}")
 
         if self.run_dir is not None:
             path = self.run_dir / f"grader-{r.index}.stderr"
@@ -1595,6 +1811,16 @@ class Grading:
                     r.stderr_tail = path.name
             except OSError as exc:
                 self.notes.append(_clip(f"stderr tail {path.name}: {exc}"))
+            reply = grader_reply(stdout).encode("utf-8", "replace")
+            path = self.run_dir / f"grader-{r.index}.reply"
+            try:
+                if reply:
+                    # Whole characters only, so the file reads back as UTF-8.
+                    kept = reply[:REPLY_BYTES].decode("utf-8", "ignore")
+                    write_private(path, kept.encode("utf-8"))
+                    r.reply = path.name
+            except OSError as exc:
+                self.notes.append(_clip(f"grader reply {path.name}: {exc}"))
 
     # -- reporting
 
@@ -1621,6 +1847,8 @@ class Grading:
                 dispatch_index=r.index,
                 status=r.status,
                 stderr_tail=r.stderr_tail,
+                reply=r.reply,
+                grader_models=r.models,
                 source_contexts=ctx,
             )
             # A graded run with no verdict objects still gets one row, so
@@ -1672,8 +1900,12 @@ class Grading:
             "seed": self.seed,
             "pair_keys": {e.reviewer: e.pair_key for e in self.inp.enrolled},
             "base_matches_live": base_matches_live,
+            "live_text_differs": self.live_text_differs,
             "diff_no_output": list(self.diff_no_output),
+            "grader_cli_version": self.claude_version,
         }
+        if self.has_reconciler:
+            common["reconciler_model"] = self.inp.reconciler_model
         if self.recovered:
             common["recovered"] = True
         return common
@@ -1709,6 +1941,8 @@ class Grading:
             line["reason"] = r.reason
         if r.stderr_tail:
             line["stderr_tail"] = r.stderr_tail
+        if r.reply:
+            line["reply"] = r.reply
         return line
 
     def _omitted(self, runs: List[_GradeRun]) -> Dict[str, int]:
@@ -1765,9 +1999,9 @@ class Grading:
         if deadline_hit:
             raise AppendixSkip("grading deadline")
         live = read_live_findings(self.run_dir)
-        models = self.proto.get("models") or {}
-        model, digest = models.get("matcher"), models.get("matcher_prompt_sha256")
-        if not isinstance(model, str) or not model:
+        model = self.matcher_model
+        digest = (self.proto.get("models") or {}).get("matcher_prompt_sha256")
+        if model is None:
             raise AppendixSkip("matcher not frozen")
         if not isinstance(digest, str) or not _HEX64_RE.match(digest):
             raise AppendixSkip("matcher not frozen")
@@ -1921,6 +2155,23 @@ def _snapshot() -> Any:
     return _SNAPSHOT_MOD
 
 
+_CLASSIFY_MOD: Optional[Any] = None
+
+
+def _classify() -> Any:
+    """coreview_classify.py, loaded once by path for VERDICT_RE."""
+    global _CLASSIFY_MOD
+    if _CLASSIFY_MOD is None:
+        spec = importlib.util.spec_from_file_location(
+            "coreview_classify_for_grade", CLASSIFY
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CLASSIFY_MOD = mod
+    return _CLASSIFY_MOD
+
+
 @contextlib.contextmanager
 def _cancellable(g: Grading) -> Iterator[None]:
     """SIGTERM, SIGINT and SIGHUP cancel `g` while the block runs, when it
@@ -2001,7 +2252,9 @@ def recover_grading(
     """Re-run the manifest's runs at `indices` through the grading path, under
     the original grading_id and seed, with each run's stored packet bytes, a
     fresh `--purpose grader` export of the manifest's capture (`exporter`),
-    and no wait for children. A run whose bytes are absent or do not match the
+    and no wait for children. The grader is the manifest's `grader_model`,
+    whatever the protocol names now; a manifest written before that field uses
+    the protocol's. A run whose bytes are absent or do not match the
     manifest's sha256 is not dispatched: its run line is status "lost". Rows
     are appended with `recovered: true`. Returns (result, code) like
     run_grading: 0 when every given run graded, 1 otherwise, 2 when the
@@ -2020,6 +2273,7 @@ def recover_grading(
             Enrolled(e["reviewer"], e["label"], dict(e["pair_key"]), Path("/"))
             for e in manifest["enrolled"]
         ],
+        reconciler_model=manifest.get("reconciler_model"),
     )
     g = Grading(
         inp,
@@ -2037,7 +2291,9 @@ def recover_grading(
     )
     g.grading_id = manifest["grading_id"]
     g.recovered = True
+    g.has_reconciler = "reconciler_model" in manifest
     g.base_matches_live = bool(manifest.get("base_matches_live", True))
+    g.live_text_differs = manifest.get("live_text_differs")
     g.diff_no_output = list(manifest.get("diff_no_output") or [])
     by_index = {r["dispatch_index"]: r for r in manifest["runs"]}
     runs: List[_GradeRun] = []
@@ -2084,6 +2340,7 @@ def recover_grading(
         }
         return result, 1 if lost else 0
     model, verdicts, grading_s, instructions = g.config()
+    model = manifest.get("grader_model", model)
     with _cancellable(g):
         result, code = g.execute(
             runs, packets, model, verdicts, instructions, clock() + grading_s

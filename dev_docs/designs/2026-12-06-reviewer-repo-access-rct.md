@@ -103,6 +103,27 @@ beneath this export. Enforce that boundary outside the model, with shell,
 project hooks and unapproved tools, including configured MCP servers, disabled. A read-only sandbox alone
 can still read unrelated files.
 
+One exception: a managed host can force codex hooks on
+from its system layer (`[features] hooks = true` in
+`/etc/codex/managed_config.toml` or `requirements.toml`), which overrides the
+arm's `hooks = false`. On such a host the arms admit the system hooks
+the operator has allow-listed after checking that each one only records
+activity and returns nothing the model reads. Other hooks stay out because
+the arm's home and cwd hold none and trust none, and codex skips an
+untrusted hook. `co-review-trial-verify.py --allow-managed-hook` records the
+list. The gate re-reads the system layer at each launch and closes when a
+system hook is not on it, or when a managed file there cannot be read. The
+list pins each command string, not the code behind it, so the operator
+re-runs the verification after that code changes. It
+reads only the files in `/etc/codex`. A host where macOS MDM forces codex
+config (`config_toml_base64` or `requirements_toml_base64` in the
+`com.openai.codex` domain) stays closed, because the gate does not decode it.
+Cloud-managed requirements, which can also supply hooks, are not checked, so
+a host that receives them is out of scope. Both arms run the same hooks, but tool-use hooks
+fire only where tools are called, which is the treatment arm, so a recorder
+adds a little latency there. A pair does not record which host ran it with
+system hooks on, so analysis cannot yet separate those pairs.
+
 Generated files stay readable in the export, including changed ones that the
 reviewer diff reduces to stubs. Both arms receive the same stubbed diff, and
 treatment may open the full file the way the main agent can. Reading them is
@@ -123,14 +144,15 @@ persist the capture itself (HEAD, the captured local bytes and their digest)
 so the export can be rebuilt on demand. A `--local` capture holds uncommitted
 and untracked bytes, so delete it when the recovery window closes, at the
 latest when the cohort's results are published.
-Before enrollment, exercise both arms separately with each pinned CLI. Confirm a known
+Before enrollment, exercise both arms separately on each CLI version (see
+[CLI versions](#cli-versions)). Confirm a known
 file can be read only in treatment, an outside canary is inaccessible in
 both, local changes match the capture and interruption releases the export.
 
 Agy’s print mode reads the rubric and diff from a file using `--add-dir`.
 Give the siblings separate input directories, locks and output files. Only treatment can
 also read its private export. Preserve the file-input guard and the auth
-probe. Before enrolling agy, verify on the pinned CLI that neither arm can
+probe. Before enrolling agy, verify on its CLI version that neither arm can
 retrieve a marker from a preceding session or read a sibling reviewer’s input.
 `--add-dir` makes the export part of agy's workspace, and agy has no known
 flag that turns project discovery off. Its configuration and plugin paths
@@ -457,7 +479,7 @@ additional seconds and tokens alongside the quality changes. The proposed
 rule sets no separate adoption threshold for either cost.
 
 Before the first slot, version the eligibility, allocation and stopping rules,
-each CLI version and both of its invocations, reviewer and grader models, rubrics and
+each CLI's version policy and both of its invocations, reviewer and grader models, rubrics and
 conventions, diff and snapshot policy, tool permissions, shared deadline,
 grading deadline, reservation store,
 launch-slot assignment, grading packets, grade mapping, analysis and thresholds.
@@ -468,9 +490,100 @@ can authorize its adoption. Report each result when ready. After its last
 pair, return that reviewer to its usual diff-only dispatch until both
 cohorts close, so an early rollout cannot change the other comparison.
 
+### CLI versions
+
+The protocol pins models, not CLI versions. codex, agy and `claude` update
+themselves, often daily. A pin would stall enrollment, or hold the reviewers
+on releases nobody else runs. `repo-access-v1` pinned agy 1.5.30 and codex
+0.177.4. agy's 1.5.31 self-update closed agy's gate within a day of
+enrollment opening, with two pairs collected. `repo-access-v2` replaces the
+pins with a rule:
+
+- A reviewer CLI may enroll at any version that has passed the checks under
+  [The snapshot](#the-snapshot) on this host. An update closes the gate.
+  `gate` then starts the verifier for the new version in the background, at
+  most once a day per version, and the gate reopens when it passes. Until
+  then the reviewer runs diff-only, as it does outside the trial.
+- The verifier must derive the protocol's agy exclusion list. A version that
+  needs a different list is a protocol change.
+- `launch` reads the verified version once and stamps it on both children's
+  records. Both children run with agy's self-update off, so neither can
+  replace the binary its sibling starts. Another agy process on the host
+  can still update it mid-pair; the children start a minute or so apart, so
+  that is rare, and it is accepted rather than detected. codex updates
+  itself too, and the trial does not switch that off: codex 0.178.0 lists
+  `daemon_updates` and `in_app_updates` among its feature flags (`codex
+  features list`), the trial disables neither, and OpenAI's docs do not
+  say whether disabling them stops the binary being replaced. So either
+  codex child, not only another process on the host, can update the
+  binary its sibling starts. That risk is larger than agy's and
+  unmeasured, and it too is accepted rather than detected. The verifier
+  fails a run whose version moved part way through.
+- The grader and matcher run on whichever `claude` is installed. Each
+  grading records the version installed when it began.
+
+Version drift adds variance across pairs but cannot favor either arm,
+because both arms of a pair share a version. The report gives counts by
+reviewer CLI version beside the counts by repo. A release that breaks
+isolation fails the verifier rather than showing up in the outcomes.
+
+Models, invocations, rubrics and every other frozen input are unchanged from
+v1. v1's cohorts are closed and not analysed. v2 counts its own pairs toward
+the same targets, and keeps v1's launch-slot key, which is released after
+v2's cohorts close.
+
+## Codex-reconciled cohort
+
+v2 enrolls only reviews whose planned live reconciler is `claude-opus-5-5`.
+A review whose planned live reconciler is `gpt-6.3-astra` (a Codex-driven
+session that reconciles itself) cannot enroll in v2. These reviews form a
+separate cohort under a sibling protocol built on v2
+([issue #2055](https://github.com/bestdan/workflow-skills/issues/2055)).
+
+**Why it is separate.** The ledger table under [Why](#why) motivated the
+split. Codex findings graded by a gpt-6-astra reconciler (the Why table's
+row; this cohort pins the later `gpt-6.3-astra`) were 0% wrong (n = 19),
+against 23% under Opus (n = 732). Zero of 19 is a small sample:
+its 95% upper bound is about 17.6%, which is still below 23%. That figure
+measures a gpt-astra reconciler grading its own model family, which the trial
+never does, because Opus grading reconcilers grade both cohorts. What differs
+between the cohorts is the packet the grader sees. In a Codex-driven review
+the main review comes from codex's model family, and the main review sits in
+every grading packet. The ledger shows that model family can move grades.
+Whether this packet difference moves Opus grades is unmeasured, so the two
+cohorts are kept apart rather than pooled.
+
+**Protocol.** The cohort runs under `repo-access-astra-v1`, which is v2 with
+`eligibility.reconciler_model` set to `gpt-6.3-astra`. It has its own
+`trial_version`, its own pair targets, its own launch-slot key and key
+commitment, and its own reservation store. `candidates` selects the protocol
+by the planned live reconciler model
+([issue #2076](https://github.com/bestdan/workflow-skills/issues/2076)). Every
+other frozen input is v2's, including the grader: trial grades in both cohorts
+come from `claude-opus-5-5` grading reconcilers (`models.grader`), never from
+the live reconciler. The protocol was frozen and keyed in a separate,
+owner-run step on 2026-12-18, and the cohort enrolled nothing before then.
+
+**Analysis and decision.** Each cohort is analysed separately, with its own
+safety look, intervals and adoption decision under
+[Decision and freeze](#decision-and-freeze). Results are never pooled across
+the two versions. A decision in one cohort says nothing about the other:
+repo access adopted for codex under v2 does not carry to Codex-reconciled
+reviews, and the reverse holds too.
+
+**Live-reconciler substitution.** The live reconciler can fall back to
+another agent type, or change model, after a pair is reserved
+([issue #2054](https://github.com/bestdan/workflow-skills/issues/2054)). Such a
+pair still consumes its slot, as an aborted pair does. It **stays in the
+primary analysis**: trial grades come only from the pinned grading
+reconcilers, so the swap changes no graded outcome. The pair's record keeps
+the actual reconciler and the reason, and `audit` flags it. There is no
+exclusion rule. The same rule applies in v2 and in this cohort (owner
+decision, 2026-12-16).
+
 ## After the trial
 
-Report which repos, modes, model pins and grader each result covers. Retain
+Report which repos, modes, model pins, CLI versions and grader each result covers. Retain
 per-provider consent for any rollout. Copilot, grok, crush, devin, the main
 agent and `--post` are outside this experiment. The
 [reconciler panel](2026-12-06-reconciler-panel.md) can reuse

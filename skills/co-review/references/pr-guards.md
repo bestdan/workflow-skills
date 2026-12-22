@@ -4,16 +4,19 @@ Keep the PR number, repository, head SHA, head branch and base branch from
 step 3 throughout the round. Every PR phase checks the base branch, including
 retargets where both branches point to the same SHA. Prepare and dispatch
 also require the pinned base SHA. Later phases allow the same branch's tip
-to advance.
+to advance except in GitHub Actions mode.
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-pr-guard.py" <phase> --mode <default|post|read-only> --pr <n> --repo <owner/name> --head <headRefOid> --base-branch '<baseRefName>' <phase arguments>
 ```
 
 Only exit 0 advances. Report the `PRCHECK:` reason on a block. Default
-mode requires an open PR with an author matching the authenticated GitHub
-login. For a fork PR, its head repository must belong to the PR author. On `bestdan` repositories, the owner and the
-`bestdan-bot` machine user are the same operator. Checkout-based checks
+mode requires an open PR by the authenticated GitHub user. For a fork PR,
+the head repository must belong to that author. The repository owner can
+also review a Dependabot PR when GitHub identifies the author as the
+Dependabot bot and the head repository matches the base repository.
+On `bestdan` repositories, the owner and the `bestdan-bot` machine user
+are the same operator. Checkout-based checks
 require the exact branch and head and a push remote addressing the PR head
 repository. The separate shell preflight uses its `--remote` for the base
 repository. For post mode, require an open PR and
@@ -37,6 +40,34 @@ alternative after a block, restart with the pinned input procedure in
 [Reviewing without a handoff](reaching-the-prs-branch.md#reviewing-without-a-handoff).
 The chat-only path ends at the report and skips status, stamp and review
 publication.
+
+## GitHub Actions
+
+Use `/co-review --github-actions <PR>` explicitly. Workflows share the
+GitHub Actions identity. It authorizes no edits, regardless of branch name.
+Use `--mode github-actions` for **every** guard, including the guard chained
+to each status write. Pass both `--branch '<headRefName>'` and
+`--base <baseRefOid>` alongside the usual pins through publication.
+Require an open PR at the exact GitHub URL, `app/github-actions` with
+`is_bot: true`, the same head and base repository and its owner or the
+`bestdan` operator pair above. Stop on any mismatch.
+
+- **Step 3.** After `prepare`, use the [pinned capture](reaching-the-prs-branch.md#pin-the-review-inputs-step-3)
+  in place of checkout preflights and the moving PR diff. Run `dispatch`
+  as usual. Initialize the PR run with `init --github-actions` before
+  pending. Keep the normal bot wait, reviewer plan and dispatch checks.
+- **Steps 4–9.** Use the capture and deferred checks as in chat-only review,
+  with the normal independent reconciliation and default PR publication
+  rules. Run `finish --record-only`, guard the initial stamp and publish
+  terminal status with `--from-run`. Add `--github-actions '<headRefName>' <baseRefOid>`
+  to both stamp calls. Use the reviewed head for both head arguments.
+  Coverage needs two reviewers including the main review. Report failed
+  coverage without final evidence. Defer every high and medium finding.
+- **Finish.** Skip edits, staging, commit, push and recovery. Give the
+  step 12 recommendation and wait for the same attended publication approval.
+  On decline, stop. Recheck `publish` after approval, finish evidence
+  without a fix head and guard the evidence stamp again. Never carry a
+  pass, post a PR review or run shadow landing on this path.
 
 ## Review publication
 

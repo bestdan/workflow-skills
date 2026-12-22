@@ -264,6 +264,30 @@ class Rejections(RecorderCase):
                     self.assert_rejected(run, fixture("mapping.json"), key)
 
 
+class Models(RecorderCase):
+    def test_coordinator_and_reconciler_models_are_written_apart(self):
+        run = fixture("run.json")
+        run.update(coordinator_model="gpt-6.3-astra", reconciler_model=None)
+        code, _, err = self.run_recorder(run, fixture("mapping.json"))
+        self.assertEqual(code, 0, err)
+        row = self.rows()[0]
+        self.assertEqual(
+            (row["coordinator_model"], row["reconciler_model"]),
+            ("gpt-6.3-astra", None),
+        )
+
+    def test_bad_model_values_are_refused(self):
+        for key in ("coordinator_model", "reconciler_model"):
+            for bad in ("", " ", 5, ["m"]):
+                with self.subTest(key=key, bad=bad):
+                    run = fixture("run.json")
+                    run[key] = bad
+                    code, _, err = self.run_recorder(run, fixture("mapping.json"))
+                    self.assertEqual(code, 1)
+                    self.assertIn(key, err)
+                    self.assertFalse(self.ledger.exists())
+
+
 class StatsOnMixedLedger(RecorderCase):
     SECOND_RUN = "2026-12-06T13-00-00Z-c3d4"
 
@@ -295,6 +319,20 @@ class StatsOnMixedLedger(RecorderCase):
         mixed = self.render(self.two_runs(new, mapping))
 
         self.assertIn("codex", baseline)
+        self.assertEqual(mixed, baseline)
+
+    def test_runs_without_coordinator_model_still_load(self):
+        # The fixture run predates coordinator_model; a ledger mixing it with
+        # a run that records both models reads as two runs, like before.
+        old = fixture("run.json")
+        old["run_id"] = self.SECOND_RUN
+        self.assertNotIn("coordinator_model", old)
+        baseline = self.render(self.two_runs(old, fixture("mapping.json")))
+
+        new = copy.deepcopy(old)
+        new.update(coordinator_model="gpt-6.3-astra", reconciler_model="gpt-6.3-astra")
+        mixed = self.render(self.two_runs(new, fixture("mapping.json")))
+        self.assertIn("codex", mixed)
         self.assertEqual(mixed, baseline)
 
 

@@ -64,9 +64,12 @@ Key = Tuple[str, str]
 # field added to the ledger later stays local until someone adds it on purpose.
 RUN_FIELDS = (
     "type", "schema", "run_id", "host", "ts", "repo", "mode", "diff_lines",
-    "co_review_version", "reconciler_model",
+    "co_review_version", "coordinator_model", "reconciler_model",
+    "prereqs_ready_at",
 )  # fmt: skip
-REVIEWER_FIELDS = ("name", "disposition", "model", "duration_s")
+REVIEWER_FIELDS = (
+    "name", "disposition", "model", "duration_s", "ready_at", "ready_disposition",
+)  # fmt: skip
 FINDING_FIELDS = ("type", "run_id", "host", "sources", "human_corroborated", "verdict")
 
 # The trial's allowlists, for trial/<host>.jsonl. A row's `reason` is left out
@@ -80,9 +83,12 @@ TRIAL_ROW_FIELDS = (
     "sources", "verdict", "omitted_path", "base_matches_live",
     "diff_no_output", "recovered", "graded_at", "usage_attempt",
     "grader_input_tokens", "grader_output_tokens", "matcher_input_tokens",
-    "matcher_output_tokens",
+    "matcher_output_tokens", "grader_cli_version",
 )  # fmt: skip
-TRIAL_MANIFEST_FIELDS = ("schema", "trial_version", "host", "run_id", "grading_id")
+TRIAL_MANIFEST_FIELDS = (
+    "schema", "trial_version", "host", "run_id", "grading_id",
+    "grader_model", "matcher_model", "reconciler_model",
+)  # fmt: skip
 TRIAL_ENROLLED_FIELDS = ("reviewer", "label", "pair_key")
 TRIAL_PAIR_KEY_FIELDS = ("trial_version", "host", "run_id", "reviewer")
 TRIAL_RUN_FIELDS = (

@@ -6,7 +6,7 @@ docstring holds each one's arguments and JSON line. The design is
 dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md; the issue is #1817.
 
 Each subcommand composes primitives that already exist and keep their own
-contracts: `eligible`, `gate`, `reserve`, `launch` and `grade` (run as
+contracts: `detect`, `eligible`, `gate`, `reserve`, `launch` and `grade` (run as
 subprocesses of co-review-trial.py, so their exit codes and the launcher's
 detach are exactly what a caller of the CLI gets), co-review-snapshot.py
 `capture` and `diff`, and coreview-reviewer-gate.py `classify`. The skill
@@ -20,18 +20,21 @@ every branch against stubbed children and a fake store.
 
 Under T/runs/<run_id>/ (T is co-review-trial.py's state root), 0700:
 
-    start.json          {"run_id", "mode", "capture": {"capture_id",
-                        "digest"}|null, "reviewer_diff": <path>, "reviewers":
+    start.json          {"run_id", "mode", "planned_reconciler": <model>,
+                        "capture": {"capture_id", "digest"}|null,
+                        "reviewer_diff": <path>, "reviewers":
                         [{"reviewer", "status": "enrolled"|"fallback",
-                        "stage"?, "reason"?, "reserved", "pair_key"?,
-                        "run_dir"?}]}
+                        "stage"?, "reason"?, "reserved", "abandoned"?,
+                        "pair_key"?, "run_dir"?}]}
     <reviewer>.pair.json  reserve's output line, launch's --pair
     <reviewer>.time     the opening stamp, then the closing one wait-diff adds
     <reviewer>.input    the assembled review input, launch's --input
     <reviewer>/         launch's run dir (diff.done, diff.out, ...)
     <reviewer>.wait.json  wait-diff's result, so a repeat call never re-stamps
     submit.json         {"started", "skipped_line", "grade_started_at"?,
-                        "shown_at"?, "enrolled", "not_enrolled"}
+                        "shown_at"?, "enrolled", "not_enrolled",
+                        "reconciler": {"planned", "actual", "substituted",
+                        "changed", "reason"?}}
     grade/              grade.json and live-findings.json (submit), and
                         grade's own appendix.json; grade.out, grade.err and
                         grade.exit come from the detached wrapper
@@ -67,7 +70,20 @@ CAPTURE_TIMEOUT_S = 600.0
 RESERVE_TIMEOUT_S = 300.0
 LAUNCH_TIMEOUT_S = 120.0
 QUICK_TIMEOUT_S = 120.0
+# The `cause` names of `gate` that `candidates` reports in place of the missing
+# records (gate_cause() and verification_cause() in operations.py).
+NAMED_CAUSES = (
+    "consent_missing",
+    "key_mismatch",
+    "model_unavailable",
+    "verification_pending",
+    "isolation_failed",
+)
 CHILD_DISPOSITIONS = ("ran", "failed", "timed-out", "abandoned")
+# A pair's two children, as store.CHILDREN names them.
+PAIR_CHILDREN = ("diff", "repo")
+# run_process's exit code for a child it killed at its timeout.
+TIMED_OUT = 124
 NONE_ENROLLED = "➖ none — no reviewer enrolled"
 HEADING = "## Repo-access appendix"
 LABEL_PLACEHOLDER = "<label>"
@@ -82,6 +98,15 @@ Result = Tuple[Dict[str, Any], ExitCode]
 
 class DriverError(Exception):
     """Bad arguments or unusable state; the caller exits 2."""
+
+
+class ModelUnavailable(Exception):
+    """The reviewer has no model this protocol can run; the message says why."""
+
+
+# The resolver's refusal of a reviewer it never resolves. The trial enrolls
+# only codex and agy, so callers report it as an error, not as unavailable.
+ResolveRefused = _DISPATCH.Refused
 
 
 @dataclass
@@ -103,24 +128,27 @@ def run_process(argv: List[str], timeout: Optional[float]) -> Proc:
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        return Proc(124, "", f"timed out after {timeout}s")
+        return Proc(TIMED_OUT, "", f"timed out after {timeout}s")
     except OSError as exc:
         return Proc(127, "", str(exc))
     return Proc(proc.returncode, proc.stdout, proc.stderr)
 
 
-def spawn_grade_process(python: str, script: Path, grade_dir: Path) -> None:
-    """The default Env.spawn_grade: start `grade --run-dir` in its own
-    session and return at once. A small sh wrapper outlives this process and
-    records grade's stdout, stderr and exit status in grade_dir, the exit
-    status last and atomically, so `appendix` can tell a running grade from
-    one that exited."""
+def spawn_grade_process(
+    python: str, script: Path, grade_dir: Path, *extra: str
+) -> None:
+    """The default Env.spawn_grade: start `grade --run-dir` and `extra` (the
+    active version's flag) in its own session and return at once. A small
+    sh wrapper outlives this process and records grade's stdout, stderr and
+    exit status in grade_dir, the exit status last and atomically, so
+    `appendix` can tell a running grade from one that exited."""
     wrapper = (
-        '"$1" "$2" grade --run-dir "$3" > "$3/grade.out" 2> "$3/grade.err"; '
-        'echo $? > "$3/.grade.exit.tmp" && mv -f "$3/.grade.exit.tmp" "$3/grade.exit"'
+        'py="$1" s="$2" d="$3"; shift 3; '
+        '"$py" "$s" grade --run-dir "$d" "$@" > "$d/grade.out" 2> "$d/grade.err"; '
+        'echo $? > "$d/.grade.exit.tmp" && mv -f "$d/.grade.exit.tmp" "$d/grade.exit"'
     )
     subprocess.Popen(
-        ["sh", "-c", wrapper, "sh", python, str(script), str(grade_dir)],
+        ["sh", "-c", wrapper, "sh", python, str(script), str(grade_dir), *extra],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -150,10 +178,15 @@ class Env:
     now: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     spawn_grade: Optional[Callable[[Path], None]] = None
+    # Queues both children of a reserved pair `abandoned`, with the stage and
+    # reason, and starts the outbox flush; raises on failure.
+    abandon: Optional[Callable[[Dict[str, Any], str, str], None]] = None
     python: str = sys.executable
+    # The active version's flag, which every child of this script inherits.
+    version_args: Tuple[str, ...] = ()
 
     def trial_argv(self, *args: str) -> List[str]:
-        return [self.python, str(self.trial), *args]
+        return [self.python, str(self.trial), *args, *self.version_args]
 
 
 # --- helpers -------------------------------------------------------------------
@@ -252,6 +285,70 @@ def origin_repo(env: Env, root: Path) -> Optional[str]:
     return f"{match.group(1)}/{match.group(2)}" if match else None
 
 
+# --- the reviewer's model --------------------------------------------------------
+
+
+def legacy_pin_problem(
+    proto: Dict[str, Any], reviewer: str, model_id: str
+) -> Optional[str]:
+    """Why a protocol that still pins the reviewer's literal model cannot run
+    `model_id`, else None. Its frozen invocation sends that literal whatever
+    the pair says, so a pair reserved for another model would record one it
+    never ran."""
+    pinned = ((proto.get("models") or {}).get("reviewers") or {}).get(reviewer)
+    if pinned is None or pinned == model_id:
+        return None
+    return f"{proto['trial_version']} pins {pinned}, co-review resolves {model_id}"
+
+
+def trial_model(reviewer: str, proto: Dict[str, Any]) -> Dict[str, str]:
+    """The {model_id, model_family, effort} co-review runs `reviewer` at.
+    ModelUnavailable when it resolves none, or one `proto` cannot run;
+    ResolveRefused passes through.
+
+    No codex_home is passed: the effort is the operator's, the one an
+    ordinary co-review runs at, never the default a trial child's own home
+    gives. store.py's docstring says when the children do not run at it."""
+    try:
+        model: Dict[str, str] = _DISPATCH.resolve_reviewer(reviewer)
+    except _DISPATCH.Unresolvable as exc:
+        raise ModelUnavailable(str(exc)) from exc
+    problem = legacy_pin_problem(proto, reviewer, model["model_id"])
+    if problem:
+        raise ModelUnavailable(problem)
+    return model
+
+
+def resolve_failure(exc: Exception) -> str:
+    """The `reason` for a trial_model() that raised."""
+    kind = "model_unavailable" if isinstance(exc, ModelUnavailable) else "resolve error"
+    return f"{kind}: {exc}"
+
+
+# --- the reconciler --------------------------------------------------------------
+
+
+def reconciler_matches(proto: Dict[str, Any], model: str) -> bool:
+    """Whether `proto`'s cohort takes reviews `model` reconciles. The rule is
+    `eligibility.reconciler_vendor`, a pattern matched from the start of the
+    model ID, or, in a protocol without one, the exact
+    `eligibility.reconciler_model`. ValueError on an unusable pattern."""
+    eligibility = proto.get("eligibility")
+    if not isinstance(eligibility, dict):
+        return False
+    if "reconciler_vendor" not in eligibility:
+        return bool(model == eligibility.get("reconciler_model"))
+    vendor = eligibility["reconciler_vendor"]
+    where = f"{proto.get('trial_version')}: eligibility.reconciler_vendor {vendor!r}"
+    if not isinstance(vendor, str) or not vendor:
+        # "" would match every model.
+        raise ValueError(f"{where} is not a non-empty string")
+    try:
+        return re.match(vendor, model) is not None
+    except re.error as exc:
+        raise ValueError(f"{where} is not a pattern: {exc}") from exc
+
+
 # --- candidates ------------------------------------------------------------------
 
 
@@ -261,11 +358,17 @@ def candidates(
     repo: Optional[str],
     review_mode: str,
     reconciler_model: str,
-    selected: Dict[str, str],
+    reconciler_available: bool,
+    selected: List[str],
     root: Path,
 ) -> Result:
-    """`eligible`, then `gate`, for every reviewer the
-    protocol enrolls. Exit 0 when any reviewer is a candidate, else 1."""
+    """`detect` once, then `eligible`, trial_model() and `gate` for every
+    reviewer the protocol enrolls. Exit 0 when any reviewer is a candidate,
+    else 1.
+
+    `reconciler_model` is the planned reconciler, fixed before this call,
+    not the coordinator's model. When its path is unavailable no reviewer is
+    a candidate, so no pair is reserved against a reconciler that cannot run."""
     unknown = sorted(set(selected) - set(env.proto["reviewers"]))
     if unknown:
         raise DriverError(f"not a trial reviewer: {', '.join(unknown)}")
@@ -273,12 +376,16 @@ def candidates(
         if mode == "pr":
             raise DriverError("--repo is required with --mode pr")
         repo = origin_repo(env, root)
+    # Not trial_argv(): a new CLI version is looked for under every registered
+    # version, whatever this review enrolls in. Its result changes nothing here.
+    env.run([env.python, str(env.trial), "detect"], QUICK_TIMEOUT_S)
     entries: List[Dict[str, Any]] = []
     for reviewer in env.proto["reviewers"]:
         entry: Dict[str, Any] = {
             "reviewer": reviewer,
             "candidate": False,
             "eligible": None,
+            "model": None,
             "gate": None,
         }
         entries.append(entry)
@@ -287,6 +394,9 @@ def candidates(
             continue
         if repo is None:
             entry["reason"] = "no GitHub origin"
+            continue
+        if not reconciler_available:
+            entry["reason"] = f"planned reconciler {reconciler_model} unavailable"
             continue
         el = env.run(
             env.trial_argv(
@@ -298,8 +408,6 @@ def candidates(
                 review_mode,
                 "--reconciler-model",
                 reconciler_model,
-                "--model",
-                selected[reviewer],
                 "--own-repo",
                 "--selected",
             ),
@@ -315,19 +423,33 @@ def candidates(
         if el.code != 0:
             entry["reason"] = f"eligible error: {error_of(el)}"
             continue
+        # After `eligible`, so a host without consent or an open cohort never
+        # asks a CLI for its models.
+        try:
+            entry["model"] = trial_model(reviewer, env.proto)
+        except (ModelUnavailable, ResolveRefused) as exc:
+            entry["reason"] = resolve_failure(exc)
+            continue
         gt = env.run(env.trial_argv("gate", reviewer), QUICK_TIMEOUT_S)
         entry["gate"] = last_json(gt.stdout)
         if gt.code == 0:
             entry["candidate"] = True
             entry["reason"] = "eligible, gate open"
         elif gt.code == 1:
-            missing = (entry["gate"] or {}).get("missing") or []
+            line = entry["gate"] or {}
+            cause = line.get("cause")
+            names = [cause] if cause in NAMED_CAUSES else line.get("missing") or []
             entry["reason"] = "gate closed: " + (
-                ", ".join(str(m) for m in missing) or "no record named"
+                ", ".join(str(n) for n in names) or "no record named"
             )
         else:
             entry["reason"] = f"gate error: {error_of(gt)}"
-    out = {"mode": mode, "repo": repo, "candidates": entries}
+    out = {
+        "mode": mode,
+        "repo": repo,
+        "trial_version": env.proto["trial_version"],
+        "candidates": entries,
+    }
     return out, 0 if any(e["candidate"] for e in entries) else 1
 
 
@@ -338,6 +460,7 @@ RESERVE_REASONS = {
     1: "refused (target reached)",
     3: "unreachable",
     4: "contended",
+    5: "verification_pending",
 }
 
 
@@ -365,10 +488,15 @@ def start(
     config: Path,
     root: Path,
     chosen: List[str],
+    planned_reconciler: str,
 ) -> Result:
-    """Capture once, write the reviewer diff from it, then reserve, assemble
-    and launch each candidate. Exit 0 when any reviewer is enrolled, else 1."""
+    """Capture once, write the reviewer diff from it, then resolve the model,
+    reserve, assemble and launch for each candidate. Exit 0 when any reviewer
+    is enrolled, else 1. `planned_reconciler` is the model `candidates` was
+    given; it is recorded for submit and never checked against the cohort."""
     tdir = run_dir(env, run_id)
+    if not planned_reconciler:
+        raise DriverError("--reconciler-model is empty")
     if mode == "pr" and (not head or raw_diff is None or base is not None):
         raise DriverError("--mode pr takes --head and --raw-diff, not --base")
     if mode == "local" and (not base or head is not None or raw_diff is not None):
@@ -477,6 +605,7 @@ def start(
             {
                 "run_id": run_id,
                 "mode": mode,
+                "planned_reconciler": planned_reconciler,
                 "capture": out["capture"],
                 "reviewer_diff": str(reviewer_diff),
                 "reviewers": entries,
@@ -502,6 +631,14 @@ def _start_one(
 ) -> None:
     reviewer = e["reviewer"]
     pair_file = tdir / f"{reviewer}.pair.json"
+    # Resolved again, not read from `candidates`, which was another process:
+    # the model must be fixed when the slot is taken, and an unavailable one
+    # must not take it.
+    try:
+        model = trial_model(reviewer, env.proto)
+    except (ModelUnavailable, ResolveRefused) as exc:
+        e.update(stage="resolve", reason=resolve_failure(exc))
+        return
     res = env.run(
         env.trial_argv(
             "reserve",
@@ -511,6 +648,12 @@ def _start_one(
             run_id,
             "--capture-digest",
             digest,
+            "--model-id",
+            model["model_id"],
+            "--model-family",
+            model["model_family"],
+            "--effort",
+            model["effort"],
         ),
         RESERVE_TIMEOUT_S,
     )
@@ -519,10 +662,11 @@ def _start_one(
     if res.code != 0:
         e.update(stage="reserve", reason=_reserve_reason(res))
         return
-    pair = line.get("pair")
-    pk = pair.get("pair_key") if isinstance(pair, dict) else None
-    # From here the slot is consumed: every later failure leaves the pair
-    # non-terminal for the owner's `audit`, and nothing marks it failed.
+    raw_pair = line.get("pair")
+    pair: Dict[str, Any] = raw_pair if isinstance(raw_pair, dict) else {}
+    pk = pair.get("pair_key")
+    # From here the slot is consumed, whatever happens next (the design: "an
+    # aborted pair consumes its slot").
     e["reserved"] = True
     if not isinstance(pk, dict):
         e.update(stage="reserve", reason="reserve printed no pair")
@@ -530,6 +674,7 @@ def _start_one(
     e["pair_key"] = pk
     stamps = tdir / f"{reviewer}.time"
     input_file = tdir / f"{reviewer}.input"
+    child_dir = tdir / reviewer
     try:
         write_atomic(pair_file, (json.dumps(line) + "\n").encode())
         write_atomic(stamps, f"{int(env.now())}\n".encode())
@@ -541,8 +686,8 @@ def _start_one(
         write_atomic(input_file, data)
     except OSError as exc:
         e.update(stage="input", reason=f"input: {exc}")
+        _abandon(env, e, pair, child_dir)
         return
-    child_dir = tdir / reviewer
     lau = env.run(
         env.trial_argv(
             "launch",
@@ -562,10 +707,51 @@ def _start_one(
     ):
         what = "error" if lau.code == 2 else "failed"
         e.update(stage="launch", reason=f"launch {what}: {error_of(lau)}")
+        # A launch that exited 0 without its run dir may have detached, and
+        # one that timed out may have detached after the kill: either can
+        # still record its children, so only a refused launch is abandoned.
+        if lau.code not in (0, TIMED_OUT):
+            _abandon(env, e, pair, child_dir)
         return
     e.update(status="enrolled", run_dir=str(child_dir))
     e.pop("stage", None)
     e.pop("reason", None)
+
+
+def _abandon(
+    env: Env, e: Dict[str, Any], pair: Dict[str, Any], child_dir: Path
+) -> None:
+    """Record a reserved pair that never launched as `abandoned` (both
+    children), so the store holds its outcome and `audit` lists it under
+    `aborted`. A run dir with launch.json means a launcher started and owns
+    the children's dispositions, so it is left alone. So is a pair whose
+    children reserve did not report as all still `reserved`: a retried
+    reservation (`existing`) can return a pair an earlier launch already
+    moved on, and its outcome is that launch's to record."""
+    if (child_dir / "launch.json").exists():
+        return
+    children = pair.get("children")
+    moved = [
+        c
+        for c in PAIR_CHILDREN
+        if not isinstance(children, dict)
+        or not isinstance(children.get(c), dict)
+        or children[c].get("disposition") != "reserved"
+    ]
+    if moved:
+        e["abandoned"] = False
+        e["reason"] += f"; not recorded abandoned: {', '.join(moved)} not reserved"
+        return
+    if env.abandon is None:
+        e["abandoned"] = False
+        return
+    try:
+        env.abandon(pair["pair_key"], e["stage"], e["reason"])
+    except Exception as exc:  # a store problem never fails the review
+        e["abandoned"] = False
+        e["reason"] += f"; not recorded abandoned: {exc}"
+        return
+    e["abandoned"] = True
 
 
 # --- wait-diff -------------------------------------------------------------------
@@ -826,18 +1012,57 @@ def _skip_rows(
     return rows
 
 
+def reconciler_record(
+    env: Env,
+    start_state: Optional[Dict[str, Any]],
+    actual: Optional[str],
+    reason: Optional[str],
+) -> Dict[str, Any]:
+    """The reconciler that ran against the one the pair was reserved for.
+    `planned` is what `start` recorded; a run started before it recorded one
+    has the protocol's exact model, or null when the protocol names none.
+    `substituted`: the cohort's rule rejects `actual`, or `actual` is None, a
+    reconciler whose model is unknown. `changed`: the rule accepts it, but it
+    is not the planned one. Either pair keeps its slot and is still graded;
+    `audit` lists both."""
+    state = start_state or {}
+    if "planned_reconciler" in state:
+        planned = state["planned_reconciler"]
+    else:
+        planned = (env.proto.get("eligibility") or {}).get("reconciler_model")
+    try:
+        matches = actual is not None and reconciler_matches(env.proto, actual)
+    except ValueError as exc:
+        raise DriverError(str(exc)) from exc
+    rec: Dict[str, Any] = {
+        "planned": planned,
+        "actual": actual,
+        "substituted": not matches,
+        "changed": matches and planned is not None and actual != planned,
+    }
+    if reason:
+        rec["reason"] = reason
+    return rec
+
+
 def submit(
     env: Env,
     run_id: str,
     sources_path: Path,
     findings_path: Path,
     diff_path: Optional[Path],
+    reconciler_model: Optional[str] = None,
+    reconciler_reason: Optional[str] = None,
 ) -> Result:
     """Write grade.json and live-findings.json and start `grade` detached;
     with no enrolled reviewer left, record the skip and start nothing. Exit 0
-    when grade started, 1 when it did not."""
+    when grade started, 1 when it did not. `reconciler_model` is the model
+    that produced the live verdicts, None when unknown."""
     tdir = run_dir(env, run_id)
     start_state = load_start(env, run_id)
+    reconciler = reconciler_record(
+        env, start_state, reconciler_model, reconciler_reason
+    )
     marker = tdir / "submit.json"
     if marker.exists():
         raise DriverError(f"run {run_id} was already submitted; grade never runs twice")
@@ -856,6 +1081,7 @@ def submit(
             "skipped_line": NONE_ENROLLED,
             "enrolled": [],
             "not_enrolled": [],
+            "reconciler": reconciler,
         }, 1
 
     enrolled: List[Dict[str, Any]] = []
@@ -884,6 +1110,7 @@ def submit(
         "not_enrolled": [
             {"reviewer": e["reviewer"], "reason": r} for e, r in not_enrolled
         ],
+        "reconciler": reconciler,
     }
     out: Dict[str, Any] = dict(state)
 
@@ -919,6 +1146,7 @@ def submit(
         "run_id": run_id,
         "host": env.host,
         "capture": capture.get("capture_id"),
+        "reconciler": {k: reconciler[k] for k in ("planned", "actual")},
         "live": {
             "diff": diff_text,
             "sources": [

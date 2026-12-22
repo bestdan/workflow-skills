@@ -9,12 +9,15 @@ data"). No network, no HOME: every path is passed in.
 """
 
 import contextlib
+import dataclasses
 import importlib.util
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -35,10 +38,13 @@ def _load(name: str, path: Path) -> Any:
 
 rec = _load("co_review_trial_records", TRIAL / "records.py")
 stats = _load("co_review_stats_for_records", ROOT / "scripts" / "co-review-stats.py")
+ledger_sync = _load(
+    "co_review_ledger_sync", ROOT / "scripts" / "co-review-ledger-sync.py"
+)
 an = sys.modules["co_review_trial_analysis"]
 store = rec._store()
 
-TV = "repo-access-v1"
+TV = "repo-access-v2"
 LABEL = {"codex": "Reviewer C", "agy": "Reviewer A"}
 
 
@@ -128,7 +134,9 @@ class Fixture:
     # the synced trial files ------------------------------------------------
 
     def manifest(self, host: str, gid: str, run_id: str, reviewers: List[str],
-                 runs: List[Dict[str, Any]]) -> None:  # fmt: skip
+                 runs: List[Dict[str, Any]], **models: Any) -> None:  # fmt: skip
+        """One grading's manifest; `models` adds grader_model, matcher_model
+        and reconciler_model, which an older manifest lacks."""
         self.lines.setdefault(host, []).append(
             {
                 "type": "manifest",
@@ -142,6 +150,7 @@ class Fixture:
                     for r in reviewers
                 ],
                 "runs": runs,
+                **models,
             }
         )
 
@@ -225,7 +234,8 @@ class Fixture:
 
 
 def two_reviewer_grading(fx: Fixture, host: str = "h1", run_id: str = "r1",
-                         gid: str = "g1", dno: Optional[List[str]] = None) -> None:  # fmt: skip
+                         gid: str = "g1", dno: Optional[List[str]] = None,
+                         cli: Optional[str] = None) -> None:  # fmt: skip
     """One review with codex and agy enrolled: a base packet and a swap per
     reviewer, graded. Expected, by hand:
       base: C high; A wrong; C+A high (a duplicate both labels carry).
@@ -235,7 +245,8 @@ def two_reviewer_grading(fx: Fixture, host: str = "h1", run_id: str = "r1",
     """
     both = ["codex", "agy"]
     C, A = LABEL["codex"], LABEL["agy"]
-    fx.enroll(host, run_id, "codex")
+    stamp = {"cli_version": cli} if cli else None
+    fx.enroll(host, run_id, "codex", diff_data=stamp, repo_data=stamp)
     fx.enroll(host, run_id, "agy")
     fx.manifest(host, gid, run_id, both, [
         {"dispatch_index": 0, "packet": "swap", "target": "agy", "labels": [C, A],
@@ -271,11 +282,18 @@ class Case(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def run_stats(self, *args: str, targets: Optional[Dict[str, int]] = None):
+    def run_stats(
+        self,
+        *args: str,
+        targets: Optional[Dict[str, int]] = None,
+        reconciler: Optional[str] = None,
+    ):
         self.fx.write()
-        proto = json.loads((TRIAL / "repo-access-v1.json").read_text())
+        proto = json.loads((TRIAL / "repo-access-v2.json").read_text())
         if targets is not None:
             proto["allocation"]["target_pairs"] = targets
+        if reconciler is not None:
+            proto["eligibility"]["reconciler_model"] = reconciler
         path = self.root / "protocol.json"
         path.write_text(json.dumps(proto))
         out, err = io.StringIO(), io.StringIO()
@@ -528,8 +546,8 @@ class ReportTests(Case):
         two_reviewer_grading(self.fx)
         code, out, _ = self.run_stats(targets={"codex": 1, "agy": 1})
         self.assertEqual(code, 0, out)
-        self.assertIn("repo-access trial (repo-access-v1): agy", out)
-        self.assertIn("repo-access trial (repo-access-v1): codex", out)
+        self.assertIn("repo-access trial (repo-access-v2): agy", out)
+        self.assertIn("repo-access trial (repo-access-v2): codex", out)
         # codex: diff 2 grades (0 wrong), repo 1 grade (1 wrong) -> +100.0 pp.
         self.assertRegex(out, r"wrong share \(pp\)\s+\+100\.0")
         self.assertIn("missing data: none", out)
@@ -544,10 +562,21 @@ class ReportTests(Case):
         self.assertIn("reservation store (codex)", err)
 
     def test_unset_store_remote_is_exit_2(self):
+        proto = json.loads((TRIAL / "repo-access-v2.json").read_text())
+        proto["reservation_store"]["remote"] = None
+        path = self.root / "protocol.json"
+        path.write_text(json.dumps(proto))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = stats.main(
-                ["--trial", "repo-access", "--trial-dir", str(self.fx.trial)]
+                [
+                    "--trial",
+                    "repo-access",
+                    "--protocol",
+                    str(path),
+                    "--trial-dir",
+                    str(self.fx.trial),
+                ]
             )
         self.assertEqual(code, 2)
         self.assertIn("no reservation_store.remote", err.getvalue())
@@ -642,7 +671,23 @@ class WaitReplayReportTests(Case):
         )
         self.assertIn("timeout waits, replayed: none", out)
 
-    def test_synced_row_without_readiness_is_named(self):
+    def test_a_synced_row_from_another_host_replays(self):
+        """r2 of test_replay_section_at_target, recorded on h2 and read only
+        as the sync's redaction leaves it."""
+        self.fx.enroll("h2", "r2", "codex", diff_end=1000.0, repo_end=950.0)
+        two_reviewer_grading(self.fx)
+        self.fx.run("h2", "r2", 90, {"claude": 100, "codex": 160, "agy": 130}, pr=7)
+        self.fx.runs = [ledger_sync.redact(r) for r in self.fx.runs]
+        self.assertNotIn("pr", self.fx.runs[0])
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("wait replay (codex): 1 of 2 pairs analysed", out)
+        self.assertIn("not analysed: run row not found 1", out)
+        self.assertNotIn("no readiness fields", out)
+
+    def test_row_without_readiness_is_named(self):
         two_reviewer_grading(self.fx)
         self.fx.runs.append({"type": "run", "schema": 1, "run_id": "r1",
                              "host": "h1", "reviewers": []})  # fmt: skip
@@ -652,7 +697,6 @@ class WaitReplayReportTests(Case):
         self.assertEqual(code, 0, out)
         self.assertIn("wait replay (codex): 0 of 1 pairs analysed", out)
         self.assertIn("not analysed: no readiness fields 1", out)
-        self.assertIn("the ledger sync does not carry it", out)
 
 
 def stamp_usage(fx: Fixture, gid: str, attempt: str, *counts: Any,
@@ -845,6 +889,439 @@ class UniqueHighTests(Case):
         for pair in got["codex"].all_pairs:  # the pair dicts keep their form
             an.pair_from_dict(pair)
 
+    def test_cli_versions_come_from_both_childrens_stamps(self):
+        self.fx.enroll("h1", "r1", "codex",
+                       diff_data={"cli_version": "0.177.4"},
+                       repo_data={"cli_version": "0.177.4"})  # fmt: skip
+        self.fx.enroll("h1", "r2", "codex",
+                       diff_data={"cli_version": "0.177.4"},
+                       repo_data={"cli_version": "0.178.0"})  # fmt: skip
+        self.fx.enroll("h1", "r3", "codex")
+        got = self.fx.records()["codex"].cli_versions
+        # Matching stamps give the version; a mismatch or none is None.
+        self.assertEqual(
+            got,
+            {"h1/r1/codex": "0.177.4", "h1/r2/codex": None, "h1/r3/codex": None},
+        )
+
+    def test_strata_come_from_the_children_that_recorded_a_model(self):
+        ran = {"model_family": "m1", "effort": "high"}
+        setup = {"cli_version": "0.177.4"}  # failed before the builder returned
+        want = {
+            "agreed": (ran, ran, ("m1", "high")),
+            "diff-setup-failed": (setup, ran, ("m1", "high")),
+            "repo-setup-failed": (ran, None, ("m1", "high")),
+            "no-fields": (setup, setup, None),
+            "no-data": (None, None, None),
+            "null-effort": (ran, dict(ran, effort=None), None),
+            "empty-family": (dict(ran, model_family=""), None, None),
+            "efforts-differ": (ran, dict(ran, effort="low"), None),
+        }
+        for run_id, (diff, repo, _) in want.items():
+            self.fx.enroll("h1", run_id, "codex", diff_data=diff, repo_data=repo)
+        self.assertEqual(
+            self.fx.records()["codex"].strata,
+            {f"h1/{run_id}/codex": w[2] for run_id, w in want.items()},
+        )
+
+    def test_model_ids_and_plugin_versions(self):
+        ran = {"model_id": "m1-high", "plugin_version": "2.1.0"}
+        setup = {"plugin_version": "2.1.0"}  # failed before the builder returned
+        # run_id: (diff data, repo data, model_id, plugin version)
+        want = {
+            "agreed": (ran, ran, "m1-high", "2.1.0"),
+            "setup-failed": (setup, ran, "m1-high", "2.1.0"),
+            "no-fields": (None, None, None, None),
+            "null": (ran, {"model_id": None, "plugin_version": None}, None, None),
+            "empty": (ran, {"model_id": "", "plugin_version": ""}, None, None),
+            "differ": (ran, {"model_id": "m2", "plugin_version": "2.2.0"}, None, None),
+            # Every launched child is stamped, so one without a stamp decides.
+            "one-stamp": (ran, {"model_id": "m1-high"}, "m1-high", None),
+        }
+        for run_id, (diff, repo, _, _) in want.items():
+            self.fx.enroll("h1", run_id, "codex", diff_data=diff, repo_data=repo)
+        got = self.fx.records()["codex"]
+        for name, at in (("model_ids", 2), ("plugin_versions", 3)):
+            with self.subTest(sidecar=name):
+                self.assertEqual(
+                    getattr(got, name),
+                    {f"h1/{run_id}/codex": w[at] for run_id, w in want.items()},
+                )
+
+    def test_grading_models_come_from_the_pairs_one_manifest(self):
+        models = {"grader_model": "g", "matcher_model": "mt", "reconciler_model": "rc"}
+        gradings: Dict[str, List[Dict[str, Any]]] = {
+            "recorded": [models],
+            "no-fields": [{}],
+            "null": [{k: None for k in models}],
+            "malformed": [{k: ["g"] for k in models}],
+            "two-gradings": [models, models],
+            "no-grading": [],
+        }
+        for run_id, manifests in gradings.items():
+            self.fx.enroll("h1", run_id, "codex")
+            for i, fields in enumerate(manifests):
+                self.fx.manifest("h1", f"{run_id}-{i}", run_id, ["codex"], [], **fields)
+        got = self.fx.records()["codex"]
+        for name, value in (
+            ("graders", "g"),
+            ("matchers", "mt"),
+            ("reconcilers", "rc"),
+        ):
+            with self.subTest(sidecar=name):
+                self.assertEqual(
+                    getattr(got, name),
+                    {
+                        f"h1/{run_id}/codex": value if run_id == "recorded" else None
+                        for run_id in gradings
+                    },
+                )
+        self.assertEqual(
+            got.manifested,
+            {f"h1/{r}/codex" for r in ("recorded", "no-fields", "null", "malformed")},
+        )
+
+
+def codex_grading(fx: Fixture, run_id: str, model: Dict[str, Any],
+                  diff: List[str], repo: List[str],
+                  repo_data: Optional[Dict[str, Any]] = None,
+                  **grading: Any) -> None:  # fmt: skip
+    """One review with codex alone enrolled on `model`: its diff child holds
+    the grades `diff`, its repo child `repo`. `model` is both children's store
+    data, `repo_data` more for the repo child; `grading` is the manifest's
+    model fields."""
+    C, who = LABEL["codex"], ["codex"]
+    fx.enroll("h1", run_id, "codex", diff_data=dict(model),
+              repo_data={**model, **(repo_data or {})})  # fmt: skip
+    fx.manifest("h1", run_id, run_id, who, [
+        {"dispatch_index": 0, "packet": "base", "target": None, "labels": [C],
+         "labels_with_findings": [C] if diff else [], "contexts": {C: "diff"}},
+        {"dispatch_index": 1, "packet": "swap", "target": "codex", "labels": [C],
+         "labels_with_findings": [C] if repo else [], "contexts": {C: "repo"}},
+    ], **grading)  # fmt: skip
+    if not diff:
+        fx.row("h1", run_id, run_id, who, "base", None, 0)
+    if not repo:
+        fx.row("h1", run_id, run_id, who, "swap", "codex", 1)
+    for verdict in diff:
+        fx.row("h1", run_id, run_id, who, "base", None, 0, sources=[C],
+               verdict=verdict, contexts={C: "diff"})  # fmt: skip
+    for verdict in repo:
+        fx.row("h1", run_id, run_id, who, "swap", "codex", 1, sources=[C],
+               verdict=verdict, contexts={C: "repo"})  # fmt: skip
+
+
+class StratifiedReportTests(Case):
+    def report(self, *groups: Any) -> str:
+        """The codex report at target over (family, effort, pairs, diff grades,
+        repo grades) groups, one review a pair. The first two reviews share a
+        PR; each other review has its own."""
+        n = 0
+        for family, effort, pairs, diff, repo in groups:
+            for _ in range(pairs):
+                n += 1
+                codex_grading(
+                    self.fx, f"r{n}", {"model_family": family, "effort": effort},
+                    diff, repo,
+                )  # fmt: skip
+                self.fx.run("h1", f"r{n}", 0, {}, repo="A", pr=max(n, 2))
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": n, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        return out
+
+    def test_strata_and_residual_at_target(self):
+        """m1/high (15): all wrong in both arms, 1 finding against 3 -> 0.
+        m1/low (15): all high in both -> 0. m2/high (8) and m2/low (7) merge
+        into a residual of 15: diff 0/15, repo 15/15 -> +100. Primary: 15/45 =
+        +33.3 pp, in every draw. (Pooled: diff 15/45, repo 60/75 = +46.7.)
+
+        The first two reviews share a PR, so the first-review check has 14
+        m1/high pairs, which now merge too: a residual of 29, diff 14/29, repo
+        57/57 -> +15/29, and m1/low at 0. Primary: 15/44 = +34.1 pp. (Pooled
+        over those 44: diff 14/44, repo 57/72 = +47.3.)"""
+        out = self.report(
+            ("m1", "high", 15, ["wrong"], ["wrong"] * 3),
+            ("m1", "low", 15, ["high"], ["high"]),
+            ("m2", "high", 8, ["high"], ["wrong"]),
+            ("m2", "low", 7, ["high"], ["wrong"]),
+        )
+        self.assertRegex(out, r"wrong share \(pp\)\s+\+33\.3\s+\[\+33\.3, \+33\.3\]")
+        for line in (
+            "  strata in the estimate: m1 / high (15 pairs), m1 / low (15 pairs), "
+            "residual (15 pairs)",
+            "  the arm table's wrong shares are pooled over every stratum, so this "
+            "row need not equal their difference",
+            "  residual stratum: 15 of 45 pairs (33.3%), pooled over",
+            "    m2 / high: 8 pairs; wrong of grades: diff 0 of 8, repo 8 of 8",
+            "    m2 / low: 7 pairs; wrong of grades: diff 0 of 7, repo 7 of 7",
+            "  left out: none",
+            "  draws that dropped a stratum: 0 of 10000; undefined draws: 0",
+            "nearest-rank percentiles; the wrong share resamples pairs within "
+            "strata, the other bootstrap rows over all pairs; the Newcombe row is "
+            "a paired score interval",
+            "  first review per PR: kept 44 of 45 analysed pairs; dropped 1 repeat",
+            "    primary, repo − diff, wrong share: +34.1 pp [",
+            "    strata formed again over the kept pairs; 44 of 44 are in a stratum "
+            "the estimate uses",
+        ):
+            self.assertIn("\n" + line if line.startswith(" ") else line, out)
+
+    def test_first_review_check_says_when_a_stratum_drops_out(self):
+        # Dropping one repeat review leaves m1/high 14 pairs: a residual under
+        # 15, which the check leaves out.
+        out = self.report(
+            ("m1", "high", 15, ["wrong"], ["wrong"]),
+            ("m1", "low", 15, ["high"], ["high"]),
+        )
+        self.assertIn(
+            "\n    strata formed again over the kept pairs; 15 of 29 are in a "
+            "stratum the estimate uses",
+            out,
+        )
+
+    def test_first_review_check_is_silent_about_strata_when_there_is_one(self):
+        out = self.report(("m1", "high", 3, ["wrong"], ["wrong"]))
+        self.assertIn("\n  first review per PR: kept 2 of 3", out)
+        self.assertNotIn("strata formed again", out)
+        self.assertNotIn("pooled over every stratum", out)
+
+    def test_left_out_strata_are_listed_with_their_counts(self):
+        ok = ("ok", None, True)
+        for graded, repo, why in (
+            (("wrong",), "repo 3 of 3", "under 15 pairs"),
+            ((), "repo 0 of 0", "no grades in an arm, under 15 pairs"),
+        ):
+            pairs = [
+                an.Pair(f"{key}{i}", "codex", an.Child(("high",), *ok),
+                        an.Child(() if key == "a" else graded, *ok))
+                for key, n in (("a", 15), ("b", 3)) for i in range(n)
+            ]  # fmt: skip
+            strata = {p.pair_id: ("m1", p.pair_id[0]) for p in pairs}
+            lines = stats.render_strata(an.stratified_primary(pairs, strata, 20))
+            with self.subTest(why=why):
+                self.assertIn(
+                    "  strata in the estimate: none, so there is no estimate", lines
+                )
+                at = lines.index("  left out of the estimate and the draws:")
+                self.assertEqual(
+                    lines[at + 1 :],
+                    [
+                        "    m1 / a: 15 pairs; wrong of grades: diff 0 of 15, repo 0 "
+                        "of 0 (no grades in an arm)",
+                        "    residual: 3 pairs; wrong of grades: diff 0 of 3, "
+                        f"{repo} ({why})",
+                        "  draws that dropped a stratum: 20 of 20; undefined draws: 20",
+                    ],
+                )
+
+
+TERRA, SOL, ASTRA_M = "gpt-6.1-terra", "gpt-6.3-sol", "gpt-6.3-astra"
+
+
+class SecondaryReportTests(Case):
+    def test_each_dimension_estimates_fifteen_pairs_and_counts_fourteen(self):
+        """15 reviews with one value in every dimension (diff right, repo
+        wrong: +100 in every draw), then 14 with another."""
+        for i in range(29):
+            k = "1" if i < 15 else "2"
+            codex_grading(
+                self.fx, f"r{i:02d}",
+                {"model_id": f"id{k}", "model_family": f"m{k}", "effort": f"e{k}",
+                 "plugin_version": f"2.{k}.0"},
+                ["high"], ["wrong"],
+                grader_model=f"g{k}", matcher_model=f"mt{k}", reconciler_model=f"rc{k}",
+            )  # fmt: skip
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 29})
+        self.assertEqual(code, 0, out)
+        for heading, big, small in (
+            ("model family", "m1", "m2"),
+            ("effort within model family", "m1 / e1", "m2 / e2"),
+            ("reconciler", "rc1", "rc2"),
+            ("grader, the model asked for", "g1", "g2"),
+            ("matcher, the model asked for", "mt1", "mt2"),
+            ("plugin version", "2.1.0", "2.2.0"),
+        ):
+            with self.subTest(dimension=heading):
+                self.assertIn(
+                    f"\n  by {heading} (analysed pairs):\n"
+                    f"    {big}: +100.0 pp [+100.0, +100.0]; estimate over 15 of 15 "
+                    "pairs, 1 stratum\n"
+                    f"    under 15 pairs, counted only: {small} 14\n",
+                    out,
+                )
+
+        # The decision is given the same inputs with and without them.
+        rec_ = self.fx.records(["codex"])["codex"]
+        bare = dataclasses.replace(
+            rec_, model_ids={}, plugin_versions={}, graders={}, matchers={},
+            reconcilers={}, manifested=set(),
+        )  # fmt: skip
+        calls = []
+        for given in (rec_, bare):
+            with mock.patch.object(an, "decide", wraps=an.decide) as decide:
+                lines = stats.render_trial(given, 29, TV)
+            at = next(i for i, v in enumerate(lines) if v.startswith("decision: "))
+            calls.append((decide.call_args_list, lines[at : lines.index("", at)]))
+        self.assertEqual(len(calls[0][0]), 1)
+        self.assertEqual(calls[0], calls[1])
+
+    def test_multi_dimension_report(self):
+        """69 reviews in this order, one finding an arm except astra's repo
+        child, which has none (T = terra, S = sol, A = astra):
+
+          pairs  model     diff   repo   grader  plugin
+          15     T / high  wrong  wrong  g1      2.1.0
+          10     T / low   high   wrong  g1      2.1.0
+           5     S / high  high   high   g1      2.1.0
+          10     S / low   high   wrong  g2      2.2.0
+          10     T / low   high   wrong  g2      2.2.0
+           4     S / high  high   high   -       -
+          15     A / high  high   -      g4      2.1.0
+
+        g1 (30): T / high 0 (15 pairs), a residual of 15 with diff 0/15, repo
+        10/15 -> (0 + 66.7) / 2 = +33.3. g2 (20): one residual of 20, +100.
+        g4: astra alone, no repo grades. The one matcher (69): T / high 0
+        (15), T / low +100 (20), residual sol 0/19 against 10/19 (19) ->
+        (20 + 10) / 54 = +55.6; astra left out. Off target: 19 + 15 = 34 of
+        69. Seconds: high 100 -> 150, low 200 -> 260; 39 pairs ran high."""
+        n = 0
+        for count, family, effort, diff, repo, grader, version in (
+            (15, TERRA, "high", ["wrong"], ["wrong"], "g1", "2.1.0"),
+            (10, TERRA, "low", ["high"], ["wrong"], "g1", "2.1.0"),
+            (5, SOL, "high", ["high"], ["high"], "g1", "2.1.0"),
+            (10, SOL, "low", ["high"], ["wrong"], "g2", "2.2.0"),
+            (10, TERRA, "low", ["high"], ["wrong"], "g2", "2.2.0"),
+            (4, SOL, "high", ["high"], ["high"], None, None),
+            (15, ASTRA_M, "high", ["high"], [], "g4", "2.1.0"),
+        ):
+            high = effort == "high"
+            for _ in range(count):
+                n += 1
+                data = {
+                    "model_id": family, "model_family": family, "effort": effort,
+                    "elapsed_s": 100 if high else 200, "usage": "reported",
+                    "input_tokens": 1000 if high else 3000,
+                    "cached_input_tokens": 0, "output_tokens": 10,
+                }  # fmt: skip
+                if version:
+                    data["plugin_version"] = version
+                codex_grading(
+                    self.fx, f"r{n:02d}", data, diff, repo,
+                    {"elapsed_s": 150 if high else 260,
+                     "input_tokens": 1500 if high else 4000},
+                    matcher_model="mt1", reconciler_model="rc1",
+                    **({"grader_model": grader} if grader else {}),
+                )  # fmt: skip
+        self.assertEqual(n, 69)
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 69})
+        self.assertEqual(code, 0, out)
+        left_out = (
+            f"      left out: {ASTRA_M} / high: 15 pairs; wrong of grades: diff 0 of "
+            "15, repo 0 of 0 (no grades in an arm)"
+        )
+        for pattern in (
+            # The secondary cells.
+            r"    g1: \+33\.3 pp \[\+\d+\.\d, \+\d+\.\d\]; estimate over 30 of 30 "
+            r"pairs, 2 strata; residual share 50\.0% of the cell\n",
+            r"    g2: \+100\.0 pp \[\+100\.0, \+100\.0\]; estimate over 20 of 20 "
+            r"pairs, 1 stratum; residual share 100\.0% of the cell\n",
+            r"    g4: no estimate over its 15 pairs\n"
+            + left_out.replace("(", r"\(").replace(")", r"\)")
+            + "\n",
+            r"    under 15 pairs, counted only: unknown 4 \(grader not recorded 4\)\n",
+            r"    mt1: \+55\.6 pp \[\+\d+\.\d, \+\d+\.\d\]; estimate over 54 of 69 "
+            r"pairs, 3 strata; residual share 27\.5% of the cell\n"
+            + left_out.replace("(", r"\(").replace(")", r"\)")
+            + "\n",
+            r"    under 15 pairs, counted only: unknown 4\n",
+            # Reviewer by grader.
+            r"  reviewer model by grader, counts of the 69 store pairs:\n",
+            rf"    {TERRA}\s+g1\s+25\n    {TERRA}\s+g2\s+10\n",
+            rf"    {SOL}\s+g1\s+5\n    {SOL}\s+g2\s+10\n"
+            rf"    {SOL}\s+unknown \(grader not recorded\)\s+4\n",
+            # Cost within effort, the pooled figure first.
+            r"  elapsed seconds by reviewer effort \(store pairs\):\n.*\n.*\n"
+            r"    pooled\s+69\s+69\s+100\.0\s+200\.0\s+69\s+150\.0\s+260\.0\s+69"
+            r"\s+\+50\.0\s+\[\+50\.0, \+60\.0\]\n"
+            r"    high\s+39\s+39\s+100\.0\s+100\.0\s+39\s+150\.0\s+150\.0\s+39"
+            r"\s+\+50\.0\s+\[\+50\.0, \+50\.0\]\n"
+            r"    low\s+30\s+30\s+200\.0\s+200\.0\s+30\s+260\.0\s+260\.0\s+30"
+            r"\s+\+60\.0\s+\[\+60\.0, \+60\.0\]\n",
+            r"  tokens by reviewer effort \(store pairs\), mean per assignment:\n"
+            r".*\n.*\n    pooled\s+69\s+1869\.6\s+2587\.0\s+\+717\.4\s.*\n"
+            r"    high\s+39\s+1000\.0\s+1500\.0\s+\+500\.0\s.*\n"
+            r"    low\s+30\s+3000\.0\s+4000\.0\s+\+1000\.0\s",
+            # Drift.
+            r"  drift, counts of the 69 store pairs:\n",
+            rf"    {TERRA}\s+35\n    {ASTRA_M}\s+15\n    {SOL}\s+19\n",
+            r"    2\.1\.0\s+45\n    2\.2\.0\s+20\n    unknown\s+4\n",
+            rf"    enrollment order\s+{TERRA}\s+{ASTRA_M}\s+{SOL}\n.*\n"
+            r"    1-50\s+35\s+0\s+15\n    51-69\s+0\s+15\s+4\n",
+            # Off target.
+            rf"\noff target: 34 of 69 store pairs \(49\.3%\) did not run {TERRA} at "
+            r"any effort, which the pair target was sized on\n",
+        ):
+            self.assertRegex(out, pattern)
+
+    def test_a_sparse_cell_says_why_its_interval_is_undefined(self):
+        """15 reviews whose repo child graded a finding in the first alone, so a
+        draw without that pair has no repo grades."""
+        for i in range(15):
+            codex_grading(
+                self.fx, f"r{i:02d}", {"model_family": "m1", "effort": "e1"},
+                ["high"], [] if i else ["wrong"], grader_model="g1",
+            )  # fmt: skip
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 15})
+        self.assertEqual(code, 0, out)
+        found = re.search(
+            r"    g1: \+100\.0 pp undefined; estimate over 15 of 15 pairs, 1 "
+            r"stratum; draws that dropped a stratum: (\d+) of 10000, undefined (\d+)\n",
+            out,
+        )
+        assert found is not None, out
+        self.assertGreater(int(found[1]), 0)
+        self.assertEqual(found[1], found[2])
+
+    def test_an_unknown_grader_says_whether_the_pair_was_graded(self):
+        codex_grading(self.fx, "r1", {}, ["high"], ["high"])
+        self.fx.enroll("h1", "r2", "codex", diff="failed", repo="failed")
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn("unknown 2 (grader not recorded 1, not graded 1)", out)
+        self.assertRegex(out, r"unknown\s+unknown \(grader not recorded\)\s+1\n")
+        self.assertRegex(out, r"unknown\s+unknown \(not graded\)\s+1\n")
+        # Neither pair recorded a model, so nothing is known to be off target.
+        self.assertNotIn("off target", out)
+
+    def test_off_target_note(self):
+        hydrogen, terra = ("gemini-4-hydrogen", "high"), (TERRA, "xhigh")
+        for reviewer, on, off, n_off, n_unknown, noted in (
+            ("agy", hydrogen, ("gemini-4-hydrogen", "low"), 21, 0, True),
+            ("agy", hydrogen, ("gemini-4-hydrogen", "low"), 20, 0, False),
+            ("codex", terra, (SOL, "high"), 21, 0, True),
+            ("codex", terra, (SOL, "high"), 20, 0, False),
+            ("codex", terra, (SOL, "high"), 21, 79, True),
+            ("codex", terra, (SOL, "high"), 0, 100, False),
+        ):
+            with self.subTest(reviewer=reviewer, off=n_off, unknown=n_unknown):
+                ran = [off] * n_off + [None] * n_unknown
+                ran += [on] * (100 - len(ran))
+                ids = [f"p{i}" for i in range(100)]
+                given = rec.ReviewerRecords(
+                    reviewer, 100, [], [{"pair_id": i} for i in ids], {}, 0,
+                    strata=dict(zip(ids, ran)),
+                )  # fmt: skip
+                lines = stats.render_off_target(given)
+                self.assertEqual(len(lines), int(noted))
+                if noted:
+                    self.assertIn("off target: 21 of 100 store pairs (21.0%)", lines[0])
+                    self.assertEqual(
+                        "79 more are of unknown model or effort" in lines[0],
+                        n_unknown == 79,
+                    )
+
 
 class SensitivityReportTests(Case):
     def sensitivity_fixture(self, **second: Any) -> None:
@@ -899,6 +1376,21 @@ class SensitivityReportTests(Case):
         self.assertIn(
             "primary, repo − diff, wrong share: +100.0 pp [+100.0, +100.0]", out
         )
+
+    def test_counts_by_cli_version(self):
+        """The two reviews ran on different codex versions, so each version
+        row holds one pair: diff [high, high], repo [wrong]."""
+        two_reviewer_grading(self.fx, cli="0.177.4")
+        two_reviewer_grading(self.fx, run_id="r2", gid="g2", cli="0.178.0")
+        self.fx.run("h1", "r1", 0, {}, repo="A", pr=5)
+        self.fx.run("h1", "r2", 0, {}, repo="A", pr=6)
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("counts by codex CLI version (from the store):", out)
+        self.assertRegex(out, r"0\.177\.4\s+1\s+2\s+0\s+2\s+0\s+1\s+1\s+0\s+0")
+        self.assertRegex(out, r"0\.178\.0\s+1\s+2\s+0\s+2\s+0\s+1\s+1\s+0\s+0")
 
     def test_a_synced_row_without_a_pr_is_not_identifiable(self):
         """r2's row has no pr (the sync drops it), so neither pair is
@@ -1045,6 +1537,54 @@ class DescriptiveReportTests(Case):
         ):
             self.assertIn(line, out)
 
+    def test_grader_noise_label_names_model_difference_when_models_differ(self):
+        # The rendered report, not noise_sources() alone: a live reconciler
+        # that is not the grader's model (astra's) adds model difference.
+        self.descriptive_fixture()
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2}, reconciler="gpt-6.3-astra"
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "grader noise (model difference plus harness difference plus noise): "
+            "live grade versus base-run grade",
+            out,
+        )
+        self.assertNotIn("grader noise (harness difference plus noise)", out)
+
+    def test_grader_noise_label_follows_the_models_each_row_records(self):
+        """A v2 cohort, whose protocol names one model for both: the rows'
+        own fields decide, never the protocol."""
+        self.descriptive_fixture()
+        base = [r for r in self.fx.local if r["packet"] == "base"]
+        harness = "grader noise (harness difference plus noise)"
+        model = "grader noise (model difference plus harness difference plus noise)"
+        for live, graders, want in (
+            ("model-a", ["model-a"], harness),
+            ("model-a", ["model-b"], model),
+            ("model-a", ["model-a", "model-b"], model),
+            ("model-a", None, model),
+            (None, ["model-a"], model),
+        ):
+            with self.subTest(live=live, graders=graders):
+                for r in base:
+                    r.update(reconciler_model=live, grader_models=graders)
+                code, out, _ = self.run_stats(
+                    "--reviewer", "codex", targets={"codex": 2}
+                )
+                self.assertEqual(code, 0, out)
+                self.assertIn(want, out)
+
+    def test_one_differing_row_is_enough_for_model_difference(self):
+        self.descriptive_fixture()
+        for r in self.fx.local:
+            r.update(reconciler_model="model-a", grader_models=["model-a"])
+        last = [r for r in self.fx.local if r["packet"] == "base"][-1]
+        last["grader_models"] = ["model-b"]
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn("grader noise (model difference plus", out)
+
     def test_without_the_mapping_only_enrolled_labels_are_known(self):
         """With r1's mapping gone, Reviewer B (claude) is unmapped: f.py:1
         leaves the comparison, so 1 of 2 (50.0%)."""
@@ -1107,6 +1647,23 @@ class DescriptiveReportTests(Case):
             out,
         )
 
+    def test_a_list_valued_host_is_skipped_and_the_report_renders(self):
+        """A row whose host is a list, in R and in the ledger, changes no line
+        of the descriptive section."""
+
+        def section() -> str:
+            code, out, err = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+            self.assertEqual(code, 0, out + err)
+            start = out.index("descriptive (codex)")
+            return out[start : out.index("trial files:", start)]
+
+        self.descriptive_fixture()
+        clean = section()
+        self.fx.local.append(dict(self.fx.local[0], host=["h1"]))
+        for row in [r for r in self.fx.runs if r["host"] == "h1"]:
+            self.fx.runs.append(dict(row, host=["h1"]))
+        self.assertEqual(section(), clean)
+
     def test_descriptive_waits_for_the_target(self):
         self.descriptive_fixture()
         code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 5})
@@ -1167,6 +1724,282 @@ class SafetyLookTests(Case):
         code, out, _ = self.run_stats("--reviewer", "codex", "--safety-look")
         self.assertEqual(code, 0, out)
         self.assertIn("verdict: continue", out)
+
+
+ASTRA = "repo-access-astra-v1"
+
+
+class CohortTests(Case):
+    """v2 and repo-access-astra-v1 are separate cohorts: each is analysed from
+    its own records and reported as its own section, and a cohort with no
+    enrolled pair leaves the default's report exactly as it was."""
+
+    def protocols(self, targets: Dict[str, int]) -> List[Path]:
+        paths = []
+        for name in ("repo-access-v2.json", "repo-access-astra-v1.json"):
+            proto = json.loads((TRIAL / name).read_text())
+            proto["allocation"]["target_pairs"] = targets
+            path = self.root / name
+            path.write_text(json.dumps(proto))
+            paths.append(path)
+        return paths
+
+    def stats(self, protocols: List[Path], *args: str):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = stats.main(
+                ["--trial", "repo-access"]
+                + [a for p in protocols for a in ("--protocol", str(p))]
+                + [
+                    "--store-dir", str(self.fx.store),
+                    "--trial-dir", str(self.fx.trial),
+                    "--ledger", str(self.fx.ledger),
+                    "--rows-file", str(self.fx.rows_file),
+                    "--record-dir", str(self.fx.record_dir),
+                    "--runs-dir", str(self.fx.runs_dir),
+                    *args,
+                ]
+            )  # fmt: skip
+        return code, out.getvalue(), err.getvalue()
+
+    def add_astra(self) -> None:
+        """An astra cohort of its own: two pairs per reviewer, graded on another
+        host, written beside v2's records as that cohort's store file and
+        that host's trial file. Built as a v2 fixture, then relabelled."""
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Fixture(Path(tmp))
+            two_reviewer_grading(other, host="h7", run_id="a1", gid="ga1")
+            two_reviewer_grading(other, host="h7", run_id="a2", gid="ga2")
+            other.write()
+            relabel = lambda text: text.replace(f'"{TV}"', f'"{ASTRA}"')  # noqa: E731
+            for path in sorted((other.store / "pairs" / TV).glob("*.jsonl")):
+                dest = self.fx.store / "pairs" / ASTRA / path.name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(relabel(path.read_text()))
+            for path in sorted(other.trial.glob("*.jsonl")):
+                (self.fx.trial / path.name).write_text(relabel(path.read_text()))
+
+    def test_shipped_protocols_leave_the_v2_report_unchanged(self):
+        # The real cohort list, against the real v2 protocol alone: with no
+        # astra pair enrolled, not one byte of the report differs.
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex")
+        self.fx.write()
+        v2 = TRIAL / "repo-access-v2.json"
+        self.assertEqual(stats.TRIAL_PROTOCOLS["repo-access"][0], v2)
+        alone = self.stats([v2])
+        both = self.stats([])
+        self.assertEqual(alone, both)
+        self.assertEqual(both[0], 0, both)
+        self.assertNotIn(ASTRA, both[1])
+
+    def test_v2_report_unchanged_at_target_without_astra_pairs(self):
+        two_reviewer_grading(self.fx)
+        self.fx.write()
+        v2, astra = self.protocols({"codex": 1, "agy": 1})
+        alone = self.stats([v2])
+        both = self.stats([v2, astra])
+        self.assertEqual(alone, both)
+        self.assertIn("decision: ", both[1])
+
+    def test_cohorts_are_reported_separately_and_never_pooled(self):
+        two_reviewer_grading(self.fx)  # v2: one pair per reviewer
+        self.fx.write()
+        self.add_astra()  # astra: two pairs per reviewer
+        v2, astra = self.protocols({"codex": 1, "agy": 1})
+        code, out, err = self.stats([v2, astra])
+        self.assertEqual(code, 0, err)
+        # The v2 section is the v2-only report, byte for byte.
+        _, v2_only, _ = self.stats([v2])
+        self.assertTrue(out.startswith(v2_only.rstrip("\n") + "\n\n"), out)
+        astra_section = out[len(v2_only.rstrip("\n")) + 2 :]
+        self.assertTrue(
+            astra_section.startswith(f"cohort {ASTRA}: analysed on its own")
+        )
+        self.assertNotIn(TV + ")", astra_section)
+        self.assertNotIn(ASTRA, v2_only)
+        for reviewer in ("codex", "agy"):
+            self.assertIn(f"repo-access trial ({TV}): {reviewer}", v2_only)
+            self.assertIn(f"repo-access trial ({ASTRA}): {reviewer}", astra_section)
+        # Each cohort counts its own pairs: 1 in v2, 2 in astra, never 3.
+        self.assertIn("enrolled 1 of 1 pairs; analysed 1", v2_only)
+        self.assertNotIn("enrolled 2", v2_only)
+        self.assertIn("enrolled 2 of 1 pairs; analysed 2", astra_section)
+        self.assertNotIn("enrolled 1 ", astra_section)
+        self.assertNotIn("enrolled 3", out)
+        self.assertNotIn("analysed 3", out)
+
+    def test_reviewer_filter_applies_to_each_cohort(self):
+        self.add_astra()
+        v2, astra = self.protocols({"codex": 5, "agy": 5})
+        code, out, err = self.stats([v2, astra], "--reviewer", "agy")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"repo-access trial ({TV}): agy", out)
+        self.assertIn(f"repo-access trial ({ASTRA}): agy", out)
+        self.assertNotIn("codex", out)
+
+    def test_reviewer_filter_keeps_a_cohort_another_reviewer_started(self):
+        two_reviewer_grading(self.fx)
+        self.fx.write()
+        self.add_astra()
+        (self.fx.store / "pairs" / ASTRA / "codex.jsonl").unlink()  # agy only
+        v2, astra = self.protocols({"codex": 5, "agy": 5})
+        code, out, err = self.stats([v2, astra], "--reviewer", "codex")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"repo-access trial ({ASTRA}): codex", out)
+        astra_section = out[out.index(f"cohort {ASTRA}") :]
+        self.assertIn("enrolled 0 of 5 pairs", astra_section)
+        self.assertNotIn("agy", out)
+
+    def protocol_copy(self, name: str, **store: Any) -> Path:
+        """A temporary copy of a shipped protocol with reservation_store
+        patched, so a test never depends on what the shipped file names."""
+        proto = json.loads((TRIAL / name).read_text())
+        proto["reservation_store"].update(store)
+        path = self.root / "copies" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(proto))
+        return path
+
+    def test_astra_without_a_store_remote_is_not_read(self):
+        # A cohort whose protocol names no remote, with no local store to
+        # stand in, is left out rather than failing the v2 report.
+        proto = json.loads((TRIAL / "repo-access-astra-v1.json").read_text())
+        proto["reservation_store"]["remote"] = None
+        astra = self.root / "repo-access-astra-v1.json"
+        astra.write_text(json.dumps(proto))
+        args = stats.argparse.Namespace(store_dir=None)
+        self.assertIsNone(stats.cohort_report(args, astra, ["codex"], ["codex"], False))
+
+    def test_unreadable_astra_store_dir_keeps_the_v2_report(self):
+        two_reviewer_grading(self.fx)
+        self.fx.write()
+        self.add_astra()
+        v2, astra = self.protocols({"codex": 1, "agy": 1})
+        alone = self.stats([v2])
+        bad = self.fx.store / "pairs" / ASTRA / "codex.jsonl"
+        bad.unlink()
+        bad.mkdir()  # reading it raises, as an unreadable store copy does
+        code, out, err = self.stats([v2, astra])
+        self.assertEqual(alone[0], 0, alone)
+        self.assertEqual(out, alone[1])  # v2's section, byte for byte
+        self.assertNotIn(ASTRA, out)
+        self.assertEqual(code, 2)
+        self.assertIn("repo-access-astra-v1.json: reservation store (codex)", err)
+
+    def test_unreadable_astra_protocol_keeps_the_v2_report(self):
+        two_reviewer_grading(self.fx)
+        self.fx.write()
+        v2, _ = self.protocols({"codex": 1, "agy": 1})
+        alone = self.stats([v2])
+        malformed = self.root / "malformed.json"
+        malformed.write_text(json.dumps({"trial_version": ASTRA}))  # no reviewers
+        for second in (self.root / "missing.json", malformed):
+            for args in ((), ("--reviewer", "agy")):
+                with self.subTest(protocol=second.name, args=args):
+                    code, out, err = self.stats([v2, second], *args)
+                    self.assertEqual(out, self.stats([v2], *args)[1])
+                    self.assertEqual(code, 2)
+                    self.assertIn(f"co-review-stats --trial: {second}", err)
+        self.assertEqual(alone[0], 0, alone)
+
+    def unreachable_astra(self, *args: str):
+        """v2 and astra read from their remotes, T in a temp dir: v2's remote
+        answers with the fixture's pairs, astra's is a path with no repo, so
+        its fetch fails for real. Returns the stats result, the state root
+        each cohort's store read was given, and T."""
+        state = self.root / "T"
+        v2 = self.protocol_copy("repo-access-v2.json", remote="unused-v2-remote")
+        astra = self.protocol_copy(
+            "repo-access-astra-v1.json", remote=str(self.root / "missing.git")
+        )
+        real = rec.store_pairs_from_remote
+        roots: Dict[str, Path] = {}
+
+        def from_remote(remote, tv, reviewers, state_root):
+            roots[tv] = Path(state_root)
+            if tv == TV:
+                return rec.store_pairs_from_dir(self.fx.store, tv, reviewers)
+            return real(remote, tv, reviewers, state_root)
+
+        with (
+            mock.patch.object(rec, "STATE_ROOT", state),
+            mock.patch.object(rec, "store_pairs_from_remote", from_remote),
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = stats.main(
+                    ["--trial", "repo-access", "--protocol", str(v2),
+                     "--protocol", str(astra),
+                     "--trial-dir", str(self.fx.trial),
+                     "--ledger", str(self.fx.ledger), *args]
+                )  # fmt: skip
+        return (code, out.getvalue(), err.getvalue()), roots, state
+
+    def test_unreachable_astra_store_keeps_the_v2_report(self):
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex")
+        self.fx.write()
+        for args in ((), ("--reviewer", "codex"), ("--safety-look",)):
+            with self.subTest(args=args):
+                (code, out, err), _, _ = self.unreachable_astra(*args)
+                v2_only = self.stats([TRIAL / "repo-access-v2.json"], *args)
+                # The v2 section is exactly the v2-only report.
+                self.assertEqual(out, v2_only[1])
+                self.assertNotIn(ASTRA, out)
+                self.assertEqual(code, 2)
+                self.assertTrue(
+                    err.startswith(
+                        "co-review-stats --trial: repo-access-astra-v1.json: "
+                        "reservation store"
+                    ),
+                    err,
+                )
+
+    def test_astra_keeps_its_store_copy_and_run_files_under_its_own_root(self):
+        # T/<trial_version>, as co-review-trial.py's version_root puts it:
+        # the store clone at T/repo-access-astra-v1/store-clone and the runs
+        # at T/repo-access-astra-v1/runs, never v2's T/store-clone or T/runs.
+        two_reviewer_grading(self.fx)
+        self.fx.write()
+        _, roots, state = self.unreachable_astra()
+        self.assertEqual(roots, {TV: state, ASTRA: state / ASTRA})
+        self.assertTrue((state / ASTRA / "store-clone").exists())
+        self.assertFalse((state / "store-clone").exists())
+        with mock.patch.object(rec, "STATE_ROOT", state):
+            ns = stats.argparse.Namespace(runs_dir=None)
+            self.assertEqual(
+                stats.cohort_runs_dir(ns, ASTRA, False), state / ASTRA / "runs"
+            )
+            self.assertEqual(stats.cohort_runs_dir(ns, TV, True), state / "runs")
+        override = stats.argparse.Namespace(runs_dir=self.root / "runs")
+        self.assertEqual(
+            stats.cohort_runs_dir(override, ASTRA, False), self.root / "runs" / ASTRA
+        )
+        self.assertEqual(stats.cohort_runs_dir(override, TV, True), self.root / "runs")
+
+    def test_grader_noise_names_model_difference_only_for_astra(self):
+        v2 = json.loads((TRIAL / "repo-access-v2.json").read_text())
+        astra = json.loads((TRIAL / "repo-access-astra-v1.json").read_text())
+        # A row from before `reconciler_model` takes the protocol's models,
+        # whatever grader it records.
+        old = [mock.Mock(base=[{"grader_models": ["another-model"]}])]
+        self.assertEqual(stats.noise_sources(v2, old), "harness difference plus noise")
+        self.assertEqual(
+            stats.noise_sources(astra, old),
+            "model difference plus harness difference plus noise",
+        )
+
+    def test_astra_harness_text_names_model_difference(self):
+        v2 = json.loads((TRIAL / "repo-access-v2.json").read_text())
+        astra = json.loads((TRIAL / "repo-access-astra-v1.json").read_text())
+        text = astra["grading_packets"]["harness"]
+        live = astra["eligibility"]["reconciler_model"]
+        grader = astra["models"]["grader"]
+        self.assertNotEqual(live, grader)
+        for part in (live, grader, "model difference", "harness difference", "noise"):
+            self.assertIn(part, text)
+        self.assertNotIn("model difference", v2["grading_packets"]["harness"])
 
 
 if __name__ == "__main__":

@@ -100,6 +100,7 @@ import gauges
 import github_fleet
 import include
 import overlay
+import query_box
 import score
 import sessions
 import snapshot
@@ -563,7 +564,10 @@ def card(n: Need, folded: bool = False) -> cards.Card:
         age=cards.Age(n.since, "waiting since"),
         meta=[state_html(n)],
         above=[ask_html(n)] if n.last_ask else [],
-        data={"kind": n.kind},
+        data={
+            "kind": n.kind,
+            **query_box.from_row({"repo": n.repo, **(n.row or {})}, n.kind),
+        },
         folded=folded,
     )
 

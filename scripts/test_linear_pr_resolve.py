@@ -116,13 +116,25 @@ class TestClassifyPrecedence(SeamTestCase):
     def test_no_prs_is_no_pr(self):
         self.assertEqual(resolve.classify([]), "no_pr")
 
-    def test_merged_wins_over_everything(self):
+    def test_open_wins_over_merged_in_either_order(self):
         prs = [
             {"state": "CLOSED"},
             {"state": None},
             {"state": "OPEN"},
             {"state": "MERGED"},
         ]
+        for ordered_prs in (prs, prs[::-1]):
+            with self.subTest(prs=ordered_prs):
+                self.assertEqual(resolve.classify(ordered_prs), "open")
+
+    def test_an_unread_pr_blocks_merged_because_it_may_be_open(self):
+        prs = [{"state": "CLOSED"}, {"state": None}, {"state": "MERGED"}]
+        for ordered_prs in (prs, prs[::-1]):
+            with self.subTest(prs=ordered_prs):
+                self.assertEqual(resolve.classify(ordered_prs), "unresolved")
+
+    def test_merged_wins_over_closed_when_every_pr_was_read(self):
+        prs = [{"state": "CLOSED"}, {"state": "MERGED"}]
         self.assertEqual(resolve.classify(prs), "merged")
 
     def test_open_wins_over_unread_and_closed(self):
@@ -144,6 +156,34 @@ class TestClassifyPrecedence(SeamTestCase):
 
 
 class TestAttachmentSource(SeamTestCase):
+    def test_a_merge_among_eight_linked_prs_leaves_the_issue_open(self):
+        states = ("MERGED", "CLOSED", "CLOSED", "OPEN", "OPEN", "OPEN", "OPEN", "OPEN")
+        prs = [
+            {
+                "number": number,
+                "url": f"https://github.com/bestdan/finplan/pull/{number}",
+                "state": state,
+                "mergedAt": "2026-09-01T00:00:00Z" if state == "MERGED" else None,
+            }
+            for number, state in enumerate(states, start=12)
+        ]
+        urls = [pr["url"] for pr in prs]
+        gh = self.stub(*(ok(pr) for pr in prs))
+        row = self.row(
+            {
+                "id": "u1",
+                "identifier": "PRE-73",
+                "attachments": [{"url": url} for url in urls],
+                "branchName": "task/PRE-73",
+            }
+        )
+        self.assertEqual(row["resolved_via"], "attachment")
+        self.assertEqual(row["state"], "open")
+        self.assertEqual(row["prs"], prs)
+        self.assertEqual(
+            [call[:3] for call in gh.calls], [["pr", "view", url] for url in urls]
+        )
+
     def test_a_links_attachment_resolves_with_no_probe(self):
         """Source 1 is authoritative and needs no repo -- the url carries one."""
         gh = self.stub(
@@ -348,9 +388,10 @@ class TestProbeFailureIsUnresolved(SeamTestCase):
         self.assertEqual(row["state"], "unresolved")
         self.assertIsNone(row["prs"][0]["state"])
 
-    def test_a_probe_failure_does_not_shadow_a_merged_pr(self):
-        """Positive evidence still wins: a later source found a merged PR, and
-        a merged read is not made less true by an earlier probe erroring."""
+    def test_a_probe_failure_blocks_completion_on_a_later_merged_pr(self):
+        """The title probe erred and the branch probe found a merged PR. The
+        failed probe may have hidden an open PR, which would block completion,
+        so the row is unresolved rather than merged."""
         self.stub(
             fail("HTTP 502"),
             ok(
@@ -379,7 +420,7 @@ class TestProbeFailureIsUnresolved(SeamTestCase):
                 "branchName": "b",
             }
         )
-        self.assertEqual(row["state"], "merged")
+        self.assertEqual(row["state"], "unresolved")
 
     def test_a_probe_failure_blocks_the_closed_unmerged_demote(self):
         """The title probe erred and the branch probe found only a closed PR.
@@ -401,6 +442,27 @@ class TestProbeFailureIsUnresolved(SeamTestCase):
         )
         self.assertEqual(resolve.classify(row["prs"]), "closed_unmerged")
         self.assertEqual(row["state"], "unresolved")
+
+    def test_an_open_pr_stands_over_an_earlier_probe_failure(self):
+        """The title probe erred and the branch probe found an open PR. A
+        missed PR cannot make an open issue less open, so the row stays open
+        and the error is still reported."""
+        pr = {
+            "number": 5,
+            "url": "https://github.com/bestdan/finplan/pull/5",
+            "state": "OPEN",
+        }
+        self.stub(fail("HTTP 502"), ok([pr]), ok({**pr, "mergedAt": None}))
+        row = self.row(
+            {
+                "id": "u1",
+                "identifier": "PRE-73",
+                "attachments": [],
+                "branchName": "b",
+            }
+        )
+        self.assertEqual(row["state"], "open")
+        self.assertNotEqual(row["probe_errors"], [])
 
     def test_a_clean_run_of_closed_prs_stays_closed_unmerged(self):
         """The complement: with no probe error the demote bucket is reachable."""

@@ -54,6 +54,7 @@ import github_fleet
 import github_gh
 import include
 import overlay
+import query_box
 import score
 import sync
 import view_model
@@ -251,6 +252,7 @@ def _pr_card(p: dict, why: str, ov: overlay.Overlay, now: datetime) -> str:
         tag=' <span class="badge">bot</span>' if row.get("author_is_bot") else "",
         age=cards.Age(score.parse_ts(p.get("created")), "opened"),
         meta=by + [cards.ci(p.get("ci_state"))] + ([_e(why)] if why else []),
+        data=query_box.from_row(p, "pr"),
     )
     return _card(c, ov, now)
 
@@ -382,6 +384,7 @@ def _issue_card(row: dict, ov: overlay.Overlay, now: datetime) -> str:
         kind="issue",
         age=cards.Age(score.parse_ts(row.get("created")), "opened"),
         meta=[cards.label(lb) for lb in labels if lb.startswith(("prio:", "est:"))],
+        data=query_box.from_row(row, "issue"),
     )
     return _card(c, ov, now)
 

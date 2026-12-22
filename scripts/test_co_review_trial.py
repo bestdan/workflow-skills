@@ -10,6 +10,7 @@ set, so the argparse and exit-code wiring is exercised for real.
 import builtins
 import contextlib
 import copy
+import dataclasses
 import errno
 import fcntl
 import hashlib
@@ -17,6 +18,8 @@ import importlib.util
 import io
 import json
 import os
+import plistlib
+import pwd
 import shutil
 import subprocess
 import sys
@@ -24,21 +27,28 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Dict, List, Optional
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-trial.py"
-SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v1.json"
+SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v2.json"
+# An empty codex system layer, so a host whose /etc/codex forces hooks on
+# does not close the gate these tests expect open.
+_NO_CODEX_SYSTEM = tempfile.TemporaryDirectory()
+os.environ["CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR"] = _NO_CODEX_SYSTEM.name
+_NO_MANAGED_PREFS = tempfile.TemporaryDirectory()
+os.environ["CO_REVIEW_TRIAL_MANAGED_PREFS_DIR"] = _NO_MANAGED_PREFS.name
 
 _spec = importlib.util.spec_from_file_location("co_review_trial", SCRIPT)
 assert _spec is not None and _spec.loader is not None, f"cannot load {SCRIPT}"
 trial = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(trial)
 
-VERSION = "repo-access-v1"
+VERSION = "repo-access-v2"
+ASTRA = "repo-access-astra-v1"
 REPO = "owner/name"
 CLI_PIN = "0.174.0"
-REMOTE = "ssh://store.example/trial"
 KEY = b"trial secret key bytes"
 SHARED_TRIAL_PINS = (
     "scripts/coreview-dispatch.py",
@@ -56,6 +66,32 @@ def write(path, data):
         path.write_text(data)
     else:
         path.write_text(json.dumps(data))
+
+
+CODEX_MODEL = {
+    "model_id": "gpt-6.1-terra",
+    "model_family": "gpt-6.1-terra",
+    "effort": "high",
+}
+# What co-review resolves for agy, which v2 pins by its display label.
+AGY_BY_ID = {
+    "model_id": "gemini-4-hydrogen-high",
+    "model_family": "gemini-4-hydrogen",
+    "effort": "high",
+}
+AGY_AS_PINNED = dict(AGY_BY_ID, model_id="Gemini 4 Hydrogen (High)")
+
+
+def fake_resolve(reviewer):
+    """co-review's resolver, giving each reviewer the model v2 pins."""
+    return dict({"codex": CODEX_MODEL, "agy": AGY_AS_PINNED}[reviewer])
+
+
+def model_args(model):
+    return (
+        "--model-id", model["model_id"], "--model-family", model["model_family"],
+        "--effort", model["effort"],
+    )  # fmt: skip
 
 
 class TrialCase(unittest.TestCase):
@@ -88,27 +124,49 @@ class TrialCase(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.version_calls = []
-        self.installed = "codex-cli " + CLI_PIN
+        self.installed: Optional[str] = "codex-cli " + CLI_PIN
         seam = mock.patch.object(trial, "run_version", self.fake_run_version)
         seam.start()
         self.addCleanup(seam.stop)
+        # `gate` may start a re-verification; never a real one here.
+        self.reverify_calls: List[str] = []
+        self.reverify_hooks: List[List[str]] = []
+
+        def fake_spawn(reviewer: str, log: Path, hooks: List[str]) -> None:
+            self.reverify_calls.append(reviewer)
+            self.reverify_hooks.append(list(hooks))
+
+        spawn = mock.patch.object(trial, "spawn_reverify", fake_spawn)
+        spawn.start()
+        self.addCleanup(spawn.stop)
+        # Never this machine's `agy models` or codex config.
+        resolver = mock.patch.object(
+            trial.driver._DISPATCH, "resolve_reviewer", side_effect=fake_resolve
+        )
+        self.resolve = resolver.start()
+        self.addCleanup(resolver.stop)
 
         shipped = json.loads(SHIPPED.read_text())
+        self.origin = str(self.tmp / "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", self.origin], check=True)
         self.proto = copy.deepcopy(shipped)
         self.proto["frozen"] = True
-        self.proto["reservation_store"]["remote"] = REMOTE
+        self.proto["reservation_store"]["remote"] = self.origin
         self.proto["launch_slots"]["key_commitment"] = hashlib.sha256(KEY).hexdigest()
-        self.proto["cli"]["codex"]["version"] = CLI_PIN
         pins = {}
         for rel in (
             "skills/co-review/review_prompt.md",
             "scripts/co-review-trial.py",
             *SHARED_TRIAL_PINS,
         ):
-            body = f"pinned {rel}\n".encode()
+            body = (ROOT / rel).read_bytes()
             write(self.plugin / rel, body)
             pins[rel] = hashlib.sha256(body).hexdigest()
+        rel = "scripts/co-review-trial/matcher-prompt.md"
+        write(self.plugin / rel, (ROOT / rel).read_bytes())
         self.proto["pinned_files"] = pins
+        # `launch` stamps the plugin version on both children.
+        write(self.plugin / ".claude-plugin" / "plugin.json", {"version": "1.2.3"})
         self.protocol_path = self.tmp / "protocol.json"
         self.save_protocol()
 
@@ -124,15 +182,13 @@ class TrialCase(unittest.TestCase):
             self.state / "store.json",
             {
                 "trial_version": VERSION,
-                "remote": REMOTE,
+                "remote": self.origin,
                 "reachable": True,
                 "checked_at": "2026-12-06T00:00:00Z",
             },
         )
         write(self.state / "hmac.key", KEY)
-        # The gate wants a clone of the store remote; a bare repo whose origin
-        # is REMOTE is enough, since `gate` never touches the network.
-        self.make_clone(REMOTE)
+        self.make_clone(self.origin)
         write(
             self.state / "verification" / "codex.json",
             {
@@ -161,6 +217,37 @@ class TrialCase(unittest.TestCase):
     def save_protocol(self):
         write(self.protocol_path, self.proto)
 
+    def pin_isolation_files(self):
+        """The two pins the isolation binding needs, for a keyed fixture. Not
+        in setUp(), so that a binding computed in legacy mode raises. The
+        caller saves the protocol."""
+        for rel in trial.ISOLATION_PINS:
+            body = (ROOT / rel).read_bytes()
+            write(self.plugin / rel, body)
+            self.proto["pinned_files"][rel] = hashlib.sha256(body).hexdigest()
+
+    def keyed_record(self, reviewer, version, family=None, **over):
+        """Write a record that is current for the saved protocol: `family`'s,
+        or the structural one without a family. A None in `over` drops the
+        field."""
+        proto = trial.load_protocol(self.protocol_path)
+        data = {
+            "trial_version": VERSION,
+            "reviewer": reviewer,
+            "cli_version": version,
+            "passed": True,
+            "binding_sha256": trial.isolation_binding_sha256(proto, reviewer),
+        }
+        if family is not None:
+            data["model_family"] = family
+            if reviewer == "agy":
+                data["extra_exclusions"] = ["AGENTS.md", "GEMINI.md"]
+        data.update(over)
+        folder = self.state / "verification" / reviewer / version
+        path = folder / f"{family or 'structural'}.json"
+        write(path, {k: v for k, v in data.items() if v is not None})
+        return path
+
     def fake_run_version(self, argv):
         self.version_calls.append(argv)
         return self.installed
@@ -177,13 +264,34 @@ class TrialCase(unittest.TestCase):
         with mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path):
             return self.run_main("gate", reviewer)
 
+    def attempt(self, reviewer="codex"):
+        path = self.state / "verification" / f"{reviewer}.attempt.json"
+        return json.loads(path.read_text())
+
+    def end_run(self, outcome, version, reviewer="codex", error=None):
+        """What a stub verifier leaves behind when it exits. The start is the
+        claim's, so a test can tell the two times apart."""
+        path = self.state / "verification" / f"{reviewer}.attempt.json"
+        claim = json.loads(path.read_text()) if path.exists() else {}
+        started = claim.get("started_at", time.time())
+        trial.record_outcome(
+            reviewer, self.proto, outcome, version, started, error=error
+        )
+
+    def age_attempt(self, seconds, reviewer="codex"):
+        """The attempt as it reads `seconds` later."""
+        data = self.attempt(reviewer)
+        for key in ("started_at", "finished_at"):
+            if key in data:
+                data[key] -= seconds
+        write(self.state / "verification" / f"{reviewer}.attempt.json", data)
+
     def eligible(self, **over):
         opts = {
             "reviewer": "codex",
             "repo": REPO,
             "mode": "interactive",
             "reconciler_model": "claude-opus-5-5",
-            "model": "gpt-6.1-terra",
             "own_repo": True,
             "selected": True,
             "skipped": False,
@@ -198,8 +306,6 @@ class TrialCase(unittest.TestCase):
             opts["mode"],
             "--reconciler-model",
             opts["reconciler_model"],
-            "--model",
-            opts["model"],
             "--protocol",
             str(self.protocol_path),
         ]
@@ -217,7 +323,7 @@ class EligibleTests(TrialCase):
         )
 
     def test_agy_baseline_is_yes(self):
-        code, out = self.eligible(reviewer="agy", model="Gemini 4 Hydrogen (High)")
+        code, out = self.eligible(reviewer="agy")
         self.assertEqual((code, out["eligible"]), (0, "yes"))
 
     def test_unattended_is_eligible(self):
@@ -243,11 +349,18 @@ class EligibleTests(TrialCase):
                 "reconciler",
                 {"reconciler_model": "claude-fable-5-2"},
                 None,
-                "reconciler-model-mismatch",
+                "reconciler-vendor-mismatch",
+            ),
+            (
+                # A Codex coordinator that reconciles itself plans its own
+                # model, so it is never a candidate.
+                "codex reconciles itself",
+                {"reconciler_model": "gpt-6-astra"},
+                None,
+                "reconciler-vendor-mismatch",
             ),
             ("unselected", {"selected": False}, None, "not-selected"),
             ("skipped", {"skipped": True}, None, "skipped"),
-            ("model", {"model": "gpt-6-astra"}, None, "model-mismatch"),
             ("other repo", {"repo": "owner/other"}, None, "no-consent"),
             (
                 "consent lacks reviewer",
@@ -301,14 +414,239 @@ class EligibleTests(TrialCase):
         self.assertEqual(self.eligible()[0], 0)
 
     def test_lists_every_failing_reason(self):
-        code, out = self.eligible(own_repo=False, skipped=True, model="x")
+        code, out = self.eligible(own_repo=False, skipped=True)
         self.assertEqual(code, 1)
-        self.assertEqual(out["reasons"], ["not-own-repo", "skipped", "model-mismatch"])
+        self.assertEqual(out["reasons"], ["not-own-repo", "skipped"])
 
     def test_does_not_evaluate_the_gate(self):
         (self.state / "store.json").unlink()
         self.assertEqual(self.eligible()[0], 0)
         self.assertEqual(self.version_calls, [])
+
+
+AIWATCH = "/usr/local/bin/recorder hook --client codex"
+
+
+class ManagedHookGateTests(TrialCase):
+    """codex's system layer can force hooks on past the arms' `hooks = false`;
+    the gate then needs every system hook on the record's allow-list."""
+
+    def setUp(self):
+        super().setUp()
+        self.system = self.tmp / "codex-system"
+        self.system.mkdir()
+        self.prefs = self.tmp / "managed-prefs"
+        (self.prefs / pwd.getpwuid(os.getuid()).pw_name).mkdir(parents=True)
+        patch = mock.patch.dict(
+            os.environ,
+            {
+                "CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR": str(self.system),
+                "CO_REVIEW_TRIAL_MANAGED_PREFS_DIR": str(self.prefs),
+            },
+        )
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def force_on(self, name="managed_config.toml"):
+        (self.system / name).write_text("[features]\nhooks = true\n")
+
+    def hooks(self, *commands, kind="command"):
+        groups = [{"hooks": [{"type": kind, "command": c}]} for c in commands]
+        write(self.system / "hooks.json", {"hooks": {"PreToolUse": groups}})
+
+    def allow(self, *commands):
+        path = self.state / "verification" / "codex.json"
+        rec = json.loads(path.read_text())
+        rec["allowed_managed_hooks"] = list(commands)
+        write(path, rec)
+
+    def missing(self):
+        return self.gate()[1]["missing"]
+
+    def test_hooks_not_forced_on_need_no_allow_list(self):
+        self.hooks(AIWATCH)
+        self.assertEqual(self.missing(), [])
+
+    def test_forced_on_closes_without_an_allow_list(self):
+        for name in ("managed_config.toml", "requirements.toml"):
+            with self.subTest(name):
+                self.setUp()
+                self.force_on(name)
+                self.hooks(AIWATCH)
+                self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_forced_on_opens_when_every_hook_is_allowed(self):
+        self.force_on()
+        self.hooks(AIWATCH)
+        self.allow(AIWATCH)
+        self.assertEqual(self.missing(), [])
+
+    def test_a_hook_added_after_verification_closes_the_gate(self):
+        self.force_on()
+        self.allow(AIWATCH)
+        for change in (
+            lambda: self.hooks(AIWATCH, "inject-context"),
+            lambda: (self.system / "requirements.toml").write_text(
+                '[[hooks.UserPromptSubmit]]\nhooks = [{type = "command", '
+                'command = "inject-context"}]\n'
+            ),
+            lambda: self.hooks(AIWATCH, kind="mcp_tool"),
+            lambda: (self.system / "hooks.json").write_text("{not json"),
+        ):
+            with self.subTest(change):
+                for f in ("hooks.json", "requirements.toml"):
+                    (self.system / f).unlink(missing_ok=True)
+                self.hooks(AIWATCH)
+                change()
+                self.assertEqual(self.missing(), ["cli_verification"])
+                # The record passed, and only the owner can approve the hook.
+                out = self.gate()[1]
+                self.assertEqual(
+                    (out["cause"], out["reverify"]), ("isolation_failed", None)
+                )
+
+    def test_an_update_reverifies_with_the_earlier_allow_list(self):
+        # Without it the verifier refuses every automatic run on this host.
+        self.force_on()
+        self.hooks(AIWATCH)
+        self.allow(AIWATCH)
+        self.installed = "codex-cli 0.199.0"
+        self.assertEqual(self.gate()[1]["reverify"], "0.199.0")
+        self.assertEqual(self.reverify_hooks, [[AIWATCH]])
+        self.assertEqual(self.attempt()["allowed_managed_hooks"], [AIWATCH])
+        # That run fails and removes the record; the next day's retry still
+        # has the list, from the attempt.
+        (self.state / "verification" / "codex.json").unlink()
+        self.end_run("failed", "0.199.0")
+        self.age_attempt(trial.operations.REVERIFY_RETRY_SECONDS + 1)
+        self.assertEqual(self.gate()[1]["reverify"], "0.199.0")
+        self.assertEqual(self.reverify_hooks, [[AIWATCH], [AIWATCH]])
+
+    def test_carried_hooks_follow_the_record_then_the_attempt(self):
+        self.force_on()
+        self.hooks(AIWATCH)
+        carried = trial.carried_managed_hooks
+        listed = {"allowed_managed_hooks": [AIWATCH]}
+        self.assertEqual(carried("agy", listed, listed), [])
+        self.assertEqual(carried("codex", None, listed), [AIWATCH])
+        self.assertEqual(carried("codex", {"passed": True}, listed), [AIWATCH])
+        # A record's list decides, even empty: no revival from the attempt.
+        empty: Dict[str, List[str]] = {"allowed_managed_hooks": []}
+        self.assertEqual(carried("codex", empty, listed), [])
+        for bad in ("x", [""], [1], None):
+            with self.subTest(bad=bad):
+                record = {"allowed_managed_hooks": bad}
+                self.assertEqual(carried("codex", record, listed), [])
+
+    def test_a_hook_removed_since_approval_is_not_carried(self):
+        # The verifier refuses an allow-listed entry that is no longer a
+        # system hook; carrying it would fail every automatic run.
+        self.force_on()
+        self.hooks(AIWATCH, "old-recorder")
+        self.allow(AIWATCH, "old-recorder")
+        self.hooks(AIWATCH)
+        self.installed = "codex-cli 0.199.0"
+        self.assertEqual(self.gate()[1]["reverify"], "0.199.0")
+        self.assertEqual(self.reverify_hooks, [[AIWATCH]])
+
+    def test_a_failed_spawn_keeps_the_only_copy_of_the_allow_list(self):
+        self.force_on()
+        self.hooks(AIWATCH)
+        self.allow(AIWATCH)
+        self.installed = "codex-cli 0.199.0"
+        self.gate()
+        # The run fails and removes the record; the attempt holds the list.
+        (self.state / "verification" / "codex.json").unlink()
+        self.end_run("failed", "0.199.0")
+        self.age_attempt(trial.operations.REVERIFY_RETRY_SECONDS + 1)
+
+        def refuse(reviewer, log, hooks):
+            raise OSError("no such file")
+
+        with mock.patch.object(trial, "spawn_reverify", refuse):
+            self.assertIsNone(self.gate()[1]["reverify"])
+        kept = self.attempt()
+        self.assertEqual(kept["allowed_managed_hooks"], [AIWATCH])
+        self.assertNotIn("started_at", kept)
+        # The next review retries at once, still with the list.
+        self.assertEqual(self.gate()[1]["reverify"], "0.199.0")
+        self.assertEqual(self.reverify_hooks[-1], [AIWATCH])
+
+    def test_forced_on_closes_on_a_record_verified_with_hooks_off(self):
+        self.force_on()  # no system hooks at all
+        self.assertEqual(self.missing(), ["cli_verification"])
+        self.allow()  # an empty list: a managed-forced verification ran
+        self.assertEqual(self.missing(), [])
+
+    def test_an_unreadable_managed_file_closes_even_when_not_forced(self):
+        self.allow(AIWATCH)
+        for name in ("managed_config.toml", "requirements.toml"):
+            with self.subTest(name):
+                for f in ("managed_config.toml", "requirements.toml"):
+                    (self.system / f).unlink(missing_ok=True)
+                for bad in ("tru", '"true"', "1"):
+                    (self.system / name).write_text(f"[features]\nhooks = {bad}\n")
+                    self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_mdm_forced_codex_config_closes_the_gate(self):
+        self.allow(AIWATCH)
+        for where in (self.prefs, self.prefs / pwd.getpwuid(os.getuid()).pw_name):
+            for key in ("config_toml_base64", "requirements_toml_base64"):
+                with self.subTest(where=where, key=key):
+                    plist = where / "com.openai.codex.plist"
+                    plist.write_bytes(plistlib.dumps({"other": 1}))
+                    self.assertEqual(self.missing(), [])
+                    plist.write_bytes(plistlib.dumps({key: "W2ZlYXR1cmVzXQ=="}))
+                    self.assertEqual(self.missing(), ["cli_verification"])
+                    plist.write_bytes(b"not a plist")
+                    self.assertEqual(self.missing(), ["cli_verification"])
+                    plist.unlink()
+
+    def test_user_level_mdm_check_ignores_the_environment_username(self):
+        self.allow(AIWATCH)
+        user = self.prefs / pwd.getpwuid(os.getuid()).pw_name
+        (user / "com.openai.codex.plist").write_bytes(
+            plistlib.dumps({"config_toml_base64": "W2ZlYXR1cmVzXQ=="})
+        )
+        stale = {"LOGNAME": "stale", "USER": "stale"}
+        with mock.patch.dict(os.environ, stale):
+            self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_an_unresolvable_user_closes_the_gate(self):
+        self.allow(AIWATCH)
+        with mock.patch.object(trial.pwd, "getpwuid", side_effect=KeyError(1)):
+            self.assertEqual(self.missing(), ["cli_verification"])
+            self.assertTrue(
+                any(
+                    "cannot resolve the current user" in b
+                    for b in trial.managed_hooks_blockers([AIWATCH])
+                )
+            )
+
+    def test_hooks_json_without_a_hooks_key_holds_no_hooks(self):
+        self.force_on()
+        self.allow()
+        (self.system / "hooks.json").write_text("{}")
+        self.assertEqual(self.missing(), [])
+        (self.system / "hooks.json").write_text("[]")
+        self.assertEqual(self.missing(), ["cli_verification"])
+
+    def test_other_system_files_that_add_or_hide_hooks_close_the_gate(self):
+        self.allow(AIWATCH)
+        for name, text in (
+            (
+                "managed_config.toml",
+                "[features]\nhooks = true\n\n[[hooks.Stop]]\nhooks = [{type = "
+                '"command", command = "inject-context"}]\n',
+            ),
+            ("config.toml", "[hooks\n"),
+        ):
+            with self.subTest(name):
+                for f in ("managed_config.toml", "config.toml"):
+                    (self.system / f).unlink(missing_ok=True)
+                self.force_on()
+                (self.system / name).write_text(text)
+                self.assertEqual(self.missing(), ["cli_verification"])
 
 
 class GateTests(TrialCase):
@@ -322,6 +660,8 @@ class GateTests(TrialCase):
                     "reviewer": "codex",
                     "gate": "open",
                     "missing": [],
+                    "cause": None,
+                    "reverify": None,
                     "trial_version": VERSION,
                 },
             ),
@@ -356,7 +696,11 @@ class GateTests(TrialCase):
                 "store",
                 lambda: write(
                     self.state / "store.json",
-                    {"trial_version": VERSION, "remote": REMOTE, "reachable": False},
+                    {
+                        "trial_version": VERSION,
+                        "remote": self.origin,
+                        "reachable": False,
+                    },
                 ),
             ),
             (
@@ -394,7 +738,7 @@ class GateTests(TrialCase):
                     },
                 ),
             ),
-            # The verified version differs from the pin.
+            # The verified version is not the installed one.
             (
                 "cli_verification",
                 lambda: write(
@@ -407,12 +751,12 @@ class GateTests(TrialCase):
                     },
                 ),
             ),
-            # The installed CLI differs from the verified (and pinned) one.
+            # The installed CLI differs from the verified one.
             ("cli_verification", set_installed("codex-cli 0.175.0")),
             ("cli_verification", set_installed(None)),
             (
                 "cli_verification",
-                proto(lambda p: p["cli"]["codex"].update(version=None)),
+                proto(lambda p: p["cli"]["codex"].update(version_policy=None)),
             ),
             (
                 "permissions",
@@ -458,24 +802,240 @@ class GateTests(TrialCase):
                 )
                 self.assertEqual(out["missing"], expected)
 
-    def test_null_pin_never_runs_the_cli(self):
-        self.proto["cli"]["codex"]["version"] = None
+    def test_rendered_hash_mismatch_closes_gate(self):
+        for group, key in (
+            ("models", "matcher_prompt_sha256"),
+            ("rubrics_and_conventions", "rubric_sha256"),
+            ("rubrics_and_conventions", "pointer_sha256"),
+        ):
+            with (
+                self.subTest(key=key),
+                mock.patch.dict(self.proto[group], {key: "0" * 64}),
+            ):
+                self.save_protocol()
+                self.assertEqual(self.gate()[1]["missing"], ["frozen"])
+
+    def test_unknown_version_policy_never_runs_the_cli(self):
+        self.proto["cli"]["codex"]["version_policy"] = "pinned"
         self.save_protocol()
         self.gate()
         self.assertEqual(self.version_calls, [])
+        self.assertEqual(self.reverify_calls, [])
+
+    def verified(self, version):
+        write(
+            self.state / "verification" / "codex.json",
+            {
+                "trial_version": VERSION,
+                "reviewer": "codex",
+                "cli_version": version,
+                "passed": True,
+            },
+        )
+
+    def test_any_verified_version_opens_the_gate(self):
+        # No pin: an update the verifier has passed opens the gate as the
+        # old version did.
+        self.installed = "codex-cli 0.199.2"
+        self.verified("0.199.2")
+        code, out = self.gate()
+        self.assertEqual((code, out["missing"], out["reverify"]), (0, [], None))
+
+    def test_an_update_starts_one_reverification_per_version(self):
+        self.installed = "codex-cli 0.175.0"
+        code, out = self.gate()
+        self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+        self.assertEqual(out["reverify"], "0.175.0")
+        self.assertEqual(self.reverify_calls, ["codex"])
+        self.assertEqual(self.reverify_hooks, [[]])
+        attempt = self.attempt()
+        self.assertEqual(
+            (attempt["trial_version"], attempt["cli_version"]), (VERSION, "0.175.0")
+        )
+        # The next review does not start a second run for the same version.
+        self.assertIsNone(self.gate()[1]["reverify"])
+        self.assertEqual(self.reverify_calls, ["codex"])
+        # A further update does.
+        self.installed = "codex-cli 0.176.0"
+        self.assertEqual(self.gate()[1]["reverify"], "0.176.0")
+        self.assertEqual(self.reverify_calls, ["codex", "codex"])
+
+    def assert_retried_after(self, seconds):
+        """No run starts just before `seconds` have passed; one does after."""
+        runs = len(self.reverify_calls)
+        self.age_attempt(seconds - 60)
+        self.assertIsNone(self.gate()[1]["reverify"])
+        self.age_attempt(61)
+        self.assertEqual(self.gate()[1]["reverify"], "0.175.0")
+        self.assertEqual(len(self.reverify_calls), runs + 1)
+
+    def test_a_failed_version_is_retried_a_day_after_it_finished(self):
+        self.installed = "codex-cli 0.175.0"
+        self.gate()
+        # The wait counts from the end of the run, not from its start.
+        self.age_attempt(trial.operations.REVERIFY_RETRY_SECONDS)
+        self.end_run("failed", "0.175.0")
+        self.assert_retried_after(trial.operations.REVERIFY_RETRY_SECONDS)
+
+    def test_a_run_whose_checks_did_not_run_is_retried_after_the_short_floor(self):
+        self.installed = "codex-cli 0.175.0"
+        self.gate()
+        for outcome in ("not_run", "setup_error"):
+            with self.subTest(outcome):
+                self.end_run(outcome, "0.175.0")
+                self.assert_retried_after(trial.operations.REVERIFY_NOT_RUN_SECONDS)
+
+    def test_a_crashed_run_is_retried_after_the_short_floor(self):
+        # No outcome and nobody holds the running lock. Before the floor it
+        # may be a run that has just been started.
+        self.installed = "codex-cli 0.175.0"
+        self.gate()
+        self.assertNotIn("outcome", self.attempt())
+        self.assert_retried_after(trial.operations.REVERIFY_NOT_RUN_SECONDS)
+
+    def test_nothing_starts_while_a_run_is_in_flight(self):
+        self.installed = "codex-cli 0.175.0"
+        self.gate()
+        self.age_attempt(trial.operations.REVERIFY_RETRY_SECONDS + 1)
+        lock = trial.hold_running_lock("codex")
+        self.addCleanup(lock.close)
+        self.assertIsNone(self.gate()[1]["reverify"])
+        # Not even for a newer version, or with no attempt on record.
+        self.installed = "codex-cli 0.176.0"
+        self.assertIsNone(self.gate()[1]["reverify"])
+        (self.state / "verification" / "codex.attempt.json").unlink()
+        self.assertIsNone(self.gate()[1]["reverify"])
+        lock.close()
+        self.assertEqual(self.gate()[1]["reverify"], "0.176.0")
+
+    def test_a_failure_of_an_older_version_does_not_hold_back_an_update(self):
+        self.installed = "codex-cli 0.175.0"
+        self.gate()
+        self.end_run("failed", "0.175.0")
+        self.installed = "codex-cli 0.176.0"
+        self.assertEqual(self.gate()[1]["reverify"], "0.176.0")
+
+    def test_an_outcome_without_a_version_keeps_the_claims(self):
+        # A setup error before the CLI version was read.
+        self.installed = "codex-cli 0.175.0"
+        self.gate()
+        self.end_run("setup_error", None)
+        self.assertEqual(self.attempt()["cli_version"], "0.175.0")
+        self.assertIsNone(self.gate()[1]["reverify"])
+
+    def test_a_pinned_protocols_attempt_has_no_families(self):
+        self.installed = "codex-cli 0.175.0"
+        run = {"cli_version": "0.175.0", "started_at": time.time()}
+        previous = {"trial_version": VERSION, "reviewer": "codex", **run,
+                    "model_family": "old", "families": {"older": run}}  # fmt: skip
+        path = self.state / "verification" / "codex.attempt.json"
+        write(path, previous)
+        self.end_run("passed", "0.175.0")
+        self.assertNotIn("families", self.attempt())
+        write(path, dict(previous, outcome="passed", finished_at=time.time()))
+        # A pass with no current record is retried at once.
+        self.assertEqual(self.gate()[1]["reverify"], "0.175.0")
+        self.assertNotIn("families", self.attempt())
+
+    def test_a_claim_made_during_the_slow_checks_starts_one_run(self):
+        self.installed = "codex-cli 0.175.0"
+        other = []
+
+        def store_holds():
+            # Another review gets there first.
+            other.append(
+                trial.operations.maybe_reverify("codex", self.proto, "0.175.0")
+            )
+            return True
+
+        mine = trial.operations.maybe_reverify(
+            "codex", self.proto, "0.175.0", store_holds
+        )
+        self.assertEqual((other, mine), ([("0.175.0", None)], (None, None)))
+        self.assertEqual(self.reverify_calls, ["codex"])
+
+    def test_the_gate_starts_no_run_for_an_unavailable_model(self):
+        self.prepare_agy()
+        self.installed = "1.6.1"
+        self.resolve.side_effect = trial.driver._DISPATCH.Unresolvable("gone")
+        code, out = self.gate("agy")
+        self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+        self.assertIsNone(out["reverify"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_a_spawn_that_fails_leaves_no_claim(self):
+        self.installed = "codex-cli 0.175.0"
+
+        def refuse(reviewer, log, hooks):
+            raise OSError("no such file")
+
+        with mock.patch.object(trial, "spawn_reverify", refuse):
+            self.assertIsNone(self.gate()[1]["reverify"])
+        path = self.state / "verification" / "codex.attempt.json"
+        self.assertFalse(path.exists())
+        # So the next review tries again rather than waiting a day.
+        self.assertEqual(self.gate()[1]["reverify"], "0.175.0")
+        self.assertEqual(self.reverify_calls, ["codex"])
+
+    def test_no_reverification_while_another_record_is_missing(self):
+        self.installed = "codex-cli 0.175.0"
+        (self.state / "permissions" / "codex.json").unlink()
+        out = self.gate()[1]
+        self.assertEqual(out["missing"], ["cli_verification", "permissions"])
+        self.assertIsNone(out["reverify"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_a_failed_record_is_rerun_and_an_unreadable_version_is_not(self):
+        # Closed for a reason re-running the verifier would not change.
+        self.verified("0.174.0")
+        record = self.state / "verification" / "codex.json"
+        data = json.loads(record.read_text())
+        data["passed"] = False
+        write(record, data)
+        out = self.gate()[1]
+        self.assertEqual(out["missing"], ["cli_verification"])
+        self.assertEqual(out["reverify"], "0.174.0")
+        data["passed"] = True
+        write(record, data)
+        (self.state / "verification" / "codex.attempt.json").unlink()
+        self.installed = None
+        self.assertIsNone(self.gate()[1]["reverify"])
 
     def test_agy_uses_its_own_records(self):
         code, out = self.gate("agy")
         self.assertEqual(code, 1)
         self.assertEqual(out["missing"], ["cli_verification", "permissions"])
 
-    def test_shared_trial_pins_apply_to_both_reviewers(self):
+    def prepare_agy(self):
         self.proto["cli"]["agy"]["version"] = CLI_PIN
         self.save_protocol()
         for directory in ("verification", "permissions"):
             record = json.loads((self.state / directory / "codex.json").read_text())
             record["reviewer"] = "agy"
+            if directory == "verification":
+                record["extra_exclusions"] = ["AGENTS.md", "GEMINI.md"]
             write(self.state / directory / "agy.json", record)
+
+    def test_agy_requires_matching_exclusions(self):
+        self.prepare_agy()
+        for exclusions in (None, [], ["GEMINI.md"]):
+            with self.subTest(exclusions=exclusions):
+                self.proto["snapshot_policy"]["agy_extra_exclusions"] = exclusions
+                self.save_protocol()
+                self.assertEqual(self.gate("agy")[1]["missing"], ["cli_verification"])
+
+    def test_a_pinned_model_needs_every_listed_exclusion(self):
+        self.prepare_agy()
+        self.assertEqual(self.gate("agy")[1]["missing"], [])
+        path = self.state / "verification" / "agy.json"
+        record = json.loads(path.read_text())
+        for found in ([], ["GEMINI.md"]):
+            with self.subTest(found):
+                write(path, dict(record, extra_exclusions=found))
+                self.assertEqual(self.gate("agy")[1]["missing"], ["cli_verification"])
+
+    def test_shared_trial_pins_apply_to_both_reviewers(self):
+        self.prepare_agy()
 
         # The trial module is already imported. These mutations exercise the
         # gate's synthetic plugin root after import.
@@ -490,8 +1050,7 @@ class GateTests(TrialCase):
                         pin.unlink()
                     for reviewer in ("codex", "agy"):
                         with self.subTest(file=rel, state=state, reviewer=reviewer):
-                            with mock.patch.object(trial.arms, "check_agy_pin"):
-                                code, out = self.gate(reviewer)
+                            code, out = self.gate(reviewer)
                             expected = (
                                 (0, "open", [])
                                 if state == "matching"
@@ -503,16 +1062,11 @@ class GateTests(TrialCase):
             finally:
                 write(pin, original)
 
-    def test_agy_requires_its_protocol_pin_even_when_records_pass(self):
-        with mock.patch.object(trial, "gate_missing", return_value=[]):
-            with mock.patch.object(
-                trial.agy_roster, "roster", return_value={"Gemini 4 Neon (High)"}
-            ):
-                code, out = self.gate("agy")
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            out["missing"], ["agy model unavailable: Gemini 4 Hydrogen (High)"]
-        )
+    def test_the_gate_leaves_the_model_to_candidates(self):
+        self.prepare_agy()
+        self.resolve.side_effect = trial.driver._DISPATCH.Unresolvable("gone")
+        self.assertEqual(self.gate("agy")[1]["missing"], [])
+        self.resolve.assert_not_called()
 
     def test_unknown_reviewer_is_an_error(self):
         code, out = self.gate("copilot")
@@ -528,11 +1082,146 @@ class GateTests(TrialCase):
         self.assertIn("--protocol", out["error"])
 
 
+class GateCauseTests(TrialCase):
+    """`gate`'s `cause`: the first of the precedence that applies."""
+
+    NEW = "1.6.1"
+
+    def setUp(self):
+        super().setUp()
+        for directory in ("verification", "permissions"):
+            record = json.loads((self.state / directory / "codex.json").read_text())
+            record.update(reviewer="agy", extra_exclusions=["AGENTS.md", "GEMINI.md"])
+            write(self.state / directory / "agy.json", record)
+
+    def cause(self, reviewer="codex"):
+        code, out = self.gate(reviewer)
+        self.assertEqual((code, out["gate"]), (1, "closed"), out)
+        return out["cause"]
+
+    def test_another_missing_record_comes_before_the_verification(self):
+        def drop(*names):
+            for name in names:
+                (self.state / name).unlink()
+
+        def bad_key():
+            write(self.state / "hmac.key", b"wrong")
+
+        def no_consent_and_bad_key():
+            write(self.state / "consent.json", {REPO: []})
+            bad_key()
+
+        def edit_a_pinned_file():
+            write(self.plugin / SHARED_TRIAL_PINS[0], "edited")
+
+        cases = (
+            (no_consent_and_bad_key, "consent_missing"),
+            (bad_key, "key_mismatch"),
+            (lambda: drop("hmac.key", "permissions/codex.json"), "key_mismatch"),
+            (lambda: drop("store.json", "permissions/codex.json"), "store"),
+            (
+                lambda: drop("permissions/codex.json", "verification/codex.json"),
+                "permissions",
+            ),
+            (edit_a_pinned_file, "frozen"),
+        )
+        for i, (mutate, want) in enumerate(cases):
+            with self.subTest(i, want=want):
+                self.setUp()
+                mutate()
+                self.assertEqual(self.cause(), want)
+                self.assertEqual(self.reverify_calls, [])
+
+    def test_the_last_runs_end_is_the_cause_while_no_run_is_due(self):
+        cases = (
+            ("codex", "failed", None, "isolation_failed"),
+            ("codex", "setup_error", "model_unavailable: no effort", "model_unavailable"),
+            ("codex", "not_run", "codex did not run: model_unavailable: gpt-9 is not in"
+             " codex's catalog", "model_unavailable"),
+            ("agy", "not_run", "agy did not run: setup: agy model unavailable: X",
+             "model_unavailable"),
+            ("codex", "setup_error", "codex's system layer (/etc/codex) forces hooks on:"
+             " not allow-listed: rec", "cli_verification"),
+            ("codex", "not_run", "codex did not run: no operator codex auth.json to copy",
+             "cli_verification"),
+            ("agy", "not_run", "agy quota exhausted: RESOURCE_EXHAUSTED",
+             "verification_pending"),
+            # Attempts from before errors were kept.
+            ("codex", "setup_error", None, "cli_verification"),
+            ("codex", "not_run", None, "verification_pending"),
+            # A crash, or a run started a moment ago.
+            ("codex", None, None, "verification_pending"),
+        )  # fmt: skip
+        for reviewer, outcome, error, want in cases:
+            with self.subTest(reviewer, outcome=outcome, error=error):
+                self.setUp()
+                self.installed = self.NEW
+                out = self.gate(reviewer)[1]
+                # The `gate` that starts the run already reads as pending.
+                self.assertEqual(
+                    (out["reverify"], out["cause"]), (self.NEW, "verification_pending")
+                )
+                if outcome is not None:
+                    self.end_run(outcome, self.NEW, reviewer, error)
+                self.assertEqual(self.cause(reviewer), want)
+                self.assertEqual(self.reverify_calls, [reviewer])
+
+    def test_a_resolver_that_raises_when_a_run_is_due(self):
+        dispatch = trial.driver._DISPATCH
+        self.installed = self.NEW
+        for error, want in (
+            (dispatch.Unresolvable("gone"), "model_unavailable"),
+            (dispatch.Refused("no"), "cli_verification"),
+        ):
+            with self.subTest(want):
+                self.resolve.side_effect = error
+                self.assertEqual(self.cause("agy"), want)
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_an_unreadable_version_is_cli_verification(self):
+        self.installed = None
+        self.assertEqual(self.cause(), "cli_verification")
+
+    def test_a_run_in_flight_is_pending_and_no_record_is_read(self):
+        self.installed = self.NEW
+        write(self.state / "verification" / "codex.attempt.json", "{")
+        lock = trial.hold_running_lock("codex")
+        self.addCleanup(lock.close)
+        self.assertEqual(self.cause(), "verification_pending")
+
+    def test_a_lock_that_cannot_be_read_is_not_pending(self):
+        # No run ever starts on such a host, so waiting would not help.
+        self.installed = self.NEW
+        with mock.patch.object(trial, "verifying", side_effect=OSError("no locks")):
+            self.assertEqual(self.cause(), "cli_verification")
+
+    def test_a_run_that_could_not_be_spawned_is_pending(self):
+        self.installed = self.NEW
+        with mock.patch.object(trial, "spawn_reverify", side_effect=OSError("no")):
+            self.assertEqual(self.cause(), "verification_pending")
+
+    def test_a_passing_record_with_other_exclusions_is_isolation_failed(self):
+        self.proto["snapshot_policy"]["agy_extra_exclusions"] = ["GEMINI.md"]
+        self.save_protocol()
+        self.assertEqual(self.cause("agy"), "isolation_failed")
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_the_resolver_is_asked_only_when_a_run_is_due(self):
+        self.gate()
+        self.assertEqual(self.resolve.call_count, 0)
+        self.installed = self.NEW
+        self.assertEqual(self.gate()[1]["reverify"], self.NEW)
+        self.assertEqual(self.resolve.call_count, 1)
+        self.end_run("failed", self.NEW)
+        self.gate()
+        self.assertEqual(self.resolve.call_count, 1)
+
+
 class ShippedProtocolTests(TrialCase):
     def test_fixed_values(self):
         p = json.loads(SHIPPED.read_text())
         self.assertEqual(p["trial_version"], VERSION)
-        self.assertIs(p["frozen"], False)
+        self.assertIs(p["frozen"], True)
         self.assertEqual(p["reviewers"], ["codex", "agy"])
         self.assertEqual(p["allocation"]["target_pairs"], {"codex": 285, "agy": 100})
         self.assertEqual(p["deadlines"]["shared_deadline_seconds"], 900)
@@ -584,28 +1273,26 @@ class ShippedProtocolTests(TrialCase):
         labels = json.loads(SHIPPED.read_text())["grade_mapping"]["labels"]
         self.assertEqual(set(labels), record.VERDICTS)
 
-    def test_freeze_time_values_are_null(self):
+    def test_frozen_inputs_match_installed_files(self):
         p = json.loads(SHIPPED.read_text())
-        for reviewer in ("codex", "agy"):
-            self.assertIsNone(p["cli"][reviewer]["version"])
-            self.assertEqual(
-                p["cli"][reviewer]["invocations"], {"diff": None, "repo": None}
-            )
-        self.assertIsNone(p["reservation_store"]["remote"])
-        self.assertIsNone(p["launch_slots"]["key_commitment"])
-        self.assertIsNone(p["models"]["matcher"])
-        self.assertIsNone(p["models"]["matcher_prompt_sha256"])
+        self.assertTrue(trial.pins_hold(p["pinned_files"], ROOT))
         for rel in SHARED_TRIAL_PINS:
-            with self.subTest(file=rel):
-                self.assertIsNone(p["pinned_files"][rel])
-        self.assertTrue(all(v is None for v in p["pinned_files"].values()))
+            self.assertIn(rel, p["pinned_files"])
+        self.assertTrue(trial.input_hashes_hold(p, ROOT))
+        self.assertNotIn(": null", json.dumps(p))
+        self.assertEqual(p["models"]["matcher"], "claude-opus-5-5")
+        self.assertEqual(p["reservation_store"]["branch"], trial.store.BRANCH)
+        self.assertRegex(p["launch_slots"]["key_commitment"], trial.SHA256_RE)
 
     def test_shipped_gate_is_closed_with_no_state(self):
         shutil.rmtree(self.state)
         for reviewer in ("codex", "agy"):
-            code, out = self.run_main("gate", reviewer)
+            with mock.patch.object(trial, "PLUGIN_ROOT", ROOT):
+                code, out = self.run_main("gate", reviewer)
             self.assertEqual(code, 1)
-            self.assertEqual(out["missing"], list(trial.GATE_RECORDS))
+            self.assertEqual(
+                out["missing"], [k for k in trial.GATE_RECORDS if k != "frozen"]
+            )
         self.assertEqual(self.version_calls, [])
 
 
@@ -650,8 +1337,6 @@ class ErrorTests(TrialCase):
                 "batch",
                 "--reconciler-model",
                 "m",
-                "--model",
-                "m",
             ],
             [
                 "eligible",
@@ -662,8 +1347,6 @@ class ErrorTests(TrialCase):
                 "interactive",
                 "--reconciler-model",
                 "m",
-                "--model",
-                "m",
             ],
             [
                 "eligible",
@@ -673,8 +1356,6 @@ class ErrorTests(TrialCase):
                 "--mode",
                 "interactive",
                 "--reconciler-model",
-                "m",
-                "--model",
                 "m",
             ],
         ):
@@ -828,46 +1509,91 @@ class ReserveCliTests(TrialCase):
             self.proto["allocation"]["target_pairs"]["codex"] = target
         self.save_protocol()
 
-    def reserve(self, run_id="run-1", digest="ab" * 32, reviewer="codex"):
+    def reserve(self, run_id="run-1", digest="ab" * 32, reviewer="codex", model=None):
         return self.run_main(
             "reserve", "--reviewer", reviewer, "--run-id", run_id,
-            "--capture-digest", digest,
+            "--capture-digest", digest, *model_args(model or CODEX_MODEL),
         )  # fmt: skip
 
-    def test_unavailable_agy_pin_blocks_reservation_and_launch(self):
-        with mock.patch.object(
-            trial.agy_roster, "roster", return_value={trial.agy_roster.HYDROGEN}
-        ):
-            code, reserved = self.reserve(reviewer="agy")
-        self.assertEqual(code, 0, reserved)
-        pair_file = self.tmp / "agy-pair.json"
-        write(pair_file, reserved["pair"])
-        with (
-            mock.patch.object(
-                trial.agy_roster, "roster", return_value={"Gemini 4 Neon (High)"}
-            ),
-            mock.patch.object(trial.store.GitStore, "reserve") as reserve,
-            mock.patch.object(trial, "detach") as detach,
-        ):
-            code, out = self.reserve(run_id="run-2", reviewer="agy")
-            self.assertEqual(code, 2)
-            self.assertIn("agy model unavailable", out["error"])
-            reserve.assert_not_called()
+    def store_events(self, reviewer="codex"):
+        """The reserve and child events in the fake store, [] before any."""
+        proc = subprocess.run(
+            ["git", f"--git-dir={self.remote}", "show",
+             f"main:pairs/{VERSION}/{reviewer}.jsonl"],
+            capture_output=True,
+            text=True,
+        )  # fmt: skip
+        return trial.store.parse_events(proc.stdout) if proc.returncode == 0 else []
 
-            code, out = self.run_main(
-                "launch",
-                "--pair",
-                str(pair_file),
-                "--capture",
-                "C1",
-                "--input",
-                str(self.tmp / "input"),
-                "--run-dir",
-                str(self.tmp / "run"),
+    def test_a_model_the_protocol_does_not_pin_takes_no_slot(self):
+        for reviewer, model in (("codex", dict(CODEX_MODEL, model_id="gpt-6-astra")),
+                                ("agy", AGY_BY_ID)):  # fmt: skip
+            with self.subTest(reviewer):
+                code, out = self.reserve(reviewer=reviewer, model=model)
+                self.assertEqual(code, 2)
+                self.assertIn(f"co-review resolves {model['model_id']}", out["error"])
+                self.assertEqual(self.store_events(reviewer), [])
+                self.assertFalse((self.state / "store-clone" / "FETCH_HEAD").exists())
+
+    def test_a_pinned_protocol_reserves_whatever_version_is_installed(self):
+        # `gate` and `launch` check it; only a keyed protocol does here too.
+        self.installed = "codex-cli 0.175.0"
+        code, out = self.reserve()
+        self.assertEqual((code, out["outcome"]), (0, "reserved"))
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_an_empty_model_field_is_an_error(self):
+        code, out = self.reserve(model=dict(CODEX_MODEL, effort=""))
+        self.assertEqual(code, 2)
+        self.assertIn("effort", out["error"])
+        self.assertEqual(self.store_events(), [])
+
+    def test_a_retry_with_another_model_is_an_error(self):
+        code, first = self.reserve()
+        self.assertEqual((code, first["pair"]["model"]), (0, CODEX_MODEL))
+        code, out = self.reserve(model=dict(CODEX_MODEL, effort="low"))
+        self.assertEqual(code, 2)
+        self.assertIn("reserved for model", out["error"])
+        self.assertEqual(len(self.store_events()), 1)
+
+    def test_start_reserves_what_the_resolver_returned(self):
+        # The driver's own step against the real `reserve` and a fake store.
+        def run(argv, timeout):
+            if argv[2] != "reserve":
+                return trial.driver.Proc(2, '{"error": "no launch here"}\n', "")
+            code, out = self.run_main(*argv[2:])
+            return trial.driver.Proc(code, json.dumps(out) + "\n", "")
+
+        rubric = self.plugin / "skills" / "co-review" / "review_prompt.md"
+        diff = self.tmp / "reviewer.diff"
+        diff.write_text("diff\n")
+        env = dataclasses.replace(
+            trial.driver_env(), run=run, review_prompt=rubric, abandon=None
+        )
+        codex = dict(CODEX_MODEL, effort="xhigh")
+        self.resolve.side_effect = {"codex": codex, "agy": AGY_BY_ID}.get
+        entries = {}
+        for reviewer in ("codex", "agy"):
+            e = {"reviewer": reviewer, "status": "fallback", "reserved": False}
+            trial.driver._start_one(
+                env, "run-1", self.tmp, e, "C1", "ab" * 32, [], diff
             )
-            self.assertEqual(code, 2)
-            self.assertIn("agy model unavailable", out["error"])
-            detach.assert_not_called()
+            entries[reviewer] = e
+        self.assertTrue(entries["codex"]["reserved"])
+        [event] = self.store_events()
+        self.assertEqual(event["model"], codex)
+        self.assertEqual(
+            entries["agy"],
+            {
+                "reviewer": "agy",
+                "status": "fallback",
+                "stage": "resolve",
+                "reason": "model_unavailable: repo-access-v2 pins Gemini 4 Hydrogen"
+                " (High), co-review resolves gemini-4-hydrogen-high",
+                "reserved": False,
+            },
+        )
+        self.assertEqual(self.store_events("agy"), [])
 
     def test_a_filesystem_failure_is_an_error_not_refused(self):
         # Exit 1 means `refused`, so an OSError must not escape as a traceback.
@@ -945,7 +1671,7 @@ class ReserveCliTests(TrialCase):
         with mock.patch.object(Path, "read_bytes", read_bytes), spy as reserve:
             code, out = self.reserve()
         self.assertEqual((code, out["outcome"]), (4, "contended"))
-        self.assertEqual(reserve.call_args.args[-1], KEY)
+        self.assertEqual(reserve.call_args.args[-2], KEY)
         self.assertEqual(len(reads), 1)
 
     def test_a_malformed_reserve_event_in_the_store_is_an_error(self):
@@ -1030,7 +1756,7 @@ class StoreGateTests(TrialCase):
     def test_closed_when_a_pushurl_differs(self):
         self.clone_config("remote.origin.pushurl", "ssh://other.example/x")
         self.assertEqual(self.missing(), ["store"])
-        self.clone_config("remote.origin.pushurl", REMOTE)
+        self.clone_config("remote.origin.pushurl", self.origin)
         self.assertEqual(self.missing(), [])
 
     def test_closed_when_the_clone_is_absent(self):
@@ -1046,9 +1772,16 @@ class StoreCheckTests(TrialCase):
     def setUp(self):
         super().setUp()
         self.remote = str(self.tmp / "store.git")
-        patch = mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path)
-        patch.start()
-        self.addCleanup(patch.stop)
+        # An empty protocol dir: the shipped siblings would add their own
+        # lines, and this class checks the default's line alone.
+        siblings = self.tmp / "no-siblings"
+        siblings.mkdir()
+        for patch in (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path),
+            mock.patch.object(trial, "PROTOCOL_DIR", siblings),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
         os.environ.pop("CO_REVIEW_LEDGER_REMOTE", None)
         subprocess.run(
             ["git", "init", "-q", "--bare", self.remote],
@@ -1084,6 +1817,11 @@ class StoreCheckTests(TrialCase):
         )
         self.assertRegex(record["checked_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(self.gate()[1]["missing"], [])
+
+    def test_gate_rechecks_remote_after_successful_store_check(self):
+        self.assertEqual(self.check()[0], 0)
+        Path(self.remote).rename(self.tmp / "offline.git")
+        self.assertEqual(self.gate()[1]["missing"], ["store"])
 
     def test_unreachable_remote_warns_and_records_it(self):
         self.proto["reservation_store"]["remote"] = str(self.tmp / "missing.git")
@@ -1196,7 +1934,7 @@ class LocalRemoteCase(TrialCase):
     def reserve(self, run_id="run-1"):
         return self.run_main(
             "reserve", "--reviewer", "codex", "--run-id", run_id,
-            "--capture-digest", "ab" * 32,
+            "--capture-digest", "ab" * 32, *model_args(CODEX_MODEL),
         )  # fmt: skip
 
 
@@ -1232,7 +1970,7 @@ class OutboxTests(LocalRemoteCase):
         trial.queue_child_update(PK, "repo", "launched")
         names = self.queued()
         self.assertEqual(len(names), 3)
-        self.assertEqual(trial.outbox_depth(), 3)
+        self.assertEqual(trial.operations.outbox_depth(), 3)
 
         code, out = self.flush()
         self.assertEqual(
@@ -1270,7 +2008,7 @@ class OutboxTests(LocalRemoteCase):
         )
         self.assertEqual(self.queued(), [])
         self.assertEqual(len(list((self.box / "rejected").glob("*.json"))), 3)
-        self.assertEqual(trial.rejected_depth(), 3)
+        self.assertEqual(trial.operations.rejected_depth(), 3)
         children = [e for e in self.remote_events() if e["type"] == "child"]
         self.assertEqual(len(children), 2)
 
@@ -1278,7 +2016,7 @@ class OutboxTests(LocalRemoteCase):
         (self.box / "rejected").mkdir(parents=True)
         (self.box / "rejected" / "x.json").write_text("{}")
         (self.box / ".half.json.tmp").write_text("{}")
-        self.assertEqual(trial.outbox_depth(), 0)
+        self.assertEqual(trial.operations.outbox_depth(), 0)
 
     def test_reserve_flushes_a_nonempty_outbox_first(self):
         self.assertEqual(self.reserve()[0], 0)
@@ -1292,7 +2030,9 @@ class OutboxTests(LocalRemoteCase):
 
     def test_a_flush_problem_never_changes_the_reserve_outcome(self):
         trial.queue_child_update(PK, "diff", "launched")
-        with mock.patch.object(trial, "flush_outbox", side_effect=RuntimeError("boom")):
+        with mock.patch.object(
+            trial.operations, "flush_outbox", side_effect=RuntimeError("boom")
+        ):
             code, out = self.reserve()
         self.assertEqual((code, out["outcome"]), (0, "reserved"))
 
@@ -1316,7 +2056,7 @@ class OutboxTests(LocalRemoteCase):
             with self.subTest(child=child, disposition=disposition, data=data):
                 with self.assertRaises(trial.TrialError):
                     trial.queue_child_update(pk, child, disposition, data)
-        self.assertEqual(trial.outbox_depth(), 0)
+        self.assertEqual(trial.operations.outbox_depth(), 0)
 
     def test_queued_file_is_private_and_complete(self):
         path = trial.queue_child_update(PK, "diff", "ran", {"n": 1})
@@ -1333,7 +2073,7 @@ class OutboxTests(LocalRemoteCase):
         trial.queue_child_update(PK, "diff", "launched")
         with (self.state / "outbox.lock").open("a") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with mock.patch.object(trial, "OUTBOX_LOCK_WAIT_SECONDS", 0.1):
+            with mock.patch.object(trial.operations, "OUTBOX_LOCK_WAIT_SECONDS", 0.1):
                 code, out = self.flush()
         self.assertEqual((code, out["outcome"]), (4, "contended"))
         self.assertEqual(len(self.queued()), 1)
@@ -1344,7 +2084,9 @@ class OutboxTests(LocalRemoteCase):
         started = time.monotonic()
         with mock.patch.object(trial.fcntl, "flock", side_effect=nolock):
             code, out = self.flush()
-        self.assertLess(time.monotonic() - started, trial.OUTBOX_LOCK_WAIT_SECONDS)
+        self.assertLess(
+            time.monotonic() - started, trial.operations.OUTBOX_LOCK_WAIT_SECONDS
+        )
         self.assertEqual((code, out["outcome"]), (2, "error"))
         self.assertIn("No locks available", out["reason"])
         self.assertEqual(len(self.queued()), 1)
@@ -1352,11 +2094,11 @@ class OutboxTests(LocalRemoteCase):
     def test_a_backward_clock_step_keeps_queue_order(self):
         clock = iter([5_000, 4_000, 3_000, 2_000])
         with mock.patch.object(trial.time, "time_ns", lambda: next(clock)):
-            with mock.patch.object(trial, "_last_outbox_ns", 0):
+            with mock.patch.object(trial.operations, "_last_outbox_ns", 0):
                 first = trial.queue_child_update(PK, "diff", "launched")
                 second = trial.queue_child_update(PK, "diff", "ran")
                 # A new process: no memory of its own, only the queued names.
-                trial._last_outbox_ns = 0
+                trial.operations._last_outbox_ns = 0
                 third = trial.queue_child_update(PK, "repo", "launched")
         self.assertEqual(self.queued(), [first.name, second.name, third.name])
         self.assertEqual([int(n[:20]) for n in self.queued()], [5_000, 5_001, 5_002])
@@ -1384,7 +2126,7 @@ class OutboxTests(LocalRemoteCase):
             shutil.copy(SCRIPT.parent / name, script.parent)
         shutil.copy(
             self.protocol_path,
-            script.parent / "co-review-trial" / "repo-access-v1.json",
+            script.parent / "co-review-trial" / "repo-access-v2.json",
         )
         env = dict(os.environ, HOME=str(self.home))
         started = time.monotonic()
@@ -1439,7 +2181,7 @@ class DetachedFlushFailureTests(LocalRemoteCase):
     def test_an_exception_in_the_detached_flush_leaves_an_error_receipt(self):
         boom = RuntimeError("unexpected")
         with mock.patch.object(trial, "detach", return_value="detached"):
-            with mock.patch.object(trial, "flush_outbox", side_effect=boom):
+            with mock.patch.object(trial.operations, "flush_outbox", side_effect=boom):
                 receipt = self.flush_detached()
         self.assertEqual(receipt["outcome"], "error")
         self.assertIn("flush failed: RuntimeError: unexpected", receipt["reason"])
@@ -1496,7 +2238,8 @@ class SubprocessTests(unittest.TestCase):
             )
             self.assertEqual(gate.returncode, 1, gate.stderr)
             self.assertEqual(
-                json.loads(gate.stdout)["missing"], list(trial.GATE_RECORDS)
+                json.loads(gate.stdout)["missing"],
+                [k for k in trial.GATE_RECORDS if k != "frozen"],
             )
 
             state = Path(home) / ".claude" / "co-review-trial"
@@ -1513,8 +2256,6 @@ class SubprocessTests(unittest.TestCase):
                 "unattended",
                 "--reconciler-model",
                 "claude-opus-5-5",
-                "--model",
-                "gpt-6.1-terra",
                 "--own-repo",
                 "--selected",
             ]
@@ -1527,6 +2268,751 @@ class SubprocessTests(unittest.TestCase):
             )
             self.assertEqual(bad.returncode, 2)
             self.assertIn("error", json.loads(bad.stdout))
+
+
+class DetectTests(TrialCase):
+    """`detect`: the re-verification `gate` starts, without a review."""
+
+    def detect(self, *argv):
+        out = io.StringIO()
+        with (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path),
+            contextlib.redirect_stdout(out),
+        ):
+            code = trial.main(["detect", *argv])
+        self.assertEqual(code, 0, out.getvalue())
+        return [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def codex(self):
+        return self.detect("--trial-version", VERSION)[0]
+
+    def agy(self):
+        return self.detect("--trial-version", VERSION)[1]
+
+    def permit_agy(self):
+        write(
+            self.state / "permissions" / "agy.json",
+            {"trial_version": VERSION, "reviewer": "agy", "passed": True},
+        )
+
+    def test_a_new_version_starts_a_run(self):
+        self.installed = "codex-cli 0.175.0"
+        want = {
+            "reviewer": "codex",
+            "installed": "0.175.0",
+            "reverify": "0.175.0",
+            "reason": None,
+            "trial_version": VERSION,
+        }
+        self.assertEqual(self.codex(), want)
+        self.assertEqual(self.reverify_calls, ["codex"])
+        # `gate`, milliseconds later in the same `candidates`, starts no other.
+        self.assertIsNone(self.gate()[1]["reverify"])
+        self.assertEqual(self.codex(), dict(want, reverify=None))
+        self.assertEqual(self.reverify_calls, ["codex"])
+
+    def test_a_verified_version_starts_none_and_asks_nobody(self):
+        with mock.patch.object(trial, "store_available") as store_available:
+            line = self.codex()
+        self.assertEqual((line["installed"], line["reverify"]), (CLI_PIN, None))
+        store_available.assert_not_called()
+
+    def test_any_other_missing_record_starts_none(self):
+        self.installed = "codex-cli 0.175.0"
+        for name, mutate in (
+            ("consent", lambda: write(self.state / "consent.json", {REPO: []})),
+            ("store", lambda: (self.state / "store.json").unlink()),
+            ("key", lambda: (self.state / "hmac.key").unlink()),
+            (
+                "permissions",
+                lambda: (self.state / "permissions" / "codex.json").unlink(),
+            ),
+            (
+                "frozen",
+                lambda: write(self.plugin / "scripts" / "agy_roster.py", "edited"),
+            ),
+        ):
+            with self.subTest(name):
+                self.setUp()
+                self.installed = "codex-cli 0.175.0"
+                mutate()
+                with mock.patch.object(
+                    trial, "store_available", return_value=True
+                ) as store_available:
+                    self.assertIsNone(self.codex()["reverify"])
+                self.assertEqual(self.reverify_calls, [])
+                # Another local record already rules a run out.
+                store_available.assert_not_called()
+
+    def test_an_unreachable_store_starts_none(self):
+        self.installed = "codex-cli 0.175.0"
+        with mock.patch.object(trial, "store_available", return_value=False):
+            self.assertIsNone(self.codex()["reverify"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_no_consent_reads_no_version(self):
+        write(self.state / "consent.json", {REPO: ["agy"]})
+        self.assertIsNone(self.codex()["installed"])
+        self.assertNotIn(self.proto["cli"]["codex"]["version_command"],
+                         self.version_calls)  # fmt: skip
+
+    def test_an_unavailable_model_is_the_reason(self):
+        self.permit_agy()
+        self.installed = "1.6.1"
+        dispatch = trial.driver._DISPATCH
+        for error, reason in (
+            (None, "model_unavailable: repo-access-v2 pins Gemini 4 Hydrogen (High),"
+             " co-review resolves gemini-4-hydrogen-high"),
+            (dispatch.Unresolvable("agy models failed"),
+             "model_unavailable: agy models failed"),
+            (dispatch.Refused("cannot resolve agy"), "resolve error: cannot resolve agy"),
+        ):  # fmt: skip
+            with self.subTest(reason):
+
+                def resolve(reviewer, error=error):
+                    if reviewer == "codex":
+                        return dict(CODEX_MODEL)
+                    if error is not None:
+                        raise error
+                    return dict(AGY_BY_ID)
+
+                self.resolve.side_effect = resolve
+                with mock.patch.object(trial, "store_available") as store_available:
+                    line = self.agy()
+                self.assertEqual((line["reverify"], line["reason"]), (None, reason))
+                self.assertNotIn("agy", self.reverify_calls)
+                attempt = self.state / "verification" / "agy.attempt.json"
+                self.assertFalse(attempt.exists())
+                # Only codex can have got as far as the store.
+                self.assertLessEqual(store_available.call_count, 1)
+        self.resolve.side_effect = fake_resolve
+        self.assertEqual(self.agy()["reverify"], "1.6.1")
+
+    def test_a_codex_model_is_checked_too(self):
+        self.installed = "codex-cli 0.175.0"
+        self.resolve.side_effect = trial.driver._DISPATCH.Unresolvable("no effort")
+        line = self.codex()
+        self.assertEqual(
+            (line["reverify"], line["reason"]), (None, "model_unavailable: no effort")
+        )
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_the_resolver_is_not_asked_without_the_store_record(self):
+        self.permit_agy()
+        self.installed = "1.6.1"
+        (self.state / "store.json").unlink()
+        with mock.patch.object(trial, "store_available") as store_available:
+            self.assertIsNone(self.agy()["reason"])
+        self.resolve.assert_not_called()
+        store_available.assert_not_called()
+
+    def test_a_malformed_record_stops_only_its_own_reviewer(self):
+        self.permit_agy()
+        self.installed = "1.6.1"
+        write(self.state / "verification" / "codex.attempt.json", "{")
+        lines = self.detect()
+        self.assertEqual(len(lines), 4)
+        self.assertIn("malformed JSON", lines[0]["reason"])
+        self.assertIsNone(lines[0]["reverify"])
+        self.assertEqual(lines[1]["reverify"], "1.6.1")
+        self.assertEqual(self.reverify_calls, ["agy"])
+
+    def test_the_resolver_is_not_asked_during_a_backoff(self):
+        self.permit_agy()
+        self.installed = "1.6.1"
+        self.agy()
+        self.end_run("failed", "1.6.1", "agy")
+        self.end_run("failed", "1.6.1", "codex")
+        self.resolve.reset_mock()
+        self.assertIsNone(self.agy()["reverify"])
+        self.resolve.assert_not_called()
+
+    def test_covers_every_registered_version(self):
+        self.installed = "codex-cli 0.175.0"
+        lines = self.detect()
+        self.assertEqual(
+            [(x["trial_version"], x["reviewer"]) for x in lines],
+            [(v, r) for v in (VERSION, ASTRA) for r in ("codex", "agy")],
+        )
+        # The other version keeps its own records, and has none here.
+        self.assertEqual([x["reverify"] for x in lines], ["0.175.0", None, None, None])
+
+    def test_an_unregistered_version_is_an_error(self):
+        code, out = self.run_main("detect", "--trial-version", "repo-access-v9")
+        self.assertEqual(code, 2)
+        self.assertIn("not registered", out["error"])
+
+
+HYDROGEN, NEON = "gemini-4-hydrogen", "gemini-4-neon"
+
+
+class KeyedVerificationTests(TrialCase):
+    """A protocol with no models.reviewers: records are keyed by CLI version
+    and by the model family co-review resolves, beside a structural one the
+    families share."""
+
+    AGY = "1.6.1"
+
+    def setUp(self):
+        super().setUp()
+        del self.proto["models"]["reviewers"]
+        self.pin_isolation_files()
+        self.save_protocol()
+        write(
+            self.state / "permissions" / "agy.json",
+            {"trial_version": VERSION, "reviewer": "agy", "passed": True},
+        )
+        # `detect` covers both reviewers; only the one under test may start.
+        write(self.state / "consent.json", {REPO: ["agy"]})
+        self.installed = self.AGY
+        self.resolves_to(NEON)
+
+    def resolves_to(self, family, reviewer="agy"):
+        model = {"model_id": f"{family}-high", "model_family": family, "effort": "high"}
+        self.resolve.side_effect = lambda r: (
+            dict(model) if r == reviewer else fake_resolve(r)
+        )
+
+    def record(self, family, version=AGY, reviewer="agy", **over):
+        """The structural record and `family`'s, whose path it returns;
+        `over` is for the family's."""
+        self.keyed_record(reviewer, version)
+        return self.keyed_record(reviewer, version, family, **over)
+
+    def verified(self, family=NEON, reviewer="agy"):
+        return trial.verified_version(
+            reviewer, trial.load_protocol(self.protocol_path), family
+        )
+
+    def due(self, family=NEON, reviewer="agy", version=AGY):
+        proto = trial.load_protocol(self.protocol_path)
+        return trial.operations.reverify_due(reviewer, proto, version, family)
+
+    def edit_protocol(self, change):
+        change(self.proto)
+        self.save_protocol()
+
+    def force_codex_hooks(self, *commands):
+        """codex under test, on a host whose system layer forces hooks on."""
+        system = self.tmp / "codex-system"
+        write(system / "managed_config.toml", "[features]\nhooks = true\n")
+        hooks = [{"type": "command", "command": c} for c in commands]
+        write(system / "hooks.json", {"hooks": {"PreToolUse": [{"hooks": hooks}]}})
+        write(self.state / "consent.json", {REPO: ["codex"]})
+        self.installed = f"codex-cli {CLI_PIN}"
+        where = {"CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR": str(system)}
+        patch = mock.patch.dict(os.environ, where)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def detect(self):
+        out = io.StringIO()
+        with (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path),
+            contextlib.redirect_stdout(out),
+        ):
+            self.assertEqual(trial.main(["detect", "--trial-version", VERSION]), 0)
+        return json.loads(out.getvalue().splitlines()[1])
+
+    def test_the_mode_is_per_reviewer(self):
+        proto = {"models": {"reviewers": {"codex": "m"}}}
+        self.assertFalse(trial.keyed_verification(proto, "codex"))
+        self.assertTrue(trial.keyed_verification(proto, "agy"))
+
+    def test_only_the_resolved_familys_record_opens_the_gate(self):
+        # Neither the legacy record nor another family's vouches for Neon.
+        path = self.record(HYDROGEN)
+        write(self.state / "verification" / "agy.json", path.read_text())
+        self.assertIn("cli_verification", self.gate("agy")[1]["missing"])
+        # Nor does one at Neon's path that names another family or version.
+        for over in ({"model_family": HYDROGEN}, {"cli_version": "1.6.0"}):
+            with self.subTest(over):
+                self.record(NEON, **over)
+                self.assertIn("cli_verification", self.gate("agy")[1]["missing"])
+        self.record(NEON)
+        self.assertEqual(self.gate("agy")[1]["missing"], [])
+        self.installed = "1.6.2"
+        self.assertIn("cli_verification", self.gate("agy")[1]["missing"])
+
+    def test_a_keyed_record_may_list_fewer_exclusions_than_the_protocol(self):
+        for found in ([], ["GEMINI.md"], ["AGENTS.md", "GEMINI.md"]):
+            with self.subTest(found):
+                self.record(NEON, extra_exclusions=found)
+                out = self.gate("agy")[1]
+                self.assertEqual((out["missing"], out["cause"]), ([], None))
+
+    def test_a_keyed_record_with_an_exclusion_off_the_list_closes_the_gate(self):
+        # None drops the field. The others are not lists of paths.
+        refused: List[object] = [
+            ["GEMINI.md", "pkg/AGENTS.md"], None, "GEMINI.md", [1], [[]],
+        ]  # fmt: skip
+        for found in refused:
+            with self.subTest(found):
+                self.record(NEON, extra_exclusions=found)
+                code, out = self.gate("agy")
+                self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+                self.assertEqual(out["cause"], "isolation_failed")
+                # The record passed, so no other run starts.
+                self.assertIsNone(out["reverify"])
+                self.assertIsNone(self.detect()["reverify"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_both_records_are_needed_and_a_run_is_due_without_either(self):
+        for missing in ("structural", NEON):
+            with self.subTest(missing):
+                path = self.record(NEON)
+                self.assertEqual((self.verified(), self.due()), (self.AGY, False))
+                path.with_name(f"{missing}.json").unlink()
+                self.assertEqual((self.verified(), self.due()), (None, True))
+
+    def test_a_record_that_is_not_current_counts_as_absent(self):
+        cases: List[dict] = [
+            {"binding_sha256": None},  # one written before bindings
+            {"binding_sha256": "0" * 64},
+            {"passed": False},
+            {"cli_version": "1.6.0"},
+        ]
+        for over in cases:
+            for family in (None, NEON):
+                with self.subTest(over, family=family):
+                    self.record(NEON)
+                    self.keyed_record("agy", self.AGY, family, **over)
+                    self.assertEqual((self.verified(), self.due()), (None, True))
+
+    def test_a_malformed_structural_record_counts_as_absent(self):
+        path = self.record(NEON).with_name("structural.json")
+        for text in ("{", "[]"):
+            with self.subTest(text):
+                path.write_text(text)
+                self.assertIsNone(self.verified())
+                self.assertTrue(self.due())
+
+    def test_a_change_to_the_cli_entry_makes_a_run_due(self):
+        self.record(NEON)
+        self.assertEqual(self.gate("agy")[1]["missing"], [])
+        self.edit_protocol(lambda p: p["cli"]["agy"].update(note="changed"))
+        self.assertEqual((self.verified(), self.due()), (None, True))
+        self.assertEqual(self.gate("agy")[1]["reverify"], self.AGY)
+
+    def test_no_binding_closes_the_gate_and_starts_nothing(self):
+        self.record(NEON)
+        self.edit_protocol(lambda p: p["cli"]["agy"].pop("invocations"))
+        self.assertEqual((self.verified(), self.due()), (None, False))
+        code, out = self.gate("agy")
+        self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+        self.assertIsNone(out["reverify"])
+        line = self.detect()
+        self.assertIsNone(line["reverify"])
+        self.assertIn("cli.agy.invocations", line["reason"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_no_family_can_name_the_structural_record(self):
+        for family in ("structural", "Structural"):
+            with self.subTest(family):
+                with self.assertRaisesRegex(trial.TrialError, "cannot key a record"):
+                    trial.keyed_record_file("agy", self.AGY, family)
+        with self.assertRaisesRegex(trial.TrialError, "cannot key a record"):
+            trial.keyed_structural_file("agy", "1.6.1/../x")
+
+    def test_forced_hooks_need_an_allow_list_in_both_records(self):
+        self.force_codex_hooks(AIWATCH)
+        family = CODEX_MODEL["model_family"]
+        listed = {"allowed_managed_hooks": [AIWATCH]}
+        for structural, own in (({}, listed), (listed, {}), ({}, {})):
+            with self.subTest(structural=structural, own=own):
+                self.keyed_record("codex", CLI_PIN, **structural)
+                self.keyed_record("codex", CLI_PIN, family, **own)
+                out = self.gate()[1]
+                self.assertEqual(out["missing"], ["cli_verification"])
+                # Only the owner can approve a hook, so no run starts.
+                self.assertIsNone(out["reverify"])
+        self.assertEqual(self.reverify_calls, [])
+        self.keyed_record("codex", CLI_PIN, **listed)
+        self.keyed_record("codex", CLI_PIN, family, **listed)
+        self.assertEqual(self.gate()[1]["missing"], [])
+
+    def test_the_structural_records_allow_list_is_carried_first(self):
+        self.force_codex_hooks(AIWATCH, "other")
+        carried = trial.carried_managed_hooks
+        first = {"allowed_managed_hooks": [AIWATCH]}
+        other = {"allowed_managed_hooks": ["other"]}
+        self.assertEqual(carried("codex", other, other, first), [AIWATCH])
+        self.assertEqual(carried("codex", first, other, {"passed": True}), [AIWATCH])
+        # The run for a family with no record gets it.
+        self.keyed_record("codex", CLI_PIN, **first)
+        self.assertEqual(self.gate()[1]["reverify"], CLI_PIN)
+        self.assertEqual(self.reverify_hooks, [[AIWATCH]])
+
+    def test_a_resolver_that_raises_closes_the_gate(self):
+        self.record(NEON)
+        dispatch = trial.driver._DISPATCH
+        for error in (dispatch.Unresolvable("gone"), dispatch.Refused("no")):
+            with self.subTest(error):
+                self.resolve.side_effect = error
+                code, out = self.gate("agy")
+                self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+                self.assertIsNone(out["reverify"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_a_key_that_is_no_path_segment_fails_closed(self):
+        for family, installed in (("../agy", self.AGY), ("a/b", self.AGY),
+                                  (NEON, "1.6.1/../x")):  # fmt: skip
+            with self.subTest(family=family, installed=installed):
+                self.resolves_to(family)
+                self.installed = installed
+                code, out = self.gate("agy")
+                self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+                self.assertIn("cannot key a record", self.detect()["reason"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_a_new_family_starts_one_run_and_claims_it(self):
+        self.record(HYDROGEN)
+        self.assertEqual(self.detect()["reverify"], self.AGY)
+        self.assertEqual(self.attempt("agy")["model_family"], NEON)
+        self.assertIsNone(self.gate("agy")[1]["reverify"])
+        self.assertEqual(self.reverify_calls, ["agy"])
+        # Another family has its own turn, whatever this one's backoff.
+        self.end_run("failed", self.AGY, "agy")
+        self.assertIsNone(self.gate("agy")[1]["reverify"])
+        self.resolves_to("gemini-4-other")
+        self.assertEqual(self.gate("agy")[1]["reverify"], self.AGY)
+
+    def test_a_verified_family_starts_none_and_does_not_ask_the_store(self):
+        self.record(NEON)
+        with mock.patch.object(trial, "store_available") as store_available:
+            self.assertIsNone(self.detect()["reverify"])
+        store_available.assert_not_called()
+
+    def test_reverify_due_counts_only_the_same_family(self):
+        trial.record_outcome("agy", self.proto, "failed", self.AGY, time.time(),
+                             None, HYDROGEN)  # fmt: skip
+        self.assertFalse(self.due(HYDROGEN))
+        self.assertTrue(self.due(NEON))
+        self.record(NEON)
+        self.assertFalse(self.due(NEON))
+        # With no family yet, only a run in flight says no.
+        self.assertTrue(self.due(None))
+        lock = trial.hold_running_lock("agy")
+        self.addCleanup(lock.close)
+        self.assertFalse(self.due(None))
+
+    def test_an_outcome_without_a_family_keeps_the_claims(self):
+        # A setup error before the resolve: without the claim's family every
+        # review would start another run.
+        self.gate("agy")
+        self.end_run("setup_error", self.AGY, "agy")
+        self.assertEqual(self.attempt("agy")["model_family"], NEON)
+        self.assertIsNone(self.gate("agy")[1]["reverify"])
+        self.assertEqual(self.reverify_calls, ["agy"])
+
+    def test_a_pinned_protocols_attempt_names_no_family(self):
+        proto = json.loads(SHIPPED.read_text())
+        trial.record_outcome("agy", proto, "failed", self.AGY, 1.0, None, NEON)
+        self.assertNotIn("model_family", self.attempt("agy"))
+
+    def test_the_allow_list_carries_to_a_family_with_no_record(self):
+        self.force_codex_hooks(AIWATCH)
+        self.record("old", CLI_PIN, "codex", allowed_managed_hooks=[AIWATCH])
+        trial.record_outcome("codex", self.proto, "passed", CLI_PIN, time.time(),
+                             [AIWATCH], "old")  # fmt: skip
+        self.resolves_to("new", "codex")
+        self.assertEqual(self.gate()[1]["reverify"], CLI_PIN)
+        self.assertEqual(self.reverify_hooks, [[AIWATCH]])
+        attempt = self.attempt()
+        self.assertEqual(attempt["allowed_managed_hooks"], [AIWATCH])
+        self.assertEqual(attempt["model_family"], "new")
+
+    def clock(self):
+        """Stop the clock; the result moves it on by some seconds."""
+        now = [time.time()]
+        patch = mock.patch.object(trial.time, "time", lambda: now[0])
+        patch.start()
+        self.addCleanup(patch.stop)
+
+        def later(seconds):
+            now[0] += seconds
+
+        return later
+
+    def turn(self, family, outcome, ran=None):
+        """A review resolves `family` and starts a run, whose verifier then
+        resolves `ran` (the same one by default) and ends as `outcome`; None
+        is a run that crashed."""
+        self.resolves_to(family)
+        self.assertEqual(self.gate("agy")[1]["reverify"], self.installed)
+        self.assertEqual(self.attempt("agy")["model_family"], family)
+        trial.record_start("agy", self.proto, self.installed, time.time(), None,
+                           ran or family)  # fmt: skip
+        if outcome is not None:
+            self.end_run(outcome, self.installed, "agy")
+
+    def refuse_to_spawn(self, reviewer="agy"):
+        """A review whose run cannot be spawned."""
+        with mock.patch.object(trial, "spawn_reverify", side_effect=OSError("no")):
+            self.assertIsNone(self.gate(reviewer)[1]["reverify"])
+
+    def test_a_familys_backoff_outlives_another_familys_run(self):
+        later = self.clock()
+        for outcome, wait in (
+            ("failed", trial.operations.REVERIFY_RETRY_SECONDS),
+            ("not_run", trial.operations.REVERIFY_NOT_RUN_SECONDS),
+            (None, trial.operations.REVERIFY_NOT_RUN_SECONDS),
+        ):
+            with self.subTest(outcome):
+                self.turn(HYDROGEN, outcome)
+                self.turn(NEON, "failed")
+                later(wait - 60)
+                self.assertFalse(self.due(HYDROGEN))
+                later(60)
+                self.assertTrue(self.due(HYDROGEN))
+                later(trial.operations.REVERIFY_RETRY_SECONDS)
+
+    def test_a_claim_whose_run_verified_another_family_waits_as_a_crash_does(self):
+        later = self.clock()
+        self.turn(HYDROGEN, "failed")
+        self.turn(NEON, "not_run", ran=HYDROGEN)
+        self.assertEqual(list(self.attempt("agy")["families"]), [NEON])
+        later(trial.operations.REVERIFY_NOT_RUN_SECONDS - 60)
+        self.assertEqual((self.due(NEON), self.due(HYDROGEN)), (False, False))
+        later(60)
+        # HYDROGEN's day-long wait went with the run this one replaced.
+        self.assertEqual((self.due(NEON), self.due(HYDROGEN)), (True, True))
+
+    def test_a_spawn_that_fails_keeps_the_other_families_waits(self):
+        self.turn(HYDROGEN, "failed")
+        self.resolves_to(NEON)
+        self.refuse_to_spawn()
+        self.assertNotIn("allowed_managed_hooks", self.attempt("agy"))
+        self.assertEqual((self.due(HYDROGEN), self.due(NEON)), (False, True))
+        # Nor does a setup error lose them, with no run to name itself after.
+        self.end_run("setup_error", None, "agy")
+        self.assertIsNone(self.attempt("agy")["model_family"])
+        self.assertFalse(self.due(HYDROGEN))
+
+    def test_a_spawn_that_fails_keeps_the_waits_and_the_allow_list(self):
+        self.force_codex_hooks(AIWATCH)
+        trial.record_outcome("codex", self.proto, "failed", CLI_PIN, time.time(),
+                             [AIWATCH], "old")  # fmt: skip
+        self.resolves_to("new", "codex")
+        self.refuse_to_spawn("codex")
+        self.assertEqual(self.attempt()["allowed_managed_hooks"], [AIWATCH])
+        self.assertFalse(self.due("old", "codex", CLI_PIN))
+        self.assertTrue(self.due("new", "codex", CLI_PIN))
+
+    def test_another_cli_versions_runs_hold_nothing_back(self):
+        self.turn(HYDROGEN, "failed")
+        self.turn(NEON, "failed")
+        self.installed = "1.6.2"
+        self.assertFalse(self.due(HYDROGEN))
+        self.assertTrue(self.due(HYDROGEN, version="1.6.2"))
+        self.turn(NEON, "failed")
+        self.assertNotIn("families", self.attempt("agy"))
+
+    def cause(self):
+        return self.gate("agy")[1]["cause"]
+
+    def test_the_cause_is_the_resolved_familys_last_run(self):
+        self.resolves_to(HYDROGEN)
+        self.gate("agy")
+        login = "agy did not run: not logged in"
+        self.end_run("not_run", self.AGY, "agy", login)
+        self.turn(NEON, "failed")
+        self.assertEqual(self.attempt("agy")["families"][HYDROGEN]["error"], login)
+        self.assertEqual(self.cause(), "isolation_failed")
+        self.resolves_to(HYDROGEN)
+        self.assertEqual(self.cause(), "cli_verification")
+        self.assertEqual(self.reverify_calls, ["agy", "agy"])
+        # Another family's run, or another version's, is not this key's.
+        for version, family in (
+            (self.AGY, "gemini-4-other"),
+            ("1.6.2", NEON),
+            ("1.6.2", HYDROGEN),
+        ):
+            with self.subTest(version=version, family=family):
+                self.assertIsNone(
+                    trial.operations.last_run("agy", self.proto, version, family)
+                )
+
+    def test_the_resolvers_answer_comes_before_a_run_in_flight(self):
+        lock = trial.hold_running_lock("agy")
+        self.addCleanup(lock.close)
+        self.assertEqual(self.cause(), "verification_pending")
+        dispatch = trial.driver._DISPATCH
+        self.resolve.side_effect = dispatch.Unresolvable("gone")
+        self.assertEqual(self.cause(), "model_unavailable")
+        self.resolve.side_effect = dispatch.Refused("no")
+        self.assertEqual(self.cause(), "cli_verification")
+
+    def test_a_key_or_a_binding_that_cannot_be_computed_is_cli_verification(self):
+        lock = trial.hold_running_lock("agy")
+        self.resolves_to("a/b")
+        self.assertEqual(self.cause(), "cli_verification")
+        self.resolves_to(NEON)
+        self.edit_protocol(lambda p: p["cli"]["agy"].pop("invocations"))
+        self.assertEqual(self.cause(), "cli_verification")
+        lock.close()
+        self.assertEqual(self.cause(), "cli_verification")
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_a_pass_whose_record_is_not_current_is_pending(self):
+        self.turn(NEON, "passed")
+        self.record(NEON, binding_sha256="0" * 64)
+        self.assertEqual(self.cause(), "verification_pending")
+        self.assertEqual(self.reverify_calls, ["agy"])
+
+    def test_a_run_just_started_outweighs_an_earlier_resolver_failure(self):
+        model = {"model_id": f"{NEON}-high", "model_family": NEON, "effort": "high"}
+        self.resolve.side_effect = [trial.driver._DISPATCH.Unresolvable("busy"), model]
+        out = self.gate("agy")[1]
+        self.assertEqual(
+            (out["reverify"], out["cause"]), (self.AGY, "verification_pending")
+        )
+
+    def test_a_keyed_gate_asks_the_resolver_no_more_than_it_did(self):
+        self.gate("agy")
+        self.assertEqual(self.reverify_calls, ["agy"])
+        self.assertEqual(self.resolve.call_count, 2)
+        self.record(NEON)
+        self.resolve.reset_mock()
+        self.assertEqual(self.gate("agy")[0], 0)
+        self.assertEqual(self.resolve.call_count, 1)
+
+    def test_malformed_family_entries_are_dropped(self):
+        run = {"cli_version": self.AGY, "started_at": 1.0}
+        bad: List[object] = [
+            None,
+            {"cli_version": self.AGY},
+            dict(run, started_at="x"),
+            dict(run, outcome="failed"),
+            dict(run, outcome=1),
+        ]
+        last = {"families": {"good": run, **{str(i): b for i, b in enumerate(bad)}}}
+        self.assertEqual(trial.other_families(last, NEON, self.AGY), {"good": run})
+        ended = dict(run, outcome="not_run", finished_at=2.0)
+        last = {"families": {"good": dict(ended, error=1)}}
+        self.assertEqual(trial.other_families(last, NEON, self.AGY), {"good": ended})
+        self.assertEqual(trial.other_families({"families": []}, NEON, self.AGY), {})
+
+    def test_a_pass_under_another_binding_is_retried_after_the_short_floor(self):
+        later = self.clock()
+        self.turn(NEON, "passed")
+        self.record(NEON, binding_sha256="0" * 64)
+        later(trial.operations.REVERIFY_NOT_RUN_SECONDS - 60)
+        self.assertFalse(self.due())
+        # A family that did not just pass is not delayed.
+        self.assertTrue(self.due(HYDROGEN))
+        later(60)
+        self.assertTrue(self.due())
+
+    def reserve(self, family, run_id="run-1"):
+        model = {"model_id": f"{family}-high", "model_family": family, "effort": "high"}
+        with (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path),
+            mock.patch.dict(os.environ, {"CO_REVIEW_HOST": "host-a"}),
+        ):
+            os.environ.pop("CO_REVIEW_LEDGER_REMOTE", None)
+            return self.run_main(
+                "reserve", "--reviewer", "agy", "--run-id", run_id,
+                "--capture-digest", "ab" * 32, *model_args(model),
+            )  # fmt: skip
+
+    def store_commits(self):
+        argv = ["git", f"--git-dir={self.origin}", "rev-list", "--all", "--count"]
+        return int(subprocess.run(argv, check=True, capture_output=True).stdout)
+
+    def test_reserve_takes_no_slot_for_an_unverified_family_and_starts_its_run(self):
+        self.record(HYDROGEN)
+        pending = {
+            "outcome": "verification_pending",
+            "reason": f"agy {NEON}: not verified for the installed CLI version",
+        }
+        for _ in range(2):  # the second is inside the first one's backoff
+            self.assertEqual(self.reserve(NEON), (5, pending))
+            self.assertEqual(self.reverify_calls, ["agy"])
+        self.assertEqual(self.attempt("agy")["model_family"], NEON)
+        self.assertEqual(self.store_commits(), 0)
+        code, out = self.reserve(HYDROGEN)
+        self.assertEqual((code, out["outcome"]), (0, "reserved"))
+        self.assertGreater(self.store_commits(), 0)
+
+    def test_reserve_starts_no_run_that_gate_would_not(self):
+        # The model changed again since the pair's was resolved, to a
+        # verified family; then another gate record is missing.
+        self.record(NEON)
+        self.assertEqual(self.reserve(HYDROGEN)[0], 5)
+        self.resolves_to(HYDROGEN)
+        (self.state / "permissions" / "agy.json").unlink()
+        self.assertEqual(self.reserve(HYDROGEN)[0], 5)
+        self.assertEqual((self.reverify_calls, self.store_commits()), ([], 0))
+
+
+class SpawnReverifyTests(unittest.TestCase):
+    """The real seam every gate test replaces: the verifier it names exists
+    and takes the flag, detached, with its output in the log."""
+
+    def test_starts_the_verifier_detached_into_the_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "agy.reverify.log"
+            with mock.patch.object(trial.subprocess, "Popen") as popen:
+                trial.spawn_reverify("agy", log, [])
+            (argv,), kwargs = popen.call_args
+            self.assertEqual(argv[0], sys.executable)
+            self.assertTrue(Path(argv[1]).is_file(), argv[1])
+            self.assertEqual(Path(argv[1]).name, "co-review-trial-verify.py")
+            self.assertEqual(argv[2:], ["--reviewer", "agy"])
+            self.assertIn("--reviewer", Path(argv[1]).read_text())
+            self.assertTrue(kwargs["start_new_session"])
+            self.assertEqual(kwargs["stdout"].name, str(log))
+            self.assertTrue(log.exists())
+
+    def test_each_allowed_hook_becomes_one_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "codex.reverify.log"
+            with mock.patch.object(trial.subprocess, "Popen") as popen:
+                trial.spawn_reverify("codex", log, ["a hook", "b"])
+            (argv,), _ = popen.call_args
+            self.assertEqual(
+                argv[2:],
+                [
+                    "--reviewer",
+                    "codex",
+                    "--allow-managed-hook",
+                    "a hook",
+                    "--allow-managed-hook",
+                    "b",
+                ],
+            )
+
+
+class SpawnDetachedFlushTests(unittest.TestCase):
+    """The flush it starts ignores the child's exit code, so a script path that
+    names no file would show nowhere else."""
+
+    def test_runs_flush_from_the_trial_script(self):
+        with mock.patch.object(trial.operations.subprocess, "run") as run:
+            trial.operations.spawn_detached_flush()
+        (argv,), _ = run.call_args
+        self.assertEqual(argv[0], sys.executable)
+        self.assertEqual(Path(argv[1]), SCRIPT.resolve())
+        self.assertTrue(Path(argv[1]).is_file(), argv[1])
+        self.assertEqual(argv[2:], ["flush", "--detach"])
+
+
+class RunVersionTests(unittest.TestCase):
+    """The real version probe every gate test replaces: it runs the CLI with
+    agy's updater off, so a launch-time update cannot change the version
+    between the probe and the children."""
+
+    def test_probe_runs_with_agy_auto_update_disabled(self):
+        argv = [
+            sys.executable,
+            "-c",
+            "import os; print(os.environ.get('AGY_CLI_DISABLE_AUTO_UPDATE'))",
+        ]
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AGY_CLI_DISABLE_AUTO_UPDATE", None)
+            out = trial.run_version(argv)
+        self.assertEqual(out, "true\n")
 
 
 if __name__ == "__main__":

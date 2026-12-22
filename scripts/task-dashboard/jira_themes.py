@@ -11,8 +11,9 @@ parent's type is Initiative. The sync's parent pass fetches each epic a
 mirrored row names as its parent, and that epic's initiative. An epic still
 known only as someone's parent (its view failed) has no parent of its own, so
 it lands in `unattached` with every other epic whose initiative is unknown.
-Ignored items stay in, flagged `ignored`, unlike views.epics(). Done children count only inside
-`sync.done_window_days`, judged by `resolution_date` (else
+Ignored items stay in, flagged `ignored`, unlike views.epics(). A done or
+canceled epic is left out, however recently it closed. Done children count
+only inside `sync.done_window_days`, judged by `resolution_date` (else
 `status_category_changed`); a done child with neither date is left out.
 
 A theme's `section` is the overview heading it sits under: the name of its
@@ -71,13 +72,18 @@ def build(m: views.Mirror) -> dict[str, Any]:
     summaries = {
         key: _epic_summary(m, key, refs, children.get(key, []), since)
         for key in epic_keys
+        if not _is_done_epic(m, key, refs)
     }
     for key, s in summaries.items():
         s["waits_on"] = _waits_on(m, key, children.get(key, []), epic_of, initiative_of)
 
     out = []
     for key in sorted(initiative_keys):
-        works = [summaries[e] for e, i in initiative_of.items() if i == key]
+        works = [
+            summaries[e]
+            for e, i in initiative_of.items()
+            if i == key and e in summaries
+        ]
         out.append(
             {
                 **_head(m, key, refs),
@@ -183,6 +189,12 @@ def _head(m: views.Mirror, key: str, refs: dict[str, dict[str, Any]]) -> dict:
         "mirrored": True,
         "ignored": m.is_ignored(row),
     }
+
+
+def _is_done_epic(m: views.Mirror, key: str, refs: dict[str, dict[str, Any]]) -> bool:
+    row = m.issues.get(key)
+    category = (row if row is not None else refs[key])["status_category"]
+    return score.is_done(category)
 
 
 def _in_window(issue: dict[str, Any], since: datetime) -> bool:

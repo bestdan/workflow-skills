@@ -1,0 +1,36 @@
+invoice|refund|charge|rounds each item before summing|the total drifts by pennies because rounding happens per row|ignores the order discount|uses full price even on discounted orders
+cache|read|refresh|expired values count as hits|serves stale entries past their TTL|zero is treated as a miss|falsy numeric results trigger another fetch
+calendar|month_view|week_view|midnight events appear twice|both days include their shared endpoint|UTC dates decide the day|local evening meetings shift to tomorrow because grouping uses UTC
+upload|avatar|banner|cancel leaves partial files|aborting the transfer leaks the temporary image|success is reported before flush|a late write failure cannot change the successful response
+queue|retry|drain|acknowledges before saving|a failed write loses the already acknowledged message|never increments attempts|the retry budget never runs out since the counter stays fixed
+parser|header|footer|escaped commas split fields|a backslash fails to protect a literal delimiter|drops trailing empty fields|a final comma produces one column too few
+metrics|latency|throughput|uses the first sample twice|double weights observation zero|includes warmup runs|setup measurements skew the aggregate
+billing|annual|monthly|free trials are charged|creates an invoice before the trial ends|cancelled plans renew|keeps renewing after cancellation
+search|catalog|history|query case affects matching|uppercase input misses lowercase matches|whitespace yields every row|blank input returns the full dataset
+sync|push|pull|updates the checkpoint before commit|rollback leaves the cursor ahead of durable data|deletions are skipped|tombstones never propagate
+archive|pack|unpack|empty directories disappear|folders without children are omitted|mtime becomes today|original modification dates are overwritten with current time
+editor|undo|redo|loses the selection|the highlighted range collapses to a caret|drops scroll position|the viewport jumps back to the top
+batch|insert|update|a failure still returns success|errors are swallowed and the operation reports OK|only the first chunk runs|an early return skips subsequent batches
+ranking|leaderboard|standings|ties depend on input order|equal scores have no stable tie breaker|lowest scores win|ascending sort puts the worst result first
+charts|bar|line|clips negative numbers|the axis begins at zero even for losses|missing data becomes zero|null observations plot as real zero values
+profile|save|restore|blank names overwrite existing names|an empty display name erases the saved one|drops non ASCII letters|accented characters vanish
+stream|producer|consumer|shutdown waits forever on empty input|no data means the shutdown signal is never observed|cancellation leaks a timer|the interval continues firing after cancellation
+shipping|express|economy|grams are treated as kilograms|weight is inflated by a factor of one thousand|ignores remote area fees|outlying postcodes miss the surcharge
+mail|digest|alert|opt outs still receive messages|unsubscribed recipients remain on the list|addresses receive duplicate copies|repeated recipients are never deduplicated
+booking|reserve|extend|includes the checkout night|charges one extra day by including the end date|ignores holiday prices|special dates use the ordinary rate
+audio|mix|fade|swaps left and right|stereo channels are reversed|truncates the last frame|the final sample block never reaches output
+jobs|schedule|reschedule|uses seconds as milliseconds|the delay is a thousand times too short|negative delays run immediately|past deadlines execute instead of being rejected
+inventory|allocate|return_stock|parallel requests lose updates|two writers can overwrite each other after reading the same count|accepts fractional quantities|allows a nonintegral number of items
+csv|export|preview|quotes are not doubled|embedded double quotes break the quoted column|always writes a header|the no header option is ignored
+image|thumbnail|poster|width and height are reversed|portrait dimensions are transposed|alpha channel is discarded|transparent pixels become opaque
+forms|signup|checkout|an empty required field passes|mandatory input accepts an empty string|optional fields are mandatory|omitting a nonrequired value fails validation
+orders|confirm|cancel|retries repeat the side effect|resubmission executes the action twice|the audit event is missing|no history entry records the transition
+router|resolve|redirect|drops query parameters|the destination loses everything after the question mark|decodes the path twice|a literal encoded percent is expanded a second time
+forecast|hourly|daily|wind speed has the wrong units|kilometers per hour are labelled as meters per second|missing temperatures count as freezing|absent readings turn into zero Celsius
+notes|draft|publish|loses paragraph breaks|blank lines collapse in saved text|strips indentation|leading spaces vanish from code blocks
+scheduler|pause|resume|leaves a lock held on error|an exception prevents the mutex release|reports the previous state|the caller sees stale status after the transition
+grid|paste|fill|overwrites hidden cells|invisible rows are modified too|skips the first column|the leftmost destination remains unchanged
+pricing|retail|wholesale|tax is applied twice|the taxable amount already includes the same levy|tax exempt items are taxed|the exemption flag has no effect
+maps|overview|detail|longitude is clamped like latitude|east west coordinates stop at ninety degrees|coordinates are reversed|latitude is used as longitude and vice versa
+reports|summary|breakdown|excludes the last day|the requested end date is omitted|includes archived records|rows marked archived still contribute
+timer|start|reset|uses wall time for elapsed time|changing the system clock corrupts the duration|ignores the configured timeout|a constant delay overrides user settings

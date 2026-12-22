@@ -17,6 +17,7 @@ contract with that parser. Change one only together with the other.
 ## When
 
 Stamp right after the recording call in step 8, in the default disposition,
+in [GitHub Actions mode](pr-guards.md#github-actions) with its extra pins,
 under `--non-interactive`, and under `--post`. Never under `--local`, which
 has no PR. Record it as `stamp ➖ not applicable — --local` on the reviewer
 line.
@@ -35,7 +36,8 @@ So once auto-fix pushes, the stamp names the pre-fix head and the gauge reads
 the PR's new head as un-reviewed. That is correct, and it is the signal for
 the next round that step 12 recommends or declines. A later run that reviews
 the new head re-stamps the same comment with that head. The exception is a
-round that passed, or passed with only wording fixes and deferred mediums:
+round that passed, or passed with only wording fixes and optional findings left
+unfixed:
 `co-review-carry.py` re-stamps for the fix commit with a line saying whose
 pass it carries
 ([`status.md`](status.md#carrying-a-pass-to-the-fix-commit)).
@@ -89,8 +91,8 @@ oldest and deletes the rest. It never touches another account's comment.
 ## The evidence record
 
 The merge lander needs the round's outcome as data, not prose, and only the
-facts it demotes on. So at the end of step 12, in the default disposition
-only, co-review stamps again with `--evidence <file>`: the same call, the same
+facts it demotes on. So at the end of step 12, in the default and GitHub
+Actions dispositions, co-review stamps again with `--evidence <file>`: the same call, the same
 head and summary, plus a JSON file holding one record. The script validates
 the record and keeps it in the same comment as a hidden block after the
 summary line. A commit status cannot carry it, because its description holds
@@ -112,9 +114,14 @@ For example, a deferred medium finding looks like this.
 
 - Verdicts are `high`, `medium`, `wrong`, `not-applicable` and `out-of-scope`.
 - Dispositions are `fixed` (actually applied), `deferred`, `posted` and
-  `dropped`. Every high or medium finding outside `fixed` counts as
-  unresolved, including a declined finding marked `dropped`.
+  `dropped`.
 - Decorations are `blocking`, `non-blocking` and `if-minor`.
+- A high or medium `(blocking)` finding outside `fixed` counts as unresolved,
+  including a declined one marked `dropped`, and holds the lander. A
+  `(non-blocking)` or `(if-minor)` finding never counts, whatever its verdict
+  or disposition: it is optional by definition, so one worth doing becomes
+  follow-up work, not a hold
+  ([decision](../../../dev_docs/decisions/2026-12-13-only-blocking-findings-hold-the-lander.md)).
 
 Save consult calls in `<run_id>.consult-calls.json` in the same directory.
 Use `[]` when there are none. Include each medium call settled or left

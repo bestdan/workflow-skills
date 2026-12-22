@@ -80,12 +80,39 @@ Exit 2 is a usage error, or an output or stamp file that cannot be read.
 """
 
 import argparse
-import re
+import importlib.util
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
+
+# `classify` lives in a module of its own so that this file, with its version
+# pins and probes, can change without changing how an output is read. Loaded by
+# path, so it works both when this file runs as a script and when it is itself
+# loaded by path.
+_SPEC = importlib.util.spec_from_file_location(
+    "coreview_classify", Path(__file__).resolve().parent / "coreview_classify.py"
+)
+assert _SPEC is not None and _SPEC.loader is not None
+_classify = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_classify)
+
+REASON_MAX = _classify.REASON_MAX
+VERDICT_RE = _classify.VERDICT_RE
+ECHO_END = _classify.ECHO_END
+CRASH_RE = _classify.CRASH_RE
+SKILL_LOAD_RE = _classify.SKILL_LOAD_RE
+AUTH_FIRST_LINE = _classify.AUTH_FIRST_LINE
+CODEX_MODEL_REJECTION = _classify.CODEX_MODEL_REJECTION
+FINDING_RE = _classify.FINDING_RE
+URL_RE = _classify.URL_RE
+_is_finding = _classify._is_finding
+_first_line = _classify._first_line
+_short = _classify._short
+classify = _classify.classify
+provenance = _classify.provenance
+classify_dispatch = _classify.classify_dispatch
 
 # The version pins. Bumping one is a deliberate act: re-validate the reviewer's
 # read-only posture first (reviewers/crush.md, reviewers/grok.md say how).
@@ -104,64 +131,8 @@ CLI_PROBES = {
 }
 
 PROBE_TIMEOUT_S = 20
-REASON_MAX = 200
 
 TELEMETRY_GATE = Path(__file__).resolve().parent / "grok-telemetry-gate.py"
-
-# The whole line must be the verdict, so the rubric's own bullets describing
-# the two verdicts (echoed back by codex) never read as one.
-VERDICT_RE = re.compile(r"^[\s*`_>#-]*REVIEW_COMPLETE:\s*(PASS|FINDINGS)[\s*`_.]*$")
-# codex echoes its whole prompt, ending at this line, before its answer.
-ECHO_END = "</stdin>"
-# Match diagnostic prefixes so a finding can quote an error in its prose.
-CRASH_RE = re.compile(
-    r"^(panic:|goroutine |Traceback \(most recent call last\)|thread .* panicked at "
-    r"|(?:Error:\s*)?dial tcp )"
-)
-SKILL_LOAD_RE = re.compile(
-    r"^(?:⚠\s*)?(?:(?:error|warning):\s*|\d{4}-\d{2}-\d{2}T\S+\s+"
-    r"(?:ERROR|WARN)\s+[\w:]+:\s*)?(?:failed to load (?:\d+ )?skills?\b|"
-    r"\d+ skills? failed to load\b)",
-    re.IGNORECASE,
-)
-AUTH_FIRST_LINE = re.compile(
-    r"access denied by policy"
-    r"|restricted by your organization'?s policy"
-    r"|^error:.*\bunauthorized\b"
-    r"|^(?:\d{3}\s+)?unauthorized\W*$"
-    r"|not authenticated"
-    r"|not logged in"
-    r"|please (sign|log) ?in"
-    r"|authentication failed"
-    r"|payment required"
-    r"|out of credits",
-    re.IGNORECASE,
-)
-# Match the terminal CLI diagnostic, excluding transport fallback warnings.
-CODEX_MODEL_REJECTION = re.compile(
-    r"^ERROR: unexpected status 404 Not Found:\s*"
-    r"The model `[^\s`]+` does not exist or you do not have\s+access to it\.",
-    re.MULTILINE,
-)
-FINDING_RE = re.compile(r"[\w./-]+\.[A-Za-z0-9]+:\d+")
-# A URL's host:port is not a path:line, so URLs are dropped before matching.
-URL_RE = re.compile(r"https?://\S+")
-
-
-def _is_finding(line: str) -> bool:
-    return bool(FINDING_RE.search(URL_RE.sub("", line)))
-
-
-def _first_line(text: str) -> str:
-    for line in text.splitlines():
-        if line.strip():
-            return _short(line.strip())
-    return ""
-
-
-def _short(text: str) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= REASON_MAX else text[: REASON_MAX - 1] + "…"
 
 
 def _run(argv: List[str]) -> Tuple[Optional[int], str]:
@@ -248,62 +219,6 @@ def gate(agent: str) -> Tuple[str, Optional[str]]:
     return "none", None
 
 
-def classify(text: str, stderr: str = "") -> Tuple[bool, str]:
-    """(ran, the fields after the agent) for one finished dispatch's output."""
-    raw = text.splitlines()
-    if ECHO_END in raw:
-        raw = raw[len(raw) - raw[::-1].index(ECHO_END) :]
-    lines = [line.strip() for line in raw if line.strip()]
-    if any(SKILL_LOAD_RE.match(line.strip()) for line in stderr.splitlines() + lines):
-        return False, "class=error reason=startup failed: failed to load skill"
-    first = lines[0] if lines else ""
-    if AUTH_FIRST_LINE.search(first) and not _is_finding(first):
-        return False, f"class=auth reason={_short(first)}"
-    if lines == ["NO INPUT"]:
-        return False, "class=error reason=NO INPUT"
-    crash = next((line for line in lines if CRASH_RE.search(line)), None)
-    if crash is not None:
-        return False, f"class=error reason=crashed: {_short(crash)}"
-    verdicts = [m.group(1) for m in map(VERDICT_RE.match, lines) if m]
-    if verdicts:
-        return True, f"verdict={verdicts[-1]}"
-    if any(_is_finding(line) for line in lines):
-        return True, "verdict=missing"
-    if not lines:
-        return False, "class=error reason=empty output"
-    return False, "class=error reason=no REVIEW_COMPLETE line and no findings"
-
-
-def provenance(stamps: List[str], output: Path) -> Optional[Tuple[str, str]]:
-    """(disposition, reason) when the output is not this dispatch's, else None.
-
-    `stamps` contains the opening epoch, then the closing epoch with an
-    optional exit status. Raises ValueError when the
-    opening or closing line is not an integer, and FileNotFoundError when a
-    finished dispatch left no output file.
-    """
-    if not stamps:
-        raise ValueError("stamp file is empty")
-    start = int(stamps[0])
-    if len(stamps) < 2:
-        # Checked before the output exists: a reviewer still waiting on the
-        # input lock has not opened its capture file yet.
-        return (
-            "pending",
-            "the dispatch has not written its closing stamp; "
-            "wait for its own task to finish",
-        )
-    int(stamps[1].partition(" exit=")[0])
-    written = int(output.stat().st_mtime)
-    if written < start:
-        return (
-            "stale",
-            f"output last written at {written}, before this dispatch began at "
-            f"{start}; it is an earlier run's leftover",
-        )
-    return None
-
-
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -327,60 +242,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"GATE: skip agent={args.agent} gate={name} reason={reason}")
         return 1
 
-    try:
-        stamp_text = Path(args.stamps).read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        print(f"coreview-reviewer-gate: cannot read stamps: {exc}", file=sys.stderr)
-        return 2
-    output = Path(args.output)
-    stamps = [line.strip() for line in stamp_text.splitlines() if line.strip()]
-    try:
-        closing = stamps[1] if len(stamps) >= 2 else ""
-        _, has_status, status = closing.partition(" exit=")
-        exit_code = int(status) if has_status else 0
-        not_ours = provenance(stamps, output)
-    except ValueError as exc:
-        print(f"coreview-reviewer-gate: bad stamp file: {exc}", file=sys.stderr)
-        return 2
-    except FileNotFoundError:
-        print(
-            f"DISPOSITION: failed agent={args.agent} class=error reason=no output: "
-            "the dispatch finished without creating its capture file"
-        )
-        return 1
-    except OSError as exc:
-        print(f"coreview-reviewer-gate: cannot read output: {exc}", file=sys.stderr)
-        return 2
-    if not_ours is not None:
-        state, reason = not_ours
-        print(f"DISPOSITION: {state} agent={args.agent} reason={reason}")
-        return 3
-    stderr = ""
-    try:
-        text = output.read_bytes().decode("utf-8", "replace") if not exit_code else ""
-        err = output.with_suffix(".err")
-        if (
-            (not exit_code or args.agent == "codex")
-            and err.is_file()
-            and int(err.stat().st_mtime) >= int(stamps[0])
-        ):
-            stderr = err.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        # A nonzero exit already establishes failure. The optional diagnostic
-        # can refine its reason when readable.
-        if not exit_code:
-            print(f"coreview-reviewer-gate: cannot read output: {exc}", file=sys.stderr)
-            return 2
-    if exit_code:
-        ran = False
-        if args.agent == "codex" and CODEX_MODEL_REJECTION.search(stderr):
-            fields = "class=error reason=pinned model unservable"
-        else:
-            fields = f"class=error reason=dispatch exited {exit_code}"
-    else:
-        ran, fields = classify(text, stderr)
-    print(f"DISPOSITION: {'ran' if ran else 'failed'} agent={args.agent} {fields}")
-    return 0 if ran else 1
+    code, line = classify_dispatch(args.agent, Path(args.output), Path(args.stamps))
+    print(line, file=sys.stderr if code == 2 else sys.stdout)
+    return code
 
 
 if __name__ == "__main__":

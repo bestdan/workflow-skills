@@ -30,14 +30,16 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 STATUSES = ("graded", "missing", "invalid", "no-input")
 ARMS = ("diff", "repo")
-COUNT_FIELDS = ("non_terminal", "missing", "lost", "ungraded", "no_input")
+COUNT_FIELDS = ("non_terminal", "aborted", "missing", "lost", "ungraded", "no_input")
 DAY_S = 86400.0
 
 RunKey = Tuple[str, str, Optional[str], Optional[int]]
+# One run's status and the grader models its rows recorded (None: unknown).
+Observed = Tuple[RunKey, str, Optional[Tuple[str, ...]]]
 
 
 def _grade() -> Any:
@@ -57,6 +59,21 @@ def _grade() -> Any:
 
 def _snapshot() -> Any:
     return _grade()._snapshot()
+
+
+def _analysis() -> Any:
+    mod = sys.modules.get("co_review_trial_analysis")
+    if mod is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "co_review_trial_analysis", Path(__file__).resolve().parent / "analysis.py"
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+    return mod
 
 
 def window_days(proto: Dict[str, Any]) -> int:
@@ -124,12 +141,24 @@ class RunState:
 class Folded:
     states: Dict[RunKey, RunState]
     skipped: int
+    # Every row's Observed once, in file order, superseded rows included.
+    observed: List[Observed] = field(default_factory=list)
+
+
+def _row_models(row: Dict[str, Any]) -> Optional[Tuple[str, ...]]:
+    models = row.get("grader_models")
+    if not isinstance(models, list) or not models:
+        return None
+    if not all(isinstance(m, str) for m in models):
+        return None
+    return tuple(models)
 
 
 def fold_rows(rows: List[Dict[str, Any]], trial_version: str, skipped: int) -> Folded:
     """Latest state per run key, for this trial's rows. Rows from another
     trial are ignored; a row missing a key field is skipped and counted."""
     states: Dict[RunKey, RunState] = {}
+    observed: Dict[Observed, None] = {}
     for row in rows:
         if row.get("trial_version") != trial_version:
             continue
@@ -142,6 +171,7 @@ def fold_rows(rows: List[Dict[str, Any]], trial_version: str, skipped: int) -> F
             skipped += 1
             continue
         status = row["status"]
+        observed[(key, status, _row_models(row))] = None
         raw = row.get("pair_keys")
         pks: Dict[str, Any] = raw if isinstance(raw, dict) else {}
         prev = states.get(key)
@@ -161,7 +191,7 @@ def fold_rows(rows: List[Dict[str, Any]], trial_version: str, skipped: int) -> F
             if isinstance(srcs, list):
                 st.verdict_sources.append([s for s in srcs if isinstance(s, str)])
         states[key] = st
-    return Folded(states, skipped)
+    return Folded(states, skipped, list(observed))
 
 
 def run_key(gid: str, run: Dict[str, Any]) -> RunKey:
@@ -240,6 +270,34 @@ def _zero() -> Dict[str, int]:
     return {k: 0 for k in COUNT_FIELDS}
 
 
+def grader_flags(
+    folded: Folded, manifests: Dict[str, Dict[str, Any]], current: Optional[str]
+) -> Dict[str, Any]:
+    """The runs with a row whose observed grader is not exactly the model its
+    grading's manifest records, and the graded ones whose rows do not say which
+    model graded them. A run that did not grade and names no model has no grade
+    to doubt. A grading with no recorded model (its manifest predates the
+    field, or is gone) is held to `current`, the protocol's grader now."""
+    mismatch: List[Dict[str, Any]] = []
+    unrecorded: List[Dict[str, Any]] = []
+    for (gid, packet, target, index), status, models in folded.observed:
+        line: Dict[str, Any] = {
+            "grading_id": gid,
+            "packet": packet,
+            "target": target,
+            "dispatch_index": index,
+            "status": status,
+        }
+        if models is None:
+            if status == "graded":
+                unrecorded.append(line)
+            continue
+        planned = manifests.get(gid, {}).get("grader_model", current)
+        if models != (planned,):
+            mismatch.append(dict(line, planned=planned, actual=list(models)))
+    return {"grader_mismatch": mismatch, "grader_unrecorded": unrecorded}
+
+
 def audit(
     proto: Dict[str, Any],
     pairs_by_reviewer: Dict[str, List[Dict[str, Any]]],
@@ -262,10 +320,25 @@ def audit(
         counts.setdefault(reviewer, {a: _zero() for a in ARMS})[arm][what] += 1
 
     children: List[Dict[str, Any]] = []
+    aborted: List[Dict[str, Any]] = []
     for reviewer, pairs in pairs_by_reviewer.items():
         for pair in pairs:
             for child, state in sorted((pair.get("children") or {}).items()):
                 disposition = (state or {}).get("disposition")
+                data = (state or {}).get("data") or {}
+                if disposition == "abandoned" and data.get("aborted_stage"):
+                    # Reserved, then refused before launch: its slot is spent
+                    # and it has no result, so it is listed, not outstanding.
+                    aborted.append(
+                        {
+                            "pair_key": pair.get("pair_key"),
+                            "child": child,
+                            "stage": data.get("aborted_stage"),
+                            "reason": data.get("reason"),
+                        }
+                    )
+                    count(reviewer, child, "aborted")
+                    continue
                 if disposition in terminal:
                     continue
                 deadline = (state or {}).get("deadline")
@@ -352,11 +425,15 @@ def audit(
         for rev, arm in arms_of(packet, target, st.reviewers):
             count(rev, arm, "lost")
 
-    clean = not (children or runs or ungraded or bad_manifests)
+    flags = grader_flags(folded, manifests, (proto.get("models") or {}).get("grader"))
+    clean = not (
+        children or runs or ungraded or bad_manifests or flags["grader_mismatch"]
+    )
     out = {
         "trial_version": proto["trial_version"],
         "clean": clean,
         "non_terminal": children,
+        "aborted": aborted,
         "runs": runs,
         "ungraded": ungraded,
         "no_input": no_input,
@@ -364,8 +441,269 @@ def audit(
         "unattributed_ungraded": unattributed,
         "bad_gradings": bad_manifests,
         "skipped_lines": folded.skipped,
+        **flags,
     }
     return out, 0 if clean else 1
+
+
+# --- the amendment log -------------------------------------------------------
+# co-review-trial.py reads and checks the log; its docstring has the format.
+
+KeyPath = Tuple[str, ...]
+
+
+def leaves(obj: Dict[str, Any], prefix: KeyPath = ()) -> Iterator[KeyPath]:
+    """The key path of each leaf: any value but a non-empty object."""
+    for key, value in obj.items():
+        if isinstance(value, dict) and value:
+            yield from leaves(value, prefix + (key,))
+        else:
+            yield prefix + (key,)
+
+
+def rule_prefixes(fields: Dict[str, Any]) -> List[KeyPath]:
+    """`amendment_rule.fields` as key paths."""
+    return [tuple(name.split(".")) for name in fields]
+
+
+def covered(leaf: KeyPath, prefixes: List[KeyPath]) -> bool:
+    """True when a prefix covers `leaf`, matched by whole keys."""
+    return any(leaf[: len(p)] == p for p in prefixes)
+
+
+def canonical(value: Any) -> str:
+    """`value` as comparable JSON text: in Python alone, 1 == 1.0 == True."""
+    return json.dumps(value, sort_keys=True)
+
+
+def changed_leaves(old: Dict[str, Any], new: Dict[str, Any]) -> List[KeyPath]:
+    """The sorted leaves that were added, removed or given another value."""
+
+    def values(obj: Dict[str, Any]) -> Dict[KeyPath, str]:
+        out = {}
+        for leaf in leaves(obj):
+            value: Any = obj
+            for key in leaf:
+                value = value[key]
+            out[leaf] = canonical(value)
+        return out
+
+    a, b = values(old), values(new)
+    return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+
+
+def safety_look_time(pairs: List[Dict[str, Any]], terminal: Any) -> Optional[float]:
+    """When the last child of the safety look's pairs ended. None while there
+    are too few pairs or a child of theirs is not terminal. A terminal child
+    with no `ended_at` never ran, so it is passed over; None if none has one."""
+    size = _analysis().SAFETY_LOOK_PAIRS
+    if len(pairs) < size:
+        return None
+    ends: List[float] = []
+    for pair in pairs[:size]:
+        for arm in ARMS:
+            state = (pair.get("children") or {}).get(arm) or {}
+            ended = (state.get("data") or {}).get("ended_at")
+            if state.get("disposition") not in terminal:
+                return None
+            if isinstance(ended, (int, float)) and not isinstance(ended, bool):
+                ends.append(ended)
+    return max(ends, default=None)
+
+
+def amendment_checks(
+    proto: Dict[str, Any],
+    log_entries: List[Dict[str, Any]],
+    pairs_by_reviewer: Dict[str, List[Dict[str, Any]]],
+    terminal: Any,
+) -> Dict[str, Any]:
+    """The amendment log's part of the audit line. `amendments` is null for a
+    single-file protocol, which has no log. `unanticipated` shows only that no
+    amendment_rule.fields prefix covers a changed leaf; a covered one may
+    still break the rule's other tests."""
+    if "pinned_files_core" not in proto:
+        return {"amendments": None}
+    prefixes = rule_prefixes(proto["amendment_rule"]["fields"])
+    looks = {
+        reviewer: safety_look_time(pairs, terminal)
+        for reviewer, pairs in pairs_by_reviewer.items()
+    }
+    amendments: List[Dict[str, Any]] = []
+    unanticipated: List[Dict[str, Any]] = []
+    after: List[Dict[str, Any]] = []
+    previous: Optional[Dict[str, Any]] = None
+    for entry in log_entries:
+        line = {k: entry[k] for k in ("seq", "date", "reason")}
+        changed = [] if previous is None else changed_leaves(previous, entry["ops"])
+        previous = entry["ops"]
+        amendments.append(dict(line, changed=[list(leaf) for leaf in changed]))
+        # The merge exempts trial_version from the prefixes too.
+        uncovered = [
+            list(leaf)
+            for leaf in changed
+            if leaf[0] != "trial_version" and not covered(leaf, prefixes)
+        ]
+        if uncovered:
+            unanticipated.append(dict(line, uncovered=uncovered))
+        made = _parse_iso(entry["date"])
+        reviewers = [
+            reviewer
+            for reviewer, look in looks.items()
+            if made is not None and look is not None and made > look
+        ]
+        if reviewers:
+            after.append(dict(line, reviewers=reviewers))
+    return {
+        "amendments": amendments,
+        "unanticipated": unanticipated,
+        "after_safety_look": after,
+    }
+
+
+STAMPS = ("core_sha256", "ops_sha256", "plugin_version")
+
+
+def stamp_checks(
+    proto: Dict[str, Any],
+    log_entries: List[Dict[str, Any]],
+    pairs_by_reviewer: Dict[str, List[Dict[str, Any]]],
+    core_sha256: Optional[str],
+) -> Dict[str, Any]:
+    """The pairs of a split protocol whose launched children do not carry the
+    stamps `launch` writes, or carry ones this protocol never had. Only a
+    child whose data has `cli_version` launched: `launch` alone writes it, so
+    a pair abandoned before launch, or only reserved, is passed over. A child
+    whose sibling has no such data yet is checked on its own."""
+    if "pinned_files_core" not in proto:
+        return {}
+    logged = {entry["ops_sha256"] for entry in log_entries}
+    mismatched: List[Dict[str, Any]] = []
+    for pairs in pairs_by_reviewer.values():
+        for pair in pairs:
+            launched: Dict[str, Dict[str, Any]] = {}
+            for arm in ARMS:
+                state = (pair.get("children") or {}).get(arm) or {}
+                data = state.get("data") or {}
+                if "cli_version" in data:
+                    launched[arm] = data
+            reasons: List[str] = []
+            for arm, data in launched.items():
+                reasons += [f"{arm}: no {key}" for key in STAMPS if not data.get(key)]
+                core, ops = data.get("core_sha256"), data.get("ops_sha256")
+                if core and core != core_sha256:
+                    reasons.append(f"{arm}: core_sha256 is not the core file's")
+                if ops and ops not in logged:
+                    reasons.append(f"{arm}: ops_sha256 is not in the amendment log")
+            for key in STAMPS:
+                values = [data.get(key) for data in launched.values()]
+                if len(values) == 2 and all(values) and values[0] != values[1]:
+                    reasons.append(f"{key} differs between the siblings")
+            if reasons:
+                mismatched.append(
+                    {"pair_key": pair.get("pair_key"), "reasons": reasons}
+                )
+    return {"stamp_mismatch": mismatched}
+
+
+MODEL_FIELDS = ("model_id", "model_family", "effort")
+
+
+def model_checks(
+    pairs_by_reviewer: Dict[str, List[Dict[str, Any]]],
+) -> Dict[str, Any]:
+    """The launched pairs whose children did not record one model and effort
+    (`model_mismatch`), and those whose reservation has no `model` and so
+    predates the fields (`model_unrecorded`, which wins). Launched is
+    stamp_checks()'s test. Only a child with a `started_at` must have the
+    fields: one that failed before it spawned made no model call. Siblings are
+    compared once both have spawned."""
+    mismatched: List[Dict[str, Any]] = []
+    unrecorded: List[Dict[str, Any]] = []
+    for pairs in pairs_by_reviewer.values():
+        for pair in pairs:
+            children = pair.get("children") or {}
+            datas = {arm: (children.get(arm) or {}).get("data") or {} for arm in ARMS}
+            if not any("cli_version" in data for data in datas.values()):
+                continue
+            if not pair.get("model"):
+                unrecorded.append({"pair_key": pair.get("pair_key")})
+                continue
+            ran = {
+                arm: data
+                for arm, data in datas.items()
+                if "cli_version" in data and data.get("started_at") is not None
+            }
+            reasons = [
+                f"{arm}: no {key}"
+                for arm, data in ran.items()
+                for key in MODEL_FIELDS
+                if not data.get(key)
+            ]
+            for key in MODEL_FIELDS:
+                values = [data.get(key) for data in ran.values()]
+                if len(values) == 2 and all(values) and values[0] != values[1]:
+                    reasons.append(f"{key} differs between the siblings")
+            if reasons:
+                mismatched.append(
+                    {"pair_key": pair.get("pair_key"), "reasons": reasons}
+                )
+    return {"model_mismatch": mismatched, "model_unrecorded": unrecorded}
+
+
+def reconciler_flags(runs: Path) -> Dict[str, Any]:
+    """The runs under `runs` whose submit.json records a substituted
+    reconciler, and those that record a changed one, with the pair keys
+    `start` reserved for them, and the run dirs whose submit.json or
+    start.json could not be read. A run with no submit.json has nothing to
+    flag yet. A missing `runs` is no run."""
+    substituted: List[Dict[str, Any]] = []
+    changed: List[Dict[str, Any]] = []
+    unreadable: List[str] = []
+    try:
+        dirs = sorted(d for d in runs.iterdir() if d.is_dir())
+    except FileNotFoundError:
+        dirs = []
+    for d in dirs:
+        sub = d / "submit.json"
+        if not sub.exists():
+            continue
+        try:
+            state = json.loads(sub.read_text(encoding="utf-8"))
+            start = json.loads((d / "start.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            unreadable.append(d.name)
+            continue
+        if not isinstance(state, dict) or not isinstance(start, dict):
+            unreadable.append(d.name)
+            continue
+        rec = state.get("reconciler")
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("substituted") is True:
+            flagged = substituted
+        elif rec.get("changed") is True:
+            flagged = changed
+        else:
+            continue
+        pair_keys = {
+            r.get("reviewer"): r.get("pair_key")
+            for r in start.get("reviewers") or []
+            if isinstance(r, dict) and r.get("reserved") is True
+        }
+        line = {
+            "run_id": d.name,
+            "planned": rec.get("planned"),
+            "actual": rec.get("actual"),
+            "pair_keys": pair_keys,
+        }
+        if isinstance(rec.get("reason"), str):
+            line["reason"] = rec["reason"]
+        flagged.append(line)
+    return {
+        "reconciler_substituted": substituted,
+        "reconciler_changed": changed,
+        "unreadable_runs": unreadable,
+    }
 
 
 # --- purge -------------------------------------------------------------------

@@ -61,6 +61,12 @@ stamps. A pair whose row is not found, lacks either stamp, or has
 `reconciled_at` before `invoked_at` is counted apart; the median and p90 are
 over the rest.
 
+## Within effort
+
+Effort moves seconds and tokens directly, so a report gives both per effort
+beside the pooled figures. `by_effort` splits the store pairs; the summaries
+above then run on each group unchanged.
+
 ## Grading usage
 
 records.py's `grading_usage` gives, per grading, the grader's and the
@@ -75,9 +81,11 @@ from the reviewer's own tokens above.
 
 Every interval resamples the contributing pairs with analysis.py's
 `bootstrap_indices` and the protocol's draws and seed, and reads it with
-`percentile_interval`, so a cost interval is built exactly as the quality
-intervals are. Percentiles are nearest-rank (`analysis.nearest_rank`): the
-p-quantile of n values is the ceil(p*n)-th smallest.
+`percentile_interval`, so a cost interval is built exactly as the yield and
+failure intervals are; the primary's resamples pairs within strata instead
+(analysis.py, "The stratified primary"). Percentiles are nearest-rank
+(`analysis.nearest_rank`): the p-quantile of n values is the ceil(p*n)-th
+smallest.
 """
 
 from __future__ import annotations
@@ -309,6 +317,23 @@ def elapsed_summary(
             diffs, lambda vs: percentile(vs, MEDIAN), draws, seed
         ),
     )
+
+
+# --- within effort ------------------------------------------------------------
+
+
+def by_effort(
+    pairs: Sequence[Dict[str, Any]], efforts: Sequence[Optional[str]]
+) -> List[Tuple[Optional[str], List[Dict[str, Any]]]]:
+    """The store pairs grouped by effort, in order within a group: efforts by
+    name, None (unknown) last. `efforts` holds one per pair."""
+    if len(pairs) != len(efforts):
+        raise ValueError(f"{len(pairs)} pairs but {len(efforts)} efforts")
+    groups: Dict[Optional[str], List[Dict[str, Any]]] = {}
+    for pair, effort in zip(pairs, efforts):
+        groups.setdefault(effort, []).append(pair)
+    known: List[Optional[str]] = list(sorted(e for e in groups if e is not None))
+    return [(e, groups[e]) for e in known + ([None] if None in groups else [])]
 
 
 # --- tokens -------------------------------------------------------------------

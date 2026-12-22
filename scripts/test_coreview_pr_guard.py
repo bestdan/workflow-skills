@@ -57,10 +57,19 @@ class GuardTests(unittest.TestCase):
             "headRepository": {"nameWithOwner": "bestdan/demo"},
         }
         self.viewer = "bestdan-bot"
+        self.repo = "bestdan/demo"
         self.defaults = {"bestdan/demo": "trunk", "bestdan-bot/demo": "fork-main"}
         self.queries = []
 
-    def run_guard(self, phase, *extra, mode="default", reason=None, missing_pin=None):
+    def run_guard(
+        self,
+        phase,
+        *extra,
+        mode="default",
+        reason=None,
+        missing_pin=None,
+        invalid=False,
+    ):
         real_read = guard.read
 
         def fixture(*command):
@@ -75,9 +84,9 @@ class GuardTests(unittest.TestCase):
                     {"defaultBranchRef": {"name": name} if name else None}
                 )
             self.assertEqual(
-                command[1:7], ("pr", "view", "23", "--repo", "bestdan/demo", "--json")
+                command[1:7], ("pr", "view", "23", "--repo", self.repo, "--json")
             )
-            return json.dumps(self.pr)
+            return json.dumps({k: self.pr.get(k) for k in command[7].split(",")})
 
         output = io.StringIO()
         args = [
@@ -87,7 +96,7 @@ class GuardTests(unittest.TestCase):
             "--head",
             self.head,
             "--repo",
-            "bestdan/demo",
+            self.repo,
             "--pr",
             "23",
             "--branch",
@@ -106,7 +115,7 @@ class GuardTests(unittest.TestCase):
             patch.object(guard, "read", side_effect=fixture),
             contextlib.redirect_stdout(output),
         ):
-            if missing_pin:
+            if missing_pin or invalid:
                 with (
                     self.assertRaises(SystemExit) as raised,
                     contextlib.redirect_stderr(output),
@@ -204,6 +213,105 @@ class GuardTests(unittest.TestCase):
         self.pr["author"] = {"login": "bestdan"}
         self.viewer = "bestdan-bot"
         self.run_guard("dispatch")
+
+    def test_dependabot_review_requires_same_repo_and_its_operator(self):
+        self.pr["author"] = {"login": "app/dependabot", "is_bot": True}
+        self.run_guard("dispatch")
+        self.viewer = "bestdan"
+        self.run_guard("publish")
+        self.viewer = "unrelated"
+        self.run_guard("publish", reason="foreign-author")
+        self.viewer = "bestdan-bot"
+        self.pr["headRepository"] = {"nameWithOwner": "bestdan/fork"}
+        self.run_guard("prepare", reason="foreign-head-repo")
+        self.repo = "another/demo"
+        self.pr["headRepository"] = {"nameWithOwner": self.repo}
+        self.run_guard("prepare", reason="foreign-author")
+        self.viewer = "another"
+        self.run_guard("prepare")
+
+    def test_bot_name_alone_does_not_grant_review_access(self):
+        for author in (
+            {"login": "app/dependabot"},
+            {"login": "app/dependabot", "is_bot": False},
+            {"login": "app/dependabot", "is_bot": "true"},
+            {"login": "app/other", "is_bot": True},
+        ):
+            with self.subTest(author=author):
+                self.pr["author"] = author
+                self.run_guard("prepare", reason="unknown-owner")
+        self.pr["author"] = {"login": "dependabot", "is_bot": False}
+        self.run_guard("prepare", reason="foreign-author")
+
+    def test_actions_review_never_produces_a_push_target(self):
+        self.pr.update(
+            author={"login": "app/github-actions", "is_bot": True},
+            url="https://github.com/bestdan/demo/pull/23",
+        )
+        self.run_guard("prepare", reason="unknown-owner")
+        self.run_guard("fix", reason="unknown-owner")
+        self.run_guard("prepare", mode="github-actions")
+        self.git("switch", "--detach")
+        self.assertEqual(
+            self.run_guard("dispatch", mode="github-actions"),
+            "PRCHECK: ok phase=dispatch\n",
+        )
+        self.viewer = "bestdan"
+        self.run_guard("publish", "--base", self.base, mode="github-actions")
+        self.run_guard("publish", mode="github-actions", missing_pin="sha")
+        for phase in ("fix", "push", "base-target"):
+            with self.subTest(phase=phase):
+                self.run_guard(
+                    phase,
+                    "--base",
+                    self.base,
+                    "--fix-commit",
+                    "d" * 40,
+                    mode="github-actions",
+                    invalid=True,
+                )
+
+    def test_actions_publication_rechecks_identity_and_both_tips(self):
+        self.pr.update(
+            author={"login": "app/github-actions", "is_bot": True},
+            url="https://github.com/bestdan/demo/pull/23",
+        )
+        for key, value, reason in (
+            ("author", {"login": "app/github-actions"}, "unknown-owner"),
+            (
+                "author",
+                {"login": "app/github-actions", "is_bot": "true"},
+                "unknown-owner",
+            ),
+            (
+                "author",
+                {"login": "app/github-actions-fake", "is_bot": True},
+                "unknown-owner",
+            ),
+            ("author", {"login": "app/dependabot", "is_bot": True}, "unknown-owner"),
+            ("author", {"login": "bestdan-bot"}, "unknown-owner"),
+            ("headRepository", None, "unknown-head-repo"),
+            ("headRepository", {"nameWithOwner": "bestdan/fork"}, "foreign-head-repo"),
+            ("url", "https://github.com/other/demo/pull/23", "unexpected-pr"),
+            ("headRefName", "other", "unexpected-head-branch"),
+            ("headRefOid", "c" * 40, "head-moved"),
+            ("baseRefOid", "d" * 40, "base-moved"),
+            ("baseRefName", "other", "base-branch-moved"),
+            ("state", "CLOSED", "closed"),
+            ("state", "MERGED", "merged"),
+        ):
+            with self.subTest(key=key, value=value), patch.dict(self.pr, {key: value}):
+                self.run_guard(
+                    "publish", "--base", self.base, mode="github-actions", reason=reason
+                )
+        self.viewer = "unrelated"
+        self.run_guard(
+            "publish",
+            "--base",
+            self.base,
+            mode="github-actions",
+            reason="foreign-author",
+        )
 
     def test_foreign_and_unknown_metadata(self):
         self.pr["author"] = {"login": "somebody-else"}

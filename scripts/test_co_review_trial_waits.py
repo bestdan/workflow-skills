@@ -145,7 +145,7 @@ class RunRowTests(unittest.TestCase):
         self.assertEqual([f.name for f in finishes], ["claude", "codex"])
         self.assertEqual(prereqs, 90.0)
 
-    def test_synced_row_has_no_readiness_fields(self):
+    def test_row_without_the_stamps_has_no_readiness_fields(self):
         row = {"type": "run", "schema": 1, "run_id": "r1", "host": "h1",
                "reviewers": [{"name": "claude", "disposition": "ran"}]}  # fmt: skip
         self.assertEqual(tw.run_finishes(row)[2], tw.NO_READINESS)
@@ -299,6 +299,18 @@ class LedgerTests(unittest.TestCase):
             local.write_text(json.dumps(timed) + "\n")
             got = tw.read_run_rows([synced, local])
         self.assertEqual(got.rows[("h1", "r1")].get("invoked_at"), 100)
+
+    def test_the_original_wins_over_a_synced_copy_with_readiness(self):
+        # The sync carries the readiness stamps but not the run timing or pr.
+        synced = run_row(90, reviewer("claude", 100), reviewer("codex", 160))
+        original = dict(synced, pr=7, invoked_at=80, reconciled_at=400)
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "a.jsonl", Path(tmp) / "b.jsonl"
+            a.write_text(json.dumps(synced) + "\n")
+            b.write_text(json.dumps(original) + "\n")
+            for order in ([a, b], [b, a]):
+                got = tw.read_run_rows(order)
+                self.assertEqual(got.rows[("h1", "r1")], original)
 
 
 if __name__ == "__main__":

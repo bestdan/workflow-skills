@@ -4,6 +4,7 @@
 
 | Date       | Decision                                                                                                                                                           |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-13 | [Only a `(blocking)` finding left unfixed holds the lander](2026-12-13-only-blocking-findings-hold-the-lander.md)                                                  |
 | 2026-12-01 | [A raw key in the local config is the last rung, read by the helper and warned about, not refused](2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md)     |
 | 2026-12-01 | [A key file outside the checkout is named by a `file://` pointer, not read as a rung of its own](2026-12-01-auth-key-key-file-is-a-file-pointer.md)                |
 | 2026-12-01 | [The environment beats the config on every rung, and the helper reads every rung itself](2026-12-01-auth-key-environment-first-and-the-helper-reads-every-rung.md) |

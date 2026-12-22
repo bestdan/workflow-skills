@@ -10,7 +10,7 @@ an absent config falls back to the built-in defaults and an unapproved custom
 reviewer is ignored. ARGV's own `--non-interactive` implies it. An
 --allow-command match approves a custom reviewer in either mode.
 
-Prints one JSON object: `mode` (`pr`, `local` or `post`, null when the flags
+Prints one JSON object: `mode` (`pr`, `github-actions`, `local` or `post`, null when the flags
 conflict), `interactive`, `flags`, and then either
 
   reviewers  candidates, each {name, kind: builtin|custom, model?, command?,
@@ -56,7 +56,7 @@ PR_URL = re.compile(
     r"^https://github\.com/[^/]+/[^/]+/pull/\d+(?:/[^\s?#]*)?(?:[?#]\S*)?$"
 )
 
-FLAGS = ("--local", "--remote", "--post", "--non-interactive")
+FLAGS = ("--local", "--remote", "--post", "--non-interactive", "--github-actions")
 VALUED = ("--reviewer-set", "--reviewer-model", "--allow-command", "--base")
 
 
@@ -72,6 +72,7 @@ def parse_argv(argv: List[str]) -> Dict[str, Any]:
         "local": False,
         "remote": False,
         "post": False,
+        "github_actions": False,
         "non_interactive": False,
         "reviewer_set": None,
         "reviewer_models": {},
@@ -122,6 +123,8 @@ def parse_argv(argv: List[str]) -> Dict[str, Any]:
 
 def conflict(flags: Dict[str, Any]) -> Optional[str]:
     """The first mutually exclusive pair present, as a question to ask."""
+    if flags["github_actions"] and (flags["local"] or flags["post"]):
+        return "--github-actions conflicts with --local and --post: which mode did you mean?"
     for other in ("remote", "post"):
         if flags["local"] and flags[other]:
             return f"--local and --{other} are mutually exclusive: which did you mean?"
@@ -376,6 +379,8 @@ def resolve(
         result["action"] = f"error {exc}"
         return result
     result["mode"] = "local" if flags["local"] else "post" if flags["post"] else "pr"
+    if flags["github_actions"]:
+        result["mode"] = "github-actions"
 
     reviewers: List[Dict[str, Any]] = []
     ignored: List[Dict[str, str]] = []
