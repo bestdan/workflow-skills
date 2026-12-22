@@ -270,10 +270,14 @@ def _zero() -> Dict[str, int]:
     return {k: 0 for k in COUNT_FIELDS}
 
 
-def grader_flags(folded: Folded, pinned: Optional[str]) -> Dict[str, Any]:
-    """The runs with a row whose observed grader is not exactly `pinned`, and
-    the graded ones whose rows do not say which model graded them. A run that
-    did not grade and names no model has no grade to doubt."""
+def grader_flags(
+    folded: Folded, manifests: Dict[str, Dict[str, Any]], current: Optional[str]
+) -> Dict[str, Any]:
+    """The runs with a row whose observed grader is not exactly the model its
+    grading's manifest records, and the graded ones whose rows do not say which
+    model graded them. A run that did not grade and names no model has no grade
+    to doubt. A grading with no recorded model (its manifest predates the
+    field, or is gone) is held to `current`, the protocol's grader now."""
     mismatch: List[Dict[str, Any]] = []
     unrecorded: List[Dict[str, Any]] = []
     for (gid, packet, target, index), status, models in folded.observed:
@@ -287,8 +291,10 @@ def grader_flags(folded: Folded, pinned: Optional[str]) -> Dict[str, Any]:
         if models is None:
             if status == "graded":
                 unrecorded.append(line)
-        elif models != (pinned,):
-            mismatch.append(dict(line, planned=pinned, actual=list(models)))
+            continue
+        planned = manifests.get(gid, {}).get("grader_model", current)
+        if models != (planned,):
+            mismatch.append(dict(line, planned=planned, actual=list(models)))
     return {"grader_mismatch": mismatch, "grader_unrecorded": unrecorded}
 
 
@@ -419,7 +425,10 @@ def audit(
         for rev, arm in arms_of(packet, target, st.reviewers):
             count(rev, arm, "lost")
 
-    clean = not (children or runs or ungraded or bad_manifests)
+    flags = grader_flags(folded, manifests, (proto.get("models") or {}).get("grader"))
+    clean = not (
+        children or runs or ungraded or bad_manifests or flags["grader_mismatch"]
+    )
     out = {
         "trial_version": proto["trial_version"],
         "clean": clean,
@@ -432,7 +441,7 @@ def audit(
         "unattributed_ungraded": unattributed,
         "bad_gradings": bad_manifests,
         "skipped_lines": folded.skipped,
-        **grader_flags(folded, (proto.get("models") or {}).get("grader")),
+        **flags,
     }
     return out, 0 if clean else 1
 

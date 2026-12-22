@@ -548,6 +548,24 @@ def grader_reply(stdout: Optional[str]) -> str:
     return "\n".join(parts)
 
 
+def grader_error(stdout: Optional[str]) -> str:
+    """What the CLI reported in an `is_error` envelope, such as a model it
+    refuses, clipped to a reason. "" for any other output: an envelope that is
+    not an error holds the grader's own words, which stay out of the rows'
+    reasons."""
+    try:
+        envelope = json.loads(stdout) if isinstance(stdout, str) else None
+    except ValueError:
+        return ""
+    if not isinstance(envelope, dict) or envelope.get("is_error") is not True:
+        return ""
+    result = envelope.get("result")
+    if isinstance(result, str) and result.strip():
+        return _clip(result)
+    errors = envelope.get("errors")
+    return _clip(json.dumps(errors)) if errors else ""
+
+
 # Input counts cached input, as the reviewers' own usage does.
 _INPUT_PARTS = (
     ("input_tokens", None),
@@ -1122,6 +1140,10 @@ def _str_list(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
 
+def _model_name(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
 def read_manifest(path: Path) -> Optional[Dict[str, Any]]:
     """The grading manifest at `path`, None when absent or not one."""
     data = _read_json(path)
@@ -1135,6 +1157,9 @@ def read_manifest(path: Path) -> Optional[Dict[str, Any]]:
             for k in ("grading_id", "capture", "trial_version", "run_id", "host")
         )
         or type(data.get("seed")) is not int
+        # Absent from a manifest written before the models were recorded.
+        or ("grader_model" in data and not _model_name(data["grader_model"]))
+        or not (data.get("matcher_model") is None or _model_name(data["matcher_model"]))
         or not isinstance(runs, list)
         or not isinstance(enrolled, list)
     ):
@@ -1345,6 +1370,12 @@ class Grading:
         self.matcher_usage: List[Optional[Dict[str, int]]] = []
         # The `claude` CLI version the graders and matcher run (config()).
         self.claude_version: Optional[str] = None
+        # The models this grading asks for, fixed when it starts and recorded
+        # in its manifest. run() sets the grader; a recovery leaves it None and
+        # grades with the manifest's. No matcher (None) skips the appendix.
+        self.grader_model: Optional[str] = None
+        matcher = (proto.get("models") or {}).get("matcher")
+        self.matcher_model: Optional[str] = matcher if _model_name(matcher) else None
 
     def _deadline_s(self, key: str) -> float:
         value = (self.proto.get("deadlines") or {}).get(key)
@@ -1360,8 +1391,8 @@ class Grading:
             self.sleep(self.poll_s)
 
     def config(self) -> Tuple[str, List[str], float, str]:
-        """(grader model, verdict labels, grading seconds, instructions).
-        Also reads the grader CLI's version once, for the record."""
+        """(the protocol's grader model, verdict labels, grading seconds,
+        instructions). Also reads the grader CLI's version once, for the record."""
         self.claude_version = claude_version(self.proto)
         model = (self.proto.get("models") or {}).get("grader")
         verdicts = (self.proto.get("grade_mapping") or {}).get("labels")
@@ -1374,6 +1405,7 @@ class Grading:
 
     def run(self) -> Tuple[Dict[str, Any], int]:
         model, verdicts, grading_s, instructions = self.config()
+        self.grader_model = model
         self._deadline_s("shared_deadline_seconds")  # checked before any wait
 
         self.wait_for_children(self.clock())
@@ -1466,6 +1498,8 @@ class Grading:
             "live_text_differs": self.live_text_differs,
             "diff_no_output": list(self.diff_no_output),
             "grader_cli_version": self.claude_version,
+            "grader_model": self.grader_model,
+            "matcher_model": self.matcher_model,
             "enrolled": [
                 {"reviewer": e.reviewer, "label": e.label, "pair_key": e.pair_key}
                 for e in self.inp.enrolled
@@ -1737,6 +1771,10 @@ class Grading:
                 r.status, r.verdicts = "graded", arr
                 return
             r.status, r.reason = "invalid", why
+        # A model the CLI refuses ends here: the run is never sent to another.
+        error = grader_error(stdout)
+        if error:
+            r.reason = _clip(f"{r.reason}: {error}")
 
         if self.run_dir is not None:
             path = self.run_dir / f"grader-{r.index}.stderr"
@@ -1936,9 +1974,9 @@ class Grading:
         if deadline_hit:
             raise AppendixSkip("grading deadline")
         live = read_live_findings(self.run_dir)
-        models = self.proto.get("models") or {}
-        model, digest = models.get("matcher"), models.get("matcher_prompt_sha256")
-        if not isinstance(model, str) or not model:
+        model = self.matcher_model
+        digest = (self.proto.get("models") or {}).get("matcher_prompt_sha256")
+        if model is None:
             raise AppendixSkip("matcher not frozen")
         if not isinstance(digest, str) or not _HEX64_RE.match(digest):
             raise AppendixSkip("matcher not frozen")
@@ -2189,7 +2227,9 @@ def recover_grading(
     """Re-run the manifest's runs at `indices` through the grading path, under
     the original grading_id and seed, with each run's stored packet bytes, a
     fresh `--purpose grader` export of the manifest's capture (`exporter`),
-    and no wait for children. A run whose bytes are absent or do not match the
+    and no wait for children. The grader is the manifest's `grader_model`,
+    whatever the protocol names now; a manifest written before that field uses
+    the protocol's. A run whose bytes are absent or do not match the
     manifest's sha256 is not dispatched: its run line is status "lost". Rows
     are appended with `recovered: true`. Returns (result, code) like
     run_grading: 0 when every given run graded, 1 otherwise, 2 when the
@@ -2273,6 +2313,7 @@ def recover_grading(
         }
         return result, 1 if lost else 0
     model, verdicts, grading_s, instructions = g.config()
+    model = manifest.get("grader_model", model)
     with _cancellable(g):
         result, code = g.execute(
             runs, packets, model, verdicts, instructions, clock() + grading_s

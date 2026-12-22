@@ -84,6 +84,13 @@ class Case(gt.GradeCase):
             kill_grace=0.5,
         )
 
+    def clear_launches(self):
+        """Drop the launch dirs, so another review can be graded."""
+        for d in self.tmp.glob("launch-*"):
+            for f in d.iterdir():
+                f.unlink()
+            d.rmdir()
+
     def manifest(self, gid):
         return json.loads((self.gradings / gid / "manifest.json").read_text())
 
@@ -190,7 +197,7 @@ class Audit(Case):
         )
         self.assertEqual(out["counts"]["codex"]["diff"]["ungraded"], 0)
 
-    def test_a_row_another_model_graded_is_flagged(self):
+    def test_a_row_another_model_graded_fails_the_audit(self):
         self.clean_store()
         result, code = self.grade_once(mode="models:other-model")
         self.assertEqual(code, 0, result)
@@ -205,8 +212,35 @@ class Audit(Case):
             self.assertEqual(f["planned"], self.proto["models"]["grader"])
             self.assertEqual(f["actual"], ["other-model"])
         self.assertEqual(out["grader_unrecorded"], [])
-        # A flag, not something left to do.
+        self.assertEqual((code, out["clean"]), (1, False), out)
+
+    def test_each_grading_is_held_to_the_grader_it_started_with(self):
+        """Graded by A, then models.grader changes to B: both gradings are
+        clean, and only the one with no recorded grader is held to B."""
+        self.clean_store()
+        self.proto["models"]["grader"] = "A"
+        first, _ = self.grade_once(mode="models:A")
+        self.clear_launches()
+        self.proto["models"]["grader"] = "B"
+        self.grade_once(mode="models:B")
+        proto = json.loads(self.protocol_path.read_text())
+        proto["models"]["grader"] = "B"
+        self.protocol_path.write_text(json.dumps(proto))
+        code, out = self.cli("audit")
         self.assertEqual((code, out["clean"]), (0, True), out)
+        self.assertEqual(out["grader_mismatch"], [])
+
+        # A manifest from before the field.
+        gid = first["grading_id"]
+        old = {k: v for k, v in self.manifest(gid).items() if k != "grader_model"}
+        (self.gradings / gid / "manifest.json").write_text(json.dumps(old))
+        code, out = self.cli("audit")
+        self.assertEqual((code, out["clean"]), (1, False), out)
+        self.assertEqual(
+            {(f["grading_id"], f["planned"], *f["actual"])
+             for f in out["grader_mismatch"]},
+            {(gid, "B", "A")},
+        )  # fmt: skip
 
     def test_only_the_pinned_grader_alone_goes_unflagged(self):
         pinned = self.proto["models"]["grader"]
@@ -552,6 +586,42 @@ class Recover(Case):
                 self.assertIs(r["base_matches_live"], True)
                 self.assertEqual(r["live_text_differs"], want)
 
+    def test_a_recovery_uses_the_grader_the_grading_started_with(self):
+        self.proto["models"]["grader"] = "A"
+        result, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        self.assertEqual(code, 1, result)
+        path = self.gradings / result["grading_id"] / "manifest.json"
+        manifest = json.loads(path.read_text())
+        self.assertEqual(manifest["grader_model"], "A")
+        changed = json.loads(json.dumps(self.proto))
+        changed["models"]["grader"] = "B"
+        protocol = self.tmp / "protocol.json"
+        protocol.write_text(json.dumps(changed))
+        # A manifest from before the field takes the protocol's grader.
+        old = {k: v for k, v in manifest.items() if k != "grader_model"}
+        for m, want in ((manifest, "A"), (old, "B")):
+            path.write_text(json.dumps(m))
+            build = self.builder("crash")
+            with (
+                mock.patch.object(trial, "DEFAULT_PROTOCOL", protocol),
+                mock.patch.object(grade, "default_grader_command", build),
+            ):
+                self.cli("recover", "--all")
+            self.assertEqual([c[0] for c in self.calls], [want])
+
+    def test_a_manifest_with_a_malformed_model_is_unreadable(self):
+        result, _ = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
+        )
+        path = self.gradings / result["grading_id"] / "manifest.json"
+        good = json.loads(path.read_text())
+        for bad in ({"grader_model": None}, {"grader_model": 5}, {"matcher_model": ""}):
+            with self.subTest(bad):
+                path.write_text(json.dumps(dict(good, **bad)))
+                self.assertIsNone(grade.read_manifest(path))
+
     def test_a_tampered_packet_is_lost_not_regraded(self):
         result, code = self.grade_once(
             mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
@@ -580,10 +650,7 @@ class Recover(Case):
 
     def crash_grading(self, run_id):
         """An incomplete grading whose manifest names `run_id`."""
-        for d in self.tmp.glob("launch-*"):
-            for f in d.iterdir():
-                f.unlink()
-            d.rmdir()
+        self.clear_launches()
         result, code = self.grade_once(
             mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")
         )
