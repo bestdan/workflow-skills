@@ -9,7 +9,9 @@ An amendment to the [repo-access trial](2026-12-06-reviewer-repo-access-rct.md).
 It does three things:
 
 - replaces the exact reviewer model pin with a model resolved once per pair,
-  given to both arms and recorded;
+  given to both arms and recorded, and turns every other exact model pin
+  (reconciler, grader, matcher) into a family bound, so a new model release
+  is adopted without a new cohort;
 - keeps CLI updates closing the gate, but shortens the closure: the verifier
   runs on detection, and only a completed failure backs off;
 - splits the protocol into a frozen scientific core and an amendable
@@ -88,14 +90,83 @@ The allowed set is per reviewer and lives in the protocol:
 - **agy:** the Gemini models, at any effort level. Effort is recorded but
   never blocks: when the preferred model is missing only at its preferred
   effort, the fallback list tries the same model at other efforts first.
-  Never a Claude model
-  through agy: the trial's grader and live reconciler are Claude, and a Claude
-  reviewer would grade its own family, which the design avoids.
-- **codex:** the `gpt-*-terra` line at any effort level. Not `*-astra`, which
+  Never a Claude model through agy: the grader and the main cohort's
+  reconciler are Claude, and a Claude reviewer would be judged by its own
+  family, which the design avoids.
+- **codex:** any GPT model at any effort level, except the Astra family, which
   is the Codex-reconciled cohort's reconciler family.
 
 A model outside the allowed set never enrolls, whatever the roster offers.
 Changing the allowed set is a protocol change.
+
+### Every model pin is a family bound
+
+The same principle covers every model the trial names, not only the
+reviewers: **the frozen core bounds each role to a model family, the
+operations layer names the exact model in use, and every pair records the
+exact model that ran.** A new model release in an allowed family (Opus 5.6,
+say) is then adopted by a logged operations edit, with no new freeze and no
+new cohort. The comparison is within a pair, so model effects are handled in
+the analysis.
+
+| Role                                | Family bound (core) | Exact model (operations)      | Recorded on          |
+| ----------------------------------- | ------------------- | ----------------------------- | -------------------- |
+| codex reviewer                      | GPT, not Astra      | preferred and fallbacks       | each child           |
+| agy reviewer                        | Gemini              | preferred and fallbacks       | each child           |
+| reconciler, main cohort (v3)        | Claude Opus         | none: whatever the review ran | each pair            |
+| reconciler, Astra cohort (astra-v2) | GPT Astra           | none: whatever the review ran | each pair            |
+| grader                              | Claude Opus         | the current grader            | each grading (#2098) |
+| matcher                             | Claude Opus         | the current matcher           | each grading         |
+
+A family bound is a pattern over model IDs (`^claude-opus-`, `^gpt-[0-9.]+-astra$`), so
+whether a model is in it never depends on a list someone has to keep current.
+
+#### Reconciler
+
+Eligibility matches the reconciler's **family**, not its exact version:
+`eligibility.reconciler_model` (an exact string, compared at
+`scripts/co-review-trial.py` `eligibility_reasons()` and
+`protocol_for_reconciler()`) becomes `eligibility.reconciler_family`. A review
+reconciled by any Claude Opus enrolls in v3, and by any GPT Astra in
+astra-v2. Two registered versions whose families overlap is a `TrialError`,
+as two claiming one model is today, so the cohort a review enrolls in never
+depends on file order.
+
+The substitution flag keeps its job. Today `reconciler_record()` in
+`scripts/co-review-trial/driver.py` compares the reconciler that actually ran
+against the protocol's exact model, so a same-family upgrade would mark every
+pair substituted. Instead each pair records:
+
+- `planned`: the exact model `candidates` enrolled under;
+- `actual`: the exact model that produced the live verdicts, or null;
+- `substituted`: true when `actual` is unknown or outside the cohort's
+  family, the cross-family switch the flag exists to catch;
+- `changed`: true when `actual` is in the family but differs from `planned`.
+  That pair stays in the analysis, as a substituted pair does today, and
+  `audit` lists both kinds.
+
+#### Grader and matcher
+
+The grader and the matcher move out of the core's exact pin into the
+operations layer, under the core's Claude Opus bound. They change only by a
+logged operations edit, never automatically: a grader whose model is
+unavailable never falls back to another. Both halves of a pair are always graded by the same grader model, and
+`audit` fails a pair whose halves differ. Each grading row records the grader
+and matcher models that ran (#2098). The matcher gets the same treatment
+because it is the same kind of instrument: it compares both arms' findings in
+one call, so one matcher per pair is automatic, and only drift across pairs
+needs recording.
+
+#### Other exact pins
+
+- **Reviewer eligibility.** `eligibility_reasons()` reports `model-mismatch`
+  when the live review's reviewer model is not the exact pin. It becomes
+  `model-not-allowed`, checked against the allowed set.
+- **CLI invocations.** Both arms' argv embed the model string
+  (`cli.codex.invocations.*`, `cli.agy.invocations.*`). They take a `{model}`
+  placeholder that `launch` fills with the pair's resolved model.
+- **Sample size.** The pair targets were sized on specific models. That is a
+  statement about power, not a pin, and stays as written below.
 
 ### What is recorded
 
@@ -133,9 +204,10 @@ Written before the freeze, so the split is not chosen after seeing results:
   undefined draw makes the whole interval undefined
   (`analysis.py` `percentile_interval()`), which a sparse fallback stratum
   would trigger.
-- **Secondary:** the same estimate by `model_family`, and by `effort` within
-  family, reported only for cells with n ≥ 15 pairs, the threshold the
-  design's [Why](2026-12-06-reviewer-repo-access-rct.md#why) table uses.
+- **Secondary:** the same estimate by `model_family`, by `effort` within
+  family, by reconciler model and by grader model, reported only for cells
+  with n ≥ 15 pairs, the threshold the design's
+  [Why](2026-12-06-reviewer-repo-access-rct.md#why) table uses.
 - **Cost outcomes:** seconds and tokens are compared within `effort`, because
   effort moves both directly. The pooled cost figure is reported beside the
   per-effort figures, not alone.
@@ -253,11 +325,11 @@ What sits where:
 
 - the arms and what differs between them, including each arm's prompt and
   isolation flags;
-- eligibility and consent rules;
-- the allowed model set per reviewer;
+- eligibility and consent rules, including the reconciler family per cohort;
+- the family bound for every model role: each reviewer's allowed set, the
+  grader and the matcher;
 - allocation and the launch-slot key commitment;
-- the rubric, grading packets, grade mapping, grader model line and matcher
-  prompt hash;
+- the rubric, grading packets, grade mapping and matcher prompt hash;
 - deadlines and timeouts;
 - the CLI version rule and the verifier's checks;
 - agy's export exclusions, which apply to the repo arm only;
@@ -267,7 +339,8 @@ What sits where:
 
 **Operations (amendable):**
 
-- the preferred model and fallback list;
+- the preferred reviewer model and fallback list;
+- the exact grader and matcher models;
 - model ID and label aliases;
 - the reservation store remote, where a migration keeps the global slot order;
 - the verifier's schedule;
@@ -275,9 +348,9 @@ What sits where:
   paths and JSON mode;
 - orchestration code, with the plugin version stamped on each pair.
 
-The allowed model set stays in the core. It bounds what the operations layer
-may choose, so a fallback can never become a model outside the scientific
-commitment.
+The family bounds stay in the core. They bound what the operations layer may
+choose, so neither a fallback nor a grader edit can become a model outside the
+scientific commitment.
 
 `pinned_files` is split along the same line. Today it lists 36 paths, and the
 frozen protocols have been re-pinned in place for code fixes:
@@ -349,7 +422,8 @@ same names.
 
 ## Versions
 
-The rule changes frozen inputs (`models.reviewers` and both invocations of each
+The rule changes frozen inputs (`models.reviewers`, `models.grader`,
+`models.matcher`, `eligibility.reconciler_model` and both invocations of each
 reviewer), so it ships as:
 
 - `repo-access-v3`, succeeding `repo-access-v2`;
