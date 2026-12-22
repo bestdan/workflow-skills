@@ -17,6 +17,7 @@ contract with that parser. Change one only together with the other.
 ## When
 
 Stamp right after the recording call in step 8, in the default disposition,
+in [GitHub Actions mode](pr-guards.md#github-actions) with its extra pins,
 under `--non-interactive`, and under `--post`. Never under `--local`, which
 has no PR. Record it as `stamp ➖ not applicable — --local` on the reviewer
 line.
@@ -89,8 +90,8 @@ oldest and deletes the rest. It never touches another account's comment.
 ## The evidence record
 
 The merge lander needs the round's outcome as data, not prose, and only the
-facts it demotes on. So at the end of step 12, in the default disposition
-only, co-review stamps again with `--evidence <file>`: the same call, the same
+facts it demotes on. So at the end of step 12, in the default and GitHub
+Actions dispositions, co-review stamps again with `--evidence <file>`: the same call, the same
 head and summary, plus a JSON file holding one record. The script validates
 the record and keeps it in the same comment as a hidden block after the
 summary line. A commit status cannot carry it, because its description holds

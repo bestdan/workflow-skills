@@ -83,6 +83,7 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/SKILL.md and commands/doctor.md, diff-anchor-check.py is
 # invoked the same way by skills/co-review/SKILL.md step 12,
 # coreview-reviewer-gate.py the same way by skills/co-review/SKILL.md step 5,
+# with coreview_classify.py, its output classifier, which grade.py also loads,
 # and grok-telemetry-gate.py, which that script runs for the grok gate,
 # co-review-record.py is the reviewer-ledger write /co-review invokes the
 # same way, co-review-record-inputs.py, which builds that write's inputs and
@@ -97,7 +98,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/SKILL.md steps 1 and 4, co-review-trial.py, the
 # repo-access trial's entry point, the same way by
 # skills/co-review/SKILL.md and its references/repo-access-trial.md (with the
-# launcher, grade.py, arms.py, accounting.py and driver.py it loads),
+# launcher, grade.py, arms.py, accounting.py, driver.py and operations.py it
+# loads),
 # co-review-stats.py loads co-review-trial/analysis.py, the trial's
 # statistics, co-review-trial/records.py, its per-pair records, and
 # co-review-trial/waits.py, its wait replay, co-review-trial/costs.py, its
@@ -136,6 +138,7 @@ CONSUMER_FILES=(
   scripts/grok-telemetry-gate.py
   scripts/agy_roster.py
   scripts/coreview-reviewer-gate.py
+  scripts/coreview_classify.py
   scripts/coreview-pr-guard.py
   scripts/co-review-record.py
   scripts/co_review_verdicts.py
@@ -155,6 +158,7 @@ CONSUMER_FILES=(
   scripts/co-review-trial/arms.py
   scripts/co-review-trial/accounting.py
   scripts/co-review-trial/driver.py
+  scripts/co-review-trial/operations.py
   scripts/co-review-trial/analysis.py
   scripts/co-review-trial/records.py
   scripts/co-review-trial/waits.py

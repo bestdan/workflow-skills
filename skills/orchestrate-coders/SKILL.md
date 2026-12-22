@@ -22,7 +22,7 @@ instead of trying to spawn them through `Agent`.
 
 A coder is named as `<backend>[:<model>]`:
 
-- `opus` — native Claude subagent (default model `claude-opus-5-5`). The
+- `opus` — native Claude subagent (default model `claude-opus-5-6`). The
   special case: dispatched with the Agent tool, no external process. Mechanics:
   [`backends/opus.md`](backends/opus.md).
 - `codex`, `agy` — known external coder CLIs, driven through the
@@ -32,7 +32,7 @@ A coder is named as `<backend>[:<model>]`:
 
 The optional `:<model>` suffix pins the model **that backend** runs, passed
 through in whatever form the backend understands (an Anthropic model ID for
-`opus`, a `--model` value for a CLI coder). Examples: `opus:claude-sonnet-5-5`, `codex:gpt-6.2-sol`,
+`opus`, a `--model` value for a CLI coder). Examples: `opus:claude-sonnet-5-6`, `codex:gpt-6.2-sol`,
 `agy:Gemini 4 Neon (High)`. A model suffix containing spaces must be quoted
 on invocation — `--coder "agy:Gemini 4 Neon (High)"` — or the tail bleeds
 into the task description.

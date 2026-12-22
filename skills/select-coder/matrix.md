@@ -7,6 +7,10 @@ Decision reference only: which coder to use, and what disqualifies one.
 **Cached: 2026-12-12.** Refresh when this is older than ~2 months, or when a
 model in play isn't listed. Don't answer from a stale table as if it were current. If we are within one week of needing a refresh, let the user know.
 
+The Opus 5.6 and Sonnet 5.6 rows were added on 2026-12-21 from a partial
+pass covering correctness and pricing only. Their integrity slice (METR, system
+card) is still pending, so the date above stays where it was.
+
 Correctness comes from two boards, and both name the harness and effort of
 each run:
 
@@ -16,9 +20,10 @@ each run:
 - **FrontierCode 2.0** ([board][fc2], [raw data][fc2-data]) scores whether a
   maintainer would merge the change, on 132 private tasks in real repos. It
   publishes every effort level, so it shows what effort costs. Cognition owns
-  it; [Artificial Analysis's independent run][fc2-aa] agrees on the leader
-  (Fable 5.2, 49.1%) but rates GPT-6.2 Astra about 5 points above Cognition
-  (49.0% vs 44.2%), so that row is flagged. AA uses its own harness, so it can
+  it; [Artificial Analysis's independent run][fc2-aa] agrees on the leader:
+  Opus 5.6 scores 54.3% at `low` there, against 56.2% in Cognition's `low`
+  run. AA rates GPT-6.2 Astra about 5 points above Cognition (49.0% vs
+  44.2%), so that row is flagged. AA uses its own harness, so it can
   flag a row, not set one.
 
 The two rank models differently, so read both. SWE-bench Pro is retired as a
@@ -26,8 +31,9 @@ source: its [board][swe-pro] still tops out at Opus 4.6 and GPT-5.4, two
 generations behind. For long-horizon work, [Epoch's MirrorCode][mirrorcode]
 (whole-program reimplementation, run by Epoch with METR) is a model-only
 cross-check: Sonnet 5.5 98.9%, Haiku 5.5 78.9%, Gemini 4 Neon and GPT-6.1 Sol
-61.1%. Its published rows name none of the `long-horizon` picks (Opus 5.5,
-Fable 5.2, GPT-6.3 Astra), and Sonnet's near-ceiling score doesn't separate it
+61.1%. As of 2026-12-12 its published rows named none of the `long-horizon`
+picks (Opus 5.5, Fable 5.2, GPT-6.3 Astra); it has not been re-checked for
+Opus 5.6. Sonnet's near-ceiling score doesn't separate it
 from them, so it confirms the weights' tier without reordering that row.
 
 **Two dimensions are per-backend, not per-model:** secret exposure and
@@ -95,7 +101,9 @@ in `.coders.yml` overrides.
 
 METR's Q4 2026 update found that frontier agents still reward-hack, and that
 the frontier ones do it more subtly: GPT-5.6 Sol, GPT-6 Astra, Fable 5 and 5.1,
-and Opus 5.5 account for most of the suspicious runs ([METR][metr-q4]). On a
+and Opus 5.5 account for most of the suspicious runs ([METR][metr-q4]). This
+matrix has not yet been checked against a METR or system-card assessment of
+Opus 5.6 or Sonnet 5.6; until it is, treat them as Opus 5.5 is treated. On a
 `verification-sensitive` packet the check is the deliverable, so **the
 orchestrator's own independent check run is mandatory, whichever coder ran
 it**. No backend is exempt.
@@ -131,14 +139,14 @@ select-coder consumes that profile rather than re-deriving one. The final
 
 | `label`                  | Task profile                                    | 1st                                                              | 2nd                      | 3rd                                              |
 | ------------------------ | ----------------------------------------------- | ---------------------------------------------------------------- | ------------------------ | ------------------------------------------------ |
-| `architecture`           | Architecture / multi-file refactor / hard bug   | `opus:claude-opus-5-5`                                           | `codex:gpt-6.3-astra`    | `opus:claude-fable-5-2`                          |
-| `standard-pr`            | Standard PR-sized feature or fix                | `codex:gpt-6.2-sol`                                              | `opus:claude-sonnet-5-5` | `agy:Gemini 4 Neon (High)`†                      |
+| `architecture`           | Architecture / multi-file refactor / hard bug   | `opus:claude-opus-5-6`                                           | `codex:gpt-6.3-astra`    | `opus:claude-fable-5-2`                          |
+| `standard-pr`            | Standard PR-sized feature or fix                | `opus:claude-sonnet-5-6`                                         | `codex:gpt-6.2-sol`      | `agy:Gemini 4 Neon (High)`†                      |
 | `mechanical-bulk`        | Mechanical / bulk / high-volume simple packets  | `opus:claude-haiku-5-5`                                          | `codex:gpt-6.1-terra`    | `agy:Gemini 4 Hydrogen (High)`†                  |
-| `frontend-creative`      | Frontend / design / creative naming & API shape | `opus:claude-opus-5-5`                                           | `opus:claude-sonnet-5-5` | `codex:gpt-6.3-astra`                            |
+| `frontend-creative`      | Frontend / design / creative naming & API shape | `opus:claude-opus-5-6`                                           | `opus:claude-sonnet-5-6` | `codex:gpt-6.3-astra`                            |
 | `latency-loop`           | Latency-critical tight loop                     | `agy:Gemini 4 Hydrogen (High)`†                                  | `codex:gpt-6.2-sol`      | `opus:claude-haiku-5-5`                          |
-| `whole-codebase`         | Whole-codebase context (1M-token reads)         | `opus:claude-sonnet-5-5`                                         | `opus:claude-haiku-5-5`  | `codex:gpt-6.2-sol`*                             |
-| `verification-sensitive` | Verification-sensitive (the check IS the task)  | `opus:claude-opus-5-5`                                           | `opus:claude-sonnet-5-5` | — (**never `gpt-5.6-sol`**; avoid codex-sandbox) |
-| `long-horizon`           | Long-horizon autonomous (overnight-scale)       | `opus:claude-opus-5-5`                                           | `opus:claude-fable-5-2`  | `codex:gpt-6.3-astra`                            |
+| `whole-codebase`         | Whole-codebase context (1M-token reads)         | `opus:claude-sonnet-5-6`                                         | `opus:claude-haiku-5-5`  | `codex:gpt-6.2-sol`*                             |
+| `verification-sensitive` | Verification-sensitive (the check IS the task)  | `opus:claude-opus-5-6`                                           | `opus:claude-sonnet-5-6` | — (**never `gpt-5.6-sol`**; avoid codex-sandbox) |
+| `long-horizon`           | Long-horizon autonomous (overnight-scale)       | `opus:claude-opus-5-6`                                           | `opus:claude-fable-5-2`  | `codex:gpt-6.3-astra`                            |
 | `cross-vendor`           | Cross-vendor diversity (2nd opinion / review)   | pick a different vendor than the 1st author — codex ↔ opus ↔ agy |                          |                                                  |
 
 †Removed by gate 1 on any repo with live secrets — these rows apply to clean or
@@ -147,11 +155,14 @@ work near the main checkout, so its rows survive only an attended, scoped run
 (or a `--cao-fleet` dispatch). Run the gates before reading a rank: a marked row
 is a candidate only once its gate has been shown not to fire.
 
-`standard-pr` leads with `codex:gpt-6.2-sol` on FrontierCode: 43.8% at `max` ($1.29 a
-task) against Sonnet 5.5's 36.5% at `xhigh` ($3.32). Matched at `xhigh`, Sol
-still leads, 39.8% to 36.5%. Sonnet still edges it on
-TB 4.1 (63.9% to 61.5%), so take Sonnet first when the packet is mostly
-terminal work rather than a change to land.
+`standard-pr` leads with `opus:claude-sonnet-5-6` on FrontierCode: 46.6% at
+`medium` ($0.59 a task) and 52.1% at `xhigh` ($1.61), against
+`codex:gpt-6.2-sol`'s best of 43.8% at `max` ($1.29). Matched at `medium`,
+Sonnet 5.6 leads 46.6% to 38.3%. On TB 4.1 only Anthropic's own figure exists
+so far (67.9%, vendor-reported, against Sol's 61.5%). Sol stays
+2nd as the cross-vendor, OS-sandboxed option. When a packet is borderline
+hard, escalate to Opus 5.6 at `low` (56.2% for $1.28, about Sol's price)
+rather than raising Sonnet's effort.
 
 `mechanical-bulk` ranks on cost per packet and served window, not score: Haiku
 5.5 is the cheapest 1M window.
@@ -217,35 +228,50 @@ Cost tiers by list output price per Mtok, in USD: `$` under 5, `$$` 5 to under 2
 
 ### opus (native Claude subagent — always available)
 
-| Spec                     | Cost | Speed  | Context | TB 4.1 | FC 2.0                | Best for                                                                                                           |
-| ------------------------ | ---- | ------ | ------- | ------ | --------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `opus:claude-opus-5-5`   | $$$  | medium | 1M      | 65.8%  | 47.3% (max, $12.82)   | **Default for hard packets.** Architecture, long-horizon, agentic; ties Fable 5.2 on TB 4.1 at half its list price |
-| `opus:claude-fable-5-2`  | $$$  | slow   | 1M      | 65.8%  | 50.2% (xhigh, $17.73) | The hardest problems; top FC score of any model. Ask before selecting unless hard-but-small                        |
-| `opus:claude-sonnet-5-5` | $$   | fast   | 1M      | 63.9%  | 42.2% (max, $19.94)   | PR-sized implementation when codex is out, at `xhigh` — see below                                                  |
-| `opus:claude-haiku-5-5`  | $    | fast   | 1M      | 40.0%  | 28.9% (max, $0.37)    | Mechanical edits, renames, config churn, high-volume simple packets; cheapest 1M window                            |
-| `opus:claude-opus-5`     | $$$  | medium | 1M      | 53.3%  | 28.1% (high, $8.36)   | Fallback only — Opus 5.5 dominates it at a lower price                                                             |
+| Spec                     | Cost | Speed  | Context | TB 4.1 | FC 2.0                | Best for                                                                                                                 |
+| ------------------------ | ---- | ------ | ------- | ------ | --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `opus:claude-opus-5-6`   | $$$  | medium | 1M      | 73.0%* | 57.6% (xhigh, $3.12)  | **Default for hard packets.** Top FC score of any model, and already 56.2% at `low` ($1.28)                              |
+| `opus:claude-sonnet-5-6` | $$   | fast   | 1M      | 67.9%* | 52.1% (xhigh, $1.61)  | **Default PR-sized implementation.** 46.6% at `medium` ($0.59) beats every Codex run                                     |
+| `opus:claude-fable-5-2`  | $$$  | slow   | 1M      | 65.8%  | 50.2% (xhigh, $17.73) | Opus 5.6 now beats it on FC at a fraction of the cost. Keep it for when Opus 5.6 still falls short; ask before selecting |
+| `opus:claude-haiku-5-5`  | $    | fast   | 1M      | 40.0%  | 28.9% (max, $0.37)    | Mechanical edits, renames, config churn, high-volume simple packets; cheapest 1M window                                  |
+| `opus:claude-opus-5-5`   | $$$  | medium | 1M      | 65.8%  | 47.3% (max, $12.82)   | Fallback only, where 5.6 isn't served. Opus 5.6 outscores it on FC at the same list price                                |
+| `opus:claude-sonnet-5-5` | $$   | fast   | 1M      | 63.9%  | 42.2% (max, $19.94)   | Fallback only, where 5.6 isn't served. Sonnet 5.6 outscores it on FC at the same list price                              |
 
-List prices per Mtok in/out: Fable 5.2 $8/$40, Opus 5.5 $4/$20, Sonnet 5.5
-$2/$10, Haiku 5.5 $0.10/$0.50 (to 100K-token prompts). **Effort matters more
-for Claude than for Codex.** On FC, Sonnet 5.5 scores 15.0% at `medium`, 36.5%
-at `xhigh` ($3.32) and 42.2% at `max` ($19.94), and its `max` TB run used 19.4B
-tokens. Opus 5.5 scores 31.4% at `medium` and 44.7% at `xhigh` ($5.18). So run
-Sonnet and Opus at `xhigh` for implementation, and keep `medium` (the
-`claude-api` skill's starting point) for packets where a weak first pass is
-cheap to catch. Claude models carry the strongest
+\*Vendor-reported, from [Anthropic's launch post][claude-5-6]: the TB 4.1 board
+has no 5.6 run yet. Anthropic's own TB 4.1 figures for the 5.5 models ran 3 to
+5 points above the board's (Opus 5.5 69.2% against 65.8%, Sonnet 5.5 68.8%
+against 63.9%), so expect the board's figures to come in lower; treat these
+as vendor-reported until the board runs them.
+
+[claude-5-6]: https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6
+
+List prices per Mtok in/out: Fable 5.2 $8/$40, Opus 5.6 and 5.5 $4/$20, Sonnet
+5.6 and 5.5 $2/$10, Haiku 5.5 $0.10/$0.50 (to 100K-token prompts). **Effort
+matters much less on the 5.6 models than it did on 5.5.** On FC, Opus 5.6 is
+flat across effort: 56.2% at `low` ($1.28), 56.0% at `medium`, 57.6% at
+`xhigh` ($3.12). Opus 5.5 went from 14.8% at `low` to 44.7% at `xhigh`
+($5.18). Sonnet 5.6 still gains with effort, from 42.1% at `low` through 46.6%
+at `medium` ($0.59) to 52.1% at `xhigh` ($1.61), but its `medium` already
+beats Sonnet 5.5 at `max` (42.2%, $19.94). So run Opus 5.6 at `low` or
+`medium` (its API default) unless a packet has been shown to need more. Run
+Sonnet 5.6 at `medium` for routine packets, or `high` (49.5%, $0.96) when a
+packet needs more; past that, escalate to Opus 5.6 at `low` (56.2%, $1.28),
+which beats Sonnet's `xhigh` for less money.
+`max` buys nothing on either. The 5.5 fallbacks keep the old rule: they lose
+most of their score below `xhigh`. Claude models carry the strongest
 consensus on design taste and convention-following, so they are the default for
 frontend/visual and review-adjacent packets.
 
 ### codex (OpenAI Codex CLI)
 
-| Spec                  | Cost | Speed | Context | TB 4.1 | FC 2.0                       | Best for                                                                              |
-| --------------------- | ---- | ----- | ------- | ------ | ---------------------------- | ------------------------------------------------------------------------------------- |
-| `codex:gpt-6.3-astra` | $$$  | slow  | 272K    | 68.2%  | 44.1% (max, $4.56)           | Top independent TB 4.1 score of any reachable model; architecture, long-horizon       |
-| `codex:gpt-6.2-sol`   | $$   | fast  | 500K    | 61.5%  | 43.8% (max, $1.29)           | Default Codex implementation; best per-dollar on both boards, within a point of Astra |
-| `codex:gpt-6.1-terra` | $$   | fast  | 500K    | 53.3%  | —                            | Cheaper bulk and parallel fan-out where Sol is overkill                               |
-| `codex:gpt-6-luna`    | $    | fast  | 272K    | 15.2%  | 22.7% (max, $0.17)           | Trivial single-file edits only. Haiku 5.5 is stronger at the same price               |
-| `codex:gpt-6.2-astra` | $$$  | slow  | 272K    | 62.1%  | 44.2% (max, $5.97), AA 49.0% | Fallback if 6.3 Astra is unavailable                                                  |
-| `codex:gpt-6.1-sol`   | $$   | fast  | 500K    | 60.9%  | 39.7% (max, $1.03)           | Fallback if 6.2 Sol is unavailable                                                    |
+| Spec                  | Cost | Speed | Context | TB 4.1 | FC 2.0                       | Best for                                                                           |
+| --------------------- | ---- | ----- | ------- | ------ | ---------------------------- | ---------------------------------------------------------------------------------- |
+| `codex:gpt-6.3-astra` | $$$  | slow  | 272K    | 68.2%  | 44.1% (max, $4.56)           | Top independent TB 4.1 score of any reachable model; architecture, long-horizon    |
+| `codex:gpt-6.2-sol`   | $$   | fast  | 500K    | 61.5%  | 43.8% (max, $1.29)           | Default Codex implementation; best per-dollar Codex model, within a point of Astra |
+| `codex:gpt-6.1-terra` | $$   | fast  | 500K    | 53.3%  | —                            | Cheaper bulk and parallel fan-out where Sol is overkill                            |
+| `codex:gpt-6-luna`    | $    | fast  | 272K    | 15.2%  | 22.7% (max, $0.17)           | Trivial single-file edits only. Haiku 5.5 is stronger at the same price            |
+| `codex:gpt-6.2-astra` | $$$  | slow  | 272K    | 62.1%  | 44.2% (max, $5.97), AA 49.0% | Fallback if 6.3 Astra is unavailable                                               |
+| `codex:gpt-6.1-sol`   | $$   | fast  | 500K    | 60.9%  | 39.7% (max, $1.03)           | Fallback if 6.2 Sol is unavailable                                                 |
 
 Codex loses little to lower effort: on FC, 6.2 Sol scores 38.3% at `medium`
 ($0.69) and 6.2 Astra 42.2% at `medium` ($2.47). 6.1 Terra has no run on

@@ -12,6 +12,7 @@ import fcntl
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -59,7 +60,7 @@ class InputsCase(unittest.TestCase):
         self.assertEqual(code, 0, err)
         return out
 
-    def init(self, run_id=RUN, metadata=None, *extra):
+    def init(self, run_id=RUN, metadata=None, *extra, coordinator="claude-opus-5-5"):
         return self.ok(
             "init",
             "--repo",
@@ -70,8 +71,8 @@ class InputsCase(unittest.TestCase):
             str(metadata or FIXTURES / "pr-view.json"),
             "--head-sha",
             HEAD,
-            "--reconciler-model",
-            "claude-opus-5-5",
+            "--coordinator-model",
+            coordinator,
             "--non-interactive",
             "--invoked-at",
             "1765666700",
@@ -79,9 +80,9 @@ class InputsCase(unittest.TestCase):
             run_id=run_id,
         )
 
-    def decide(self, run_id=RUN):
+    def decide(self, run_id=RUN, *flags):
         """Every decision a run makes, in the order a run makes them."""
-        self.init(run_id)
+        self.init(run_id, None, *flags)
         self.ok(
             "reviewer",
             "--name",
@@ -135,6 +136,7 @@ class InputsCase(unittest.TestCase):
         self.ok(
             "findings", "--findings", str(FIXTURES / "reconciler.json"), run_id=run_id
         )
+        self.ok("reconciler", "--model", "claude-opus-5-5", run_id=run_id)
         self.ok("timing", "--reconciled-at", "1765667000", run_id=run_id)
 
     def outputs(self, run_id=RUN):
@@ -312,6 +314,128 @@ class HandoffTests(InputsCase):
                 self.assertEqual(result["state"], "success")
                 assert_locked()
         target.assert_called_once()
+
+
+class ActionsTests(InputsCase):
+    def test_only_reconciled_unchanged_actions_review_can_publish(self):
+        repo = "bestdan/workflow-skills"
+        live = json.loads((FIXTURES / "pr-view.json").read_text())
+        live.update(
+            url=f"https://github.com/{repo}/pull/42",
+            state="OPEN",
+            author={"login": "app/github-actions", "is_bot": True},
+            headRepository={"nameWithOwner": repo},
+        )
+        gh = self.tmp / "gh"
+        gh.write_text("""#!/bin/sh
+case "$1 $2" in
+    'api user') echo bestdan-bot ;;
+    'pr view') echo "$LIVE_PR" ;;
+    'api --paginate') exit 0 ;;
+    'api --method') cat > "$OUT/$4.json" || exit 1; echo '{}' ;;
+    *) exit 1 ;;
+esac
+""")
+        gh.chmod(0o700)
+        target = self.tmp / "repos" / repo
+        (target / "statuses").mkdir(parents=True)
+        (target / "issues/42").mkdir(parents=True)
+        status = target / f"statuses/{HEAD}.json"
+        comment = target / "issues/42/comments.json"
+        env = patch.dict(
+            os.environ,
+            PATH=f"{self.tmp}{os.pathsep}{os.environ['PATH']}",
+            OUT=str(self.tmp),
+            LIVE_PR=json.dumps(live),
+            WORKFLOW_SKILLS_CO_REVIEW_STATUS_OWNERS="bestdan",
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        self.decide(RUN, "--github-actions")
+        finish = (
+            "finish",
+            "--pr",
+            "42",
+            "--head-sha",
+            HEAD,
+            "--ledger",
+            str(self.tmp / "ledger"),
+            "--verification-open",
+            "0",
+            "--next-round",
+            "another round",
+        )
+        self.assertIn("reviewer plan", self.cli(*finish)[2])
+        self.ok(
+            "plan", "--reviewer", "claude", "--reviewer", "codex", "--reviewer", "agy"
+        )
+        self.assertIn(
+            "cannot carry",
+            self.cli(*finish, "--fix-head", "c" * 40, "--applied-behavioural", "0")[2],
+        )
+        (self.dir / f"{RUN}.consult-calls.json").write_text("[]")
+        final = self.dir / f"{RUN}.final-findings.json"
+        decisions = [
+            {"verdict": grade, "disposition": action, "decoration": "non-blocking"}
+            for grade, action in (
+                ("high", "fixed"),
+                ("wrong", "dropped"),
+                ("medium", "deferred"),
+            )
+        ]
+        final.write_text(json.dumps(decisions))
+        self.assertIn("cannot fix", self.cli(*finish)[2])
+        decisions[0]["disposition"] = "deferred"
+        final.write_text(json.dumps(decisions))
+        self.ok(*finish)
+        evidence = self.dir / f"{RUN}.evidence.json"
+        self.assertEqual(json.loads(evidence.read_text())["unresolved_findings"], 2)
+        stamp_args = [
+            "--repo",
+            repo,
+            "--pr",
+            "42",
+            "--head",
+            HEAD,
+            "--expect-current-head",
+            HEAD,
+            "--expect-base-branch",
+            "main",
+            "--github-actions",
+            live["headRefName"],
+            BASE,
+            "--summary",
+            "reviewed",
+            "--evidence",
+            str(evidence),
+        ]
+        status_args = [
+            "--repo",
+            repo,
+            "--sha",
+            HEAD,
+            "--from-run",
+            RUN,
+            "--dir",
+            str(self.dir),
+        ]
+        for change in (
+            {"headRefOid": "c" * 40},
+            {"baseRefOid": "e" * 40},
+            {"author": {"login": "bestdan"}},
+            {"state": "CLOSED"},
+        ):
+            with (
+                self.subTest(change=change),
+                patch.dict(os.environ, LIVE_PR=json.dumps({**live, **change})),
+            ):
+                self.assertEqual(inputs._carry.stamp_mod.main(stamp_args), 1)
+                self.assertEqual(inputs._carry.status_mod.main(status_args), 1)
+                self.assertFalse(comment.exists() or status.exists())
+        self.assertEqual(inputs._carry.stamp_mod.main(stamp_args), 0)
+        self.assertIn(f'"head": "{HEAD}"', json.loads(comment.read_text())["body"])
+        self.assertEqual(inputs._carry.status_mod.main(status_args), 0)
+        self.assertEqual(json.loads(status.read_text())["state"], "success")
 
 
 class FinishTests(InputsCase):
@@ -653,7 +777,7 @@ class BuildTests(InputsCase):
             BASE,
             "--diff-lines",
             "7",
-            "--reconciler-model",
+            "--coordinator-model",
             "claude-opus-5-5",
         )
         self.ok("reviewer", "--name", "claude", "--disposition", "ran")
@@ -669,6 +793,7 @@ class BuildTests(InputsCase):
             )
         )
         self.ok("findings", "--findings", str(self.tmp / "f.json"))
+        self.ok("reconciler", "--model", "claude-opus-5-5")
         self.ok("build", "--head-sha", HEAD)
         run = json.loads(self.outputs()["run"].read_text())
         self.assertEqual(
@@ -693,6 +818,224 @@ class BuildTests(InputsCase):
         self.assertIsNone(copilot["duration_s"])
 
 
+class ModelTests(InputsCase):
+    """coordinator_model and reconciler_model are recorded apart (#2051)."""
+
+    CODEX = "gpt-6.3-astra"
+    OPUS = "claude-opus-5-5"
+
+    def run_with(self, coordinator, plan, ran, available=True):
+        """Decide a whole run under `coordinator`, planning `plan` as the
+        reconciler and recording `ran` (None for --unknown) as the model that
+        produced the verdicts. Returns the plan and reconciler receipts."""
+        self.decide()  # the fixture run, coordinated and reconciled by Opus
+        meta = self.dir / f"{RUN}.inputs" / "meta.json"
+        saved = json.loads(meta.read_text())
+        saved["coordinator_model"] = coordinator
+        del saved["reconciler_model"]
+        meta.write_text(json.dumps(saved))
+        planned = self.ok(
+            "reconciler-plan",
+            "--model",
+            plan,
+            "--available" if available else "--unavailable",
+        )
+        which = ["--unknown"] if ran is None else ["--model", ran]
+        recorded = self.ok("reconciler", *which)
+        return planned, recorded
+
+    def built_run(self):
+        self.ok("build", "--head-sha", HEAD)
+        checked = self.record(RUN, "--check")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        return json.loads(self.outputs()["run"].read_text())
+
+    def test_routed_review_keeps_pin_dispatch_options_and_execution_id(self):
+        self.decide()
+        args = self.tmp / "args.json"
+        args.write_text(json.dumps({"reviewers": [{"name": "agy", "kind": "builtin"}]}))
+        provider = {
+            "driverKind": "antigravity",
+            "providerInstanceId": "agy",
+            "canRunChildTask": True,
+            "models": [
+                {
+                    "id": "gemini-4-hydrogen",
+                    "label": "Gemini Hydrogen",
+                    "options": [{"id": "thought_level", "values": ["low", "high"]}],
+                }
+            ],
+        }
+        selection = subprocess.check_output(
+            [
+                sys.executable,
+                str(ROOT / "scripts" / "co-review-route.py"),
+                "select",
+                "--args",
+                str(args),
+                "--route",
+                "t3",
+                "--pin",
+                "agy=gemini-4-hydrogen-high",
+                "--capabilities",
+                "-",
+            ],
+            input=json.dumps({"providers": [provider]}),
+            text=True,
+        )
+        (target,) = json.loads(selection)["selected"]
+        self.ok(
+            "reviewer",
+            "--name",
+            "agy",
+            "--disposition",
+            "ran",
+            "--replace",
+            "--route",
+            "t3",
+            "--requested-model",
+            target["requested_model"],
+            "--dispatch-model",
+            target["model"],
+            "--dispatch-options",
+            json.dumps(target["options"]),
+            "--model",
+            "gemini-4-hydrogen-high",
+        )
+        self.ok("label", "--label", "Reviewer D", "--reviewer", "agy")
+        row = next(r for r in self.built_run()["reviewers"] if r["name"] == "agy")
+        self.assertEqual(row["requested_model"], "gemini-4-hydrogen-high")
+        self.assertEqual(row["dispatch_model"], "gemini-4-hydrogen")
+        self.assertEqual(row["dispatch_options"], {"thought_level": "high"})
+        self.assertEqual(row["model"], "gemini-4-hydrogen-high")
+        # A corrected target must not inherit the previous model's options.
+        self.ok(
+            "reviewer",
+            "--name",
+            "agy",
+            "--replace",
+            "--dispatch-model",
+            "other",
+            "--model",
+            "other",
+        )
+        corrected = next(r for r in self.built_run()["reviewers"] if r["name"] == "agy")
+        self.assertNotIn("dispatch_options", corrected)
+
+    def test_invalid_dispatch_options_are_refused_before_saving(self):
+        self.init()
+        for options in ('["high"]', '{"thought_level":1}', "null"):
+            code, _, err = self.cli(
+                "reviewer",
+                "--name",
+                "agy",
+                "--disposition",
+                "ran",
+                "--dispatch-model",
+                "gemini-4-hydrogen",
+                "--dispatch-options",
+                options,
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("dispatch_options", err)
+
+    def test_codex_coordinator_with_opus_reconciler(self):
+        planned, _ = self.run_with(self.CODEX, self.OPUS, self.OPUS)
+        self.assertIn(
+            f"--reconciler-model {self.OPUS} --reconciler-available yes", planned
+        )
+        run = self.built_run()
+        self.assertEqual(
+            (run["coordinator_model"], run["reconciler_model"]),
+            (self.CODEX, self.OPUS),
+        )
+        self.assertNotIn("reconciler_plan", run)
+
+    def test_codex_coordinator_that_reconciles_itself(self):
+        self.run_with(self.CODEX, self.CODEX, self.CODEX)
+        run = self.built_run()
+        self.assertEqual(
+            (run["coordinator_model"], run["reconciler_model"]),
+            (self.CODEX, self.CODEX),
+        )
+
+    def test_fallback_records_the_model_that_ran_not_the_plan(self):
+        # Opus was planned, but the Codex coordinator fell back to reconciling
+        # itself: the record names Codex, never Opus.
+        _, recorded = self.run_with(self.CODEX, self.OPUS, self.CODEX)
+        self.assertIn(f"planned {self.OPUS}, recorded as the model that ran", recorded)
+        run = self.built_run()
+        self.assertEqual(run["reconciler_model"], self.CODEX)
+        # The fixture's main review ran on Opus; no run-level field may.
+        del run["reviewers"]
+        self.assertNotIn(self.OPUS, json.dumps(run))
+
+    def test_unreported_reconciler_model_is_null_not_the_plan(self):
+        self.run_with(self.CODEX, self.OPUS, None)
+        self.assertIsNone(self.built_run()["reconciler_model"])
+
+    def test_unavailable_plan_is_exposed_for_candidates(self):
+        planned, _ = self.run_with(self.CODEX, self.OPUS, self.CODEX, available=False)
+        self.assertIn(
+            f"--reconciler-model {self.OPUS} --reconciler-available no", planned
+        )
+
+    def test_a_plan_never_stands_in_for_the_reconciler(self):
+        self.decide()
+        meta = self.dir / f"{RUN}.inputs" / "meta.json"
+        saved = json.loads(meta.read_text())
+        del saved["reconciler_model"]
+        meta.write_text(json.dumps(saved))
+        self.ok("reconciler-plan", "--model", self.OPUS, "--available")
+        code, _, err = self.cli("build", "--head-sha", HEAD)
+        self.assertEqual(code, 1)
+        self.assertIn("no reconciler model saved", err)
+
+    def test_saved_decisions_need_replace_to_change(self):
+        self.decide()
+        code, _, err = self.cli("reconciler", "--model", self.CODEX)
+        self.assertEqual(code, 1)
+        self.assertIn("--replace", err)
+        self.ok("reconciler", "--model", self.CODEX, "--replace")
+        self.ok("reconciler-plan", "--model", self.OPUS, "--available")
+        code, _, err = self.cli(
+            "reconciler-plan", "--model", self.OPUS, "--unavailable"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("--replace", err)
+
+    def test_coordinator_model_is_required_and_non_empty(self):
+        with self.assertRaises(SystemExit):
+            self.cli(
+                "init",
+                "--repo",
+                "o/n",
+                "--local",
+                "--head-sha",
+                HEAD,
+                "--base-sha",
+                BASE,
+                "--diff-lines",
+                "1",
+            )
+        code, _, err = self.cli(
+            "init",
+            "--repo",
+            "o/n",
+            "--local",
+            "--head-sha",
+            HEAD,
+            "--base-sha",
+            BASE,
+            "--diff-lines",
+            "1",
+            "--coordinator-model",
+            " ",
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("--coordinator-model", err)
+
+
 class RefusalTests(InputsCase):
     def assert_refused(self, fragment, *argv, run_id=RUN):
         code, _, err = self.cli(*argv, run_id=run_id)
@@ -714,7 +1057,7 @@ class RefusalTests(InputsCase):
             str(self.tmp / "m.json"),
             "--head-sha",
             HEAD,
-            "--reconciler-model",
+            "--coordinator-model",
             "m",
         )
         self.assertFalse(self.dir.exists())
@@ -740,7 +1083,7 @@ class RefusalTests(InputsCase):
             str(self.tmp / "m.json"),
             "--head-sha",
             "c" * 40,
-            "--reconciler-model",
+            "--coordinator-model",
             "claude-opus-5-5",
         )
         saved = json.loads((self.dir / f"{RUN}.inputs" / "meta.json").read_text())

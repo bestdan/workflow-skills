@@ -42,6 +42,7 @@ import include
 import lane_tabs
 import needs
 import overlay
+import query_box
 import score
 import sync
 import view_model
@@ -567,6 +568,11 @@ def issue_card(m: Mirror, issue: dict[str, Any], why: str = "") -> str:
         score=cards.Score(_terms(total, terms), cards.total(total)),
         above=[epic_line(epic_name(issue))] if epic_name(issue) else [],
         controls=overlay.card_controls(item, m.ov, m.now, reorder=False),
+        data=query_box.from_row(
+            issue,
+            (issue_type(issue) or "ticket").lower(),
+            ["blocked"] if m.blocked[key][0] or issue.get("flagged") else [],
+        ),
     )
     if why:
         c.below.append(f'<div class="why">{_e(why)}</div>')
@@ -594,6 +600,7 @@ def pr_card(m: Mirror, p: dict[str, Any], why: str = "") -> str:
         + ([cards.ci(p["ci_state"])] if p["ci_state"] else [])
         + ([_e(p["issue_key"])] if p["issue_key"] else []),
         controls=overlay.card_controls(item, m.ov, m.now, reorder=False, pin=False),
+        data=query_box.from_row(p, "pr"),
     )
     if why:
         c.below.append(f'<div class="why">{_e(why)}</div>')
@@ -799,6 +806,7 @@ def _epic_card(m: Mirror, g: dict[str, Any]) -> str:
         kind="epic",
         meta=[f"{g['done']}/{g['total']} done{blocked}"],
         controls=controls,
+        data=query_box.from_row(m.issues.get(g["key"]), "epic"),
     )
     return cards.render(c, m.ov, m.now)
 
@@ -878,7 +886,12 @@ def render(
     shown = inc if inc is not None else include.everything(path.lstrip("/"))
     m = Mirror(conn, cfg, now)
     m.query = query or {}
-    return nav(path, cfg, inc, query) + fn(m, shown) + render_ignored(conn)
+    return (
+        query_box.page_defaults(path, m.me)
+        + nav(path, cfg, inc, query)
+        + fn(m, shown)
+        + render_ignored(conn)
+    )
 
 
 # Every Jira issue under `key`, at any depth. UNION, not UNION ALL, drops

@@ -50,6 +50,7 @@ import github_fleet
 import include
 import lane_tabs
 import overlay
+import query_box
 import score
 import sessions
 import sync
@@ -332,6 +333,7 @@ class StaleItem:
             age=cards.Age(self.at, self.aged) if self.aged else None,
             meta=[_e(self.meta)] if self.meta else [],
             below=[f'<div class="why">{_e(self.why)}</div>'] if self.why else [],
+            data=query_box.fields(kind=self.kind),
         )
         return cards.render(c, None, now)
 

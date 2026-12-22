@@ -131,10 +131,10 @@ If `$CLAUDE_PLUGIN_ROOT` is unset and the path doesn't resolve, Glob
 `**/handlers/assets/jira-pr-sources.py`. What the script accepts as a link, and
 why, is in its docstring.
 
-## 3–4. Resolve each issue's PR and check its merge state
+## 3–4. Resolve each issue's PRs and check their merge states
 
 Run `linear-pr-resolve.py` on those rows. Its three sources map directly onto
-Jira: the `PR opened:` url is source 1, a whole-token title match on the issue
+Jira: all `PR opened:` URLs are source 1, a whole-token title match on the issue
 key is source 2, and the claim comment's branch is source 3:
 
 ```bash
@@ -148,12 +148,14 @@ fallbacks search the repo the sweep runs in. A PR this plugin opened resolves
 from its own url in any repo. A hand-opened PR in a different repo resolves
 only when the sweep runs from that repo's checkout.
 
-Read each row's `state` exactly as `linear-sweep-complete.md` step 4 defines
-it: `merged` goes to step 5. `open`, `unresolved` and `closed_unmerged` are
-left alone, and `no_pr` is skipped. That file explains why a failed probe is
-never "no PR". In a `claude-web` environment the script cannot run, so follow
-that file's "Steps 2–3 in a `claude-web` environment" and its step-4 MCP read,
-using these rows as input.
+Keep every PR from the first source that finds PRs. Apply the precedence in
+`linear-sweep-complete.md` step 4. Any open PR leaves the issue untouched as
+`left: open`, even if another PR merged. Only `merged` rows go to step 5.
+In `claude-web`, use these rows with that file's MCP lookup and classification
+in steps 3–4, including the open-PR check.
+
+For work planned across multiple PRs, use one Jira sub-task per PR and link
+each PR to its sub-task so the sweep can complete them independently.
 
 ## 5. Dry-run (default)
 

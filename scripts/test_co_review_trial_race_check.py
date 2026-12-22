@@ -156,7 +156,7 @@ class PreflightTests(unittest.TestCase):
     def test_a_store_in_use_is_refused_unless_allowed(self):
         with tempfile.TemporaryDirectory() as tmp:
             remote = bare(Path(tmp))
-            seed(Path(tmp), remote, "pairs/repo-access-v1/codex.jsonl")
+            seed(Path(tmp), remote, "pairs/repo-access-v2/codex.jsonl")
             with self.assertRaises(rc.SetupError):
                 rc.preflight(Path(tmp) / "a", remote, False)
             rc.preflight(Path(tmp) / "b", remote, True)

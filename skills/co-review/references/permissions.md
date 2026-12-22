@@ -33,6 +33,24 @@ A settings rule cannot do this. The matcher compares a prefix rule only up to a 
 
 **The repo-access trial's two arms are gated by the `co-review-trial.py` grant, not by a reviewer rule.** `co-review-trial.py launch` starts both of an enrolled reviewer's arms as its own subprocesses and detaches itself, so no `nohup` prefix is needed and no Bash rule sees the `codex` or `agy` command lines. The `allowed-tools` line `Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py":*)` is therefore the trial's treatment dispatch permission rule, and the script takes no argv, command, cwd or environment from its caller. `co-review-trial.py permissions-check <reviewer>` confirms the grant and writes the gate's permissions record; `coreview-rule-drift.py --trial` reports it, and whether a settings rule names the installed script's full path, which only a model-invoked co-review needs, for the reason below.
 
+<a id="repo-access-trial-in-codex"></a>
+
+**A Codex-driven session, T3's included, needs its own rule for the trial's driver.** Codex does not read `allowed-tools`, and the driver must leave the sandbox: `start` pushes to the reservation store and every driver subcommand writes under `$HOME/.claude/co-review-trial/`. Unruled, the call asks for escalation, and under `approvals_reviewer = "auto_review"` [Auto-review](https://learn.chatgpt.com/docs/sandboxing/auto-review) decides it: in one T3 run it refused the dispatch before launch. Auto-review sees only actions that need approval, and an `allow` [rule](https://learn.chatgpt.com/docs/agent-configuration/rules) runs its command outside the sandbox without one. Put this in a user-layer rules file (`~/.codex/rules/`), never a checkout's:
+
+```python
+prefix_rule(
+    pattern=[
+        "python3",
+        "<installPath>/scripts/co-review-trial.py",
+        ["candidates", "start", "wait-diff", "submit", "appendix"],
+    ],
+    decision="allow",
+    justification="co-review's repo-access trial driver; no subcommand takes a command, cwd or environment.",
+)
+```
+
+`<installPath>` is the absolute plugin directory Codex runs the script from (`…/.codex/plugins/cache/workflow-skills/workflow-skills/<version>`): a pattern is compared token by token, so like the full-path rule above it is per host and per release. Measured with `codex execpolicy check` on codex-cli 0.178.0: it allows `start` and `wait-diff` at that path, and matches neither `keygen` nor another path, so owner-run subcommands keep prompting. A matching `prompt` or `forbidden` rule still wins, and Codex ignores `allow` rules for cybersecurity models; there no grant exists. Whether a T3-launched Codex loads user rules was not measured. Without the rule, a refused `start` reserves nothing, and its candidates dispatch on their route ([`repo-access-trial.md`](repo-access-trial.md#step-5-start-then-wait-diff)).
+
 <a id="pr-review-comments-outside-a-skill"></a>
 
 **Calling `pr-review-comments.sh` outside a skill takes a full-path rule, one per release.** An agent that edits review comments with it directly, with no skill granting it, gets no `allowed-tools` grant, so the only settings rule that fires is the full versioned path, for the reason above: `Bash("$HOME/.claude/plugins/cache/workflow-skills/workflow-skills/<version>/scripts/pr-review-comments.sh":*)`. It stops matching at the next release and has to be rewritten then. No `rtk`-prefixed twin is needed: `rtk rewrite` leaves a command that starts with a script path unchanged (it exits 1, meaning no rewrite), so the matcher sees the path as typed.

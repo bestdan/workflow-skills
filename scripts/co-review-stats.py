@@ -84,8 +84,16 @@ The trial report (owner-run; never from inside a review):
 It reads the reservation store (a live fetch, as co-review-trial.py `audit`
 does) and every host's synced trial/<host>.jsonl, which
 co-review-ledger-sync.py --pull leaves in the shared clone; records.py's
-docstring says how a grade is credited to a reviewer and an arm. Each
-reviewer is reported separately, over every enrolled pair:
+docstring says how a grade is credited to a reviewer and an arm.
+
+Each cohort, one protocol file in TRIAL_PROTOCOLS (repo-access-v2, then
+repo-access-astra-v1), is analysed on its own from its own records and
+reported as its own section: no line pools two cohorts, and neither's result
+says anything about the other's. A cohort other than the first keeps its
+state under T/<trial_version> and is left out until it has enrolled a pair,
+so the first cohort's report reads as it did before the second existed.
+Within a cohort, each reviewer is reported separately, over every enrolled
+pair:
 
   accounting   pairs enrolled, analysed and missing (by arm and reason), and
                non-terminal children. A pair with a missing arm is left out
@@ -94,9 +102,31 @@ reviewer is reported separately, over every enrolled pair:
                protocol's allocation.target_pairs: the design allows no
                interim efficacy look. Per arm: assignments, grades, wrong,
                high, wrong share, high per assignment, failures and failure
-               rate; repo − diff with the pair bootstrap's 95% intervals
-               (and Newcombe's paired score interval for failures); the
-               failure table and reasons; and the decision.
+               rate, each pooled over the pairs; repo − diff with the pair
+               bootstrap's 95% intervals (and Newcombe's paired score
+               interval for failures); the failure table and reasons; and
+               the decision. The wrong-share contrast is the primary,
+               stratified by reviewer model and effort: the within-stratum
+               differences averaged by pair count, its interval resampled
+               within strata. When there are several strata, those under 15
+               pairs merge into a residual.
+               Under the table: the residual's share of pairs and its counts
+               per model, the strata left out, and the draws that dropped a
+               stratum or were undefined. co-review-trial/analysis.py's
+               docstring has the definitions. A note follows when more than
+               a fifth of the store pairs are known to have run off the
+               reviewer model (and, for agy, effort) the target was sized on.
+  secondary    shown with the estimates. The primary's estimate within each
+               cell of six dimensions, over the analysed pairs: model family,
+               effort within model family, reconciler, grader and matcher
+               (the models the grading asked for), and plugin version. A cell
+               under 15 pairs is a count only; an estimated one says how many
+               of its pairs the estimate covers, its residual's share when
+               the estimate uses one, the draws that dropped a stratum or
+               were undefined when there are any, and the strata left out.
+               Then store pair counts per reviewer model and grader.
+               Descriptive, unadjusted for the number of cells, and no input
+               to the decision.
   wait replay  shown with the estimates. Per input, observed and with the
                reviewer's diff-only finish replayed at its repo-access
                finish: how often it was last, median and p90 gap when
@@ -104,9 +134,7 @@ reviewer is reported separately, over every enrolled pair:
                and the shift in when reconciliation could start.
                co-review-trial/waits.py's docstring has the definitions. It
                reads the readiness stamps from the ledger run rows (--ledger,
-               default the local ledger then the synced ledgers); the sync
-               does not carry them, so another host's runs need that host's
-               own ledger.
+               default the local ledger then the synced ledgers).
   costs        shown with the estimates, from the store's child timings and
                usage. Elapsed seconds per arm (median and p90, with
                preparation and dispatch apart) over the children that ran
@@ -120,9 +148,10 @@ reviewer is reported separately, over every enrolled pair:
                median and p90 over the runs whose ledger row stamps both
                ends (read as the wait replay reads them). Grading usage,
                grader plus matcher tokens per pair, apart from the
-               reviewer's, from the synced trial files. Each figure says how
-               many runs or pairs it covers. co-review-trial/costs.py's
-               docstring has the definitions.
+               reviewer's, from the synced trial files. Elapsed seconds and
+               tokens again per reviewer effort, each table led by the pooled
+               figure. Each figure says how many runs or pairs it covers.
+               co-review-trial/costs.py's docstring has the definitions.
   sensitivity  shown with the estimates, over the analysed pairs. Secondary
                outcomes per arm: not-applicable and out-of-scope shares,
                findings and unique-high per assignment (a high finding the
@@ -130,18 +159,24 @@ reviewer is reported separately, over every enrolled pair:
                human_corroborated), with repo − diff and its interval.
                Findings on generated paths stubbed in the reviewer diff are
                not recorded, and the report says so. Robustness: counts per
-               repo (an unknown bucket for runs the ledger does not name);
+               repo (an unknown bucket for runs the ledger does not name)
+               and per reviewer CLI version; drift, as counts of the store
+               pairs by model_id, by plugin version, and by model_id within
+               blocks of 50 in enrollment order;
                the primary standardized to the enrolled repo mix over the
                repos where both arms have grades, with its interval and the
-               share of the mix covered; and the primary on the first review
-               of each PR the ledger identifies (repo and PR), with the
-               pairs dropped and the pairs it cannot identify. Repo and PR
-               come from the ledger run rows, read as the wait replay reads
-               them, and the sync drops the PR, so another host's runs need
-               that host's own ledger. co-review-trial/sensitivity.py's
-               docstring has the definitions.
+               share of the mix covered; and the primary, stratified again
+               over the pairs kept, on the first review of each PR the
+               ledger identifies (repo and PR), with the pairs dropped and
+               the pairs it cannot identify. Repo and PR come from the
+               ledger run rows, read as the wait replay reads them, and the
+               sync drops the PR, so another host's runs need that host's
+               own ledger. co-review-trial/sensitivity.py's docstring has
+               the definitions.
   descriptive  shown with the estimates; it never changes a grade. Grader
-               noise, labelled harness difference plus noise: over the
+               noise, labelled harness difference plus noise (and model
+               difference too where any compared run's live reconciler is
+               not its grader's model, or either is unknown): over the
                gradings of the reviewer's enrolled pairs, how often the base
                run gave a finding the grade the live reconciler gave it, a
                finding being its sources and location. Findings citing an
@@ -162,9 +197,14 @@ pairs, and refuses (exit 1) for a reviewer while fewer than 50 pairs are
 enrolled or any of their children is non-terminal. Exit 2 when the store or a
 trial file cannot be read, or a ledger or a host file the descriptive
 section reads cannot be read once a replay is due: those are read only then.
+When that happens in a cohort other than the default, the other cohorts'
+sections still print unchanged and its error goes to stderr; the exit is
+still 2.
 --trial-dir, --store-dir (a local copy of the store,
-pairs/<trial_version>/<reviewer>.jsonl), --protocol, --rows-file,
---record-dir and --runs-dir override the inputs, for tests.
+pairs/<trial_version>/<reviewer>.jsonl), --protocol (repeatable, one per
+cohort, the first the default), --rows-file, --record-dir and --runs-dir
+(T/runs; another cohort's is <runs-dir>/<trial_version>) override the
+inputs, for tests.
 """
 
 from __future__ import annotations
@@ -218,10 +258,22 @@ trial_waits = _trial_module("co_review_trial_waits", "waits.py")
 trial_costs = _trial_module("co_review_trial_costs", "costs.py")
 trial_sensitivity = _trial_module("co_review_trial_sensitivity", "sensitivity.py")
 trial_descriptive = _trial_module("co_review_trial_descriptive", "descriptive.py")
+
+
+def _trial_cli() -> Any:
+    """co-review-trial.py, which owns load_protocol(). Loaded on first use:
+    only --trial needs it, and it brings in the launcher and the driver."""
+    return _trial_module("co_review_trial", "../co-review-trial.py")
+
+
+# Each trial's cohorts, one protocol file each, the default cohort first. A
+# cohort is analysed alone, from its own records, and reported as its own
+# section: no line combines two of them.
 TRIAL_PROTOCOLS = {
-    "repo-access": Path(__file__).resolve().parent
-    / "co-review-trial"
-    / "repo-access-v1.json"
+    "repo-access": tuple(
+        Path(__file__).resolve().parent / "co-review-trial" / name
+        for name in ("repo-access-v2.json", "repo-access-astra-v1.json")
+    )
 }
 
 
@@ -547,6 +599,15 @@ class TrialInputError(Exception):
     """The trial's protocol, store or synced files could not be read."""
 
 
+def read_protocol(protocol: Path) -> Dict[str, Any]:
+    """The protocol as co-review-trial.py loads it, a split one merged."""
+    trial = _trial_cli()
+    try:
+        return trial.load_protocol(protocol)
+    except trial.TrialError as exc:
+        raise TrialInputError(str(exc))
+
+
 def pp(value: Any) -> str:
     """A proportion or difference as percentage points, one decimal."""
     return DASH if value is None else f"{float(value) * 100:+.1f}"
@@ -584,7 +645,11 @@ def table_lines(table: List[List[str]]) -> List[str]:
 
 
 def load_trial(
-    protocol: Path, trial_dir: Path, store_dir: Optional[Path], reviewers: List[str]
+    protocol: Path,
+    trial_dir: Path,
+    store_dir: Optional[Path],
+    reviewers: List[str],
+    state_root: Optional[Path] = None,
 ) -> Tuple[
     Dict[str, Any],
     Dict[str, Any],
@@ -594,13 +659,8 @@ def load_trial(
 ]:
     """(protocol, {reviewer: ReviewerRecords}, TrialFiles, {reviewer: folded
     store pairs}, {grading: usage})."""
-    try:
-        proto = json.loads(protocol.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise TrialInputError(f"{protocol}: {exc}")
-    tv = proto.get("trial_version") if isinstance(proto, dict) else None
-    if not isinstance(tv, str):
-        raise TrialInputError(f"{protocol}: no trial_version")
+    proto = read_protocol(protocol)
+    tv = proto["trial_version"]
     tr = trial_records
     try:
         if store_dir is not None:
@@ -612,7 +672,9 @@ def load_trial(
                     "the protocol has no reservation_store.remote, so there is "
                     "no store to read"
                 )
-            pairs = tr.store_pairs_from_remote(remote, tv, reviewers, tr.STATE_ROOT)
+            pairs = tr.store_pairs_from_remote(
+                remote, tv, reviewers, state_root or tr.STATE_ROOT
+            )
         files = tr.read_trial_files(trial_dir)
         folded = tr.fold_grades(files.grades, tv)
         manifests, bad = tr.index_manifests(files.manifests, tv)
@@ -640,6 +702,203 @@ def missing_line(rec: Any, nonterminal: int) -> str:
     return f"missing data: {rec.missing_pairs} pair(s) ({'; '.join(parts)})"
 
 
+def stratum_line(s: Any) -> str:
+    """One stratum's pairs and raw counts (analysis.py's StratumCounts)."""
+    return (
+        f"{s.label}: {s.pairs} pairs; wrong of grades: diff {s.diff_wrong} of "
+        f"{s.diff_grades}, repo {s.repo_wrong} of {s.repo_grades}"
+    )
+
+
+def several_strata(primary: Any) -> bool:
+    """Whether the pairs formed more than one stratum, before any merging."""
+    whole = [s for s in primary.kept + primary.left_out if s is not primary.residual]
+    return len(whole) + len(primary.residual_models) > 1
+
+
+def left_out_line(s: Any, primary: Any) -> str:
+    """One stratum left out of `primary`, a StratifiedPrimary, and why."""
+    least = trial_analysis.STRATUM_MIN_PAIRS
+    why = []
+    if s.difference is None:
+        why.append("no grades in an arm")
+    if s is primary.residual and s.pairs < least:
+        why.append(f"under {least} pairs")
+    return f"{stratum_line(s)} ({', '.join(why)})"
+
+
+def render_strata(primary: Any) -> List[str]:
+    """How the stratified primary was formed: `primary` is analysis.py's
+    StratifiedPrimary."""
+    kept = ", ".join(f"{s.label} ({s.pairs} pairs)" for s in primary.kept)
+    lines = [
+        "wrong share: the primary, repo − diff within each stratum (reviewer "
+        "model / effort), averaged by pair count",
+        f"  strata in the estimate: {kept or 'none, so there is no estimate'}",
+    ]
+    if several_strata(primary):
+        lines.append(
+            "  the arm table's wrong shares are pooled over every stratum, so "
+            "this row need not equal their difference"
+        )
+    if primary.residual is None:
+        lines.append("  residual stratum: none")
+    else:
+        lines.append(
+            f"  residual stratum: {primary.residual.pairs} of {primary.pairs} "
+            f"pairs ({share(primary.residual_share)}), pooled over"
+        )
+        lines += [f"    {stratum_line(s)}" for s in primary.residual_models]
+    if primary.left_out:
+        lines.append("  left out of the estimate and the draws:")
+        lines += [f"    {left_out_line(s, primary)}" for s in primary.left_out]
+    else:
+        lines.append("  left out: none")
+    ci = primary.interval
+    lines.append(
+        f"  draws that dropped a stratum: {primary.dropped_draws} of {ci.draws}; "
+        f"undefined draws: {ci.undefined_draws}"
+    )
+    return lines
+
+
+def render_off_target(rec: Any) -> List[str]:
+    """The note that more than a fifth of the store pairs are known to have
+    run off the model the target was sized on, or nothing."""
+    an = trial_analysis
+    got = an.off_target(rec.reviewer, [p["pair_id"] for p in rec.all_pairs], rec.strata)
+    if got is None or not got.exceeds:
+        return []
+    family, effort = an.TARGET_SIZED_ON[rec.reviewer]
+    sized = f"{family} at any effort" if effort is None else f"{family} / {effort}"
+    line = (
+        f"off target: {got.off} of {got.pairs} store pairs ({share(got.share)}) did "
+        f"not run {sized}, which the pair target was sized on"
+    )
+    if got.unknown:
+        line += (
+            f"; {got.unknown} more are of unknown model or effort and are not "
+            "counted as off target"
+        )
+    return [line]
+
+
+UNKNOWN = "unknown"
+NOT_GRADED = "not graded"
+
+
+def by_name(counts: Dict[Any, int]) -> List[Tuple[Any, int]]:
+    """Counts in key order, None (unknown) last."""
+    return sorted(counts.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
+
+
+def unknown_why(rec: Any, pair_id: str, role: str) -> str:
+    """Why a pair's grading model is unknown: "not graded" for a pair without
+    one grading that has a synced manifest, else that manifest lacks it."""
+    return f"{role} not recorded" if pair_id in rec.manifested else NOT_GRADED
+
+
+def cell_line(cell: Any, label: str) -> List[str]:
+    """One estimated SecondaryCell, and the strata its estimate leaves out."""
+    est = cell.estimate
+    if est.point is None:
+        head = f"no estimate over its {cell.pairs} pairs"
+    else:
+        kept = len(est.kept)
+        head = (
+            f"{pp(est.point)} pp "
+            f"{interval(est.interval.lower, est.interval.upper, pp)}; estimate over "
+            f"{sum(s.pairs for s in est.kept)} of {cell.pairs} pairs, {kept} "
+            f"{'stratum' if kept == 1 else 'strata'}"
+        )
+        if any(s is est.residual for s in est.kept):
+            head += f"; residual share {share(est.residual_share)} of the cell"
+        if est.dropped_draws:
+            head += (
+                f"; draws that dropped a stratum: {est.dropped_draws} of "
+                f"{est.interval.draws}, undefined {est.interval.undefined_draws}"
+            )
+    return [f"    {label}: {head}"] + [
+        f"      left out: {left_out_line(s, est)}" for s in est.left_out
+    ]
+
+
+def render_secondary(rec: Any, pairs: List[Any], primary: Any) -> List[str]:
+    """The secondary cells over the analysed `pairs`, whose StratifiedPrimary
+    is `primary`, and the reviewer by grader counts (co-review-trial/
+    analysis.py, "Secondary cells"). Nothing here reaches the decision."""
+    an = trial_analysis
+    least = an.STRATUM_MIN_PAIRS
+    families = {pid: s[0] if s else None for pid, s in rec.strata.items()}
+    # (heading, {pair_id: key}, the manifest role an unknown is explained by)
+    dimensions: List[Tuple[str, Dict[str, Any], Optional[str]]] = [
+        ("model family", families, None),
+        ("effort within model family", rec.strata, None),
+        ("reconciler", rec.reconcilers, "reconciler"),
+        ("grader, the model asked for", rec.graders, "grader"),
+        ("matcher, the model asked for", rec.matchers, "matcher"),
+        ("plugin version", rec.plugin_versions, None),
+    ]
+    lines = [
+        "",
+        f"secondary ({rec.reviewer}): wrong share, repo − diff, estimated as the "
+        f"primary is within each cell of the {len(pairs)} analysed pairs",
+        "  descriptive only: unadjusted for the number of cells, and no input to "
+        "the decision",
+        "  a residual stratum pools its models, so its share of a cell still "
+        f"carries their mix; {NOT_GRADED}: no single grading with a synced manifest",
+    ]
+    for heading, key_of, role in dimensions:
+        lines.append(f"  by {heading} (analysed pairs):")
+        cells = an.secondary_cells(
+            pairs, key_of, rec.strata, an.BOOTSTRAP_DRAWS, an.BOOTSTRAP_SEED, primary
+        )
+        small = []
+        for cell in cells:
+            why: Dict[Any, int] = {}
+            if cell.key is None and role is not None:
+                for p in pairs:
+                    if key_of.get(p.pair_id) is None:
+                        reason = unknown_why(rec, p.pair_id, role)
+                        why[reason] = why.get(reason, 0) + 1
+            parts = ", ".join(f"{reason} {n}" for reason, n in by_name(why))
+            if cell.estimate is None:
+                small.append(
+                    f"{cell.label} {cell.pairs}" + (f" ({parts})" if parts else "")
+                )
+            else:
+                lines += cell_line(cell, cell.label + (f" ({parts})" if parts else ""))
+        if small:
+            lines.append(f"    under {least} pairs, counted only: {', '.join(small)}")
+        if not cells:
+            lines.append("    none")
+
+    combos: Dict[Tuple[str, str], int] = {}
+    for p in rec.all_pairs:
+        pid = p["pair_id"]
+        grader = rec.graders.get(pid)
+        if grader is None:
+            grader = f"{UNKNOWN} ({unknown_why(rec, pid, 'grader')})"
+        combo = (rec.model_ids.get(pid) or UNKNOWN, grader)
+        combos[combo] = combos.get(combo, 0) + 1
+    table = [["reviewer model_id", "grader asked for", "pairs"]]
+    for (model, grader), n in sorted(
+        combos.items(),
+        key=lambda kv: (
+            kv[0][0] == UNKNOWN,
+            kv[0][0],
+            kv[0][1].startswith(UNKNOWN),
+            kv[0][1],
+        ),
+    ):
+        table.append([model, grader, str(n)])
+    lines += [
+        "",
+        f"  reviewer model by grader, counts of the {len(rec.all_pairs)} store pairs:",
+    ]
+    return lines + ["    " + line for line in table_lines(table)]
+
+
 def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
     an = trial_analysis
     pairs = [an.pair_from_dict(p) for p in rec.analysed]
@@ -659,11 +918,12 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
         )
         return lines
 
-    report = an.reviewer_report(rec.reviewer, pairs)
+    report = an.reviewer_report(rec.reviewer, pairs, strata=rec.strata)
+    primary = report.stratified
     decision = report.decision
     if rec.missing_pairs:
         decision = an.decide(
-            report.bootstrap.primary,
+            primary.interval,
             report.bootstrap.useful_yield,
             report.point.failure_rate,
             True,
@@ -687,8 +947,8 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
     ci = report.failure_interval
     contrast = [
         ["repo − diff", "point", "95% interval"],
-        ["wrong share (pp)", pp(report.point.primary),
-         interval(boot.primary.lower, boot.primary.upper, pp)],
+        ["wrong share (pp)", pp(primary.point),
+         interval(primary.interval.lower, primary.interval.upper, pp)],
         ["high/assignment", signed(report.point.useful_yield),
          interval(boot.useful_yield.lower, boot.useful_yield.upper, signed)],
         ["failure rate (pp)", pp(report.point.failure_rate),
@@ -696,11 +956,14 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
         ["failure rate, Newcombe (pp)", pp(report.point.failure_rate),
          DASH if ci is None else interval(ci[0], ci[1], pp)],
     ]  # fmt: skip
-    lines += [""] + table_lines(contrast)
+    lines += [""] + table_lines(contrast) + render_strata(primary)
+    lines += render_off_target(rec)
     f = report.failures
     lines += [
         f"intervals: pair bootstrap, {boot.draws} draws, seed {boot.seed}, "
-        "nearest-rank percentiles",
+        "nearest-rank percentiles; the wrong share resamples pairs within "
+        "strata, the other bootstrap rows over all pairs; the Newcombe row is a "
+        "paired score interval",
         "",
         f"failures by pair: neither {f.neither}, diff only {f.diff_only}, "
         f"repo only {f.repo_only}, both {f.both}",
@@ -713,7 +976,7 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
         verdict += f" ({decision.classification})"
     lines += ["", f"decision: {verdict}"]
     lines += [f"  {reason}" for reason in decision.reasons]
-    return lines
+    return lines + render_secondary(rec, pairs, primary)
 
 
 def seconds(value: Optional[float]) -> str:
@@ -738,11 +1001,6 @@ def render_waits(reviewer: str, summary: Any) -> List[str]:
                 for r in tw.REASONS
                 if summary.not_analysed[r]
             )
-        )
-    if summary.not_analysed[tw.NO_READINESS]:
-        lines.append(
-            "  readiness is stamped only in each host's own ledger; the ledger "
-            "sync does not carry it"
         )
     if not summary.analysed:
         return lines
@@ -828,11 +1086,12 @@ def render_costs(
     pairs: List[Dict[str, Any]],
     run_rows: Dict[Any, Dict[str, Any]],
     grading_usage: List[Optional[Dict[str, Any]]],
+    efforts: List[Optional[str]],
 ) -> List[str]:
     """Elapsed time and tokens for one reviewer's enrolled pairs: `run_rows`
     are the ledger's run rows by (host, run_id), `grading_usage` each pair's
-    grading usage (co-review-trial/costs.py's docstring has the
-    definitions)."""
+    grading usage and `efforts` each pair's reviewer effort, None when unknown
+    (co-review-trial/costs.py's docstring has the definitions)."""
     tc, an = trial_costs, trial_analysis
     draws, seed = an.BOOTSTRAP_DRAWS, an.BOOTSTRAP_SEED
     el = tc.elapsed_summary(pairs, draws, seed)
@@ -879,6 +1138,29 @@ def render_costs(
         f"of {live.pairs} runs stamped; median {seconds(live.spread.median)} s, "
         f"p90 {seconds(live.spread.p90)} s; counted apart: {apart}"
     )
+    # One group is the pooled call over again, so its summaries are reused.
+    groups = tc.by_effort(pairs, efforts)
+    one = len(groups) == 1
+    table = [
+        ["effort", "pairs", "diff timed", "diff median", "diff p90", "repo timed",
+         "repo median", "repo p90", "both timed", "repo − diff median",
+         "95% interval"],
+    ]  # fmt: skip
+    for label_, e in [("pooled", el)] + [
+        (effort or UNKNOWN, el if one else tc.elapsed_summary(members, draws, seed))
+        for effort, members in groups
+    ]:
+        w, ci = e.within_pair, e.within_pair_interval
+        row = [label_, str(e.pairs)]
+        for arm in tc.ARMS:
+            a = e.arms[arm].elapsed
+            row += [str(a.n), seconds(a.median), seconds(a.p90)]
+        table.append(row + [
+            str(w.n), signed_seconds(w.median),
+            interval(ci.lower, ci.upper, signed_seconds),
+        ])  # fmt: skip
+    lines.append("  elapsed seconds by reviewer effort (store pairs):")
+    lines += ["    " + line for line in table_lines(table)]
     tk = tc.token_summary(pairs, draws, seed)
     lines += [
         "",
@@ -906,6 +1188,26 @@ def render_costs(
             f"{interval(p.interval.lower, p.interval.upper, signed_tokens)}; "
             f"reviewer total per pair {tokens(p.total)}"
         )
+    table = [
+        ["effort", "pairs", "diff input", "repo input", "input repo − diff",
+         "95% interval", "diff output", "repo output", "output repo − diff",
+         "95% interval"],
+    ]  # fmt: skip
+    for label_, t in [("pooled", tk)] + [
+        (effort or UNKNOWN, tk if one else tc.token_summary(members, draws, seed))
+        for effort, members in groups
+    ]:
+        row = [label_, str(t.pairs)]
+        for name in tc.CONTRAST_FIELDS:
+            p = t.paired[name]
+            row += [coverage(t.arms[arm].means[name]) for arm in tc.ARMS]
+            row += [
+                signed_tokens(p.difference),
+                interval(p.interval.lower, p.interval.upper, signed_tokens),
+            ]
+        table.append(row)
+    lines.append("  tokens by reviewer effort (store pairs), mean per assignment:")
+    lines += ["    " + line for line in table_lines(table)]
     lines += [
         "  zero: a verified pre-model failure; unknown: no usage recorded. A "
         "partial mean is over the assignments whose count is known.",
@@ -916,11 +1218,44 @@ def render_costs(
     return lines
 
 
+def render_drift(rec: Any) -> List[str]:
+    """Counts of the store pairs by model_id, by plugin version, and by
+    model_id within blocks of the safety look's size in enrollment order, so a
+    reader can see whether the mix moved over the cohort."""
+    ids = [p["pair_id"] for p in rec.all_pairs]
+    size = trial_analysis.SAFETY_LOOK_PAIRS
+
+    def tally(values: Dict[str, Optional[str]], of: List[str]) -> Dict[Any, int]:
+        counts: Dict[Any, int] = {}
+        for pid in of:
+            value = values.get(pid)
+            counts[value] = counts.get(value, 0) + 1
+        return counts
+
+    lines = ["", f"  drift, counts of the {len(ids)} store pairs:"]
+    models = by_name(tally(rec.model_ids, ids))
+    for head, counts in (
+        ("model_id", models),
+        ("plugin version", by_name(tally(rec.plugin_versions, ids))),
+    ):
+        table = [[head, "pairs"]] + [[k or UNKNOWN, str(n)] for k, n in counts]
+        lines += ["    " + line for line in table_lines(table)] + [""]
+    table = [["enrollment order"] + [k or UNKNOWN for k, _ in models]]
+    for start in range(0, len(ids), size):
+        block = ids[start : start + size]
+        counts_ = tally(rec.model_ids, block)
+        table.append(
+            [f"{start + 1}-{start + len(block)}"]
+            + [str(counts_.get(k, 0)) for k, _ in models]
+        )
+    return lines + ["    " + line for line in table_lines(table)]
+
+
 def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[str]:
     """Secondary outcomes and robustness checks over one reviewer's analysed
-    pairs: `rec` is its ReviewerRecords, `run_rows` the ledger's run rows by
-    (host, run_id) (co-review-trial/sensitivity.py's docstring has the
-    definitions)."""
+    pairs, with the drift counts over its store pairs: `rec` is its
+    ReviewerRecords, `run_rows` the ledger's run rows by (host, run_id)
+    (co-review-trial/sensitivity.py's docstring has the definitions)."""
     ts, an = trial_sensitivity, trial_analysis
     draws, seed = an.BOOTSTRAP_DRAWS, an.BOOTSTRAP_SEED
     pairs = [an.pair_from_dict(p) for p in rec.analysed]
@@ -988,6 +1323,24 @@ def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[st
         ])  # fmt: skip
     lines += ["    " + line for line in table_lines(table)]
 
+    # The protocol pins no CLI version, so pairs span the versions that
+    # passed verification; this is where a version effect would show.
+    rows = ts.repo_counts(pairs, rec.cli_versions)
+    lines += ["", f"  counts by {rec.reviewer} CLI version (from the store):"]
+    table = [
+        ["version", "pairs", "diff grades", "diff wrong", "diff high", "diff fail",
+         "repo grades", "repo wrong", "repo high", "repo fail"],
+    ]  # fmt: skip
+    for row in rows:
+        d, r = row.arms["diff"], row.arms["repo"]
+        table.append([
+            row.repo, str(row.pairs),
+            str(d.grades), str(d.wrong), str(d.high), str(d.failures),
+            str(r.grades), str(r.wrong), str(r.high), str(r.failures),
+        ])  # fmt: skip
+    lines += ["    " + line for line in table_lines(table)]
+    lines += render_drift(rec)
+
     weights = ts.repo_mix((p["pair_id"] for p in rec.all_pairs), repo_of)
     std = ts.standardized_primary(pairs, repo_of, weights, indices)
     ci = std.interval
@@ -1003,16 +1356,21 @@ def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[st
     ]
 
     first = ts.first_review_per_pr(pairs, pr_of, [p["pair_id"] for p in rec.all_pairs])
-    boot = an.bootstrap_intervals(first.pairs, draws, seed)
-    point = an.contrasts(first.pairs).primary
+    again = an.stratified_primary(first.pairs, rec.strata, draws, seed)
+    covered = sum(s.pairs for s in again.kept)
     lines += [
         "",
         f"  first review per PR: kept {first.kept} of {len(pairs)} analysed pairs; "
         f"dropped {first.dropped} repeat review(s); {first.unidentifiable} not "
         "identifiable by repo and PR, all kept",
-        f"    primary, repo − diff, wrong share: {pp(point)} pp "
-        f"{interval(boot.primary.lower, boot.primary.upper, pp)}",
+        f"    primary, repo − diff, wrong share: {pp(again.point)} pp "
+        f"{interval(again.interval.lower, again.interval.upper, pp)}",
     ]
+    if several_strata(again) or again.left_out:
+        lines.append(
+            f"    strata formed again over the kept pairs; {covered} of "
+            f"{again.pairs} are in a stratum the estimate uses"
+        )
     return lines
 
 
@@ -1020,17 +1378,44 @@ def _reasons(counts: Any) -> str:
     return ", ".join(f"{why} {n}" for why, n in sorted(counts.items())) or "none"
 
 
-def render_descriptive(rec: Any, manifests: Dict[Any, Any], local: Any) -> List[str]:
+def noise_sources(proto: Dict[str, Any], inputs: List[Any]) -> str:
+    """What live-versus-base disagreement measures over `inputs` (NoiseInputs),
+    for the grader-noise label: harness difference plus noise, and model
+    difference too when any base row's live reconciler is not the model that
+    graded it, or either is unknown. A row with no `reconciler_model` key
+    predates the field, and takes both models from the protocol."""
+    legacy = (proto.get("eligibility") or {}).get("reconciler_model")
+    pinned = (proto.get("models") or {}).get("grader")
+    for row in (row for item in inputs for row in item.base):
+        live, grader = legacy, pinned
+        if "reconciler_model" in row:
+            live = row["reconciler_model"]
+            models = row.get("grader_models")
+            one = isinstance(models, list) and len(models) == 1
+            grader = models[0] if one else None
+        if live is None or live != grader:
+            return "model difference plus harness difference plus noise"
+    return "harness difference plus noise"
+
+
+def render_descriptive(
+    rec: Any,
+    manifests: Dict[Any, Any],
+    local: Any,
+    proto: Dict[str, Any],
+) -> List[str]:
     """Grader noise and the overlap of high findings for one reviewer
-    (co-review-trial/descriptive.py's docstring has the definitions)."""
+    (co-review-trial/descriptive.py's docstring has the definitions).
+    `proto` is the cohort's protocol."""
     td = trial_descriptive
     inputs, missed = td.noise_inputs(rec, manifests, local)
     noise = td.grader_noise(inputs)
+    sources = noise_sources(proto, inputs)
     lines = [
         "",
         f"descriptive ({rec.reviewer}): grader noise and high-finding overlap; "
         "neither changes a grade",
-        "  grader noise (harness difference plus noise): live grade versus "
+        f"  grader noise ({sources}): live grade versus "
         "base-run grade of the same finding (sources and location)",
         f"    gradings: {noise.gradings} covered on this host; not covered: "
         f"{_reasons(missed)}; base packet not the live input: "
@@ -1102,26 +1487,42 @@ def render_safety(rec: Any, tv: str) -> Tuple[List[str], bool]:
     return lines, False
 
 
-def trial_main(args: argparse.Namespace) -> int:
-    protocol = args.protocol or TRIAL_PROTOCOLS[args.trial]
+def cohort_report(
+    args: argparse.Namespace,
+    protocol: Path,
+    reviewers: List[str],
+    enrolled: List[str],
+    default: bool,
+) -> Optional[Tuple[str, List[str], bool]]:
+    """(trial_version, report lines, whether its safety look refused) for one
+    cohort, or None for a cohort other than the default that has enrolled no
+    pair: it has not started, and leaving it out keeps the default's report
+    as it was. Such a cohort has no store until its protocol names a remote.
+    A cohort other than the default keeps its state under T/<trial_version>,
+    as co-review-trial.py's version_root does. `reviewers` are the ones
+    reported; whether such a cohort has started is read from every reviewer
+    it `enrolled`, so --reviewer never hides a cohort another has started."""
+    state_root = Path(trial_records.STATE_ROOT)
+    if not default:
+        proto = read_protocol(protocol)
+        tv = proto["trial_version"]
+        if not tv or "/" in tv or tv.startswith("."):
+            raise TrialInputError(f"{protocol}: no usable trial_version")
+        remote = (proto.get("reservation_store") or {}).get("remote")
+        if args.store_dir is None and not (isinstance(remote, str) and remote):
+            return None
+        state_root = state_root / tv
     try:
-        try:
-            proto_reviewers = json.loads(protocol.read_text(encoding="utf-8"))[
-                "reviewers"
-            ]
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise TrialInputError(f"{protocol}: {exc}")
-        if not isinstance(proto_reviewers, list) or not all(
-            isinstance(r, str) for r in proto_reviewers
-        ):
-            raise TrialInputError(f"{protocol}: reviewers must be a list of names")
-        if args.reviewer and args.reviewer not in proto_reviewers:
-            raise TrialInputError(f"{args.reviewer} is not enrolled in this trial")
-        reviewers = [args.reviewer] if args.reviewer else proto_reviewers
         trial_dir = args.trial_dir or trial_records.TRIAL_DIR
         proto, records, files, store_pairs, usage = load_trial(
-            protocol, trial_dir, args.store_dir, reviewers
+            protocol,
+            trial_dir,
+            args.store_dir,
+            reviewers if default else enrolled,
+            state_root,
         )
+        if not default and not any(store_pairs.values()):
+            return None
         ledgers = args.ledger or [str(DEFAULT_LEDGER), str(SHARED_LEDGERS)]
         where = ", ".join(str(Path(v).expanduser()) for v in ledgers)
         targets = (proto.get("allocation") or {}).get("target_pairs") or {}
@@ -1145,7 +1546,7 @@ def trial_main(args: argparse.Namespace) -> int:
                     rows_file,
                     expand(ledgers),
                     args.record_dir or td.RECORD_DIR,
-                    args.runs_dir or td.runs_root(),
+                    cohort_runs_dir(args, proto["trial_version"], default),
                     proto["trial_version"],
                 )
             except (OSError, UnicodeDecodeError) as exc:
@@ -1154,8 +1555,9 @@ def trial_main(args: argparse.Namespace) -> int:
                 files.manifests, proto["trial_version"]
             )
     except TrialInputError as exc:
-        print(f"co-review-stats --trial: {exc}", file=sys.stderr)
-        return 2
+        if default:
+            raise
+        raise TrialInputError(f"{protocol.name}: {exc}")
     tv = proto["trial_version"]
     out: List[str] = []
     refused = False
@@ -1184,10 +1586,12 @@ def trial_main(args: argparse.Namespace) -> int:
                     store_pairs.get(reviewer, []),
                     run_rows.rows,
                     [usage.get(g) if g else None for g in rec.gradings],
-                )
+                    [(rec.strata.get(p["pair_id"]) or (None, None))[1]
+                     for p in rec.all_pairs],
+                )  # fmt: skip
                 lines += render_sensitivity(rec, run_rows.rows)
                 if local is not None:
-                    lines += render_descriptive(rec, manifests, local)
+                    lines += render_descriptive(rec, manifests, local, proto)
         out.extend(lines)
     out += [
         "",
@@ -1204,7 +1608,82 @@ def trial_main(args: argparse.Namespace) -> int:
             f"rows file: {rows_file}, {local_skipped} line(s) skipped; the "
             "descriptive section reads this host's files only."
         )
-    print("\n".join(out))
+    return tv, out, refused
+
+
+def cohort_runs_dir(args: argparse.Namespace, tv: str, default: bool) -> Path:
+    """T/runs for the default cohort, T/<trial_version>/runs for another;
+    --runs-dir stands in for T/runs, and another cohort reads
+    <runs-dir>/<trial_version>."""
+    if default:
+        return args.runs_dir or trial_descriptive.runs_root()
+    if args.runs_dir is not None:
+        return args.runs_dir / tv
+    return Path(trial_records.STATE_ROOT) / tv / "runs"
+
+
+def trial_main(args: argparse.Namespace) -> int:
+    """Print each cohort's section. A cohort other than the default that cannot
+    be read (its store unreachable, say) never costs the default's report:
+    the sections that could be read print exactly as they would without it,
+    its error goes to stderr, and the exit is still 2. The default cohort's
+    own error prints nothing, as before."""
+    protocols = args.protocol or list(TRIAL_PROTOCOLS[args.trial])
+    sections: List[List[str]] = []
+    errors: List[str] = []
+    refused = False
+    try:
+        # Read every cohort's reviewers first; a cohort other than the default
+        # whose protocol cannot be read is left out with its error, as one
+        # whose store cannot be read is below.
+        cohorts: List[Tuple[int, Path, List[str]]] = []
+        for i, p in enumerate(protocols):
+            try:
+                cohorts.append((i, p, read_protocol(p)["reviewers"]))
+            except TrialInputError as exc:
+                if i == 0:
+                    raise
+                errors.append(str(exc))
+        if args.reviewer and all(args.reviewer not in r for _, _, r in cohorts):
+            if not errors:
+                raise TrialInputError(f"{args.reviewer} is not enrolled in this trial")
+            cohorts = []  # it may be enrolled in a cohort that could not be read
+        default_tv: Optional[str] = None
+        for i, protocol, enrolled in cohorts:
+            if args.reviewer and args.reviewer not in enrolled:
+                continue
+            reviewers = [args.reviewer] if args.reviewer else enrolled
+            try:
+                result = cohort_report(args, protocol, reviewers, enrolled, i == 0)
+            except TrialInputError as exc:
+                if i == 0:
+                    raise
+                errors.append(str(exc))
+                continue
+            if result is None:
+                continue
+            tv, lines, waiting = result
+            refused = refused or waiting
+            if i == 0:
+                default_tv = tv
+            else:
+                # A cohort is its own trial: its results say nothing about the
+                # default cohort's, and are never pooled with them.
+                lines = [
+                    f"cohort {tv}: analysed on its own, apart from "
+                    f"{default_tv or 'the default cohort'}; neither cohort's "
+                    "result says anything about the other.",
+                    "",
+                ] + lines
+            sections.append(lines)
+    except TrialInputError as exc:
+        print(f"co-review-stats --trial: {exc}", file=sys.stderr)
+        return 2
+    print("\n\n".join("\n".join(lines) for lines in sections))
+    for error in errors:
+        print(f"co-review-stats --trial: {error}", file=sys.stderr)
+    if errors:
+        return 2
     return 1 if refused else 0
 
 
@@ -1266,7 +1745,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     ap.add_argument("--trial-dir", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--store-dir", type=Path, help=argparse.SUPPRESS)
-    ap.add_argument("--protocol", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--protocol", type=Path, action="append", help=argparse.SUPPRESS)
     ap.add_argument("--rows-file", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--record-dir", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--runs-dir", type=Path, help=argparse.SUPPRESS)

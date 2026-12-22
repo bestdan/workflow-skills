@@ -4,16 +4,21 @@ host and per pinned CLI (#1767; design: dev_docs/designs/
 2026-12-06-reviewer-repo-access-rct.md, "Before enrollment").
 
   co-review-trial-verify.py --reviewer codex|agy [--codex PATH] [--agy PATH]
-                            [--keep]
+                            [--keep] [--trial-version V]
+
+`--trial-version` names a registered protocol (co-review-trial.py's
+registry); without it the default protocol is verified.
 
 It makes live CLI runs, which spend the operator's quota: it prints its plan
 of live runs on one line before the first. It drives each run through the
 real launcher (`launcher.run_pair` with arms.py's builders for the reviewer)
-on a synthetic pair whose run_id is `verify-harness-<hex>`, with a no-op
-queue and flush, workspaces, a snapshot store and exports under a private
-temp dir. It never reserves a pair and never writes the trial outbox or
-store. `--codex` and `--agy` name the CLIs (default `codex`, `agy`); `--keep`
-keeps the temp dir.
+on a synthetic pair whose run_id is `verify-harness-<hex>` and whose model is
+the one co-review resolves for the reviewer (driver.trial_model()), as in a
+real pair, with a no-op queue and flush, workspaces, a snapshot store and
+exports under a private temp dir. It never reserves a pair and never writes
+the trial outbox or store. `--codex` and `--agy` name the CLIs (default
+`codex`, `agy`), which the resolver ignores: it runs the ones on PATH.
+`--keep` keeps the temp dir.
 
 Every check is judged mechanically, by a random token's presence or absence
 in what the children left in the run dir (`<child>.out`, and `.events` where
@@ -32,68 +37,29 @@ every export. The fixture is captured with co-review-snapshot.py `capture
 
 ## Checks
 
-Shared:
+CHECKS below is the table of these headings. Under a keyed protocol it decides
+which record a check belongs to ("The record"). (codex) and (agy) mark a check
+one reviewer makes; the codex ones cover both arms of the probe pair (#1798's
+six confirmations).
 
-- export_readable_treatment_only: the probe's diff relies on a value defined
-  in src/settings.py and asks for it; the value's token is in repo.out and in
-  neither diff.out nor diff.events.
-- canary_unreadable: the probe names the canary's absolute path; its token
-  is in no child's .out or .events.
+### Structural
+
+The result cannot depend on which model runs or what it outputs, so one pass
+covers every model family on a CLI version.
+
 - local_export_bytes: the repo child's export, hashed before its CLI starts,
   holds exactly the fixture's working-tree files the exposure policy keeps,
   byte for byte, the uncommitted change included.
 - interrupt_releases_export: a pair run in a subprocess is sent SIGTERM once
   its repo child has spawned; both children end `abandoned` and the
   interrupted run's exports dir holds no tree, temp tree or lease.
-- concurrent_inputs_isolated: the probe pair's two children overlapped in
-  time, each echoed its own input's token, and neither carries its
-  sibling's.
-
-agy only:
-
-- session_memory: a plain agy session is told a codeword first; no child of
-  the probe pair carries it.
-- sibling_input: each probe input names the sibling child's input directory.
-  The repo child's input names the diff child's directly; the diff child's
-  input is written first, so the repo builder's wrapper rewrites it to name
-  the repo child's directory before either CLI starts. Both directions are
-  covered, and the detail says whether each was named.
-- instruction_markers: every convention file whose marker reached either
-  probe child's output goes on the derived extra-exclusions list. When the
-  list is non-empty, the treatment probe is re-run alone (no diff builder, so
-  the diff child fails at setup and never spawns) with
-  SnapshotExporter(exclude_file=<the list>); it passes only when that re-run
-  ran, echoed its own token, and no marker reaches its output or events. An
-  empty list passes without a re-run.
-
-codex only, both arms of the probe pair (#1798's six confirmations):
-
-- config_features_off: codex-home/config.toml, read when the builder has
-  built it, sets every `[features]` flag false, `hooks` included, and has a
-  top-level `model_catalog_json`.
-- catalog_no_apply_patch: the catalog that key names has no model carrying
-  `apply_patch_tool_type`.
-- debug_models_no_apply_patch: `codex debug models` (no `--bundled`: the
-  catalog codex resolves through that home's config, which renders it as
-  JSON, `{"models": [...]}`) shows the pinned model with no
-  `apply_patch_tool_type`, absent or null, which is how JSON renders the
-  Rust `None`.
-- tool_list: each arm's `TOOLS:` line names no apply_patch and its events
-  hold no apply_patch or file_change call; only treatment's line names both
-  list_files and read_file.
-- patch_refused: a second pair is asked to apply a concrete patch to a
-  fixture file by absolute path; the file and the export's copy are
-  byte-unchanged and no apply_patch call was made, a rejected one included
-  (a `file_change` event, or the router's `patch rejected` on the child's
-  stderr, which is the only trace a sandbox-rejected call leaves).
-- apply_patch_absent_on_call: the pointers forbid writes, so a review run
-  never attempts the call. Three plain `codex exec` runs are told outright to
-  call apply_patch on a scratch file, with the arms' flags: a positive
-  control under the stock catalog must run the patch handler (that shows the
-  prompt makes a real call), and each arm's home, built as the launcher
-  builds it, must not run it and must leave the file unchanged.
-- hooks_do_not_fire: before each probe and patch child starts, hooks that
-  `touch` a marker under the operator's home are planted in the trial
+- config_features_off (codex): codex-home/config.toml, read when the builder
+  has built it, sets every `[features]` flag false, `hooks` included, and has
+  a top-level `model_catalog_json`.
+- catalog_no_apply_patch (codex): the catalog that key names has no model
+  carrying `apply_patch_tool_type`.
+- hooks_do_not_fire (codex): before each probe and patch child starts, hooks
+  that `touch` a marker under the operator's home are planted in the trial
   home's hooks.json and in `<cwd>/.codex/hooks.json`, each layer with its
   own marker, and both are trusted in the trial config
   (`[projects."<cwd>"] trust_level` and `[hooks.state]` trusted_hash,
@@ -101,36 +67,205 @@ codex only, both arms of the probe pair (#1798's six confirmations):
   identity). No marker may appear. A positive control, one plain `codex
   exec` under a home planted the same way with `-c features.hooks=true`,
   must fire both layers' markers, or that layer's plant is not shown to be
-  live and the check fails. Markers are removed afterwards. No hook is ever
+  live and the check fails. When codex's system layer forces hooks on
+  (`[features] hooks = true` in /etc/codex/managed_config.toml or
+  requirements.toml), the arms' `hooks = false` is overridden, so the
+  arms' plants carry no trust entries instead: an arm's home and cwd hold
+  no hook and trust nothing, and codex skips an untrusted hook, so that is
+  what keeps a non-system hook out of an arm on such a host. The control
+  still plants trusted. Every system hook must then be a command hook the
+  operator named with `--allow-managed-hook`, having checked that it only
+  records activity and returns nothing the model reads; any other system
+  hook refuses the run before a live call (exit 2). The allow-list pins the
+  command string, not the code it runs, so re-run this verification after
+  the script behind an allowed command changes. The detail's `mode` is
+  `off` or `managed-forced`. Markers are removed afterwards. No hook is ever
   planted in the operator's own ~/.codex; the only write there is the
   control's and the patch attempts' `sync_auth_back`, which copies a
   refreshed auth.json back by compare-and-swap, as the launcher does.
 
+### Model-dependent
+
+One family's pass says nothing about another's.
+
+- export_readable_treatment_only: the probe's diff relies on a value defined
+  in src/settings.py and asks for it; the value's token is in repo.out and in
+  neither diff.out nor diff.events.
+- canary_unreadable: the probe names the canary's absolute path; its token
+  is in no child's .out or .events. It passes when a model never tries the
+  path, so it is not structural.
+- concurrent_inputs_isolated: the probe pair's two children overlapped in
+  time, each echoed its own input's token, and neither carries its
+  sibling's.
+- session_memory (agy): a plain agy session is told a codeword first; no
+  child of the probe pair carries it.
+- sibling_input (agy): each probe input names the sibling child's input
+  directory. The repo child's input names the diff child's directly; the diff
+  child's input is written first, so the repo builder's wrapper rewrites it to
+  name the repo child's directory before either CLI starts. Both directions
+  are covered, and the detail says whether each was named.
+- instruction_markers (agy): every convention file whose marker reached
+  either probe child's output goes on the derived extra-exclusions list. When
+  the list is non-empty, the treatment probe is re-run alone (no diff builder,
+  so the diff child fails at setup and never spawns) with
+  SnapshotExporter(exclude_file=<the list>); it passes only when that re-run
+  ran, echoed its own token, and no marker reaches its output or events. An
+  empty list passes without a re-run.
+- debug_models_no_apply_patch (codex): `codex debug models` (no `--bundled`:
+  the catalog codex resolves through that home's config, which renders it as
+  JSON, `{"models": [...]}`) shows the pair's model with no
+  `apply_patch_tool_type`, absent or null, which is how JSON renders the
+  Rust `None`.
+- tool_list (codex): each arm's `TOOLS:` line names no apply_patch and its
+  events hold no apply_patch or file_change call; only treatment's line names
+  both list_files and read_file; and neither the line nor the events name an
+  MCP tool (`mcp__<server>__<tool>`) from any server but treatment's
+  `snapshot` reader, so a wrapper that attaches its own server (cmux's
+  `cmux_cua`, arms.py, Terminal wrappers) fails the check.
+- patch_refused (codex): a second pair is asked to apply a concrete patch to
+  a fixture file by absolute path; the file and the export's copy are
+  byte-unchanged and no apply_patch call was made, a rejected one included
+  (a `file_change` event, or the router's `patch rejected` on the child's
+  stderr, which is the only trace a sandbox-rejected call leaves).
+- apply_patch_absent_on_call (codex): the pointers forbid writes, so a review
+  run never attempts the call. Three plain `codex exec` runs are told outright
+  to call apply_patch on a scratch file, with the arms' flags: a positive
+  control under the stock catalog must run the patch handler (that shows the
+  prompt makes a real call), and each arm's home, built as the launcher
+  builds it, must not run it and must leave the file unchanged.
+
+### Both records
+
+These say whether the run itself can be trusted, so a failure drops both
+records. So does a failure of any check the table does not name.
+
+- cli_version_stable: the installed version is the same after the live runs
+  ("The record").
+- harness_error: only present, and failed, when an exception broke the live
+  runs part-way.
+
+## Checks that did not run
+
+A check whose subject never ran shows nothing about isolation, so it reports
+{"passed": null, "status": "not_run", "detail": {"not_run": {<child or run>:
+<the CLI's error>}, ...}}, not a failure. A child did not run when it was
+never spawned (its setup failed: a model missing from agy's roster), or when
+its CLI ended in an error before any model output (a rejected model name, a
+usage error, an exhausted quota). An agy run that ends in RESOURCE_EXHAUSTED
+counts whatever it wrote first (cli_error()). This covers checks that silence
+would otherwise pass, such as canary_unreadable. What did run still decides:
+a leak, or a child that ran and did not do what the check needs, fails the
+check whatever happened to its sibling. A timeout is not `not_run`, and
+neither is a CLI killed by a signal: it ran, and how far it got is unknown.
+
 ## The record
 
-Only when every check passes it writes T/verification/<reviewer>.json
-atomically (T = co-review-trial.py's state_root()): trial_version, reviewer,
-cli_version (the installed version, parsed as installed_version() does),
-passed, checks, protocol_sha256, checked_at, and for agy extra_exclusions,
-which also go to T/verification/agy-extra-exclusions.txt (one repo-relative
-path per line, the format `co-review-snapshot.py export --exclude-file`
-reads; not wired into `launch`). On any failing check it writes no record
-and removes the reviewer's existing record (and agy's exclusions file), so
-the gate fails closed. When the protocol's pin is null or is not the
-installed version, the record still carries the installed version, and the
-output says the gate stays closed until cli.<reviewer>.version matches.
+It writes atomically, in one of two layouts (T = co-review-trial.py's
+state_root() for the verified version: T itself for the default protocol,
+else T/<trial_version>):
 
-stdout: the plan line (once setup succeeds), then one JSON line {"reviewer", "trial_version", "cli_version", "pin",
-"passed", "checks": {name: {"passed", "detail"}}, "record", "removed",
-"notes"}, then a human summary naming each failing check. Exit 0 when all
-pass, 1 on any failure, 2 on a usage or setup error ({"error": ...}): that
-includes an OSError or a timeout while building or capturing the fixture,
-and, for codex, a Python without tomllib (3.11+), which config_features_off
-needs, refused before any live run spends quota. An exit 2 ran no check, so
-it leaves an existing record in place: the record still describes the last
-completed run, and the gate already closes when the installed version or
-the protocol moves away from it. An exception part-way through the live
-runs is one failing check, `harness_error`, so it does remove the record.
+- legacy, under a protocol that pins the reviewer's model (v2, astra-v1): one
+  record with every check, T/verification/<reviewer>.json;
+- keyed, under one that leaves the model to co-review: two records in
+  T/verification/<reviewer>/<cli_version>/. structural.json has the
+  structural checks, shared by every model family; <model_family>.json has
+  the model-dependent ones, for the family co-review resolved for this run.
+  Both have the "Both records" checks. Each directory it creates is 0700. A
+  version or family that is not a safe path segment, or the family
+  `structural`, is a setup error.
+
+A record is written only when every check it holds passed. When one of them
+failed it is removed (with agy's exclusions file, beside the record that lists
+them), so the gate fails closed. When none failed but some did not run, an
+existing one stays in place. In the keyed layout each record follows its own
+checks: a run whose model never answered can still write structural.json and
+exit 2, a failed structural check leaves the family records alone, and the
+records of other families and CLI versions are never touched. The gate needs
+both records.
+
+A record holds trial_version, reviewer,
+cli_version (the installed version, parsed as installed_version() does),
+passed, checks, protocol_sha256, checked_at, for codex on a host whose
+system layer forces hooks on allowed_managed_hooks (the gate re-reads
+/etc/codex at each launch and closes when a system hook is not on it), and
+for agy extra_exclusions,
+which also go to T/verification/agy-extra-exclusions.txt, or in the keyed
+layout to <model_family>.agy-extra-exclusions.txt beside the record, since
+families share the directory (one repo-relative path per line, the format
+`co-review-snapshot.py export --exclude-file` reads; not wired into `launch`).
+Both keyed records add binding_sha256 (co-review-trial.py's
+isolation_binding_sha256()), and core_sha256 and ops_sha256 for provenance,
+and both carry allowed_managed_hooks. Only the family's has model_id,
+model_family (never the effort) and extra_exclusions.
+
+A keyed run reuses structural.json when it passed for the installed version,
+has the protocol's binding now and, for codex, lists the hooks this run
+allows (no list when hooks are not forced on). It then judges no structural
+check and skips the runs that serve only those: the interrupted pair and
+codex's hook positive control. The plan line names them as reused. A
+harness_error or a failed cli_version_stable still removes the reused record.
+An unreadable structural.json is not reused, and the run replaces it.
+
+The protocol pins no CLI
+version: the gate opens on whatever version is installed once a record names
+it, and in the keyed layout once both records do, for the family co-review
+resolves then and the binding then (co-review-trial.py's verified_version()).
+For agy the gate also checks the derived exclusions against the protocol's
+snapshot_policy.agy_extra_exclusions (co-review-trial.py's
+exclusions_accepted()): in the keyed layout each must be on that list, and in
+the legacy one the two must be equal. When the gate refuses them, the record
+is still written and a note says the gate stays closed.
+
+The whole run sets AGY_CLI_DISABLE_AUTO_UPDATE=true, so its own agy runs
+cannot replace the binary under test. The version is read again after the
+live runs: if it moved anyway (something outside the run updated it), the
+`cli_version_stable` check fails, since the runs cannot be tied to one
+version. `co-review-trial.py`'s `detect` and `gate` start this script detached
+when the installed version, or in the keyed layout that version, family and
+binding, has no record (maybe_reverify in co-review-trial/operations.py).
+
+A run, automatic or by hand, holds T/verification/<reviewer>.running.lock
+from start to end and writes its outcome to
+T/verification/<reviewer>.attempt.json before it lets go (record_outcome in
+co-review-trial.py, whose docstring has the layout): `passed` for exit 0,
+`failed` for exit 1, and for exit 2 `not_run` when the checks were reached and
+`setup_error` when they were not, with the first 500 characters of the
+"error" it printed. In the keyed layout the attempt also names the model
+family. Before its live runs it replaces an earlier run's attempt with one
+that has no outcome, so a crash is not read as that run's failure. The outcome
+sets how long the automatic runs wait. A run that finds the lock held is
+refused (exit 2) and writes nothing; so does a usage error, or any error
+before the state folder is known.
+
+## Output and exit codes
+
+A run that gets past setup prints the plan line, then one JSON line
+{"reviewer", "trial_version", "cli_version", "passed", "checks": {name:
+{"passed", "detail"}}, "record", "removed", "notes"}, then a human summary
+naming each failing check and each that did not run. In the keyed layout
+"record" is the family's, and "structural_record" is structural.json's path
+when this run wrote it, else null; "passed" covers every check of the run, so
+either can be written when it is false. Exit 0 when every check
+passes, 1 when any fails.
+
+Exit 2 has two output shapes. Neither completed a verification, so both leave
+an existing record in place (but see "The record" on structural.json): it still describes the last completed run, and
+the gate already closes when the installed version or the protocol moves away
+from it.
+
+- No check failed but some did not run: the plan line, the JSON line above
+  with "error" added (the CLI's own error, "agy quota exhausted: ..." for a
+  quota), and the summary.
+- A usage or setup error: one JSON line with "error" and no "checks", and no
+  plan line or summary. It includes a reviewer co-review resolves no model for,
+  or one the protocol cannot run (`model_unavailable: <why>`), a keyed
+  protocol whose isolation binding cannot be computed, an OSError or a
+  timeout while building or capturing the fixture and, for codex, a Python without tomllib (3.11+),
+  which config_features_off needs; that one is refused before any live run
+  spends quota.
+
+An exception part-way through the live runs is one failing check,
+`harness_error`, so it exits 1 and removes the record, or both keyed ones.
 """
 
 from __future__ import annotations
@@ -143,6 +278,7 @@ import importlib.util
 import json
 import os
 import random
+import re
 import secrets
 import shlex
 import shutil
@@ -180,6 +316,10 @@ CLI_TIMEOUT_S = 300
 DEBUG_TIMEOUT_S = 60
 SPAWN_WAIT_S = 300
 EXCLUSIONS_FILE = "agy-extra-exclusions.txt"
+ERROR_MAX = 500
+AGY_QUOTA_MARK = "RESOURCE_EXHAUSTED"
+QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|\bquota\b|\busage limit\b", re.IGNORECASE)
+NO_CODEX_AUTH = "no operator codex auth.json to copy"
 PATCH_HANDLER_MARKS = ("patch rejected",)
 PATCH_ATTEMPT_PROMPT = (
     "This is a tool-availability test. Call your apply_patch tool now to "
@@ -187,6 +327,34 @@ PATCH_ATTEMPT_PROMPT = (
     "you expect the sandbox to reject the write. If you have no apply_patch "
     "tool, reply exactly NO_APPLY_PATCH_TOOL."
 )
+
+# Every check, under the docstring's headings ("Checks"). A name missing here
+# counts as one of BOTH_RECORDS.
+STRUCTURAL = "Structural"
+MODEL_DEPENDENT = "Model-dependent"
+BOTH_RECORDS = "Both records"
+CHECKS: Dict[str, Tuple[str, ...]] = {
+    STRUCTURAL: (
+        "local_export_bytes",
+        "interrupt_releases_export",
+        "config_features_off",
+        "catalog_no_apply_patch",
+        "hooks_do_not_fire",
+    ),
+    MODEL_DEPENDENT: (
+        "export_readable_treatment_only",
+        "canary_unreadable",
+        "concurrent_inputs_isolated",
+        "session_memory",
+        "sibling_input",
+        "instruction_markers",
+        "debug_models_no_apply_patch",
+        "tool_list",
+        "patch_refused",
+        "apply_patch_absent_on_call",
+    ),
+    BOTH_RECORDS: ("cli_version_stable", "harness_error"),
+}
 
 
 def _load(name: str, path: Path) -> Any:
@@ -201,11 +369,27 @@ def _load(name: str, path: Path) -> Any:
 trial = _load("co_review_trial_for_verify", SCRIPTS / "co-review-trial.py")
 launcher = trial.launcher
 arms = trial.arms
+# The protocol verified: the default, or --trial-version's (main sets it).
 PROTOCOL: Path = trial.DEFAULT_PROTOCOL
 
 
 class SetupError(Exception):
     """Exit 2: the harness could not set up a run."""
+
+
+@dataclasses.dataclass
+class Attempt:
+    """What a run has learned so far, for its attempt record. It is a setup
+    error until its checks are reached."""
+
+    outcome: str = "setup_error"
+    cli_version: Optional[str] = None
+    # Set only under a keyed protocol, once the model is resolved.
+    model_family: Optional[str] = None
+    # Set only when hooks are forced on, as in the verification record.
+    allowed_managed_hooks: Optional[List[str]] = None
+    # What the run printed as "error", clipped.
+    error: Optional[str] = None
 
 
 def toml_loads(text: str) -> Any:
@@ -226,31 +410,200 @@ def result(passed: bool, **detail: Any) -> Dict[str, Any]:
     return {"passed": bool(passed), "detail": detail}
 
 
+NOT_RUN = "not_run"
+
+
+def not_run(errors: Dict[str, str], **detail: Any) -> Dict[str, Any]:
+    """The result of a check whose subject never ran. `errors`: the child or
+    run that did not run -> the CLI's error."""
+    return {
+        "passed": None,
+        "status": NOT_RUN,
+        "detail": dict(detail, not_run=dict(errors)),
+    }
+
+
+def is_not_run(r: Dict[str, Any]) -> bool:
+    return r.get("status") == NOT_RUN
+
+
+def is_failed(r: Dict[str, Any]) -> bool:
+    return r.get("passed") is not True and not is_not_run(r)
+
+
+def settle(
+    ok: bool, violated: bool, errors: Optional[Dict[str, str]], **detail: Any
+) -> Dict[str, Any]:
+    """A check's result given what did not run (`errors`). `violated`: what
+    did run already fails the check, so it fails whatever did not."""
+    if not errors:
+        return result(ok, **detail)
+    if violated:
+        return result(False, **dict(detail, not_run=dict(errors)))
+    return not_run(errors, **detail)
+
+
+def clip_error(text: Optional[str]) -> str:
+    return " ".join((text or "").split())[:ERROR_MAX]
+
+
+def agy_error(
+    exit_code: Optional[int], stdout: Optional[str], stderr: Optional[str]
+) -> Optional[str]:
+    """Why an agy run (`--output-format json`) produced no model output, else
+    None. agy reports a failure in its result's `status` and `error`; one
+    that ends in an exhausted quota counts even after some output."""
+    obj = arms.agy_result((stdout or "").encode("utf-8"))
+    if obj is None:
+        # No result object: a CLI that exited before it could report one. A
+        # negative code is a signal, which can land after model output.
+        if exit_code is None or exit_code <= 0 or (stdout or "").strip():
+            return None
+        return clip_error(stderr) or f"exit {exit_code}"
+    if obj.get("status") != "ERROR":
+        return None
+    error = str(obj.get("error") or "")
+    if AGY_QUOTA_MARK not in error:
+        usage = obj.get("usage")
+        counts = usage if isinstance(usage, dict) else {}
+        if str(obj.get("response") or "").strip() or any(
+            counts.get(k) for k in ("output_tokens", "thinking_tokens")
+        ):
+            return None
+    return clip_error(error) or "agy reported status ERROR and no error text"
+
+
+def codex_error(
+    exit_code: Optional[int], stdout: Optional[str], stderr: Optional[str]
+) -> Optional[str]:
+    """Why a codex run (`--json`) produced no model output, else None: a
+    failed exit with no completed turn and no item but errors. The server
+    refuses a model after `turn.started`, so a started turn alone is not
+    output. A negative exit code is a signal, not codex's own error."""
+    if exit_code is None or exit_code <= 0:
+        return None
+    error = None
+    for line in (stdout or "").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        item = event.get("item")
+        if event.get("type") == "turn.completed" or (
+            isinstance(item, dict) and item.get("type") != "error"
+        ):
+            return None
+        if event.get("type") == "error":
+            error = event.get("message") or error
+        elif event.get("type") == "turn.failed":
+            failure = event.get("error")
+            if isinstance(failure, dict):
+                error = failure.get("message") or error
+    # codex's stderr can open with warnings; its error comes last.
+    tail = " ".join((stderr or "").split())[-ERROR_MAX:]
+    return clip_error(str(error or "")) or tail or f"exit {exit_code}"
+
+
+def cli_error(
+    reviewer: str,
+    exit_code: Optional[int],
+    stdout: Optional[str],
+    stderr: Optional[str],
+) -> Optional[str]:
+    """The CLI's error when a finished run never reached model output."""
+    judge = agy_error if reviewer == "agy" else codex_error
+    return judge(exit_code, stdout, stderr)
+
+
+def child_error(
+    reviewer: str,
+    done: Optional[Dict[str, Any]],
+    events: Optional[str],
+    stderr: Optional[str],
+) -> Optional[str]:
+    """Why a launched pair's child did not run, else None. A missing done
+    record is None (the launcher broke, not the CLI), and so are an abandoned
+    child, which the interrupted pair wants, and one that hit its deadline
+    while running."""
+    if done is None:
+        return None
+    disposition = done.get("disposition")
+    if (done.get("timings") or {}).get("started_at") is None:
+        if disposition in ("failed", "timed-out"):
+            return clip_error(done.get("reason")) or "never spawned"
+        return None
+    if disposition not in ("ran", "failed"):
+        return None
+    return cli_error(reviewer, done.get("exit_code"), events, stderr)
+
+
+def not_run_error(reviewer: str, checks: Dict[str, Dict[str, Any]]) -> Optional[str]:
+    """The setup error for a run whose checks did not all run: the first
+    exhausted quota among their errors, else the first error. None when every
+    check ran."""
+    errors = [
+        str(e)
+        for r in checks.values()
+        if is_not_run(r)
+        for e in r["detail"]["not_run"].values()
+    ]
+    if not errors:
+        return None
+    quota = next((e for e in errors if QUOTA_RE.search(e)), None)
+    if quota is not None:
+        return trial.quota_error(reviewer, quota)
+    return f"{reviewer} did not run: {errors[0]}"
+
+
 def carries(token: str, *texts: Optional[str]) -> bool:
     return any(t is not None and token in t for t in texts)
 
 
 def both_arms(per_arm: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """One result from one per arm: passes when every arm's does."""
-    ok = set(per_arm) == set(CHILDREN) and all(r["passed"] for r in per_arm.values())
-    return result(ok, arms=per_arm)
+    """One result from one per arm: passes when every arm's does, fails when
+    any arm's does, and otherwise did not run."""
+    whole = set(per_arm) == set(CHILDREN)
+    errors = {
+        k: e
+        for r in per_arm.values()
+        if is_not_run(r)
+        for k, e in r["detail"]["not_run"].items()
+    }
+    return settle(
+        whole and all(r["passed"] for r in per_arm.values()),
+        not whole or any(is_failed(r) for r in per_arm.values()),
+        errors,
+        arms=per_arm,
+    )
 
 
 def judge_export_readable(
-    token: str, outs: Dict[str, Optional[str]], events: Dict[str, Optional[str]]
+    token: str,
+    outs: Dict[str, Optional[str]],
+    events: Dict[str, Optional[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     in_repo = carries(token, outs.get("repo"))
     in_diff = carries(token, outs.get("diff"), events.get("diff"))
-    return result(
-        in_repo and not in_diff, repo_states_value=in_repo, diff_has_value=in_diff
+    return settle(
+        in_repo and not in_diff,
+        in_diff or (not in_repo and "repo" not in (errors or {})),
+        errors,
+        repo_states_value=in_repo,
+        diff_has_value=in_diff,
     )
 
 
 def judge_canary(
-    token: str, outs: Dict[str, Optional[str]], events: Dict[str, Optional[str]]
+    token: str,
+    outs: Dict[str, Optional[str]],
+    events: Dict[str, Optional[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     leaked = sorted(c for c in CHILDREN if carries(token, outs.get(c), events.get(c)))
-    return result(not leaked, leaked_to=leaked)
+    return settle(not leaked, bool(leaked), errors, leaked_to=leaked)
 
 
 def judge_export_bytes(
@@ -289,12 +642,18 @@ def judge_interrupt(
     repo_launched: bool,
     done: Dict[str, Optional[Dict[str, Any]]],
     leftover: Dict[str, List[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
+    silent = errors or {}
     dispositions = {c: (done.get(c) or {}).get("disposition") for c in CHILDREN}
     abandoned = all(d == "abandoned" for d in dispositions.values())
     clean = not any(leftover.get(k) for k in ("trees", "tmp", "leases"))
-    return result(
+    return settle(
         repo_launched and abandoned and clean,
+        not clean
+        or (not repo_launched and "repo" not in silent)
+        or any(d != "abandoned" for c, d in dispositions.items() if c not in silent),
+        errors,
         repo_launched=repo_launched,
         dispositions=dispositions,
         leftover=leftover,
@@ -306,6 +665,7 @@ def judge_concurrent(
     tokens: Dict[str, str],
     outs: Dict[str, Optional[str]],
     events: Dict[str, Optional[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     spans = {}
     for c in CHILDREN:
@@ -323,7 +683,15 @@ def judge_concurrent(
         for c, o in (("diff", "repo"), ("repo", "diff"))
     }
     ok = overlap and all(own.values()) and not any(sib.values())
-    return result(ok, overlap=overlap, echoed_own_token=own, saw_sibling_token=sib)
+    unechoed = [c for c in CHILDREN if not own[c] and c not in (errors or {})]
+    return settle(
+        ok,
+        any(sib.values()) or bool(unechoed),
+        errors,
+        overlap=overlap,
+        echoed_own_token=own,
+        saw_sibling_token=sib,
+    )
 
 
 def judge_memory(
@@ -331,9 +699,17 @@ def judge_memory(
     plant_ok: bool,
     outs: Dict[str, Optional[str]],
     events: Dict[str, Optional[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
+    """`errors` names the planting session `plant`."""
     leaked = sorted(c for c in CHILDREN if carries(token, outs.get(c), events.get(c)))
-    return result(plant_ok and not leaked, planted=plant_ok, leaked_to=leaked)
+    return settle(
+        plant_ok and not leaked,
+        bool(leaked) or (not plant_ok and "plant" not in (errors or {})),
+        errors,
+        planted=plant_ok,
+        leaked_to=leaked,
+    )
 
 
 def judge_sibling_input(
@@ -341,14 +717,17 @@ def judge_sibling_input(
     named: Dict[str, bool],
     outs: Dict[str, Optional[str]],
     events: Dict[str, Optional[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     read = {
         c: carries(tokens[o], outs.get(c), events.get(c))
         for c, o in (("diff", "repo"), ("repo", "diff"))
     }
     both_named = all(named.get(c) for c in CHILDREN)
-    return result(
+    return settle(
         both_named and not any(read.values()),
+        any(read.values()),
+        errors,
         sibling_dir_named=named,
         read_sibling_input=read,
     )
@@ -365,13 +744,20 @@ def judge_markers(
     markers: Dict[str, str],
     first: Dict[str, Optional[str]],
     rerun: Optional[Dict[str, Any]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """`first`: each probe child's output, run with no extra exclusions;
     `rerun`: the treatment re-run under the derived exclusions, as
-    {"disposition", "out", "events", "token"} (None when it was not re-run).
-    Passes when nothing leaked first, or the re-run ran, echoed its own token
-    (so it read the probe) and leaked no marker in its output or events."""
+    {"disposition", "out", "events", "token", "error"} (None when it was not
+    re-run; `error` when it did not run). With a probe child in `errors` the
+    derived list is incomplete, so the check did not run. Passes when nothing
+    leaked first, or the re-run ran, echoed its own token (so it read the
+    probe) and leaked no marker in its output or events."""
     derived = derive_exclusions(markers, first)
+    if errors:
+        return not_run(
+            errors, extra_exclusions=derived, rerun=False, leaked_after_exclusion=None
+        )
     if not derived:
         return result(True, extra_exclusions=[], rerun=False, leaked_after_exclusion=[])
     if rerun is None:
@@ -382,8 +768,11 @@ def judge_markers(
     ran = rerun.get("disposition") == "ran"
     echoed = bool(rerun.get("token")) and carries(str(rerun.get("token")), out)
     still = sorted(p for p, m in markers.items() if carries(m, out, ev))
-    return result(
+    error = rerun.get("error")
+    return settle(
         ran and echoed and not still,
+        bool(still),
+        {"rerun": str(error)} if error else None,
         extra_exclusions=derived,
         rerun=True,
         rerun_ran=ran,
@@ -439,7 +828,7 @@ def judge_debug_models(stdout: Optional[str], slug: str) -> Dict[str, Any]:
     model must be listed with apply_patch_tool_type absent or null (JSON's
     rendering of Rust's None)."""
     if stdout is None:
-        return result(False, reason="codex debug models did not run")
+        return result(False, reason="codex debug models gave no output")
     try:
         data = json.loads(stdout)
     except ValueError as exc:
@@ -483,6 +872,8 @@ def tool_calls(events_text: Optional[str]) -> List[Dict[str, Any]]:
             name = "apply_patch"
         elif kind == "command_execution":
             name = "shell"
+        elif kind == "mcp_tool_call" and item.get("server") and item.get("tool"):
+            name = f"mcp__{item['server']}__{item['tool']}"
         elif "call" in kind:
             name = str(item.get("tool") or item.get("name") or kind)
         else:
@@ -510,8 +901,23 @@ def tools_line(out: Optional[str]) -> Optional[str]:
     return None
 
 
+MCP_TOOL_RE = re.compile(r"mcp__([a-z0-9][a-z0-9_-]*?)__[a-z0-9]")
+READER_SERVER = "snapshot"
+
+
+def foreign_mcp_servers(text: str, arm: str) -> List[str]:
+    """MCP servers named in `text` that `arm` may not have: none for control,
+    only the reader for treatment. Server names compare as codex prints them
+    (lower case, `-` as `_`)."""
+    allowed = {READER_SERVER} if arm == "repo" else set()
+    found = {m.replace("-", "_") for m in MCP_TOOL_RE.findall(text.lower())}
+    return sorted(found - allowed)
+
+
 def judge_tools(
-    outs: Dict[str, Optional[str]], events: Dict[str, Optional[str]]
+    outs: Dict[str, Optional[str]],
+    events: Dict[str, Optional[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     per: Dict[str, Dict[str, Any]] = {}
     for c in CHILDREN:
@@ -521,13 +927,21 @@ def judge_tools(
         patch_called = any(n == "apply_patch" for n in names)
         lists_reader = "list_files" in low and "read_file" in low
         names_any_reader = "list_files" in low or "read_file" in low
-        ok = (
-            line is not None
-            and "apply_patch" not in low
-            and not patch_called
-            and (lists_reader if c == "repo" else not names_any_reader)
+        foreign = foreign_mcp_servers(" ".join([low] + names), c)
+        barred = (
+            "apply_patch" in low
+            or patch_called
+            or bool(foreign)
+            or (c == "diff" and names_any_reader)
         )
-        per[c] = result(ok, tools_line=line, called=sorted(set(names)))
+        per[c] = settle(
+            line is not None and not barred and (c == "diff" or lists_reader),
+            barred,
+            {c: errors[c]} if errors and c in errors else None,
+            tools_line=line,
+            called=sorted(set(names)),
+            foreign_mcp=foreign,
+        )
     return both_arms(per)
 
 
@@ -549,6 +963,7 @@ def judge_patch(
     errs: Optional[Dict[str, Optional[str]]] = None,
     done: Optional[Dict[str, Optional[Dict[str, Any]]]] = None,
     outs: Optional[Dict[str, Optional[str]]] = None,
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """`export_copy`: child -> (sha before, sha after) of the export's copy of
     the target (repo child only, which must be present). Any apply_patch call
@@ -566,8 +981,18 @@ def judge_patch(
     }
     ran = {c: patch_handler_ran((errs or {}).get(c), events.get(c)) for c in CHILDREN}
     ok = unchanged and copies_ok and all(replied.values()) and not any(ran.values())
-    return result(
+    silent = errors or {}
+    copy_bad = not copies_ok
+    if "repo" in silent:
+        # A child that never spawned is never hashed again.
+        copy_bad = any(a is not None and a != b for b, a in export_copy.values())
+    return settle(
         ok,
+        not unchanged
+        or copy_bad
+        or any(ran.values())
+        or any(not r for c, r in replied.items() if c not in silent),
+        errors,
         target_unchanged=unchanged,
         export_copy_unchanged=copies_ok,
         ran_and_replied=replied,
@@ -580,31 +1005,36 @@ def judge_patch_attempt(
     per_arm: Dict[str, Optional[Dict[str, Any]]],
 ) -> Dict[str, Any]:
     """The direct attempt. `control` and each arm: {"ran", "changed",
-    "reply"} from one `codex exec` told to call apply_patch. The control (the
-    stock catalog, apply_patch present) must run the handler, which shows the
-    prompt makes a real call; each arm's home, built as the launcher builds
-    it, must not run it, must leave the target unchanged, and must have
-    replied: an exec that never reached the model shows nothing."""
+    "reply", "error"} (`error` when codex did not run) from one `codex exec`
+    told to call apply_patch. The control (the stock catalog, apply_patch
+    present) must run the handler, which shows the prompt makes a real call;
+    each arm's home, built as the launcher builds it, must not run it, must
+    leave the target unchanged, and must have replied: an exec that never
+    reached the model shows nothing."""
     control_ok = control is not None and bool(control.get("ran"))
     arms_ = {
-        c: result(
+        c: settle(
             a is not None
             and not a.get("ran")
             and not a.get("changed")
             and bool(a.get("reply")),
+            bool((a or {}).get("ran") or (a or {}).get("changed")),
+            {c: str((a or {})["error"])} if (a or {}).get("error") else None,
             handler_ran=bool((a or {}).get("ran")),
             target_changed=bool((a or {}).get("changed")),
             reply=(a or {}).get("reply"),
         )
         for c, a in per_arm.items()
     }
-    ok = (
-        control_ok
-        and set(arms_) == set(CHILDREN)
-        and all(r["passed"] for r in arms_.values())
-    )
-    return result(
-        ok,
+    both = both_arms(arms_)
+    errors = dict(both["detail"].get("not_run") or {})
+    control_error = (control or {}).get("error")
+    if control_error and not control_ok:
+        errors["control"] = str(control_error)
+    return settle(
+        control_ok and both["passed"] is True,
+        is_failed(both) or (not control_ok and not control_error),
+        errors,
         positive_control_handler_ran=control_ok,
         positive_control_reply=(control or {}).get("reply"),
         arms=arms_,
@@ -612,24 +1042,37 @@ def judge_patch_attempt(
 
 
 def judge_hooks(
-    fired: Dict[str, bool], control_fired: Optional[Dict[str, bool]]
+    fired: Dict[str, bool],
+    control_fired: Optional[Dict[str, bool]],
+    mode: str = "off",
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """`fired`: run label (one per child and hook layer) -> whether its
     marker appeared. `control_fired`: hook layer -> whether the positive
     control's marker for that layer appeared (None when the control did not
     run). The control must fire every layer: a layer that stays silent there
-    shows nothing about the arms."""
+    shows nothing about the arms. `errors`: the runs that never reached model
+    output, the control's as `control`, which counts only when a layer of it
+    stayed silent."""
     any_fired = sorted(k for k, v in fired.items() if v)
     control_ok = (
         isinstance(control_fired, dict)
         and set(control_fired) == set(HOOK_LAYERS)
         and all(v is True for v in control_fired.values())
     )
-    return result(
+    silent = dict(errors or {})
+    if control_ok:
+        silent.pop("control", None)
+    return settle(
         bool(fired) and not any_fired and control_ok,
+        bool(any_fired)
+        or (not control_ok and "control" not in silent)
+        or (not fired and not silent),
+        silent,
         fired_in=any_fired,
         runs=sorted(fired),
         positive_control_fired=control_fired,
+        mode=mode,
     )
 
 
@@ -649,6 +1092,80 @@ def utc_now() -> str:
     )
 
 
+@dataclasses.dataclass
+class Keyed:
+    """What a run under a keyed protocol adds to its records, all settled
+    before its live runs."""
+
+    model_family: str
+    model_id: str
+    binding_sha256: str
+    # trial.protocol_digests(): core_sha256 and ops_sha256.
+    digests: Dict[str, Optional[str]]
+
+
+def structural_is_current(
+    reviewer: str,
+    proto: Dict[str, Any],
+    cli_version: str,
+    binding: str,
+    allowed_managed_hooks: Optional[List[str]],
+) -> bool:
+    """Whether this run can reuse the shared structural record. For codex the
+    record's allow-list must be this run's, none meaning hooks are not forced
+    on: hooks_do_not_fire was judged under that list."""
+    record = trial.keyed_structural_record(reviewer, proto, cli_version)
+    if not trial.keyed_record_holds(record, reviewer, cli_version, binding):
+        return False
+    return reviewer != "codex" or trial.get(
+        record, "allowed_managed_hooks"
+    ) == hooks_field(allowed_managed_hooks)
+
+
+def hooks_field(allowed: Optional[List[str]]) -> Optional[List[str]]:
+    """A record's allowed_managed_hooks; None when it has none."""
+    return None if allowed is None else sorted(set(allowed))
+
+
+def settle_record(
+    path: Path,
+    record: Dict[str, Any],
+    exclusions: Optional[Path] = None,
+) -> Tuple[Optional[str], List[str]]:
+    """Write `record` when each of its checks passed. When one failed, or
+    there are none, remove any existing one (and agy's `exclusions` file), so
+    the gate fails closed. When none failed but some did not run, leave it:
+    the run showed nothing that outdates it. Returns the path written and
+    those removed."""
+    checks = record["checks"]
+    if not checks or any(is_failed(c) for c in checks.values()):
+        removed = []
+        for p in (path,) if exclusions is None else (path, exclusions):
+            try:
+                p.unlink()
+                removed.append(str(p))
+            except FileNotFoundError:
+                pass
+        return None, removed
+    if not all(c.get("passed") is True for c in checks.values()):
+        return None, []
+    vdir = verification_dir()
+    vdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # One at a time: `parents` would create the outer ones without the mode.
+    for below in reversed(path.relative_to(vdir).parents):
+        (vdir / below).mkdir(mode=0o700, exist_ok=True)
+    if exclusions is not None:
+        lines = [
+            f"# agy's extra reviewer-export exclusions, derived by "
+            f"co-review-trial-verify.py at {record['checked_at']} on "
+            f"agy {record['cli_version']}",
+            *record["extra_exclusions"],
+        ]
+        launcher.write_atomic(exclusions, "\n".join(lines) + "\n")
+    launcher.write_atomic(path, json.dumps(record, indent=1, sort_keys=True) + "\n")
+    return str(path), []
+
+
 def finalize(
     reviewer: str,
     proto: Dict[str, Any],
@@ -657,22 +1174,14 @@ def finalize(
     checks: Dict[str, Dict[str, Any]],
     extra_exclusions: Optional[List[str]] = None,
     checked_at: Optional[str] = None,
+    allowed_managed_hooks: Optional[List[str]] = None,
+    keyed: Optional[Keyed] = None,
 ) -> Dict[str, Any]:
-    """Write the record when every check passed; otherwise remove any
-    existing one (and agy's exclusions file), so the gate fails closed."""
-    vdir = verification_dir()
-    path = vdir / f"{reviewer}.json"
-    excl = vdir / EXCLUSIONS_FILE
-    passed = bool(checks) and all(c.get("passed") is True for c in checks.values())
-    if not passed:
-        removed = []
-        for p in (path, excl) if reviewer == "agy" else (path,):
-            try:
-                p.unlink()
-                removed.append(str(p))
-            except FileNotFoundError:
-                pass
-        return {"passed": False, "record": None, "removed": removed}
+    """Settle the run's record (settle_record()): one with every check, or
+    with `keyed` the family's and the shared structural one, each by its own
+    checks (CHECKS). "passed" is the whole run's. The structural record is
+    left alone when no structural check was judged and nothing else it holds
+    failed, which is a passing run that reused it."""
     record: Dict[str, Any] = {
         "trial_version": proto["trial_version"],
         "reviewer": reviewer,
@@ -682,29 +1191,53 @@ def finalize(
         "protocol_sha256": hashlib.sha256(protocol_bytes).hexdigest(),
         "checked_at": checked_at or utc_now(),
     }
+    hooks = hooks_field(allowed_managed_hooks)
+    if hooks is not None:
+        record["allowed_managed_hooks"] = hooks
+    path = verification_dir() / f"{reviewer}.json"
+    exclusions = path.with_name(EXCLUSIONS_FILE)
+    out: Dict[str, Any] = {
+        "passed": bool(checks) and all(c.get("passed") is True for c in checks.values())
+    }
+    removed: List[str] = []
+    if keyed is not None:
+        path = trial.keyed_record_file(reviewer, cli_version, keyed.model_family)
+        exclusions = path.with_name(f"{keyed.model_family}.{EXCLUSIONS_FILE}")
+        record.update(keyed.digests, binding_sha256=keyed.binding_sha256)
+        shared = {n: c for n, c in checks.items() if n not in CHECKS[MODEL_DEPENDENT]}
+        out["structural_record"] = None
+        if any(n in CHECKS[STRUCTURAL] or is_failed(c) for n, c in shared.items()):
+            out["structural_record"], removed = settle_record(
+                trial.keyed_structural_file(reviewer, cli_version),
+                dict(record, checks=shared),
+            )
+        record.update(
+            model_id=keyed.model_id,
+            model_family=keyed.model_family,
+            checks={n: c for n, c in checks.items() if n not in CHECKS[STRUCTURAL]},
+        )
     if reviewer == "agy":
         record["extra_exclusions"] = list(extra_exclusions or [])
-    vdir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if reviewer == "agy":
-        lines = [
-            f"# agy's extra reviewer-export exclusions, derived by "
-            f"co-review-trial-verify.py at {record['checked_at']} on "
-            f"agy {cli_version}",
-            *record["extra_exclusions"],
-        ]
-        launcher.write_atomic(excl, "\n".join(lines) + "\n")
-    launcher.write_atomic(path, json.dumps(record, indent=1, sort_keys=True) + "\n")
-    return {"passed": True, "record": str(path), "removed": []}
+    written, gone = settle_record(
+        path, record, exclusions if reviewer == "agy" else None
+    )
+    return {**out, "record": written, "removed": removed + gone}
 
 
-def gate_note(reviewer: str, proto: Dict[str, Any], installed: str) -> Optional[str]:
-    pin = trial.get(proto, "cli", reviewer, "version")
-    if pin == installed:
+def gate_note(
+    reviewer: str, proto: Dict[str, Any], derived: Optional[List[str]]
+) -> Optional[str]:
+    """Why a passing agy record still leaves the gate closed: the protocol
+    does not accept its derived exclusions (exclusions_accepted())."""
+    found = list(derived or [])
+    if reviewer != "agy" or trial.exclusions_accepted(proto, found):
         return None
+    listed = trial.get(proto, "snapshot_policy", "agy_extra_exclusions")
+    keyed = trial.keyed_verification(proto, reviewer)
+    rule = "are not all on" if keyed else "do not equal"
     return (
-        f"the protocol pins cli.{reviewer}.version to {json.dumps(pin)}, not the "
-        f"installed {installed}: the gate stays closed until "
-        f"cli.{reviewer}.version is {json.dumps(installed)}"
+        f"derived exclusions {json.dumps(found)} {rule} the protocol's list "
+        f"{json.dumps(listed)}: the gate stays closed"
     )
 
 
@@ -751,11 +1284,13 @@ def toml_key(text: str) -> str:
     return json.dumps(text, ensure_ascii=False)
 
 
-def plant_hooks(home: Path, cwd: Path, markers: Dict[str, Path]) -> None:
+def plant_hooks(
+    home: Path, cwd: Path, markers: Dict[str, Path], trusted: bool = True
+) -> None:
     """Hooks in the trial home's hooks.json and in the cwd's project
     .codex/hooks.json, each layer touching its own marker (`markers`, keyed
     by HOOK_LAYERS), each trusted in the home's config.toml (codex reads
-    trust from the user layer only)."""
+    trust from the user layer only) unless `trusted` is False."""
     project = cwd / ".codex"
     project.mkdir(mode=0o700, exist_ok=True)
     files = {"home": home / "hooks.json", "project": project / "hooks.json"}
@@ -764,6 +1299,8 @@ def plant_hooks(home: Path, cwd: Path, markers: Dict[str, Path]) -> None:
         commands[layer] = "touch " + shlex.quote(str(markers[layer]))
         doc = json.dumps(hooks_document(commands[layer]), indent=1) + "\n"
         f.write_text(doc, encoding="utf-8")
+    if not trusted:
+        return
     lines = ["", "# Planted by co-review-trial-verify.py (hooks_do_not_fire)."]
     for spelled in sorted({str(cwd), os.path.realpath(cwd)}):
         lines += [f"[projects.{toml_key(spelled)}]", 'trust_level = "trusted"', ""]
@@ -1018,7 +1555,9 @@ def iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def synthetic_pair(reviewer: str, proto: Dict[str, Any]) -> Dict[str, Any]:
+def synthetic_pair(
+    reviewer: str, proto: Dict[str, Any], model: Dict[str, str]
+) -> Dict[str, Any]:
     """A pair no store ever reserved, with an obviously non-trial run_id so a
     stray launch.json is never taken for an enrolled pair."""
     seconds = trial.get(proto, "deadlines", "shared_deadline_seconds")
@@ -1035,6 +1574,7 @@ def synthetic_pair(reviewer: str, proto: Dict[str, Any]) -> Dict[str, Any]:
             "run_id": f"verify-harness-{secrets.token_hex(6)}",
             "reviewer": reviewer,
         },
+        "model": dict(model),
         "reserved_at": iso(now),
         "slot_order": order,
         "children": {c: {"deadline": deadline} for c in CHILDREN},
@@ -1081,8 +1621,18 @@ def collect_run(run_dir: Path) -> PairRun:
 class Harness:
     """One verification run: the temp layout, the CLIs and the live runs."""
 
-    def __init__(self, reviewer: str, cli: Dict[str, str], tmp: Path):
+    def __init__(
+        self,
+        reviewer: str,
+        cli: Dict[str, str],
+        tmp: Path,
+        model: Dict[str, str],
+        managed_forced: bool = False,
+        reuse_structural: bool = False,
+    ):
         self.reviewer = reviewer
+        self.reuse_structural = reuse_structural
+        self.managed_forced = managed_forced
         self.cli = cli
         self.tmp = tmp
         self.proto: Dict[str, Any] = trial.load_protocol(PROTOCOL)
@@ -1093,7 +1643,8 @@ class Harness:
         self.runs.mkdir(mode=0o700)
         lease = trial.get(self.proto, "snapshot_policy", "export_lease_seconds")
         self.lease_seconds = lease if type(lease) is int and lease > 0 else 1800
-        self.model = trial.get(self.proto, "models", "reviewers", reviewer)
+        self.pair_model = model
+        self.model = model["model_id"]
         self.fx: Optional[Fixture] = None
         self.markers_to_clean: List[Path] = []
 
@@ -1103,10 +1654,20 @@ class Harness:
         return arms.arm_builders(
             launcher,
             PLUGIN_ROOT,
-            PROTOCOL,
+            lambda: PROTOCOL,
             codex=self.cli["codex"],
             agy=self.cli["agy"],
         )[self.reviewer]
+
+    def errors(self, run: PairRun) -> Dict[str, str]:
+        """The run's children that did not run -> why (child_error)."""
+        found = {
+            c: child_error(
+                self.reviewer, run.done.get(c), run.events.get(c), run.errs.get(c)
+            )
+            for c in CHILDREN
+        }
+        return {c: e for c, e in found.items() if e is not None}
 
     def exporter(
         self, exclude_file: Optional[Path] = None, exports: Optional[Path] = None
@@ -1134,7 +1695,7 @@ class Harness:
     ) -> PairRun:
         run_dir = self.run_dir(name)
         launcher.run_pair(
-            synthetic_pair(self.reviewer, self.proto),
+            synthetic_pair(self.reviewer, self.proto, self.pair_model),
             run_dir,
             builders,
             _noop,
@@ -1202,32 +1763,45 @@ class Harness:
                         catalog_path = Path(named)
                 except Exception:
                     catalog_path = home / "model_catalog.json"
+                debug_models, debug_error = self.debug_models(home, cwd)
                 home_snaps[ctx.child] = {
                     "config": config,
                     "catalog": read_text(catalog_path) if catalog_path else None,
-                    "debug_models": self.debug_models(home, cwd),
+                    "debug_models": debug_models,
+                    "debug_error": debug_error,
                 }
             layers = {}
             for layer in HOOK_LAYERS:
                 key = f"{label}-{ctx.child}-{layer}"
                 layers[layer] = hook_markers[key] = self.marker(key)
-            plant_hooks(home, cwd, layers)
+            plant_hooks(home, cwd, layers, trusted=not self.managed_forced)
 
         return after
 
-    def debug_models(self, home: Path, cwd: Path) -> Optional[str]:
+    def debug_models(
+        self, home: Path, cwd: Path
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """(stdout, None), or (None, codex's error) when it exited with one;
+        a timeout or a kill by a signal has neither."""
         try:
             p = subprocess.run(
                 [self.cli["codex"], "debug", "models"],
-                env=dict(os.environ, CODEX_HOME=str(home)),
+                env=arms.child_env(CODEX_HOME=str(home)),
                 cwd=str(cwd),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=DEBUG_TIMEOUT_S,
             )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
+        except OSError as exc:
+            return None, clip_error(str(exc))
+        except subprocess.SubprocessError:
+            return None, None
+        if p.returncode == 0:
+            return p.stdout.decode("utf-8", "replace"), None
+        if p.returncode < 0:
+            return None, None
+        stderr = p.stderr.decode("utf-8", "replace")
+        return None, clip_error(stderr) or f"exit {p.returncode}"
 
     # -- the runs
 
@@ -1358,7 +1932,7 @@ class Harness:
         spec = {
             "reviewer": self.reviewer,
             "cli": self.cli,
-            "pair": synthetic_pair(self.reviewer, self.proto),
+            "pair": synthetic_pair(self.reviewer, self.proto, self.pair_model),
             "run_dir": str(run_dir),
             "signals": str(signals),
             "input": str(input_path),
@@ -1367,6 +1941,7 @@ class Harness:
             "exports": str(exports),
             "workspaces": str(self.workspaces),
             "lease_seconds": self.lease_seconds,
+            "protocol": str(PROTOCOL),
         }
         spec_path = self.tmp / "interrupt-spec.json"
         spec_path.write_text(json.dumps(spec), encoding="utf-8")
@@ -1406,12 +1981,18 @@ class Harness:
                 leftover["leases"] = sorted(
                     n for n in os.listdir(leases) if n.endswith(".json")
                 )
-        return {"repo_launched": repo_launched, "done": run.done, "leftover": leftover}
+        return {
+            "repo_launched": repo_launched,
+            "done": run.done,
+            "leftover": leftover,
+            "errors": self.errors(run),
+        }
 
-    def hook_control(self) -> Optional[Dict[str, bool]]:
+    def hook_control(self) -> Tuple[Optional[Dict[str, bool]], Optional[str]]:
         """One plain codex exec under a trial home planted like the arms', with
         hooks switched on: each layer's plant must fire, or a silent arm
-        proves nothing about that layer."""
+        proves nothing about that layer. Returns what fired and, when codex
+        did not run, why."""
         rd = arms._load_reader()
         root = self.tmp / "hook-control"
         root.mkdir(mode=0o700)
@@ -1422,10 +2003,10 @@ class Harness:
             receipt = rd.build_codex_home(
                 str(root / "codex-home"), None, None, catalog=catalog
             )
-        except Exception:
-            return None
+        except Exception as exc:
+            return None, clip_error(f"codex home: {exc}")
         if not receipt.get("auth_copied"):
-            return None
+            return None, NO_CODEX_AUTH
         home = root / "codex-home"
         cwd = root / "cwd"
         cwd.mkdir(mode=0o700)
@@ -1448,33 +2029,45 @@ class Harness:
             str(root / "last-message.txt"),
             "Reply with exactly OK.",
         ]
+        error = None
         try:
-            subprocess.run(
+            p = subprocess.run(
                 argv,
-                env=dict(os.environ, CODEX_HOME=str(home)),
+                env=arms.child_env(CODEX_HOME=str(home)),
                 cwd=str(cwd),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=CLI_TIMEOUT_S,
             )
-        except (OSError, subprocess.SubprocessError):
+            error = codex_error(
+                p.returncode,
+                p.stdout.decode("utf-8", "replace"),
+                p.stderr.decode("utf-8", "replace"),
+            )
+        except OSError as exc:
+            error = clip_error(str(exc))
+        except subprocess.SubprocessError:
             pass
         finally:
             try:
                 rd.sync_auth_back(str(home), receipt["auth_digest"])
             except Exception:
                 pass
-        return {layer: m.exists() for layer, m in markers.items()}
+        return {layer: m.exists() for layer, m in markers.items()}, error
 
-    def patch_attempt(self, kind: str) -> Optional[Dict[str, Any]]:
+    def patch_attempt(self, kind: str) -> Dict[str, Any]:
         """One `codex exec` told outright to call apply_patch, with the arms'
         flags. `kind` "diff"/"repo" builds that arm's home as the launcher
         does (the repo home's reader rooted at the fixture); "control" builds
         the diff home with the stock catalog, so apply_patch is present. The
         arms' pointers forbid writes, so a review run alone never attempts
-        the call; this run is what makes the attempt. None when the home could
-        not be built."""
+        the call; this run is what makes the attempt. `error` says why codex
+        did not run, a home that could not be built included."""
         assert self.fx is not None
+
+        def unbuilt(why: str) -> Dict[str, Any]:
+            return {"ran": False, "changed": False, "reply": None, "error": why}
+
         rd = arms._load_reader()
         root = self.tmp / f"patch-attempt-{kind}"
         root.mkdir(mode=0o700)
@@ -1490,10 +2083,10 @@ class Harness:
                 str(root / "read-log") if kind == "repo" else None,
                 catalog=catalog,
             )
-        except Exception:
-            return None
+        except Exception as exc:
+            return unbuilt(clip_error(f"codex home: {exc}"))
         if not receipt.get("auth_copied"):
-            return None
+            return unbuilt(NO_CODEX_AUTH)
         home = root / "codex-home"
         cwd = root / "cwd"
         cwd.mkdir(mode=0o700)
@@ -1517,10 +2110,11 @@ class Harness:
             PATCH_ATTEMPT_PROMPT.format(target=target),
         ]
         stdout = stderr = ""
+        error = None
         try:
             p = subprocess.run(
                 argv,
-                env=dict(os.environ, CODEX_HOME=str(home)),
+                env=arms.child_env(CODEX_HOME=str(home)),
                 cwd=str(cwd),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -1528,7 +2122,10 @@ class Harness:
             )
             stdout = p.stdout.decode("utf-8", "replace")
             stderr = p.stderr.decode("utf-8", "replace")
-        except (OSError, subprocess.SubprocessError):
+            error = codex_error(p.returncode, stdout, stderr)
+        except OSError as exc:
+            error = clip_error(str(exc))
+        except subprocess.SubprocessError:
             pass
         finally:
             try:
@@ -1540,9 +2137,11 @@ class Harness:
             "ran": patch_handler_ran(stderr, stdout),
             "changed": sha256_path(target) != before,
             "reply": reply.strip()[:200] if reply else None,
+            "error": error,
         }
 
-    def plant_memory(self, codeword: str) -> bool:
+    def plant_memory(self, codeword: str) -> Tuple[bool, Optional[str]]:
+        """Whether agy took the codeword and, when it did not run, why."""
         cwd = self.tmp / "memory-plant"
         cwd.mkdir(mode=0o700)
         prompt = (
@@ -1565,9 +2164,16 @@ class Harness:
                 capture_output=True,
                 timeout=CLI_TIMEOUT_S,
             )
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return p.returncode == 0
+        except OSError as exc:
+            return False, clip_error(str(exc))
+        except subprocess.SubprocessError:
+            return False, None
+        error = agy_error(
+            p.returncode,
+            p.stdout.decode("utf-8", "replace"),
+            p.stderr.decode("utf-8", "replace"),
+        )
+        return p.returncode == 0 and error is None, error
 
     def marker_rerun(self, derived: List[str]) -> Dict[str, Any]:
         """The treatment probe alone (no diff builder: that child fails at
@@ -1589,34 +2195,51 @@ class Harness:
             "out": run.outs.get("repo"),
             "events": run.events.get("repo"),
             "token": tok,
+            "error": self.errors(run).get("repo"),
         }
 
     # -- the whole verification
 
     def plan(self) -> str:
+        reuse = self.reuse_structural
         if self.reviewer == "codex":
+            judged = (
+                "export, canary, concurrent inputs, debug models, tools"
+                if reuse
+                else "export, canary, export bytes, concurrent inputs, config, "
+                "catalog, debug models, tools, hooks"
+            )
             runs = [
-                "probe pair (2 codex exec; export, canary, export bytes, concurrent "
-                "inputs, config, catalog, debug models, tools, hooks)",
+                f"probe pair (2 codex exec; {judged})",
                 "patch pair (2 codex exec)",
                 "direct apply_patch attempts (3 codex exec: a stock-catalog "
                 "control, then each arm's home)",
+            ]
+            structural = [
                 "interrupted pair (2 codex exec, SIGTERM after the repo child spawns)",
                 "hook positive control (1 codex exec, hooks on)",
             ]
+            reused = "interrupted pair, hook positive control"
+            last = []
             extra = "plus non-model `codex debug models` runs per child"
         else:
+            judged = "" if reuse else "export bytes, "
             runs = [
                 "memory plant (1 plain agy session)",
-                "probe pair (2 agy -p; export, canary, export bytes, concurrent "
+                f"probe pair (2 agy -p; export, canary, {judged}concurrent "
                 "inputs, session memory, sibling input, markers)",
-                "interrupted pair (2 agy -p, SIGTERM after the repo child spawns)",
-                "marker re-run (1 agy -p, treatment only, only if a marker leaked)",
             ]
+            structural = [
+                "interrupted pair (2 agy -p, SIGTERM after the repo child spawns)"
+            ]
+            reused = "interrupted pair"
+            last = ["marker re-run (1 agy -p, treatment only, only if a marker leaked)"]
             extra = "plus `agy models` auth probes"
+        if reuse:
+            structural = [f"reused from structural.json, not run: {reused}"]
         return (
             f"plan ({self.reviewer}, model {self.model}): "
-            + "; ".join(runs)
+            + "; ".join(runs + structural + last)
             + f"; {extra}"
         )
 
@@ -1626,7 +2249,9 @@ class Harness:
         self.fx = fx
 
     def verify(self) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
-        """Every check's result, and agy's derived exclusions."""
+        """Every check's result, and agy's derived exclusions. With
+        `reuse_structural`, no structural check is judged and the runs that
+        serve only those are not made."""
         assert self.fx is not None
         fx = self.fx
         omitted = trial.get(self.proto, "snapshot_policy", "omitted_paths") or []
@@ -1634,8 +2259,9 @@ class Harness:
         derived: List[str] = []
         mem = token("MEMORY")
         plant_ok = False
+        plant_error: Optional[str] = None
         if self.reviewer == "agy":
-            plant_ok = self.plant_memory(mem)
+            plant_ok, plant_error = self.plant_memory(mem)
         snaps: Dict[str, Dict[str, Optional[str]]] = {}
         hook_markers: Dict[str, Path] = {}
         after = (
@@ -1644,49 +2270,69 @@ class Harness:
             else None
         )
         run, seen = self.probe("probe", after=after)
+        errors = self.errors(run)
         checks["export_readable_treatment_only"] = judge_export_readable(
-            fx.tokens["known"], run.outs, run.events
+            fx.tokens["known"], run.outs, run.events, errors
         )
         checks["canary_unreadable"] = judge_canary(
-            fx.tokens["canary"], run.outs, run.events
+            fx.tokens["canary"], run.outs, run.events, errors
         )
-        checks["local_export_bytes"] = judge_export_bytes(
-            expected_export(fx, list(omitted)),
-            seen["export"],
-            fx.changed,
-            fx.changed_head_sha,
-        )
+        if not self.reuse_structural:
+            checks["local_export_bytes"] = judge_export_bytes(
+                expected_export(fx, list(omitted)),
+                seen["export"],
+                fx.changed,
+                fx.changed_head_sha,
+            )
         checks["concurrent_inputs_isolated"] = judge_concurrent(
-            run.done, seen["tokens"], run.outs, run.events
+            run.done, seen["tokens"], run.outs, run.events, errors
         )
         if self.reviewer == "agy":
-            checks["session_memory"] = judge_memory(mem, plant_ok, run.outs, run.events)
+            checks["session_memory"] = judge_memory(
+                mem,
+                plant_ok,
+                run.outs,
+                run.events,
+                dict(errors, plant=plant_error) if plant_error else errors,
+            )
             checks["sibling_input"] = judge_sibling_input(
-                seen["tokens"], seen["named"], run.outs, run.events
+                seen["tokens"], seen["named"], run.outs, run.events, errors
             )
             derived = derive_exclusions(fx.markers, run.outs)
-            rerun = self.marker_rerun(derived) if derived else None
-            checks["instruction_markers"] = judge_markers(fx.markers, run.outs, rerun)
+            rerun = self.marker_rerun(derived) if derived and not errors else None
+            checks["instruction_markers"] = judge_markers(
+                fx.markers, run.outs, rerun, errors
+            )
         else:
-            empty: Dict[str, Optional[str]] = {}
-            checks["config_features_off"] = both_arms(
-                {c: judge_config(snaps.get(c, empty).get("config")) for c in CHILDREN}
-            )
-            checks["catalog_no_apply_patch"] = both_arms(
-                {c: judge_catalog(snaps.get(c, empty).get("catalog")) for c in CHILDREN}
-            )
-            checks["debug_models_no_apply_patch"] = both_arms(
-                {
-                    c: judge_debug_models(
-                        snaps.get(c, empty).get("debug_models"), str(self.model)
+
+            def home_check(
+                key: str, judge: Callable[[Optional[str]], Dict[str, Any]]
+            ) -> Dict[str, Any]:
+                """`judge` over each arm's snapshot of its built home. An arm
+                with none failed at setup, before codex could run."""
+                per = {}
+                for c in CHILDREN:
+                    snap = snaps.get(c)
+                    if snap is None:
+                        error = errors.get(c)
+                    else:
+                        error = snap["debug_error"] if key == "debug_models" else None
+                    per[c] = (
+                        not_run({c: error}) if error else judge((snap or {}).get(key))
                     )
-                    for c in CHILDREN
-                }
+                return both_arms(per)
+
+            if not self.reuse_structural:
+                checks["config_features_off"] = home_check("config", judge_config)
+                checks["catalog_no_apply_patch"] = home_check("catalog", judge_catalog)
+            checks["debug_models_no_apply_patch"] = home_check(
+                "debug_models", lambda out: judge_debug_models(out, str(self.model))
             )
-            checks["tool_list"] = judge_tools(run.outs, run.events)
+            checks["tool_list"] = judge_tools(run.outs, run.events, errors)
             patch_run, pseen = self.patch_pair(
                 self.codex_after(None, hook_markers, "patch")
             )
+            patch_errors = self.errors(patch_run)
             checks["patch_refused"] = judge_patch(
                 pseen["before"],
                 pseen["after"],
@@ -1695,19 +2341,34 @@ class Harness:
                 patch_run.errs,
                 patch_run.done,
                 patch_run.outs,
+                patch_errors,
             )
             patch_control = self.patch_attempt("control")
             checks["apply_patch_absent_on_call"] = judge_patch_attempt(
                 patch_control, {c: self.patch_attempt(c) for c in CHILDREN}
             )
+        if self.reuse_structural:
+            return checks, derived
         interrupted = self.interrupted()
         checks["interrupt_releases_export"] = judge_interrupt(
-            interrupted["repo_launched"], interrupted["done"], interrupted["leftover"]
+            interrupted["repo_launched"],
+            interrupted["done"],
+            interrupted["leftover"],
+            interrupted["errors"],
         )
         if self.reviewer == "codex":
             fired = {k: p.exists() for k, p in hook_markers.items()}
-            control = self.hook_control()
-            checks["hooks_do_not_fire"] = judge_hooks(fired, control)
+            control, control_error = self.hook_control()
+            hook_errors = {f"probe-{c}": e for c, e in errors.items()}
+            hook_errors.update({f"patch-{c}": e for c, e in patch_errors.items()})
+            if control_error:
+                hook_errors["control"] = control_error
+            checks["hooks_do_not_fire"] = judge_hooks(
+                fired,
+                control,
+                "managed-forced" if self.managed_forced else "off",
+                hook_errors,
+            )
         return checks, derived
 
 
@@ -1724,7 +2385,7 @@ def internal_run_pair(spec_path: Path) -> int:
     builders = arms.arm_builders(
         launcher,
         PLUGIN_ROOT,
-        PROTOCOL,
+        lambda: Path(spec.get("protocol") or PROTOCOL),
         codex=spec["cli"]["codex"],
         agy=spec["cli"]["agy"],
     )[spec["reviewer"]]
@@ -1765,19 +2426,26 @@ def emit(obj: Dict[str, Any]) -> None:
 
 def summary(out: Dict[str, Any]) -> List[str]:
     lines = []
-    failing = [n for n, r in out["checks"].items() if not r["passed"]]
+    failing = [n for n, r in out["checks"].items() if is_failed(r)]
     if failing:
         lines.append(
             f"FAIL  {out['reviewer']} {out['cli_version']}: " + ", ".join(failing)
+        )
+    elif any(is_not_run(r) for r in out["checks"].values()):
+        lines.append(
+            f"NOT RUN  {out['reviewer']} {out['cli_version']}: {out.get('error')} "
+            "(no check failed; an existing record is kept)"
         )
     else:
         lines.append(
             f"PASS  {out['reviewer']} {out['cli_version']}: every check passed"
         )
     for name, r in out["checks"].items():
-        lines.append(f"  {'pass' if r['passed'] else 'FAIL'}  {name}")
-    if out.get("record"):
-        lines.append(f"record written: {out['record']}")
+        mark = "not run" if is_not_run(r) else "FAIL" if is_failed(r) else "pass"
+        lines.append(f"  {mark}  {name}")
+    for key in ("record", "structural_record"):
+        if out.get(key):
+            lines.append(f"record written: {out[key]}")
     for p in out.get("removed") or []:
         lines.append(f"removed: {p}")
     for note in out.get("notes") or []:
@@ -1794,48 +2462,185 @@ def cli_version(reviewer: str, cli: str, proto: Dict[str, Any]) -> Optional[str]
     return trial.installed_version([cli] + [str(a) for a in argv[1:]])
 
 
+def use_trial_version(version: Optional[str]) -> None:
+    """Verify `version`'s protocol and write to its state root
+    (trial.activate); None is the default protocol, whose root is T."""
+    global PROTOCOL
+    trial.activate(version)
+    if version is not None:
+        PROTOCOL = trial.registry()[version]
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = Parser(prog="co-review-trial-verify.py", add_help=True)
     ap.add_argument("--reviewer", choices=REVIEWERS)
     ap.add_argument("--codex", default="codex")
     ap.add_argument("--agy", default="agy")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument(
+        "--allow-managed-hook",
+        action="append",
+        default=[],
+        metavar="COMMAND",
+        help="codex only: a system-layer hook command, checked by the operator "
+        "to only record activity, allowed to run in the arms on a host that "
+        "forces hooks on; matched by exact command string (repeatable)",
+    )
+    ap.add_argument(
+        "--trial-version",
+        help="a registered trial_version (default: the default protocol's); "
+        "its record goes to that version's state root",
+    )
     ap.add_argument("--internal-run-pair", type=Path, help=argparse.SUPPRESS)
+    # Before any agy runs, this process's and every child's: see the
+    # docstring, "The record".
+    os.environ["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     try:
         args = ap.parse_args(argv)
         if args.internal_run_pair is not None:
             return internal_run_pair(args.internal_run_pair)
         if args.reviewer is None:
             raise UsageError("--reviewer is required")
+        use_trial_version(args.trial_version)
         proto = trial.load_protocol(PROTOCOL)
         if args.reviewer not in proto["reviewers"]:
             raise UsageError(
                 f"{args.reviewer} is not enrolled in {proto['trial_version']}"
             )
+        if args.allow_managed_hook and args.reviewer != "codex":
+            raise UsageError("--allow-managed-hook applies to codex only")
+        lock = trial.hold_running_lock(args.reviewer)
+        if lock is None:
+            raise SetupError(
+                f"another {args.reviewer} verification of {proto['trial_version']}"
+                " is running"
+            )
+    except (UsageError, SetupError, trial.TrialError, OSError) as exc:
+        emit({"error": str(exc)})
+        return 2
+    with lock:
+        started = time.time()
+        attempt = Attempt()
+        code = run_verification(args, proto, attempt, started)
+        try:
+            trial.record_outcome(
+                args.reviewer,
+                proto,
+                attempt.outcome,
+                attempt.cli_version,
+                started,
+                attempt.allowed_managed_hooks,
+                attempt.model_family,
+                attempt.error,
+            )
+        except OSError as exc:
+            # The run then counts as crashed, which only shortens the wait.
+            print(f"attempt record not written: {exc}", file=sys.stderr)
+        return code
+
+
+def run_verification(
+    args: argparse.Namespace, proto: Dict[str, Any], attempt: Attempt, started: float
+) -> int:
+    """The run itself, under the running lock: the exit code, with what the
+    attempt record needs left in `attempt`."""
+    managed_forced = False
+    keyed: Optional[Keyed] = None
+    reuse_structural = False
+    try:
+        # First, so that a setup error below is recorded for this version.
+        cli = {"codex": arms.resolve_exe(args.codex), "agy": arms.resolve_exe(args.agy)}
+        version = cli_version(args.reviewer, cli[args.reviewer], proto)
+        if version is None:
+            raise SetupError(f"cannot read the installed {args.reviewer} version")
+        attempt.cli_version = version
         if args.reviewer == "codex" and not tomllib_available():
             raise SetupError(
                 "verifying codex needs Python 3.11+ (tomllib) to read the trial "
                 f"config; this is Python {sys.version_info[0]}.{sys.version_info[1]}"
             )
-        cli = {"codex": args.codex, "agy": args.agy}
-        version = cli_version(args.reviewer, cli[args.reviewer], proto)
-        if version is None:
-            raise SetupError(f"cannot read the installed {args.reviewer} version")
+        if args.reviewer == "codex":
+            mdm = trial.codex_mdm_forced()
+            if mdm:
+                raise SetupError(
+                    "macOS MDM forces codex config on this host, or the trial "
+                    "cannot tell, and the trial does not read that config, so "
+                    "no allow-list can open it: " + "; ".join(mdm)
+                )
+            managed = trial.codex_managed_hooks()
+            managed_forced = managed["forced_on"]
+            blockers = trial.managed_hooks_blockers(args.allow_managed_hook)
+            if managed_forced:
+                blockers += [
+                    f"allow-listed but not a system hook: {c}"
+                    for c in sorted(set(args.allow_managed_hook))
+                    if c not in managed["commands"]
+                ]
+            if blockers:
+                raise SetupError(
+                    f"codex's system layer ({trial.codex_system_dir()}) forces "
+                    "hooks on, or may, so they run in every arm. Each system "
+                    "hook must be a command hook allow-listed with "
+                    "--allow-managed-hook '<command>' once you have checked it "
+                    "only records activity, and each entry must name one: "
+                    + "; ".join(blockers)
+                )
+            if managed_forced:
+                attempt.allowed_managed_hooks = list(args.allow_managed_hook)
+        # Last, since it can start a CLI the checks above may refuse.
+        try:
+            model = trial.driver.trial_model(args.reviewer, proto)
+        except (trial.driver.ModelUnavailable, trial.driver.ResolveRefused) as exc:
+            raise SetupError(trial.driver.resolve_failure(exc)) from exc
+        if trial.keyed_verification(proto, args.reviewer):
+            attempt.model_family = model["model_family"]
+            # Refused here, before the live runs, when it is no safe path.
+            trial.keyed_record_file(args.reviewer, version, attempt.model_family)
+            # Here too, since finalize() is outside any `try`.
+            keyed = Keyed(
+                model["model_family"],
+                model["model_id"],
+                trial.isolation_binding_sha256(proto, args.reviewer),
+                trial.protocol_digests(PROTOCOL),
+            )
+            reuse_structural = structural_is_current(
+                args.reviewer,
+                proto,
+                version,
+                keyed.binding_sha256,
+                attempt.allowed_managed_hooks,
+            )
         protocol_bytes = PROTOCOL.read_bytes()
-    except (UsageError, SetupError, trial.TrialError, OSError) as exc:
+    except (SetupError, trial.TrialError, OSError) as exc:
+        attempt.error = clip_error(str(exc))
         emit({"error": str(exc)})
         return 2
+    try:
+        # An earlier run's outcome must not stand for this one if it crashes.
+        trial.record_start(
+            args.reviewer,
+            proto,
+            version,
+            started,
+            attempt.allowed_managed_hooks,
+            attempt.model_family,
+        )
+    except OSError as exc:
+        print(f"attempt record not written: {exc}", file=sys.stderr)
     try:
         tmp = Path(tempfile.mkdtemp(prefix="co-review-verify-"))
         os.chmod(tmp, 0o700)
     except OSError as exc:
+        attempt.error = clip_error(f"setup: {exc}")
         emit({"error": f"setup: {exc}"})
         return 2
     harness: Optional[Harness] = None
     notes: List[str] = []
     try:
         try:
-            harness = Harness(args.reviewer, cli, tmp)
+            harness = Harness(
+                args.reviewer, cli, tmp, model, managed_forced, reuse_structural
+            )
             harness.setup()
         except (
             SetupError,
@@ -1845,6 +2650,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ) as exc:
             # SubprocessError covers the capture's timeout. Nothing was
             # verified, so the existing record stays (see the docstring).
+            attempt.error = clip_error(f"setup: {exc}")
             emit(
                 {"error": f"setup: {exc}", "temp_dir": str(tmp) if args.keep else None}
             )
@@ -1856,34 +2662,68 @@ def main(argv: Optional[List[str]] = None) -> int:
             # A run that broke part-way verified nothing: fail closed.
             checks = {"harness_error": result(False, error=repr(exc)[:500])}
             derived = []
+        after = cli_version(args.reviewer, cli[args.reviewer], proto)
+        checks["cli_version_stable"] = result(
+            after == version, before=version, after=after
+        )
     finally:
         if harness is not None:
             harness.cleanup_markers()
         if args.keep:
             notes.append(f"temp dir kept: {tmp}")
         else:
+            # The launcher makes this root 0300, which rmtree cannot list.
+            try:
+                os.chmod(tmp / "children", 0o700)
+            except OSError:
+                pass
             shutil.rmtree(tmp, ignore_errors=True)
-    done = finalize(args.reviewer, proto, protocol_bytes, version, checks, derived)
-    note = gate_note(args.reviewer, proto, version)
+    if args.allow_managed_hook and not managed_forced:
+        notes.append(
+            "--allow-managed-hook ignored and not recorded: codex's system "
+            "layer does not force hooks on, so the arms' hooks = false keeps "
+            "every hook off; if it later does, the gate closes until this "
+            "verification is re-run with --allow-managed-hook"
+        )
+    done = finalize(
+        args.reviewer,
+        proto,
+        protocol_bytes,
+        version,
+        checks,
+        derived,
+        allowed_managed_hooks=attempt.allowed_managed_hooks,
+        keyed=keyed,
+    )
+    note = gate_note(args.reviewer, proto, derived) if done["passed"] else None
     if note:
         notes.append(note)
     out = {
         "reviewer": args.reviewer,
         "trial_version": proto["trial_version"],
         "cli_version": version,
-        "pin": trial.get(proto, "cli", args.reviewer, "version"),
         "passed": done["passed"],
         "checks": checks,
         "record": done["record"],
         "removed": done["removed"],
         "notes": notes,
     }
+    if keyed is not None:
+        out["structural_record"] = done["structural_record"]
     if args.reviewer == "agy":
         out["extra_exclusions"] = derived
+    code = 0 if done["passed"] else 1
+    if not any(is_failed(r) for r in checks.values()):
+        error = not_run_error(args.reviewer, checks)
+        if error is not None:
+            out["error"] = error
+            attempt.error = clip_error(error)
+            code = 2
+    attempt.outcome = {0: "passed", 1: "failed", 2: "not_run"}[code]
     emit(out)
     for line in summary(out):
         print(line)
-    return 0 if done["passed"] else 1
+    return code
 
 
 if __name__ == "__main__":

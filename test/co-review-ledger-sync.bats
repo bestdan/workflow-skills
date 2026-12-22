@@ -34,7 +34,7 @@ sync() {
 # add_run <dir> <host> <run_id>: a run with every field set, and one finding
 # carrying every field plus one nobody listed.
 add_run() {
-  printf '{"type": "run", "schema": 1, "run_id": "%s", "host": "%s", "ts": "2026-10-01T00:00:00Z", "repo": "org/private", "pr": 7, "base_sha": "aaa", "head_sha": "bbb", "mode": {"local": false}, "diff_lines": 10, "co_review_version": "2.94.0", "reconciler_model": "m", "reviewers": [{"name": "claude", "disposition": "ran", "model": "m", "duration_s": 5, "command": "secret-cmd --token x", "reason": "r"}, {"name": "devin", "disposition": "ran", "model": null, "duration_s": 9}]}\n' \
+  printf '{"type": "run", "schema": 1, "run_id": "%s", "host": "%s", "ts": "2026-10-01T00:00:00Z", "repo": "org/private", "pr": 7, "base_sha": "aaa", "head_sha": "bbb", "mode": {"local": false}, "diff_lines": 10, "co_review_version": "2.94.0", "coordinator_model": "c", "reconciler_model": "m", "prereqs_ready_at": 90, "reviewers": [{"name": "claude", "disposition": "ran", "model": "m", "duration_s": 5, "ready_at": 100.5, "ready_disposition": "ran", "command": "secret-cmd --token x", "reason": "r"}, {"name": "devin", "disposition": "ran", "model": null, "duration_s": 9, "ready_at": null, "ready_disposition": "timed-out"}]}\n' \
     "$3" "$2" >>"$1/findings.jsonl"
   printf '{"type": "finding", "run_id": "%s", "host": "%s", "sources": ["devin"], "human_corroborated": false, "verdict": "wrong", "issue": "private prose", "rationale": "why", "recommended_fix": "fix", "file": "secret/path.py", "line": 3, "extra": "unlisted"}\n' \
     "$3" "$2" >>"$1/findings.jsonl"
@@ -94,8 +94,8 @@ print(sorted(recs[0]))
 print([sorted(r) for r in recs[0]["reviewers"]])
 print(sorted(recs[1]))
 ' < <(remote_file ha)
-  assert_line --index 0 "['co_review_version', 'diff_lines', 'host', 'mode', 'reconciler_model', 'repo', 'reviewers', 'run_id', 'schema', 'ts', 'type']"
-  assert_line --index 1 "[['disposition', 'duration_s', 'model', 'name'], ['disposition', 'duration_s', 'model', 'name']]"
+  assert_line --index 0 "['co_review_version', 'coordinator_model', 'diff_lines', 'host', 'mode', 'prereqs_ready_at', 'reconciler_model', 'repo', 'reviewers', 'run_id', 'schema', 'ts', 'type']"
+  assert_line --index 1 "[['disposition', 'duration_s', 'model', 'name', 'ready_at', 'ready_disposition'], ['disposition', 'duration_s', 'model', 'name', 'ready_at', 'ready_disposition']]"
   assert_line --index 2 "['host', 'human_corroborated', 'run_id', 'sources', 'type', 'verdict']"
   run remote_file ha
   refute_output --partial "private prose"
@@ -319,6 +319,20 @@ time.sleep(float(sys.argv[3]))' "$1/shared.lock" "$TEST_TMPDIR/held" "$2" >/dev/
   assert_equal "${#lines[@]}" 2
 }
 
+@test "a pulled run row from another host keeps its readiness stamps" {
+  add_run "$B" hb x1
+  sync "$B" hb push
+  sync "$A" ha pull
+  run python3 -c '
+import json, sys
+run = json.loads(sys.stdin.readline())
+print(run["prereqs_ready_at"])
+print([(r["name"], r["ready_at"], r["ready_disposition"]) for r in run["reviewers"]])
+' <"$A/shared/ledgers/hb.jsonl"
+  assert_line --index 0 "90"
+  assert_line --index 1 "[('claude', 100.5, 'ran'), ('devin', None, 'timed-out')]"
+}
+
 @test "--pull resets a dirty clone and rebuilds one whose remote was rewritten" {
   add_run "$A" ha r1
   sync "$A" ha push
@@ -519,11 +533,12 @@ trial_row() {
     "$2" "$3" "${4:-}" >>"$1/trial-repo-access.jsonl"
 }
 
-# trial_manifest <dir> <grading_id>: a grading manifest with every field.
+# trial_manifest <dir> <grading_id> [extra json fields]: a grading manifest with
+# every field but the grading's models.
 trial_manifest() {
   mkdir -p "$1.trial/gradings/$2"
-  printf '{"schema": 1, "trial_version": "rct-1", "host": "ha", "run_id": "r1", "grading_id": "%s", "seed": 42, "capture": "cap-secret", "created_at": "2026-12-01T00:00:00Z", "base_matches_live": true, "diff_no_output": [], "enrolled": [{"reviewer": "codex", "label": "Reviewer A", "pair_key": {"trial_version": "rct-1", "host": "ha", "run_id": "r1", "reviewer": "codex"}, "extra": "unlisted"}], "runs": [{"dispatch_index": 0, "packet": "base", "target": null, "sha256": "digest-secret", "labels": ["Reviewer A", "Reviewer B"], "labels_with_findings": ["Reviewer A"], "contexts": {"Reviewer A": "diff", "Reviewer B": null}}]}\n' \
-    "$2" >"$1.trial/gradings/$2/manifest.json"
+  printf '{"schema": 1, "trial_version": "rct-1", "host": "ha", "run_id": "r1", "grading_id": "%s", "seed": 42, "capture": "cap-secret", "created_at": "2026-12-01T00:00:00Z", "base_matches_live": true, "diff_no_output": [], "enrolled": [{"reviewer": "codex", "label": "Reviewer A", "pair_key": {"trial_version": "rct-1", "host": "ha", "run_id": "r1", "reviewer": "codex"}, "extra": "unlisted"}], "runs": [{"dispatch_index": 0, "packet": "base", "target": null, "sha256": "digest-secret", "labels": ["Reviewer A", "Reviewer B"], "labels_with_findings": ["Reviewer A"], "contexts": {"Reviewer A": "diff", "Reviewer B": null}}]%s}\n' \
+    "$2" "${3:-}" >"$1.trial/gradings/$2/manifest.json"
 }
 
 @test "trial rows and manifests reach trial/<host>.jsonl through their allowlists" {
@@ -561,6 +576,18 @@ print(recs[2]["status"], "reason" in recs[2])
   # The findings ledger is untouched by trial data.
   run git --git-dir="$REMOTE" show main:ledgers/ha.jsonl
   assert_failure
+}
+
+@test "a manifest's grading models reach trial/<host>.jsonl" {
+  trial_manifest "$A" g1 ', "grader_model": "g", "matcher_model": "m", "reconciler_model": "r"'
+  tsync "$A" ha push
+  assert_success
+  run python3 -c '
+import json, sys
+r = json.loads(sys.stdin.readline())
+print([r[k] for k in ("grader_model", "matcher_model", "reconciler_model")])
+' < <(trial_file ha)
+  assert_output "['g', 'm', 'r']"
 }
 
 @test "a value of the wrong shape under an allowlisted key is dropped, not copied" {

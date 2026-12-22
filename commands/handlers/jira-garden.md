@@ -250,9 +250,10 @@ python3 "${CLAUDE_PLUGIN_ROOT}/commands/handlers/assets/jira-garden.py" own-prs 
 
 Pass every repo the scope's tickets name (validity.md §1; for an epic, the
 union over its children). Each row gains `own_pr`: `linear-pr-resolve.py`'s
-`state`, `prs`, `resolved_via` and `probe_errors`, strongest verdict across
-the repos. Its title probe is what finds a merged PR whose title carries the
-key on a ticket with no trail. Never use the ticket's remote links or its
+`state`, `prs`, `resolved_via` and `probe_errors`, combined across the repos
+in the resolver's precedence: an open PR in any repo wins, then a failure in
+any repo, then a merge. Its title probe is what finds a merged PR whose
+title carries the key on a ticket with no trail. Never use the ticket's remote links or its
 development panel: both list PRs that only cite the key. A `source_errors`
 entry or a failed probe lands the row in `unresolved`, never in "no PR".
 

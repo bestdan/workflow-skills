@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,7 +47,12 @@ arms = trial.arms
 
 CATALOG = {
     "models": [
-        {"slug": "gpt-6.1-terra", "apply_patch_tool_type": "freeform", "x": 1},
+        {
+            "slug": "gpt-6.1-terra",
+            "apply_patch_tool_type": "freeform",
+            "x": 1,
+            "default_reasoning_level": "low",
+        },
         {"slug": "gpt-6.2-sol", "apply_patch_tool_type": "freeform"},
     ]
 }
@@ -92,20 +98,45 @@ def iso(moment):
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# What co-review resolves for each reviewer, under v2's literal pins. The codex
+# effort is the operator's, not the catalog's default.
+MODELS = {
+    "codex": {
+        "model_id": "gpt-6.1-terra",
+        "model_family": "gpt-6.1-terra",
+        "effort": "medium",
+    },
+    "agy": {
+        "model_id": "Gemini 4 Hydrogen (High)",
+        "model_family": "gemini-4-hydrogen",
+        "effort": "high",
+    },
+}
+
+
 def make_pair(reviewer):
     now = datetime.now(timezone.utc)
     deadline = iso(now + timedelta(seconds=60))
     return {
         "pair_key": {
-            "trial_version": "repo-access-v1",
+            "trial_version": "repo-access-v2",
             "host": "testhost",
             "run_id": "run-1",
             "reviewer": reviewer,
         },
+        "model": dict(MODELS[reviewer]),
         "reserved_at": iso(now),
         "slot_order": ["diff", "repo"],
         "children": {c: {"deadline": deadline} for c in ("diff", "repo")},
     }
+
+
+def take_model_and_effort(proto):
+    """Give `proto`'s codex invocations the placeholders v3's files have."""
+    for argv in proto["cli"]["codex"]["invocations"].values():
+        argv[argv.index("gpt-6.1-terra")] = "{model}"
+        at = argv.index("--ephemeral") + 1
+        argv[at:at] = ["-c", 'model_reasoning_effort="{effort}"']
 
 
 class FakeExporter:
@@ -153,10 +184,11 @@ class ArmCase(unittest.TestCase):
         self.export = self.tmp / "export"
         (self.export / "src").mkdir(parents=True)
         (self.export / "src" / "a.py").write_text("x = 1\n")
+        self.protocol_path = trial.DEFAULT_PROTOCOL
         self.builders = arms.arm_builders(
             launcher,
             ROOT,
-            trial.DEFAULT_PROTOCOL,
+            lambda: self.protocol_path,
             codex=str(self.codex),
             agy=str(self.agy),
         )
@@ -169,14 +201,14 @@ class ArmCase(unittest.TestCase):
         path.chmod(0o755)
         return path
 
-    def ctx(self, child):
+    def ctx(self, child, reviewer="codex"):
         ws = self.tmp / "ws" / child
         ws.mkdir(parents=True, mode=0o700)
         inp = ws / "input"
         inp.mkdir(mode=0o700)
         return launcher.ChildContext(
             child=child,
-            pair={},
+            pair=make_pair(reviewer),
             workspace=ws,
             input_dir=inp,
             read_log=ws / "read.log",
@@ -186,16 +218,30 @@ class ArmCase(unittest.TestCase):
         )
 
     def build_both(self, reviewer):
-        ctxs = {c: self.ctx(c) for c in ("diff", "repo")}
+        ctxs = {c: self.ctx(c, reviewer) for c in ("diff", "repo")}
         specs = {c: self.builders[reviewer][c](ctxs[c]) for c in ctxs}
         return ctxs, specs
 
+    def write_protocol(self, edit):
+        """Run the builders under a copy of v2 that `edit` changed in place."""
+        proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
+        edit(proto)
+        self.protocol_path = self.tmp / "protocol.json"
+        self.protocol_path.write_text(json.dumps(proto))
+
     def assert_frozen_invocations(self, reviewer, ctxs, specs):
-        pinned = trial.load_protocol(trial.DEFAULT_PROTOCOL)["cli"][reviewer][
+        invocations = trial.load_protocol(self.protocol_path)["cli"][reviewer][
             "invocations"
         ]
         for arm, spec in specs.items():
             ctx = ctxs[arm]
+            model = ctx.pair["model"]
+            pinned = [
+                arg.replace("{model}", model["model_id"]).replace(
+                    "{effort}", model["effort"]
+                )
+                for arg in invocations[arm]
+            ]
             argv = [Path(spec.argv[0]).name]
             for arg in spec.argv[1:]:
                 argv.append(
@@ -204,7 +250,7 @@ class ArmCase(unittest.TestCase):
                     .replace(str(ctx.workspace), "<WORKSPACE>")
                     .replace(str(self.export), "<EXPORT>")
                 )
-            self.assertEqual(argv, pinned[arm])
+            self.assertEqual(argv, pinned)
 
     def normal(self, value, ctx):
         text = str(value)
@@ -308,6 +354,8 @@ class CodexSpecs(ArmCase):
         renv = {k: self.normal(v, ctxs["repo"]) for k, v in r.env.items()}
         self.assertEqual(denv, renv)
         self.assertEqual(denv["CODEX_HOME"], "<WS>/codex-home")
+        self.assertEqual(denv["CMUX_COMPUTER_USE_MCP_DISABLED"], "1")
+        self.assertEqual(denv["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
         # The input: control byte for byte, treatment the patched rubric.
         self.assertEqual(d.stdin.read_bytes(), self.review_input)
         self.assertEqual(
@@ -378,8 +426,104 @@ class CodexSpecs(ArmCase):
         with self.assertRaisesRegex(launcher.SetupError, "no export"):
             self.builders["codex"]["repo"](ctx)
 
+    def test_the_effort_is_passed_when_the_invocation_has_its_placeholder(self):
+        self.write_protocol(take_model_and_effort)
+        ctxs, specs = self.build_both("codex")
+        self.assert_frozen_invocations("codex", ctxs, specs)
+        for arm, spec in specs.items():
+            argv = spec.argv
+            self.assertEqual(argv[argv.index("--model") + 1], "gpt-6.1-terra", arm)
+            at = argv.index('model_reasoning_effort="medium"')
+            self.assertEqual(argv[at - 1], "-c", arm)
+            self.assertEqual(spec.store_data, MODELS["codex"], arm)
+
+    def test_an_effort_not_passed_is_recorded_as_the_catalog_default(self):
+        _, specs = self.build_both("codex")
+        for arm, spec in specs.items():
+            self.assertNotIn("model_reasoning_effort", " ".join(spec.argv), arm)
+            self.assertEqual(spec.store_data, dict(MODELS["codex"], effort="low"), arm)
+
+    def test_a_catalog_with_no_default_for_the_model_fails_setup(self):
+        for model_id, why in (
+            ("gpt-6.2-sol", "no default_reasoning_level for gpt-6.2-sol"),
+            ("gpt-9", "model_unavailable: gpt-9 is not in codex's catalog"),
+        ):
+            with self.subTest(model_id):
+                ctx = self.ctx("diff")
+                ctx.pair["model"]["model_id"] = model_id
+                with self.assertRaisesRegex(launcher.SetupError, why):
+                    self.builders["codex"]["diff"](ctx)
+                shutil.rmtree(ctx.workspace)
+
+    def test_a_model_not_in_the_catalog_fails_setup_with_the_effort_passed(self):
+        self.write_protocol(take_model_and_effort)
+        reader = arms._load_reader()
+        with mock.patch.object(reader, "build_codex_home") as build_home:
+            builders = arms.arm_builders(
+                launcher,
+                ROOT,
+                lambda: self.protocol_path,
+                codex=str(self.codex),
+                reader=reader,
+            )
+            for arm in ("diff", "repo"):
+                ctx = self.ctx(arm)
+                ctx.pair["model"]["model_id"] = "gpt-9"
+                with self.assertRaisesRegex(
+                    launcher.SetupError,
+                    "^model_unavailable: gpt-9 is not in codex's catalog$",
+                ):
+                    builders["codex"][arm](ctx)
+        build_home.assert_not_called()
+
+    def test_the_shipped_builders_read_the_active_versions_protocol(self):
+        reads = []
+
+        def passes(proto, reviewer):
+            reads.append((proto["trial_version"], reviewer))
+            return False
+
+        path = os.pathsep.join([str(self.codex.parent), os.environ["PATH"]])
+        self.addCleanup(trial.activate, None)
+        with (
+            mock.patch.dict(os.environ, {"PATH": path}),
+            mock.patch.object(arms, "passes_effort", passes),
+        ):
+            for arm, version in (("diff", None), ("repo", "repo-access-astra-v1")):
+                trial.activate(version)
+                trial.ARM_BUILDERS["codex"][arm](self.ctx(arm))
+        self.assertEqual(
+            reads, [("repo-access-v2", "codex"), ("repo-access-astra-v1", "codex")]
+        )
+
 
 class AgySpecs(ArmCase):
+    def test_a_model_id_is_passed_with_no_effort_flag(self):
+        model = {
+            "model_id": "gemini-4-hydrogen-high",
+            "model_family": "gemini-4-hydrogen",
+            "effort": "high",
+        }
+        env = {"FAKE_AGY_MODEL": "Gemini 4 Hydrogen (High)  gemini-4-hydrogen-high"}
+        with mock.patch.dict(os.environ, env), mock.patch.dict(MODELS, agy=model):
+            _, specs = self.build_both("agy")
+        for arm, spec in specs.items():
+            argv = spec.argv
+            self.assertEqual(
+                argv[argv.index("--model") + 1], "gemini-4-hydrogen-high", arm
+            )
+            self.assertNotIn("--effort", argv, arm)
+            self.assertEqual(spec.store_data, model, arm)
+
+    def test_a_pair_with_no_model_fails_setup(self):
+        for reviewer in ("codex", "agy"):
+            with self.subTest(reviewer):
+                ctx = self.ctx("diff", reviewer)
+                del ctx.pair["model"]
+                with self.assertRaisesRegex(launcher.SetupError, "names no model"):
+                    self.builders[reviewer]["diff"](ctx)
+                shutil.rmtree(ctx.workspace)
+
     def test_arms_differ_only_in_access_clause_export_and_input_dir(self):
         ctxs, specs = self.build_both("agy")
         self.assert_frozen_invocations("agy", ctxs, specs)
@@ -407,8 +551,9 @@ class AgySpecs(ArmCase):
             "<INPUT>", "<WS>/input/input"
         ).replace("<EXPORT>", "<EXPORT>")
         self.assertEqual(rn, expected)
-        self.assertIsNone(d.env)
-        self.assertIsNone(r.env)
+        self.assertEqual(d.env, r.env)
+        self.assertEqual(d.env["CMUX_COMPUTER_USE_MCP_DISABLED"], "1")
+        self.assertEqual(d.env["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
         self.assertIsNone(d.stdin)
         self.assertEqual(self.normal(d.cwd, ctxs["diff"]), "<WS>/cwd")
         self.assertEqual(self.normal(r.cwd, ctxs["repo"]), "<WS>/cwd")
@@ -430,13 +575,13 @@ class AgySpecs(ArmCase):
     def test_a_failed_auth_probe_fails_setup(self):
         with mock.patch.dict(os.environ, {"FAKE_AGY_AUTH": "1"}):
             with self.assertRaisesRegex(launcher.SetupError, "agy models exited"):
-                self.builders["agy"]["diff"](self.ctx("diff"))
+                self.builders["agy"]["diff"](self.ctx("diff", "agy"))
 
     def test_both_arms_refuse_an_unserved_pin(self):
         with mock.patch.dict(os.environ, {"FAKE_AGY_MODEL": "Gemini 4 Neon (High)"}):
             for arm in ("diff", "repo"):
                 with self.subTest(arm=arm):
-                    ctx = self.ctx(arm)
+                    ctx = self.ctx(arm, "agy")
                     with self.assertRaisesRegex(
                         launcher.SetupError, "model unavailable"
                     ):
@@ -444,10 +589,64 @@ class AgySpecs(ArmCase):
                     self.assertFalse((ctx.input_dir / "input").exists())
 
     def test_an_empty_input_is_refused(self):
-        ctx = self.ctx("diff")
+        ctx = self.ctx("diff", "agy")
         ctx.review_input = b""
         with self.assertRaises(launcher.SetupError):
             self.builders["agy"]["diff"](ctx)
+
+
+class RehearsalArms(ArmCase):
+    def test_each_frozen_invocation_is_the_command_built(self):
+        for version in ("repo-access-v3-rehearsal", "repo-access-astra-v2-rehearsal"):
+            self.protocol_path = trial.PROTOCOL_DIR / f"{version}.core.json"
+            cli = trial.load_protocol(self.protocol_path)["cli"]
+            for reviewer in ("codex", "agy"):
+                with self.subTest(version=version, reviewer=reviewer):
+                    ctxs, specs = self.build_both(reviewer)
+                    self.assert_frozen_invocations(reviewer, ctxs, specs)
+                    for arm, spec in specs.items():
+                        # MODELS names the models v2 pins, so a literal left in
+                        # the file would match the command too.
+                        self.assertIn("{model}", cli[reviewer]["invocations"][arm])
+                        # The pair's effort, not the catalog's default.
+                        self.assertEqual(spec.store_data, MODELS[reviewer], arm)
+                    shutil.rmtree(self.tmp / "ws")
+
+
+class CommandTemplate(unittest.TestCase):
+    def test_it_is_the_frozen_invocation_with_the_model_left_out(self):
+        proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
+        for reviewer in ("codex", "agy"):
+            model = proto["models"]["reviewers"][reviewer]
+            frozen = proto["cli"][reviewer]["invocations"]
+            swap = {reviewer: "<EXE>", model: "<MODEL>"}
+            self.assertEqual(
+                arms.command_template(reviewer, proto),
+                {arm: [swap.get(t, t) for t in argv] for arm, argv in frozen.items()},
+            )
+
+    def test_it_has_an_effort_placeholder_where_the_protocol_does(self):
+        proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
+        take_model_and_effort(proto)
+        for argv in arms.command_template("codex", proto).values():
+            self.assertIn('model_reasoning_effort="<EFFORT>"', argv)
+
+
+class ResolveExe(unittest.TestCase):
+    def test_skips_a_terminal_shim_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shim = Path(tmp) / "cmux-cli-shims" / "ID"
+            real = Path(tmp) / "bin"
+            for d in (shim, real):
+                d.mkdir(parents=True)
+                exe = d / "codex"
+                exe.write_text("#!/bin/sh\n")
+                exe.chmod(0o755)
+            path = os.pathsep.join([str(shim), str(real)])
+            self.assertEqual(arms.resolve_exe("codex", path), str(real / "codex"))
+            # Only the shim on PATH: the name comes back unchanged.
+            self.assertEqual(arms.resolve_exe("codex", str(shim)), "codex")
+            self.assertEqual(arms.resolve_exe("/x/codex", path), "/x/codex")
 
 
 class Usage(unittest.TestCase):
@@ -555,6 +754,10 @@ class RunPair(ArmCase):
             ]
             self.assertEqual(terminal["usage"], "reported")
             self.assertEqual(terminal["cached_input_tokens"], 4)
+            self.assertEqual(
+                {k: terminal[k] for k in arms.MODEL_FIELDS},
+                dict(MODELS["codex"], effort="low"),
+            )
             trial.store.check_data(terminal)
         # The trial home's refreshed token reached the operator.
         self.assertEqual((self.operator / "auth.json").read_text(), '{"tokens": "v2"}')

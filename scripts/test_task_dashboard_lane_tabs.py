@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import db  # type: ignore[import-not-found]  # noqa: E402
 import lane_tabs  # type: ignore[import-not-found]  # noqa: E402
+import query_box  # type: ignore[import-not-found]  # noqa: E402
 import server  # type: ignore[import-not-found]  # noqa: E402
 import test_task_dashboard_fleet_now as now_fx  # noqa: E402
 import test_task_dashboard_fleet_tabs as tabs_fx  # noqa: E402
@@ -172,8 +173,11 @@ class TabifyTests(unittest.TestCase):
         # An off tab keeps its "(off)".
         self.assertIn("if (t.dataset.off !== undefined) return;", js)
         # The filter hands its recount over.
-        self.assertIn("lane.dataset.shown = shown;", server.JS)
-        self.assertIn("if (window.laneTabs) window.laneTabs.refresh(q);", server.JS)
+        self.assertIn("lane.dataset.shown = shown;", query_box.JS)
+        self.assertIn(
+            "if (window.laneTabs) window.laneTabs.refresh(q.filtering ? box.value : '');",
+            query_box.JS,
+        )
         self.assertLess(
             server.render_page("t", "", "", "x", False).index(
                 "window.laneTabs.refresh"

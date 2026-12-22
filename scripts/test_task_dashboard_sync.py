@@ -1257,6 +1257,17 @@ def backend_config(backend):
     return cfg
 
 
+def auto_config_with_acli():
+    """`auto`, with an acli path that exists on every host.
+
+    `auto` reads the real PATH for acli, so without this a host that has twg
+    but no acli stays on twg whatever the fake runners say.
+    """
+    cfg = backend_config("auto")
+    cfg["jira"]["acli_path"] = "/bin/sh"
+    return cfg
+
+
 class BackendFactoryTests(unittest.TestCase):
     def test_auto_with_ready_twg_is_twg(self):
         source, name = sync.make_jira_source(backend_config("auto"), FakeTwg())
@@ -1326,7 +1337,7 @@ class TwgSyncTests(SyncCase):
         acli = FakeAcli(["A-1"])
         acli.auth = True
         runner = SplitRunner(FakeTwg(whoami=(1, "", "")), acli)
-        row = self.run_twg(backend_config("auto"), runner)
+        row = self.run_twg(auto_config_with_acli(), runner)
         self.assertEqual(row["outcome"], "auth_failed")
         self.assertIn("twg login --force", row["error"])
         self.assertIn("acli jira auth login", row["error"])
@@ -1335,7 +1346,7 @@ class TwgSyncTests(SyncCase):
         cases = (
             (backend_config("twg"), FakeTwg(), "sync: jira backend twg\n"),
             (
-                backend_config("auto"),
+                auto_config_with_acli(),
                 SplitRunner(FakeTwg(whoami=(1, "", "")), FakeAcli(["A-1"])),
                 "sync: jira backend acli (twg not ready)\n",
             ),

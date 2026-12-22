@@ -113,7 +113,7 @@ def make_pair(slot_order=("diff", "repo"), deadline_s=60, run_id="run-1"):
     deadline = iso(now + timedelta(seconds=deadline_s))
     return {
         "pair_key": {
-            "trial_version": "repo-access-v1",
+            "trial_version": "repo-access-v2",
             "host": "testhost",
             "run_id": run_id,
             "reviewer": "codex",
@@ -121,6 +121,11 @@ def make_pair(slot_order=("diff", "repo"), deadline_s=60, run_id="run-1"):
         "position": 1,
         "reserved_at": iso(now),
         "slot_order": list(slot_order),
+        "model": {
+            "model_id": "gpt-6.1-terra",
+            "model_family": "gpt-6.1-terra",
+            "effort": "high",
+        },
         "children": {
             c: {"condition": c, "deadline": deadline, "disposition": "reserved"}
             for c in ("diff", "repo")
@@ -681,6 +686,7 @@ class NoCommandInput(unittest.TestCase):
 
 
 RUBRIC = ROOT / "skills" / "co-review" / "review_prompt.md"
+CLI_VERSION = "9.9.9"
 
 
 class LaunchCli(LaunchCase):
@@ -690,6 +696,14 @@ class LaunchCli(LaunchCase):
         patch = mock.patch.dict(trial.ARM_BUILDERS)
         patch.start()
         self.addCleanup(patch.stop)
+        self.real_verified_version = trial.verified_version
+        # The gate's version check has its own tests; here every CLI is
+        # verified unless a test says otherwise.
+        verified = mock.patch.object(
+            trial, "verified_version", return_value=CLI_VERSION
+        )
+        verified.start()
+        self.addCleanup(verified.stop)
 
     def write_pair(self, pair):
         path = self.tmp / "pair.json"
@@ -715,6 +729,20 @@ class LaunchCli(LaunchCase):
                 str(run_dir),
             ]
         )
+
+    def test_an_unverified_cli_version_launches_nothing(self):
+        trial.ARM_BUILDERS["codex"] = {
+            "diff": lambda ctx: None,
+            "repo": lambda ctx: None,
+        }
+        run_dir = self.tmp / "unverified"
+        with (
+            mock.patch.object(trial, "verified_version", return_value=None),
+            mock.patch.object(trial, "detach", side_effect=AssertionError("ran")),
+        ):
+            with self.assertRaisesRegex(trial.TrialError, "not verified"):
+                trial.cmd_launch(self.launch_args(make_pair(), run_dir))
+        self.assertFalse(any(run_dir.iterdir()) if run_dir.exists() else False)
 
     def test_refuses_a_reviewer_with_no_arm_builders(self):
         with mock.patch.dict(trial.ARM_BUILDERS, {}, clear=True):
@@ -789,6 +817,28 @@ class LaunchCli(LaunchCase):
                     trial.cmd_launch(self.launch_args(pair, run_dir))
                 self.assertFalse(run_dir.exists())
 
+    def test_refuses_a_pair_whose_model_is_missing_or_not_the_pinned_one(self):
+        trial.ARM_BUILDERS["codex"] = {
+            "diff": lambda ctx: None,
+            "repo": lambda ctx: None,
+        }
+        unmodelled = make_pair()
+        del unmodelled["model"]
+        other = make_pair()
+        other["model"]["model_id"] = "gpt-6-astra"
+        for pair, message in (
+            (unmodelled, "model needs a non-empty"),
+            (other, "pins gpt-6.1-terra, co-review resolves gpt-6-astra"),
+        ):
+            run_dir = self.tmp / "no-model"
+            with (
+                self.subTest(message),
+                mock.patch.object(trial, "detach", side_effect=AssertionError("ran")),
+            ):
+                with self.assertRaisesRegex(trial.TrialError, message):
+                    trial.cmd_launch(self.launch_args(pair, run_dir))
+                self.assertFalse(run_dir.exists())
+
     def test_a_failed_fork_refuses_instead_of_running_inline(self):
         trial.ARM_BUILDERS["codex"] = {
             "diff": lambda ctx: None,
@@ -848,7 +898,6 @@ class LaunchCli(LaunchCase):
         )
         with (
             mock.patch.object(trial, "current_record", return_value=record),
-            mock.patch.object(trial.arms, "check_agy_pin"),
             mock.patch.object(trial, "detach", return_value="parent"),
             mock.patch.object(trial, "emit"),
             mock.patch.object(trial.launcher, "SnapshotExporter") as exporter,
@@ -856,6 +905,7 @@ class LaunchCli(LaunchCase):
             trial.cmd_launch(self.launch_args(pair, self.tmp / "codex"))
             self.assertIsNone(exporter.call_args.kwargs["exclude_file"])
             pair["pair_key"]["reviewer"] = "agy"
+            pair["model"]["model_id"] = "Gemini 4 Hydrogen (High)"
             trial.cmd_launch(self.launch_args(pair, self.tmp / "agy"))
             path = exporter.call_args.kwargs["exclude_file"]
             self.assertEqual(path.read_text(), "AGENTS.md\nGEMINI.md\n")
@@ -863,6 +913,59 @@ class LaunchCli(LaunchCase):
             with self.assertRaisesRegex(trial.TrialError, "exclusions"):
                 trial.cmd_launch(self.launch_args(pair, self.tmp / "drift"))
             self.assertEqual(exporter.call_count, 2)
+
+    def test_a_keyed_launch_needs_the_reserved_familys_record(self):
+        proto = json.loads(trial.DEFAULT_PROTOCOL.read_text())
+        del proto["models"]["reviewers"]
+        path = self.tmp / "keyed.json"
+        path.write_text(json.dumps(proto))
+        pair = make_pair()
+        pair["pair_key"]["reviewer"] = "agy"
+        pair["model"] = {
+            "model_id": "gemini-4-hydrogen-high",
+            "model_family": "gemini-4-hydrogen",
+            "effort": "high",
+        }
+        now = {"model_id": "gemini-4-neon-high", "model_family": "gemini-4-neon",
+               "effort": "high"}  # fmt: skip
+        keyed = trial.state_root() / "verification" / "agy" / CLI_VERSION
+        keyed.mkdir(parents=True)
+
+        shared = {
+            "trial_version": "repo-access-v2",
+            "reviewer": "agy",
+            "cli_version": CLI_VERSION,
+            "passed": True,
+            "binding_sha256": trial.isolation_binding_sha256(proto, "agy"),
+        }
+        (keyed / "structural.json").write_text(json.dumps(shared))
+
+        def verified(family):
+            record = dict(shared, model_family=family, extra_exclusions=["GEMINI.md"])
+            (keyed / f"{family}.json").write_text(json.dumps(record))
+
+        verified("gemini-4-neon")
+        with (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", path),
+            mock.patch.object(trial, "verified_version", self.real_verified_version),
+            mock.patch.object(trial, "run_version", return_value=CLI_VERSION),
+            mock.patch.object(
+                trial.driver._DISPATCH, "resolve_reviewer", return_value=now
+            ) as resolve,
+            mock.patch.object(trial, "detach", return_value="parent") as detach,
+            mock.patch.object(trial, "emit"),
+            mock.patch.object(trial.launcher, "SnapshotExporter") as exporter,
+        ):
+            with self.assertRaisesRegex(trial.TrialError, "not verified"):
+                trial.cmd_launch(self.launch_args(pair, self.tmp / "refused"))
+            detach.assert_not_called()
+            verified("gemini-4-hydrogen")
+            trial.cmd_launch(self.launch_args(pair, self.tmp / "launched"))
+            detach.assert_called_once()
+            # The protocol's whole list, though the record names one of its files.
+            excluded = exporter.call_args.kwargs["exclude_file"]
+            self.assertEqual(excluded.read_text(), "AGENTS.md\nGEMINI.md\n")
+            resolve.assert_not_called()
 
     def test_launch_detaches_and_finishes_both_children(self):
         helper = self.tmp / "cli.py"
@@ -874,8 +977,12 @@ class LaunchCli(LaunchCase):
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             def build(ctx):
-                return mod.launcher.ChildSpec(argv=[sys.executable, {str(self.fake)!r}, "fast"])
+                return mod.launcher.ChildSpec(
+                    argv=[sys.executable, {str(self.fake)!r}, "fast"],
+                    store_data=ctx.pair["model"],
+                )
             mod.ARM_BUILDERS["codex"] = {{"diff": build, "repo": build}}
+            mod.verified_version = lambda reviewer, proto, family=None: {CLI_VERSION!r}
             sys.exit(mod.main(sys.argv[1:]))
             """
             )
@@ -939,6 +1046,34 @@ class LaunchCli(LaunchCase):
                 ]
             ),
         )
+        # Every update carries the verified version the pair ran on.
+        self.assertEqual({q["data"]["cli_version"] for q in queued}, {CLI_VERSION})
+        # And the model and effort its builder set, which audit then accepts.
+        pair = make_pair()
+        for q in queued:
+            self.assertEqual(
+                {k: q["data"][k] for k in trial.accounting.MODEL_FIELDS}, pair["model"]
+            )
+            if q["disposition"] == "ran":
+                self.assertIn("started_at", q["data"])
+                pair["children"][q["child"]]["data"] = q["data"]
+        self.assertEqual(
+            trial.accounting.model_checks({"codex": [pair]}),
+            {"model_mismatch": [], "model_unrecorded": []},
+        )
+        # And the protocol and plugin it ran under. A single-file protocol has
+        # no operations file: the key is there, and null.
+        plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
+        protocol = SCRIPT.parent / "co-review-trial" / "repo-access-v2.json"
+        for q in queued:
+            self.assertEqual(
+                {k: q["data"][k] for k in trial.accounting.STAMPS},
+                {
+                    "core_sha256": hashlib.sha256(protocol.read_bytes()).hexdigest(),
+                    "ops_sha256": None,
+                    "plugin_version": plugin["version"],
+                },
+            )
         self.assertEqual(oct(run_dir.stat().st_mode & 0o777), "0o700")
         # launch.json reads done before the detached flush runs; wait for
         # its receipt so it does not write into HOME during cleanup.

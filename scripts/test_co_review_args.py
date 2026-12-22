@@ -47,6 +47,16 @@ def names(result: Dict[str, Any]) -> List[str]:
 
 
 class Flags(unittest.TestCase):
+    def test_actions_is_a_separate_pr_disposition(self) -> None:
+        _, result = run(["--github-actions", "42"], config="local_reviewers: [codex]")
+        self.assertEqual(result["mode"], "github-actions")
+        self.assertTrue(result["interactive"])
+        self.assertEqual(names(result), ["codex"])
+        for other in ("--local", "--post"):
+            rc, result = run(["--github-actions", other, "--non-interactive"])
+            self.assertEqual(rc, 1)
+            self.assertIsNone(result["mode"])
+
     def test_local_and_remote_ask_when_interactive(self) -> None:
         rc, r = run(["--local", "--remote"])
         self.assertEqual(rc, 0)

@@ -365,7 +365,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                 "42",
                 "--metadata",
                 str(metadata),
-                "--reconciler-model",
+                "--coordinator-model",
                 "fixture",
             )
             save("plan", "--reviewer", "claude")
@@ -387,7 +387,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
                 "42",
                 "--metadata",
                 str(metadata),
-                "--reconciler-model",
+                "--coordinator-model",
                 "fixture",
             )
             save(
@@ -452,6 +452,7 @@ echo '{"url": "https://api.github.com/x", "target_url": null}'
             grades = records / "grades.json"
             grades.write_text("[]")
             save("findings", "--findings", str(grades))
+            save("reconciler", "--model", "fixture")
             proc, writes = publish()
             self.assertEqual(proc.returncode, 1)
             self.assertIn("no labels saved", proc.stdout)

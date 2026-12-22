@@ -192,7 +192,8 @@ class Collected:
 class ChildSpec:
     """What a builder returns. cwd defaults to the child's workspace; env None
     inherits the launcher's; stdin None is /dev/null. `collect` and
-    `cleanup` are the hooks the module docstring describes."""
+    `cleanup` are the hooks the module docstring describes. `store_data` (JSON
+    scalars) is added to every update queued for this child once it is built."""
 
     argv: List[str]
     cwd: Optional[Path] = None
@@ -200,6 +201,7 @@ class ChildSpec:
     stdin: Optional[Path] = None
     collect: Optional[Callable[[Path, Optional[int]], Collected]] = None
     cleanup: Optional[Callable[[], Any]] = None
+    store_data: Optional[Dict[str, Any]] = None
 
 
 Builder = Callable[[ChildContext], ChildSpec]
@@ -424,9 +426,11 @@ class _Run:
         clock: Callable[[], float],
         kill_grace: float,
         review_input: Optional[bytes] = None,
+        extra_data: Optional[Dict[str, Any]] = None,
     ):
         self.pair = pair
         self.review_input = review_input
+        self.extra_data = dict(extra_data or {})
         self.pk = pair["pair_key"]
         self.run_dir = run_dir
         self.builders = builders
@@ -472,7 +476,10 @@ class _Run:
         return t
 
     def store_data(self, ch: _Child) -> Dict[str, Any]:
-        data = dict(self.timings(ch))
+        data = dict(self.extra_data)
+        if ch.spec is not None:
+            data.update(ch.spec.store_data or {})
+        data.update(self.timings(ch))
         if ch.slot is not None:
             data["slot"] = ch.slot
         if ch.exit_code is not None:
@@ -798,12 +805,16 @@ def run_pair(
     clock: Callable[[], float] = time.time,
     kill_grace: float = KILL_GRACE_S,
     review_input: Optional[bytes] = None,
+    store_data: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Run one reserved pair to two terminal children; returns each child's
     done record. `pair` is the reservation as the store folds it (pair_key,
     reserved_at, slot_order, children[c].deadline). `queue(pair_key, child,
     disposition, data)` records an update; `flush()` runs once at exit.
     `review_input` is handed to every builder as ChildContext.review_input.
+    `store_data` (JSON scalars, e.g. {"cli_version"}) is added to every
+    update queued for either child, before that child's own
+    ChildSpec.store_data.
     SIGTERM, SIGINT and SIGHUP are handled for the run's duration when it runs
     on the main thread."""
     run = _Run(
@@ -817,6 +828,7 @@ def run_pair(
         clock,
         kill_grace,
         review_input,
+        store_data,
     )
 
     def on_signal(signum: int, _frame: Any) -> None:

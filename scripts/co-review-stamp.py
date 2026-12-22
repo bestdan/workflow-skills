@@ -61,6 +61,7 @@ import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 MARKER_VERSION = "v1"
 # Matches any version of the marker, so a future v2 writer replaces a v1 stamp
@@ -225,6 +226,35 @@ def require_pr_base_branch(repo, pr, expected):
     check_base_branch(pr_metadata(repo, pr, "baseRefName"), expected)
 
 
+def require_actions_target(repo, pr, head, base_branch, branch, base):
+    """Run the same live identity check inside each publisher's write boundary."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("coreview-pr-guard.py")),
+            "publish",
+            "--mode",
+            "github-actions",
+            "--repo",
+            repo,
+            "--pr",
+            str(pr),
+            "--head",
+            head,
+            "--base",
+            base,
+            "--branch",
+            branch,
+            "--base-branch",
+            base_branch,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        raise StampError(result.stdout.strip() or "GitHub Actions guard failed")
+
+
 def require_pr_head(repo, pr, expected, *, expected_base_branch=None):
     args = ["pr", "view", str(pr), "--repo", repo, "--json"]
     if expected_base_branch is None:
@@ -314,10 +344,13 @@ def stamp(
     *,
     expected_head=None,
     expected_base_branch=None,
+    github_actions=None,
 ):
     body = stamp_body(head, summary, evidence)
     stamps = own_stamps(repo, pr, viewer_login())
-    if expected_head is not None or expected_base_branch is not None:
+    if github_actions:
+        require_actions_target(repo, pr, head, expected_base_branch, *github_actions)
+    elif expected_head is not None or expected_base_branch is not None:
         require_pr_head(
             repo, pr, expected_head or head, expected_base_branch=expected_base_branch
         )
@@ -361,6 +394,7 @@ def parse_args(argv):
         "--expect-current-head", help="refuse publication if the live PR head differs"
     )
     p.add_argument("--expect-base-branch", help="require the pinned PR base branch")
+    p.add_argument("--github-actions", nargs=2, metavar=("HEAD_BRANCH", "BASE_SHA"))
     p.add_argument("--summary", required=True, help="one human-readable line")
     p.add_argument(
         "--evidence",
@@ -386,6 +420,14 @@ def parse_args(argv):
                 args.record = validate_evidence(json.load(fh), args.head)
         except (OSError, ValueError) as exc:
             p.error(f"--evidence: {exc}")
+    if args.github_actions and (
+        args.expect_current_head != args.head
+        or not args.expect_base_branch
+        or CARRIED_FROM in (args.record or {})
+    ):
+        p.error(
+            "GitHub Actions requires the reviewed head and pinned base branch without carry"
+        )
     return args
 
 
@@ -400,6 +442,7 @@ def main(argv=None):
             args.record,
             expected_head=args.expect_current_head,
             expected_base_branch=args.expect_base_branch,
+            github_actions=args.github_actions,
         )
     except StampError as exc:
         print(f"co-review-stamp: {exc}", file=sys.stderr)

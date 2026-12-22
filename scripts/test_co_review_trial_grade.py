@@ -62,6 +62,11 @@ FAKE = textwrap.dedent(
     if mode == "crash" and "CRASHME" in packet:
         print("boom " * 5000, file=sys.stderr)
         sys.exit(3)
+    if mode == "refused" and "REFUSEME" in packet:
+        # Shaped like the real CLI's answer to a model it does not offer.
+        print(json.dumps({"type": "result", "is_error": True,
+                          "result": "no access to\\nthat model"}))
+        sys.exit(1)
     if mode == "empty":
         print(json.dumps({"type": "result", "is_error": False, "result": "[]"}))
         sys.exit(0)
@@ -91,7 +96,19 @@ FAKE = textwrap.dedent(
     if mode == "usage":
         envelope["usage"] = {"input_tokens": 10, "cache_read_input_tokens": 100,
                              "cache_creation_input_tokens": 5, "output_tokens": 7}
+    if mode.startswith("models:"):
+        # Shaped like the real CLI's: one object per model that ran.
+        envelope["modelUsage"] = {m: {"outputTokens": 7}
+                                  for m in mode[len("models:"):].split(",") if m}
+        if "GARBAGE" in packet:
+            envelope["result"] = "not verdicts"
+    prose = "I checked each finding\\u2026\\n\\n" + body
+    if mode == "structured":
+        envelope.update(result=prose, structured_output={"verdicts": verdicts})
+    if mode in ("prose", "prose-exit") and "GARBAGE" in packet:
+        envelope["result"] = prose
     print(json.dumps(envelope))
+    sys.exit(1 if mode == "prose-exit" and "GARBAGE" in packet else 0)
     """
 )
 
@@ -140,6 +157,15 @@ class GradeCase(unittest.TestCase):
         self.grade_dir.mkdir()
         self.proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
         self.addCleanup(self.kill_leftovers)
+        # The grader CLI's version probe; never the real `claude` here.
+        self.version_calls = []
+        probe = mock.patch.object(grade, "run_version", self.fake_version)
+        probe.start()
+        self.addCleanup(probe.stop)
+
+    def fake_version(self, argv):
+        self.version_calls.append(argv)
+        return "2.1.346 (Claude Code)\n"
 
     def kill_leftovers(self):
         if self.pids.exists():
@@ -427,6 +453,7 @@ class Grading(GradeCase):
         )
         self.assertFalse(result["deadline_hit"])
         self.assertTrue(result["base_matches_live"])
+        self.assertEqual(result["live_text_differs"], [])
         self.assertEqual(result["omitted"], {"base": 1, "swap:codex": 1, "swap:agy": 1})
         self.assertEqual(len(result["order"]), 3)
         self.assertIsInstance(result["seed"], int)
@@ -436,7 +463,8 @@ class Grading(GradeCase):
         cwds = {s["cwd"] for s in seen}
         self.assertEqual(len(cwds), 1)
         export = cwds.pop()
-        self.assertTrue(export.startswith(str(self.exports)))
+        # The grader's getcwd() is resolved; macOS's temp dir is a symlink.
+        self.assertTrue(Path(export).resolve().is_relative_to(self.exports.resolve()))
         for s in seen:
             self.assertNotIn(".claude", s["listing"])
             self.assertIn("src", s["listing"])
@@ -500,12 +528,131 @@ class Grading(GradeCase):
         live = grade.render_packet(data["live"]["diff"], data["live"]["sources"])
         self.assertIn(live, [s["packet"] for s in seen])
 
+    def test_rows_and_manifest_record_the_grader_cli_version(self):
+        self.write_input()
+        _, code = self.run_grading()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.version_calls, [["claude", "--version"]])
+        self.assertEqual({r["grader_cli_version"] for r in self.rows()}, {"2.1.346"})
+        manifests = list((self.home / ".claude" / "co-review-trial" / "gradings")
+                         .glob("*/manifest.json"))  # fmt: skip
+        self.assertEqual(len(manifests), 1)
+        manifest = json.loads(manifests[0].read_text())
+        self.assertEqual(manifest["grader_cli_version"], "2.1.346")
+
+    def test_a_grader_the_cli_refuses_is_invalid_and_never_retried(self):
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "REFUSEME\n"))
+        result, code = self.run_grading(mode="refused")
+        self.assertEqual(code, 1, result)
+        [bad] = [r for r in self.rows() if r["status"] == "invalid"]
+        self.assertEqual(bad["target"], "codex")
+        self.assertEqual(bad["reason"], "exit 1: no access to that model")
+        # One call per run, all on the one model.
+        self.assertEqual(len(self.seen()), 3)
+        self.assertEqual(
+            [c[0] for c in self.calls], [self.proto["models"]["grader"]] * 3
+        )
+
+    def test_the_grader_is_the_loaded_protocols(self):
+        def configured(path):
+            g = grade.Grading(
+                None, trial.load_protocol(path), None, None, ROOT, self.ledger(),
+                time.time, time.sleep, 0.02, 1, 0.5,
+            )  # fmt: skip
+            return g.config()[0]
+
+        v2 = ROOT / "scripts" / "co-review-trial" / "repo-access-v2.json"
+        self.assertEqual(configured(v2), "claude-opus-5-5")
+
+        # The same protocol split, its grader in the operations file.
+        core = json.loads(v2.read_text())
+        del core["models"]["reviewers"]  # a split core may not name them
+        ops = {
+            "trial_version": core["trial_version"],
+            "models": {k: core["models"].pop(k) for k in ("grader", "matcher")},
+            "reservation_store": {"remote": core["reservation_store"].pop("remote")},
+        }
+        ops["models"]["grader"] = "ops-grader"
+        core["model_requirements"] = [
+            "same_model_and_effort_per_pair",
+            "exact_models_recorded",
+            "one_grader_per_pair",
+            "isolation_verified_before_enrollment",
+        ]
+        core["amendment_rule"] = {
+            "fields": {"models": "recorded", "reservation_store.remote": "recorded"}
+        }
+        path = self.tmp / "split.core.json"
+        path.write_text(json.dumps(core))
+        path.with_name("split.ops.json").write_text(json.dumps(ops))
+        self.assertEqual(configured(path), "ops-grader")
+
+    def test_an_unreadable_grader_version_is_recorded_as_null(self):
+        self.write_input()
+        with mock.patch.object(grade, "run_version", return_value=None):
+            _, code = self.run_grading()
+        self.assertEqual(code, 0)
+        self.assertEqual({r["grader_cli_version"] for r in self.rows()}, {None})
+
     def test_a_differing_diff_out_is_graded_and_flagged(self):
         self.write_input(codex_live="1. something else\n")
         result, code = self.run_grading()
         self.assertEqual(code, 0)
         self.assertFalse(result["base_matches_live"])
         self.assertEqual({r["base_matches_live"] for r in self.rows()}, {False})
+        self.assertEqual(result["live_text_differs"], ["Reviewer B"])
+
+    def test_a_live_copy_that_slips_only_at_its_end_still_matches(self):
+        """The endings of the four repo-access-v1 gradings #2111 names."""
+        done = "REVIEW_COMPLETE: FINDINGS"
+        body = "1. src/a.py:1 prints b"
+        cases = {
+            "newline added (c6f5fe21, aa087306)": (
+                f"{body}\n\n{done}",
+                f"{body}\n\n{done}\n",
+            ),
+            "sentinel dropped (9d563885)": (f"{body}\n\n{done}", f"{body}\n\n"),
+            "sentinel dropped (b562613d)": (f"{body}\n{done}", f"{body}\n"),
+        }
+        for name, (diff_out, live) in cases.items():
+            with self.subTest(name):
+                self.assertNotEqual(diff_out, live)
+                self.assertEqual(grade.comparable(diff_out), grade.comparable(live))
+
+        diff_out, live = cases["sentinel dropped (9d563885)"]
+        self.write_input(codex=(diff_out, "1. src/a.py:1 b\n"), codex_live=live)
+        result, code = self.run_grading()
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["base_matches_live"])
+        # The slip stays on record, on every row and in the manifest.
+        self.assertEqual(result["live_text_differs"], ["Reviewer B"])
+        rows = self.rows()
+        self.assertEqual({r["base_matches_live"] for r in rows}, {True})
+        for r in rows:
+            self.assertEqual(r["live_text_differs"], ["Reviewer B"])
+        [path] = (self.home / ".claude" / "co-review-trial" / "gradings").glob(
+            "*/manifest.json"
+        )
+        self.assertEqual(
+            json.loads(path.read_text())["live_text_differs"], ["Reviewer B"]
+        )
+        # The graders still get diff.out as written, sentinel included.
+        self.assertTrue(any(diff_out in s["packet"] for s in self.seen()))
+
+    def test_a_change_beyond_the_ending_does_not_match(self):
+        done = "REVIEW_COMPLETE: FINDINGS"
+        whole = f"a.py:1 one\na.py:2 two\n{done}"
+        for name, live in {
+            "changed finding": f"a.py:1 one\na.py:2 2\n{done}",
+            "missing last finding": f"a.py:1 one\n{done}",
+            "missing last finding and sentinel": "a.py:1 one\n",
+            "trailing space": f"a.py:1 one\na.py:2 two \n{done}",
+            "leading newline": f"\n{whole}",
+            "a second sentinel": f"{whole}\n{done}",
+            "a last finding quoting the sentinel": f"{whole} is wrong",
+        }.items():
+            with self.subTest(name):
+                self.assertNotEqual(grade.comparable(whole), grade.comparable(live))
 
     def test_a_repo_child_with_no_output_gets_a_no_input_row(self):
         self.write_input(agy=("- a.py looks fine\n", None))
@@ -659,6 +806,44 @@ class Grading(GradeCase):
         self.assertIsNone(row["grader_output_tokens"])
         self.assertEqual(row["matcher_input_tokens"], 0)
 
+    def test_each_row_carries_the_models_its_grader_reported(self):
+        """The envelope's own models, sorted, on the invalid run too; never
+        the model the protocol asked for."""
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "GARBAGE\n"))
+        result, code = self.run_grading(mode="models:model-b,model-a")
+        self.assertEqual(code, 1, result)
+        rows = self.rows()
+        self.assertEqual({r["status"] for r in rows}, {"graded", "invalid"})
+        for r in rows:
+            self.assertEqual(r["grader_models"], ["model-a", "model-b"])
+
+    def test_the_live_reconciler_is_on_every_row_and_in_no_packet(self):
+        data = self.write_input()
+        for reconciler, want in (
+            ({"planned": "plan-m", "actual": "live-m"}, "live-m"),
+            ({"planned": "plan-m", "actual": None}, None),
+            (None, None),  # grade.json from before the field
+        ):
+            with self.subTest(reconciler):
+                if reconciler is None:
+                    data.pop("reconciler")
+                else:
+                    data["reconciler"] = reconciler
+                (self.grade_dir / "grade.json").write_text(json.dumps(data))
+                self.ledger().unlink(missing_ok=True)
+                result, code = self.run_grading()
+                self.assertEqual(code, 0, result)
+                self.assertEqual({r["reconciler_model"] for r in self.rows()}, {want})
+        for s in self.seen():
+            self.assertNotIn("live-m", s["packet"])
+            self.assertNotIn("plan-m", s["packet"])
+
+    def test_a_grader_that_reports_no_model_leaves_it_unknown(self):
+        self.write_input()
+        _, code = self.run_grading(mode="models:")
+        self.assertEqual(code, 0)
+        self.assertEqual({r["grader_models"] for r in self.rows()}, {None})
+
     def test_a_grader_that_exits_non_zero_is_invalid(self):
         self.write_input(codex=("1. src/a.py:1 prints b\n", "CRASHME\n"))
         result, code = self.run_grading(mode="crash")
@@ -689,6 +874,45 @@ class Grading(GradeCase):
             if row.get("status") == "graded":
                 self.assertIsNone(row["stderr_tail"])
         self.assertNotIn("stderr_tail", runs[("base", None)])
+
+    def test_a_structured_answer_grades_whatever_the_result_text_says(self):
+        self.write_input()
+        result, code = self.run_grading(mode="structured", run_dir=self.grade_dir)
+        self.assertEqual(code, 0, result)
+        self.assertEqual({r["status"] for r in result["runs"]}, {"graded"})
+        self.assertEqual(list(self.grade_dir.glob("grader-*")), [])
+
+    def test_the_reply_of_a_run_that_did_not_grade_is_kept(self):
+        """Prose before the array, with no structured output: the run is
+        invalid, and its text is in the run dir, named by the row. A non-zero
+        exit keeps it too."""
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "GARBAGE\n"))
+        for mode, reason in (
+            ("prose", "Expecting value: line 1 column 1 (char 0)"),
+            ("prose-exit", "exit 1"),
+        ):
+            with self.subTest(mode=mode):
+                if self.ledger().exists():
+                    self.ledger().unlink()
+                with mock.patch.object(grade, "REPLY_BYTES", 24):
+                    result, code = self.run_grading(mode=mode, run_dir=self.grade_dir)
+                self.assertEqual(code, 1, result)
+                runs = {(r["packet"], r["target"]): r for r in result["runs"]}
+                bad = runs[("swap", "codex")]
+                self.assertEqual((bad["status"], bad["reason"]), ("invalid", reason))
+                name = f"grader-{bad['dispatch_index']}.reply"
+                self.assertEqual(bad["reply"], name)
+                self.assertNotIn("reply", runs[("base", None)])
+                for row in self.rows():
+                    if "status" in row:
+                        want = name if row["status"] == "invalid" else None
+                        self.assertEqual(row["reply"], want)
+                path = self.grade_dir / name
+                text = path.read_text()
+                # Byte 24 falls inside the ellipsis, which is dropped whole.
+                self.assertEqual(text, "I checked each finding")
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertNotIn("I checked each finding", self.ledger().read_text())
 
     def test_the_grading_deadline_writes_what_finished(self):
         self.write_input(codex=("1. src/a.py:1 prints b\n", "SLOWME\n"))
@@ -870,6 +1094,8 @@ class Grader(unittest.TestCase):
                 "--no-session-persistence",
                 "--output-format",
                 "json",
+                "--json-schema",
+                json.dumps(grade.GRADER_SCHEMA, separators=(",", ":")),
                 "--append-system-prompt",
                 "INSTR",
             ],
@@ -886,6 +1112,7 @@ class Grader(unittest.TestCase):
         self.assertIn("## What you return", text)
         self.assertNotIn("## You never modify anything", text)
         self.assertIn(grade.WORKDIR_LINE, text)
+        self.assertIn(grade.OUTPUT_LINE, text)
 
     def test_output_validation(self):
         labels = ["Reviewer A", "Reviewer B"]
@@ -955,6 +1182,101 @@ class Grader(unittest.TestCase):
                         ),
                         (None, f"verdict 0 has a bad {field}"),
                     )
+
+    def test_the_structured_answer_wins_over_the_result_text(self):
+        good = {
+            "verdict": "high",
+            "sources": ["Reviewer A"],
+            "file": "src/a.py",
+            "line": 1,
+            "issue": "claim",
+            "recommended_fix": "fix",
+            "rationale": "because src/a.py:1",
+            "evidence": "static",
+        }
+        uncited = dict(good, rationale="I read the code")
+        prose = "Here are the verdicts:\n" + json.dumps([good])
+        answer = {"verdicts": [good]}
+        void = "verdict 1 needs a file:line citation for static evidence"
+        cases: list = [
+            ({"result": prose, "structured_output": answer}, ([good], None)),
+            ({"structured_output": answer}, ([good], None)),
+            ({"structured_output": {"verdicts": []}}, ([], None)),
+            # One uncited verdict voids the run, the good one included.
+            (
+                {"result": "", "structured_output": {"verdicts": [good, uncited]}},
+                (None, void),
+            ),
+            # A bad structured answer never falls back to the result text.
+            (
+                {"result": json.dumps([good]), "structured_output": {}},
+                (None, "result is not a JSON array"),
+            ),
+            (
+                {"result": json.dumps([good]), "structured_output": []},
+                (None, "result is not a JSON array"),
+            ),
+            ({"result": prose}, (None, "Expecting value: line 1 column 1 (char 0)")),
+            ({"result": ""}, (None, "Expecting value: line 1 column 1 (char 0)")),
+            ({}, (None, "output has no result string")),
+            (
+                {"is_error": True, "structured_output": answer},
+                (None, "the grader reported an error"),
+            ),
+        ]
+        for envelope, want in cases:
+            with self.subTest(envelope=envelope):
+                got = grade.parse_grader_output(
+                    json.dumps(envelope), ["Reviewer A"], ["high"]
+                )
+                self.assertEqual(got, want)
+
+    def test_the_kept_reply_holds_whatever_was_judged(self):
+        answer: dict = {"verdicts": []}
+        for stdout, want in (
+            (None, ""),
+            ("not json", ""),
+            ("[]", ""),
+            ("{}", ""),
+            (json.dumps({"result": "prose"}), "prose"),
+            (json.dumps({"structured_output": answer}), json.dumps(answer)),
+            # The same JSON twice is kept once; prose beside it is kept too.
+            (
+                json.dumps({"result": '{"verdicts":[]}', "structured_output": answer}),
+                '{"verdicts":[]}',
+            ),
+            (
+                json.dumps({"result": "prose", "structured_output": answer}),
+                "prose\n" + json.dumps(answer),
+            ),
+            # The CLI gave up: no result, only why.
+            (
+                json.dumps(
+                    {
+                        "type": "result",
+                        "is_error": True,
+                        "subtype": "error_max_turns",
+                        "errors": ["Reached maximum number of turns (1)"],
+                    }
+                ),
+                '{"subtype": "error_max_turns", '
+                '"errors": ["Reached maximum number of turns (1)"]}',
+            ),
+        ):
+            with self.subTest(stdout=stdout):
+                self.assertEqual(grade.grader_reply(stdout), want)
+
+    def test_the_grader_error_is_only_what_the_cli_reported(self):
+        why = {"errors": ["Reached maximum number of turns (1)"]}
+        for envelope, want in (
+            ({"is_error": True, **why}, json.dumps(why["errors"])),
+            ({"is_error": True, "result": " ", **why}, json.dumps(why["errors"])),
+            ({"is_error": True}, ""),
+            # The grader's own words stay out of the reason.
+            ({"is_error": False, "result": "prose"}, ""),
+        ):
+            with self.subTest(envelope=envelope):
+                self.assertEqual(grade.grader_error(json.dumps(envelope)), want)
 
     def test_live_and_trial_evidence_contracts(self):
         finding = {
@@ -1163,6 +1485,9 @@ class Appendix(GradeCase):
         entry = log[0]
         self.assertEqual(entry["purpose"], "live:codex")
         self.assertEqual(entry["model"], "m-match")
+        gradings = self.home / ".claude" / "co-review-trial" / "gradings"
+        record = gradings / result["grading_id"] / "manifest.json"
+        self.assertEqual(json.loads(record.read_text())["matcher_model"], "m-match")
         self.assertEqual(entry["prompt_sha256"], "a" * 64)
         self.assertEqual(entry["input"], self.mcalls[0][0])
         self.assertIn('"pairs"', entry["output"])
@@ -2005,6 +2330,8 @@ class Input(GradeCase):
             ),
             (lambda d: d["enrolled"][0].update(reviewer="grok"), "not enrolled"),
             (lambda d: d["live"].update(sources=[]), "non-empty"),
+            (lambda d: d.update(reconciler=None), "reconciler must be"),
+            (lambda d: d.update(reconciler={"actual": ""}), "reconciler must be"),
         ]
         for i, (fn, message) in enumerate(cases):
             with self.subTest(message=message):

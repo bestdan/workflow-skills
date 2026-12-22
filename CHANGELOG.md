@@ -4,6 +4,318 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.324.0] - 2026-12-22
+
+### Features
+
+- add the v3 and astra-v2 rehearsal protocols [#2166] (#2167) (498005c9)
+
+## [2.323.0] - 2026-12-22
+
+### Features
+
+- add a trial rehearsal mode under its own version [#2117] (#2165) (982e90de)
+
+## [2.322.0] - 2026-12-22
+
+### Features
+
+- report a named cause for each closed trial gate [#2120] (#2163) (22b1ccdc)
+
+## [2.321.0] - 2026-12-22
+
+### Features
+
+- refuse unverified trial families at reserve [#2137] (#2162) (e4bfd2f7)
+
+## [2.320.0] - 2026-12-22
+
+### Features
+
+- report trial secondaries by model and plugin version [#2141] (#2161) (82d37e50)
+
+## [2.319.0] - 2026-12-22
+
+### Features
+
+- share structural trial checks per CLI version [#2136] (#2160) (d6f47dbe)
+
+## [2.318.0] - 2026-12-22
+
+### Features
+
+- stratify the trial's primary by model and effort [#2140] (#2159) (dab85f7d)
+
+## [2.317.0] - 2026-12-22
+
+### Features
+
+- key trial verification records by model family [#2135] (#2158) (24c527c8)
+
+## [2.316.0] - 2026-12-22
+
+### Features
+
+- run both trial children on the pair's model [#2134] (#2156) (a71c94dc)
+
+## [2.315.0] - 2026-12-22
+
+### Features
+
+- match the trial's reconciler cohort by vendor [#2138] (#2155) (45a79772)
+
+## [2.314.0] - 2026-12-22
+
+### Features
+
+- resolve the trial pair's model before reserve [#2133] (#2154) (fde948dc)
+
+## [2.313.0] - 2026-12-22
+
+### Features
+
+- stamp protocol hashes on each launched trial child [#2132] (#2153) (32d71022)
+
+## [2.312.1] - 2026-12-22
+
+### Fixes
+
+- re-verify new trial CLI versions on detection [#2116] (#2149) (6ee75525)
+
+## [2.312.0] - 2026-12-22
+
+### Features
+
+- resolve a reviewer's model and effort [#2129] (#2148) (526fa0f3)
+
+## [2.311.0] - 2026-12-22
+
+### Features
+
+- fix the trial grader and matcher model per grading [#2139] (#2152) (b4effc5b)
+
+## [2.310.1] - 2026-12-22
+
+### Fixes
+
+- hold the trial grader to a JSON schema [#2112] (#2147) (5b959331)
+
+## [2.310.0] - 2026-12-22
+
+### Features
+
+- log and audit a trial's operations amendments [#2131] (#2145) (60f0ff2c)
+
+## [2.309.2] - 2026-12-22
+
+### Fixes
+
+- stop copy slips from voiding trial gradings [#2111] (#2143) (af76c997)
+
+## [2.309.1] - 2026-12-22
+
+### Fixes
+
+- resolve agy's model by ID so it runs on agy 1.6.1 [#2113] (#2142) (058f8760)
+
+## [2.309.0] - 2026-12-22
+
+### Features
+
+- load a trial protocol from a core and an operations file [#2130] (#2144) (43d33590)
+
+## [2.308.8] - 2026-12-22
+
+### Fixes
+
+- record the grader model that ran on each trial row [#2098] (#2124) (d8ebb4ad)
+
+## [2.308.7] - 2026-12-22
+
+### Fixes
+
+- remove the trial verifier's temp dir after a run [#1931] (#2128) (a3098830)
+
+## [2.308.6] - 2026-12-22
+
+### Fixes
+
+- report trial checks that did not run as not_run [#2093] (#2127) (ad26818f)
+
+## [2.308.5] - 2026-12-22
+
+### Fixes
+
+- skip an unreadable settings file in rule-drift [#2107] (#2108) (b394907a)
+
+## [2.308.4] - 2026-12-22
+
+### Fixes
+
+- skip malformed host rows in the trial's descriptive report [#1889] (#2125) (c8f7f6c5)
+
+## [2.308.3] - 2026-12-22
+
+### Fixes
+
+- sync the trial's readiness stamps [#1863] (#2123) (cec5e75b)
+
+## [2.308.2] - 2026-12-22
+
+### Fixes
+
+- prefer native file reads for hosted agy [N/A] (#2109) (ba37ff83)
+
+## [2.308.1] - 2026-12-22
+
+### Fixes
+
+- document the repo-access eligibility check [#2056] (#2099) (05ed0536)
+
+## [2.308.0] - 2026-12-21
+
+### Features
+
+- route to Opus 5.6 and Sonnet 5.6 [N/A] (#2104) (fccf4c98)
+
+## [2.307.2] - 2026-12-20
+
+### Fixes
+
+- resolve Hydrogen High across T3 catalogs [#2059] (#2102) (5ceb156f)
+
+## [2.307.1] - 2026-12-18
+
+### Fixes
+
+- keep the v2 trial report when the frozen astra cohort is unreadable [#2089] (#2090) (876206e4)
+
+## [2.307.0] - 2026-12-18
+
+### Features
+
+- freeze and key the repo-access-astra-v1 cohort [#2055] (#2094) (d82cb048)
+
+## [2.306.1] - 2026-12-18
+
+### Fixes
+
+- keep the codex hook allow-list on trial re-verify [N/A] (#2091) (66ab0e3b)
+
+## [2.306.0] - 2026-12-17
+
+### Features
+
+- report the v2 and astra trial cohorts separately [#2079] (#2087) (fa4080b4)
+
+## [2.305.0] - 2026-12-17
+
+### Features
+
+- add repo-access-astra-v1, pick protocol by reconciler [#2076] (#2083) (165432af)
+
+## [2.304.0] - 2026-12-17
+
+### Features
+
+- record the live reconciler at trial submit and flag substitutions [#2054] (#2081) (bf6f265e)
+
+## [2.303.1] - 2026-12-17
+
+### Fixes
+
+- run the trial's CLI version probe with agy self-update off [#2068] (#2084) (f05f3bcc)
+
+## [2.303.0] - 2026-12-17
+
+### Features
+
+- enroll trial reviewers on any route [#2053] (#2072) (864b9d82)
+
+## [2.302.0] - 2026-12-17
+
+### Features
+
+- record coordinator and reconciler models separately [#2051] (#2071) (100e79a7)
+
+## [2.301.0] - 2026-12-16
+
+### Features
+
+- give each repo-access trial protocol its own state root [#2052] (#2074) (4465f747)
+
+## [2.300.1] - 2026-12-16
+
+### Fixes
+
+- keep issues open while a linked PR is open [#2048] (#2058) (b9cc758d)
+
+## [2.300.0] - 2026-12-16
+
+### Features
+
+- query language in the filter box [N/A] (#2073) (da82da34)
+
+## [2.299.0] - 2026-12-16
+
+### Features
+
+- let the repo-access trial follow CLI updates [N/A] (#2057) (ff03e8bb)
+
+## [2.298.1] - 2026-12-16
+
+### Fixes
+
+- hide done and canceled epics on Initiatives [#2063] (#2065) (9fecfaa2)
+
+## [2.298.0] - 2026-12-15
+
+### Features
+
+- allow-list managed codex hooks in trial arms [#1769] (#1998) (ba29cc1b)
+
+## [2.297.17] - 2026-12-15
+
+### Fixes
+
+- match agy's pin to T3's Hydrogen model and level [N/A] (#2049) (08f2a429)
+
+## [2.297.16] - 2026-12-15
+
+### Fixes
+
+- tell graders where a static citation goes [N/A] (#2050) (55f8c4d5)
+
+## [2.297.15] - 2026-12-14
+
+### Fixes
+
+- review GitHub Actions PRs without branch edits (#2000) (b0000446)
+
+## [2.297.14] - 2026-12-14
+
+### Fixes
+
+- keep cmux's MCP tools out of the trial arms [#1769] (#1997) (6cf22af9)
+
+## [2.297.13] - 2026-12-14
+
+### Fixes
+
+- build --post reviews by script, refuse unasked COMMENT [N/A] (#1995) (1b771df2)
+
+## [2.297.12] - 2026-12-14
+
+### Fixes
+
+- drop a trailing comma from the claim comment's branch [N/A] (#1538) (e9096bb8)
+
+## [2.297.11] - 2026-12-14
+
+### Fixes
+
+- allow same-repository Dependabot PRs (#1992) (27e3406b)
+
 ## [2.297.10] - 2026-12-14
 
 ### Fixes

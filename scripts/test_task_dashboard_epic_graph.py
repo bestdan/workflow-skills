@@ -577,6 +577,67 @@ class Initiatives(unittest.TestCase):
             self.assertEqual(ini["section"], want, spaces)
 
 
+class DoneEpics(unittest.TestCase):
+    """A done or canceled epic is left out, however recently it closed."""
+
+    def build(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        conn = db.connect(Path(tmp.name) / "d.db")
+        self.addCleanup(conn.close)
+
+        def stamp(days):
+            return (NOW - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        gone = {
+            "summary": "Old parent-only epic",
+            "issuetype": {"name": "Epic"},
+            "status": {"name": "Done", "statusCategory": {"key": "done"}},
+        }
+        rows = [
+            ("INI-1", "new", None, None, raw("Initiative")),
+            ("EP-OPEN", "new", "INI-1", None, raw("Epic")),
+            ("EP-NEW", "done", "INI-1", stamp(2), raw("Epic")),
+            ("EP-OLD", "done", "INI-1", stamp(60), raw("Epic")),
+            ("EP-NODATE", "done", "INI-1", None, raw("Epic")),
+            ("INI-2", "new", None, None, raw("Initiative")),
+            ("EP-CLOSED", "done", "INI-2", stamp(2), raw("Epic")),
+            ("UN-NEW", "done", None, stamp(2), raw("Epic")),
+            ("UN-OLD", "done", None, stamp(60), raw("Epic")),
+            ("UN-OPEN", "new", None, None, raw("Epic")),
+            ("T-1", "new", "EP-OPEN", None, raw("Task")),
+            ("T-2", "new", "EP-GONE", None, raw("Task", ("EP-GONE", gone))),
+        ]
+        conn.executemany(
+            "INSERT INTO issues (source, kind, key, summary, status_category,"
+            " parent_key, resolution_date, raw_json, priority)"
+            " VALUES ('jira', 'ticket', ?, ?, ?, ?, ?, ?, 'Medium')",
+            [(k, k, c, p, r, j) for k, c, p, r, j in rows],
+        )
+        conn.commit()
+        return jira_themes.build(views.Mirror(conn, CFG, NOW))
+
+    def test_every_done_epic_is_left_out_however_recent(self):
+        model = self.build()
+        ini = next(t for t in model["themes"] if t["key"] == "INI-1")
+        self.assertEqual([e["key"] for e in ini["works"]], ["EP-OPEN"])
+        un = model["unattached"]
+        self.assertEqual([e["key"] for e in un["works"]], ["UN-OPEN"])
+        self.assertEqual(un["count"], 1)
+
+    def test_open_epics_are_unchanged(self):
+        model = self.build()
+        ini = next(t for t in model["themes"] if t["key"] == "INI-1")
+        [epic] = ini["works"]
+        self.assertIsNone(epic["lane"])
+        self.assertEqual(epic["open"], 1)
+
+    def test_an_initiative_whose_epics_are_all_done_stays_listed(self):
+        model = self.build()
+        ini = next(t for t in model["themes"] if t["key"] == "INI-2")
+        self.assertEqual(ini["works"], [])
+
+
 class Page(unittest.TestCase):
     """The Initiatives tab over the Initiatives fixture, plus OUT-1, an
     outside blocker of T-2."""
@@ -765,9 +826,10 @@ class Page(unittest.TestCase):
             ["EP-1", "EP-2"],
         )
         # Shown on request, the overview card's row for it is dimmed.
-        self.assertIn(
-            '<li class="ignored"><a href="?ignored=1&amp;theme=INI-1&amp;work=EP-2">',
+        self.assertRegex(
             self.render(ignored="1"),
+            r'<li class="ignored" data-qitem data-key="EP-2"[^>]*>'
+            r'<a href="\?ignored=1&amp;theme=INI-1&amp;work=EP-2">',
         )
 
     def test_initiative_goes_when_every_epic_is_ignored(self):
@@ -787,7 +849,7 @@ class Page(unittest.TestCase):
         card = self.page.split('data-initiative="INI-1"')[1].split("data-initiative=")[
             0
         ]
-        self.assertIn(' data-source="jira" data-key="INI-1">', card)
+        self.assertIn(' data-source="jira" data-key="INI-1"', card)
         self.assertIn('data-ov="ignore" aria-label="Ignore INI-1"', card)
         # The No initiative card is not a Jira item, so there is nothing to ignore.
         self.assertNotIn('aria-label="Ignore none"', self.page)
@@ -904,22 +966,22 @@ class Page(unittest.TestCase):
         self.assertNotIn("nodes[j].hidden", js)
 
     def test_lane_filter_is_unchanged_by_the_hook(self):
+        import query_box  # type: ignore[import-not-found]
         import server  # type: ignore[import-not-found]
 
-        self.assertEqual(
-            server.FILTER,
-            '<input id="filter" type="search" placeholder="Filter this page"'
-            ' aria-label="Filter cards" autocomplete="off">',
-        )
-        lanes = server.JS.split("function apply() {")[1].split("(window.filterHooks")[0]
+        # The header's box is the query box, on every page.
+        self.assertEqual(server.FILTER, query_box.BOX)
+        lanes = query_box.JS.split("function apply() {")[1].split(
+            "(window.filterHooks"
+        )[0]
         for want in ("document.querySelectorAll('.lane').forEach(function (lane) {",
-                     "var hit = !q || text(c).indexOf(q) !== -1;",
-                     "lane.classList.toggle('filtered-empty', !!q && shown === 0);"):  # fmt: skip
+                     "var hit = Q.matches(c, q);",
+                     "lane.classList.toggle('filtered-empty', q.filtering && shown === 0);"):  # fmt: skip
             self.assertIn(want, lanes)
-        self.assertIn("var saved = 'filter:' + location.pathname;", server.JS)
+        self.assertIn("var saved = 'filter:' + location.pathname;", query_box.JS)
         # A page registers no hook unless the Initiatives script runs on it,
         # and that script returns at once without #epic-graph.
-        self.assertIn("(window.filterHooks || []).forEach(", server.JS)
+        self.assertIn("(window.filterHooks || []).forEach(", query_box.JS)
         self.assertTrue(epic_graph_view.JS.split("if (!root) return;")[0].strip()
                         .endswith("var root = document.getElementById('epic-graph');"))  # fmt: skip
 
