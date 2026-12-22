@@ -607,10 +607,12 @@ def stamp_checks(
 
 def reconciler_flags(runs: Path) -> Dict[str, Any]:
     """The runs under `runs` whose submit.json records a substituted
-    reconciler, with the pair keys `start` reserved for them, and the run
-    dirs whose submit.json or start.json could not be read. A run with no
-    submit.json has nothing to flag yet. A missing `runs` is no run."""
-    flagged: List[Dict[str, Any]] = []
+    reconciler, and those that record a changed one, with the pair keys
+    `start` reserved for them, and the run dirs whose submit.json or
+    start.json could not be read. A run with no submit.json has nothing to
+    flag yet. A missing `runs` is no run."""
+    substituted: List[Dict[str, Any]] = []
+    changed: List[Dict[str, Any]] = []
     unreadable: List[str] = []
     try:
         dirs = sorted(d for d in runs.iterdir() if d.is_dir())
@@ -630,7 +632,13 @@ def reconciler_flags(runs: Path) -> Dict[str, Any]:
             unreadable.append(d.name)
             continue
         rec = state.get("reconciler")
-        if not isinstance(rec, dict) or rec.get("substituted") is not True:
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("substituted") is True:
+            flagged = substituted
+        elif rec.get("changed") is True:
+            flagged = changed
+        else:
             continue
         pair_keys = {
             r.get("reviewer"): r.get("pair_key")
@@ -646,7 +654,11 @@ def reconciler_flags(runs: Path) -> Dict[str, Any]:
         if isinstance(rec.get("reason"), str):
             line["reason"] = rec["reason"]
         flagged.append(line)
-    return {"reconciler_substituted": flagged, "unreadable_runs": unreadable}
+    return {
+        "reconciler_substituted": substituted,
+        "reconciler_changed": changed,
+        "unreadable_runs": unreadable,
+    }
 
 
 # --- purge -------------------------------------------------------------------

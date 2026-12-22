@@ -1129,6 +1129,39 @@ class DescriptiveReportTests(Case):
         )
         self.assertNotIn("grader noise (harness difference plus noise)", out)
 
+    def test_grader_noise_label_follows_the_models_each_row_records(self):
+        """A v2 cohort, whose protocol names one model for both: the rows'
+        own fields decide, never the protocol."""
+        self.descriptive_fixture()
+        base = [r for r in self.fx.local if r["packet"] == "base"]
+        harness = "grader noise (harness difference plus noise)"
+        model = "grader noise (model difference plus harness difference plus noise)"
+        for live, graders, want in (
+            ("model-a", ["model-a"], harness),
+            ("model-a", ["model-b"], model),
+            ("model-a", ["model-a", "model-b"], model),
+            ("model-a", None, model),
+            (None, ["model-a"], model),
+        ):
+            with self.subTest(live=live, graders=graders):
+                for r in base:
+                    r.update(reconciler_model=live, grader_models=graders)
+                code, out, _ = self.run_stats(
+                    "--reviewer", "codex", targets={"codex": 2}
+                )
+                self.assertEqual(code, 0, out)
+                self.assertIn(want, out)
+
+    def test_one_differing_row_is_enough_for_model_difference(self):
+        self.descriptive_fixture()
+        for r in self.fx.local:
+            r.update(reconciler_model="model-a", grader_models=["model-a"])
+        last = [r for r in self.fx.local if r["packet"] == "base"][-1]
+        last["grader_models"] = ["model-b"]
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn("grader noise (model difference plus", out)
+
     def test_without_the_mapping_only_enrolled_labels_are_known(self):
         """With r1's mapping gone, Reviewer B (claude) is unmapped: f.py:1
         leaves the comparison, so 1 of 2 (50.0%)."""
@@ -1525,9 +1558,12 @@ class CohortTests(Case):
     def test_grader_noise_names_model_difference_only_for_astra(self):
         v2 = json.loads((TRIAL / "repo-access-v2.json").read_text())
         astra = json.loads((TRIAL / "repo-access-astra-v1.json").read_text())
-        self.assertEqual(stats.noise_sources(v2), "harness difference plus noise")
+        # A row from before `reconciler_model` takes the protocol's models,
+        # whatever grader it records.
+        old = [mock.Mock(base=[{"grader_models": ["another-model"]}])]
+        self.assertEqual(stats.noise_sources(v2, old), "harness difference plus noise")
         self.assertEqual(
-            stats.noise_sources(astra),
+            stats.noise_sources(astra, old),
             "model difference plus harness difference plus noise",
         )
 

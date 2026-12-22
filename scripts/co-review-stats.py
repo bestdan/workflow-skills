@@ -148,8 +148,8 @@ pair:
                docstring has the definitions.
   descriptive  shown with the estimates; it never changes a grade. Grader
                noise, labelled harness difference plus noise (and model
-               difference too where the live reconciler is not the
-               grader's model, as in repo-access-astra-v1): over the
+               difference too where any compared run's live reconciler is
+               not its grader's model, or either is unknown): over the
                gradings of the reviewer's enrolled pairs, how often the base
                run gave a finding the grade the live reconciler gave it, a
                finding being its sources and location. Findings citing an
@@ -1067,14 +1067,23 @@ def _reasons(counts: Any) -> str:
     return ", ".join(f"{why} {n}" for why, n in sorted(counts.items())) or "none"
 
 
-def noise_sources(proto: Dict[str, Any]) -> str:
-    """What live-versus-base disagreement measures, for the grader-noise
-    label: harness difference plus noise, and model difference too when the
-    live reconciler and the grader are different models."""
-    live = (proto.get("eligibility") or {}).get("reconciler_model")
-    grader = (proto.get("models") or {}).get("grader")
-    if live is not None and live != grader:
-        return "model difference plus harness difference plus noise"
+def noise_sources(proto: Dict[str, Any], inputs: List[Any]) -> str:
+    """What live-versus-base disagreement measures over `inputs` (NoiseInputs),
+    for the grader-noise label: harness difference plus noise, and model
+    difference too when any base row's live reconciler is not the model that
+    graded it, or either is unknown. A row with no `reconciler_model` key
+    predates the field, and takes both models from the protocol."""
+    legacy = (proto.get("eligibility") or {}).get("reconciler_model")
+    pinned = (proto.get("models") or {}).get("grader")
+    for row in (row for item in inputs for row in item.base):
+        live, grader = legacy, pinned
+        if "reconciler_model" in row:
+            live = row["reconciler_model"]
+            models = row.get("grader_models")
+            one = isinstance(models, list) and len(models) == 1
+            grader = models[0] if one else None
+        if live is None or live != grader:
+            return "model difference plus harness difference plus noise"
     return "harness difference plus noise"
 
 
@@ -1082,14 +1091,15 @@ def render_descriptive(
     rec: Any,
     manifests: Dict[Any, Any],
     local: Any,
-    sources: str = "harness difference plus noise",
+    proto: Dict[str, Any],
 ) -> List[str]:
     """Grader noise and the overlap of high findings for one reviewer
     (co-review-trial/descriptive.py's docstring has the definitions).
-    `sources` is noise_sources() of the cohort's protocol."""
+    `proto` is the cohort's protocol."""
     td = trial_descriptive
     inputs, missed = td.noise_inputs(rec, manifests, local)
     noise = td.grader_noise(inputs)
+    sources = noise_sources(proto, inputs)
     lines = [
         "",
         f"descriptive ({rec.reviewer}): grader noise and high-finding overlap; "
@@ -1268,9 +1278,7 @@ def cohort_report(
                 )
                 lines += render_sensitivity(rec, run_rows.rows)
                 if local is not None:
-                    lines += render_descriptive(
-                        rec, manifests, local, noise_sources(proto)
-                    )
+                    lines += render_descriptive(rec, manifests, local, proto)
         out.extend(lines)
     out += [
         "",

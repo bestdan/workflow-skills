@@ -29,7 +29,8 @@ Usage:
       --reconciler-available {yes,no} [--reviewer NAME]... [--root DIR]
   co-review-trial.py start --run-id ID --mode {pr,local} --reviewer-diff OUT
       [--input-part FILE]... (--head SHA --raw-diff F | --base SHA)
-      --config YML --root DIR --candidate R [--candidate R] [--trial-version V]
+      --config YML --root DIR --candidate R [--candidate R]
+      --reconciler-model M [--trial-version V]
   co-review-trial.py wait-diff --run-id ID --reviewer R [--max-wait S]
   co-review-trial.py submit --run-id ID --sources FILE --findings FILE
       (--reconciler-model M | --reconciler-unknown) [--reconciler-reason R]
@@ -103,11 +104,13 @@ caller.
       {"trial_version", "run_id", "host", "capture": "<capture id>",
        "live": {"diff": "<text>",
                 "sources": [{"label": "Reviewer A", "findings": "<text>"}, ...]},
+       "reconciler"?: {"planned": <model>|null, "actual": <model>|null},
        "enrolled": [{"reviewer": "codex", "label": "Reviewer C",
                      "pair_key": {...}, "launch_dir": "<absolute path>"}]}
 
   `live` is what the live reconciler got, `sources` in position order; the
   skill pastes each enrolled reviewer's `diff.out` into its label verbatim.
+  `reconciler` is `submit`'s record, never put into a packet.
   Each `launch_dir` is that pair's `launch` run dir. Exit 2 (nothing graded)
   when the file is malformed, from another trial, names an enrolled label
   that is not a live label, repeats a label or reviewer, has a pair_key that
@@ -137,7 +140,8 @@ caller.
        "usage_attempt", "grader_input_tokens", "grader_output_tokens",
        "matcher_input_tokens", "matcher_output_tokens",
        "grader_cli_version": <x.y.z>|null,
-       "grader_models": [<model>]|null}
+       "grader_models": [<model>]|null,
+       "reconciler_model": <model>|null}
 
   `grader_cli_version` is the `claude` version installed when the grading
   attempt began; the graders and matcher run whatever is installed when
@@ -151,6 +155,11 @@ caller.
   The model asked for is the grading's, in its manifest's `grader_model`. A
   model the CLI refuses leaves its run `invalid`, with what the CLI said in
   `reason`; no run is ever sent to another model instead.
+  `reconciler_model` is the model that produced the live verdicts,
+  grade.json's `reconciler.actual`, the same on every row of a grading and
+  null when unknown. A row without the field predates it, is a recovery of a
+  grading that does, or is a no-input row `submit` wrote. The sync drops it,
+  as it drops `grader_models`.
   `stderr_tail` names the run-dir file holding the last 8 KiB of the grader's
   stderr. It is set on an invalid row when the grader emitted stderr and
   grading had a run dir. `reply` names the one holding the first 64 KiB of
@@ -258,8 +267,8 @@ caller.
   appendix.json delivered, and reach R in the same append as the
   grading rows: one row per finding, {"schema", "trial_version", "host",
   "run_id", "grading_id", "seed", "pair_keys", "base_matches_live",
-  "live_text_differs", "diff_no_output" as on the grading rows,
-  "appendix": true, "raised_by",
+  "live_text_differs", "diff_no_output", "reconciler_model" as on the
+  grading rows, "appendix": true, "raised_by",
   "file", "line", "issue", "recommended_fix", "skipped": null}; with no
   finding, one row with "skipped": null and those five fields null; on a
   skip, one row with "skipped": "<reason>" and those five fields null.
@@ -279,7 +288,8 @@ caller.
   "aborted", "missing", "lost", "ungraded", "no_input"}}},
   "unattributed_ungraded", "bad_gradings", "skipped_lines",
   "reconciler_substituted": [{"run_id", "planned", "actual", "reason"?,
-  "pair_keys": {reviewer: pair_key}}], "unreadable_runs": [run_id],
+  "pair_keys": {reviewer: pair_key}}], "reconciler_changed": [<the same>],
+  "unreadable_runs": [run_id],
   "grader_mismatch": [{"grading_id", "packet", "target", "dispatch_index",
   "status", "planned", "actual": [model]}], "grader_unrecorded":
   [{"grading_id", "packet", "target", "dispatch_index", "status"}],
@@ -313,8 +323,10 @@ caller.
   spent and there is nothing to recover, so it does not make the audit
   unclean. `reconciler_substituted` lists this host's
   runs whose submit recorded a substituted reconciler, with every pair
-  `start` reserved for the run; it flags them and never changes `clean` or
-  the exit. `unreadable_runs` names run dirs whose submit.json or
+  `start` reserved for the run, and `reconciler_changed` those that recorded
+  a changed one (`submit`, below). Neither changes `clean` or the exit: what
+  was graded deviated from the plan, and the grading is sound.
+  `unreadable_runs` names run dirs whose submit.json or
   start.json could not be read. `grader_mismatch` lists each run with a row
   whose `grader_models` is anything but its grading's `grader_model` alone,
   a row a later recovery superseded included: `planned` is that model, from
@@ -498,17 +510,21 @@ calling again resumes the wait.
   resolver's refusal (`resolve error: <why>`). With
   --reconciler-available no, neither check runs and every selected
   reviewer's reason is "planned reconciler <M> unavailable".
-  It acts for the registered version whose eligibility.reconciler_model is
-  M (protocol_for_reconciler), else the default, whose `eligible` then
-  reports reconciler-model-mismatch. Both checks run for that version, and
+  It acts for the registered version whose reconciler rule accepts M
+  (protocol_for_reconciler), else the default, whose `eligible` then
+  reports reconciler-vendor-mismatch. Both checks run for that version, and
   the line adds its "trial_version", which `start` takes as --trial-version.
-  A registry error (a malformed protocol file, or two versions claiming M)
+  A registry error (a malformed protocol file or an unusable
+  reconciler_vendor pattern, or two versions claiming M)
   exits 2 for the whole command, before any reviewer is checked.
 - `start` captures once (co-review-snapshot.py `capture`), writes OUT from
   the capture (`diff --json`, written beside OUT and renamed into place),
   then for each --candidate: co-review's model resolver, `reserve` with what
   it gave, the input (review_prompt.md, each
   --input-part in order, then OUT) with the opening stamp, and `launch`.
+  --reconciler-model is the planned model, the one `candidates` was given:
+  start.json keeps it as `planned_reconciler` for `submit`, and it is not
+  checked against the cohort again.
   Prints {"run_id", "trial_dir", "capture": {"capture_id", "digest"}|null,
   "reviewer_diff": {"written", "path", "exit"?, "report"?: diff's line},
   "reviewers": [{"reviewer", "status": "enrolled"|"fallback", "stage"?:
@@ -553,14 +569,16 @@ calling again resumes the wait.
   the live report is shown. Prints {"started", "skipped_line": "➖ skipped —
   <why>"|"➖ none — no reviewer enrolled"|null, "enrolled": [reviewer],
   "not_enrolled": [{"reviewer", "reason"}], "reconciler": {"planned",
-  "actual", "substituted", "reason"?}, "record_error"?,
+  "actual", "substituted", "changed", "reason"?}, "record_error"?,
   "shown_at_error"?}; exit 0 when grade started, 1 when it did not.
   --reconciler-model names the model that produced the live verdicts
   (--reconciler-unknown when no metadata names one, recorded as null);
-  `planned` is the protocol's eligibility.reconciler_model, the only one
-  `candidates` enrolls under. A different or unknown one is `substituted`:
-  the pair keeps its slot and is graded as usual, submit.json keeps the
-  record, and `audit` lists it. --reconciler-reason says why. When
+  `planned` is the model `start` recorded; for a run started before it did,
+  the protocol's eligibility.reconciler_model, else null. An unknown model,
+  or one the version's reconciler rule rejects, is `substituted`; one the
+  rule accepts that is not `planned` is `changed`. Either way the pair keeps
+  its slot and is graded as usual, submit.json keeps the record, and `audit`
+  lists it. --reconciler-reason says why. When
   `grade` itself cannot be started, that is exit 1 too: the skip line names
   the error and each graded reviewer also gets a no-input row, so `appendix`
   returns at once. A source tagged with a reviewer `start` did not launch is
@@ -623,9 +641,11 @@ repo-access-v2 took over its store, key and state root
 (dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md, "CLI versions"). A
 second file with a registered version is an error, and so is a version that is not
 a safe path segment or that names one of T's own entries.
-protocol_for_reconciler() finds the version whose
-eligibility.reconciler_model is a given model, and two versions claiming
-one model is an error. repo-access-astra-v1 is v2 for reviews gpt-6.3-astra
+protocol_for_reconciler() finds the version whose reconciler rule accepts a
+given model, and two versions claiming one model is an error. The rule is
+eligibility.reconciler_vendor, a pattern matched from the start of the model
+ID; a version without one takes only its exact eligibility.reconciler_model
+(driver.py's reconciler_matches). repo-access-astra-v1 is v2 for reviews gpt-6.3-astra
 reconciles, a cohort of its own, with its own key commitment and store
 remote.
 
@@ -717,7 +737,7 @@ distort the historical reviewer scores.
   {"schema": 1, "trial_version", "host", "run_id", "grading_id", "seed",
   "capture", "created_at", "base_matches_live", "live_text_differs",
   "diff_no_output", "grader_cli_version", "grader_model",
-  "matcher_model": <model>|null,
+  "matcher_model": <model>|null, "reconciler_model": <model>|null,
   "enrolled": [{"reviewer", "label", "pair_key"}], "runs":
   [{"dispatch_index", "packet", "target", "sha256", "labels",
   "labels_with_findings", "contexts": {label: "diff"|"repo"|null}}]}.
@@ -726,7 +746,8 @@ distort the historical reviewer scores.
   whose findings section is not "(none)", and `sha256` the packet's bytes.
   `grader_model` and `matcher_model` are models.grader and models.matcher as
   the grading started (null: no matcher set). Every run of the grading uses
-  that grader, `recover`'s included. A manifest without them predates them.
+  that grader, `recover`'s included. `reconciler_model` is the rows' field of
+  that name, for `recover`'s rows. A manifest without them predates them.
   Dirs 0700, files 0600.
 - T/gradings/<grading_id>/packets/<dispatch_index>.in — each dispatched
   packet's exact bytes, what `recover` resends. They hold repo content, so
@@ -987,14 +1008,22 @@ def registry() -> Dict[str, Path]:
     return out
 
 
+def reconciler_matches(proto: Dict[str, Any], model: str) -> bool:
+    """driver.reconciler_matches(), with an unusable pattern as a TrialError."""
+    try:
+        return bool(driver.reconciler_matches(proto, model))
+    except ValueError as exc:
+        raise TrialError(str(exc)) from exc
+
+
 def protocol_for_reconciler(model: str) -> Optional[str]:
-    """The registered trial_version whose eligibility.reconciler_model is
-    `model`, or None. TrialError when more than one claims it: which cohort
-    a review enrolls in must never depend on file order."""
+    """The registered trial_version whose reconciler rule accepts `model`, or
+    None. TrialError when more than one does: which cohort a review enrolls
+    in must never depend on file order."""
     found = [
         version
         for version, path in registry().items()
-        if get(load_protocol(path), "eligibility", "reconciler_model") == model
+        if reconciler_matches(load_protocol(path), model)
     ]
     if len(found) > 1:
         raise TrialError(f"reconciler model {model!r} is claimed by {', '.join(found)}")
@@ -1476,8 +1505,8 @@ def eligibility_reasons(args: argparse.Namespace, proto: Dict[str, Any]) -> List
         reasons.append("mode-not-eligible")
     if not args.own_repo:
         reasons.append("not-own-repo")
-    if args.reconciler_model != get(proto, "eligibility", "reconciler_model"):
-        reasons.append("reconciler-model-mismatch")
+    if not reconciler_matches(proto, args.reconciler_model):
+        reasons.append("reconciler-vendor-mismatch")
     if not args.selected:
         reasons.append("not-selected")
     if args.skipped:
@@ -3446,7 +3475,7 @@ def cmd_candidates(args: argparse.Namespace) -> int:
     if args.repo is not None and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
         raise TrialError("--repo must be OWNER/NAME")
     # The planned reconciler picks the cohort; an unclaimed model stays on
-    # the default, where `eligible` reports reconciler-model-mismatch.
+    # the default, where `eligible` reports reconciler-vendor-mismatch.
     activate(protocol_for_reconciler(args.reconciler_model))
     return run_driver(
         driver.candidates,
@@ -3473,6 +3502,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         args.config,
         args.root,
         list(args.candidate),
+        args.reconciler_model,
     )
 
 
@@ -3668,6 +3698,11 @@ def build_parser() -> Parser:
     p.add_argument("--config", required=True, type=Path)
     p.add_argument("--root", required=True, type=Path)
     p.add_argument("--candidate", action="append", default=[])
+    p.add_argument(
+        "--reconciler-model",
+        required=True,
+        help="the planned reconciler's model, as given to candidates",
+    )
     add_trial_version(p)
     p.set_defaults(func=cmd_start)
 
