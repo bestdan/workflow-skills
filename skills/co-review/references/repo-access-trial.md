@@ -136,10 +136,13 @@ When no candidate passed its pre-flight gate, skip `start`.
   `input`. Take `omitted` from `start`'s `reviewer_diff.report`.
 - Each `reviewers[]` entry: `enrolled` → no ordinary dispatch; `fallback`
   (every candidate, on exit 2) → dispatch it ordinarily, noting `reason`.
-  A fallback with `reserved: false` consumed no slot. One with `reserved:
-  true` did: when its input or launch was refused and both children were
-  still `reserved`, `start` recorded the pair `abandoned` (`abandoned: true`)
-  and `audit` lists it under `aborted`.
+  A fallback with `reserved: false` consumed no slot. Its reason `reserve
+  verification_pending` means the reviewer's model family is not verified for
+  the installed CLI version; a later review enrolls it once a verification run
+  has passed. One with `reserved: true` did consume its slot: when its input
+  or launch was refused and both children were still `reserved`, `start`
+  recorded the pair `abandoned` (`abandoned: true`) and `audit` lists it under
+  `aborted`.
 - When the host refuses the `start` call itself, nothing is reserved:
   dispatch every candidate ordinarily. In a Codex session, the
   [`permissions.md`](permissions.md#repo-access-trial-in-codex) rule takes

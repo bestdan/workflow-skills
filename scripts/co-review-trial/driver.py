@@ -449,6 +449,7 @@ RESERVE_REASONS = {
     1: "refused (target reached)",
     3: "unreachable",
     4: "contended",
+    5: "verification_pending",
 }
 
 

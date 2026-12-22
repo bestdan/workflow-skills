@@ -40,9 +40,10 @@ Usage:
 Every subcommand but `store-check` and `detect` prints exactly one JSON line
 on stdout and exits 0 for yes/open, 1 for no/closed, and 2 on error (bad
 arguments, or an unreadable or malformed protocol or state file), when the
-line is `{"error": "<reason>"}`. `reserve` and `flush` also exit 3 and 4, described
-below. `store-check` prints one plain /doctor line instead and exits 0 (PASS)
-or 1 (WARN); it never exits 2. `detect` prints one JSON line per reviewer.
+line is `{"error": "<reason>"}`. `reserve` and `flush` also exit 3 and 4, and
+`reserve` 5, described below. `store-check` prints one plain /doctor line
+instead and exits 0 (PASS) or 1 (WARN); it never exits 2. `detect` prints one
+JSON line per reviewer.
 `-h` and `--help` are the exception: argparse prints its usage text to stdout
 and exits 0, with no JSON line.
 `--post` reviews are expressed as `--mode post`; they are never eligible.
@@ -433,13 +434,20 @@ caller.
   child dispositions current), 1 for `refused` (target reached), 3 for
   `unreachable`,
   4 for `contended` (every push lost its race, or another run on this host
-  held the store lock), and 2 for any error, a fetch or push URL that differs
-  from the store remote included (after pushurl and insteadOf/pushInsteadOf
-  rewrites), a push the remote refuses for good (a pre-receive hook, a
-  protected branch), a malformed store file, and a store lock the
-  filesystem cannot take. `reserve` never queues anything: an unreachable
+  held the store lock), 5 for `verification_pending`, and 2 for any error, a
+  fetch or push URL that differs from the store remote included (after
+  pushurl and insteadOf/pushInsteadOf rewrites), a push the remote refuses
+  for good (a pre-receive hook, a protected branch), a malformed store file,
+  and a store lock the filesystem cannot take. `reserve` never queues anything: an unreachable
   store is exit 3 and nothing is written. Before reserving it flushes a
   non-empty outbox inline and ignores that flush's result entirely.
+  `verification_pending` is only for a protocol that leaves the reviewer's
+  model to co-review: --model-family has no current verification for the
+  installed CLI version (verified_version()), so `launch` would refuse the
+  pair after its slot was spent. It is checked before the flush and the
+  store, neither of which is touched. The line is then {"outcome",
+  "reason"}, and a verification run is started exactly when `gate` would
+  start one, for the family co-review resolves at that moment.
 - `flush` sends the queued child updates (the outbox, below) to the store,
   oldest first, and prints {"outcome": "flushed"|"unreachable"|"contended"|
   "error", "flushed", "rejected", "remaining", "reason"?}. Exit 0 flushed:
@@ -816,12 +824,17 @@ distort the historical reviewer scores.
   {"trial_version", "reviewer", "cli_version", "started_at": <epoch s>,
   "outcome": "passed"|"failed"|"not_run"|"setup_error",
   "finished_at": <epoch s>}, under the keyed layout the "model_family" it
-  ran (one attempt file per reviewer, so a run for another family replaces
-  it), and for codex the "allowed_managed_hooks" the run was given.
+  ran, and for codex the "allowed_managed_hooks" the run was given. There is
+  one attempt file per reviewer, so under the keyed layout it also has
+  "families" when other families ran on that CLI version: {<model_family>:
+  {"cli_version", "started_at", "outcome"?, "finished_at"?}}, each one's last
+  run (other_families()). The attempt's own family is never in it.
   maybe_reverify() (from `gate` or `detect`) writes it without `outcome` and
   `finished_at` when it starts a run, and so does co-review-trial-verify.py
   before its live runs (record_start()); as it ends that script writes it
   whole (record_outcome()), also when the owner ran it by hand.
+  When that run could not be spawned, what is left is the allow-list and
+  "families", or no file when there is neither (drop_claim()).
   `failed` is its exit 1, a check that executed and failed; `not_run` and
   `setup_error` are its exit 2. No `outcome` and a free running lock is a run
   that crashed, or stopped before it knew this folder. "Backoff" in
@@ -900,6 +913,7 @@ RESERVE_EXIT = {
     "refused": 1,
     "unreachable": 3,
     "contended": 4,
+    "verification_pending": 5,
 }
 FLUSH_EXIT = {"flushed": 0, "unreachable": 3, "contended": 4, "error": 2}
 STORE_CHECK_NAME = "co-review trial store"
@@ -2122,21 +2136,29 @@ def cmd_eligible(args: argparse.Namespace) -> int:
     return 1 if reasons else 0
 
 
+def missing_and_reverify(
+    reviewer: str, proto: Dict[str, Any]
+) -> Tuple[List[str], Optional[str]]:
+    """The gate records that do not hold, and the version a verification run
+    was just started for, else None. A run starts only when the version is all
+    that keeps the gate closed: with another record missing it would spend
+    quota on a reviewer that still could not enroll."""
+    files = protocol_files(active_protocol_path())
+    missing = gate_missing(reviewer, proto, PLUGIN_ROOT, files=files)
+    reverify = None
+    if missing == ["cli_verification"]:
+        installed = reverifiable_version(reviewer, proto)
+        reverify, _ = maybe_reverify(reviewer, proto, installed)
+    return missing, reverify
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     proto = active_protocol()
     if args.reviewer not in proto["reviewers"]:
         raise TrialError(
             f"reviewer {args.reviewer!r} is not enrolled in {proto['trial_version']}"
         )
-    files = protocol_files(active_protocol_path())
-    missing = gate_missing(args.reviewer, proto, PLUGIN_ROOT, files=files)
-    reverify = None
-    # Only when the version is all that keeps the gate closed: with another
-    # record missing, a verification run would spend quota on a reviewer
-    # that still could not enroll.
-    if missing == ["cli_verification"]:
-        installed = reverifiable_version(args.reviewer, proto)
-        reverify, _ = maybe_reverify(args.reviewer, proto, installed)
+    missing, reverify = missing_and_reverify(args.reviewer, proto)
     opportunistic_purge(proto)
     emit(
         {
@@ -2703,6 +2725,23 @@ def cmd_reserve(args: argparse.Namespace) -> int:
             "effort": args.effort,
         },
     )
+    # `gate` checked the family co-review resolved then, in another process.
+    # `launch` checks this one again, but only once the slot is spent.
+    family = model["model_family"]
+    if (
+        keyed_verification(proto, reviewer)
+        and verified_version(reviewer, proto, family) is None
+    ):
+        missing_and_reverify(reviewer, proto)
+        outcome = "verification_pending"
+        emit(
+            {
+                "outcome": outcome,
+                "reason": f"{reviewer} {family}: not verified for the installed"
+                " CLI version",
+            }
+        )
+        return RESERVE_EXIT[outcome]
     target = get(proto, "allocation", "target_pairs", reviewer)
     deadline = get(proto, "deadlines", "shared_deadline_seconds")
     if outbox_depth():
@@ -2872,7 +2911,8 @@ def record_outcome(
     run releases its running lock. A run that never read the CLI version or
     never resolved a model (None) keeps the one its claim names, and one that
     recorded no allow-list of its own (None) keeps the attempt's, which may be
-    the only copy. `model_family` is written under a keyed protocol only."""
+    the only copy. `model_family` and the other families' runs
+    (other_families()) are written under a keyed protocol only."""
     ended = {"outcome": outcome, "finished_at": time.time()}
     _write_attempt(
         reviewer, proto, cli_version, started_at, allowed_hooks, model_family, ended
@@ -2887,8 +2927,8 @@ def record_start(
     allowed_hooks: Optional[List[str]] = None,
     model_family: Optional[str] = None,
 ) -> None:
-    """Write the attempt record of a run that has not ended, in place of any
-    earlier run's. `allowed_hooks` and `model_family` are as in
+    """Write the attempt record of a run that has not ended, in place of the
+    same family's earlier run. `allowed_hooks` and `model_family` are as in
     record_outcome()."""
     _write_attempt(
         reviewer, proto, cli_version, started_at, allowed_hooks, model_family, {}
@@ -2919,13 +2959,60 @@ def _write_attempt(
     if keyed_verification(proto, reviewer):
         # Without the claim's family the backoff would match no family, and
         # every `gate` would start another run.
-        attempt["model_family"] = model_family or get(last, "model_family")
+        family = model_family or get(last, "model_family")
+        attempt["model_family"] = family
+        families = other_families(last, family, attempt["cli_version"])
+        if families:
+            attempt["families"] = families
     hooks = _hook_list(
         get(last, "allowed_managed_hooks") if allowed_hooks is None else allowed_hooks
     )
     if hooks:
         attempt["allowed_managed_hooks"] = hooks
     launcher.write_atomic(path, json.dumps(attempt) + "\n")
+
+
+def _family_run(run: Any) -> Optional[Dict[str, Any]]:
+    """`run`'s own fields as an entry of `families`; None when malformed."""
+
+    def is_time(value: Any) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    if not isinstance(get(run, "cli_version"), str) or not is_time(
+        get(run, "started_at")
+    ):
+        return None
+    entry = {k: run[k] for k in ("cli_version", "started_at")}
+    if run.get("outcome") is not None:
+        if not isinstance(run["outcome"], str) or not is_time(run.get("finished_at")):
+            return None
+        entry.update({k: run[k] for k in ("outcome", "finished_at")})
+    return entry
+
+
+def other_families(
+    last: Optional[Dict[str, Any]], family: Optional[str], cli_version: Optional[str]
+) -> Dict[str, Any]:
+    """The `families` of an attempt about to replace `last` with a run of
+    `family` on `cli_version`: every other family's last run on that version,
+    so its backoff outlives this run. A malformed entry is dropped. With no
+    family or no version to write, `last`'s as they are. Every writer of the
+    attempt goes through here."""
+    previous = get(last, "families")
+    if not isinstance(previous, dict):
+        previous = {}
+    if family is None or cli_version is None:
+        return previous
+    runs = dict(previous)
+    own = get(last, "model_family")
+    if isinstance(own, str) and get(last, "cli_version") is not None:
+        runs[own] = last
+    entries = {name: _family_run(run) for name, run in runs.items() if name != family}
+    return {
+        name: entry
+        for name, entry in entries.items()
+        if entry is not None and entry["cli_version"] == cli_version
+    }
 
 
 def reverify_due(
@@ -2944,8 +3031,9 @@ def reverify_due(
     (keyed_record_holds()). agy's exclusions and codex's hook blockers are
     not asked here: they are such other reasons. So is a binding that cannot
     be computed, which gives False. A backoff counts only when it is
-    `family`'s. Without a family, before the model is resolved, only a run in
-    flight says no. TrialError when the key is no safe path."""
+    `family`'s: the attempt's own run when that was `family`'s, else its entry
+    in `families`. Without a family, before the model is resolved, only a run
+    in flight says no. TrialError when the key is no safe path."""
     # The lock first: a verifier writes its record and outcome before it lets
     # go, so once the lock is free both reads below see them.
     try:
@@ -2976,13 +3064,15 @@ def reverify_due(
         verified = same_key(record) and get(record, "passed") is True
     if verified:
         return False
-    attempt = current_record(attempt_file(reviewer), proto)
-    if not same_key(attempt):
-        return True
-    outcome = get(attempt, "outcome")
-    if outcome == "passed":
+    run = current_record(attempt_file(reviewer), proto)
+    if not same_key(run):
+        run = get(run, "families", family) if keyed and family else None
+        if get(run, "cli_version") != installed:
+            return True
+    outcome = get(run, "outcome")
+    if outcome == "passed" and not keyed:
         return True  # its record is gone
-    since = get(attempt, "started_at" if outcome is None else "finished_at")
+    since = get(run, "started_at" if outcome is None else "finished_at")
     wait = REVERIFY_RETRY_SECONDS if outcome == "failed" else REVERIFY_NOT_RUN_SECONDS
     return not isinstance(since, (int, float)) or time.time() - since >= wait
 
@@ -3005,15 +3095,18 @@ def maybe_reverify(
     Under a keyed protocol "for it" means for the installed version, the
     family co-review resolves now and the isolation binding now
     (reverify_due()), so the model is resolved before the records are read.
-    There is one attempt file: each run for another family replaces this
-    one's backoff, so families that alternate can each be retried early
-    repeatedly.
+    Each family has its own backoff, whatever other families run in between
+    (other_families()).
 
     Backoff, from the attempt record of a run for the installed version:
     - a run in flight, of any version: nothing starts;
     - it `failed`: nothing until REVERIFY_RETRY_SECONDS after it finished;
     - it ended `not_run` or `setup_error`: REVERIFY_NOT_RUN_SECONDS after it
       finished, so a CLI out of quota is not re-run on every review;
+    - it `passed` but its record is not current: at once, or under a keyed
+      protocol REVERIFY_NOT_RUN_SECONDS after it finished, so two plugin
+      versions with different isolation bindings, each reading the other's
+      record as stale, do not start a run on every review;
     - it has no outcome: REVERIFY_NOT_RUN_SECONDS after it started. It
       crashed, or it was started a moment ago and does not hold its lock yet.
 
@@ -3056,11 +3149,9 @@ def maybe_reverify(
             structural = None
             if family is not None:
                 structural = keyed_structural_record(reviewer, proto, installed)
+            last = current_record(attempt_path, proto)
             hooks = carried_managed_hooks(
-                reviewer,
-                current_record(record_path, proto),
-                current_record(attempt_path, proto),
-                structural,
+                reviewer, current_record(record_path, proto), last, structural
             )
             claim: Dict[str, Any] = {
                 "trial_version": proto["trial_version"],
@@ -3070,41 +3161,37 @@ def maybe_reverify(
             }
             if family is not None:
                 claim["model_family"] = family
+                families = other_families(last, family, installed)
+                if families:
+                    claim["families"] = families
             if hooks:
                 claim["allowed_managed_hooks"] = hooks
             launcher.write_atomic(attempt_path, json.dumps(claim) + "\n")
         try:
             spawn_reverify(reviewer, vdir / f"{reviewer}.reverify.log", hooks)
         except OSError:
-            # Nothing started: drop the claim so the next caller tries again
-            # instead of waiting out REVERIFY_NOT_RUN_SECONDS, but keep the
-            # allow-list, which may be its only copy.
-            if not keep_hooks_only(attempt_path, proto, reviewer, hooks):
-                attempt_path.unlink(missing_ok=True)
+            drop_claim(attempt_path, claim)
             raise
     except OSError:
         return None, None
     return installed, None
 
 
-def keep_hooks_only(
-    attempt_path: Path, proto: Dict[str, Any], reviewer: str, hooks: List[str]
-) -> bool:
-    """Rewrite the attempt as the allow-list alone, with no cli_version or
-    started_at, so it no longer claims a run. False when there is no list
-    to keep or the write fails; the caller then removes the attempt."""
-    if not hooks:
-        return False
-    kept = {
-        "trial_version": proto["trial_version"],
-        "reviewer": reviewer,
-        "allowed_managed_hooks": hooks,
-    }
-    try:
-        launcher.write_atomic(attempt_path, json.dumps(kept) + "\n")
-    except OSError:
-        return False
-    return True
+def drop_claim(attempt_path: Path, claim: Dict[str, Any]) -> None:
+    """Withdraw a claim whose run did not start, so the next caller tries
+    again instead of waiting out REVERIFY_NOT_RUN_SECONDS. The rewritten
+    attempt names no run: only the allow-list, which may be its only copy, and
+    the other families' runs, whose backoff still holds. With neither, or when
+    the write fails, the attempt is removed."""
+    kept = {k: claim[k] for k in ("allowed_managed_hooks", "families") if k in claim}
+    if kept:
+        who = {k: claim[k] for k in ("trial_version", "reviewer")}
+        try:
+            launcher.write_atomic(attempt_path, json.dumps({**who, **kept}) + "\n")
+            return
+        except OSError:
+            pass
+    attempt_path.unlink(missing_ok=True)
 
 
 def carried_managed_hooks(

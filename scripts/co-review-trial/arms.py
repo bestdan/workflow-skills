@@ -47,7 +47,8 @@ The pair's effort is passed (`-c model_reasoning_effort="<effort>"`) only
 when the protocol's frozen invocation has an `{effort}` placeholder
 (passes_effort()). repo-access-v2 and repo-access-astra-v1 have none, so their
 children run at the catalog's default. Each child records the one it runs at
-(applied_effort()).
+(applied_effort()). Either way the model ID must be in codex's bundled catalog,
+or the child fails at setup.
 
 ## agy
 
@@ -407,6 +408,15 @@ def pair_model(pair: Dict[str, Any]) -> Dict[str, str]:
     return {key: model[key] for key in MODEL_FIELDS}
 
 
+def catalog_entry(model_id: str, catalog: Any) -> Optional[Dict[str, Any]]:
+    """`model_id`'s entry in codex's model `catalog`, or None."""
+    models = catalog.get("models") if isinstance(catalog, dict) else None
+    for entry in models if isinstance(models, list) else []:
+        if isinstance(entry, dict) and entry.get("slug") == model_id:
+            return entry
+    return None
+
+
 def applied_effort(model_id: str, catalog: Any, passed: Optional[str]) -> str:
     """The effort a codex child runs at: `passed`, else the default `catalog`
     (the one its CODEX_HOME holds) gives `model_id`. ValueError when neither
@@ -418,14 +428,13 @@ def applied_effort(model_id: str, catalog: Any, passed: Optional[str]) -> str:
     writes no rollout and `--json` names no effort."""
     if passed is not None:
         return passed
-    models = catalog.get("models") if isinstance(catalog, dict) else None
-    for entry in models if isinstance(models, list) else []:
-        if isinstance(entry, dict) and entry.get("slug") == model_id:
-            level = entry.get("default_reasoning_level")
-            if isinstance(level, str) and level:
-                return level
-            raise ValueError(f"no default_reasoning_level for {model_id}")
-    raise ValueError(f"{model_id} is not listed")
+    entry = catalog_entry(model_id, catalog)
+    if entry is None:
+        raise ValueError(f"{model_id} is not listed")
+    level = entry.get("default_reasoning_level")
+    if isinstance(level, str) and level:
+        return level
+    raise ValueError(f"no default_reasoning_level for {model_id}")
 
 
 def check_agy_pin(model: str, executable: str = "agy") -> None:
@@ -513,11 +522,20 @@ def arm_builders(
             scratch = _private_dir(ws / "catalog-home")
             try:
                 catalog = rd.bundled_catalog(str(scratch), exe)
-                effort = applied_effort(model["model_id"], catalog, passed)
             except Exception as exc:
                 raise fail("codex catalog", exc)
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
+            # Whether or not the effort is passed: a missing ID would only
+            # fail inside codex, after the children spawn.
+            if catalog_entry(model["model_id"], catalog) is None:
+                raise SetupError(
+                    f"model_unavailable: {model['model_id']} is not in codex's catalog"
+                )
+            try:
+                effort = applied_effort(model["model_id"], catalog, passed)
+            except ValueError as exc:
+                raise fail("codex catalog", exc)
             home = ws / "codex-home"
             try:
                 receipt = rd.build_codex_home(
