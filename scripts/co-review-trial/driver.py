@@ -329,7 +329,8 @@ def candidates(
     root: Path,
 ) -> Result:
     """`detect` once, then `eligible`, trial_model() and `gate` for every
-    reviewer the protocol enrolls. Exit 0 when any reviewer is a candidate, else 1.
+    reviewer the protocol enrolls. Exit 0 when any reviewer is a candidate,
+    else 1.
 
     `reconciler_model` is the planned reconciler, fixed before this call,
     not the coordinator's model. When its path is unavailable no reviewer is
@@ -452,7 +453,8 @@ def start(
     chosen: List[str],
 ) -> Result:
     """Capture once, write the reviewer diff from it, then resolve the model,
-    reserve, assemble and launch for each candidate. Exit 0 when any reviewer is enrolled, else 1."""
+    reserve, assemble and launch for each candidate. Exit 0 when any reviewer
+    is enrolled, else 1."""
     tdir = run_dir(env, run_id)
     if mode == "pr" and (not head or raw_diff is None or base is not None):
         raise DriverError("--mode pr takes --head and --raw-diff, not --base")
