@@ -60,9 +60,10 @@ reviewer model and effort (analysis.py, "The stratified primary"). This check
 stratifies by repo instead, and not by model or effort: each arm's share is
 taken within a repo and the repos are averaged with the weights `w_r`, the
 overall enrolled repo mix: the number of enrolled pairs in repo r over every
-enrolled pair of the reviewer, missing-data pairs included (the caller passes the counts; only the ratio between them matters). A repo is
-eligible when it has a weight and both arms have grades > 0 in it, over the
-pairs given. For each arm:
+enrolled pair of the reviewer, missing-data pairs included (the caller passes
+the counts; only the ratio between them matters). A repo is eligible when it
+has a weight and both arms have grades > 0 in it, over the pairs given. For
+each arm:
 
   standardized wrong share = sum over eligible r of w_r * (wrong_r / grades_r)
                              / sum over eligible r of w_r

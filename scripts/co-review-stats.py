@@ -692,6 +692,12 @@ def stratum_line(s: Any) -> str:
     )
 
 
+def several_strata(primary: Any) -> bool:
+    """Whether the pairs formed more than one stratum, before any merging."""
+    whole = [s for s in primary.kept + primary.left_out if s is not primary.residual]
+    return len(whole) + len(primary.residual_models) > 1
+
+
 def render_strata(primary: Any) -> List[str]:
     """How the stratified primary was formed: `primary` is analysis.py's
     StratifiedPrimary."""
@@ -701,7 +707,7 @@ def render_strata(primary: Any) -> List[str]:
         "model / effort), averaged by pair count",
         f"  strata in the estimate: {kept or 'none, so there is no estimate'}",
     ]
-    if len(primary.kept) + len(primary.left_out) + len(primary.residual_models) > 1:
+    if several_strata(primary):
         lines.append(
             "  the arm table's wrong shares are pooled over every stratum, so "
             "this row need not equal their difference"
@@ -716,13 +722,14 @@ def render_strata(primary: Any) -> List[str]:
         lines += [f"    {stratum_line(s)}" for s in primary.residual_models]
     if primary.left_out:
         lines.append("  left out of the estimate and the draws:")
+        least = trial_analysis.STRATUM_MIN_PAIRS
         for s in primary.left_out:
-            why = (
-                "no grades in an arm"
-                if s.difference is None
-                else f"under {trial_analysis.STRATUM_MIN_PAIRS} pairs"
-            )
-            lines.append(f"    {stratum_line(s)} ({why})")
+            why = []
+            if s.difference is None:
+                why.append("no grades in an arm")
+            if s is primary.residual and s.pairs < least:
+                why.append(f"under {least} pairs")
+            lines.append(f"    {stratum_line(s)} ({', '.join(why)})")
     else:
         lines.append("  left out: none")
     ci = primary.interval
@@ -1120,7 +1127,7 @@ def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[st
         f"    primary, repo − diff, wrong share: {pp(again.point)} pp "
         f"{interval(again.interval.lower, again.interval.upper, pp)}",
     ]
-    if again.left_out:
+    if several_strata(again) or again.left_out:
         lines.append(
             f"    strata formed again over the kept pairs; {covered} of "
             f"{again.pairs} are in a stratum the estimate uses"

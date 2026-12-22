@@ -941,6 +941,25 @@ def codex_grading(fx: Fixture, run_id: str, model: Dict[str, str],
 
 
 class StratifiedReportTests(Case):
+    def report(self, *groups: Any) -> str:
+        """The codex report at target over (family, effort, pairs, diff grades,
+        repo grades) groups, one review a pair. The first two reviews share a
+        PR; each other review has its own."""
+        n = 0
+        for family, effort, pairs, diff, repo in groups:
+            for _ in range(pairs):
+                n += 1
+                codex_grading(
+                    self.fx, f"r{n}", {"model_family": family, "effort": effort},
+                    diff, repo,
+                )  # fmt: skip
+                self.fx.run("h1", f"r{n}", 0, {}, repo="A", pr=max(n, 2))
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": n, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        return out
+
     def test_strata_and_residual_at_target(self):
         """m1/high (15): all wrong in both arms, 1 finding against 3 -> 0.
         m1/low (15): all high in both -> 0. m2/high (8) and m2/low (7) merge
@@ -951,24 +970,12 @@ class StratifiedReportTests(Case):
         m1/high pairs, which now merge too: a residual of 29, diff 14/29, repo
         57/57 -> +15/29, and m1/low at 0. Primary: 15/44 = +34.1 pp. (Pooled
         over those 44: diff 14/44, repo 57/72 = +47.3.)"""
-        n = 0
-        for family, effort, pairs, diff, repo in (
+        out = self.report(
             ("m1", "high", 15, ["wrong"], ["wrong"] * 3),
             ("m1", "low", 15, ["high"], ["high"]),
             ("m2", "high", 8, ["high"], ["wrong"]),
             ("m2", "low", 7, ["high"], ["wrong"]),
-        ):
-            for _ in range(pairs):
-                n += 1
-                codex_grading(
-                    self.fx, f"r{n}", {"model_family": family, "effort": effort},
-                    diff, repo,
-                )  # fmt: skip
-                self.fx.run("h1", f"r{n}", 0, {}, repo="A", pr=max(n, 2))
-        code, out, _ = self.run_stats(
-            "--reviewer", "codex", targets={"codex": 45, "agy": 1}
         )
-        self.assertEqual(code, 0, out)
         self.assertRegex(out, r"wrong share \(pp\)\s+\+33\.3\s+\[\+33\.3, \+33\.3\]")
         for line in (
             "  strata in the estimate: m1 / high (15 pairs), m1 / low (15 pairs), "
@@ -984,30 +991,58 @@ class StratifiedReportTests(Case):
             "strata, the other rows over all pairs",
             "  first review per PR: kept 44 of 45 analysed pairs; dropped 1 repeat",
             "    primary, repo − diff, wrong share: +34.1 pp [",
+            "    strata formed again over the kept pairs; 44 of 44 are in a stratum "
+            "the estimate uses",
         ):
             self.assertIn("\n" + line if line.startswith(" ") else line, out)
 
-    def test_left_out_strata_are_listed_with_their_counts(self):
-        ok, none = ("ok", None, True), ()
-        pairs = [
-            an.Pair(f"{key}{i}", "codex", an.Child(("high",), *ok),
-                    an.Child(none if key == "a" else ("wrong",), *ok))
-            for key, n in (("a", 15), ("b", 3)) for i in range(n)
-        ]  # fmt: skip
-        strata = {p.pair_id: ("m1", p.pair_id[0]) for p in pairs}
-        lines = stats.render_strata(an.stratified_primary(pairs, strata, 20))
-        self.assertIn("  strata in the estimate: none, so there is no estimate", lines)
-        at = lines.index("  left out of the estimate and the draws:")
-        self.assertEqual(
-            lines[at + 1 :],
-            [
-                "    m1 / a: 15 pairs; wrong of grades: diff 0 of 15, repo 0 of 0 "
-                "(no grades in an arm)",
-                "    residual: 3 pairs; wrong of grades: diff 0 of 3, repo 3 of 3 "
-                "(under 15 pairs)",
-                "  draws that dropped a stratum: 20 of 20; undefined draws: 20",
-            ],
+    def test_first_review_check_says_when_a_stratum_drops_out(self):
+        # Dropping one repeat review leaves m1/high 14 pairs: a residual under
+        # 15, which the check leaves out.
+        out = self.report(
+            ("m1", "high", 15, ["wrong"], ["wrong"]),
+            ("m1", "low", 15, ["high"], ["high"]),
         )
+        self.assertIn(
+            "\n    strata formed again over the kept pairs; 15 of 29 are in a "
+            "stratum the estimate uses",
+            out,
+        )
+
+    def test_first_review_check_is_silent_about_strata_when_there_is_one(self):
+        out = self.report(("m1", "high", 3, ["wrong"], ["wrong"]))
+        self.assertIn("\n  first review per PR: kept 2 of 3", out)
+        self.assertNotIn("strata formed again", out)
+        self.assertNotIn("pooled over every stratum", out)
+
+    def test_left_out_strata_are_listed_with_their_counts(self):
+        ok = ("ok", None, True)
+        for graded, repo, why in (
+            (("wrong",), "repo 3 of 3", "under 15 pairs"),
+            ((), "repo 0 of 0", "no grades in an arm, under 15 pairs"),
+        ):
+            pairs = [
+                an.Pair(f"{key}{i}", "codex", an.Child(("high",), *ok),
+                        an.Child(() if key == "a" else graded, *ok))
+                for key, n in (("a", 15), ("b", 3)) for i in range(n)
+            ]  # fmt: skip
+            strata = {p.pair_id: ("m1", p.pair_id[0]) for p in pairs}
+            lines = stats.render_strata(an.stratified_primary(pairs, strata, 20))
+            with self.subTest(why=why):
+                self.assertIn(
+                    "  strata in the estimate: none, so there is no estimate", lines
+                )
+                at = lines.index("  left out of the estimate and the draws:")
+                self.assertEqual(
+                    lines[at + 1 :],
+                    [
+                        "    m1 / a: 15 pairs; wrong of grades: diff 0 of 15, repo 0 "
+                        "of 0 (no grades in an arm)",
+                        "    residual: 3 pairs; wrong of grades: diff 0 of 3, "
+                        f"{repo} ({why})",
+                        "  draws that dropped a stratum: 20 of 20; undefined draws: 20",
+                    ],
+                )
 
 
 class SensitivityReportTests(Case):

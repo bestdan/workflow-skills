@@ -202,22 +202,15 @@ Written before the freeze, so the split is not chosen after seeing results:
   even when the effect within every model is zero. So the primary computes
   the repo − diff difference within each stratum and averages those
   differences, weighting each stratum by its number of pairs. With one model
-  at one effort, this equals the current primary. Strata with fewer than 15
-  pairs are merged
-  into one residual stratum before the analysis, and the bootstrap resamples
-  pairs within strata, so no draw can leave a stratum empty.
-  The orchestrator clarified one case on 2026-12-22
-  ([#2140](https://github.com/bestdan/workflow-skills/issues/2140)): a cohort
-  whose pairs form exactly one stratum, counted before any merging and with
-  pairs of unknown model as a stratum of their own, is never merged into a
-  residual or left out for its size. The 15-pair rule would otherwise
-  contradict the equality above for a small one-model cohort. A cohort with
-  several strata follows the rule as written, so a mixed cohort of fewer than
-  15 pairs has no primary. In a cohort with several strata the primary has its
-  own draws, resampled within strata, while yield and failure keep the
-  unstratified ones; this overrides the original design's contrasts
-  "[from the same draws](2026-12-06-reviewer-repo-access-rct.md#analysis-and-safety-look)".
-  Today any
+  at one effort, this equals the current primary. That holds at any size: a
+  cohort whose pairs form exactly one stratum, counted before any merging and
+  with pairs of unknown model as a stratum of their own, is never merged into
+  a residual or left out for its size (added 2026-12-22,
+  [issue #2140](https://github.com/bestdan/workflow-skills/issues/2140)). In a
+  cohort with several strata, those with fewer than 15 pairs are merged
+  into one residual stratum before the analysis, so a mixed cohort of fewer
+  than 15 pairs has no primary. The bootstrap resamples
+  pairs within strata, so no draw can leave a stratum empty. Today any
   undefined draw makes the whole interval undefined
   (`analysis.py` `percentile_interval()`), which a sparse stratum
   would trigger. A non-empty stratum can still have zero grades in one arm.
@@ -230,7 +223,11 @@ Written before the freeze, so the split is not chosen after seeing results:
   the report gives the number of such draws. A draw in which no stratum has
   grades in both arms is undefined; the report counts undefined draws, and
   when there are any, the interval is reported as unavailable, as
-  `percentile_interval()` does today. The residual stratum pools its
+  `percentile_interval()` does today. In a cohort with several strata the
+  primary therefore has its own draws, while yield and failure keep the
+  unstratified ones; this overrides the original design's contrasts
+  "[from the same draws](2026-12-06-reviewer-repo-access-rct.md#analysis-and-safety-look)".
+  The residual stratum pools its
   models, so its own contrast carries the model-mix bias the stratification
   removes elsewhere. Within the residual that bias has no bound, because
   findings, not pairs, weight its pooled contrast. Its weight in the primary

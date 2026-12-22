@@ -435,8 +435,9 @@ def bootstrap_indices(
     pairs with replacement. The result depends only on (n_pairs, draws,
     seed), so every contrast computed from the same indices uses the same
     resamples. The stratified primary does not use these: it has its own,
-    `stratified_indices`, which equal them when there is one stratum. Raises ValueError for n_pairs < 1 or draws < 1: with no pairs
-    there is nothing to resample, and the interval is undefined instead.
+    `stratified_indices`, which equal them when there is one stratum. Raises
+    ValueError for n_pairs < 1 or draws < 1: with no pairs there is nothing to
+    resample, and the interval is undefined instead.
     """
     if n_pairs < 1:
         raise ValueError("no pairs to resample")
