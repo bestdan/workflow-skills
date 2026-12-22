@@ -440,11 +440,12 @@ limits:
 - **An edit to `coreview-dispatch.py` can change what both arms run without
   closing a cohort.** It builds the review input, and `codex_argv()` and
   `agy_argv()` build the shared command. Such an edit is a logged amendment. A
-  changed command still forces a fresh verifier run, because
-  `isolation_binding_sha256()` covers it. A changed review input does not. The
-  symmetry review of the diff must catch that one. Moving the two command
-  builders and the input assembly into a core module was considered, and the
-  owner did not approve it.
+  changed command will force a fresh verifier run once
+  [issue #2118](https://github.com/bestdan/workflow-skills/issues/2118) keys
+  verification records on `isolation_binding_sha256()`; nothing reads that hash
+  yet. A changed review input will not. The symmetry review of the diff must
+  catch that one. Moving the two command builders and the input assembly into a
+  core module was considered, and the owner did not approve it.
 - **An ordinary co-review gate change closes a cohort.** A `CRUSH_VERSION` bump
   is an edit to `coreview-reviewer-gate.py`, which is core for `classify()`.
   [Issue #2150](https://github.com/bestdan/workflow-skills/issues/2150) moves

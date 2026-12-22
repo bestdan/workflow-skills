@@ -1769,15 +1769,16 @@ ISOLATION_PINS = (
 
 
 def isolation_binding_sha256(proto: Dict[str, Any], reviewer: str) -> str:
-    """The key a verification record is reused on: an amendment that leaves it
-    alone needs no new verifier run. It covers the reviewer's `cli` entry, the
-    snapshot policy, the verifier's and arms.py's pinned hashes, and the
-    command each arm runs, whose flags coreview-dispatch.py (an operations
-    file) sets. The model is a placeholder in those commands: a record is
-    keyed apart by CLI version and model family. Other core code a run depends
-    on, such as the codex home's builder, is not covered, since changing it
-    takes a new trial version. TrialError when the protocol lacks one of
-    these: a hash over a gap would match another gap."""
+    """The key #2118 will reuse a verification record on, so that an amendment
+    that leaves it alone needs no new verifier run. Nothing reads it yet. It
+    covers the reviewer's `cli` entry, the snapshot policy, the verifier's and
+    arms.py's pinned hashes, and the command each arm runs, whose flags
+    coreview-dispatch.py (an operations file) sets. The model is a placeholder
+    in those commands: a record is keyed apart by CLI version and model
+    family. Other core code a run depends on, such as the codex home's
+    builder, is not covered, since changing it takes a new trial version.
+    TrialError when the protocol lacks one of these: a hash over a gap would
+    match another gap."""
     binding = {
         "cli": get(proto, "cli", reviewer),
         "snapshot_policy": proto.get("snapshot_policy"),
