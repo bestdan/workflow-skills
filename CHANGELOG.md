@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.322.0] - 2026-12-22
+
+### Features
+
+- report a named cause for each closed trial gate [#2120] (#2163) (22b1ccdc)
+
 ## [2.321.0] - 2026-12-22
 
 ### Features
