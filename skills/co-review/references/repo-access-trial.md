@@ -145,8 +145,8 @@ A rehearsal runs one full pair per reviewer on each enrolling host before the
 real core is frozen
 ([why](../../../dev_docs/designs/2026-12-18-trial-reviewer-model-rule.md#rehearsal-before-the-freeze)).
 Its protocol has `"rehearsal": true`, so nothing uses it unless a command names
-its `trial_version`. **Add that flag only when the user asked for a rehearsal
-by that name.**
+its `trial_version`. **Pass `--trial-version <rehearsal>` only when the user
+asked for a rehearsal by that name.**
 
 The protocol is a copy of its cohort's files that differs only in:
 
@@ -164,9 +164,15 @@ its `trial_version`. Add `--trial-version <rehearsal>` to step 4's
 reconciler the rehearsal does not accept is `reconciler-vendor-mismatch`; no
 other version is tried.
 
-**Host setup, all the owner's.** `T` below is `$HOME/.claude/co-review-trial/`.
-Scripts named without `<TRIAL>` are in the plugin's `scripts/`; no review runs
-them.
+**Consent comes first.** A rehearsal enrolls real reviews, under the same
+consent as the live trial. The owner lists both reviewers under the repo the
+rehearsal review runs in, in `T/consent.json`, which every version shares.
+Without that each is `not eligible: no-consent`. `T` is
+`$HOME/.claude/co-review-trial/`.
+
+**Host setup, all the owner's.** Scripts named without `<TRIAL>` are in the
+plugin's `scripts/`. A review never runs these steps, except that its `gate` can
+start step 9's verifier in the background.
 
 1. `gh repo create bestdan/<test-store> --private`, as the owner: the bot
    cannot create repos.
@@ -176,24 +182,27 @@ them.
 3. On one host only, from a checkout whose rehearsal files have no commitment
    yet, run
    `python3 scripts/co-review-trial.py keygen --trial-version <rehearsal>`.
-   Put the commitment it prints in the rehearsal's core. Once a release
-   carries it, copy `T/<rehearsal>/hmac.key` (mode 0600) to every other
-   enrolling host. A second `keygen` makes a key that does not match.
+   Put the commitment it prints in the rehearsal's core. A second `keygen`
+   makes a key that does not match.
+4. In that same checkout, run
+   `python3 scripts/co-review-trial.py amend --reason freeze --trial-version <rehearsal>`.
+   It starts the amendment log, `<stem>.amendments.jsonl`, beside the
+   rehearsal's files. Commit the log together with the commitment: without it
+   the gate's `frozen` record is missing. Once a release carries both, copy
+   `T/<rehearsal>/hmac.key` (mode 0600) to every other enrolling host.
 
 Then on each host, on that release:
 
-4. `<TRIAL> check-key --trial-version <rehearsal>` prints `"key": "match"`.
-5. `<TRIAL> store-check --trial-version <rehearsal>` writes the store record.
-6. `<TRIAL> permissions-check <reviewer> --trial-version <rehearsal>`, once per
+5. `<TRIAL> check-key --trial-version <rehearsal>` prints `"key": "match"`.
+6. `<TRIAL> store-check --trial-version <rehearsal>` writes the store record.
+7. `<TRIAL> permissions-check <reviewer> --trial-version <rehearsal>`, once per
    reviewer.
-7. Write `T/<rehearsal>/cohorts.json`:
+8. Write `T/<rehearsal>/cohorts.json`:
    `{"codex": {"status": "open", "enrolled": 0}, "agy": {"status": "open", "enrolled": 0}}`.
-   `T/consent.json`, shared by every version, must list both reviewers under the repo the
-   rehearsal review runs in.
-8. `co-review-trial-verify.py --reviewer <reviewer> --trial-version <rehearsal>`,
+9. `co-review-trial-verify.py --reviewer <reviewer> --trial-version <rehearsal>`,
    once per reviewer. It makes live CLI runs and spends quota.
 
-For `gate closed: store`, the owner runs step 5 again, not `/doctor`, which
+For `gate closed: store`, the owner runs step 6 again, not `/doctor`, which
 leaves a rehearsal out.
 
 **To read the result,** the owner runs

@@ -492,9 +492,12 @@ calling again resumes the wait.
   default. When the version's rule does not accept M, its `eligible` reports
   reconciler-vendor-mismatch. Both checks run for that version, and the line
   adds its "trial_version", which `start` takes as --trial-version.
-  A registry error (a malformed protocol file or an unusable
-  reconciler_vendor pattern, or two versions claiming M)
-  exits 2 for the whole command, before any reviewer is checked.
+  A malformed protocol file exits 2 for the whole command, before any
+  reviewer is checked. So do an unusable reconciler_vendor pattern and two
+  versions claiming M, but only without --trial-version. With it, no other
+  version's pattern is read, two claims on M are not looked for, and an
+  unusable pattern in the named version is an exit 2 from `eligible`, so
+  each checked reviewer's reason.
 - `start` captures once (co-review-snapshot.py `capture`), writes OUT from
   the capture (`diff --json`, written beside OUT and renamed into place),
   then for each --candidate: co-review's model resolver, `reserve` with what

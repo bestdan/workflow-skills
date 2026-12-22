@@ -595,6 +595,24 @@ class AgySpecs(ArmCase):
             self.builders["agy"]["diff"](ctx)
 
 
+class RehearsalArms(ArmCase):
+    def test_each_frozen_invocation_is_the_command_built(self):
+        for version in ("repo-access-v3-rehearsal", "repo-access-astra-v2-rehearsal"):
+            self.protocol_path = trial.PROTOCOL_DIR / f"{version}.core.json"
+            cli = trial.load_protocol(self.protocol_path)["cli"]
+            for reviewer in ("codex", "agy"):
+                with self.subTest(version=version, reviewer=reviewer):
+                    ctxs, specs = self.build_both(reviewer)
+                    self.assert_frozen_invocations(reviewer, ctxs, specs)
+                    for arm, spec in specs.items():
+                        # MODELS names the models v2 pins, so a literal left in
+                        # the file would match the command too.
+                        self.assertIn("{model}", cli[reviewer]["invocations"][arm])
+                        # The pair's effort, not the catalog's default.
+                        self.assertEqual(spec.store_data, MODELS[reviewer], arm)
+                    shutil.rmtree(self.tmp / "ws")
+
+
 class CommandTemplate(unittest.TestCase):
     def test_it_is_the_frozen_invocation_with_the_model_left_out(self):
         proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
