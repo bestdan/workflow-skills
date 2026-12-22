@@ -27,19 +27,20 @@ The pair key is {trial_version, host, run_id, reviewer}. Two event types:
   "disposition": "reserved"}}}. Positions count reserve events in file order,
   never dispositions, so an aborted pair keeps its slot. A reserve whose
   position would pass the target is refused and never written. `model` is
-  what co-review resolved for the reviewer before the slot was taken; events
-  written before #2133 have none. Its `effort` is therefore not always the
-  effort the children ran at: repo-access-v2 and repo-access-astra-v1 pass
-  codex no effort, so their codex children run at the catalog default.
+  what co-review resolved for the reviewer before the slot was taken. Its
+  `effort` is therefore not always the effort the children ran at:
+  repo-access-v2 and repo-access-astra-v1 pass codex no effort, so their
+  codex children run at the catalog default. Events written before
+  reservations recorded a model have no `model`.
 - child: {"type": "child", "pair_key", "child", "disposition", "at",
   "data"?}. `data` maps names to JSON scalars and is merged into the child's
   `data` in the fold.
 
 parse_events checks every line against these shapes (types, both children,
-a complete `model` when there is one, a known disposition, slot_order a permutation of the children, data as
-check_data allows) and raises StoreError on the first that fails, so a
-malformed store is the `error` outcome and fold never sees an event it
-cannot fold.
+a complete `model` when there is one, a known disposition, slot_order a
+permutation of the children, data as check_data allows) and raises StoreError
+on the first that fails, so a malformed store is the `error` outcome and fold
+never sees an event it cannot fold.
 
 Dispositions only move forward: reserved < launched < one terminal of ran,
 failed, timed-out, abandoned, crossed-over. Repeating the current disposition

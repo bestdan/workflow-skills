@@ -71,9 +71,10 @@ caller.
   is the one a caller waits on) and the timing fields are documented in
   co-review-trial/launcher.py. Child updates go to the outbox, and the
   detached launcher starts `flush --detach` as it exits. Exit 2 when the
-  pair is malformed or not this trial's, the reviewer has no arm builder
-  for either child, the input does not open with review_prompt.md, or DIR
-  is unusable; nothing is launched or recorded then.
+  pair is malformed or not this trial's, its `model` is missing or is not
+  the one the protocol pins, the reviewer has no arm builder for either
+  child, the input does not open with review_prompt.md, or DIR is unusable;
+  nothing is launched or recorded then.
 
 - `permissions-check` is what makes the `permissions` gate record hold. It
   passes (exit 0) when the reviewer is enrolled, has both arm builders, and
