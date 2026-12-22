@@ -682,6 +682,27 @@ not match its commitment, or updates are queued or rejected in the outbox. The
 line suggests `co-review-trial.py flush` when updates are queued and the remote
 is reachable. **Never touched by `--fix`.**
 
+Then look for a reviewer CLI version the trial has not verified, unsandboxed too:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py" detect
+```
+
+This is the one check that starts something, with or without `--fix`: on a host
+enrolling in the trial it may start a background verification run, which makes
+live CLI calls. It returns without waiting for the run. It prints one JSON line
+per protocol and reviewer; report each as `co-review trial verification
+(<trial_version>, <reviewer>)`:
+
+- `reverify` names a version → `WARN`: a run for it has started, and that
+  reviewer's gate stays closed until it passes.
+- `reason` is set → `WARN`, quoting it: the protocol's agy model is not
+  available, so nothing can be verified.
+- both null → `PASS`, saying only that no run was started. It does not show that
+  the gate is open; `co-review-trial.py gate <reviewer>` does.
+
+Collapse the last kind into one line. A non-zero exit → `WARN` with its `error`.
+
 ### 3. Report (and fix under `--fix`)
 
 **Report-only (default).** Print the status block and stop — no writes. Group

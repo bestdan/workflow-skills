@@ -46,6 +46,7 @@ trial = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(trial)
 
 VERSION = "repo-access-v2"
+ASTRA = "repo-access-astra-v1"
 REPO = "owner/name"
 CLI_PIN = "0.174.0"
 KEY = b"trial secret key bytes"
@@ -197,6 +198,28 @@ class TrialCase(unittest.TestCase):
     def gate(self, reviewer="codex"):
         with mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path):
             return self.run_main("gate", reviewer)
+
+    def stub_agy_pin(self):
+        """`agy models` lists every pin, unless side_effect says otherwise."""
+        patch = mock.patch.object(trial.arms, "check_agy_pin")
+        self.addCleanup(patch.stop)
+        return patch.start()
+
+    def attempt(self, reviewer="codex"):
+        path = self.state / "verification" / f"{reviewer}.attempt.json"
+        return json.loads(path.read_text())
+
+    def end_run(self, outcome, version, reviewer="codex"):
+        """What a stub verifier leaves behind when it exits."""
+        trial.record_outcome(reviewer, self.proto, outcome, version, time.time())
+
+    def age_attempt(self, seconds, reviewer="codex"):
+        """The attempt as it reads `seconds` later."""
+        data = self.attempt(reviewer)
+        for key in ("started_at", "finished_at"):
+            if key in data:
+                data[key] -= seconds
+        write(self.state / "verification" / f"{reviewer}.attempt.json", data)
 
     def eligible(self, **over):
         opts = {
@@ -424,16 +447,12 @@ class ManagedHookGateTests(TrialCase):
         self.installed = "codex-cli 0.199.0"
         self.assertEqual(self.gate()[1]["reverify"], "0.199.0")
         self.assertEqual(self.reverify_hooks, [[AIWATCH]])
-        attempt = self.state / "verification" / "codex.attempt.json"
-        self.assertEqual(
-            json.loads(attempt.read_text())["allowed_managed_hooks"], [AIWATCH]
-        )
+        self.assertEqual(self.attempt()["allowed_managed_hooks"], [AIWATCH])
         # That run fails and removes the record; the next day's retry still
         # has the list, from the attempt.
         (self.state / "verification" / "codex.json").unlink()
-        data = json.loads(attempt.read_text())
-        data["started_at"] -= trial.REVERIFY_RETRY_SECONDS + 1
-        write(attempt, data)
+        self.end_run("failed", "0.199.0")
+        self.age_attempt(trial.REVERIFY_RETRY_SECONDS + 1)
         self.assertEqual(self.gate()[1]["reverify"], "0.199.0")
         self.assertEqual(self.reverify_hooks, [[AIWATCH], [AIWATCH]])
 
@@ -472,17 +491,15 @@ class ManagedHookGateTests(TrialCase):
         self.gate()
         # The run fails and removes the record; the attempt holds the list.
         (self.state / "verification" / "codex.json").unlink()
-        attempt = self.state / "verification" / "codex.attempt.json"
-        data = json.loads(attempt.read_text())
-        data["started_at"] -= trial.REVERIFY_RETRY_SECONDS + 1
-        write(attempt, data)
+        self.end_run("failed", "0.199.0")
+        self.age_attempt(trial.REVERIFY_RETRY_SECONDS + 1)
 
         def refuse(reviewer, log, hooks):
             raise OSError("no such file")
 
         with mock.patch.object(trial, "spawn_reverify", refuse):
             self.assertIsNone(self.gate()[1]["reverify"])
-        kept = json.loads(attempt.read_text())
+        kept = self.attempt()
         self.assertEqual(kept["allowed_managed_hooks"], [AIWATCH])
         self.assertNotIn("started_at", kept)
         # The next review retries at once, still with the list.
@@ -764,9 +781,7 @@ class GateTests(TrialCase):
         self.assertEqual(out["reverify"], "0.175.0")
         self.assertEqual(self.reverify_calls, ["codex"])
         self.assertEqual(self.reverify_hooks, [[]])
-        attempt = json.loads(
-            (self.state / "verification" / "codex.attempt.json").read_text()
-        )
+        attempt = self.attempt()
         self.assertEqual(
             (attempt["trial_version"], attempt["cli_version"]), (VERSION, "0.175.0")
         )
@@ -778,15 +793,91 @@ class GateTests(TrialCase):
         self.assertEqual(self.gate()[1]["reverify"], "0.176.0")
         self.assertEqual(self.reverify_calls, ["codex", "codex"])
 
-    def test_a_failed_version_is_retried_after_a_day(self):
+    def assert_retried_after(self, seconds):
+        """No run starts just before `seconds` have passed; one does after."""
+        runs = len(self.reverify_calls)
+        self.age_attempt(seconds - 60)
+        self.assertIsNone(self.gate()[1]["reverify"])
+        self.age_attempt(61)
+        self.assertEqual(self.gate()[1]["reverify"], "0.175.0")
+        self.assertEqual(len(self.reverify_calls), runs + 1)
+
+    def test_a_failed_version_is_retried_a_day_after_it_finished(self):
         self.installed = "codex-cli 0.175.0"
         self.gate()
-        path = self.state / "verification" / "codex.attempt.json"
-        attempt = json.loads(path.read_text())
-        attempt["started_at"] -= trial.REVERIFY_RETRY_SECONDS + 1
-        write(path, attempt)
-        self.assertEqual(self.gate()[1]["reverify"], "0.175.0")
-        self.assertEqual(self.reverify_calls, ["codex", "codex"])
+        # The wait counts from the end of the run, not from its start.
+        self.age_attempt(trial.REVERIFY_RETRY_SECONDS)
+        self.end_run("failed", "0.175.0")
+        self.assert_retried_after(trial.REVERIFY_RETRY_SECONDS)
+
+    def test_a_run_whose_checks_did_not_run_is_retried_after_the_short_floor(self):
+        self.installed = "codex-cli 0.175.0"
+        self.gate()
+        for outcome in ("not_run", "setup_error"):
+            with self.subTest(outcome):
+                self.end_run(outcome, "0.175.0")
+                self.assert_retried_after(trial.REVERIFY_NOT_RUN_SECONDS)
+
+    def test_a_crashed_run_is_retried_after_the_short_floor(self):
+        # No outcome and nobody holds the running lock. Before the floor it
+        # may be a run that has just been started.
+        self.installed = "codex-cli 0.175.0"
+        self.gate()
+        self.assertNotIn("outcome", self.attempt())
+        self.assert_retried_after(trial.REVERIFY_NOT_RUN_SECONDS)
+
+    def test_nothing_starts_while_a_run_is_in_flight(self):
+        self.installed = "codex-cli 0.175.0"
+        self.gate()
+        self.age_attempt(trial.REVERIFY_RETRY_SECONDS + 1)
+        lock = trial.hold_running_lock("codex")
+        self.addCleanup(lock.close)
+        self.assertIsNone(self.gate()[1]["reverify"])
+        # Not even for a newer version, or with no attempt on record.
+        self.installed = "codex-cli 0.176.0"
+        self.assertIsNone(self.gate()[1]["reverify"])
+        (self.state / "verification" / "codex.attempt.json").unlink()
+        self.assertIsNone(self.gate()[1]["reverify"])
+        lock.close()
+        self.assertEqual(self.gate()[1]["reverify"], "0.176.0")
+
+    def test_a_failure_of_an_older_version_does_not_hold_back_an_update(self):
+        self.installed = "codex-cli 0.175.0"
+        self.gate()
+        self.end_run("failed", "0.175.0")
+        self.installed = "codex-cli 0.176.0"
+        self.assertEqual(self.gate()[1]["reverify"], "0.176.0")
+
+    def test_an_outcome_without_a_version_keeps_the_claims(self):
+        # A setup error before the CLI version was read.
+        self.installed = "codex-cli 0.175.0"
+        self.gate()
+        self.end_run("setup_error", None)
+        self.assertEqual(self.attempt()["cli_version"], "0.175.0")
+        self.assertIsNone(self.gate()[1]["reverify"])
+
+    def test_a_claim_made_during_the_slow_checks_starts_one_run(self):
+        self.installed = "codex-cli 0.175.0"
+        other = []
+
+        def store_holds():
+            # Another review gets there first.
+            other.append(trial.maybe_reverify("codex", self.proto, "0.175.0"))
+            return True
+
+        mine = trial.maybe_reverify("codex", self.proto, "0.175.0", store_holds)
+        self.assertEqual((other, mine), ([("0.175.0", None)], (None, None)))
+        self.assertEqual(self.reverify_calls, ["codex"])
+
+    def test_the_gate_starts_no_run_for_a_refused_agy_pin(self):
+        self.prepare_agy()
+        self.installed = "1.6.1"
+        pin = self.stub_agy_pin()
+        pin.side_effect = trial.agy_roster.RosterError("agy model gone")
+        code, out = self.gate("agy")
+        self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+        self.assertIsNone(out["reverify"])
+        self.assertEqual(self.reverify_calls, [])
 
     def test_a_spawn_that_fails_leaves_no_claim(self):
         self.installed = "codex-cli 0.175.0"
@@ -1933,6 +2024,135 @@ class SubprocessTests(unittest.TestCase):
             )
             self.assertEqual(bad.returncode, 2)
             self.assertIn("error", json.loads(bad.stdout))
+
+
+class DetectTests(TrialCase):
+    """`detect`: the re-verification `gate` starts, without a review."""
+
+    def setUp(self):
+        super().setUp()
+        self.agy_pin = self.stub_agy_pin()
+
+    def detect(self, *argv):
+        out = io.StringIO()
+        with (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path),
+            contextlib.redirect_stdout(out),
+        ):
+            code = trial.main(["detect", *argv])
+        self.assertEqual(code, 0, out.getvalue())
+        return [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def codex(self):
+        return self.detect("--trial-version", VERSION)[0]
+
+    def agy(self):
+        return self.detect("--trial-version", VERSION)[1]
+
+    def permit_agy(self):
+        write(
+            self.state / "permissions" / "agy.json",
+            {"trial_version": VERSION, "reviewer": "agy", "passed": True},
+        )
+
+    def test_a_new_version_starts_a_run(self):
+        self.installed = "codex-cli 0.175.0"
+        want = {
+            "reviewer": "codex",
+            "installed": "0.175.0",
+            "reverify": "0.175.0",
+            "reason": None,
+            "trial_version": VERSION,
+        }
+        self.assertEqual(self.codex(), want)
+        self.assertEqual(self.reverify_calls, ["codex"])
+        # `gate`, milliseconds later in the same `candidates`, starts no other.
+        self.assertIsNone(self.gate()[1]["reverify"])
+        self.assertEqual(self.codex(), dict(want, reverify=None))
+        self.assertEqual(self.reverify_calls, ["codex"])
+
+    def test_a_verified_version_starts_none_and_asks_nobody(self):
+        with mock.patch.object(trial, "store_available") as store_available:
+            line = self.codex()
+        self.assertEqual((line["installed"], line["reverify"]), (CLI_PIN, None))
+        store_available.assert_not_called()
+
+    def test_any_other_missing_record_starts_none(self):
+        self.installed = "codex-cli 0.175.0"
+        for name, mutate in (
+            ("consent", lambda: write(self.state / "consent.json", {REPO: []})),
+            ("store", lambda: (self.state / "store.json").unlink()),
+            ("key", lambda: (self.state / "hmac.key").unlink()),
+            (
+                "permissions",
+                lambda: (self.state / "permissions" / "codex.json").unlink(),
+            ),
+            (
+                "frozen",
+                lambda: write(self.plugin / "scripts" / "agy_roster.py", "edited"),
+            ),
+        ):
+            with self.subTest(name):
+                self.setUp()
+                self.installed = "codex-cli 0.175.0"
+                mutate()
+                with mock.patch.object(
+                    trial, "store_available", return_value=True
+                ) as store_available:
+                    self.assertIsNone(self.codex()["reverify"])
+                self.assertEqual(self.reverify_calls, [])
+                # Another local record already rules a run out.
+                store_available.assert_not_called()
+
+    def test_an_unreachable_store_starts_none(self):
+        self.installed = "codex-cli 0.175.0"
+        with mock.patch.object(trial, "store_available", return_value=False):
+            self.assertIsNone(self.codex()["reverify"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_no_consent_reads_no_version(self):
+        write(self.state / "consent.json", {REPO: ["agy"]})
+        self.assertIsNone(self.codex()["installed"])
+        self.assertNotIn(self.proto["cli"]["codex"]["version_command"],
+                         self.version_calls)  # fmt: skip
+
+    def test_a_refused_agy_pin_is_the_reason(self):
+        self.permit_agy()
+        self.installed = "1.6.1"
+        self.agy_pin.side_effect = trial.agy_roster.RosterError("agy model gone")
+        with mock.patch.object(trial, "store_available") as store_available:
+            line = self.agy()
+        self.assertEqual((line["reverify"], line["reason"]), (None, "agy model gone"))
+        self.assertNotIn("agy", self.reverify_calls)
+        self.assertFalse((self.state / "verification" / "agy.attempt.json").exists())
+        # codex, not refused, is the one that got as far as the store.
+        self.assertEqual(store_available.call_count, 1)
+        self.agy_pin.side_effect = None
+        self.assertEqual(self.agy()["reverify"], "1.6.1")
+
+    def test_the_agy_roster_is_not_asked_during_a_backoff(self):
+        self.permit_agy()
+        self.installed = "1.6.1"
+        self.agy()
+        self.agy_pin.reset_mock()
+        self.end_run("failed", "1.6.1", "agy")
+        self.assertIsNone(self.agy()["reverify"])
+        self.agy_pin.assert_not_called()
+
+    def test_covers_every_registered_version(self):
+        self.installed = "codex-cli 0.175.0"
+        lines = self.detect()
+        self.assertEqual(
+            [(x["trial_version"], x["reviewer"]) for x in lines],
+            [(v, r) for v in (VERSION, ASTRA) for r in ("codex", "agy")],
+        )
+        # The other version keeps its own records, and has none here.
+        self.assertEqual([x["reverify"] for x in lines], ["0.175.0", None, None, None])
+
+    def test_an_unregistered_version_is_an_error(self):
+        code, out = self.run_main("detect", "--trial-version", "repo-access-v9")
+        self.assertEqual(code, 2)
+        self.assertIn("not registered", out["error"])
 
 
 class SpawnReverifyTests(unittest.TestCase):

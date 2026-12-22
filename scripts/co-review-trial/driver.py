@@ -6,7 +6,7 @@ docstring holds each one's arguments and JSON line. The design is
 dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md; the issue is #1817.
 
 Each subcommand composes primitives that already exist and keep their own
-contracts: `eligible`, `gate`, `reserve`, `launch` and `grade` (run as
+contracts: `detect`, `eligible`, `gate`, `reserve`, `launch` and `grade` (run as
 subprocesses of co-review-trial.py, so their exit codes and the launcher's
 detach are exactly what a caller of the CLI gets), co-review-snapshot.py
 `capture` and `diff`, and coreview-reviewer-gate.py `classify`. The skill
@@ -279,7 +279,7 @@ def candidates(
     selected: Dict[str, str],
     root: Path,
 ) -> Result:
-    """`eligible`, then `gate`, for every reviewer the
+    """`detect` once, then `eligible` and `gate` for every reviewer the
     protocol enrolls. Exit 0 when any reviewer is a candidate, else 1.
 
     `reconciler_model` is the planned reconciler, fixed before this call,
@@ -292,6 +292,9 @@ def candidates(
         if mode == "pr":
             raise DriverError("--repo is required with --mode pr")
         repo = origin_repo(env, root)
+    # Not trial_argv(): a new CLI version is looked for under every registered
+    # version, whatever this review enrolls in. Its result changes nothing here.
+    env.run([env.python, str(env.trial), "detect"], QUICK_TIMEOUT_S)
     entries: List[Dict[str, Any]] = []
     for reviewer in env.proto["reviewers"]:
         entry: Dict[str, Any] = {

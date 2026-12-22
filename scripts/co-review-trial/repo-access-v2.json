@@ -283,13 +283,13 @@
     "scripts/co-review-snapshot-reader.py": "75c0fe082e1373dae3d0b75c25afb2a62692780daf299f89396928fddd3ad37e",
     "scripts/co-review-snapshot.py": "305f1d78cbf41adef74443e74619e4ee36f3365d22382dccc6b61975de13ef57",
     "scripts/co-review-stats.py": "b1962927d73abb0672a806c2903f6c13be330ff1df83eee3ad205d871b967880",
-    "scripts/co-review-trial.py": "709d658af5d0ee1c94c5f2bb94a34dc80c07eaa120813122e2efa4edcd33c52b",
+    "scripts/co-review-trial.py": "0a37fb8323eafdd985c2377d108d4a952c4e92329477d09b3fce200f64fc8520",
     "scripts/co-review-trial/accounting.py": "cc11166c149f02243d672139de5e48a3bf9df128dd50ad9274815013e8b58bbe",
     "scripts/co-review-trial/analysis.py": "ec99bcec776344d945ac2e9e02a8a7a1ac07a12db70a8df634068a7988ab76e4",
     "scripts/co-review-trial/arms.py": "b64407b4e850448ce29264ff54bcab956d111ccc7e3a9ed640e9226b565df69d",
     "scripts/co-review-trial/costs.py": "8a608956b2a13f9bd2a10119b904921daf47e65602dfa49938458a1302ca87ab",
     "scripts/co-review-trial/descriptive.py": "8c315a13bc411462c1cc5d60109208e76c8f71c08829c148a11c56275768e4fd",
-    "scripts/co-review-trial/driver.py": "1cb5377ae12f368e84c4b18ff81154a5254b85fdaff2719a1218fd4827afa8cc",
+    "scripts/co-review-trial/driver.py": "6458fddb3ffdb09f98a4bf6c02e5a10cb123cfde86feebcccda3c085609ead99",
     "scripts/co-review-trial/grade.py": "a37e0b683bdefe2d3459a2a46b1a1db85f46355c8ce0f415de5eaea7b5d80cb8",
     "scripts/co-review-trial/launcher.py": "25aa5db2b6b29c39b3c2349f0ad71f517f4c9b164b8b370898750e2655f7eef0",
     "scripts/co-review-trial/matcher-prompt.md": "0706bcc40bb36edde1cd4769ec499a4c0980b48f78cbcee4bd8b0d4346e86e93",
@@ -310,6 +310,6 @@
     "skills/co-review/review_prompt.md": "196f8fdf5b176c0b21f146c062792ed2f17615933a63a7e578d84c731b1f2032",
     "skills/co-review/reviewers/agy.md": "32c104677a449be280be7baa957b5cfa252d1332598121e5242c814d759467ef",
     "skills/co-review/reviewers/codex.md": "f15463982d1c901f0657a4d5438c8d0a4c1765ef9aab8fa20dd9abbc7f89a603",
-    "scripts/co-review-trial-verify.py": "d1c4687ed91e7dff89c09202352e9793bcb1b8d332eddf6f6c36916d8f808d98"
+    "scripts/co-review-trial-verify.py": "3e6bb4d656026a610b839bffe9895f2a5d8c534de8117964e519491b6423c29f"
   }
 }

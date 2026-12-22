@@ -314,6 +314,8 @@ class CandidatesVersionTests(RegistryCase):
 
     def run_child(self, argv, timeout):
         self.calls.append(argv[2:])
+        if argv[2] == "detect":
+            return trial.driver.Proc(0, "", "")
         if argv[2] == "gate":
             return trial.driver.Proc(0, '{"gate": "open", "missing": []}\n', "")
         assert argv[2] == "eligible", argv
@@ -349,8 +351,8 @@ class CandidatesVersionTests(RegistryCase):
         codex = out["candidates"][0]
         self.assertTrue(codex["candidate"])
         self.assertEqual(codex["eligible"]["reasons"], [])
-        self.assertEqual([c[0] for c in self.calls], ["eligible", "gate"])
-        for argv in self.calls:
+        self.assertEqual([c[0] for c in self.calls], ["detect", "eligible", "gate"])
+        for argv in self.calls[1:]:
             self.assertEqual(argv[-2:], ["--trial-version", ASTRA])
 
     def test_opus_reconciler_stays_on_the_default(self):
@@ -372,7 +374,7 @@ class CandidatesVersionTests(RegistryCase):
         codex = out["candidates"][0]
         self.assertFalse(codex["candidate"])
         self.assertEqual(codex["eligible"]["reasons"], ["reconciler-model-mismatch"])
-        self.assertEqual([c[0] for c in self.calls], ["eligible"])
+        self.assertEqual([c[0] for c in self.calls], ["detect", "eligible"])
 
 
 class DriverVersionTests(RegistryCase):
