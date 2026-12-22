@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.318.0] - 2026-12-22
+
+### Features
+
+- stratify the trial's primary by model and effort [#2140] (#2159) (dab85f7d)
+
 ## [2.317.0] - 2026-12-22
 
 ### Features
