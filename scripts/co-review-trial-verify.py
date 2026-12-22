@@ -135,8 +135,8 @@ usage error, an exhausted quota). An agy run that ends in RESOURCE_EXHAUSTED
 counts whatever it wrote first (cli_error()). This covers checks that silence
 would otherwise pass, such as canary_unreadable. What did run still decides:
 a leak, or a child that ran and did not do what the check needs, fails the
-check whatever happened to its sibling. A timeout is not `not_run`: the CLI
-ran, and how far it got is unknown.
+check whatever happened to its sibling. A timeout is not `not_run`, and
+neither is a CLI killed by a signal: it ran, and how far it got is unknown.
 
 ## The record
 
@@ -328,8 +328,9 @@ def agy_error(
     that ends in an exhausted quota counts even after some output."""
     obj = arms.agy_result((stdout or "").encode("utf-8"))
     if obj is None:
-        # No result object: a CLI that died before it could report one.
-        if exit_code in (None, 0) or (stdout or "").strip():
+        # No result object: a CLI that exited before it could report one. A
+        # negative code is a signal, which can land after model output.
+        if exit_code is None or exit_code <= 0 or (stdout or "").strip():
             return None
         return clip_error(stderr) or f"exit {exit_code}"
     if obj.get("status") != "ERROR":
@@ -351,8 +352,8 @@ def codex_error(
     """Why a codex run (`--json`) produced no model output, else None: a
     failed exit with no completed turn and no item but errors. The server
     refuses a model after `turn.started`, so a started turn alone is not
-    output."""
-    if exit_code in (None, 0):
+    output. A negative exit code is a signal, not codex's own error."""
+    if exit_code is None or exit_code <= 0:
         return None
     error = None
     for line in (stdout or "").splitlines():

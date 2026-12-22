@@ -254,6 +254,8 @@ class CliErrors(unittest.TestCase):
         self.assertIsNone(err(agy_json(error="stream reset", **wrote)))
         self.assertEqual(err(agy_json(error=QUOTA, **wrote)), QUOTA)
         self.assertIsNone(err("not json", 1))
+        # Killed by a signal: how far it got is unknown.
+        self.assertIsNone(err("", -9))
 
     def test_codex(self):
         def err(stdout, code=1, stderr=""):
@@ -274,6 +276,7 @@ class CliErrors(unittest.TestCase):
         failed = json.dumps({"type": "turn.failed", "error": {"message": "boom"}})
         output = events({"id": "1", "type": "agent_message", "text": "hi"})
         self.assertIsNone(err(output + failed))
+        self.assertIsNone(err(json.dumps({"type": "turn.started"}), -9))
 
     def test_child(self):
         def err(disposition, started=None, **done):
