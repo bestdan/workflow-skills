@@ -10,6 +10,7 @@ set, so the argparse and exit-code wiring is exercised for real.
 import builtins
 import contextlib
 import copy
+import dataclasses
 import errno
 import fcntl
 import hashlib
@@ -19,7 +20,6 @@ import json
 import os
 import plistlib
 import pwd
-import re
 import shutil
 import subprocess
 import sys
@@ -68,6 +68,32 @@ def write(path, data):
         path.write_text(json.dumps(data))
 
 
+CODEX_MODEL = {
+    "model_id": "gpt-6.1-terra",
+    "model_family": "gpt-6.1-terra",
+    "effort": "high",
+}
+# What co-review resolves for agy, which v2 pins by its display label.
+AGY_BY_ID = {
+    "model_id": "gemini-4-hydrogen-high",
+    "model_family": "gemini-4-hydrogen",
+    "effort": "high",
+}
+AGY_AS_PINNED = dict(AGY_BY_ID, model_id="Gemini 4 Hydrogen (High)")
+
+
+def fake_resolve(reviewer):
+    """co-review's resolver, giving each reviewer the model v2 pins."""
+    return dict({"codex": CODEX_MODEL, "agy": AGY_AS_PINNED}[reviewer])
+
+
+def model_args(model):
+    return (
+        "--model-id", model["model_id"], "--model-family", model["model_family"],
+        "--effort", model["effort"],
+    )  # fmt: skip
+
+
 class TrialCase(unittest.TestCase):
     """Temp HOME, temp plugin root and a frozen all-present fixture."""
 
@@ -113,6 +139,12 @@ class TrialCase(unittest.TestCase):
         spawn = mock.patch.object(trial, "spawn_reverify", fake_spawn)
         spawn.start()
         self.addCleanup(spawn.stop)
+        # Never this machine's `agy models` or codex config.
+        resolver = mock.patch.object(
+            trial.driver._DISPATCH, "resolve_reviewer", side_effect=fake_resolve
+        )
+        self.resolve = resolver.start()
+        self.addCleanup(resolver.stop)
 
         shipped = json.loads(SHIPPED.read_text())
         self.origin = str(self.tmp / "origin.git")
@@ -201,12 +233,6 @@ class TrialCase(unittest.TestCase):
         with mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path):
             return self.run_main("gate", reviewer)
 
-    def stub_agy_pin(self):
-        """`agy models` lists every pin, unless side_effect says otherwise."""
-        patch = mock.patch.object(trial.arms, "check_agy_pin")
-        self.addCleanup(patch.stop)
-        return patch.start()
-
     def attempt(self, reviewer="codex"):
         path = self.state / "verification" / f"{reviewer}.attempt.json"
         return json.loads(path.read_text())
@@ -233,7 +259,6 @@ class TrialCase(unittest.TestCase):
             "repo": REPO,
             "mode": "interactive",
             "reconciler_model": "claude-opus-5-5",
-            "model": "gpt-6.1-terra",
             "own_repo": True,
             "selected": True,
             "skipped": False,
@@ -248,8 +273,6 @@ class TrialCase(unittest.TestCase):
             opts["mode"],
             "--reconciler-model",
             opts["reconciler_model"],
-            "--model",
-            opts["model"],
             "--protocol",
             str(self.protocol_path),
         ]
@@ -267,7 +290,7 @@ class EligibleTests(TrialCase):
         )
 
     def test_agy_baseline_is_yes(self):
-        code, out = self.eligible(reviewer="agy", model="Gemini 4 Hydrogen (High)")
+        code, out = self.eligible(reviewer="agy")
         self.assertEqual((code, out["eligible"]), (0, "yes"))
 
     def test_unattended_is_eligible(self):
@@ -305,7 +328,6 @@ class EligibleTests(TrialCase):
             ),
             ("unselected", {"selected": False}, None, "not-selected"),
             ("skipped", {"skipped": True}, None, "skipped"),
-            ("model", {"model": "gpt-6-astra"}, None, "model-mismatch"),
             ("other repo", {"repo": "owner/other"}, None, "no-consent"),
             (
                 "consent lacks reviewer",
@@ -359,9 +381,9 @@ class EligibleTests(TrialCase):
         self.assertEqual(self.eligible()[0], 0)
 
     def test_lists_every_failing_reason(self):
-        code, out = self.eligible(own_repo=False, skipped=True, model="x")
+        code, out = self.eligible(own_repo=False, skipped=True)
         self.assertEqual(code, 1)
-        self.assertEqual(out["reasons"], ["not-own-repo", "skipped", "model-mismatch"])
+        self.assertEqual(out["reasons"], ["not-own-repo", "skipped"])
 
     def test_does_not_evaluate_the_gate(self):
         (self.state / "store.json").unlink()
@@ -875,11 +897,10 @@ class GateTests(TrialCase):
         self.assertEqual((other, mine), ([("0.175.0", None)], (None, None)))
         self.assertEqual(self.reverify_calls, ["codex"])
 
-    def test_the_gate_starts_no_run_for_a_refused_agy_pin(self):
+    def test_the_gate_starts_no_run_for_an_unavailable_model(self):
         self.prepare_agy()
         self.installed = "1.6.1"
-        pin = self.stub_agy_pin()
-        pin.side_effect = trial.agy_roster.RosterError("agy model gone")
+        self.resolve.side_effect = trial.driver._DISPATCH.Unresolvable("gone")
         code, out = self.gate("agy")
         self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
         self.assertIsNone(out["reverify"])
@@ -962,8 +983,7 @@ class GateTests(TrialCase):
                         pin.unlink()
                     for reviewer in ("codex", "agy"):
                         with self.subTest(file=rel, state=state, reviewer=reviewer):
-                            with mock.patch.object(trial.arms, "check_agy_pin"):
-                                code, out = self.gate(reviewer)
+                            code, out = self.gate(reviewer)
                             expected = (
                                 (0, "open", [])
                                 if state == "matching"
@@ -975,16 +995,11 @@ class GateTests(TrialCase):
             finally:
                 write(pin, original)
 
-    def test_agy_requires_its_protocol_pin_even_when_records_pass(self):
-        with mock.patch.object(trial, "gate_missing", return_value=[]):
-            with mock.patch.object(
-                trial.agy_roster, "roster", return_value={"Gemini 4 Neon (High)"}
-            ):
-                code, out = self.gate("agy")
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            out["missing"], ["agy model unavailable: Gemini 4 Hydrogen (High)"]
-        )
+    def test_the_gate_leaves_the_model_to_candidates(self):
+        self.prepare_agy()
+        self.resolve.side_effect = trial.driver._DISPATCH.Unresolvable("gone")
+        self.assertEqual(self.gate("agy")[1]["missing"], [])
+        self.resolve.assert_not_called()
 
     def test_unknown_reviewer_is_an_error(self):
         code, out = self.gate("copilot")
@@ -1120,8 +1135,6 @@ class ErrorTests(TrialCase):
                 "batch",
                 "--reconciler-model",
                 "m",
-                "--model",
-                "m",
             ],
             [
                 "eligible",
@@ -1132,8 +1145,6 @@ class ErrorTests(TrialCase):
                 "interactive",
                 "--reconciler-model",
                 "m",
-                "--model",
-                "m",
             ],
             [
                 "eligible",
@@ -1143,8 +1154,6 @@ class ErrorTests(TrialCase):
                 "--mode",
                 "interactive",
                 "--reconciler-model",
-                "m",
-                "--model",
                 "m",
             ],
         ):
@@ -1298,66 +1307,84 @@ class ReserveCliTests(TrialCase):
             self.proto["allocation"]["target_pairs"]["codex"] = target
         self.save_protocol()
 
-    def reserve(self, run_id="run-1", digest="ab" * 32, reviewer="codex"):
+    def reserve(self, run_id="run-1", digest="ab" * 32, reviewer="codex", model=None):
         return self.run_main(
             "reserve", "--reviewer", reviewer, "--run-id", run_id,
-            "--capture-digest", digest,
+            "--capture-digest", digest, *model_args(model or CODEX_MODEL),
         )  # fmt: skip
 
-    def test_unavailable_agy_pin_blocks_reservation_and_launch(self):
-        pin = self.proto["models"]["reviewers"]["agy"]
-        with mock.patch.object(trial.agy_roster, "roster", return_value={pin}):
-            code, reserved = self.reserve(reviewer="agy")
-        self.assertEqual(code, 0, reserved)
-        pair_file = self.tmp / "agy-pair.json"
-        write(pair_file, reserved["pair"])
-        with (
-            mock.patch.object(
-                trial.agy_roster, "roster", return_value={"Gemini 4 Neon (High)"}
-            ),
-            mock.patch.object(trial.store.GitStore, "reserve") as reserve,
-            mock.patch.object(trial, "detach") as detach,
-        ):
-            code, out = self.reserve(run_id="run-2", reviewer="agy")
-            self.assertEqual(code, 2)
-            self.assertIn("agy model unavailable", out["error"])
-            reserve.assert_not_called()
+    def store_events(self, reviewer="codex"):
+        """The reserve and child events in the fake store, [] before any."""
+        proc = subprocess.run(
+            ["git", f"--git-dir={self.remote}", "show",
+             f"main:pairs/{VERSION}/{reviewer}.jsonl"],
+            capture_output=True,
+            text=True,
+        )  # fmt: skip
+        return trial.store.parse_events(proc.stdout) if proc.returncode == 0 else []
 
-            code, out = self.run_main(
-                "launch",
-                "--pair",
-                str(pair_file),
-                "--capture",
-                "C1",
-                "--input",
-                str(self.tmp / "input"),
-                "--run-dir",
-                str(self.tmp / "run"),
-            )
-            self.assertEqual(code, 2)
-            self.assertIn("agy model unavailable", out["error"])
-            detach.assert_not_called()
+    def test_a_model_the_protocol_does_not_pin_takes_no_slot(self):
+        for reviewer, model in (("codex", dict(CODEX_MODEL, model_id="gpt-6-astra")),
+                                ("agy", AGY_BY_ID)):  # fmt: skip
+            with self.subTest(reviewer):
+                code, out = self.reserve(reviewer=reviewer, model=model)
+                self.assertEqual(code, 2)
+                self.assertIn(f"co-review resolves {model['model_id']}", out["error"])
+                self.assertEqual(self.store_events(reviewer), [])
+                self.assertFalse((self.state / "store-clone" / "FETCH_HEAD").exists())
 
-    def test_a_pin_agy_lists_only_by_id_is_refused(self):
-        # agy 1.6.1 renamed the label the protocol pins and kept its ID.
-        # Ordinary dispatch maps the label to the ID; the trial sends the label.
-        renamed = {"gemini-4-hydrogen-high", "Gemini Hydrogen (High)"}
-        self.assertEqual(
-            self.proto["models"]["reviewers"]["agy"], "Gemini 4 Hydrogen (High)"
+    def test_an_empty_model_field_is_an_error(self):
+        code, out = self.reserve(model=dict(CODEX_MODEL, effort=""))
+        self.assertEqual(code, 2)
+        self.assertIn("effort", out["error"])
+        self.assertEqual(self.store_events(), [])
+
+    def test_a_retry_with_another_model_is_an_error(self):
+        code, first = self.reserve()
+        self.assertEqual((code, first["pair"]["model"]), (0, CODEX_MODEL))
+        code, out = self.reserve(model=dict(CODEX_MODEL, effort="low"))
+        self.assertEqual(code, 2)
+        self.assertIn("reserved for model", out["error"])
+        self.assertEqual(len(self.store_events()), 1)
+
+    def test_start_reserves_what_the_resolver_returned(self):
+        # The driver's own step against the real `reserve` and a fake store.
+        def run(argv, timeout):
+            if argv[2] != "reserve":
+                return trial.driver.Proc(2, '{"error": "no launch here"}\n', "")
+            code, out = self.run_main(*argv[2:])
+            return trial.driver.Proc(code, json.dumps(out) + "\n", "")
+
+        rubric = self.plugin / "skills" / "co-review" / "review_prompt.md"
+        diff = self.tmp / "reviewer.diff"
+        diff.write_text("diff\n")
+        env = dataclasses.replace(
+            trial.driver_env(), run=run, review_prompt=rubric, abandon=None
         )
-        with mock.patch.object(trial.agy_roster, "roster", return_value=renamed):
-            with self.assertRaisesRegex(
-                trial.TrialError,
-                re.escape("agy model unavailable: Gemini 4 Hydrogen (High)"),
-            ):
-                trial.require_trial_pin("agy", self.proto)
-            with mock.patch.object(trial.store.GitStore, "reserve") as reserve:
-                code, out = self.reserve(reviewer="agy")
-            with mock.patch.object(trial, "gate_missing", return_value=[]):
-                gate_code, gate = self.run_main("gate", "agy")
-        self.assertEqual(code, 2, out)
-        reserve.assert_not_called()
-        self.assertEqual((gate_code, gate["gate"]), (1, "closed"))
+        codex = dict(CODEX_MODEL, effort="xhigh")
+        self.resolve.side_effect = {"codex": codex, "agy": AGY_BY_ID}.get
+        entries = {}
+        for reviewer in ("codex", "agy"):
+            e = {"reviewer": reviewer, "status": "fallback", "reserved": False}
+            trial.driver._start_one(
+                env, "run-1", self.tmp, e, "C1", "ab" * 32, [], diff
+            )
+            entries[reviewer] = e
+        self.assertTrue(entries["codex"]["reserved"])
+        [event] = self.store_events()
+        self.assertEqual(event["model"], codex)
+        self.assertEqual(
+            entries["agy"],
+            {
+                "reviewer": "agy",
+                "status": "fallback",
+                "stage": "resolve",
+                "reason": "model_unavailable: repo-access-v2 pins Gemini 4 Hydrogen"
+                " (High), co-review resolves gemini-4-hydrogen-high",
+                "reserved": False,
+            },
+        )
+        self.assertEqual(self.store_events("agy"), [])
 
     def test_a_filesystem_failure_is_an_error_not_refused(self):
         # Exit 1 means `refused`, so an OSError must not escape as a traceback.
@@ -1435,7 +1462,7 @@ class ReserveCliTests(TrialCase):
         with mock.patch.object(Path, "read_bytes", read_bytes), spy as reserve:
             code, out = self.reserve()
         self.assertEqual((code, out["outcome"]), (4, "contended"))
-        self.assertEqual(reserve.call_args.args[-1], KEY)
+        self.assertEqual(reserve.call_args.args[-2], KEY)
         self.assertEqual(len(reads), 1)
 
     def test_a_malformed_reserve_event_in_the_store_is_an_error(self):
@@ -1698,7 +1725,7 @@ class LocalRemoteCase(TrialCase):
     def reserve(self, run_id="run-1"):
         return self.run_main(
             "reserve", "--reviewer", "codex", "--run-id", run_id,
-            "--capture-digest", "ab" * 32,
+            "--capture-digest", "ab" * 32, *model_args(CODEX_MODEL),
         )  # fmt: skip
 
 
@@ -2016,8 +2043,6 @@ class SubprocessTests(unittest.TestCase):
                 "unattended",
                 "--reconciler-model",
                 "claude-opus-5-5",
-                "--model",
-                "gpt-6.1-terra",
                 "--own-repo",
                 "--selected",
             ]
@@ -2034,10 +2059,6 @@ class SubprocessTests(unittest.TestCase):
 
 class DetectTests(TrialCase):
     """`detect`: the re-verification `gate` starts, without a review."""
-
-    def setUp(self):
-        super().setUp()
-        self.agy_pin = self.stub_agy_pin()
 
     def detect(self, *argv):
         out = io.StringIO()
@@ -2122,28 +2143,54 @@ class DetectTests(TrialCase):
         self.assertNotIn(self.proto["cli"]["codex"]["version_command"],
                          self.version_calls)  # fmt: skip
 
-    def test_a_refused_agy_pin_is_the_reason(self):
+    def test_an_unavailable_model_is_the_reason(self):
         self.permit_agy()
         self.installed = "1.6.1"
-        self.agy_pin.side_effect = trial.agy_roster.RosterError("agy model gone")
-        with mock.patch.object(trial, "store_available") as store_available:
-            line = self.agy()
-        self.assertEqual((line["reverify"], line["reason"]), (None, "agy model gone"))
-        self.assertNotIn("agy", self.reverify_calls)
-        self.assertFalse((self.state / "verification" / "agy.attempt.json").exists())
-        # codex, not refused, is the one that got as far as the store.
-        self.assertEqual(store_available.call_count, 1)
-        self.agy_pin.side_effect = None
+        dispatch = trial.driver._DISPATCH
+        for error, reason in (
+            (None, "model_unavailable: repo-access-v2 pins Gemini 4 Hydrogen (High),"
+             " co-review resolves gemini-4-hydrogen-high"),
+            (dispatch.Unresolvable("agy models failed"),
+             "model_unavailable: agy models failed"),
+            (dispatch.Refused("cannot resolve agy"), "resolve error: cannot resolve agy"),
+        ):  # fmt: skip
+            with self.subTest(reason):
+
+                def resolve(reviewer, error=error):
+                    if reviewer == "codex":
+                        return dict(CODEX_MODEL)
+                    if error is not None:
+                        raise error
+                    return dict(AGY_BY_ID)
+
+                self.resolve.side_effect = resolve
+                with mock.patch.object(trial, "store_available") as store_available:
+                    line = self.agy()
+                self.assertEqual((line["reverify"], line["reason"]), (None, reason))
+                self.assertNotIn("agy", self.reverify_calls)
+                attempt = self.state / "verification" / "agy.attempt.json"
+                self.assertFalse(attempt.exists())
+                # Only codex can have got as far as the store.
+                self.assertLessEqual(store_available.call_count, 1)
+        self.resolve.side_effect = fake_resolve
         self.assertEqual(self.agy()["reverify"], "1.6.1")
 
-    def test_the_agy_roster_is_not_asked_without_the_store_record(self):
+    def test_a_codex_model_is_checked_too(self):
+        self.installed = "codex-cli 0.175.0"
+        self.resolve.side_effect = trial.driver._DISPATCH.Unresolvable("no effort")
+        line = self.codex()
+        self.assertEqual(
+            (line["reverify"], line["reason"]), (None, "model_unavailable: no effort")
+        )
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_the_resolver_is_not_asked_without_the_store_record(self):
         self.permit_agy()
         self.installed = "1.6.1"
         (self.state / "store.json").unlink()
-        self.agy_pin.side_effect = trial.agy_roster.RosterError("agy model gone")
         with mock.patch.object(trial, "store_available") as store_available:
             self.assertIsNone(self.agy()["reason"])
-        self.agy_pin.assert_not_called()
+        self.resolve.assert_not_called()
         store_available.assert_not_called()
 
     def test_a_malformed_record_stops_only_its_own_reviewer(self):
@@ -2157,14 +2204,15 @@ class DetectTests(TrialCase):
         self.assertEqual(lines[1]["reverify"], "1.6.1")
         self.assertEqual(self.reverify_calls, ["agy"])
 
-    def test_the_agy_roster_is_not_asked_during_a_backoff(self):
+    def test_the_resolver_is_not_asked_during_a_backoff(self):
         self.permit_agy()
         self.installed = "1.6.1"
         self.agy()
-        self.agy_pin.reset_mock()
         self.end_run("failed", "1.6.1", "agy")
+        self.end_run("failed", "1.6.1", "codex")
+        self.resolve.reset_mock()
         self.assertIsNone(self.agy()["reverify"])
-        self.agy_pin.assert_not_called()
+        self.resolve.assert_not_called()
 
     def test_covers_every_registered_version(self):
         self.installed = "codex-cli 0.175.0"

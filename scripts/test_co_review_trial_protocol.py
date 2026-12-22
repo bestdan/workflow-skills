@@ -617,6 +617,7 @@ class StampTests(SplitTrialCase):
                 "run_id": "r1",
                 "reviewer": "codex",
             },
+            "model": dict(base.CODEX_MODEL),
             "slot_order": ["diff", "repo"],
             "children": {
                 arm: {"disposition": "reserved", "deadline": "2026-12-07T00:00:00Z"}

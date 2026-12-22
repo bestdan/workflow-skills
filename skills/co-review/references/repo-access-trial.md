@@ -33,15 +33,15 @@ Run step 4's `candidates` with the reconciler you plan. The planned
 reconciler's model picks the protocol (`protocol_for_reconciler`); a model
 no protocol claims gets the default, the file `co-review-trial.py`'s
 `DEFAULT_PROTOCOL` names. The line's `trial_version` names the one picked.
-The commands below are for a PR review with
-the protocol's pinned reviewer models; under `--local`, use `--mode local`
-and drop `--repo`.
+The trial takes each reviewer's model from co-review's own resolver, so no
+command names one. The commands below are for a PR review; under `--local`, use
+`--mode local` and drop `--repo`.
 
 ```bash
 # Opus-reconciled: the default protocol's trial_version
-<TRIAL> candidates --mode pr --repo <owner>/<name> --review-mode interactive --reconciler-model claude-opus-5-5 --reconciler-available yes --reviewer codex=gpt-6.1-terra --reviewer "agy=Gemini 4 Hydrogen (High)" --root "<checkout>"
+<TRIAL> candidates --mode pr --repo <owner>/<name> --review-mode interactive --reconciler-model claude-opus-5-5 --reconciler-available yes --reviewer codex --reviewer agy --root "<checkout>"
 # Codex-reconciled: trial_version repo-access-astra-v1
-<TRIAL> candidates --mode pr --repo <owner>/<name> --review-mode interactive --reconciler-model gpt-6.3-astra --reconciler-available yes --reviewer codex=gpt-6.1-terra --reviewer "agy=Gemini 4 Hydrogen (High)" --root "<checkout>"
+<TRIAL> candidates --mode pr --repo <owner>/<name> --review-mode interactive --reconciler-model gpt-6.3-astra --reconciler-available yes --reviewer codex --reviewer agy --root "<checkout>"
 ```
 
 This check is not read-only. It first runs `detect`, which looks for a new CLI
@@ -59,8 +59,8 @@ How the last run for the installed version ended decides when another starts:
 - **The checks did not run** (an exhausted quota, a setup error) **or the run
   crashed:** at the next check, once 15 minutes have passed.
 
-Nothing starts while a run is in flight, or for an agy whose roster lacks the
-protocol's model: `detect`'s `reason` gives the guard's message.
+Nothing starts while a run is in flight, or for a reviewer whose model is
+unavailable: `detect`'s `reason` says why.
 
 A T3-routed review runs the same command, since `candidates` has no route
 flag ([the route does not decide enrollment](#invariants)). Any other
@@ -78,30 +78,31 @@ an agent edits nothing there by hand. `detect` and `gate` can write there:
 when either starts a verification run, it records the attempt under that
 version's `verification/`, and the run adds how it ended.
 
-| `reason`                                  | Host state                                                                                | Fix                                                                                          |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `eligible, gate open`                     | a candidate (exit 0)                                                                      | none: go on to step 5                                                                        |
-| `not selected`                            | no `--reviewer` named it                                                                  | none: the trial enrolls only selected reviewers                                              |
-| `no GitHub origin`                        | `--mode local` and `--root` has no GitHub `origin`                                        | none: such a review never enrolls                                                            |
-| `planned reconciler <M> unavailable`      | `--reconciler-available no`; nothing else is checked                                      | none this round                                                                              |
-| `not eligible: reconciler-model-mismatch` | no registered protocol names `<M>` as its `reconciler_model`                              | plan `claude-opus-5-5` or `gpt-6.3-astra`, or accept the round unenrolled                    |
-| `not eligible: no-consent`                | `T/consent.json`, shared by every version, absent, or its `<owner>/<name>` list lacks it  | owner adds the reviewer under the repo, e.g. `{"<owner>/<name>": ["codex", "agy"]}`          |
-| `not eligible: cohort-not-open`           | the version's `cohorts.json` is absent, lacks the reviewer, or its `status` is not `open` | owner opens the cohort: `{"<reviewer>": {"status": "open", "enrolled": <n>}}`                |
-| `not eligible: cohort-full`               | `enrolled` is at or past the protocol's `allocation.target_pairs`, or is not an integer   | none: that cohort is done                                                                    |
-| `not eligible: model-mismatch`            | the `--reviewer` model differs from the protocol's `models.reviewers` pin                 | dispatch the pinned model, or accept the round unenrolled                                    |
-| `not eligible: post-excluded`             | `--review-mode post`                                                                      | none: `--post` reviews never enroll                                                          |
-| `gate closed: store`                      | the version's `store.json` is absent, stale or unreachable, or the key does not match     | owner runs `/doctor`, whose `store-check` rewrites it, after the key matches                 |
-| `gate closed: key_commitment`             | the version's `hmac.key` is absent or its sha256 is not the protocol's `key_commitment`   | owner installs the committed key; `check-key` reports `match`. A fresh `keygen` never does   |
-| `gate closed: cli_verification`           | no passing `verification/<reviewer>.json` for the installed CLI version                   | starts by itself once the others hold (see above); or owner runs `co-review-trial-verify.py` |
-| `gate closed: permissions`                | no passing `permissions/<reviewer>.json`                                                  | owner runs `permissions-check <reviewer>` with that `--trial-version`                        |
-| `gate closed: frozen`                     | the installed plugin's pinned files or inputs differ from the protocol's hashes           | install a release whose pins match; a pinned-file edit closes the gate                       |
-| `gate closed: frozen`                     | a split protocol's ops file differs from its log's last entry, or the log is broken       | owner runs `amend` for a changed ops file; `audit`'s `amendment_log` says what is wrong      |
-| `gate closed: <agy pin error>`            | agy only, every record present, but the protocol's agy model is not in the roster         | owner fixes the roster or the CLI                                                            |
-| `eligible error: …`, `gate error: …`      | a malformed state or protocol file (that check exited 2)                                  | read the error; never fatal to the review                                                    |
+| `reason`                                  | Host state                                                                                | Fix                                                                                                           |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `eligible, gate open`                     | a candidate (exit 0)                                                                      | none: go on to step 5                                                                                         |
+| `not selected`                            | no `--reviewer` named it                                                                  | none: the trial enrolls only selected reviewers                                                               |
+| `no GitHub origin`                        | `--mode local` and `--root` has no GitHub `origin`                                        | none: such a review never enrolls                                                                             |
+| `planned reconciler <M> unavailable`      | `--reconciler-available no`; nothing else is checked                                      | none this round                                                                                               |
+| `not eligible: reconciler-model-mismatch` | no registered protocol names `<M>` as its `reconciler_model`                              | plan `claude-opus-5-5` or `gpt-6.3-astra`, or accept the round unenrolled                                     |
+| `not eligible: no-consent`                | `T/consent.json`, shared by every version, absent, or its `<owner>/<name>` list lacks it  | owner adds the reviewer under the repo, e.g. `{"<owner>/<name>": ["codex", "agy"]}`                           |
+| `not eligible: cohort-not-open`           | the version's `cohorts.json` is absent, lacks the reviewer, or its `status` is not `open` | owner opens the cohort: `{"<reviewer>": {"status": "open", "enrolled": <n>}}`                                 |
+| `not eligible: cohort-full`               | `enrolled` is at or past the protocol's `allocation.target_pairs`, or is not an integer   | none: that cohort is done                                                                                     |
+| `not eligible: post-excluded`             | `--review-mode post`                                                                      | none: `--post` reviews never enroll                                                                           |
+| `model_unavailable: …`                    | co-review's resolver returned no model, or the version pins a different literal model     | read `coreview-dispatch.py resolve <reviewer>`; a v2 agy pair waits for v3, an astra-v1 agy pair for astra-v2 |
+| `gate closed: store`                      | the version's `store.json` is absent, stale or unreachable, or the key does not match     | owner runs `/doctor`, whose `store-check` rewrites it, after the key matches                                  |
+| `gate closed: key_commitment`             | the version's `hmac.key` is absent or its sha256 is not the protocol's `key_commitment`   | owner installs the committed key; `check-key` reports `match`. A fresh `keygen` never does                    |
+| `gate closed: cli_verification`           | no passing `verification/<reviewer>.json` for the installed CLI version                   | starts by itself once the others hold (see above); or owner runs `co-review-trial-verify.py`                  |
+| `gate closed: permissions`                | no passing `permissions/<reviewer>.json`                                                  | owner runs `permissions-check <reviewer>` with that `--trial-version`                                         |
+| `gate closed: frozen`                     | the installed plugin's pinned files or inputs differ from the protocol's hashes           | install a release whose pins match; a pinned-file edit closes the gate                                        |
+| `gate closed: frozen`                     | a split protocol's ops file differs from its log's last entry, or the log is broken       | owner runs `amend` for a changed ops file; `audit`'s `amendment_log` says what is wrong                       |
+| `eligible error: …`, `gate error: …`      | a malformed state or protocol file (that check exited 2)                                  | read the error; never fatal to the review                                                                     |
+| `resolve error: …`                        | the resolver refuses this reviewer, which it never does for codex or agy                  | report it as a bug; never fatal to the review                                                                 |
 
-A reason lists every check that failed, and `gate` runs only once `eligible`
-passes, so a `gate closed` line means consent and an open cohort are already
-in place. A host with both, and none of the other records, reports
+A reason lists every check that failed. The model is resolved only once
+`eligible` passes, and `gate` runs only once it resolves, so a `gate closed`
+line means consent, an open cohort and a usable model are already in place. A
+host with all three, and none of the other records, reports
 `gate closed: store, key_commitment, cli_verification, permissions`.
 
 ## Step 5: `start`, then `wait-diff`

@@ -4,13 +4,13 @@ dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md).
 
 Usage:
   co-review-trial.py eligible <reviewer> --repo OWNER/NAME
-      --mode {interactive,unattended,post} --reconciler-model M --model M
+      --mode {interactive,unattended,post} --reconciler-model M
       [--own-repo] [--selected] [--skipped] [--protocol PATH]
       [--trial-version V]
   co-review-trial.py gate <reviewer> [--trial-version V]
   co-review-trial.py detect [--trial-version V]
   co-review-trial.py reserve --reviewer R --run-id ID --capture-digest SHA256
-      [--trial-version V]
+      --model-id M --model-family F --effort E [--trial-version V]
   co-review-trial.py keygen [--trial-version V]
   co-review-trial.py check-key [--trial-version V]
   co-review-trial.py flush [--detach] [--trial-version V]
@@ -26,7 +26,7 @@ Usage:
   co-review-trial.py purge [--trial-version V]
   co-review-trial.py candidates --mode {pr,local} [--repo OWNER/NAME]
       --review-mode {interactive,unattended,post} --reconciler-model M
-      --reconciler-available {yes,no} [--reviewer NAME=MODEL]... [--root DIR]
+      --reconciler-available {yes,no} [--reviewer NAME]... [--root DIR]
   co-review-trial.py start --run-id ID --mode {pr,local} --reviewer-diff OUT
       [--input-part FILE]... (--head SHA --raw-diff F | --base SHA)
       --config YML --root DIR --candidate R [--candidate R] [--trial-version V]
@@ -71,9 +71,10 @@ caller.
   is the one a caller waits on) and the timing fields are documented in
   co-review-trial/launcher.py. Child updates go to the outbox, and the
   detached launcher starts `flush --detach` as it exits. Exit 2 when the
-  pair is malformed or not this trial's, the reviewer has no arm builder
-  for either child, the input does not open with review_prompt.md, or DIR
-  is unusable; nothing is launched or recorded then.
+  pair is malformed or not this trial's, its `model` is missing or is not
+  the one the protocol pins, the reviewer has no arm builder for either
+  child, the input does not open with review_prompt.md, or DIR is unusable;
+  nothing is launched or recorded then.
 
 - `permissions-check` is what makes the `permissions` gate record hold. It
   passes (exit 0) when the reviewer is enrolled, has both arm builders, and
@@ -400,7 +401,12 @@ caller.
   reservation_store.remote set, distinct from $CO_REVIEW_LEDGER_REMOTE (by
   host and path, store.same_remote, so the same repo spelled as another URL
   is refused too), and T/hmac.key matching the key commitment; the key is
-  read once, and the bytes checked are the bytes used. It prints {"outcome", "pair",
+  read once, and the bytes checked are the bytes used. --model-id,
+  --model-family and --effort are what co-review resolved for the reviewer
+  (driver.trial_model()), written into the reservation as `model`. A
+  --model-id the protocol's literal pin rules out is exit 2 with the store
+  untouched, and so is a retry whose model differs from the stored pair's. It
+  prints {"outcome", "pair",
   "slot_order", "deadlines": {"diff", "repo"}, "position", "target"} and exits
   0 for `reserved` or `existing` (a retry of a pair already in the store,
   returned as it stands there: position, slot order and deadlines unchanged,
@@ -449,12 +455,14 @@ caller.
   {"reviewer", "installed", "reverify", "reason", "trial_version"}:
   `installed` is the installed version, null when it cannot be read or was
   not asked for (no consent names the reviewer); `reverify` is the version a
-  run was just started for, else null; `reason` is the agy pin guard's
-  message when it refused the reviewer, or the error when one of the
-  reviewer's state records is unreadable or malformed, else null. Exit 0
-  whether or not a run started. The cheap checks come first: the agy guard
-  (`agy models`) and the store probe (`git ls-remote`) run only when a run
-  would otherwise start.
+  run was just started for, else null; `reason` is `model_unavailable:
+  <why>` when co-review resolves no model for the reviewer or the version
+  pins another, `resolve error: <why>` when the resolver refused it, or the
+  error when one of the reviewer's state records is unreadable or malformed,
+  else null. Exit 0 whether or not a run started. The cheap checks come
+  first: the resolver (`agy models`, or `codex debug models` when the
+  operator's config sets no effort) and the store probe (`git ls-remote`)
+  run only when a run would otherwise start.
 - `keygen` writes a new 32-byte T/hmac.key (mode 0600) and prints
   {"commitment": "<sha256 hex>", "path"}; it refuses (2) when a key exists.
 - `check-key` prints {"key": "match"|"mismatch"|"absent"|"no-commitment",
@@ -476,13 +484,18 @@ calling again resumes the wait.
 
 - `candidates` runs `detect` once, for every registered version, and ignores
   its result; then `eligible` (with --own-repo --selected) and, on exit
-  0, `gate`, for each protocol reviewer. A reviewer not
-  named by --reviewer NAME=MODEL is not selected. Under --mode local with no
+  0, co-review's model resolver and, when it gives a model this version can
+  run, `gate`, for each protocol reviewer. A reviewer not
+  named by --reviewer NAME is not selected; NAME=MODEL is read as NAME, and
+  its MODEL ignored. Under --mode local with no
   --repo, the repo is origin's OWNER/NAME read in --root; no GitHub origin
   means no candidate. Prints {"mode", "repo", "candidates": [{"reviewer",
-  "candidate": bool, "reason", "eligible": <its line>|null, "gate": <its
-  line>|null}]}; exit 0 when any is a candidate, else 1. An exit 2 from
-  either check is that reviewer's reason, never fatal. With
+  "candidate": bool, "reason", "eligible": <its line>|null, "model":
+  {"model_id", "model_family", "effort"}|null, "gate": <its
+  line>|null}]}; exit 0 when any is a candidate, else 1. A reviewer with no
+  usable model has the reason `model_unavailable: <why>`. An exit 2 from
+  either check is that reviewer's reason, never fatal, and so is the
+  resolver's refusal (`resolve error: <why>`). With
   --reconciler-available no, neither check runs and every selected
   reviewer's reason is "planned reconciler <M> unavailable".
   It acts for the registered version whose eligibility.reconciler_model is
@@ -493,17 +506,20 @@ calling again resumes the wait.
   exits 2 for the whole command, before any reviewer is checked.
 - `start` captures once (co-review-snapshot.py `capture`), writes OUT from
   the capture (`diff --json`, written beside OUT and renamed into place),
-  then for each --candidate: `reserve`, the input (review_prompt.md, each
+  then for each --candidate: co-review's model resolver, `reserve` with what
+  it gave, the input (review_prompt.md, each
   --input-part in order, then OUT) with the opening stamp, and `launch`.
   Prints {"run_id", "trial_dir", "capture": {"capture_id", "digest"}|null,
   "reviewer_diff": {"written", "path", "exit"?, "report"?: diff's line},
   "reviewers": [{"reviewer", "status": "enrolled"|"fallback", "stage"?:
-  "capture"|"diff"|"reserve"|"input"|"launch", "reason"?, "reserved",
+  "capture"|"diff"|"resolve"|"reserve"|"input"|"launch", "reason"?, "reserved",
   "outcome"?: reserve's outcome, "abandoned"?, "pair_key"?, "run_dir"?}]};
   exit 0 when any reviewer is enrolled, else 1. A fallback reviewer is
   dispatched the ordinary way, on its own route. A capture or diff failure
   enrolls nobody and leaves OUT unwritten (the skill writes it the ordinary
-  way); an empty diff (exit 3) enrolls nobody either. `reserved: true` on a
+  way); an empty diff (exit 3) enrolls nobody either. A reviewer whose model
+  does not resolve, or is not the one the version pins, stops at `resolve`
+  with a `candidates` reason and no slot taken. `reserved: true` on a
   fallback means the slot is consumed. When its input or its launch was
   refused (a launch exit other than 0 or a timeout, with no launch.json
   written) and reserve reported both children still `reserved`, `start`
@@ -858,7 +874,6 @@ assert _ARMS_SPEC is not None and _ARMS_SPEC.loader is not None
 arms = importlib.util.module_from_spec(_ARMS_SPEC)
 sys.modules[_ARMS_SPEC.name] = arms
 _ARMS_SPEC.loader.exec_module(arms)
-agy_roster = arms.agy_roster
 
 _ACCOUNTING_SPEC = importlib.util.spec_from_file_location(
     "co_review_trial_accounting",
@@ -1451,7 +1466,7 @@ def key_status(proto: Dict[str, Any]) -> str:
 def eligibility_reasons(args: argparse.Namespace, proto: Dict[str, Any]) -> List[str]:
     reviewer = args.reviewer
     if reviewer not in proto["reviewers"]:
-        # Model, consent and cohort have no meaning for a reviewer the trial
+        # Consent and cohort have no meaning for a reviewer the trial
         # does not enroll, so listing them would only be noise.
         return ["reviewer-not-enrolled"]
     reasons = []
@@ -1467,9 +1482,6 @@ def eligibility_reasons(args: argparse.Namespace, proto: Dict[str, Any]) -> List
         reasons.append("not-selected")
     if args.skipped:
         reasons.append("skipped")
-    pinned_model = get(proto, "models", "reviewers", reviewer)
-    if pinned_model is None or args.model != pinned_model:
-        reasons.append("model-mismatch")
     if reviewer not in load_consent().get(args.repo, []):
         reasons.append("no-consent")
     reasons.extend(cohort_reasons(reviewer, proto))
@@ -1902,21 +1914,6 @@ def cmd_eligible(args: argparse.Namespace) -> int:
     return 1 if reasons else 0
 
 
-def trial_agy_pin(proto: Dict[str, Any]) -> None:
-    model = get(proto, "models", "reviewers", "agy")
-    if not isinstance(model, str) or not model:
-        raise agy_roster.RosterError("protocol has no agy model pin")
-    arms.check_agy_pin(model)
-
-
-def require_trial_pin(reviewer: str, proto: Dict[str, Any]) -> None:
-    if reviewer == "agy":
-        try:
-            trial_agy_pin(proto)
-        except agy_roster.RosterError as exc:
-            raise TrialError(str(exc)) from exc
-
-
 def cmd_gate(args: argparse.Namespace) -> int:
     proto = active_protocol()
     if args.reviewer not in proto["reviewers"]:
@@ -1932,11 +1929,6 @@ def cmd_gate(args: argparse.Namespace) -> int:
     if missing == ["cli_verification"]:
         installed = reverifiable_version(args.reviewer, proto)
         reverify, _ = maybe_reverify(args.reviewer, proto, installed)
-    if not missing and args.reviewer == "agy":
-        try:
-            trial_agy_pin(proto)
-        except agy_roster.RosterError as exc:
-            missing.append(str(exc))
     opportunistic_purge(proto)
     emit(
         {
@@ -1958,7 +1950,7 @@ def detect_reviewer(reviewer: str, proto: Dict[str, Any]) -> Dict[str, Any]:
     installed = reverify = reason = None
     if checks["consent"]():
         installed = reverifiable_version(reviewer, proto)
-    # The other local records, before maybe_reverify() asks agy and the store.
+    # The other local records, before maybe_reverify() asks a CLI and the store.
     if (
         installed is not None
         and reverify_due(reviewer, proto, installed)
@@ -2459,6 +2451,21 @@ def resolve_host() -> str:
     return os.environ.get("CO_REVIEW_HOST") or socket.gethostname()
 
 
+def check_pair_model(
+    reviewer: str, proto: Dict[str, Any], model: Any
+) -> Dict[str, str]:
+    """The pair's `model`, complete and one the protocol can dispatch. A
+    string check: the resolver already ran, in driver.trial_model()."""
+    try:
+        checked = store.check_model(model)
+    except store.StoreError as exc:
+        raise TrialError(str(exc))
+    problem = driver.legacy_pin_problem(proto, reviewer, checked["model_id"])
+    if problem:
+        raise TrialError(f"model_unavailable: {problem}")
+    return checked
+
+
 def cmd_reserve(args: argparse.Namespace) -> int:
     proto = active_protocol()
     reviewer = args.reviewer
@@ -2479,7 +2486,15 @@ def cmd_reserve(args: argparse.Namespace) -> int:
     status, key = read_key(proto)
     if status != "match" or key is None:
         raise TrialError(f"launch-slot key: {status}; run keygen or check-key")
-    require_trial_pin(reviewer, proto)
+    model = check_pair_model(
+        reviewer,
+        proto,
+        {
+            "model_id": args.model_id,
+            "model_family": args.model_family,
+            "effort": args.effort,
+        },
+    )
     target = get(proto, "allocation", "target_pairs", reviewer)
     deadline = get(proto, "deadlines", "shared_deadline_seconds")
     if outbox_depth():
@@ -2499,7 +2514,7 @@ def cmd_reserve(args: argparse.Namespace) -> int:
     # `refused`, so a filesystem failure under the state root is an error.
     try:
         result = store.GitStore(state_root(), remote).reserve(
-            pk, target, args.capture_digest, deadline, key
+            pk, target, args.capture_digest, deadline, key, model
         )
     except OSError as exc:
         raise TrialError(f"reservation store: {exc}")
@@ -2729,8 +2744,9 @@ def maybe_reverify(
     step that lets a CLI update re-open the gate. The caller has checked
     every other gate record but the one `store_holds` checks, which runs last
     because it goes to the network. Returns the version a run was started
-    for, else None, and the agy pin guard's message when that is why not: a
-    verification of a model the protocol cannot run could only end `not_run`.
+    for, else None, and `detect`'s reason when the reviewer's model is why
+    not: a verification of a model the protocol cannot run could only end
+    `not_run`.
 
     Backoff, from the attempt record of a run for the installed version:
     - a run in flight, of any version: nothing starts;
@@ -2750,9 +2766,9 @@ def maybe_reverify(
     if installed is None or not reverify_due(reviewer, proto, installed):
         return None, None
     try:
-        require_trial_pin(reviewer, proto)
-    except TrialError as exc:
-        return None, str(exc)
+        driver.trial_model(reviewer, proto)
+    except (driver.ModelUnavailable, driver.ResolveRefused) as exc:
+        return None, driver.resolve_failure(exc)
     if store_holds is not None and not store_holds():
         return None, None
     attempt_path = attempt_file(reviewer)
@@ -2961,7 +2977,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
     pair = load_pair(args.pair, proto)
     reviewer = pair["pair_key"]["reviewer"]
     builders = complete_builders(reviewer)
-    require_trial_pin(reviewer, proto)
+    check_pair_model(reviewer, proto, pair.get("model"))
     if not CAPTURE_ID_RE.match(args.capture):
         raise TrialError("--capture must be a capture id")
     review_input = read_review_input(args.input)
@@ -3412,15 +3428,17 @@ def run_driver(fn: Any, *args: Any) -> int:
     return int(code)
 
 
-def parse_models(pairs: List[str]) -> Dict[str, str]:
-    out: Dict[str, str] = {}
-    for item in pairs:
-        name, sep, model = item.partition("=")
-        if not sep or not name or not model:
-            raise TrialError(f"--reviewer {item!r}: expected NAME=MODEL")
+def parse_reviewers(items: List[str]) -> List[str]:
+    """The selected names. co-review's SKILL.md still passes NAME=MODEL; the
+    trial resolves the model itself, so MODEL is dropped."""
+    out: List[str] = []
+    for item in items:
+        name = item.partition("=")[0]
+        if not name:
+            raise TrialError(f"--reviewer {item!r}: expected NAME")
         if name in out:
             raise TrialError(f"--reviewer {name} is repeated")
-        out[name] = model
+        out.append(name)
     return out
 
 
@@ -3437,7 +3455,7 @@ def cmd_candidates(args: argparse.Namespace) -> int:
         args.review_mode,
         args.reconciler_model,
         args.reconciler_available == "yes",
-        parse_models(args.reviewer),
+        parse_reviewers(args.reviewer),
         args.root,
     )
 
@@ -3507,7 +3525,6 @@ def build_parser() -> Parser:
     p.add_argument("--repo", required=True, help="OWNER/NAME")
     p.add_argument("--mode", required=True, choices=MODES)
     p.add_argument("--reconciler-model", required=True)
-    p.add_argument("--model", required=True, help="the reviewer's dispatched model")
     p.add_argument("--own-repo", action="store_true")
     p.add_argument("--selected", action="store_true")
     p.add_argument(
@@ -3547,6 +3564,9 @@ def build_parser() -> Parser:
     p.add_argument("--reviewer", required=True)
     p.add_argument("--run-id", required=True)
     p.add_argument("--capture-digest", required=True)
+    p.add_argument("--model-id", required=True, help="as co-review resolved it")
+    p.add_argument("--model-family", required=True)
+    p.add_argument("--effort", required=True)
     add_trial_version(p)
     p.set_defaults(func=cmd_reserve)
 
@@ -3632,7 +3652,7 @@ def build_parser() -> Parser:
         "--reviewer",
         action="append",
         default=[],
-        help="NAME=MODEL for each selected reviewer",
+        help="NAME of each selected reviewer; NAME=MODEL is read as NAME",
     )
     p.add_argument("--root", type=Path, default=Path("."), help="the checkout")
     p.set_defaults(func=cmd_candidates)
