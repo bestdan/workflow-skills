@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.308.2] - 2026-12-22
+
+### Fixes
+
+- prefer native file reads for hosted agy [N/A] (#2109) (ba37ff83)
+
 ## [2.308.1] - 2026-12-22
 
 ### Fixes
