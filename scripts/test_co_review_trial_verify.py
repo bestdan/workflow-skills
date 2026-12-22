@@ -47,6 +47,7 @@ def load(name, path):
 
 verify = load("co_review_trial_verify_under_test", SCRIPT)
 trial = verify.trial
+launcher = verify.launcher
 P = lambda r: r["passed"]  # noqa: E731
 
 DONE_OVERLAP = {
@@ -872,7 +873,8 @@ class GateAfterVersionBump(RecordCase):
 FAKE_CODEX = textwrap.dedent(
     r"""
     import json, os, re, subprocess, sys, time
-    CATALOG = {"models": [{"slug": "gpt-6.1-terra", "apply_patch_tool_type": "freeform"}]}
+    CATALOG = {"models": [{"slug": "gpt-6.1-terra", "apply_patch_tool_type": "freeform",
+        "default_reasoning_level": "low"}]}
     args = sys.argv[1:]
     if args == ["--version"]:
         print("codex-cli 0.174.0"); sys.exit(0)
@@ -955,7 +957,7 @@ FAKE_AGY = textwrap.dedent(
     if args == ["--version"]:
         print("1.5.25"); sys.exit(0)
     if args == ["models"]:
-        print("Available models:\n  " + os.environ.get("FAKE_AGY_ROSTER", "Gemini 4 Hydrogen (High)"))
+        print("Available models:\n  " + os.environ.get("FAKE_AGY_ROSTER", "Gemini 4 Hydrogen (High)  gemini-4-hydrogen-high"))
         sys.exit(0)
     if os.environ.get("FAKE_AGY_ERROR"):
         print(json.dumps({"status": "ERROR", "response": "", "num_turns": 0,
@@ -992,6 +994,21 @@ FAKE_AGY = textwrap.dedent(
 )
 
 
+# What the resolver gives: v2's codex pin, and an agy ID v2 does not pin.
+RESOLVED = {
+    "codex": {
+        "model_id": "gpt-6.1-terra",
+        "model_family": "gpt-6.1-terra",
+        "effort": "medium",
+    },
+    "agy": {
+        "model_id": "gemini-4-hydrogen-high",
+        "model_family": "gemini-4-hydrogen",
+        "effort": "high",
+    },
+}
+
+
 class EndToEnd(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -1024,6 +1041,23 @@ class EndToEnd(unittest.TestCase):
         tempfile.tempdir = None
         self.addCleanup(setattr, tempfile, "tempdir", None)
         self.vdir = self.home / ".claude" / "co-review-trial" / "verification"
+        # The resolver runs the CLIs on PATH, never --codex or --agy.
+        self.resolve = self.patch_resolver(side_effect=lambda r: dict(RESOLVED[r]))
+
+    def patch_resolver(self, **kwargs):
+        patch = mock.patch.object(trial.driver._DISPATCH, "resolve_reviewer", **kwargs)
+        self.addCleanup(patch.stop)
+        return patch.start()
+
+    def use_agy_id_protocol(self):
+        """Verify a copy of v2 that pins agy by the ID the resolver gives."""
+        proto = json.loads(SHIPPED.read_text())
+        proto["models"]["reviewers"]["agy"] = RESOLVED["agy"]["model_id"]
+        path = self.tmp / "agy-id-protocol.json"
+        path.write_text(json.dumps(proto))
+        patch = mock.patch.object(verify, "PROTOCOL", path)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def assert_agy_var_is(self, before: Optional[str]) -> None:
         self.assertEqual(
@@ -1154,6 +1188,7 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("canary_unreadable", summary[0])
 
     def test_agy_derives_exclusions_and_records(self):
+        self.use_agy_id_protocol()
         with mock.patch.dict(os.environ, {"FAKE_AGY_FOLLOWS": "pkg/sub/GEMINI.md"}):
             code, out, _ = self.run_main("agy")
         failing = {n: r for n, r in out["checks"].items() if not r["passed"]}
@@ -1195,19 +1230,46 @@ class EndToEnd(unittest.TestCase):
         return out["error"]
 
     def test_agy_quota_is_a_setup_error(self):
+        self.use_agy_id_protocol()
         error = self.assert_not_run("agy", {"FAKE_AGY_ERROR": QUOTA})
         self.assertEqual(error, f"agy quota exhausted: {QUOTA}")
 
     def test_agy_model_missing_from_the_roster_is_a_setup_error(self):
-        # agy 1.6.1: the roster renamed the pin, and `--model` rejects it.
+        # The model left the roster after it was resolved, and `--model`
+        # rejects it.
+        self.use_agy_id_protocol()
         error = self.assert_not_run(
             "agy",
             {
                 "FAKE_AGY_ROSTER": "Gemini Hydrogen (High)",
-                "FAKE_AGY_ERROR": "model Gemini 4 Hydrogen (High) is not recognized",
+                "FAKE_AGY_ERROR": "model gemini-4-hydrogen-high is not recognized",
             },
         )
-        self.assertIn("agy model unavailable: Gemini 4 Hydrogen (High)", error)
+        self.assertIn("agy model unavailable: gemini-4-hydrogen-high", error)
+
+    def assert_no_model_is_a_setup_error(self, message):
+        """An agy run under the shipped v2 that stops at the resolver."""
+        agy = self.fake("agy", FAKE_AGY)
+        out = io.StringIO()
+        with (
+            contextlib.redirect_stdout(out),
+            mock.patch.object(launcher, "run_pair") as run_pair,
+        ):
+            code = verify.main(["--reviewer", "agy", "--agy", agy])
+        lines = out.getvalue().splitlines()
+        self.assertEqual((code, len(lines)), (2, 1), lines)
+        self.assertIn(message, json.loads(lines[0])["error"])
+        run_pair.assert_not_called()
+        self.assert_outcome("agy", "setup_error")
+
+    def test_a_model_the_protocol_does_not_pin_is_a_setup_error(self):
+        self.assert_no_model_is_a_setup_error(
+            "model_unavailable: repo-access-v2 pins Gemini 4 Hydrogen (High)"
+        )
+
+    def test_a_resolver_refusal_is_a_setup_error(self):
+        self.resolve.side_effect = trial.driver.ResolveRefused("cannot resolve agy")
+        self.assert_no_model_is_a_setup_error("resolve error: cannot resolve agy")
 
     def test_codex_model_refusal_is_a_setup_error(self):
         # The arms' built homes are judged whether or not a model answered.
@@ -1232,7 +1294,10 @@ class EndToEnd(unittest.TestCase):
                 run = self.tmp / f"run-{want[1]}"
                 run.mkdir()
                 harness = verify.Harness(
-                    "codex", {"codex": self.fake("codex", body)}, run
+                    "codex",
+                    {"codex": self.fake("codex", body)},
+                    run,
+                    RESOLVED["codex"],
                 )
                 self.assertEqual(harness.debug_models(run, run), want)
 

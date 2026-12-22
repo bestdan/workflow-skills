@@ -605,6 +605,51 @@ def stamp_checks(
     return {"stamp_mismatch": mismatched}
 
 
+MODEL_FIELDS = ("model_id", "model_family", "effort")
+
+
+def model_checks(
+    pairs_by_reviewer: Dict[str, List[Dict[str, Any]]],
+) -> Dict[str, Any]:
+    """The launched pairs whose children did not record one model and effort
+    (`model_mismatch`), and those whose reservation has no `model` and so
+    predates the fields (`model_unrecorded`, which wins). Launched is
+    stamp_checks()'s test. Only a child with a `started_at` must have the
+    fields: one that failed before it spawned made no model call. Siblings are
+    compared once both have spawned."""
+    mismatched: List[Dict[str, Any]] = []
+    unrecorded: List[Dict[str, Any]] = []
+    for pairs in pairs_by_reviewer.values():
+        for pair in pairs:
+            children = pair.get("children") or {}
+            datas = {arm: (children.get(arm) or {}).get("data") or {} for arm in ARMS}
+            if not any("cli_version" in data for data in datas.values()):
+                continue
+            if not pair.get("model"):
+                unrecorded.append({"pair_key": pair.get("pair_key")})
+                continue
+            ran = {
+                arm: data
+                for arm, data in datas.items()
+                if "cli_version" in data and data.get("started_at") is not None
+            }
+            reasons = [
+                f"{arm}: no {key}"
+                for arm, data in ran.items()
+                for key in MODEL_FIELDS
+                if not data.get(key)
+            ]
+            for key in MODEL_FIELDS:
+                values = [data.get(key) for data in ran.values()]
+                if len(values) == 2 and all(values) and values[0] != values[1]:
+                    reasons.append(f"{key} differs between the siblings")
+            if reasons:
+                mismatched.append(
+                    {"pair_key": pair.get("pair_key"), "reasons": reasons}
+                )
+    return {"model_mismatch": mismatched, "model_unrecorded": unrecorded}
+
+
 def reconciler_flags(runs: Path) -> Dict[str, Any]:
     """The runs under `runs` whose submit.json records a substituted
     reconciler, and those that record a changed one, with the pair keys

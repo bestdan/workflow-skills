@@ -9,8 +9,9 @@ dispatch"; the issue is #1766.
 
 Only the access clause, the reader/export arguments and the input directory.
 Every other part of the launch is one configuration: the CLI and its flags,
-the model pin (the protocol's models.reviewers), the conventions and review
-criteria, the review input's bytes after the rubric, and the deadline.
+the model and effort (the pair's `model`, resolved before its slot was
+reserved), the conventions and review criteria, the review input's bytes after
+the rubric, and the deadline.
 
 - The review input is `launch --input`: the input the ordinary dispatch would
   have assembled, review_prompt.md first. Control gets it byte for byte, so
@@ -28,7 +29,7 @@ criteria, the review input's bytes after the rubric, and the deadline.
 
 Both arms run coreview-dispatch.py's codex_argv, the ordinary dispatch's
 command (`codex exec --skip-git-repo-check --sandbox read-only -c
-project_doc_max_bytes=0 --model <pin> <pointer>`), with the trial's
+project_doc_max_bytes=0 --model <model> <pointer>`), with the trial's
 `--strict-config --ephemeral` and `--json -o <workspace>/last-message.txt`
 added, and the input on stdin, from a fresh empty directory in the
 workspace (the neutral cwd, #1618), under a trial-owned CODEX_HOME built by
@@ -42,18 +43,25 @@ the refreshed token is written back with sync_auth_back after every run,
 whatever its disposition. `--json` puts codex's events on stdout; the
 findings come from the `-o` file.
 
+The pair's effort is passed (`-c model_reasoning_effort="<effort>"`) only
+when the protocol's frozen invocation has an `{effort}` placeholder
+(passes_effort()). repo-access-v2 and repo-access-astra-v1 have none, so their
+children run at the catalog's default. Each child records the one it runs at
+(applied_effort()).
+
 ## agy
 
 Both arms run coreview-dispatch.py's agy_argv (`agy --sandbox --add-dir
-<input_dir> -p <pointer> --model <pin>`) with `--output-format json` added,
+<input_dir> -p <pointer> --model <model>`) with `--output-format json` added,
 from a fresh empty directory, a fresh conversation
 each time (no --continue, no --conversation). Treatment adds `--add-dir
 <export>` and names the export in its pointer. Setup keeps the ordinary
-dispatch’s roster probe (`agy models`, with the exact protocol pin) and the
-empty-input guard. agy documents no setting that turns its cross-session
-memory off (antigravity.google/docs/settings, checked 2026-12-07), so a
-fresh conversation is the only lever here; the trial's verification harness
-(#1767, check 6) is what shows a planted memory does not reach either arm.
+dispatch’s roster probe (`agy models`, with the pair's exact model ID) and the
+empty-input guard. The ID already names the effort, so no `--effort` is
+passed. agy documents no setting that turns its cross-session memory off
+(antigravity.google/docs/settings, checked 2026-12-07), so a fresh
+conversation is the only lever here; the trial's verification harness (#1767,
+check 6) is what shows a planted memory does not reach either arm.
 The findings are the JSON result's `response`.
 
 ## Terminal wrappers
@@ -317,14 +325,21 @@ def agy_usage(stdout: bytes, exit_code: Optional[int], launcher: Any) -> Dict:
 # --- the commands ------------------------------------------------------------------
 
 
-def codex_command(arm: str, exe: str, model: str, last: str) -> list:
-    """One codex arm's argv; `last` is the file its findings are read from."""
+def codex_command(
+    arm: str, exe: str, model: str, last: str, effort: Optional[str] = None
+) -> list:
+    """One codex arm's argv; `last` is the file its findings are read from.
+    `effort`, when given, goes in as a quoted TOML string, so it never depends
+    on codex reading an unparseable `-c` value as a literal."""
+    flags = list(TRIAL_CODEX_FLAGS)
+    if effort is not None:
+        flags += [("-c", False), (f'model_reasoning_effort="{effort}"', False)]
     return tokens(
         _DISPATCH.codex_argv(
             model,
             CODEX_REPO_POINTER if arm == "repo" else CODEX_POINTER,
             exe=exe,
-            trial=TRIAL_CODEX_FLAGS,
+            trial=flags,
             output=[("--json", False), ("-o", False), (last, False)],
         )
     )
@@ -345,13 +360,25 @@ def agy_command(
     )
 
 
-def command_template(reviewer: str) -> Dict[str, list]:
-    """{arm: argv} as the builders below run it, with a fixed placeholder for
-    each value that changes from pair to pair. A new such value (the effort,
-    once a command passes one) needs a placeholder here too."""
+def passes_effort(proto: Dict[str, Any], reviewer: str) -> bool:
+    """Whether `proto` has its `reviewer` children passed the pair's effort:
+    one of their frozen invocations has an `{effort}` placeholder. The builder
+    and command_template() both ask here, so they cannot disagree."""
+    invocations = proto["cli"][reviewer]["invocations"]
+    return any("{effort}" in token for argv in invocations.values() for token in argv)
+
+
+def command_template(reviewer: str, proto: Dict[str, Any]) -> Dict[str, list]:
+    """{arm: argv} as the builders below run it under `proto`, with a fixed
+    placeholder for each value that changes from pair to pair: the model, and
+    the effort where the command passes one. A new such value needs a
+    placeholder here too."""
     if reviewer == "codex":
+        effort = "<EFFORT>" if passes_effort(proto, reviewer) else None
         return {
-            arm: codex_command(arm, "<EXE>", "<MODEL>", "<WORKSPACE>/last-message.txt")
+            arm: codex_command(
+                arm, "<EXE>", "<MODEL>", "<WORKSPACE>/last-message.txt", effort
+            )
             for arm in ("diff", "repo")
         }
     if reviewer == "agy":
@@ -367,15 +394,38 @@ def command_template(reviewer: str) -> Dict[str, list]:
 # --- the builders ------------------------------------------------------------------
 
 
-def _model(protocol: Path, reviewer: str) -> str:
-    try:
-        proto = json.loads(protocol.read_text(encoding="utf-8"))
-        model = proto["models"]["reviewers"][reviewer]
-    except (OSError, ValueError, KeyError, TypeError):
-        model = None
-    if not isinstance(model, str) or not model:
-        raise ValueError(f"the protocol pins no model for {reviewer}")
-    return model
+MODEL_FIELDS = ("model_id", "model_family", "effort")
+
+
+def pair_model(pair: Dict[str, Any]) -> Dict[str, str]:
+    """The pair's {model_id, model_family, effort}; ValueError without one."""
+    model = pair.get("model")
+    if not isinstance(model, dict) or not all(
+        isinstance(model.get(key), str) and model[key] for key in MODEL_FIELDS
+    ):
+        raise ValueError("the pair names no model")
+    return {key: model[key] for key in MODEL_FIELDS}
+
+
+def applied_effort(model_id: str, catalog: Any, passed: Optional[str]) -> str:
+    """The effort a codex child runs at: `passed`, else the default `catalog`
+    (the one its CODEX_HOME holds) gives `model_id`. ValueError when neither
+    names one.
+
+    With no `model_reasoning_effort` set, codex sends that default (measured
+    on codex-cli 0.179.0: skills/co-review/reviewers/codex.md, "The effort
+    rule"). A trial child leaves nothing that shows it, since `--ephemeral`
+    writes no rollout and `--json` names no effort."""
+    if passed is not None:
+        return passed
+    models = catalog.get("models") if isinstance(catalog, dict) else None
+    for entry in models if isinstance(models, list) else []:
+        if isinstance(entry, dict) and entry.get("slug") == model_id:
+            level = entry.get("default_reasoning_level")
+            if isinstance(level, str) and level:
+                return level
+            raise ValueError(f"no default_reasoning_level for {model_id}")
+    raise ValueError(f"{model_id} is not listed")
 
 
 def check_agy_pin(model: str, executable: str = "agy") -> None:
@@ -406,15 +456,17 @@ def _write_input(ctx: Any, data: bytes) -> Path:
 def arm_builders(
     launcher: Any,
     plugin_root: Path,
-    protocol: Path,
+    protocol: Callable[[], Path],
     codex: str = "codex",
     agy: str = "agy",
     reader: Any = None,
 ) -> Dict[str, Dict[str, Callable[[Any], Any]]]:
     """{"codex": {"diff", "repo"}, "agy": {"diff", "repo"}}, each a
     launcher.Builder. `launcher` is the module run_pair comes from, so the
-    specs are its ChildSpec; `codex`, `agy` and `reader` are seams for
-    tests."""
+    specs are its ChildSpec; `protocol` names the active protocol's file (a
+    split protocol's core, which holds `cli`) and is called when a builder
+    runs, since the active version is chosen after these are made; `codex`,
+    `agy` and `reader` are seams for tests."""
     loaded: Dict[str, Any] = {"reader": reader}
     SetupError = launcher.SetupError
 
@@ -434,6 +486,19 @@ def arm_builders(
         except (InputError, OSError, UnicodeDecodeError) as exc:
             raise fail("review input", exc)
 
+    def model_of(ctx: Any) -> Dict[str, str]:
+        try:
+            return pair_model(ctx.pair)
+        except ValueError as exc:
+            raise SetupError(str(exc)) from exc
+
+    def effort_to_pass(model: Dict[str, str]) -> Optional[str]:
+        try:
+            proto = json.loads(protocol().read_text(encoding="utf-8"))
+            return model["effort"] if passes_effort(proto, "codex") else None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise fail("the protocol's codex invocations", exc)
+
     def codex_builder(arm: str) -> Callable[[Any], Any]:
         def build(ctx: Any) -> Any:
             data = review_input(ctx, arm)
@@ -442,11 +507,13 @@ def arm_builders(
             stdin = _write_input(ctx, data)
             if arm == "repo" and ctx.export_path is None:
                 raise SetupError("the repo child has no export")
-            model = _model(protocol, "codex")
+            model = model_of(ctx)
+            passed = effort_to_pass(model)
             exe = resolve_exe(codex)
             scratch = _private_dir(ws / "catalog-home")
             try:
                 catalog = rd.bundled_catalog(str(scratch), exe)
+                effort = applied_effort(model["model_id"], catalog, passed)
             except Exception as exc:
                 raise fail("codex catalog", exc)
             finally:
@@ -478,12 +545,13 @@ def arm_builders(
                 return rd.sync_auth_back(str(home), digest)
 
             return launcher.ChildSpec(
-                argv=codex_command(arm, exe, model, str(last)),
+                argv=codex_command(arm, exe, model["model_id"], str(last), passed),
                 cwd=cwd,
                 env=child_env(CODEX_HOME=str(home)),
                 stdin=stdin,
                 collect=collect,
                 cleanup=cleanup,
+                store_data=dict(model, effort=effort),
             )
 
         return build
@@ -494,16 +562,21 @@ def arm_builders(
             ws = Path(ctx.workspace)
             if arm == "repo" and ctx.export_path is None:
                 raise SetupError("the repo child has no export")
-            model = _model(protocol, "agy")
+            model = model_of(ctx)
             exe = resolve_exe(agy)
             try:
-                check_agy_pin(model, exe)
+                check_agy_pin(model["model_id"], exe)
             except agy_roster.RosterError as exc:
                 raise SetupError(str(exc)) from exc
             path = _write_input(ctx, data)
             cwd = _private_dir(ws / "cwd")
             argv = agy_command(
-                arm, exe, model, str(ctx.input_dir), str(path), str(ctx.export_path)
+                arm,
+                exe,
+                model["model_id"],
+                str(ctx.input_dir),
+                str(path),
+                str(ctx.export_path),
             )
 
             def collect(stdout: Path, exit_code: Optional[int]) -> Any:
@@ -520,7 +593,11 @@ def arm_builders(
                 )
 
             return launcher.ChildSpec(
-                argv=argv, cwd=cwd, env=child_env(), collect=collect
+                argv=argv,
+                cwd=cwd,
+                env=child_env(),
+                collect=collect,
+                store_data=dict(model),
             )
 
         return build

@@ -192,7 +192,8 @@ class Collected:
 class ChildSpec:
     """What a builder returns. cwd defaults to the child's workspace; env None
     inherits the launcher's; stdin None is /dev/null. `collect` and
-    `cleanup` are the hooks the module docstring describes."""
+    `cleanup` are the hooks the module docstring describes. `store_data` (JSON
+    scalars) is added to every update queued for this child once it is built."""
 
     argv: List[str]
     cwd: Optional[Path] = None
@@ -200,6 +201,7 @@ class ChildSpec:
     stdin: Optional[Path] = None
     collect: Optional[Callable[[Path, Optional[int]], Collected]] = None
     cleanup: Optional[Callable[[], Any]] = None
+    store_data: Optional[Dict[str, Any]] = None
 
 
 Builder = Callable[[ChildContext], ChildSpec]
@@ -475,6 +477,8 @@ class _Run:
 
     def store_data(self, ch: _Child) -> Dict[str, Any]:
         data = dict(self.extra_data)
+        if ch.spec is not None:
+            data.update(ch.spec.store_data or {})
         data.update(self.timings(ch))
         if ch.slot is not None:
             data["slot"] = ch.slot
@@ -809,7 +813,8 @@ def run_pair(
     disposition, data)` records an update; `flush()` runs once at exit.
     `review_input` is handed to every builder as ChildContext.review_input.
     `store_data` (JSON scalars, e.g. {"cli_version"}) is added to every
-    update queued for either child.
+    update queued for either child, before that child's own
+    ChildSpec.store_data.
     SIGTERM, SIGINT and SIGHUP are handled for the run's duration when it runs
     on the main thread."""
     run = _Run(

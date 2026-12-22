@@ -293,6 +293,8 @@ caller.
   "grader_mismatch": [{"grading_id", "packet", "target", "dispatch_index",
   "status", "planned", "actual": [model]}], "grader_unrecorded":
   [{"grading_id", "packet", "target", "dispatch_index", "status"}],
+  "model_mismatch": [{"pair_key", "reasons": [message]}],
+  "model_unrecorded": [{"pair_key"}],
   "amendments": [{"seq", "date", "reason", "changed"}]|null,
   "unanticipated"?: [{"seq", "date", "reason", "uncovered"}],
   "after_safety_look"?: [{"seq", "date", "reason", "reviewers"}],
@@ -336,7 +338,13 @@ caller.
   protocol's models.grader. A mismatch makes the audit unclean, and no recovery clears it.
   `grader_unrecorded` lists the graded runs with a row that names no model,
   so nothing shows who graded them; it only flags, and never changes `clean`
-  or the exit. `runs` holds every run whose state is
+  or the exit. `model_mismatch` lists each launched pair with a child that
+  ran and recorded no `model_id`, `model_family` or `effort` (T/outbox/,
+  below), or whose two children ran and recorded different ones; it makes the
+  audit unclean. A child that never spawned made no model call and is passed
+  over. `model_unrecorded` lists instead each launched pair whose reservation
+  has no `model` (it predates the field); it only flags, and never changes
+  `clean` or the exit. `runs` holds every run whose state is
   missing or invalid, a manifest's run with no row at all included (its
   reason "no row": the grader died before its append). A run is
   `recoverable` when its manifest, its packet file with the manifest's
@@ -717,7 +725,12 @@ distort the historical reviewer scores.
   update of a pair that `launch` ran has these in `data`, the same on both
   children: `cli_version`; `core_sha256` and `ops_sha256`, the hashes of the
   protocol files it ran under (a single-file protocol is its own core, with a
-  null `ops_sha256`); and `plugin_version`. Written
+  null `ops_sha256`); and `plugin_version`. Once a child's command is built,
+  its updates also have `model_id`, `model_family` and `effort` (arms.py),
+  which siblings must share. `effort` is the one the child runs at. For agy
+  it is the pair's, which the model ID names. For codex it is the pair's when
+  the command passes it, else the default codex's catalog gives the model, so
+  a codex child's can differ from the reservation's. Written
   by queue_child_update(), which never touches the network. Dot-prefixed files
   are half-written temps and are ignored. `flush` sends them in order and
   deletes each once stored (a repeat is a no-op in the store, so a flush that
@@ -918,7 +931,7 @@ _DRIVER_SPEC.loader.exec_module(driver)
 # (launcher.Builder), from co-review-trial/arms.py (#1766). `launch` refuses
 # a reviewer missing either one.
 ARM_BUILDERS: Dict[str, Dict[str, Any]] = arms.arm_builders(
-    launcher, PLUGIN_ROOT, DEFAULT_PROTOCOL
+    launcher, PLUGIN_ROOT, lambda: active_protocol_path()
 )
 CAPTURE_ID_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
 
@@ -1814,9 +1827,9 @@ def isolation_binding_sha256(proto: Dict[str, Any], reviewer: str) -> str:
     that leaves it alone needs no new verifier run. Nothing reads it yet. It
     covers the reviewer's `cli` entry, the snapshot policy, the verifier's and
     arms.py's pinned hashes, and the command each arm runs, whose flags
-    coreview-dispatch.py (an operations file) sets. The model is a placeholder
-    in those commands: a record is keyed apart by CLI version and model
-    family. Other core code a run depends on, such as the codex home's
+    coreview-dispatch.py (an operations file) sets. The model and the effort
+    are placeholders in those commands: a record is keyed apart by CLI version
+    and model family. Other core code a run depends on, such as the codex home's
     builder, is not covered, since changing it takes a new trial version.
     TrialError when the protocol lacks one of these: a hash over a gap would
     match another gap."""
@@ -1828,7 +1841,7 @@ def isolation_binding_sha256(proto: Dict[str, Any], reviewer: str) -> str:
     gaps = sorted(name for name, value in binding.items() if not value)
     if gaps:
         raise TrialError(f"{reviewer}: the protocol has no {', '.join(gaps)}")
-    binding["commands"] = arms.command_template(reviewer)
+    binding["commands"] = arms.command_template(reviewer, proto)
     text = json.dumps(binding, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -3255,6 +3268,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
         result.update(accounting.reconciler_flags(state_root() / "runs"))
     except OSError as exc:
         raise TrialError(f"run state: {exc}")
+    result.update(accounting.model_checks(pairs))
+    failing = ["model_mismatch"]
     files = protocol_files(active_protocol_path())
     entries = [] if files["log"] is None else read_amendment_log(files["log"])[0]
     result.update(accounting.amendment_checks(proto, entries, pairs, store.TERMINAL))
@@ -3263,9 +3278,10 @@ def cmd_audit(args: argparse.Namespace) -> int:
         assert files["core"] is not None
         core_sha256 = sha256_file(files["core"], strict=True)
         result.update(accounting.stamp_checks(proto, entries, pairs, core_sha256))
-        if any(result[k] for k in ("unanticipated", "amendment_log", "stamp_mismatch")):
-            result["clean"] = False
-            code = max(code, 1)
+        failing += ["unanticipated", "amendment_log", "stamp_mismatch"]
+    if any(result[key] for key in failing):
+        result["clean"] = False
+        code = max(code, 1)
     emit(result)
     return code
 

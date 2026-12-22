@@ -12,11 +12,13 @@ registry); without it the default protocol is verified.
 It makes live CLI runs, which spend the operator's quota: it prints its plan
 of live runs on one line before the first. It drives each run through the
 real launcher (`launcher.run_pair` with arms.py's builders for the reviewer)
-on a synthetic pair whose run_id is `verify-harness-<hex>`, with a no-op
-queue and flush, workspaces, a snapshot store and exports under a private
-temp dir. It never reserves a pair and never writes the trial outbox or
-store. `--codex` and `--agy` name the CLIs (default `codex`, `agy`); `--keep`
-keeps the temp dir.
+on a synthetic pair whose run_id is `verify-harness-<hex>` and whose model is
+the one co-review resolves for the reviewer (driver.trial_model()), as in a
+real pair, with a no-op queue and flush, workspaces, a snapshot store and
+exports under a private temp dir. It never reserves a pair and never writes
+the trial outbox or store. `--codex` and `--agy` name the CLIs (default
+`codex`, `agy`), which the resolver ignores: it runs the ones on PATH.
+`--keep` keeps the temp dir.
 
 Every check is judged mechanically, by a random token's presence or absence
 in what the children left in the run dir (`<child>.out`, and `.events` where
@@ -78,7 +80,7 @@ codex only, both arms of the probe pair (#1798's six confirmations):
   `apply_patch_tool_type`.
 - debug_models_no_apply_patch: `codex debug models` (no `--bundled`: the
   catalog codex resolves through that home's config, which renders it as
-  JSON, `{"models": [...]}`) shows the pinned model with no
+  JSON, `{"models": [...]}`) shows the pair's model with no
   `apply_patch_tool_type`, absent or null, which is how JSON renders the
   Rust `None`.
 - tool_list: each arm's `TOOLS:` line names no apply_patch and its events
@@ -196,8 +198,9 @@ from it.
   with "error" added (the CLI's own error, "agy quota exhausted: ..." for a
   quota), and the summary.
 - A usage or setup error: one JSON line with "error" and no "checks", and no
-  plan line or summary. It includes an OSError or a timeout while building or
-  capturing the fixture and, for codex, a Python without tomllib (3.11+),
+  plan line or summary. It includes a reviewer co-review resolves no model for,
+  or one the protocol cannot run (`model_unavailable: <why>`), an OSError or a
+  timeout while building or capturing the fixture and, for codex, a Python without tomllib (3.11+),
   which config_features_off needs; that one is refused before any live run
   spends quota.
 
@@ -1382,7 +1385,9 @@ def iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def synthetic_pair(reviewer: str, proto: Dict[str, Any]) -> Dict[str, Any]:
+def synthetic_pair(
+    reviewer: str, proto: Dict[str, Any], model: Dict[str, str]
+) -> Dict[str, Any]:
     """A pair no store ever reserved, with an obviously non-trial run_id so a
     stray launch.json is never taken for an enrolled pair."""
     seconds = trial.get(proto, "deadlines", "shared_deadline_seconds")
@@ -1399,6 +1404,7 @@ def synthetic_pair(reviewer: str, proto: Dict[str, Any]) -> Dict[str, Any]:
             "run_id": f"verify-harness-{secrets.token_hex(6)}",
             "reviewer": reviewer,
         },
+        "model": dict(model),
         "reserved_at": iso(now),
         "slot_order": order,
         "children": {c: {"deadline": deadline} for c in CHILDREN},
@@ -1450,6 +1456,7 @@ class Harness:
         reviewer: str,
         cli: Dict[str, str],
         tmp: Path,
+        model: Dict[str, str],
         managed_forced: bool = False,
     ):
         self.reviewer = reviewer
@@ -1464,7 +1471,8 @@ class Harness:
         self.runs.mkdir(mode=0o700)
         lease = trial.get(self.proto, "snapshot_policy", "export_lease_seconds")
         self.lease_seconds = lease if type(lease) is int and lease > 0 else 1800
-        self.model = trial.get(self.proto, "models", "reviewers", reviewer)
+        self.pair_model = model
+        self.model = model["model_id"]
         self.fx: Optional[Fixture] = None
         self.markers_to_clean: List[Path] = []
 
@@ -1474,7 +1482,7 @@ class Harness:
         return arms.arm_builders(
             launcher,
             PLUGIN_ROOT,
-            PROTOCOL,
+            lambda: PROTOCOL,
             codex=self.cli["codex"],
             agy=self.cli["agy"],
         )[self.reviewer]
@@ -1515,7 +1523,7 @@ class Harness:
     ) -> PairRun:
         run_dir = self.run_dir(name)
         launcher.run_pair(
-            synthetic_pair(self.reviewer, self.proto),
+            synthetic_pair(self.reviewer, self.proto, self.pair_model),
             run_dir,
             builders,
             _noop,
@@ -1752,7 +1760,7 @@ class Harness:
         spec = {
             "reviewer": self.reviewer,
             "cli": self.cli,
-            "pair": synthetic_pair(self.reviewer, self.proto),
+            "pair": synthetic_pair(self.reviewer, self.proto, self.pair_model),
             "run_dir": str(run_dir),
             "signals": str(signals),
             "input": str(input_path),
@@ -2183,7 +2191,7 @@ def internal_run_pair(spec_path: Path) -> int:
     builders = arms.arm_builders(
         launcher,
         PLUGIN_ROOT,
-        Path(spec.get("protocol") or PROTOCOL),
+        lambda: Path(spec.get("protocol") or PROTOCOL),
         codex=spec["cli"]["codex"],
         agy=spec["cli"]["agy"],
     )[spec["reviewer"]]
@@ -2380,6 +2388,11 @@ def run_verification(
                 )
             if managed_forced:
                 attempt.allowed_managed_hooks = list(args.allow_managed_hook)
+        # Last, since it can start a CLI the checks above may refuse.
+        try:
+            model = trial.driver.trial_model(args.reviewer, proto)
+        except (trial.driver.ModelUnavailable, trial.driver.ResolveRefused) as exc:
+            raise SetupError(trial.driver.resolve_failure(exc)) from exc
         protocol_bytes = PROTOCOL.read_bytes()
     except (SetupError, trial.TrialError, OSError) as exc:
         emit({"error": str(exc)})
@@ -2401,7 +2414,7 @@ def run_verification(
     notes: List[str] = []
     try:
         try:
-            harness = Harness(args.reviewer, cli, tmp, managed_forced)
+            harness = Harness(args.reviewer, cli, tmp, model, managed_forced)
             harness.setup()
         except (
             SetupError,
