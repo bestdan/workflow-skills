@@ -159,7 +159,13 @@ class TrialWiringTests(unittest.TestCase):
             "recommended_fix": "F",
             "raised_by": ["codex"],
         }
-        rendered = driver.render("findings", "1 judgment call", [finding], 3)
+        rendered = driver.render(
+            "findings",
+            "1 judgment call",
+            [finding],
+            3,
+            ({"reviewer": "agy", "status": "invalid"},),
+        )
         self.assertIn(driver.NONE_ENROLLED, body)
         self.assertIn("➖ none — no extra findings", body)
         self.assertIn("judgment calls, never fixes:", body)
@@ -178,6 +184,8 @@ class TrialWiringTests(unittest.TestCase):
         ):
             self.assertIn(piece, line)
             self.assertIn(piece, body)
+        [ungraded] = [x for x in rendered["markdown"].splitlines() if "agy (" in x]
+        self.assertIn(ungraded.partition("agy (")[0], body)
         extra = rendered["extra_time"]
         self.assertIn(extra.replace("3s", "<N>s"), body)
 

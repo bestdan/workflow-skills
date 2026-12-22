@@ -45,6 +45,7 @@ Symbols: ✅ pass / ran / done · 🟡 pass with suggestions · ⛔ blocking · 
 
 ## Repo-access appendix
 
-<➖ none — no reviewer enrolled | ➖ skipped — <reason> | ➖ none — no extra findings | <N> judgment calls, never fixes:>
+<➖ none — no reviewer enrolled | ➖ skipped — <reason> | ➖ none — no extra findings | ➖ incomplete — the swaps that graded add nothing | ➖ unknown — no reviewer's swap graded | <N> judgment calls, never fixes:>
 <only with findings: - ❓ <label>: <issue> — `<file:line, or file when line is null>` · raised by <reviewers> · fix: <recommended_fix>>
+<only when a swap did not grade: **Not graded, extra findings unknown:** <reviewer> (<why>)[; <reviewer> (<why>)]>
 <only when `grade` was started: **Extra time:** <N>s after the live report, apart from its latency>

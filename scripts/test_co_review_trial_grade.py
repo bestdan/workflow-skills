@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -107,6 +108,21 @@ FAKE = textwrap.dedent(
         envelope.update(result=prose, structured_output={"verdicts": verdicts})
     if mode in ("prose", "prose-exit") and "GARBAGE" in packet:
         envelope["result"] = prose
+    if mode.startswith("bad-") and "GARBAGE" in packet:
+        # An answer the validator rejects, then what becomes of the correction.
+        again = "answer was rejected" in packet
+        while mode == "bad-held" and not os.path.exists(pids + ".go"):
+            time.sleep(0.01)
+        if again and mode == "bad-slow":
+            time.sleep(60)
+        if again and mode == "bad-crash":
+            sys.exit(3)
+        if not again or mode == "bad-twice":
+            verdicts[int(again)]["rationale"] = "no citation here"
+        envelope["result"] = json.dumps(verdicts)
+    if mode.startswith("bad-"):
+        envelope["usage"] = {"input_tokens": 10, "output_tokens": 7}
+        envelope["modelUsage"] = {"model-b" if "rejected" in packet else "model-a": {}}
     print(json.dumps(envelope))
     sys.exit(1 if mode == "prose-exit" and "GARBAGE" in packet else 0)
     """
@@ -848,6 +864,8 @@ class Grading(GradeCase):
         self.write_input(codex=("1. src/a.py:1 prints b\n", "CRASHME\n"))
         result, code = self.run_grading(mode="crash")
         self.assertEqual(code, 1)
+        # A grader that failed gave no answer to correct.
+        self.assertEqual(len(self.seen()), 3)
         runs = {(r["packet"], r["target"]): r for r in result["runs"]}
         self.assertEqual(runs[("swap", "codex")]["status"], "invalid")
         self.assertEqual(runs[("swap", "codex")]["reason"], "exit 3")
@@ -913,6 +931,174 @@ class Grading(GradeCase):
                 self.assertEqual(text, "I checked each finding")
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
                 self.assertNotIn("I checked each finding", self.ledger().read_text())
+
+    # -- the one correction
+
+    NO_CITATION = "verdict {} needs a file:line citation for static evidence"
+
+    def test_a_rejected_answer_is_corrected_once_in_any_packet_kind(self):
+        # codex's diff findings are in the base packet and in agy's swap.
+        self.write_input(codex=("GARBAGE\n", "1. src/a.py:1 b\n"))
+        result, code = self.run_grading(mode="bad-once", run_dir=self.grade_dir)
+        self.assertEqual(code, 0, result)
+        reason = self.NO_CITATION.format(0)
+        runs = {(r["packet"], r["target"]): r for r in result["runs"]}
+        rows = [r for r in self.rows() if "status" in r]
+        self.assertEqual({r["status"] for r in rows}, {"graded"})
+        for key, run in runs.items():
+            corrected = key != ("swap", "codex")
+            name = f"grader-{run['dispatch_index']}.rejected.json"
+            want = (True, reason, name) if corrected else (False, None, None)
+            fields = ("correction", "rejected_reason", "rejected_reply")
+            with self.subTest(key):
+                mine = [r for r in rows if (r["packet"], r["target"]) == key]
+                self.assertEqual(len(mine), 4)
+                for row in mine:
+                    self.assertEqual(tuple(row[f] for f in fields), want)
+                    self.assertIsNone(row["reply"])
+                    self.assertEqual(
+                        row["grader_models"],
+                        ["model-a", "model-b"] if corrected else ["model-a"],
+                    )
+                self.assertEqual("correction" in run, corrected)
+                if corrected:
+                    path = self.grade_dir / name
+                    kept = json.loads(path.read_text())
+                    self.assertEqual(kept["reason"], reason)
+                    self.assertIn("no citation here", kept["reply"])
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("no citation here", self.ledger().read_text())
+        # Three graders and two corrections, at 10 in and 7 out each.
+        self.assertEqual(
+            {(r["grader_input_tokens"], r["grader_output_tokens"]) for r in rows},
+            {(50, 35)},
+        )
+        # Same model, instructions and export; the same packet, its own
+        # rejected answer and the validator's message, and no word of an arm.
+        self.assertEqual(len(self.calls), 5)
+        self.assertEqual(len(set(self.calls)), 1)
+        packets = [s["packet"] for s in self.seen()]
+        again = [p for p in packets if "answer was rejected" in p]
+        self.assertEqual(len(again), 2)
+        for packet in again:
+            [first] = [p for p in packets if p != packet and packet.startswith(p)]
+            added = packet[len(first) :]
+            self.assertIn(reason, added)
+            self.assertIn("no citation here", added)
+            self.assertIsNone(FORBIDDEN_RE.search(added), added)
+
+    def test_a_correction_that_does_not_grade_leaves_the_run_invalid(self):
+        for mode, reason, models in (
+            ("bad-twice", self.NO_CITATION.format(1), ["model-a", "model-b"]),
+            ("bad-crash", "exit 3", None),
+        ):
+            with self.subTest(mode):
+                for path in (self.log, self.ledger()):
+                    path.unlink(missing_ok=True)
+                for d in self.tmp.glob("launch-*"):
+                    shutil.rmtree(d)
+                self.write_input(codex=("1. src/a.py:1 prints b\n", "GARBAGE\n"))
+                result, code = self.run_grading(mode=mode, run_dir=self.grade_dir)
+                self.assertEqual(code, 1, result)
+                # One correction, never two.
+                self.assertEqual(len(self.seen()), 4)
+                [bad] = [r for r in self.rows() if r.get("status") == "invalid"]
+                self.assertEqual(bad["target"], "codex")
+                self.assertEqual(bad["reason"], reason)
+                self.assertIs(bad["correction"], True)
+                self.assertEqual(bad["rejected_reason"], self.NO_CITATION.format(0))
+                self.assertEqual(bad["grader_models"], models)
+                kept = json.loads((self.grade_dir / bad["rejected_reply"]).read_text())
+                self.assertIn("no citation here", kept["reply"])
+                # The crashed call reported no usage: unknown, never the
+                # first call's alone.
+                self.assertEqual(
+                    bad["grader_input_tokens"], 40 if mode == "bad-twice" else None
+                )
+
+    def test_a_correction_the_deadline_stops_is_invalid_not_missing(self):
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "GARBAGE\n"))
+        late: list = []
+
+        def sleep(seconds):
+            if self.log.exists() and len(self.seen()) == 4:
+                late.append(1)
+            time.sleep(seconds)
+
+        result, code = self.run_grading(
+            mode="bad-slow",
+            run_dir=self.grade_dir,
+            sleep=sleep,
+            clock=lambda: time.time() + (10.0**6 if late else 0.0),
+        )
+        self.assertEqual(code, 1, result)
+        self.assertTrue(result["deadline_hit"])
+        [bad] = [r for r in self.rows() if r.get("status") == "invalid"]
+        first = self.NO_CITATION.format(0)
+        self.assertEqual(
+            bad["reason"], f"correction: grading deadline; first answer: {first}"
+        )
+        self.assertEqual((bad["correction"], bad["rejected_reason"]), (True, first))
+        self.assertEqual(bad["grader_models"], ["model-a"])
+        # What the killed call spent is unknown, so the attempt's total is too.
+        self.assertIsNone(bad["grader_input_tokens"])
+        for pid in (int(p) for p in self.pids.read_text().split()):
+            self.assertFalse(pid_alive(pid), pid)
+
+    def test_no_correction_starts_once_the_deadline_has_passed(self):
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "GARBAGE\n"))
+        late: list = []
+
+        def sleep(seconds):
+            # Let the held grader answer, then see it exit after the deadline.
+            text = self.pids.read_text() if self.pids.exists() else ""
+            if not late and text.count("\n") == 3:
+                Path(f"{self.pids}.go").touch()
+                pids = [int(p) for p in text.split()]
+                give_up = time.time() + 30
+                while any(map(pid_alive, pids)) and time.time() < give_up:
+                    time.sleep(0.01)
+                late.append(1)
+            time.sleep(seconds)
+
+        result, code = self.run_grading(
+            mode="bad-held",
+            sleep=sleep,
+            clock=lambda: time.time() + (10.0**6 if late else 0.0),
+        )
+        self.assertEqual(code, 1, result)
+        self.assertEqual(len(self.seen()), 3)
+        [bad] = [r for r in self.rows() if r["status"] == "invalid"]
+        self.assertEqual(bad["reason"], self.NO_CITATION.format(0))
+        self.assertEqual((bad["correction"], bad["rejected_reason"]), (False, None))
+
+    def test_a_correction_that_cannot_start_leaves_the_first_answer(self):
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "GARBAGE\n"))
+        with mock.patch.object(
+            grade, "correction_packet", side_effect=OSError("disk full")
+        ):
+            result, code = self.run_grading(mode="bad-once", run_dir=self.grade_dir)
+        self.assertEqual(code, 1, result)
+        self.assertTrue(any("disk full" in n for n in result["notes"]), result)
+        [bad] = [r for r in self.rows() if r.get("status") == "invalid"]
+        self.assertEqual(bad["reason"], self.NO_CITATION.format(0))
+        self.assertIs(bad["correction"], False)
+        self.assertIn("no citation here", (self.grade_dir / bad["reply"]).read_text())
+        self.assertEqual(bad["grader_input_tokens"], 30)
+
+    def test_only_an_answer_is_corrected(self):
+        ok = {"type": "result", "is_error": False}
+        for envelope, want in (
+            (dict(ok, result="prose"), True),
+            (dict(ok, result="", structured_output={"verdicts": 1}), True),
+            (dict(ok, result=" \n"), False),
+            (dict(ok, subtype="error_max_turns", errors=["gave up"]), False),
+            (dict(ok, is_error=True, result="no access"), False),
+            ([], False),
+        ):
+            with self.subTest(envelope):
+                self.assertIs(grade.answered(json.dumps(envelope)), want)
+        self.assertIs(grade.answered("this is not json"), False)
 
     def test_the_grading_deadline_writes_what_finished(self):
         self.write_input(codex=("1. src/a.py:1 prints b\n", "SLOWME\n"))
@@ -1474,6 +1660,7 @@ class Appendix(GradeCase):
                         "raised_by": ["agy"],
                     }
                 ],
+                "ungraded": [],
             },
         )
         # Stdout's appendix is still every swap high.
@@ -1524,6 +1711,36 @@ class Appendix(GradeCase):
         self.assertEqual(findings[0]["file"], "./src/n.py")  # codex is first
         self.assertEqual([e["purpose"] for e in self.matcher_log()], ["cross"])
         self.assertEqual(len(self.appendix_rows()), 1)
+
+    def test_a_swap_that_did_not_grade_is_named_beside_the_findings(self):
+        self.write_live([])
+        for name, mode, agy, codex_status, want in (
+            ("one", "bad-twice", "@issue:leak @file:src/c.py\n", "invalid", ["agy"]),
+            ("none", "bad-twice", None, "invalid", []),
+            ("no output", "ok", "@issue:leak @file:src/c.py\n", "no-input", ["agy"]),
+        ):
+            with self.subTest(name):
+                self.ledger().unlink(missing_ok=True)
+                for d in self.tmp.glob("launch-*"):
+                    shutil.rmtree(d)
+                codex = "GARBAGE\n" if codex_status == "invalid" else None
+                self.write_input(
+                    codex=("1. src/a.py:1 prints b\n", codex),
+                    agy=("- a.py looks fine\n", agy),
+                )
+                self.grade_with_appendix(mode=mode)
+                got = self.appendix()
+                raised = [f["raised_by"] for f in got["findings"]]
+                self.assertEqual(raised, [want] if want else [])
+                missing = {"codex": codex_status}
+                if agy is None:
+                    missing["agy"] = "no-input"
+                self.assertEqual(
+                    {u["reviewer"]: u["status"] for u in got["ungraded"]}, missing
+                )
+                self.assertTrue(all(u["reason"] for u in got["ungraded"]))
+                for row in self.appendix_rows():
+                    self.assertEqual(row["ungraded"], list(missing))
 
     def test_a_swap_medium_never_appears(self):
         self.write_input(

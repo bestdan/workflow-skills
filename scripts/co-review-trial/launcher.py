@@ -37,7 +37,8 @@ noted in launch.json's `errors` and never fails the child or its sibling.
    KILL_GRACE_S). SIGTERM, SIGINT or SIGHUP to the launcher ends every child
    not yet terminal as `abandoned`.
 5. When a child is terminal: its group is killed to sweep stragglers, the
-   process is reaped, its output is copied into the run dir, its export is
+   process is reaped, its output is copied into the run dir with its own
+   directories taken out of the findings ("Published text"), its export is
    released, `<child>.done` is written and its terminal update is queued.
    The diff child's files land as soon as it is terminal, so a caller waits on
    `diff.done` and never on the repo child.
@@ -52,7 +53,11 @@ noted in launch.json's `errors` and never fails the child or its sibling.
     <run_dir>/launch.json      {"pid", "pair_key", "slot_order", "status":
                                "running"|"done", "children": {child: done}}
     <run_dir>/<child>.out      the child's findings: its stdout, or what its
-                               spec's collect hook returned
+                               spec's collect hook returned, as "Published
+                               text" says
+    <run_dir>/<child>.raw      the same findings byte for byte as the child
+                               wrote them. Kept for a person; no part of a
+                               review or a grading reads it
     <run_dir>/<child>.events   the raw stdout, when a collect hook ran
     <run_dir>/<child>.err      the child's stderr
     <run_dir>/<child>.reads    the child's read log, when its reader wrote one
@@ -72,9 +77,25 @@ collect hook. The store's terminal update carries the same fields flat:
 
 `<child>.done` is written once that child is terminal (ran, failed, timed-out
 or abandoned), atomically and last, so its presence means the other files for
-that child are complete. `.out`, `.events`, `.err` and `.reads` exist only for
-a child that was spawned, and `slot` only for one that was. `launch.json` reaches
-`"status": "done"` once both children are terminal.
+that child are complete. `.out`, `.raw`, `.events`, `.err` and `.reads` exist
+only for a child that was spawned, and `slot` only for one that was.
+`launch.json` reaches `"status": "done"` once both children are terminal.
+
+## Published text
+
+A reviewer that cites a file by absolute path names its own directory, and that
+path says which arm wrote it (`children/diff-…`) and points a grader at a
+directory that is gone. So every path under one of the child's own directories
+is made relative to it before `<child>.out` is written (strip_roots), and
+`wait-diff`, the live reconciler, `submit`'s comparison and the graders all
+read that one text. The rule is the same for both arms and every reviewer. The
+directories are the child's cwd, its export (the repo arm only), and its
+workspace, which holds the review input a reviewer may cite. Each is matched as
+the launcher spells it and with its symlinks resolved, in plain text, as a
+`file:` URL, and with any of its bytes percent-encoded. What follows the
+directory (the path, a line, a fragment) stays as the child wrote it, and so
+does every other path. `<child>.events`, `.err`, `.reads` and `.raw` are not
+rewritten.
 
 ## Isolation
 
@@ -122,6 +143,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -181,8 +203,9 @@ UNKNOWN_USAGE = usage_record("unknown")
 
 @dataclass
 class Collected:
-    """What a collect hook returns: the bytes for `<child>.out` (None writes
-    no .out) and a usage record (usage_record)."""
+    """What a collect hook returns: the child's findings, which publish()
+    writes to `<child>.raw` and, stripped, to `<child>.out` (None writes
+    neither), and a usage record (usage_record)."""
 
     out: Optional[bytes]
     usage: Dict[str, Any]
@@ -379,6 +402,49 @@ def copy_private(src: Path, dest: Path) -> None:
     os.replace(tmp, dest)
 
 
+def _any_spelling(text: bytes) -> bytes:
+    """A pattern for `text` with any of its bytes percent-encoded."""
+    return b"".join(b"(?:%s|(?i:%%%02x))" % (re.escape(bytes([b])), b) for b in text)
+
+
+_SLASH = _any_spelling(b"/")
+# `file:/p`, `file:///p` and `file://localhost/p`: all but the path's own slash.
+_FILE_URL = b"(?:(?<![A-Za-z0-9])(?i:file)%s(?:%s{2}(?i:localhost)?)?)?" % (
+    _any_spelling(b":"),
+    _SLASH,
+)
+# What cannot start a file name after a directory's slash, so that
+# "in /ws/cwd/, line 3" names the directory itself.
+_AFTER_DIR = b" \t\r\n\"'`)]}>,;:|*#?"
+
+
+def strip_roots(data: bytes, roots: List[Path]) -> bytes:
+    """`data` with every path under one of `roots` made relative to it, and a
+    bare root made `.`. The module docstring's "Published text" is the rule.
+    A longer name that only starts with a root's (`/ws/cwd-old`) is another
+    path."""
+    spelled = {
+        os.fsencode(form).rstrip(b"/")
+        for root in roots
+        for form in (os.path.abspath(root), os.path.realpath(root))
+    }
+    # Longest first: a cwd inside a workspace is matched as the cwd.
+    ordered = sorted(spelled - {b""}, key=lambda p: (-len(p), p))
+    if not ordered:
+        return data
+    pattern = re.compile(
+        b"%s(?:%s)(?:(?P<slash>%s+)|(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_]))"
+        % (_FILE_URL, b"|".join(_any_spelling(p) for p in ordered), _SLASH)
+    )
+
+    def relative(m: "re.Match[bytes]") -> bytes:
+        rest = data[m.end() : m.end() + 1]
+        named = m.group("slash") is not None and rest and rest not in _AFTER_DIR
+        return b"" if named else b"."
+
+    return pattern.sub(relative, data)
+
+
 def private_workspace_root(root: Path) -> Path:
     """`root`, created 0300 so a child can neither list it nor find its
     sibling's workspace through it."""
@@ -566,8 +632,8 @@ class _Run:
         self.queue_update(ch, disposition)
 
     def publish(self, ch: _Child) -> None:
-        """Copy the child's files into the run dir, through its spec's
-        collect hook when it has one and was spawned."""
+        """Copy the child's files into the run dir, its findings through its
+        spec's collect hook when it has one and was spawned."""
         assert ch.ctx is not None
         stdout = ch.ctx.workspace / "stdout"
         collect = ch.spec.collect if ch.spec is not None else None
@@ -575,27 +641,41 @@ class _Run:
             (ch.ctx.workspace / "stderr", "err"),
             (ch.ctx.read_log, "reads"),
         ]
+        found: Optional[bytes] = None
         if collect is None or ch.proc is None:
-            copies.insert(0, (stdout, "out"))
+            try:
+                found = stdout.read_bytes() if stdout.is_file() else None
+            except OSError as exc:
+                self.note(f"{ch.name}.out: {exc}")
         else:
             copies.insert(0, (stdout, "events"))
-            got = None
             try:
                 got = collect(stdout, ch.exit_code)
+                found = got.out
                 ch.usage = dict(got.usage)
             except Exception as exc:
                 ch.usage = dict(UNKNOWN_USAGE)
                 self.note(f"{ch.name} collect: {exc}")
-            if got is not None and got.out is not None:
+        if found is not None:
+            published = strip_roots(found, self.own_roots(ch))
+            for suffix, content in (("raw", found), ("out", published)):
                 try:
-                    write_atomic_bytes(self.run_dir / f"{ch.name}.out", got.out)
+                    write_atomic_bytes(self.run_dir / f"{ch.name}.{suffix}", content)
                 except OSError as exc:
-                    self.note(f"{ch.name}.out: {exc}")
+                    self.note(f"{ch.name}.{suffix}: {exc}")
         for src, suffix in copies:
             try:
                 copy_private(src, self.run_dir / f"{ch.name}.{suffix}")
             except OSError as exc:
                 self.note(f"{ch.name}.{suffix}: {exc}")
+
+    @staticmethod
+    def own_roots(ch: _Child) -> List[Path]:
+        """The directories that are this child's alone."""
+        assert ch.ctx is not None
+        cwd = ch.spec.cwd if ch.spec is not None else None
+        roots = (cwd, ch.ctx.export_path, ch.ctx.workspace)
+        return [Path(r) for r in roots if r is not None]
 
     def release(self, ch: _Child) -> None:
         if ch.export_id is None or self.exporter is None:

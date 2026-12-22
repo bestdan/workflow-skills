@@ -9,7 +9,7 @@
   },
   "pinned_files": {
     "scripts/agy_roster.py": "97f57f77239f177b19e93912d944184b5fa1fc55365c42d919da894b0497bf23",
-    "scripts/co-review-trial/driver.py": "fd8f2b84ffe7e24fd515e8c534fbf385eb87d74bc0d3f50ca2b4a072987f2b5d",
+    "scripts/co-review-trial/driver.py": "9fde5b9c8167231816c738cc377f9ee326da3892309e91dd227befae09b5a882",
     "scripts/co-review-trial/operations.py": "3ced208f23740a19b05974461fb2fc8f59c68bc5173a0c9f011d8764920002c6",
     "scripts/coreview-dispatch.py": "545d8c4655c672e99adace86cbb476883e7314be3d718647137aa5de643c2b53",
     "scripts/coreview-reviewer-gate.py": "f41b99eb19646bcf10dd5af49d6f17543eb86f144b134f482a50bc24d0f01dc2",
