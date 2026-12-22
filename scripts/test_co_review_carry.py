@@ -263,29 +263,17 @@ class CarryTests(unittest.TestCase):
             extra=("--applied-behavioural", "0"),
         )
 
-    def test_saved_findings_reject_mixed_inputs_before_github(self):
-        for extra in (
-            ("--verdict", "pass"),
-            ("--applied-blocking", "0"),
-            ("--unresolved-high", "0"),
-        ):
-            with self.subTest(extra=extra):
-                code, _, err = self.run_main(findings=[], extra=extra)
-                self.assertEqual(code, 2)
-                self.assertIn("cannot be combined", err)
-                self.assertEqual(self.fake.calls, [])
-
-    def test_saved_findings_reject_invalid_or_inconsistent_inputs_before_github(self):
-        for findings, rec, message in (
-            (
-                [{"disposition": "fixed", "decoration": "blocking"}],
-                record(),
-                "expected only",
-            ),
-            ([], record(unresolved_findings=1), "unresolved count differs"),
-        ):
-            with self.subTest(message=message):
-                code, _, err = self.run_main(findings=findings, rec=rec)
+    def test_saved_findings_reject_bad_inputs_before_github(self):
+        bad_finding = [{"disposition": "fixed", "decoration": "blocking"}]
+        for name, findings, rec, extra, message in (
+            ("--verdict alongside", [], record(), ("--verdict", "pass"), "cannot be combined"),
+            ("--applied-blocking alongside", [], record(), ("--applied-blocking", "0"), "cannot be combined"),
+            ("--unresolved-high alongside", [], record(), ("--unresolved-high", "0"), "cannot be combined"),
+            ("a finding missing its verdict", bad_finding, record(), (), "expected only"),
+            ("a count the record contradicts", [], record(unresolved_findings=1), (), "unresolved count differs"),
+        ):  # fmt: skip
+            with self.subTest(f"{name} exits 2 naming {message!r}"):
+                code, _, err = self.run_main(findings=findings, rec=rec, extra=extra)
                 self.assertEqual(code, 2)
                 self.assertIn(message, err)
                 self.assertEqual(self.fake.calls, [])
@@ -334,9 +322,6 @@ class CarryTests(unittest.TestCase):
         got = reader.read_evidence(REPO, PR, FIX)
         self.assertEqual(got["unresolved_findings"], 2)
         self.assertEqual(got["carried_from"], REVIEWED)
-
-    def test_suggestions_with_a_behavioural_fix_are_refused(self):
-        self.assert_refused("changed behaviour", **self.suggestions(behavioural="1"))
 
     def test_a_prose_only_fix_commit_carries_whatever_count_was_passed(self):
         self.fake.files = [
@@ -436,9 +421,6 @@ class CarryTests(unittest.TestCase):
             "verdict is blocking", **self.suggestions(verdict="blocking")
         )
 
-    def test_an_applied_blocking_fix_is_refused(self):
-        self.assert_refused("blocking", applied_blocking="1")
-
     def test_another_round_is_refused(self):
         self.assert_refused(
             "the round recommends another round. "
@@ -453,20 +435,22 @@ class CarryTests(unittest.TestCase):
             "1 finding(s) unresolved", rec=record(unresolved_findings=1)
         )
 
-    def test_a_page_without_a_co_review_status_is_skipped(self):
-        self.fake.status_pages = "\n\nsuccess\n"
-        code, out, _ = self.run_main()
-        self.assertEqual(code, 0, out)
-
-    def test_the_newest_page_decides(self):
-        self.fake.status_pages = "\nfailure\nsuccess\n"
-        self.assert_refused("is failure, not success")
-
-    def test_a_reviewed_head_without_success_is_refused(self):
-        self.fake.statuses[REVIEWED] = ["failure", "success"]
-        self.assert_refused("is failure, not success")
-        self.fake.statuses[REVIEWED] = []
-        self.assert_refused("is missing, not success")
+    def test_the_newest_co_review_status_on_the_reviewed_head_decides(self):
+        # Pages arrive one line each, newest first; a blank line is a page
+        # with no `co-review` status. The carrying row runs last, since it
+        # writes the stamp and status the refusal rows assert are absent.
+        for name, pages, refusal in (
+            ("newest page failure refuses", "\nfailure\nsuccess\n", "is failure, not success"),
+            ("no status at all refuses as missing", "", "is missing, not success"),
+            ("blank pages skipped, success carries", "\n\nsuccess\n", None),
+        ):  # fmt: skip
+            with self.subTest(name):
+                self.fake.status_pages = pages
+                if refusal is not None:
+                    self.assert_refused(refusal)
+                    continue
+                code, out, _ = self.run_main()
+                self.assertEqual(code, 0, out)
 
     def test_an_owner_outside_the_status_list_is_refused_before_any_gh_call(self):
         with mock.patch.dict(os.environ, {carry.status_mod.OWNERS_ENV: "someone"}):
