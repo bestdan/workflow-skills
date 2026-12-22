@@ -2230,6 +2230,170 @@ class DetectTests(TrialCase):
         self.assertIn("not registered", out["error"])
 
 
+HYDROGEN, NEON = "gemini-4-hydrogen", "gemini-4-neon"
+
+
+class KeyedVerificationTests(TrialCase):
+    """A protocol with no models.reviewers: records are keyed by CLI version
+    and by the model family co-review resolves."""
+
+    AGY = "1.6.1"
+
+    def setUp(self):
+        super().setUp()
+        del self.proto["models"]["reviewers"]
+        self.save_protocol()
+        write(
+            self.state / "permissions" / "agy.json",
+            {"trial_version": VERSION, "reviewer": "agy", "passed": True},
+        )
+        # `detect` covers both reviewers; only the one under test may start.
+        write(self.state / "consent.json", {REPO: ["agy"]})
+        self.installed = self.AGY
+        self.resolves_to(NEON)
+
+    def resolves_to(self, family, reviewer="agy"):
+        model = {"model_id": f"{family}-high", "model_family": family, "effort": "high"}
+        self.resolve.side_effect = lambda r: (
+            dict(model) if r == reviewer else fake_resolve(r)
+        )
+
+    def record(self, family, version=AGY, reviewer="agy", **over):
+        path = self.state / "verification" / reviewer / version / f"{family}.json"
+        data = {
+            "trial_version": VERSION,
+            "reviewer": reviewer,
+            "cli_version": version,
+            "model_family": family,
+            "passed": True,
+            "extra_exclusions": ["AGENTS.md", "GEMINI.md"],
+        }
+        write(path, dict(data, **over))
+        return path
+
+    def detect(self):
+        out = io.StringIO()
+        with (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", self.protocol_path),
+            contextlib.redirect_stdout(out),
+        ):
+            self.assertEqual(trial.main(["detect", "--trial-version", VERSION]), 0)
+        return json.loads(out.getvalue().splitlines()[1])
+
+    def test_the_mode_is_per_reviewer(self):
+        proto = {"models": {"reviewers": {"codex": "m"}}}
+        self.assertFalse(trial.keyed_verification(proto, "codex"))
+        self.assertTrue(trial.keyed_verification(proto, "agy"))
+
+    def test_only_the_resolved_familys_record_opens_the_gate(self):
+        # Neither the legacy record nor another family's vouches for Neon.
+        path = self.record(HYDROGEN)
+        write(self.state / "verification" / "agy.json", path.read_text())
+        self.assertIn("cli_verification", self.gate("agy")[1]["missing"])
+        # Nor does one at Neon's path that names another family or version.
+        for over in ({"model_family": HYDROGEN}, {"cli_version": "1.6.0"}):
+            with self.subTest(over):
+                self.record(NEON, **over)
+                self.assertIn("cli_verification", self.gate("agy")[1]["missing"])
+        self.record(NEON)
+        self.assertEqual(self.gate("agy")[1]["missing"], [])
+        self.installed = "1.6.2"
+        self.assertIn("cli_verification", self.gate("agy")[1]["missing"])
+
+    def test_a_keyed_record_still_needs_the_protocols_exclusions(self):
+        self.record(NEON, extra_exclusions=["GEMINI.md"])
+        self.assertIn("cli_verification", self.gate("agy")[1]["missing"])
+
+    def test_a_resolver_that_raises_closes_the_gate(self):
+        self.record(NEON)
+        dispatch = trial.driver._DISPATCH
+        for error in (dispatch.Unresolvable("gone"), dispatch.Refused("no")):
+            with self.subTest(error):
+                self.resolve.side_effect = error
+                code, out = self.gate("agy")
+                self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+                self.assertIsNone(out["reverify"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_a_key_that_is_no_path_segment_fails_closed(self):
+        for family, installed in (("../agy", self.AGY), ("a/b", self.AGY),
+                                  (NEON, "1.6.1/../x")):  # fmt: skip
+            with self.subTest(family=family, installed=installed):
+                self.resolves_to(family)
+                self.installed = installed
+                code, out = self.gate("agy")
+                self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+                self.assertIn("cannot key a record", self.detect()["reason"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_a_new_family_starts_one_run_and_claims_it(self):
+        self.record(HYDROGEN)
+        self.assertEqual(self.detect()["reverify"], self.AGY)
+        self.assertEqual(self.attempt("agy")["model_family"], NEON)
+        self.assertIsNone(self.gate("agy")[1]["reverify"])
+        self.assertEqual(self.reverify_calls, ["agy"])
+        # Another family has its own turn, whatever this one's backoff.
+        self.end_run("failed", self.AGY, "agy")
+        self.assertIsNone(self.gate("agy")[1]["reverify"])
+        self.resolves_to("gemini-4-other")
+        self.assertEqual(self.gate("agy")[1]["reverify"], self.AGY)
+
+    def test_a_verified_family_starts_none_and_does_not_ask_the_store(self):
+        self.record(NEON)
+        with mock.patch.object(trial, "store_available") as store_available:
+            self.assertIsNone(self.detect()["reverify"])
+        store_available.assert_not_called()
+
+    def test_reverify_due_counts_only_the_same_family(self):
+        def due(family=None):
+            return trial.reverify_due("agy", self.proto, self.AGY, family)
+
+        trial.record_outcome("agy", self.proto, "failed", self.AGY, time.time(),
+                             None, HYDROGEN)  # fmt: skip
+        self.assertFalse(due(HYDROGEN))
+        self.assertTrue(due(NEON))
+        self.record(NEON)
+        self.assertFalse(due(NEON))
+        # With no family yet, only a run in flight says no.
+        self.assertTrue(due())
+        lock = trial.hold_running_lock("agy")
+        self.addCleanup(lock.close)
+        self.assertFalse(due())
+
+    def test_an_outcome_without_a_family_keeps_the_claims(self):
+        # A setup error before the resolve: without the claim's family every
+        # review would start another run.
+        self.gate("agy")
+        self.end_run("setup_error", self.AGY, "agy")
+        self.assertEqual(self.attempt("agy")["model_family"], NEON)
+        self.assertIsNone(self.gate("agy")[1]["reverify"])
+        self.assertEqual(self.reverify_calls, ["agy"])
+
+    def test_a_pinned_protocols_attempt_names_no_family(self):
+        proto = json.loads(SHIPPED.read_text())
+        trial.record_outcome("agy", proto, "failed", self.AGY, 1.0, None, NEON)
+        self.assertNotIn("model_family", self.attempt("agy"))
+
+    def test_the_allow_list_carries_to_a_family_with_no_record(self):
+        system = self.tmp / "codex-system"
+        write(system / "managed_config.toml", "[features]\nhooks = true\n")
+        hook = {"hooks": [{"type": "command", "command": AIWATCH}]}
+        write(system / "hooks.json", {"hooks": {"PreToolUse": [hook]}})
+        write(self.state / "consent.json", {REPO: ["codex"]})
+        self.installed = f"codex-cli {CLI_PIN}"
+        self.record("old", CLI_PIN, "codex", allowed_managed_hooks=[AIWATCH])
+        trial.record_outcome("codex", self.proto, "passed", CLI_PIN, time.time(),
+                             [AIWATCH], "old")  # fmt: skip
+        self.resolves_to("new", "codex")
+        where = {"CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR": str(system)}
+        with mock.patch.dict(os.environ, where):
+            self.assertEqual(self.gate()[1]["reverify"], CLI_PIN)
+        self.assertEqual(self.reverify_hooks, [[AIWATCH]])
+        attempt = self.attempt()
+        self.assertEqual(attempt["allowed_managed_hooks"], [AIWATCH])
+        self.assertEqual(attempt["model_family"], "new")
+
+
 class SpawnReverifyTests(unittest.TestCase):
     """The real seam every gate test replaces: the verifier it names exists
     and takes the flag, detached, with its output in the log."""

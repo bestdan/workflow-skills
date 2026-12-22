@@ -219,6 +219,17 @@ class SplitTrialCase(base.TrialCase):
 
     OPS_PIN = "scripts/coreview-dispatch.py"
 
+    def setUp(self):
+        super().setUp()
+        # A split protocol pins no reviewer model, so its records are keyed.
+        legacy = self.state / "verification" / "codex.json"
+        family = base.CODEX_MODEL["model_family"]
+        base.write(
+            legacy.parent / "codex" / base.CLI_PIN / f"{family}.json",
+            dict(json.loads(legacy.read_text()), model_family=family),
+        )
+        legacy.unlink()
+
     def save_protocol(self):
         core = copy.deepcopy(self.proto)
         del core["models"]["reviewers"]
