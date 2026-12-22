@@ -36,6 +36,9 @@ def _load(name: str, path: Path) -> Any:
 
 rec = _load("co_review_trial_records", TRIAL / "records.py")
 stats = _load("co_review_stats_for_records", ROOT / "scripts" / "co-review-stats.py")
+ledger_sync = _load(
+    "co_review_ledger_sync", ROOT / "scripts" / "co-review-ledger-sync.py"
+)
 an = sys.modules["co_review_trial_analysis"]
 store = rec._store()
 
@@ -663,7 +666,23 @@ class WaitReplayReportTests(Case):
         )
         self.assertIn("timeout waits, replayed: none", out)
 
-    def test_synced_row_without_readiness_is_named(self):
+    def test_a_synced_row_from_another_host_replays(self):
+        """r2 of test_replay_section_at_target, recorded on h2 and read only
+        as the sync's redaction leaves it."""
+        self.fx.enroll("h2", "r2", "codex", diff_end=1000.0, repo_end=950.0)
+        two_reviewer_grading(self.fx)
+        self.fx.run("h2", "r2", 90, {"claude": 100, "codex": 160, "agy": 130}, pr=7)
+        self.fx.runs = [ledger_sync.redact(r) for r in self.fx.runs]
+        self.assertNotIn("pr", self.fx.runs[0])
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("wait replay (codex): 1 of 2 pairs analysed", out)
+        self.assertIn("not analysed: run row not found 1", out)
+        self.assertNotIn("no readiness fields", out)
+
+    def test_row_without_readiness_is_named(self):
         two_reviewer_grading(self.fx)
         self.fx.runs.append({"type": "run", "schema": 1, "run_id": "r1",
                              "host": "h1", "reviewers": []})  # fmt: skip
@@ -673,7 +692,6 @@ class WaitReplayReportTests(Case):
         self.assertEqual(code, 0, out)
         self.assertIn("wait replay (codex): 0 of 1 pairs analysed", out)
         self.assertIn("not analysed: no readiness fields 1", out)
-        self.assertIn("the ledger sync does not carry it", out)
 
 
 def stamp_usage(fx: Fixture, gid: str, attempt: str, *counts: Any,

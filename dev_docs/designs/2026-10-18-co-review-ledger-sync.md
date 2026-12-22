@@ -197,11 +197,11 @@ more than it looks: the writer copies every key the reconciler returns onto a
 finding (`co-review-record.py:123`), so a finding can carry fields nobody
 listed.
 
-| Record              | Fields copied                                                                                                                        |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| run                 | `type`, `schema`, `run_id`, `host`, `ts`, `repo`, `mode`, `diff_lines`, `co_review_version`, `coordinator_model`, `reconciler_model` |
-| run → each reviewer | `name`, `disposition`, `model`, `duration_s`                                                                                         |
-| finding             | `type`, `run_id`, `host`, `sources`, `human_corroborated`, `verdict`                                                                 |
+| Record              | Fields copied                                                                                                                                            |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| run                 | `type`, `schema`, `run_id`, `host`, `ts`, `repo`, `mode`, `diff_lines`, `co_review_version`, `coordinator_model`, `reconciler_model`, `prereqs_ready_at` |
+| run → each reviewer | `name`, `disposition`, `model`, `duration_s`, `ready_at`, `ready_disposition`                                                                            |
+| finding             | `type`, `run_id`, `host`, `sources`, `human_corroborated`, `verdict`                                                                                     |
 
 Every field `co-review-stats.py` reads is in that table. Left behind, with the
 reason:

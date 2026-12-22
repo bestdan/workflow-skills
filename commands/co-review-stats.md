@@ -49,12 +49,12 @@ and missing by arm and reason), then, once its enrolled pairs reach the
 protocol's target, the arm estimates, the `repo − diff` intervals, the
 decision and the wait replay: which input held up reconciliation, observed and
 with the reviewer's repo-access finish replayed. The replay reads readiness
-stamps from the local ledger, which the sync does not carry, so another host's
-runs show as `no readiness fields`, or as `run row not found` when no synced
-ledger holds the row. A pair whose grades cannot be rebuilt is missing data, and its
-reviewer's decision reads `undefined`. `--safety-look` prints only the one look
-at the first 50 pairs; it exits 1 and refuses while fewer than 50 pairs are
-enrolled or any of their children is non-terminal. On exit 2, show stderr and stop. The definitions are the
+stamps from the local and synced ledgers. A run whose row lacks them shows as
+`no readiness fields`, and one no ledger holds as `run row not found`. A pair
+whose grades cannot be rebuilt is missing data, and its reviewer's decision
+reads `undefined`. `--safety-look` prints only the one look at the first 50
+pairs; it exits 1 and refuses while fewer than 50 pairs are enrolled or any of
+their children is non-terminal. On exit 2, show stderr and stop. The definitions are the
 script's docstring and `scripts/co-review-trial/records.py`'s.
 
 ## How to read it
