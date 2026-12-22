@@ -518,7 +518,7 @@ class ManagedHookGateTests(TrialCase):
         # has the list, from the attempt.
         (self.state / "verification" / "codex.json").unlink()
         self.end_run("failed", "0.199.0")
-        self.age_attempt(trial.REVERIFY_RETRY_SECONDS + 1)
+        self.age_attempt(trial.operations.REVERIFY_RETRY_SECONDS + 1)
         self.assertEqual(self.gate()[1]["reverify"], "0.199.0")
         self.assertEqual(self.reverify_hooks, [[AIWATCH], [AIWATCH]])
 
@@ -558,7 +558,7 @@ class ManagedHookGateTests(TrialCase):
         # The run fails and removes the record; the attempt holds the list.
         (self.state / "verification" / "codex.json").unlink()
         self.end_run("failed", "0.199.0")
-        self.age_attempt(trial.REVERIFY_RETRY_SECONDS + 1)
+        self.age_attempt(trial.operations.REVERIFY_RETRY_SECONDS + 1)
 
         def refuse(reviewer, log, hooks):
             raise OSError("no such file")
@@ -873,9 +873,9 @@ class GateTests(TrialCase):
         self.installed = "codex-cli 0.175.0"
         self.gate()
         # The wait counts from the end of the run, not from its start.
-        self.age_attempt(trial.REVERIFY_RETRY_SECONDS)
+        self.age_attempt(trial.operations.REVERIFY_RETRY_SECONDS)
         self.end_run("failed", "0.175.0")
-        self.assert_retried_after(trial.REVERIFY_RETRY_SECONDS)
+        self.assert_retried_after(trial.operations.REVERIFY_RETRY_SECONDS)
 
     def test_a_run_whose_checks_did_not_run_is_retried_after_the_short_floor(self):
         self.installed = "codex-cli 0.175.0"
@@ -883,7 +883,7 @@ class GateTests(TrialCase):
         for outcome in ("not_run", "setup_error"):
             with self.subTest(outcome):
                 self.end_run(outcome, "0.175.0")
-                self.assert_retried_after(trial.REVERIFY_NOT_RUN_SECONDS)
+                self.assert_retried_after(trial.operations.REVERIFY_NOT_RUN_SECONDS)
 
     def test_a_crashed_run_is_retried_after_the_short_floor(self):
         # No outcome and nobody holds the running lock. Before the floor it
@@ -891,12 +891,12 @@ class GateTests(TrialCase):
         self.installed = "codex-cli 0.175.0"
         self.gate()
         self.assertNotIn("outcome", self.attempt())
-        self.assert_retried_after(trial.REVERIFY_NOT_RUN_SECONDS)
+        self.assert_retried_after(trial.operations.REVERIFY_NOT_RUN_SECONDS)
 
     def test_nothing_starts_while_a_run_is_in_flight(self):
         self.installed = "codex-cli 0.175.0"
         self.gate()
-        self.age_attempt(trial.REVERIFY_RETRY_SECONDS + 1)
+        self.age_attempt(trial.operations.REVERIFY_RETRY_SECONDS + 1)
         lock = trial.hold_running_lock("codex")
         self.addCleanup(lock.close)
         self.assertIsNone(self.gate()[1]["reverify"])
@@ -943,10 +943,14 @@ class GateTests(TrialCase):
 
         def store_holds():
             # Another review gets there first.
-            other.append(trial.maybe_reverify("codex", self.proto, "0.175.0"))
+            other.append(
+                trial.operations.maybe_reverify("codex", self.proto, "0.175.0")
+            )
             return True
 
-        mine = trial.maybe_reverify("codex", self.proto, "0.175.0", store_holds)
+        mine = trial.operations.maybe_reverify(
+            "codex", self.proto, "0.175.0", store_holds
+        )
         self.assertEqual((other, mine), ([("0.175.0", None)], (None, None)))
         self.assertEqual(self.reverify_calls, ["codex"])
 
@@ -1956,7 +1960,7 @@ class OutboxTests(LocalRemoteCase):
         trial.queue_child_update(PK, "repo", "launched")
         names = self.queued()
         self.assertEqual(len(names), 3)
-        self.assertEqual(trial.outbox_depth(), 3)
+        self.assertEqual(trial.operations.outbox_depth(), 3)
 
         code, out = self.flush()
         self.assertEqual(
@@ -1994,7 +1998,7 @@ class OutboxTests(LocalRemoteCase):
         )
         self.assertEqual(self.queued(), [])
         self.assertEqual(len(list((self.box / "rejected").glob("*.json"))), 3)
-        self.assertEqual(trial.rejected_depth(), 3)
+        self.assertEqual(trial.operations.rejected_depth(), 3)
         children = [e for e in self.remote_events() if e["type"] == "child"]
         self.assertEqual(len(children), 2)
 
@@ -2002,7 +2006,7 @@ class OutboxTests(LocalRemoteCase):
         (self.box / "rejected").mkdir(parents=True)
         (self.box / "rejected" / "x.json").write_text("{}")
         (self.box / ".half.json.tmp").write_text("{}")
-        self.assertEqual(trial.outbox_depth(), 0)
+        self.assertEqual(trial.operations.outbox_depth(), 0)
 
     def test_reserve_flushes_a_nonempty_outbox_first(self):
         self.assertEqual(self.reserve()[0], 0)
@@ -2016,7 +2020,9 @@ class OutboxTests(LocalRemoteCase):
 
     def test_a_flush_problem_never_changes_the_reserve_outcome(self):
         trial.queue_child_update(PK, "diff", "launched")
-        with mock.patch.object(trial, "flush_outbox", side_effect=RuntimeError("boom")):
+        with mock.patch.object(
+            trial.operations, "flush_outbox", side_effect=RuntimeError("boom")
+        ):
             code, out = self.reserve()
         self.assertEqual((code, out["outcome"]), (0, "reserved"))
 
@@ -2040,7 +2046,7 @@ class OutboxTests(LocalRemoteCase):
             with self.subTest(child=child, disposition=disposition, data=data):
                 with self.assertRaises(trial.TrialError):
                     trial.queue_child_update(pk, child, disposition, data)
-        self.assertEqual(trial.outbox_depth(), 0)
+        self.assertEqual(trial.operations.outbox_depth(), 0)
 
     def test_queued_file_is_private_and_complete(self):
         path = trial.queue_child_update(PK, "diff", "ran", {"n": 1})
@@ -2057,7 +2063,7 @@ class OutboxTests(LocalRemoteCase):
         trial.queue_child_update(PK, "diff", "launched")
         with (self.state / "outbox.lock").open("a") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with mock.patch.object(trial, "OUTBOX_LOCK_WAIT_SECONDS", 0.1):
+            with mock.patch.object(trial.operations, "OUTBOX_LOCK_WAIT_SECONDS", 0.1):
                 code, out = self.flush()
         self.assertEqual((code, out["outcome"]), (4, "contended"))
         self.assertEqual(len(self.queued()), 1)
@@ -2068,7 +2074,9 @@ class OutboxTests(LocalRemoteCase):
         started = time.monotonic()
         with mock.patch.object(trial.fcntl, "flock", side_effect=nolock):
             code, out = self.flush()
-        self.assertLess(time.monotonic() - started, trial.OUTBOX_LOCK_WAIT_SECONDS)
+        self.assertLess(
+            time.monotonic() - started, trial.operations.OUTBOX_LOCK_WAIT_SECONDS
+        )
         self.assertEqual((code, out["outcome"]), (2, "error"))
         self.assertIn("No locks available", out["reason"])
         self.assertEqual(len(self.queued()), 1)
@@ -2076,11 +2084,11 @@ class OutboxTests(LocalRemoteCase):
     def test_a_backward_clock_step_keeps_queue_order(self):
         clock = iter([5_000, 4_000, 3_000, 2_000])
         with mock.patch.object(trial.time, "time_ns", lambda: next(clock)):
-            with mock.patch.object(trial, "_last_outbox_ns", 0):
+            with mock.patch.object(trial.operations, "_last_outbox_ns", 0):
                 first = trial.queue_child_update(PK, "diff", "launched")
                 second = trial.queue_child_update(PK, "diff", "ran")
                 # A new process: no memory of its own, only the queued names.
-                trial._last_outbox_ns = 0
+                trial.operations._last_outbox_ns = 0
                 third = trial.queue_child_update(PK, "repo", "launched")
         self.assertEqual(self.queued(), [first.name, second.name, third.name])
         self.assertEqual([int(n[:20]) for n in self.queued()], [5_000, 5_001, 5_002])
@@ -2163,7 +2171,7 @@ class DetachedFlushFailureTests(LocalRemoteCase):
     def test_an_exception_in_the_detached_flush_leaves_an_error_receipt(self):
         boom = RuntimeError("unexpected")
         with mock.patch.object(trial, "detach", return_value="detached"):
-            with mock.patch.object(trial, "flush_outbox", side_effect=boom):
+            with mock.patch.object(trial.operations, "flush_outbox", side_effect=boom):
                 receipt = self.flush_detached()
         self.assertEqual(receipt["outcome"], "error")
         self.assertIn("flush failed: RuntimeError: unexpected", receipt["reason"])
@@ -2468,7 +2476,7 @@ class KeyedVerificationTests(TrialCase):
 
     def due(self, family=NEON, reviewer="agy", version=AGY):
         proto = trial.load_protocol(self.protocol_path)
-        return trial.reverify_due(reviewer, proto, version, family)
+        return trial.operations.reverify_due(reviewer, proto, version, family)
 
     def edit_protocol(self, change):
         change(self.proto)
@@ -2722,9 +2730,9 @@ class KeyedVerificationTests(TrialCase):
     def test_a_familys_backoff_outlives_another_familys_run(self):
         later = self.clock()
         for outcome, wait in (
-            ("failed", trial.REVERIFY_RETRY_SECONDS),
-            ("not_run", trial.REVERIFY_NOT_RUN_SECONDS),
-            (None, trial.REVERIFY_NOT_RUN_SECONDS),
+            ("failed", trial.operations.REVERIFY_RETRY_SECONDS),
+            ("not_run", trial.operations.REVERIFY_NOT_RUN_SECONDS),
+            (None, trial.operations.REVERIFY_NOT_RUN_SECONDS),
         ):
             with self.subTest(outcome):
                 self.turn(HYDROGEN, outcome)
@@ -2733,14 +2741,14 @@ class KeyedVerificationTests(TrialCase):
                 self.assertFalse(self.due(HYDROGEN))
                 later(60)
                 self.assertTrue(self.due(HYDROGEN))
-                later(trial.REVERIFY_RETRY_SECONDS)
+                later(trial.operations.REVERIFY_RETRY_SECONDS)
 
     def test_a_claim_whose_run_verified_another_family_waits_as_a_crash_does(self):
         later = self.clock()
         self.turn(HYDROGEN, "failed")
         self.turn(NEON, "not_run", ran=HYDROGEN)
         self.assertEqual(list(self.attempt("agy")["families"]), [NEON])
-        later(trial.REVERIFY_NOT_RUN_SECONDS - 60)
+        later(trial.operations.REVERIFY_NOT_RUN_SECONDS - 60)
         self.assertEqual((self.due(NEON), self.due(HYDROGEN)), (False, False))
         later(60)
         # HYDROGEN's day-long wait went with the run this one replaced.
@@ -2797,7 +2805,9 @@ class KeyedVerificationTests(TrialCase):
             ("1.6.2", HYDROGEN),
         ):
             with self.subTest(version=version, family=family):
-                self.assertIsNone(trial.last_run("agy", self.proto, version, family))
+                self.assertIsNone(
+                    trial.operations.last_run("agy", self.proto, version, family)
+                )
 
     def test_the_resolvers_answer_comes_before_a_run_in_flight(self):
         lock = trial.hold_running_lock("agy")
@@ -2867,7 +2877,7 @@ class KeyedVerificationTests(TrialCase):
         later = self.clock()
         self.turn(NEON, "passed")
         self.record(NEON, binding_sha256="0" * 64)
-        later(trial.REVERIFY_NOT_RUN_SECONDS - 60)
+        later(trial.operations.REVERIFY_NOT_RUN_SECONDS - 60)
         self.assertFalse(self.due())
         # A family that did not just pass is not delayed.
         self.assertTrue(self.due(HYDROGEN))
@@ -2952,6 +2962,20 @@ class SpawnReverifyTests(unittest.TestCase):
                     "b",
                 ],
             )
+
+
+class SpawnDetachedFlushTests(unittest.TestCase):
+    """The flush it starts ignores the child's exit code, so a script path that
+    names no file would show nowhere else."""
+
+    def test_runs_flush_from_the_trial_script(self):
+        with mock.patch.object(trial.operations.subprocess, "run") as run:
+            trial.operations.spawn_detached_flush()
+        (argv,), _ = run.call_args
+        self.assertEqual(argv[0], sys.executable)
+        self.assertEqual(Path(argv[1]), SCRIPT.resolve())
+        self.assertTrue(Path(argv[1]).is_file(), argv[1])
+        self.assertEqual(argv[2:], ["flush", "--detach"])
 
 
 class RunVersionTests(unittest.TestCase):

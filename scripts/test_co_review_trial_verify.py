@@ -1631,7 +1631,7 @@ class EndToEnd(unittest.TestCase):
         error, family = self.keyed_setup_error()
         self.assertIn("cannot resolve agy", error)
         self.assertEqual(family, "gemini-4-neon")
-        self.assertFalse(trial.reverify_due("agy", proto, "1.5.25", family))
+        self.assertFalse(trial.operations.reverify_due("agy", proto, "1.5.25", family))
 
     def test_a_family_that_is_no_path_segment_is_a_setup_error(self):
         self.use_keyed_protocol()

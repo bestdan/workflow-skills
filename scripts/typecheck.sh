@@ -98,7 +98,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/SKILL.md steps 1 and 4, co-review-trial.py, the
 # repo-access trial's entry point, the same way by
 # skills/co-review/SKILL.md and its references/repo-access-trial.md (with the
-# launcher, grade.py, arms.py, accounting.py and driver.py it loads),
+# launcher, grade.py, arms.py, accounting.py, driver.py and operations.py it
+# loads),
 # co-review-stats.py loads co-review-trial/analysis.py, the trial's
 # statistics, co-review-trial/records.py, its per-pair records, and
 # co-review-trial/waits.py, its wait replay, co-review-trial/costs.py, its
@@ -157,6 +158,7 @@ CONSUMER_FILES=(
   scripts/co-review-trial/arms.py
   scripts/co-review-trial/accounting.py
   scripts/co-review-trial/driver.py
+  scripts/co-review-trial/operations.py
   scripts/co-review-trial/analysis.py
   scripts/co-review-trial/records.py
   scripts/co-review-trial/waits.py

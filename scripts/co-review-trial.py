@@ -448,51 +448,7 @@ caller.
   store, neither of which is touched. The line is then {"outcome",
   "reason"}, and a verification run is started exactly when `gate` would
   start one, for the family co-review resolves at that moment.
-- `flush` sends the queued child updates (the outbox, below) to the store,
-  oldest first, and prints {"outcome": "flushed"|"unreachable"|"contended"|
-  "error", "flushed", "rejected", "remaining", "reason"?}. Exit 0 flushed:
-  every update queued when the flush listed the outbox was sent or set aside;
-  one queued while it ran is not sent, stays queued for the next flush, and
-  is counted in `remaining`, the queue depth when the flush returned. Exit 3
-  unreachable, 4 contended (another flush holds the outbox lock), 2 error (a
-  lock the filesystem cannot take included). `--detach` forks into its own
-  session and returns at once with {"detached": true, "log"}; the detached
-  flush writes its own result line to T/last-flush.log, and
-  {"outcome": "error", "reason"} there when the flush raised or the detach
-  failed after its first fork. When the first fork itself fails, the flush
-  runs in the foreground instead: it prints the plain `flush` line and exits
-  as `flush` does, and writes the same line to T/last-flush.log.
-- `store-check` is what makes the `store` gate record hold. For each
-  registered version in registry order (or --trial-version's alone) it
-  reads that protocol, builds T/store-clone in that version's root for
-  reservation_store.remote, runs a live `ls-remote` and writes T/store.json
-  there, and prints one line; the default protocol's line is the one below,
-  and another version's names it, `co-review trial store (<version>)`. It
-  exits 0 only when every line is a PASS. Each line is
-  `PASS  co-review trial store — ...` (exit 0: the store is off because the
-  remote is unset and the outbox holds nothing, queued or rejected, or the
-  remote is reachable, the key matches and the outbox is empty) or
-  `WARN  ...` (exit 1, naming each problem; with the remote unset, the
-  queued and rejected counts). It never prints the remote URL.
-- `detect` starts a re-verification as soon as a new CLI version is seen,
-  whether or not the review at hand is eligible. For each registered version
-  (or --trial-version's alone) and each reviewer it enrolls, it starts
-  co-review-trial-verify.py in the background when every gate record but
-  `cli_verification` holds, the installed version has no passing record (or,
-  under the keyed layout below, none for the reviewer's isolation binding) and
-  maybe_reverify()'s backoff allows it. It never waits for a run. Each line is
-  {"reviewer", "installed", "reverify", "reason", "trial_version"}:
-  `installed` is the installed version, null when it cannot be read or was
-  not asked for (no consent names the reviewer); `reverify` is the version a
-  run was just started for, else null; `reason` is `model_unavailable:
-  <why>` when co-review resolves no model for the reviewer or the version
-  pins another, `resolve error: <why>` when the resolver refused it, the
-  error when no record can be keyed or bound (maybe_reverify()), or the
-  error when one of the reviewer's state records is unreadable or malformed,
-  else null. Exit 0 whether or not a run started. The cheap checks come
-  first: the resolver (`agy models`, or `codex debug models` when the
-  operator's config sets no effort) and the store probe (`git ls-remote`)
-  run only when a run would otherwise start.
+- `flush`, `store-check` and `detect` are in co-review-trial/operations.py.
 - `keygen` writes a new 32-byte T/hmac.key (mode 0600) and prints
   {"commitment": "<sha256 hex>", "path"}; it refuses (2) when a key exists.
 - `check-key` prints {"key": "match"|"mismatch"|"absent"|"no-commitment",
@@ -911,7 +867,6 @@ GATE_RECORDS = (
 VERSION_RE = re.compile(r"\d+(?:\.\d+)+\S*")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 VERSION_TIMEOUT_SECONDS = 15
-OUTBOX_LOCK_WAIT_SECONDS = 2.0
 # Longer than verifying()'s momentary probe of the same lock.
 RUNNING_LOCK_WAIT_SECONDS = 2.0
 KEY_BYTES = 32
@@ -923,8 +878,6 @@ RESERVE_EXIT = {
     "contended": 4,
     "verification_pending": 5,
 }
-FLUSH_EXIT = {"flushed": 0, "unreachable": 3, "contended": 4, "error": 2}
-STORE_CHECK_NAME = "co-review trial store"
 
 _STORE_SPEC = importlib.util.spec_from_file_location(
     "co_review_trial_store",
@@ -979,6 +932,29 @@ assert _DRIVER_SPEC is not None and _DRIVER_SPEC.loader is not None
 driver = importlib.util.module_from_spec(_DRIVER_SPEC)
 sys.modules[_DRIVER_SPEC.name] = driver
 _DRIVER_SPEC.loader.exec_module(driver)
+
+_OPERATIONS_SPEC = importlib.util.spec_from_file_location(
+    "co_review_trial_operations",
+    Path(__file__).resolve().parent / "co-review-trial" / "operations.py",
+)
+assert _OPERATIONS_SPEC is not None and _OPERATIONS_SPEC.loader is not None
+operations = importlib.util.module_from_spec(_OPERATIONS_SPEC)
+sys.modules[_OPERATIONS_SPEC.name] = operations
+_OPERATIONS_SPEC.loader.exec_module(operations)
+
+
+class _CoreNames:
+    """This module's names for operations.py, each read when it is used, so
+    that one a test patches reaches it."""
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+operations.bind(_CoreNames())
 
 # Each enrolled reviewer's arm builders, {"diff": Builder, "repo": Builder}
 # (launcher.Builder), from co-review-trial/arms.py (#1766). `launch` refuses
@@ -2168,9 +2144,9 @@ def missing_and_reverify(
     checks = gate_checks(reviewer, proto, PLUGIN_ROOT, files)
     missing = missing_records(checks)
     if missing != ["cli_verification"]:
-        return missing, None, gate_cause(missing)
+        return missing, None, operations.gate_cause(missing)
     installed = reverifiable_version(reviewer, proto)
-    reverify, reason = maybe_reverify(reviewer, proto, installed)
+    reverify, reason = operations.maybe_reverify(reviewer, proto, installed)
     if reverify is not None:
         return missing, reverify, "verification_pending"
     family = None
@@ -2180,80 +2156,10 @@ def missing_and_reverify(
         # asked again only when a run could be due.
         family, failure = checks["resolved"]()
         failures.append(failure)
-    cause = verification_cause(
+    cause = operations.verification_cause(
         reviewer, proto, installed, family, [f for f in failures if f is not None]
     )
     return missing, None, cause
-
-
-def gate_cause(missing: List[str]) -> Optional[str]:
-    """The one name for why the gate is closed, by precedence; None when it is
-    open. A bad key also closes `store`, so it comes first of the two. The
-    others go by their own names, but `cli_verification`, whose cause is
-    verification_cause()'s and only matters once no other record is missing:
-    `gate` starts no run before that."""
-    if "consent" in missing:
-        return "consent_missing"
-    if "key_commitment" in missing:
-        return "key_mismatch"
-    own_name = ("store", "permissions", "frozen")
-    return next((name for name in own_name if name in missing), None)
-
-
-def verification_cause(
-    reviewer: str,
-    proto: Dict[str, Any],
-    installed: Optional[str],
-    family: Optional[str],
-    failures: List[str],
-) -> str:
-    """Why `cli_verification` alone keeps the gate closed when `gate` started
-    no run, the first that applies:
-
-    - `model_unavailable`: the resolver has no model this version can run
-      (`failures`, what it and maybe_reverify() gave as the reason);
-    - `cli_verification`: no run can start as things are;
-    - `verification_pending`: a run is in flight;
-    - `isolation_failed`: the record passed and is current, so agy's
-      exclusions or codex's hooks close the gate, or this key's last run
-      failed;
-    - by the `error` of this key's last run, `model_unavailable`, or
-      `cli_verification` when someone has to read it;
-    - `verification_pending`: anything else, which heals by itself.
-
-    "This key" is `installed` and, under a keyed protocol, `family`. The files
-    are read in reverify_due()'s order, the lock first, so that a malformed one
-    is an error only where it already was."""
-    if any(f.startswith(MODEL_UNAVAILABLE_TEXTS) for f in failures):
-        return "model_unavailable"
-    # A key or a binding is asked for again because a run in flight stops
-    # maybe_reverify() before it looks.
-    if (
-        installed is None
-        or failures
-        or key_problem(reviewer, proto, installed, family) is not None
-    ):
-        return "cli_verification"
-    try:
-        if verifying(reviewer):
-            return "verification_pending"
-    except OSError:  # reverify_due() starts no run on it either
-        return "cli_verification"
-    if record_passed(reviewer, proto, installed, family):
-        return "isolation_failed"
-    run = last_run(reviewer, proto, installed, family)
-    outcome, error = get(run, "outcome"), get(run, "error")
-    if outcome == "failed":
-        return "isolation_failed"
-    if outcome not in ("setup_error", "not_run"):
-        return "verification_pending"
-    if not isinstance(error, str):  # an attempt from before errors were kept
-        error = ""
-    if any(text in error for text in MODEL_UNAVAILABLE_TEXTS):
-        return "model_unavailable"
-    if outcome == "not_run" and (not error or error.startswith(quota_error(reviewer))):
-        return "verification_pending"
-    return "cli_verification"
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
@@ -2275,51 +2181,6 @@ def cmd_gate(args: argparse.Namespace) -> int:
         }
     )
     return 1 if missing else 0
-
-
-def detect_reviewer(reviewer: str, proto: Dict[str, Any]) -> Dict[str, Any]:
-    """`detect`'s line for one reviewer of the active version."""
-    checks = gate_checks(
-        reviewer, proto, PLUGIN_ROOT, protocol_files(active_protocol_path())
-    )
-    installed = reverify = reason = None
-    if checks["consent"]():
-        installed = reverifiable_version(reviewer, proto)
-    # The other local records, before maybe_reverify() asks a CLI and the store.
-    if (
-        installed is not None
-        and reverify_due(reviewer, proto, installed)
-        and all(checks[n]() for n in ("store_record", "permissions", "frozen"))
-    ):
-        reverify, reason = maybe_reverify(reviewer, proto, installed, checks["store"])
-    return {
-        "reviewer": reviewer,
-        "installed": installed,
-        "reverify": reverify,
-        "reason": reason,
-        "trial_version": proto["trial_version"],
-    }
-
-
-def cmd_detect(args: argparse.Namespace) -> int:
-    versions = list(registry()) if args.trial_version is None else [args.trial_version]
-    for version in versions:
-        activate(version)
-        proto = active_protocol()
-        for reviewer in proto["reviewers"]:
-            try:
-                line = detect_reviewer(reviewer, proto)
-            except TrialError as exc:  # its records; the others still count
-                line = {
-                    "reviewer": reviewer,
-                    "installed": None,
-                    "reverify": None,
-                    "reason": str(exc),
-                    "trial_version": version,
-                }
-            emit(line)
-    activate(None)
-    return 0
 
 
 def cmd_keygen(args: argparse.Namespace) -> int:
@@ -2370,34 +2231,6 @@ def cmd_check_key(args: argparse.Namespace) -> int:
 # --- the outbox ----------------------------------------------------------------
 
 
-def outbox_dir() -> Path:
-    return state_root() / "outbox"
-
-
-def outbox_files() -> List[Path]:
-    """Queued update files, oldest first; dotfiles and rejected/ are not queued."""
-    box = outbox_dir()
-    try:
-        names = sorted(
-            n for n in os.listdir(box) if n.endswith(".json") and not n.startswith(".")
-        )
-    except OSError:
-        return []
-    return [box / n for n in names if (box / n).is_file()]
-
-
-def outbox_depth() -> int:
-    return len(outbox_files())
-
-
-def rejected_depth() -> int:
-    try:
-        names = os.listdir(outbox_dir() / "rejected")
-    except OSError:
-        return 0
-    return sum(1 for n in names if n.endswith(".json"))
-
-
 def validate_update(
     pair_key: Any, child: Any, disposition: Any, data: Any
 ) -> Dict[str, str]:
@@ -2417,29 +2250,6 @@ def validate_update(
     return pk
 
 
-OUTBOX_NAME_RE = re.compile(r"^(\d{20})-")
-OUTBOX_NS_MAX = 10**20 - 1
-# The last timestamp this process put in an outbox name.
-_last_outbox_ns = 0
-
-
-def outbox_ns() -> int:
-    """The timestamp for the next outbox name: the wall clock, raised to one
-    past the last name this process used and one past the newest name still
-    queued, so a backward clock step never sorts a later update first. Only
-    queued names matter to queue order, so the floor needs no other record.
-    Two processes reading the floor at once can tie; that order does not
-    matter, because each pair's updates come from one process."""
-    global _last_outbox_ns
-    floor = _last_outbox_ns
-    for path in outbox_files():
-        found = OUTBOX_NAME_RE.match(path.name)
-        if found:
-            floor = max(floor, int(found.group(1)))
-    _last_outbox_ns = min(max(time.time_ns(), floor + 1), OUTBOX_NS_MAX)
-    return _last_outbox_ns
-
-
 def queue_child_update(
     pair_key: Dict[str, str],
     child: str,
@@ -2456,8 +2266,8 @@ def queue_child_update(
         "data": data or {},
         "queued_at": store.iso(store.utcnow()),
     }
-    box = outbox_dir()
-    name = f"{outbox_ns():020d}-{os.getpid()}-{secrets.token_hex(2)}.json"
+    box = operations.outbox_dir()
+    name = f"{operations.outbox_ns():020d}-{os.getpid()}-{secrets.token_hex(2)}.json"
     tmp = box / f".{name}.tmp"
     try:
         box.mkdir(parents=True, exist_ok=True)
@@ -2475,37 +2285,6 @@ def queue_child_update(
             pass
         raise TrialError(f"{box}: cannot queue: {exc}")
     return box / name
-
-
-def load_queued(path: Path) -> Optional[Dict[str, Any]]:
-    """The queued update, or None when the file is not a valid one."""
-    try:
-        rec = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(rec, dict):
-            return None
-        validate_update(
-            rec.get("pair_key"),
-            rec.get("child"),
-            rec.get("disposition"),
-            rec.get("data"),
-        )
-    except (OSError, ValueError, TrialError):
-        return None
-    return rec
-
-
-def dead_letter(path: Path) -> None:
-    dest = outbox_dir() / "rejected"
-    dest.mkdir(parents=True, exist_ok=True)
-    os.replace(path, dest / path.name)
-
-
-def lock_outbox() -> Optional[Any]:
-    """The held outbox lock, or None when another flush keeps it past a short
-    wait. flush reports an OSError here as `error`."""
-    root = state_root()
-    root.mkdir(parents=True, exist_ok=True)
-    return lock_within(root / "outbox.lock", OUTBOX_LOCK_WAIT_SECONDS)
 
 
 def lock_within(path: Path, seconds: float) -> Optional[Any]:
@@ -2526,53 +2305,6 @@ def lock_within(path: Path, seconds: float) -> Optional[Any]:
         except OSError:
             fh.close()
             raise
-
-
-def flush_outbox() -> Dict[str, Any]:
-    """Send the queue to the store in order. It stops at the first update the
-    store cannot take now, so a later one never overtakes it."""
-    result: Dict[str, Any] = {"flushed": 0, "rejected": 0, "remaining": outbox_depth()}
-    try:
-        lock = lock_outbox()
-        if lock is None:
-            return dict(result, outcome="contended")
-        with lock:
-            return _flush_locked(result)
-    except (TrialError, store.StoreError, OSError) as exc:
-        result["remaining"] = outbox_depth()
-        return dict(result, outcome="error", reason=str(exc))
-
-
-def _flush_locked(result: Dict[str, Any]) -> Dict[str, Any]:
-    proto = active_protocol()
-    remote = get(proto, "reservation_store", "remote")
-    if not isinstance(remote, str) or not remote:
-        raise TrialError("the protocol has no reservation_store.remote")
-    gs = store.GitStore(state_root(), remote)
-    for path in outbox_files():
-        rec = load_queued(path)
-        if rec is None:
-            dead_letter(path)
-            result["rejected"] += 1
-            continue
-        out = gs.update_child(
-            rec["pair_key"], rec["child"], rec["disposition"], rec.get("data") or None
-        )
-        outcome = out.get("outcome")
-        if outcome in ("updated", "noop"):
-            path.unlink(missing_ok=True)
-            result["flushed"] += 1
-        elif outcome == "rejected":
-            dead_letter(path)
-            result["rejected"] += 1
-        else:
-            result["remaining"] = outbox_depth()
-            if outcome not in ("unreachable", "contended"):
-                outcome = "error"
-            extra = {"reason": out["reason"]} if out.get("reason") else {}
-            return dict(result, outcome=outcome, **extra)
-    result["remaining"] = outbox_depth()
-    return dict(result, outcome="flushed")
 
 
 def detach(on_fail: Optional[Callable[[BaseException], None]] = None) -> str:
@@ -2607,172 +2339,6 @@ def detach(on_fail: Optional[Callable[[BaseException], None]] = None) -> str:
                 on_fail(exc)
         finally:
             os._exit(0)
-
-
-def write_receipt(log: Path, result: Dict[str, Any]) -> None:
-    log.parent.mkdir(parents=True, exist_ok=True)
-    tmp = log.with_name(f".{log.name}.{os.getpid()}")
-    tmp.write_text(json.dumps(result, separators=(",", ":")) + "\n", encoding="utf-8")
-    os.replace(tmp, log)
-
-
-def write_receipt_safely(log: Path, result: Dict[str, Any]) -> None:
-    """write_receipt that never raises: when `result` cannot be written, an
-    error receipt naming why is tried instead, and then nothing."""
-    try:
-        write_receipt(log, result)
-    except Exception as exc:
-        try:
-            write_receipt(log, {"outcome": "error", "reason": f"receipt: {exc}"})
-        except Exception:
-            pass
-
-
-def error_receipt(why: str, exc: BaseException) -> Dict[str, Any]:
-    return {"outcome": "error", "reason": f"{why}: {type(exc).__name__}: {exc}"}
-
-
-def cmd_flush(args: argparse.Namespace) -> int:
-    log = state_root() / "last-flush.log"
-    if not args.detach:
-        result = flush_outbox()
-        emit(result)
-        return FLUSH_EXIT.get(result["outcome"], 2)
-
-    def detach_failed(exc: BaseException) -> None:
-        write_receipt_safely(log, error_receipt("detach failed", exc))
-
-    role = detach(on_fail=detach_failed)
-    if role == "parent":
-        emit({"detached": True, "log": str(log)})
-        return 0
-    if role == "detached":
-        try:
-            try:
-                result = flush_outbox()
-            except BaseException as exc:
-                result = error_receipt("flush failed", exc)
-            write_receipt_safely(log, result)
-        finally:
-            os._exit(0)
-    # "inline": no fork, so the flush runs here and is reported as a plain
-    # flush, its receipt written as well.
-    result = flush_outbox()
-    write_receipt_safely(log, result)
-    emit(result)
-    return FLUSH_EXIT.get(result["outcome"], 2)
-
-
-# --- store-check -----------------------------------------------------------------
-
-
-def write_store_record(proto: Dict[str, Any], remote: str, reachable: bool) -> None:
-    root = state_root()
-    root.mkdir(parents=True, exist_ok=True)
-    record = {
-        "trial_version": proto["trial_version"],
-        "remote": remote,
-        "reachable": reachable,
-        "checked_at": store.iso(store.utcnow()),
-    }
-    tmp = root / f".store.json.{os.getpid()}"
-    tmp.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, root / "store.json")
-
-
-def store_check_line(name: str = STORE_CHECK_NAME) -> str:
-    """The active version's /doctor line, under `name`."""
-    proto = active_protocol()
-    remote = get(proto, "reservation_store", "remote")
-    if not isinstance(remote, str) or not remote:
-        queued, rejected = outbox_depth(), rejected_depth()
-        if queued or rejected:
-            # Updates queued for a store that is now switched off are never
-            # sent; that is worth a look, not a quiet PASS.
-            return (
-                f"WARN  {name} — off (reservation_store.remote unset),"
-                f" but the outbox holds {queued} queued, {rejected} rejected"
-            )
-        return f"PASS  {name} — off (reservation_store.remote unset)"
-    problems = []
-    reachable = False
-    if is_ledger_remote(remote):
-        problems.append(
-            "reservation_store.remote is the co-review ledger remote; it must be distinct"
-        )
-    else:
-        gs = store.GitStore(state_root(), remote)
-        gs.ensure_clone()
-        reachable = gs.ls_remote()
-        if not reachable:
-            problems.append(
-                "remote unreachable (check network and access to reservation_store.remote)"
-            )
-        elif not gs.origin_ok():
-            # gate checks this too, so a PASS here must mean the record holds.
-            problems.append(
-                "T/store-clone fetches or pushes elsewhere (remote.origin.pushurl"
-                " differs, or a url.<base>.insteadOf or pushInsteadOf rewrite"
-                " applies); fix that config, or remove T/store-clone and re-run"
-                " store-check"
-            )
-    write_store_record(proto, remote, reachable)
-    key = key_status(proto)
-    if key != "match":
-        # keygen refuses while a key exists, so only absent/no-commitment get it.
-        hint = {
-            "absent": "copy the key matching launch_slots.key_commitment to"
-            " T/hmac.key (0600), or run keygen and update the commitment",
-            "mismatch": "replace T/hmac.key with the key matching"
-            " launch_slots.key_commitment",
-            "no-commitment": "run keygen and set launch_slots.key_commitment",
-        }.get(key, "run co-review-trial.py check-key")
-        problems.append(f"launch-slot key: {key} ({hint})")
-    queued, rejected = outbox_depth(), rejected_depth()
-    outbox = f"outbox {queued} queued"
-    if rejected:
-        outbox += f", {rejected} rejected"
-    if queued and reachable:
-        problems.append(f"{outbox} (run co-review-trial.py flush)")
-    elif problems or rejected:
-        problems.append(outbox)
-    if problems:
-        return f"WARN  {name} — " + "; ".join(problems)
-    return f"PASS  {name} — remote reachable, key matches, {outbox}"
-
-
-def cmd_store_check(args: argparse.Namespace) -> int:
-    # The one subcommand that prints /doctor lines, not JSON, and never exits
-    # 2: every failure is a WARN naming its reason. One line per registered
-    # version, or for --trial-version alone; the default's line is unnamed,
-    # so with one protocol registered the output is the one line it was.
-    try:
-        protocols = registry()
-        default = next(iter(protocols))
-        versions = list(protocols)
-        if args.trial_version is not None:
-            activate(args.trial_version)
-            versions = [args.trial_version]
-    except (TrialError, OSError) as exc:
-        print(f"WARN  {STORE_CHECK_NAME} — {exc}")
-        return 1
-    lines = []
-    for version in versions:
-        name = (
-            STORE_CHECK_NAME
-            if version == default
-            else f"{STORE_CHECK_NAME} ({version})"
-        )
-        try:
-            activate(version)
-            line = store_check_line(name)
-        except (TrialError, store.StoreError, OSError) as exc:
-            line = f"WARN  {name} — {exc}"
-        lines.append(line)
-    activate(None)
-    for line in lines:
-        print(line)
-    return 0 if all(line.startswith("PASS") for line in lines) else 1
 
 
 def is_ledger_remote(remote: str) -> bool:
@@ -2849,11 +2415,11 @@ def cmd_reserve(args: argparse.Namespace) -> int:
         return RESERVE_EXIT[outcome]
     target = get(proto, "allocation", "target_pairs", reviewer)
     deadline = get(proto, "deadlines", "shared_deadline_seconds")
-    if outbox_depth():
+    if operations.outbox_depth():
         # Catch up on queued updates first. A flush problem must never change
         # this reserve's outcome, so nothing from it is read or raised.
         try:
-            flush_outbox()
+            operations.flush_outbox()
         except Exception:
             pass
     try:
@@ -2960,15 +2526,6 @@ def make_run_dir(path: Path) -> Path:
     except OSError as exc:
         raise TrialError(f"{path}: unusable run dir: {exc}")
     return path
-
-
-# maybe_reverify()'s two backoffs, by what the last run showed.
-REVERIFY_RETRY_SECONDS = 24 * 3600
-REVERIFY_NOT_RUN_SECONDS = 15 * 60
-# How an attempt's `error` says the model is unavailable: driver.py's
-# resolve_failure() and arms.py's codex catalog check, then arms.py's agy
-# roster check. A builder's text sits inside not_run_error()'s sentence.
-MODEL_UNAVAILABLE_TEXTS = ("model_unavailable: ", "agy model unavailable: ")
 
 
 def quota_error(reviewer: str, detail: str = "") -> str:
@@ -3135,131 +2692,16 @@ def other_families(
     }
 
 
-def record_passed(
-    reviewer: str, proto: Dict[str, Any], installed: str, family: Optional[str]
-) -> Optional[bool]:
-    """Whether a passing, current record exists for this key: `installed`, and
-    under a keyed protocol `family` and the isolation binding now, in both
-    records (keyed_record_holds()). When it does and the gate is still closed,
-    agy's exclusions or codex's hook blockers close it, which are not asked
-    here. None when the binding cannot be computed; TrialError when the key is
-    no safe path."""
-    record = current_record(record_file(reviewer, proto, installed, family), proto)
-    if not keyed_verification(proto, reviewer):
-        return get(record, "cli_version") == installed and get(record, "passed") is True
-    try:
-        binding = isolation_binding_sha256(proto, reviewer)
-    except TrialError:
-        return None
-    structural = keyed_structural_record(reviewer, proto, installed)
-    return keyed_record_holds(
-        structural, reviewer, installed, binding
-    ) and keyed_record_holds(record, reviewer, installed, binding, family)
-
-
-def last_run(
-    reviewer: str, proto: Dict[str, Any], installed: str, family: Optional[str]
-) -> Optional[Dict[str, Any]]:
-    """The last run for this key, `installed` and under a keyed protocol
-    `family`: the attempt's own when it was this key's, else `family`'s entry
-    in `families`. None when there is none."""
-    attempt = current_record(attempt_file(reviewer), proto)
-    runs = [attempt]
-    if keyed_verification(proto, reviewer):
-        if get(attempt, "model_family") != family:
-            runs = []
-        if family is not None:
-            runs.append(get(attempt, "families", family))
-    return next((r for r in runs if get(r, "cli_version") == installed), None)
-
-
-def key_problem(
-    reviewer: str, proto: Dict[str, Any], installed: str, family: Optional[str]
-) -> Optional[str]:
-    """Why no verification can be recorded under this key, else None: it is no
-    safe path, or a keyed protocol's isolation binding cannot be computed."""
-    try:
-        record_file(reviewer, proto, installed, family)
-        if keyed_verification(proto, reviewer):
-            isolation_binding_sha256(proto, reviewer)
-    except TrialError as exc:
-        return str(exc)
-    return None
-
-
-def reverify_due(
+def claim_and_spawn(
     reviewer: str,
     proto: Dict[str, Any],
     installed: str,
-    family: Optional[str] = None,
+    family: Optional[str],
+    still_due: Callable[[], bool],
 ) -> bool:
-    """Whether the records allow a run for `installed` now (maybe_reverify()'s
-    backoff). False when its passing record already names that version: the
-    gate is then closed for another reason, which re-verifying would not
-    fix. Reads files only.
-
-    record_passed() says what that takes under a keyed protocol. agy's
-    exclusions and codex's hook blockers are such other reasons. So is a
-    binding that cannot be computed, which gives False. A backoff counts only
-    when it is `family`'s (last_run()). Without a family, before the model is
-    resolved, only a run in flight says no. TrialError when the key is no safe path."""
-    # The lock first: a verifier writes its record and outcome before it lets
-    # go, so once the lock is free both reads below see them.
-    try:
-        if verifying(reviewer):
-            return False
-    except OSError:
-        return False
-    keyed = keyed_verification(proto, reviewer)
-    if keyed and family is None:
-        return True
-
-    passed = record_passed(reviewer, proto, installed, family)
-    if passed is None or passed:
-        return False
-    run = last_run(reviewer, proto, installed, family)
-    if run is None:
-        return True
-    outcome = get(run, "outcome")
-    if outcome == "passed" and not keyed:
-        return True  # its record is gone
-    since = get(run, "started_at" if outcome is None else "finished_at")
-    wait = REVERIFY_RETRY_SECONDS if outcome == "failed" else REVERIFY_NOT_RUN_SECONDS
-    return not isinstance(since, (int, float)) or time.time() - since >= wait
-
-
-def maybe_reverify(
-    reviewer: str,
-    proto: Dict[str, Any],
-    installed: Optional[str],
-    store_holds: Optional[Callable[[], bool]] = None,
-) -> Tuple[Optional[str], Optional[str]]:
-    """Start co-review-trial-verify.py, detached, for the installed version
-    (reverifiable_version()) when this host has no passing record for it: the
-    step that lets a CLI update re-open the gate. The caller has checked
-    every other gate record but the one `store_holds` checks, which runs last
-    because it goes to the network. Returns the version a run was started
-    for, else None, and `detect`'s reason when the reviewer's model is why
-    not: a verification of a model the protocol cannot run could only end
-    `not_run`. So could one whose key or isolation binding cannot be computed.
-
-    Under a keyed protocol "for it" means for the installed version, the
-    family co-review resolves now and the isolation binding now
-    (reverify_due()), so the model is resolved before the records are read.
-    Each family has its own backoff, whatever other families run in between
-    (other_families()).
-
-    Backoff, from the attempt record of a run for the installed version:
-    - a run in flight, of any version: nothing starts;
-    - it `failed`: nothing until REVERIFY_RETRY_SECONDS after it finished;
-    - it ended `not_run` or `setup_error`: REVERIFY_NOT_RUN_SECONDS after it
-      finished, so a CLI out of quota is not re-run on every review;
-    - it `passed` but its record is not current: at once, or under a keyed
-      protocol REVERIFY_NOT_RUN_SECONDS after it finished, so two plugin
-      versions with different isolation bindings, each reading the other's
-      record as stale, do not start a run on every review;
-    - it has no outcome: REVERIFY_NOT_RUN_SECONDS after it started. It
-      crashed, or it was started a moment ago and does not hold its lock yet.
+    """maybe_reverify()'s second half: claim a run of co-review-trial-verify.py
+    for this key and start it. Returns whether it started. `still_due` asks
+    maybe_reverify()'s backoff again, once the lock is held.
 
     The claim is made under T/verification/reverify.lock, so two reviews at
     once start one run.
@@ -3268,24 +2710,7 @@ def maybe_reverify(
     (carried_managed_hooks()): without it, a host whose system layer forces
     hooks on refuses every automatic run. The attempt keeps a copy, since a
     failed run removes the record it came from."""
-    if installed is None or not reverify_due(reviewer, proto, installed):
-        return None, None
-    try:
-        model = driver.trial_model(reviewer, proto)
-    except (driver.ModelUnavailable, driver.ResolveRefused) as exc:
-        return None, driver.resolve_failure(exc)
-    family = None
-    if keyed_verification(proto, reviewer):
-        family = model["model_family"]
-    problem = key_problem(reviewer, proto, installed, family)
-    if problem is not None:  # the verifier would refuse it too
-        return None, problem
     record_path = record_file(reviewer, proto, installed, family)
-    # The first call knew no family, so a keyed protocol's records are unread.
-    if family is not None and not reverify_due(reviewer, proto, installed, family):
-        return None, None
-    if store_holds is not None and not store_holds():
-        return None, None
     attempt_path = attempt_file(reviewer)
     vdir = attempt_path.parent
     try:
@@ -3293,8 +2718,8 @@ def maybe_reverify(
         with open(vdir / "reverify.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             # Again under the lock: another review may have claimed it since.
-            if not reverify_due(reviewer, proto, installed, family):
-                return None, None
+            if not still_due():
+                return False
             structural = None
             if family is not None:
                 structural = keyed_structural_record(reviewer, proto, installed)
@@ -3322,8 +2747,8 @@ def maybe_reverify(
             drop_claim(attempt_path, claim)
             raise
     except OSError:
-        return None, None
-    return installed, None
+        return False
+    return True
 
 
 def drop_claim(attempt_path: Path, claim: Dict[str, Any]) -> None:
@@ -3419,25 +2844,7 @@ def abandon_pair(pair_key: Dict[str, Any], stage: str, reason: str) -> None:
     data.update({k: 0 for k in launcher.USAGE_COUNTS})
     for child in store.CHILDREN:
         queue_child_update(pair_key, child, "abandoned", data)
-    spawn_detached_flush()
-
-
-def spawn_detached_flush() -> None:
-    """Start `flush --detach`; it returns at once and the flush runs on."""
-    subprocess.run(
-        [
-            sys.executable,
-            str(Path(__file__).resolve()),
-            "flush",
-            "--detach",
-            *version_args(),
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=30,
-        check=False,
-    )
+    operations.spawn_detached_flush()
 
 
 def complete_builders(reviewer: str) -> Dict[str, Any]:
@@ -3554,7 +2961,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             run_dir,
             builders,
             queue_child_update,
-            spawn_detached_flush,
+            operations.spawn_detached_flush,
             workspaces,
             exporter=exporter,
             review_input=review_input,
@@ -4096,7 +3503,7 @@ def build_parser() -> Parser:
         ),
     )
     add_trial_version(p)
-    p.set_defaults(func=cmd_detect)
+    p.set_defaults(func=operations.cmd_detect)
 
     p = sub.add_parser("reserve", help="reserve a pair in the reservation store")
     p.add_argument("--reviewer", required=True)
@@ -4111,13 +3518,13 @@ def build_parser() -> Parser:
     p = sub.add_parser("flush", help="send queued child updates to the store")
     p.add_argument("--detach", action="store_true")
     add_trial_version(p)
-    p.set_defaults(func=cmd_flush)
+    p.set_defaults(func=operations.cmd_flush)
 
     p = sub.add_parser(
         "store-check", help="check the store; a /doctor line per version"
     )
     add_trial_version(p)
-    p.set_defaults(func=cmd_store_check)
+    p.set_defaults(func=operations.cmd_store_check)
 
     p = sub.add_parser("launch", help="run both children of a reserved pair")
     p.add_argument("--pair", required=True, type=Path, help="reserve's output")
@@ -4244,7 +3651,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         args = build_parser().parse_args(argv)
         version = getattr(args, "trial_version", None)
         # store-check activates each version itself: it must never exit 2.
-        if version is not None and args.func is not cmd_store_check:
+        if version is not None and args.func is not operations.cmd_store_check:
             activate(version)
         return int(args.func(args))
     except TrialError as exc:

@@ -291,10 +291,10 @@ class Audit(Case):
         out = self.gs.reserve(pk, 10, "ab" * 32, 900, b"key")
         self.assertEqual(out["outcome"], "reserved", out)
         self.pair("agy")
-        with mock.patch.object(trial, "spawn_detached_flush") as flush:
+        with mock.patch.object(trial.operations, "spawn_detached_flush") as flush:
             trial.abandon_pair(pk, "launch", "launch error: refused")
         flush.assert_called_once_with()
-        self.assertEqual(trial.flush_outbox()["flushed"], 2)
+        self.assertEqual(trial.operations.flush_outbox()["flushed"], 2)
         code, out = self.cli("audit")
         self.assertEqual(code, 0, out)
         self.assertTrue(out["clean"])
