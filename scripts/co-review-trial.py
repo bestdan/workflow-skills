@@ -829,10 +829,11 @@ distort the historical reviewer scores.
   "families" when other families ran on that CLI version: {<model_family>:
   {"cli_version", "started_at", "outcome"?, "finished_at"?}}, each one's last
   run (other_families()). The attempt's own family is never in it.
-  maybe_reverify() (from `gate` or `detect`) writes it without `outcome` and
-  `finished_at` when it starts a run, and so does co-review-trial-verify.py
-  before its live runs (record_start()); as it ends that script writes it
-  whole (record_outcome()), also when the owner ran it by hand.
+  maybe_reverify() (from `gate`, `detect` or `reserve`) writes it without
+  `outcome` and `finished_at` when it starts a run, and so does
+  co-review-trial-verify.py before its live runs (record_start()); as it ends
+  that script writes it whole (record_outcome()), also when the owner ran it
+  by hand.
   When that run could not be spawned, what is left is the allow-list and
   "families", or no file when there is neither (drop_claim()).
   `failed` is its exit 1, a check that executed and failed; `not_run` and
