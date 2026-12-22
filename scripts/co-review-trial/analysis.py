@@ -6,7 +6,9 @@ standard library is its only dependency. Callers build `Pair` records (from
 the trial ledger and the reservation store) and pass them in; every number a
 function returns is a function of those records and its arguments alone. The
 design is dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md, sections
-"Outcomes", "Analysis and safety look" and "Decision and freeze".
+"Outcomes", "Analysis and safety look" and "Decision and freeze"; the primary
+is the one in dev_docs/designs/2026-12-18-trial-reviewer-model-rule.md,
+"Analysis".
 
 scripts/co-review-stats.py loads this file by path (its directory has a
 hyphen) as `trial_analysis`.
@@ -35,6 +37,37 @@ grades: it contributes zero findings and one failure. A failed child that has
 grades anyway counts those grades as given (the design counts every graded
 finding whose source label appears in the child's grading packet) and still
 counts one failure.
+
+## The stratified primary
+
+The primary is the wrong share (wrong / grades), repo minus diff, stratified
+by the reviewer model and effort a pair ran at. Pooling a whole cohort would
+let the model mix move the figure even when the effect within every model is
+zero. `stratified_primary` computes it from the pairs and a map from pair_id
+to (model_family, effort), None or absent for a pair where that is unknown:
+
+  strata      one per (model_family, effort), and one for unknown. Exactly one
+              stratum is used as it is, whatever its size. Otherwise every
+              stratum under STRATUM_MIN_PAIRS pairs, unknown included, is
+              merged into one residual stratum.
+  estimate    within a stratum each arm is pooled (total wrong over total
+              grades); the strata's differences are averaged, weighted by
+              their pair counts.
+  left out    a stratum with no grades in an arm, and a residual still under
+              STRATUM_MIN_PAIRS. With no stratum left, there is no estimate.
+  interval    pairs are resampled within each kept stratum. A draw in which a
+              stratum has no grades in an arm drops it and renormalises the
+              weights; a draw that drops them all is undefined, and any
+              undefined draw makes the interval undefined.
+
+With one stratum this is the pooled difference and the plain pair bootstrap,
+exactly. The residual pools its models, so its own difference still carries
+their mix; findings, not pairs, weight it, so that bias has no bound, and the
+result gives the residual's share of pairs and its counts per model instead.
+
+`Contrasts.primary` and `BootstrapIntervals.primary` stay the pooled figure.
+`decide` reads the stratified one. Yield and failure rate are per assignment
+and are not stratified: they keep the draws of `bootstrap_indices`.
 
 ## Exactness
 
@@ -89,6 +122,12 @@ BOOTSTRAP_SEED = 20261206
 LOWER_QUANTILE = Fraction(1, 40)  # 0.025
 UPPER_QUANTILE = Fraction(39, 40)  # 0.975
 
+# Stratified primary: in a cohort with several strata, one with fewer pairs is
+# merged into the residual, and a residual with fewer is left out.
+STRATUM_MIN_PAIRS = 15
+UNKNOWN_STRATUM = "unknown"
+RESIDUAL_STRATUM = "residual"
+
 # Newcombe's paired score interval: the two-sided 95% normal quantile.
 Z_975 = statistics.NormalDist().inv_cdf(0.975)
 
@@ -111,6 +150,7 @@ YIELD_HARM_UPPER_BELOW = Fraction(0)
 
 Estimate = Union[Fraction, float]
 Statistic = Callable[[Sequence["Pair"]], Optional[Estimate]]
+Stratum = Tuple[str, str]  # model_family, effort
 
 
 # --------------------------------------------------------------------------
@@ -326,7 +366,10 @@ def arm_metrics(pairs: Sequence[Pair], arm: str) -> ArmMetrics:
 
 @dataclass(frozen=True)
 class Contrasts:
-    """repo − diff for each metric; None when either side is undefined."""
+    """repo − diff for each metric; None when either side is undefined.
+
+    `primary` is the wrong share pooled over the pairs given, not the
+    stratified primary `decide` reads (`stratified_primary`)."""
 
     primary: Optional[Fraction]
     useful_yield: Optional[Fraction]
@@ -361,7 +404,9 @@ def contrasts(pairs: Sequence[Pair]) -> Contrasts:
 
 
 def primary_difference(pairs: Sequence[Pair]) -> Optional[Fraction]:
-    """repo − diff of the pooled wrong share; None when either arm has no grades."""
+    """repo − diff of the pooled wrong share; None when either arm has no grades.
+
+    The stratified primary is `stratified_primary`."""
     return contrasts(pairs).primary
 
 
@@ -389,7 +434,8 @@ def bootstrap_indices(
     tuple(rng.randrange(n_pairs) for each of n_pairs positions), sampling
     pairs with replacement. The result depends only on (n_pairs, draws,
     seed), so every contrast computed from the same indices uses the same
-    resamples. Raises ValueError for n_pairs < 1 or draws < 1: with no pairs
+    resamples. The stratified primary does not use these: it has its own,
+    `stratified_indices`, which equal them when there is one stratum. Raises ValueError for n_pairs < 1 or draws < 1: with no pairs
     there is nothing to resample, and the interval is undefined instead.
     """
     if n_pairs < 1:
@@ -467,7 +513,9 @@ def percentile_interval(
 
 @dataclass(frozen=True)
 class BootstrapIntervals:
-    """Percentile 95% intervals of repo − diff from one set of pair draws."""
+    """Percentile 95% intervals of repo − diff from one set of pair draws.
+
+    `primary` is the pooled wrong share's, not the stratified primary's."""
 
     primary: Interval
     useful_yield: Interval
@@ -481,7 +529,8 @@ def bootstrap_intervals(
     draws: int = BOOTSTRAP_DRAWS,
     seed: int = BOOTSTRAP_SEED,
 ) -> BootstrapIntervals:
-    """Pair-bootstrap intervals for the primary, yield and failure contrasts.
+    """Pair-bootstrap intervals for the pooled wrong-share, yield and failure
+    contrasts.
 
     Pass one reviewer's pairs. All three contrasts are computed from the same
     `bootstrap_indices(len(pairs), draws, seed)` resamples, by `contrasts`,
@@ -502,6 +551,198 @@ def bootstrap_intervals(
         failure_rate=percentile_interval([c.failure_rate for c in results]),
         draws=draws,
         seed=seed,
+    )
+
+
+# --------------------------------------------------------------------------
+# Stratified primary
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class StratumCounts:
+    """Pairs, and each arm's grades and wrong grades, in one stratum.
+
+    label   "<model_family> / <effort>", UNKNOWN_STRATUM or RESIDUAL_STRATUM.
+    """
+
+    label: str
+    pairs: int
+    diff_grades: int
+    diff_wrong: int
+    repo_grades: int
+    repo_wrong: int
+
+    @property
+    def difference(self) -> Optional[Fraction]:
+        """repo − diff of the wrong share; None when an arm has no grades."""
+        return _diff(
+            _ratio(self.repo_wrong, self.repo_grades),
+            _ratio(self.diff_wrong, self.diff_grades),
+        )
+
+
+@dataclass(frozen=True)
+class StratifiedPrimary:
+    """The stratified primary (module docstring, "The stratified primary").
+
+    point            the estimate, repo − diff; None when no stratum is kept.
+    interval         its percentile 95% interval.
+    pairs            pairs given.
+    kept, left_out   the strata in and out of the estimate and the draws,
+                     after merging, in order; the residual is last.
+    residual         the residual stratum, in one of those two; None when
+                     nothing was merged.
+    residual_models  the residual's strata before merging, in order.
+    dropped_draws    draws that dropped a kept stratum, undefined ones
+                     included; every draw when no stratum is kept.
+    """
+
+    point: Optional[Fraction]
+    interval: Interval
+    pairs: int
+    kept: Tuple[StratumCounts, ...]
+    left_out: Tuple[StratumCounts, ...]
+    residual: Optional[StratumCounts]
+    residual_models: Tuple[StratumCounts, ...]
+    dropped_draws: int
+
+    @property
+    def residual_share(self) -> Fraction:
+        """The residual's share of the pairs; 0 when there is no residual."""
+        return (
+            Fraction(self.residual.pairs, self.pairs) if self.residual else Fraction(0)
+        )
+
+
+def _stratum_label(key: Optional[Stratum]) -> str:
+    return UNKNOWN_STRATUM if key is None else " / ".join(key)
+
+
+def _stratum_counts(label: str, pairs: Sequence[Pair]) -> StratumCounts:
+    return StratumCounts(
+        label=label,
+        pairs=len(pairs),
+        diff_grades=sum(len(p.diff.grades) for p in pairs),
+        diff_wrong=sum(p.diff.wrong for p in pairs),
+        repo_grades=sum(len(p.repo.grades) for p in pairs),
+        repo_wrong=sum(p.repo.wrong for p in pairs),
+    )
+
+
+def stratified_indices(
+    sizes: Sequence[int], draws: int = BOOTSTRAP_DRAWS, seed: int = BOOTSTRAP_SEED
+) -> List[Tuple[Tuple[int, ...], ...]]:
+    """The resampled indices within strata of `sizes` pairs: per draw, one
+    tuple of `n` indices below `n` for each size `n`, in order.
+
+    One `random.Random(seed)` generates every draw in order and, within a
+    draw, every stratum in order, so strata of one size get different
+    resamples. For one size `n` the draws are those of `bootstrap_indices(n,
+    draws, seed)`. Raises ValueError for no sizes, a size < 1 or draws < 1.
+    """
+    if not sizes or min(sizes) < 1:
+        raise ValueError("no pairs to resample")
+    if draws < 1:
+        raise ValueError("draws must be at least 1")
+    rng = random.Random(seed)
+    return [
+        tuple(tuple(rng.randrange(n) for _ in range(n)) for n in sizes)
+        for _ in range(draws)
+    ]
+
+
+def _weighted_difference(
+    terms: Sequence[Tuple[int, Optional[Fraction]]],
+) -> Optional[Fraction]:
+    """The mean of the (weight, difference) terms that have a difference,
+    weighted over those alone; None when none has."""
+    known = [(n, d) for n, d in terms if d is not None]
+    if not known:
+        return None
+    total = sum((n * d for n, d in known), Fraction(0))
+    return total / sum(n for n, _ in known)
+
+
+def stratified_primary(
+    pairs: Sequence[Pair],
+    strata: Mapping[str, Optional[Stratum]],
+    draws: int = BOOTSTRAP_DRAWS,
+    seed: int = BOOTSTRAP_SEED,
+) -> StratifiedPrimary:
+    """The primary, stratified by reviewer model and effort, with its interval
+    (module docstring, "The stratified primary").
+
+    `strata` maps a pair_id to its (model_family, effort); None or a missing
+    pair_id is unknown. The strata are formed from `pairs` alone, so a subset
+    of a cohort gets its own. Pairs keep their order within a stratum, which
+    is what makes a one-stratum result equal `contrasts` and
+    `bootstrap_intervals`. No pairs gives UNDEFINED_NO_PAIRS; pairs but no
+    stratum kept gives an interval with every draw undefined, without
+    resampling.
+    """
+    if not pairs:
+        return StratifiedPrimary(None, UNDEFINED_NO_PAIRS, 0, (), (), None, (), 0)
+    if draws < 1:
+        raise ValueError("draws must be at least 1")
+    groups: Dict[Optional[Stratum], List[Pair]] = {}
+    for pair in pairs:
+        groups.setdefault(strata.get(pair.pair_id), []).append(pair)
+    keys: List[Optional[Stratum]] = list(sorted(k for k in groups if k is not None))
+    if None in groups:
+        keys.append(None)
+
+    # Per stratum in order, its counts and its pairs.
+    formed = [(_stratum_counts(_stratum_label(k), groups[k]), groups[k]) for k in keys]
+    small: List[Optional[Stratum]] = []
+    if len(keys) > 1:
+        small = [k for k in keys if len(groups[k]) < STRATUM_MIN_PAIRS]
+    residual_models = tuple(c for (c, _), k in zip(formed, keys) if k in small)
+    residual: Optional[StratumCounts] = None
+    if small:
+        merged = [p for p in pairs if strata.get(p.pair_id) in small]
+        residual = _stratum_counts(RESIDUAL_STRATUM, merged)
+        formed = [f for f, k in zip(formed, keys) if k not in small]
+        formed.append((residual, merged))
+
+    kept: List[Tuple[StratumCounts, List[Pair]]] = []
+    left_out: List[StratumCounts] = []
+    for counts, members in formed:
+        undersized = counts is residual and counts.pairs < STRATUM_MIN_PAIRS
+        if undersized or counts.difference is None:
+            left_out.append(counts)
+        else:
+            kept.append((counts, members))
+
+    if kept:
+        # Per stratum, each pair's four counts, so the inner loop sums integers.
+        rows = [
+            [(len(p.diff.grades), p.diff.wrong, len(p.repo.grades), p.repo.wrong)
+             for p in members]
+            for _, members in kept
+        ]  # fmt: skip
+        values: List[Optional[Fraction]] = []
+        dropped = 0
+        for draw in stratified_indices([len(r) for r in rows], draws, seed):
+            terms = []
+            for stratum, picks in zip(rows, draw):
+                dg, dw, rg, rw = map(sum, zip(*(stratum[i] for i in picks)))
+                terms.append((len(stratum), _diff(_ratio(rw, rg), _ratio(dw, dg))))
+            dropped += any(d is None for _, d in terms)
+            values.append(_weighted_difference(terms))
+        interval = percentile_interval(values)
+    else:
+        interval = Interval(None, None, draws, draws)
+        dropped = draws
+    return StratifiedPrimary(
+        point=_weighted_difference([(c.pairs, c.difference) for c, _ in kept]),
+        interval=interval,
+        pairs=len(pairs),
+        kept=tuple(c for c, _ in kept),
+        left_out=tuple(left_out),
+        residual=residual,
+        residual_models=residual_models,
+        dropped_draws=dropped,
     )
 
 
@@ -701,10 +942,11 @@ def decide(
 ) -> Decision:
     """Apply the trial's decision rule to one reviewer.
 
-    Inputs: the primary (wrong share, repo − diff) 95% interval, the useful
-    yield (repo − diff) 95% interval, the OBSERVED failure-rate increase
-    repo − diff (a point estimate, not an interval), and whether any data is
-    missing (a non-terminal child, or loss the caller detected).
+    Inputs: the stratified primary's (wrong share, repo − diff) 95% interval
+    (`StratifiedPrimary.interval`), the useful yield (repo − diff) 95%
+    interval, the OBSERVED failure-rate increase repo − diff (a point
+    estimate, not an interval), and whether any data is missing (a
+    non-terminal child, or loss the caller detected).
 
     undefined  missing_data, either interval undefined, or failure_increase
                None. Adoption is withheld.
@@ -779,6 +1021,8 @@ def decide(
 class ReviewerReport:
     """Everything the primary analysis reports for one reviewer.
 
+    point and bootstrap hold the unstratified contrasts, whose `primary` is
+    the pooled wrong share; stratified is the primary the decision reads.
     nonterminal is the count of non-terminal children over both arms; any
     makes the decision "undefined".
     """
@@ -793,6 +1037,7 @@ class ReviewerReport:
     failure_interval: Optional[Tuple[float, float]]
     nonterminal: int
     decision: Decision
+    stratified: StratifiedPrimary
 
 
 def reviewer_report(
@@ -800,10 +1045,13 @@ def reviewer_report(
     pairs: Sequence[Pair],
     draws: int = BOOTSTRAP_DRAWS,
     seed: int = BOOTSTRAP_SEED,
+    strata: Optional[Mapping[str, Optional[Stratum]]] = None,
 ) -> ReviewerReport:
-    """Run the metrics, the pair bootstrap and Newcombe's interval for one
-    reviewer, and feed them to `decide`.
+    """Run the metrics, the pair bootstrap, the stratified primary and
+    Newcombe's interval for one reviewer, and feed them to `decide`.
 
+    `strata` is `stratified_primary`'s map; None makes every pair unknown,
+    which is one stratum.
     Every pair must belong to `reviewer` and pair_ids must be unique
     (ValueError otherwise). Zero pairs is allowed and decides "undefined".
     """
@@ -812,10 +1060,11 @@ def reviewer_report(
     repo = arm_metrics(pairs, TREATMENT)
     point = contrasts(pairs)
     boot = bootstrap_intervals(pairs, draws, seed)
+    stratified = stratified_primary(pairs, strata or {}, draws, seed)
     table = failure_table(pairs)
     nonterminal = diff.nonterminal + repo.nonterminal
     decision = decide(
-        boot.primary, boot.useful_yield, point.failure_rate, nonterminal > 0
+        stratified.interval, boot.useful_yield, point.failure_rate, nonterminal > 0
     )
     return ReviewerReport(
         reviewer=reviewer,
@@ -828,4 +1077,5 @@ def reviewer_report(
         failure_interval=failure_difference_interval(table),
         nonterminal=nonterminal,
         decision=decision,
+        stratified=stratified,
     )

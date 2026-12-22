@@ -102,9 +102,17 @@ pair:
                protocol's allocation.target_pairs: the design allows no
                interim efficacy look. Per arm: assignments, grades, wrong,
                high, wrong share, high per assignment, failures and failure
-               rate; repo − diff with the pair bootstrap's 95% intervals
-               (and Newcombe's paired score interval for failures); the
-               failure table and reasons; and the decision.
+               rate, each pooled over the pairs; repo − diff with the pair
+               bootstrap's 95% intervals (and Newcombe's paired score
+               interval for failures); the failure table and reasons; and
+               the decision. The wrong-share contrast is the primary,
+               stratified by reviewer model and effort: the within-stratum
+               differences averaged by pair count, its interval resampled
+               within strata. Strata under 15 pairs merge into a residual.
+               Under the table: the residual's share of pairs and its counts
+               per model, the strata left out, and the draws that dropped a
+               stratum or were undefined. co-review-trial/analysis.py's
+               docstring has the definitions.
   wait replay  shown with the estimates. Per input, observed and with the
                reviewer's diff-only finish replayed at its repo-access
                finish: how often it was last, median and p90 gap when
@@ -139,13 +147,14 @@ pair:
                repo (an unknown bucket for runs the ledger does not name);
                the primary standardized to the enrolled repo mix over the
                repos where both arms have grades, with its interval and the
-               share of the mix covered; and the primary on the first review
-               of each PR the ledger identifies (repo and PR), with the
-               pairs dropped and the pairs it cannot identify. Repo and PR
-               come from the ledger run rows, read as the wait replay reads
-               them, and the sync drops the PR, so another host's runs need
-               that host's own ledger. co-review-trial/sensitivity.py's
-               docstring has the definitions.
+               share of the mix covered; and the primary, stratified again
+               over the pairs kept, on the first review of each PR the
+               ledger identifies (repo and PR), with the pairs dropped and
+               the pairs it cannot identify. Repo and PR come from the
+               ledger run rows, read as the wait replay reads them, and the
+               sync drops the PR, so another host's runs need that host's
+               own ledger. co-review-trial/sensitivity.py's docstring has
+               the definitions.
   descriptive  shown with the estimates; it never changes a grade. Grader
                noise, labelled harness difference plus noise (and model
                difference too where any compared run's live reconciler is
@@ -675,6 +684,55 @@ def missing_line(rec: Any, nonterminal: int) -> str:
     return f"missing data: {rec.missing_pairs} pair(s) ({'; '.join(parts)})"
 
 
+def stratum_line(s: Any) -> str:
+    """One stratum's pairs and raw counts (analysis.py's StratumCounts)."""
+    return (
+        f"{s.label}: {s.pairs} pairs; wrong of grades: diff {s.diff_wrong} of "
+        f"{s.diff_grades}, repo {s.repo_wrong} of {s.repo_grades}"
+    )
+
+
+def render_strata(primary: Any) -> List[str]:
+    """How the stratified primary was formed: `primary` is analysis.py's
+    StratifiedPrimary."""
+    kept = ", ".join(f"{s.label} ({s.pairs} pairs)" for s in primary.kept)
+    lines = [
+        "wrong share: the primary, repo − diff within each stratum (reviewer "
+        "model / effort), averaged by pair count",
+        f"  strata in the estimate: {kept or 'none, so there is no estimate'}",
+    ]
+    if len(primary.kept) + len(primary.left_out) + len(primary.residual_models) > 1:
+        lines.append(
+            "  the arm table's wrong shares are pooled over every stratum, so "
+            "this row need not equal their difference"
+        )
+    if primary.residual is None:
+        lines.append("  residual stratum: none")
+    else:
+        lines.append(
+            f"  residual stratum: {primary.residual.pairs} of {primary.pairs} "
+            f"pairs ({share(primary.residual_share)}), pooled over"
+        )
+        lines += [f"    {stratum_line(s)}" for s in primary.residual_models]
+    if primary.left_out:
+        lines.append("  left out of the estimate and the draws:")
+        for s in primary.left_out:
+            why = (
+                "no grades in an arm"
+                if s.difference is None
+                else f"under {trial_analysis.STRATUM_MIN_PAIRS} pairs"
+            )
+            lines.append(f"    {stratum_line(s)} ({why})")
+    else:
+        lines.append("  left out: none")
+    ci = primary.interval
+    lines.append(
+        f"  draws that dropped a stratum: {primary.dropped_draws} of {ci.draws}; "
+        f"undefined draws: {ci.undefined_draws}"
+    )
+    return lines
+
+
 def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
     an = trial_analysis
     pairs = [an.pair_from_dict(p) for p in rec.analysed]
@@ -694,11 +752,12 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
         )
         return lines
 
-    report = an.reviewer_report(rec.reviewer, pairs)
+    report = an.reviewer_report(rec.reviewer, pairs, strata=rec.strata)
+    primary = report.stratified
     decision = report.decision
     if rec.missing_pairs:
         decision = an.decide(
-            report.bootstrap.primary,
+            primary.interval,
             report.bootstrap.useful_yield,
             report.point.failure_rate,
             True,
@@ -722,8 +781,8 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
     ci = report.failure_interval
     contrast = [
         ["repo − diff", "point", "95% interval"],
-        ["wrong share (pp)", pp(report.point.primary),
-         interval(boot.primary.lower, boot.primary.upper, pp)],
+        ["wrong share (pp)", pp(primary.point),
+         interval(primary.interval.lower, primary.interval.upper, pp)],
         ["high/assignment", signed(report.point.useful_yield),
          interval(boot.useful_yield.lower, boot.useful_yield.upper, signed)],
         ["failure rate (pp)", pp(report.point.failure_rate),
@@ -731,11 +790,12 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
         ["failure rate, Newcombe (pp)", pp(report.point.failure_rate),
          DASH if ci is None else interval(ci[0], ci[1], pp)],
     ]  # fmt: skip
-    lines += [""] + table_lines(contrast)
+    lines += [""] + table_lines(contrast) + render_strata(primary)
     f = report.failures
     lines += [
         f"intervals: pair bootstrap, {boot.draws} draws, seed {boot.seed}, "
-        "nearest-rank percentiles",
+        "nearest-rank percentiles; the wrong share resamples pairs within "
+        "strata, the other rows over all pairs",
         "",
         f"failures by pair: neither {f.neither}, diff only {f.diff_only}, "
         f"repo only {f.repo_only}, both {f.both}",
@@ -1050,16 +1110,21 @@ def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[st
     ]
 
     first = ts.first_review_per_pr(pairs, pr_of, [p["pair_id"] for p in rec.all_pairs])
-    boot = an.bootstrap_intervals(first.pairs, draws, seed)
-    point = an.contrasts(first.pairs).primary
+    again = an.stratified_primary(first.pairs, rec.strata, draws, seed)
+    covered = sum(s.pairs for s in again.kept)
     lines += [
         "",
         f"  first review per PR: kept {first.kept} of {len(pairs)} analysed pairs; "
         f"dropped {first.dropped} repeat review(s); {first.unidentifiable} not "
         "identifiable by repo and PR, all kept",
-        f"    primary, repo − diff, wrong share: {pp(point)} pp "
-        f"{interval(boot.primary.lower, boot.primary.upper, pp)}",
+        f"    primary, repo − diff, wrong share: {pp(again.point)} pp "
+        f"{interval(again.interval.lower, again.interval.upper, pp)}",
     ]
+    if again.left_out:
+        lines.append(
+            f"    strata formed again over the kept pairs; {covered} of "
+            f"{again.pairs} are in a stratum the estimate uses"
+        )
     return lines
 
 

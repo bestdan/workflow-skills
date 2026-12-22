@@ -262,6 +262,193 @@ class BootstrapTests(unittest.TestCase):
         self.assertFalse(an.percentile_interval([]).defined)
 
 
+HIGH, LOW = ("m1", "high"), ("m1", "low")  # two strata: one model, two efforts
+OTHER = ("m2", "high")
+
+
+def cohort(*groups):
+    """(pairs, strata) from (stratum, n, diff child, repo child) groups. Pair
+    ids are <group>.<position>."""
+    pairs, strata = [], {}
+    for g, (key, n, diff, repo) in enumerate(groups):
+        for i in range(n):
+            pairs.append(pair(f"{g}.{i}", diff, repo))
+            strata[f"{g}.{i}"] = key
+    return pairs, strata
+
+
+class StratifiedPrimaryTests(unittest.TestCase):
+    def test_one_stratum_equals_the_pooled_primary_at_any_size(self):
+        # SIX is under STRATUM_MIN_PAIRS, SIX three times over (18) is not, and
+        # GAPPY has undefined draws. Known or unknown, one stratum changes
+        # nothing.
+        eighteen = [
+            pair(f"{k}.{p.pair_id}", p.diff, p.repo) for k in range(3) for p in SIX
+        ]
+        gappy = [
+            pair(1, child("wrong"), child("high")),
+            pair(2, child("wrong"), child()),
+            pair(3, child("high"), child()),
+        ]
+        for pairs in (SIX, eighteen, gappy):
+            for key in (HIGH, None):
+                with self.subTest(n=len(pairs), key=key):
+                    got = an.stratified_primary(
+                        pairs, {p.pair_id: key for p in pairs}, draws=500
+                    )
+                    old = an.bootstrap_intervals(pairs, draws=500).primary
+                    self.assertEqual(got.point, an.contrasts(pairs).primary)
+                    self.assertEqual(got.interval, old)
+                    self.assertEqual(got.dropped_draws, old.undefined_draws)
+                    self.assertEqual((len(got.kept), got.left_out), (1, ()))
+                    self.assertIsNone(got.residual)
+        self.assertEqual(an.stratified_primary(SIX, {}, draws=500).point, F(-5, 14))
+
+    def test_one_stratum_draws_equal_bootstrap_indices(self):
+        for n in (6, 18):
+            self.assertEqual(
+                [draw[0] for draw in an.stratified_indices([n], 200)],
+                an.bootstrap_indices(n, 200),
+            )
+
+    def test_indices_differ_between_equal_strata_and_leave_none_empty(self):
+        for a, b, c in an.stratified_indices([15, 15, 20], 2_000):
+            self.assertNotEqual(a, b)
+            self.assertEqual((len(a), len(b), len(c)), (15, 15, 20))
+            self.assertTrue(all(0 <= i < 15 for i in a + b))
+            self.assertTrue(all(0 <= i < 20 for i in c))
+        for sizes, draws in (([], 1), ([3, 0], 1), ([3], 0)):
+            with self.assertRaises(ValueError):
+                an.stratified_indices(sizes, draws)
+
+    def test_model_mix_alone_does_not_move_the_primary(self):
+        # HIGH is wrong in both arms, LOW right in both, so both differences
+        # are 0; but repo access triples HIGH's findings. Pooled: diff 15/30,
+        # repo 45/60, +1/4. Stratified: 0, in every draw too.
+        pairs, strata = cohort(
+            (HIGH, 15, child("wrong"), child("wrong", "wrong", "wrong")),
+            (LOW, 15, child("high"), child("high")),
+        )
+        self.assertEqual(an.contrasts(pairs).primary, F(1, 4))
+        got = an.stratified_primary(pairs, strata, draws=200)
+        self.assertEqual(got.point, 0)
+        self.assertEqual(got.interval, an.Interval(F(0), F(0), 200, 0))
+
+    def test_small_strata_merge_into_a_residual(self):
+        # 15 LOW pairs at 0; 14 HIGH at +1 and 6 unknown at 0, both under 15,
+        # merge into a residual of 20. Its arms are pooled: diff 0/20, repo
+        # 14/20, +7/10. Weighted: (15 * 0 + 20 * 7/10) / 35 = 14/35 = 2/5.
+        pairs, strata = cohort(
+            (HIGH, 14, child("high"), child("wrong")),
+            (None, 6, child("high"), child("high")),
+            (LOW, 15, child("high"), child("high")),
+        )
+        got = an.stratified_primary(pairs, strata, draws=50)
+        self.assertEqual([s.label for s in got.kept], ["m1 / low", "residual"])
+        self.assertEqual([s.pairs for s in got.kept], [15, 20])
+        self.assertEqual(got.left_out, ())
+        self.assertEqual(got.point, F(2, 5))
+        self.assertEqual(got.residual_share, F(20, 35))
+        self.assertEqual(
+            got.residual_models,
+            (
+                an.StratumCounts("m1 / high", 14, 14, 0, 14, 14),
+                an.StratumCounts("unknown", 6, 6, 0, 6, 0),
+            ),
+        )
+
+    def test_a_small_residual_is_left_out(self):
+        # A 14-pair stratum beside a 15-pair one is a residual under 15: the
+        # estimate and the draws are the 15-pair stratum's alone.
+        kids = [child("wrong"), child("high"), child("high", "wrong")]
+        big = [pair(f"b{i}", kids[i % 3], kids[i % 2]) for i in range(15)]
+        small, strata = cohort((HIGH, 14, child("high"), child("wrong")))
+        strata.update({p.pair_id: LOW for p in big})
+        got = an.stratified_primary(small + big, strata, draws=300)
+        self.assertEqual(got.point, an.contrasts(big).primary)
+        self.assertEqual(got.interval, an.bootstrap_intervals(big, draws=300).primary)
+        self.assertEqual(
+            got.left_out, (an.StratumCounts("residual", 14, 14, 0, 14, 14),)
+        )
+        self.assertIs(got.residual, got.left_out[0])
+        self.assertEqual(got.dropped_draws, 0)
+
+    def test_no_primary_when_a_mixed_cohort_is_under_fifteen(self):
+        pairs, strata = cohort(
+            (HIGH, 8, child("high"), child("wrong")),
+            (LOW, 6, child("high"), child("wrong")),
+        )
+        got = an.stratified_primary(pairs, strata, draws=50)
+        self.assertIsNone(got.point)
+        self.assertEqual(got.interval, an.Interval(None, None, 50, 50))
+        self.assertEqual((got.kept, got.dropped_draws), ((), 50))
+        rep = an.reviewer_report(REVIEWER, pairs, draws=50, strata=strata)
+        self.assertTrue(rep.bootstrap.primary.defined)
+        self.assertEqual(rep.decision.verdict, "undefined")
+
+    def test_a_stratum_with_no_grades_in_an_arm_is_left_out(self):
+        # HIGH's repo arm has no grades. LOW alone gives +1, in every draw.
+        pairs, strata = cohort(
+            (HIGH, 20, child("wrong", "high"), child()),
+            (LOW, 15, child("high"), child("wrong")),
+        )
+        got = an.stratified_primary(pairs, strata, draws=50)
+        self.assertEqual(got.point, 1)
+        self.assertEqual(got.interval, an.Interval(F(1), F(1), 50, 0))
+        self.assertEqual(
+            got.left_out, (an.StratumCounts("m1 / high", 20, 40, 20, 0, 0),)
+        )
+        self.assertIsNone(got.residual)
+        self.assertEqual(got.dropped_draws, 0)
+
+    def test_a_draw_drops_a_stratum_and_renormalises(self):
+        # Only HIGH's first pair has a repo grade, so HIGH (-1) drops out of a
+        # draw without it. LOW is +1. A draw is 0 with HIGH and, reweighted, 1
+        # without it (1/2 if the weights were not renormalised).
+        pairs, strata = cohort(
+            (HIGH, 1, child("wrong"), child("high")),
+            (HIGH, 14, child("wrong"), child()),
+            (LOW, 15, child("high"), child("wrong")),
+        )
+        expected = sum(0 not in d[0] for d in an.stratified_indices([15, 15], 400))
+        self.assertGreater(expected, 10)  # over 1/40 of the draws
+        got = an.stratified_primary(pairs, strata, draws=400)
+        self.assertEqual(got.point, 0)
+        self.assertEqual(got.dropped_draws, expected)
+        self.assertEqual(got.interval, an.Interval(F(0), F(1), 400, 0))
+
+    def test_a_draw_that_drops_every_stratum_is_undefined(self):
+        one, none = child("high"), child()
+        pairs, strata = cohort(
+            (HIGH, 1, one, one), (HIGH, 14, one, none),
+            (OTHER, 1, one, one), (OTHER, 14, one, none),
+        )  # fmt: skip
+        gone = [
+            [0 not in stratum for stratum in draw]
+            for draw in an.stratified_indices([15, 15], 400)
+        ]
+        got = an.stratified_primary(pairs, strata, draws=400)
+        self.assertGreater(sum(map(all, gone)), 0)
+        self.assertEqual(
+            got.interval, an.Interval(None, None, 400, sum(map(all, gone)))
+        )
+        self.assertEqual(got.dropped_draws, sum(map(any, gone)))
+
+    def test_a_lone_stratum_with_no_grades_in_an_arm(self):
+        pairs, strata = cohort((HIGH, 15, child("wrong"), child()))
+        got = an.stratified_primary(pairs, strata, draws=50)
+        self.assertIsNone(got.point)
+        self.assertEqual(got.interval, an.bootstrap_intervals(pairs, 50).primary)
+        self.assertEqual(got.interval.undefined_draws, 50)
+        self.assertEqual(got.left_out[0].pairs, 15)
+
+    def test_no_pairs(self):
+        got = an.stratified_primary([], {"p": HIGH})
+        self.assertIsNone(got.point)
+        self.assertEqual(got.interval, an.UNDEFINED_NO_PAIRS)
+        self.assertEqual((got.dropped_draws, got.residual_share), (0, 0))
+
+
 # Newcombe RG. Improved confidence intervals for the difference between
 # binomial proportions based on paired data. Statistics in Medicine
 # 1998;17:2635-2650. Table III, pp. 2641-2642, method 10 rows: (e, f, g, h)
@@ -432,8 +619,25 @@ class ReviewerReportTests(unittest.TestCase):
         self.assertEqual(rep.failure_interval, an.newcombe_paired_interval(0, 1, 1, 4))
         self.assertEqual(
             rep.decision,
-            an.decide(rep.bootstrap.primary, rep.bootstrap.useful_yield, F(0), False),
+            an.decide(rep.stratified.interval, rep.bootstrap.useful_yield, F(0), False),
         )
+
+    def test_the_decision_reads_the_stratified_primary(self):
+        # HIGH is wrong in both arms and LOW right in both, so the stratified
+        # primary is 0. Repo access multiplies LOW's findings, which pulls the
+        # pooled wrong share down: 15/30 to 15/75, an interval all below 0,
+        # which alone would qualify.
+        pairs, strata = cohort(
+            (HIGH, 15, child("wrong"), child("wrong")),
+            (LOW, 15, child("high"), child("high", "high", "high", "high")),
+        )
+        rep = an.reviewer_report(REVIEWER, pairs, draws=200, strata=strata)
+        self.assertEqual(rep.stratified, an.stratified_primary(pairs, strata, 200))
+        yld = rep.bootstrap.useful_yield
+        self.assertEqual(
+            an.decide(rep.bootstrap.primary, yld, F(0), False).verdict, "qualify"
+        )
+        self.assertEqual(rep.decision.verdict, "retain")
 
     def test_nonterminal_makes_decision_undefined(self):
         pairs = list(SIX) + [pair(7, child("high"), child(terminal=False))]

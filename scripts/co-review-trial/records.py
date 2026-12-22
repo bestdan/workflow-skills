@@ -76,6 +76,15 @@ key `cli_version`). The protocol pins no CLI version, so it is what the
 by-version counts group on. Both children carry the same stamp; a pair
 whose children name none, or name different ones, is None.
 
+A fourth, `strata`, is `{pair_id: (model_family, effort) or None}`: the
+reviewer model and effort the pair ran at, which the primary is stratified by
+(analysis.py's `stratified_primary`). `launch` records both fields in the
+store `data` of each child it spawned. A child without both keys is skipped,
+since one that failed in setup made no model call and recorded neither. The
+pair is None, unknown, when no child recorded them (a pair launched before
+the fields existed, or both children failed in setup), when a recorded value
+is null or empty, and when the two children differ, which `audit` also fails.
+
 ## Grading usage
 
 Every row one grading attempt (a `grade` or a `recover`) appends carries the
@@ -431,6 +440,8 @@ class ReviewerRecords:
     pair_runs     {pair_id: (host, run_id)} for every store pair.
     cli_versions  {pair_id: reviewer CLI version or None} for every store
                   pair (module docstring, "Unique high and run identity").
+    strata        {pair_id: (model_family, effort) or None} for every store
+                  pair (module docstring, "Unique high and run identity").
     """
 
     reviewer: str
@@ -443,6 +454,7 @@ class ReviewerRecords:
     unique_high: Dict[str, Dict[str, int]] = field(default_factory=dict)
     pair_runs: Dict[str, Tuple[str, str]] = field(default_factory=dict)
     cli_versions: Dict[str, Optional[str]] = field(default_factory=dict)
+    strata: Dict[str, Optional[Tuple[str, str]]] = field(default_factory=dict)
 
 
 def pair_stamp(pair: Dict[str, Any], key: str) -> Optional[str]:
@@ -462,6 +474,24 @@ def pair_stamp(pair: Dict[str, Any], key: str) -> Optional[str]:
 def pair_cli_version(pair: Dict[str, Any]) -> Optional[str]:
     """The `cli_version` both children's store data carry, else None."""
     return pair_stamp(pair, "cli_version")
+
+
+def pair_stratum(pair: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """The (model_family, effort) the pair's spawned children recorded and
+    agree on, else None (module docstring, "Unique high and run identity").
+    Unlike `pair_stamp`, a child that recorded neither does not decide it."""
+    children = pair.get("children")
+    if not isinstance(children, dict):
+        return None
+    seen: Set[Optional[Tuple[str, str]]] = set()
+    for child in children.values():
+        data = child.get("data") if isinstance(child, dict) else None
+        if not isinstance(data, dict) or not {"model_family", "effort"} <= set(data):
+            continue
+        family, effort = data["model_family"], data["effort"]
+        known = all(isinstance(v, str) and v for v in (family, effort))
+        seen.add((family, effort) if known else None)
+    return seen.pop() if len(seen) == 1 else None
 
 
 def _pair_id(pk: PairKey) -> str:
@@ -702,6 +732,7 @@ def build(
         unique_high: Dict[str, Dict[str, int]] = {}
         pair_runs: Dict[str, Tuple[str, str]] = {}
         cli_versions: Dict[str, Optional[str]] = {}
+        strata: Dict[str, Optional[Tuple[str, str]]] = {}
         for pair in pairs:
             record, gaps, unique = builder.pair(pair, reviewer)
             key = _pair_key(pair.get("pair_key"))
@@ -710,6 +741,7 @@ def build(
             unique_high[record["pair_id"]] = unique
             pair_runs[record["pair_id"]] = (key[1], key[2])
             cli_versions[record["pair_id"]] = pair_cli_version(pair)
+            strata[record["pair_id"]] = pair_stratum(pair)
             all_pairs.append(record)
             if gaps:
                 missing_pairs += 1
@@ -727,6 +759,7 @@ def build(
             unique_high,
             pair_runs,
             cli_versions,
+            strata,
         )
     return out
 
