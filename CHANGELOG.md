@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.310.1] - 2026-12-22
+
+### Fixes
+
+- hold the trial grader to a JSON schema [#2112] (#2147) (5b959331)
+
 ## [2.310.0] - 2026-12-22
 
 ### Features
