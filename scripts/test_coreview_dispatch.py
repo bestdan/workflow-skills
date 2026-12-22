@@ -1410,7 +1410,6 @@ class Resolve(Base):
 
     def setUp(self):
         super().setUp()
-        self.env.pop("CODEX_HOME", None)
         self.codex_home = Path(self.tmp.name) / "chome"
         self.codex_home.mkdir()
         self.calls = self.home / "codex.calls"
@@ -1445,6 +1444,7 @@ class Resolve(Base):
         set_to = lambda v: f'model_reasoning_effort = "{v}"\n'  # noqa: E731
         cases = {
             "bare": (set_to("high"), "high"),
+            "after a byte-order mark": ("\ufeff" + set_to("high"), "high"),
             "literal quotes": ("model_reasoning_effort = 'low'\n", "low"),
             "quoted key": ('"model_reasoning_effort" = "high"\n', "high"),
             "crlf": ('a = 1\r\nmodel_reasoning_effort = "high"\r\n', "high"),

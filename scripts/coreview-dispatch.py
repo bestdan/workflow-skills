@@ -111,8 +111,8 @@ the CODEX_HOME to read (codex only).
 Exit: 0 printed; 2 usage (copilot, crush, grok, book and unknown names, which
 have no model and effort to resolve here; --codex-home with another reviewer);
 3 unresolvable (the agy roster lacks the pin or its ID names no effort, or the
-codex effort is set in a form this cannot read, set under a `profile`, or not
-in the catalog). The reason goes to stderr; stdout is empty unless exit 0.
+codex effort is set in a form this cannot read, the config names a `profile`,
+or the catalog gives no default). The reason goes to stderr; stdout is empty unless exit 0.
 
 codex_argv() and agy_argv() hold each command's tokens; the repo-access
 trial's arm builders (co-review-trial/arms.py) run the same tokens with their
@@ -1042,7 +1042,8 @@ def codex_effort(model: str, codex_home: Optional[str]) -> str:
     <codex_home> is the argument, else a non-empty $CODEX_HOME, else ~/.codex.
     Only `<codex_home>/config.toml` is read: codex also takes settings from
     layers this does not see (managed or system config, a trusted project's
-    .codex/config.toml, --profile files, -c flags), and co-review passes none.
+    .codex/config.toml, --profile files, -c flags). co-review's own command
+    sets no effort through any of them.
 
     A top-level `model_reasoning_effort` that is a plain one-line string is
     returned as written, as codex sends it verbatim; any other form raises.
@@ -1062,7 +1063,8 @@ def codex_effort(model: str, codex_home: Optional[str]) -> str:
     path = os.path.join(base, "config.toml")
     try:
         with open(path, "rb") as fh:
-            text = fh.read().decode("utf-8")
+            # A BOM would otherwise hide a key on the first line.
+            text = fh.read().decode("utf-8-sig")
         keys = top_level_toml(text, ("model_reasoning_effort", "profile"))
     except FileNotFoundError:
         keys = {}
