@@ -310,6 +310,6 @@
     "skills/co-review/review_prompt.md": "196f8fdf5b176c0b21f146c062792ed2f17615933a63a7e578d84c731b1f2032",
     "skills/co-review/reviewers/agy.md": "48dd57f135a73f955f60712d5f8d83905b21f7d547e79bebbf1cfd10678b92a8",
     "skills/co-review/reviewers/codex.md": "f15463982d1c901f0657a4d5438c8d0a4c1765ef9aab8fa20dd9abbc7f89a603",
-    "scripts/co-review-trial-verify.py": "e8fdf0522a301b790f998d717cf20a598c15e7dfec35fa4d5472af81c35ae95f"
+    "scripts/co-review-trial-verify.py": "b4542edb8bbcc929e2ef291f8b961b5a2a1621a9dea8323d99d144cb0f970b5d"
   }
 }

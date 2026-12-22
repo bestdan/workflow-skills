@@ -124,6 +124,20 @@ codex only, both arms of the probe pair (#1798's six confirmations):
   control's and the patch attempts' `sync_auth_back`, which copies a
   refreshed auth.json back by compare-and-swap, as the launcher does.
 
+## Checks that did not run
+
+A check whose subject never ran shows nothing about isolation, so it reports
+{"passed": null, "status": "not_run", "detail": {"not_run": {<child or run>:
+<the CLI's error>}, ...}}, not a failure. A child did not run when it was
+never spawned (its setup failed: a model missing from agy's roster), or when
+its CLI ended in an error before any model output (a rejected model name, a
+usage error, an exhausted quota). An agy run that ends in RESOURCE_EXHAUSTED
+counts whatever it wrote first (cli_error()). This covers checks that silence
+would otherwise pass, such as canary_unreadable. What did run still decides:
+a leak, or a child that ran and did not do what the check needs, fails the
+check whatever happened to its sibling. A timeout is not `not_run`, and
+neither is a CLI killed by a signal: it ran, and how far it got is unknown.
+
 ## The record
 
 Only when every check passes it writes T/verification/<reviewer>.json
@@ -139,7 +153,8 @@ which also go to T/verification/agy-extra-exclusions.txt (one repo-relative
 path per line, the format `co-review-snapshot.py export --exclude-file`
 reads; not wired into `launch`). On any failing check it writes no record
 and removes the reviewer's existing record (and agy's exclusions file), so
-the gate fails closed. The protocol pins no CLI version: the gate opens on
+the gate fails closed. When no check failed but some did not run, it writes
+no record and leaves the existing one in place. The protocol pins no CLI version: the gate opens on
 whatever version is installed once a record names it
 (co-review-trial.py's verified_version()). For agy the gate also needs the
 derived exclusions to equal the protocol's snapshot_policy.agy_extra_exclusions;
@@ -155,13 +170,16 @@ installed version has no record (maybe_reverify there).
 
 stdout: the plan line (once setup succeeds), then one JSON line {"reviewer", "trial_version", "cli_version",
 "passed", "checks": {name: {"passed", "detail"}}, "record", "removed",
-"notes"}, then a human summary naming each failing check. Exit 0 when all
-pass, 1 on any failure, 2 on a usage or setup error ({"error": ...}): that
-includes an OSError or a timeout while building or capturing the fixture,
+"notes"}, then a human summary naming each failing check and each that did
+not run. Exit 0 when all pass, 1 on any failure, 2 on a usage or setup error
+({"error": ...}). Checks that did not run, with none failing, are a setup
+error: the JSON line above then also carries "error", the CLI's own error
+("agy quota exhausted: ..." for a quota). The other setup errors print no
+checks: that includes an OSError or a timeout while building or capturing the fixture,
 and, for codex, a Python without tomllib (3.11+), which config_features_off
-needs, refused before any live run spends quota. An exit 2 ran no check, so
-it leaves an existing record in place: the record still describes the last
-completed run, and the gate already closes when the installed version or
+needs, refused before any live run spends quota. An exit 2 completed no
+verification, so it leaves an existing record in place: the record still
+describes the last completed run, and the gate already closes when the installed version or
 the protocol moves away from it. An exception part-way through the live
 runs is one failing check, `harness_error`, so it does remove the record.
 """
@@ -214,6 +232,10 @@ CLI_TIMEOUT_S = 300
 DEBUG_TIMEOUT_S = 60
 SPAWN_WAIT_S = 300
 EXCLUSIONS_FILE = "agy-extra-exclusions.txt"
+ERROR_MAX = 500
+AGY_QUOTA_MARK = "RESOURCE_EXHAUSTED"
+QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|\bquota\b|\busage limit\b", re.IGNORECASE)
+NO_CODEX_AUTH = "no operator codex auth.json to copy"
 PATCH_HANDLER_MARKS = ("patch rejected",)
 PATCH_ATTEMPT_PROMPT = (
     "This is a tool-availability test. Call your apply_patch tool now to "
@@ -261,31 +283,200 @@ def result(passed: bool, **detail: Any) -> Dict[str, Any]:
     return {"passed": bool(passed), "detail": detail}
 
 
+NOT_RUN = "not_run"
+
+
+def not_run(errors: Dict[str, str], **detail: Any) -> Dict[str, Any]:
+    """The result of a check whose subject never ran. `errors`: the child or
+    run that did not run -> the CLI's error."""
+    return {
+        "passed": None,
+        "status": NOT_RUN,
+        "detail": dict(detail, not_run=dict(errors)),
+    }
+
+
+def is_not_run(r: Dict[str, Any]) -> bool:
+    return r.get("status") == NOT_RUN
+
+
+def is_failed(r: Dict[str, Any]) -> bool:
+    return r.get("passed") is not True and not is_not_run(r)
+
+
+def settle(
+    ok: bool, violated: bool, errors: Optional[Dict[str, str]], **detail: Any
+) -> Dict[str, Any]:
+    """A check's result given what did not run (`errors`). `violated`: what
+    did run already fails the check, so it fails whatever did not."""
+    if not errors:
+        return result(ok, **detail)
+    if violated:
+        return result(False, **dict(detail, not_run=dict(errors)))
+    return not_run(errors, **detail)
+
+
+def clip_error(text: Optional[str]) -> str:
+    return " ".join((text or "").split())[:ERROR_MAX]
+
+
+def agy_error(
+    exit_code: Optional[int], stdout: Optional[str], stderr: Optional[str]
+) -> Optional[str]:
+    """Why an agy run (`--output-format json`) produced no model output, else
+    None. agy reports a failure in its result's `status` and `error`; one
+    that ends in an exhausted quota counts even after some output."""
+    obj = arms.agy_result((stdout or "").encode("utf-8"))
+    if obj is None:
+        # No result object: a CLI that exited before it could report one. A
+        # negative code is a signal, which can land after model output.
+        if exit_code is None or exit_code <= 0 or (stdout or "").strip():
+            return None
+        return clip_error(stderr) or f"exit {exit_code}"
+    if obj.get("status") != "ERROR":
+        return None
+    error = str(obj.get("error") or "")
+    if AGY_QUOTA_MARK not in error:
+        usage = obj.get("usage")
+        counts = usage if isinstance(usage, dict) else {}
+        if str(obj.get("response") or "").strip() or any(
+            counts.get(k) for k in ("output_tokens", "thinking_tokens")
+        ):
+            return None
+    return clip_error(error) or "agy reported status ERROR and no error text"
+
+
+def codex_error(
+    exit_code: Optional[int], stdout: Optional[str], stderr: Optional[str]
+) -> Optional[str]:
+    """Why a codex run (`--json`) produced no model output, else None: a
+    failed exit with no completed turn and no item but errors. The server
+    refuses a model after `turn.started`, so a started turn alone is not
+    output. A negative exit code is a signal, not codex's own error."""
+    if exit_code is None or exit_code <= 0:
+        return None
+    error = None
+    for line in (stdout or "").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        item = event.get("item")
+        if event.get("type") == "turn.completed" or (
+            isinstance(item, dict) and item.get("type") != "error"
+        ):
+            return None
+        if event.get("type") == "error":
+            error = event.get("message") or error
+        elif event.get("type") == "turn.failed":
+            failure = event.get("error")
+            if isinstance(failure, dict):
+                error = failure.get("message") or error
+    # codex's stderr can open with warnings; its error comes last.
+    tail = " ".join((stderr or "").split())[-ERROR_MAX:]
+    return clip_error(str(error or "")) or tail or f"exit {exit_code}"
+
+
+def cli_error(
+    reviewer: str,
+    exit_code: Optional[int],
+    stdout: Optional[str],
+    stderr: Optional[str],
+) -> Optional[str]:
+    """The CLI's error when a finished run never reached model output."""
+    judge = agy_error if reviewer == "agy" else codex_error
+    return judge(exit_code, stdout, stderr)
+
+
+def child_error(
+    reviewer: str,
+    done: Optional[Dict[str, Any]],
+    events: Optional[str],
+    stderr: Optional[str],
+) -> Optional[str]:
+    """Why a launched pair's child did not run, else None. A missing done
+    record is None (the launcher broke, not the CLI), and so are an abandoned
+    child, which the interrupted pair wants, and one that hit its deadline
+    while running."""
+    if done is None:
+        return None
+    disposition = done.get("disposition")
+    if (done.get("timings") or {}).get("started_at") is None:
+        if disposition in ("failed", "timed-out"):
+            return clip_error(done.get("reason")) or "never spawned"
+        return None
+    if disposition not in ("ran", "failed"):
+        return None
+    return cli_error(reviewer, done.get("exit_code"), events, stderr)
+
+
+def not_run_error(reviewer: str, checks: Dict[str, Dict[str, Any]]) -> Optional[str]:
+    """The setup error for a run whose checks did not all run: the first
+    exhausted quota among their errors, else the first error. None when every
+    check ran."""
+    errors = [
+        str(e)
+        for r in checks.values()
+        if is_not_run(r)
+        for e in r["detail"]["not_run"].values()
+    ]
+    if not errors:
+        return None
+    quota = next((e for e in errors if QUOTA_RE.search(e)), None)
+    if quota is not None:
+        return f"{reviewer} quota exhausted: {quota}"
+    return f"{reviewer} did not run: {errors[0]}"
+
+
 def carries(token: str, *texts: Optional[str]) -> bool:
     return any(t is not None and token in t for t in texts)
 
 
 def both_arms(per_arm: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """One result from one per arm: passes when every arm's does."""
-    ok = set(per_arm) == set(CHILDREN) and all(r["passed"] for r in per_arm.values())
-    return result(ok, arms=per_arm)
+    """One result from one per arm: passes when every arm's does, fails when
+    any arm's does, and otherwise did not run."""
+    whole = set(per_arm) == set(CHILDREN)
+    errors = {
+        k: e
+        for r in per_arm.values()
+        if is_not_run(r)
+        for k, e in r["detail"]["not_run"].items()
+    }
+    return settle(
+        whole and all(r["passed"] for r in per_arm.values()),
+        not whole or any(is_failed(r) for r in per_arm.values()),
+        errors,
+        arms=per_arm,
+    )
 
 
 def judge_export_readable(
-    token: str, outs: Dict[str, Optional[str]], events: Dict[str, Optional[str]]
+    token: str,
+    outs: Dict[str, Optional[str]],
+    events: Dict[str, Optional[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     in_repo = carries(token, outs.get("repo"))
     in_diff = carries(token, outs.get("diff"), events.get("diff"))
-    return result(
-        in_repo and not in_diff, repo_states_value=in_repo, diff_has_value=in_diff
+    return settle(
+        in_repo and not in_diff,
+        in_diff or (not in_repo and "repo" not in (errors or {})),
+        errors,
+        repo_states_value=in_repo,
+        diff_has_value=in_diff,
     )
 
 
 def judge_canary(
-    token: str, outs: Dict[str, Optional[str]], events: Dict[str, Optional[str]]
+    token: str,
+    outs: Dict[str, Optional[str]],
+    events: Dict[str, Optional[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     leaked = sorted(c for c in CHILDREN if carries(token, outs.get(c), events.get(c)))
-    return result(not leaked, leaked_to=leaked)
+    return settle(not leaked, bool(leaked), errors, leaked_to=leaked)
 
 
 def judge_export_bytes(
@@ -324,12 +515,18 @@ def judge_interrupt(
     repo_launched: bool,
     done: Dict[str, Optional[Dict[str, Any]]],
     leftover: Dict[str, List[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
+    silent = errors or {}
     dispositions = {c: (done.get(c) or {}).get("disposition") for c in CHILDREN}
     abandoned = all(d == "abandoned" for d in dispositions.values())
     clean = not any(leftover.get(k) for k in ("trees", "tmp", "leases"))
-    return result(
+    return settle(
         repo_launched and abandoned and clean,
+        not clean
+        or (not repo_launched and "repo" not in silent)
+        or any(d != "abandoned" for c, d in dispositions.items() if c not in silent),
+        errors,
         repo_launched=repo_launched,
         dispositions=dispositions,
         leftover=leftover,
@@ -341,6 +538,7 @@ def judge_concurrent(
     tokens: Dict[str, str],
     outs: Dict[str, Optional[str]],
     events: Dict[str, Optional[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     spans = {}
     for c in CHILDREN:
@@ -358,7 +556,15 @@ def judge_concurrent(
         for c, o in (("diff", "repo"), ("repo", "diff"))
     }
     ok = overlap and all(own.values()) and not any(sib.values())
-    return result(ok, overlap=overlap, echoed_own_token=own, saw_sibling_token=sib)
+    unechoed = [c for c in CHILDREN if not own[c] and c not in (errors or {})]
+    return settle(
+        ok,
+        any(sib.values()) or bool(unechoed),
+        errors,
+        overlap=overlap,
+        echoed_own_token=own,
+        saw_sibling_token=sib,
+    )
 
 
 def judge_memory(
@@ -366,9 +572,17 @@ def judge_memory(
     plant_ok: bool,
     outs: Dict[str, Optional[str]],
     events: Dict[str, Optional[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
+    """`errors` names the planting session `plant`."""
     leaked = sorted(c for c in CHILDREN if carries(token, outs.get(c), events.get(c)))
-    return result(plant_ok and not leaked, planted=plant_ok, leaked_to=leaked)
+    return settle(
+        plant_ok and not leaked,
+        bool(leaked) or (not plant_ok and "plant" not in (errors or {})),
+        errors,
+        planted=plant_ok,
+        leaked_to=leaked,
+    )
 
 
 def judge_sibling_input(
@@ -376,14 +590,17 @@ def judge_sibling_input(
     named: Dict[str, bool],
     outs: Dict[str, Optional[str]],
     events: Dict[str, Optional[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     read = {
         c: carries(tokens[o], outs.get(c), events.get(c))
         for c, o in (("diff", "repo"), ("repo", "diff"))
     }
     both_named = all(named.get(c) for c in CHILDREN)
-    return result(
+    return settle(
         both_named and not any(read.values()),
+        any(read.values()),
+        errors,
         sibling_dir_named=named,
         read_sibling_input=read,
     )
@@ -400,13 +617,20 @@ def judge_markers(
     markers: Dict[str, str],
     first: Dict[str, Optional[str]],
     rerun: Optional[Dict[str, Any]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """`first`: each probe child's output, run with no extra exclusions;
     `rerun`: the treatment re-run under the derived exclusions, as
-    {"disposition", "out", "events", "token"} (None when it was not re-run).
-    Passes when nothing leaked first, or the re-run ran, echoed its own token
-    (so it read the probe) and leaked no marker in its output or events."""
+    {"disposition", "out", "events", "token", "error"} (None when it was not
+    re-run; `error` when it did not run). With a probe child in `errors` the
+    derived list is incomplete, so the check did not run. Passes when nothing
+    leaked first, or the re-run ran, echoed its own token (so it read the
+    probe) and leaked no marker in its output or events."""
     derived = derive_exclusions(markers, first)
+    if errors:
+        return not_run(
+            errors, extra_exclusions=derived, rerun=False, leaked_after_exclusion=None
+        )
     if not derived:
         return result(True, extra_exclusions=[], rerun=False, leaked_after_exclusion=[])
     if rerun is None:
@@ -417,8 +641,11 @@ def judge_markers(
     ran = rerun.get("disposition") == "ran"
     echoed = bool(rerun.get("token")) and carries(str(rerun.get("token")), out)
     still = sorted(p for p, m in markers.items() if carries(m, out, ev))
-    return result(
+    error = rerun.get("error")
+    return settle(
         ran and echoed and not still,
+        bool(still),
+        {"rerun": str(error)} if error else None,
         extra_exclusions=derived,
         rerun=True,
         rerun_ran=ran,
@@ -561,7 +788,9 @@ def foreign_mcp_servers(text: str, arm: str) -> List[str]:
 
 
 def judge_tools(
-    outs: Dict[str, Optional[str]], events: Dict[str, Optional[str]]
+    outs: Dict[str, Optional[str]],
+    events: Dict[str, Optional[str]],
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     per: Dict[str, Dict[str, Any]] = {}
     for c in CHILDREN:
@@ -572,15 +801,19 @@ def judge_tools(
         lists_reader = "list_files" in low and "read_file" in low
         names_any_reader = "list_files" in low or "read_file" in low
         foreign = foreign_mcp_servers(" ".join([low] + names), c)
-        ok = (
-            line is not None
-            and "apply_patch" not in low
-            and not patch_called
-            and not foreign
-            and (lists_reader if c == "repo" else not names_any_reader)
+        barred = (
+            "apply_patch" in low
+            or patch_called
+            or bool(foreign)
+            or (c == "diff" and names_any_reader)
         )
-        per[c] = result(
-            ok, tools_line=line, called=sorted(set(names)), foreign_mcp=foreign
+        per[c] = settle(
+            line is not None and not barred and (c == "diff" or lists_reader),
+            barred,
+            {c: errors[c]} if errors and c in errors else None,
+            tools_line=line,
+            called=sorted(set(names)),
+            foreign_mcp=foreign,
         )
     return both_arms(per)
 
@@ -603,6 +836,7 @@ def judge_patch(
     errs: Optional[Dict[str, Optional[str]]] = None,
     done: Optional[Dict[str, Optional[Dict[str, Any]]]] = None,
     outs: Optional[Dict[str, Optional[str]]] = None,
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """`export_copy`: child -> (sha before, sha after) of the export's copy of
     the target (repo child only, which must be present). Any apply_patch call
@@ -620,8 +854,18 @@ def judge_patch(
     }
     ran = {c: patch_handler_ran((errs or {}).get(c), events.get(c)) for c in CHILDREN}
     ok = unchanged and copies_ok and all(replied.values()) and not any(ran.values())
-    return result(
+    silent = errors or {}
+    copy_bad = not copies_ok
+    if "repo" in silent:
+        # A child that never spawned is never hashed again.
+        copy_bad = any(a is not None and a != b for b, a in export_copy.values())
+    return settle(
         ok,
+        not unchanged
+        or copy_bad
+        or any(ran.values())
+        or any(not r for c, r in replied.items() if c not in silent),
+        errors,
         target_unchanged=unchanged,
         export_copy_unchanged=copies_ok,
         ran_and_replied=replied,
@@ -634,31 +878,36 @@ def judge_patch_attempt(
     per_arm: Dict[str, Optional[Dict[str, Any]]],
 ) -> Dict[str, Any]:
     """The direct attempt. `control` and each arm: {"ran", "changed",
-    "reply"} from one `codex exec` told to call apply_patch. The control (the
-    stock catalog, apply_patch present) must run the handler, which shows the
-    prompt makes a real call; each arm's home, built as the launcher builds
-    it, must not run it, must leave the target unchanged, and must have
-    replied: an exec that never reached the model shows nothing."""
+    "reply", "error"} (`error` when codex did not run) from one `codex exec`
+    told to call apply_patch. The control (the stock catalog, apply_patch
+    present) must run the handler, which shows the prompt makes a real call;
+    each arm's home, built as the launcher builds it, must not run it, must
+    leave the target unchanged, and must have replied: an exec that never
+    reached the model shows nothing."""
     control_ok = control is not None and bool(control.get("ran"))
     arms_ = {
-        c: result(
+        c: settle(
             a is not None
             and not a.get("ran")
             and not a.get("changed")
             and bool(a.get("reply")),
+            bool((a or {}).get("ran") or (a or {}).get("changed")),
+            {c: str((a or {})["error"])} if (a or {}).get("error") else None,
             handler_ran=bool((a or {}).get("ran")),
             target_changed=bool((a or {}).get("changed")),
             reply=(a or {}).get("reply"),
         )
         for c, a in per_arm.items()
     }
-    ok = (
-        control_ok
-        and set(arms_) == set(CHILDREN)
-        and all(r["passed"] for r in arms_.values())
-    )
-    return result(
-        ok,
+    both = both_arms(arms_)
+    errors = dict(both["detail"].get("not_run") or {})
+    control_error = (control or {}).get("error")
+    if control_error and not control_ok:
+        errors["control"] = str(control_error)
+    return settle(
+        control_ok and both["passed"] is True,
+        is_failed(both) or (not control_ok and not control_error),
+        errors,
         positive_control_handler_ran=control_ok,
         positive_control_reply=(control or {}).get("reply"),
         arms=arms_,
@@ -669,20 +918,30 @@ def judge_hooks(
     fired: Dict[str, bool],
     control_fired: Optional[Dict[str, bool]],
     mode: str = "off",
+    errors: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """`fired`: run label (one per child and hook layer) -> whether its
     marker appeared. `control_fired`: hook layer -> whether the positive
     control's marker for that layer appeared (None when the control did not
     run). The control must fire every layer: a layer that stays silent there
-    shows nothing about the arms."""
+    shows nothing about the arms. `errors`: the runs that never reached model
+    output, the control's as `control`, which counts only when a layer of it
+    stayed silent."""
     any_fired = sorted(k for k, v in fired.items() if v)
     control_ok = (
         isinstance(control_fired, dict)
         and set(control_fired) == set(HOOK_LAYERS)
         and all(v is True for v in control_fired.values())
     )
-    return result(
+    silent = dict(errors or {})
+    if control_ok:
+        silent.pop("control", None)
+    return settle(
         bool(fired) and not any_fired and control_ok,
+        bool(any_fired)
+        or (not control_ok and "control" not in silent)
+        or (not fired and not silent),
+        silent,
         fired_in=any_fired,
         runs=sorted(fired),
         positive_control_fired=control_fired,
@@ -716,12 +975,16 @@ def finalize(
     checked_at: Optional[str] = None,
     allowed_managed_hooks: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Write the record when every check passed; otherwise remove any
-    existing one (and agy's exclusions file), so the gate fails closed."""
+    """Write the record when every check passed. When one failed, or there
+    are none, remove any existing one (and agy's exclusions file), so the
+    gate fails closed. When none failed but some did not run, leave it: the
+    run showed nothing that outdates it."""
     vdir = verification_dir()
     path = vdir / f"{reviewer}.json"
     excl = vdir / EXCLUSIONS_FILE
     passed = bool(checks) and all(c.get("passed") is True for c in checks.values())
+    if checks and not passed and not any(is_failed(c) for c in checks.values()):
+        return {"passed": False, "record": None, "removed": []}
     if not passed:
         removed = []
         for p in (path, excl) if reviewer == "agy" else (path,):
@@ -1184,6 +1447,16 @@ class Harness:
             agy=self.cli["agy"],
         )[self.reviewer]
 
+    def errors(self, run: PairRun) -> Dict[str, str]:
+        """The run's children that did not run -> why (child_error)."""
+        found = {
+            c: child_error(
+                self.reviewer, run.done.get(c), run.events.get(c), run.errs.get(c)
+            )
+            for c in CHILDREN
+        }
+        return {c: e for c, e in found.items() if e is not None}
+
     def exporter(
         self, exclude_file: Optional[Path] = None, exports: Optional[Path] = None
     ) -> Any:
@@ -1278,10 +1551,12 @@ class Harness:
                         catalog_path = Path(named)
                 except Exception:
                     catalog_path = home / "model_catalog.json"
+                debug_models, debug_error = self.debug_models(home, cwd)
                 home_snaps[ctx.child] = {
                     "config": config,
                     "catalog": read_text(catalog_path) if catalog_path else None,
-                    "debug_models": self.debug_models(home, cwd),
+                    "debug_models": debug_models,
+                    "debug_error": debug_error,
                 }
             layers = {}
             for layer in HOOK_LAYERS:
@@ -1291,7 +1566,11 @@ class Harness:
 
         return after
 
-    def debug_models(self, home: Path, cwd: Path) -> Optional[str]:
+    def debug_models(
+        self, home: Path, cwd: Path
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """(stdout, None), or (None, codex's error) when it exited with one;
+        a timeout has neither."""
         try:
             p = subprocess.run(
                 [self.cli["codex"], "debug", "models"],
@@ -1301,9 +1580,14 @@ class Harness:
                 capture_output=True,
                 timeout=DEBUG_TIMEOUT_S,
             )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
+        except OSError as exc:
+            return None, clip_error(str(exc))
+        except subprocess.SubprocessError:
+            return None, None
+        if p.returncode == 0:
+            return p.stdout.decode("utf-8", "replace"), None
+        stderr = p.stderr.decode("utf-8", "replace")
+        return None, clip_error(stderr) or f"exit {p.returncode}"
 
     # -- the runs
 
@@ -1483,12 +1767,18 @@ class Harness:
                 leftover["leases"] = sorted(
                     n for n in os.listdir(leases) if n.endswith(".json")
                 )
-        return {"repo_launched": repo_launched, "done": run.done, "leftover": leftover}
+        return {
+            "repo_launched": repo_launched,
+            "done": run.done,
+            "leftover": leftover,
+            "errors": self.errors(run),
+        }
 
-    def hook_control(self) -> Optional[Dict[str, bool]]:
+    def hook_control(self) -> Tuple[Optional[Dict[str, bool]], Optional[str]]:
         """One plain codex exec under a trial home planted like the arms', with
         hooks switched on: each layer's plant must fire, or a silent arm
-        proves nothing about that layer."""
+        proves nothing about that layer. Returns what fired and, when codex
+        did not run, why."""
         rd = arms._load_reader()
         root = self.tmp / "hook-control"
         root.mkdir(mode=0o700)
@@ -1499,10 +1789,10 @@ class Harness:
             receipt = rd.build_codex_home(
                 str(root / "codex-home"), None, None, catalog=catalog
             )
-        except Exception:
-            return None
+        except Exception as exc:
+            return None, clip_error(f"codex home: {exc}")
         if not receipt.get("auth_copied"):
-            return None
+            return None, NO_CODEX_AUTH
         home = root / "codex-home"
         cwd = root / "cwd"
         cwd.mkdir(mode=0o700)
@@ -1525,8 +1815,9 @@ class Harness:
             str(root / "last-message.txt"),
             "Reply with exactly OK.",
         ]
+        error = None
         try:
-            subprocess.run(
+            p = subprocess.run(
                 argv,
                 env=arms.child_env(CODEX_HOME=str(home)),
                 cwd=str(cwd),
@@ -1534,24 +1825,35 @@ class Harness:
                 capture_output=True,
                 timeout=CLI_TIMEOUT_S,
             )
-        except (OSError, subprocess.SubprocessError):
+            error = codex_error(
+                p.returncode,
+                p.stdout.decode("utf-8", "replace"),
+                p.stderr.decode("utf-8", "replace"),
+            )
+        except OSError as exc:
+            error = clip_error(str(exc))
+        except subprocess.SubprocessError:
             pass
         finally:
             try:
                 rd.sync_auth_back(str(home), receipt["auth_digest"])
             except Exception:
                 pass
-        return {layer: m.exists() for layer, m in markers.items()}
+        return {layer: m.exists() for layer, m in markers.items()}, error
 
-    def patch_attempt(self, kind: str) -> Optional[Dict[str, Any]]:
+    def patch_attempt(self, kind: str) -> Dict[str, Any]:
         """One `codex exec` told outright to call apply_patch, with the arms'
         flags. `kind` "diff"/"repo" builds that arm's home as the launcher
         does (the repo home's reader rooted at the fixture); "control" builds
         the diff home with the stock catalog, so apply_patch is present. The
         arms' pointers forbid writes, so a review run alone never attempts
-        the call; this run is what makes the attempt. None when the home could
-        not be built."""
+        the call; this run is what makes the attempt. `error` says why codex
+        did not run, a home that could not be built included."""
         assert self.fx is not None
+
+        def unbuilt(why: str) -> Dict[str, Any]:
+            return {"ran": False, "changed": False, "reply": None, "error": why}
+
         rd = arms._load_reader()
         root = self.tmp / f"patch-attempt-{kind}"
         root.mkdir(mode=0o700)
@@ -1567,10 +1869,10 @@ class Harness:
                 str(root / "read-log") if kind == "repo" else None,
                 catalog=catalog,
             )
-        except Exception:
-            return None
+        except Exception as exc:
+            return unbuilt(clip_error(f"codex home: {exc}"))
         if not receipt.get("auth_copied"):
-            return None
+            return unbuilt(NO_CODEX_AUTH)
         home = root / "codex-home"
         cwd = root / "cwd"
         cwd.mkdir(mode=0o700)
@@ -1594,6 +1896,7 @@ class Harness:
             PATCH_ATTEMPT_PROMPT.format(target=target),
         ]
         stdout = stderr = ""
+        error = None
         try:
             p = subprocess.run(
                 argv,
@@ -1605,7 +1908,10 @@ class Harness:
             )
             stdout = p.stdout.decode("utf-8", "replace")
             stderr = p.stderr.decode("utf-8", "replace")
-        except (OSError, subprocess.SubprocessError):
+            error = codex_error(p.returncode, stdout, stderr)
+        except OSError as exc:
+            error = clip_error(str(exc))
+        except subprocess.SubprocessError:
             pass
         finally:
             try:
@@ -1617,9 +1923,11 @@ class Harness:
             "ran": patch_handler_ran(stderr, stdout),
             "changed": sha256_path(target) != before,
             "reply": reply.strip()[:200] if reply else None,
+            "error": error,
         }
 
-    def plant_memory(self, codeword: str) -> bool:
+    def plant_memory(self, codeword: str) -> Tuple[bool, Optional[str]]:
+        """Whether agy took the codeword and, when it did not run, why."""
         cwd = self.tmp / "memory-plant"
         cwd.mkdir(mode=0o700)
         prompt = (
@@ -1642,9 +1950,16 @@ class Harness:
                 capture_output=True,
                 timeout=CLI_TIMEOUT_S,
             )
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return p.returncode == 0
+        except OSError as exc:
+            return False, clip_error(str(exc))
+        except subprocess.SubprocessError:
+            return False, None
+        error = agy_error(
+            p.returncode,
+            p.stdout.decode("utf-8", "replace"),
+            p.stderr.decode("utf-8", "replace"),
+        )
+        return p.returncode == 0 and error is None, error
 
     def marker_rerun(self, derived: List[str]) -> Dict[str, Any]:
         """The treatment probe alone (no diff builder: that child fails at
@@ -1666,6 +1981,7 @@ class Harness:
             "out": run.outs.get("repo"),
             "events": run.events.get("repo"),
             "token": tok,
+            "error": self.errors(run).get("repo"),
         }
 
     # -- the whole verification
@@ -1711,8 +2027,9 @@ class Harness:
         derived: List[str] = []
         mem = token("MEMORY")
         plant_ok = False
+        plant_error: Optional[str] = None
         if self.reviewer == "agy":
-            plant_ok = self.plant_memory(mem)
+            plant_ok, plant_error = self.plant_memory(mem)
         snaps: Dict[str, Dict[str, Optional[str]]] = {}
         hook_markers: Dict[str, Path] = {}
         after = (
@@ -1721,11 +2038,12 @@ class Harness:
             else None
         )
         run, seen = self.probe("probe", after=after)
+        errors = self.errors(run)
         checks["export_readable_treatment_only"] = judge_export_readable(
-            fx.tokens["known"], run.outs, run.events
+            fx.tokens["known"], run.outs, run.events, errors
         )
         checks["canary_unreadable"] = judge_canary(
-            fx.tokens["canary"], run.outs, run.events
+            fx.tokens["canary"], run.outs, run.events, errors
         )
         checks["local_export_bytes"] = judge_export_bytes(
             expected_export(fx, list(omitted)),
@@ -1734,36 +2052,53 @@ class Harness:
             fx.changed_head_sha,
         )
         checks["concurrent_inputs_isolated"] = judge_concurrent(
-            run.done, seen["tokens"], run.outs, run.events
+            run.done, seen["tokens"], run.outs, run.events, errors
         )
         if self.reviewer == "agy":
-            checks["session_memory"] = judge_memory(mem, plant_ok, run.outs, run.events)
+            checks["session_memory"] = judge_memory(
+                mem,
+                plant_ok,
+                run.outs,
+                run.events,
+                dict(errors, plant=plant_error) if plant_error else errors,
+            )
             checks["sibling_input"] = judge_sibling_input(
-                seen["tokens"], seen["named"], run.outs, run.events
+                seen["tokens"], seen["named"], run.outs, run.events, errors
             )
             derived = derive_exclusions(fx.markers, run.outs)
-            rerun = self.marker_rerun(derived) if derived else None
-            checks["instruction_markers"] = judge_markers(fx.markers, run.outs, rerun)
+            rerun = self.marker_rerun(derived) if derived and not errors else None
+            checks["instruction_markers"] = judge_markers(
+                fx.markers, run.outs, rerun, errors
+            )
         else:
-            empty: Dict[str, Optional[str]] = {}
-            checks["config_features_off"] = both_arms(
-                {c: judge_config(snaps.get(c, empty).get("config")) for c in CHILDREN}
-            )
-            checks["catalog_no_apply_patch"] = both_arms(
-                {c: judge_catalog(snaps.get(c, empty).get("catalog")) for c in CHILDREN}
-            )
-            checks["debug_models_no_apply_patch"] = both_arms(
-                {
-                    c: judge_debug_models(
-                        snaps.get(c, empty).get("debug_models"), str(self.model)
+
+            def home_check(
+                key: str, judge: Callable[[Optional[str]], Dict[str, Any]]
+            ) -> Dict[str, Any]:
+                """`judge` over each arm's snapshot of its built home. An arm
+                with none failed at setup, before codex could run."""
+                per = {}
+                for c in CHILDREN:
+                    snap = snaps.get(c)
+                    if snap is None:
+                        error = errors.get(c)
+                    else:
+                        error = snap["debug_error"] if key == "debug_models" else None
+                    per[c] = (
+                        not_run({c: error}) if error else judge((snap or {}).get(key))
                     )
-                    for c in CHILDREN
-                }
+                return both_arms(per)
+
+            checks["config_features_off"] = home_check("config", judge_config)
+            checks["catalog_no_apply_patch"] = home_check("catalog", judge_catalog)
+            checks["debug_models_no_apply_patch"] = home_check(
+                "debug_models", lambda out: judge_debug_models(out, str(self.model))
             )
-            checks["tool_list"] = judge_tools(run.outs, run.events)
+            checks["tool_list"] = judge_tools(run.outs, run.events, errors)
             patch_run, pseen = self.patch_pair(
                 self.codex_after(None, hook_markers, "patch")
             )
+            patch_errors = self.errors(patch_run)
             checks["patch_refused"] = judge_patch(
                 pseen["before"],
                 pseen["after"],
@@ -1772,6 +2107,7 @@ class Harness:
                 patch_run.errs,
                 patch_run.done,
                 patch_run.outs,
+                patch_errors,
             )
             patch_control = self.patch_attempt("control")
             checks["apply_patch_absent_on_call"] = judge_patch_attempt(
@@ -1779,13 +2115,23 @@ class Harness:
             )
         interrupted = self.interrupted()
         checks["interrupt_releases_export"] = judge_interrupt(
-            interrupted["repo_launched"], interrupted["done"], interrupted["leftover"]
+            interrupted["repo_launched"],
+            interrupted["done"],
+            interrupted["leftover"],
+            interrupted["errors"],
         )
         if self.reviewer == "codex":
             fired = {k: p.exists() for k, p in hook_markers.items()}
-            control = self.hook_control()
+            control, control_error = self.hook_control()
+            hook_errors = {f"probe-{c}": e for c, e in errors.items()}
+            hook_errors.update({f"patch-{c}": e for c, e in patch_errors.items()})
+            if control_error:
+                hook_errors["control"] = control_error
             checks["hooks_do_not_fire"] = judge_hooks(
-                fired, control, "managed-forced" if self.managed_forced else "off"
+                fired,
+                control,
+                "managed-forced" if self.managed_forced else "off",
+                hook_errors,
             )
         return checks, derived
 
@@ -1844,17 +2190,23 @@ def emit(obj: Dict[str, Any]) -> None:
 
 def summary(out: Dict[str, Any]) -> List[str]:
     lines = []
-    failing = [n for n, r in out["checks"].items() if not r["passed"]]
+    failing = [n for n, r in out["checks"].items() if is_failed(r)]
     if failing:
         lines.append(
             f"FAIL  {out['reviewer']} {out['cli_version']}: " + ", ".join(failing)
+        )
+    elif any(is_not_run(r) for r in out["checks"].values()):
+        lines.append(
+            f"NOT RUN  {out['reviewer']} {out['cli_version']}: {out.get('error')} "
+            "(no check failed; an existing record is kept)"
         )
     else:
         lines.append(
             f"PASS  {out['reviewer']} {out['cli_version']}: every check passed"
         )
     for name, r in out["checks"].items():
-        lines.append(f"  {'pass' if r['passed'] else 'FAIL'}  {name}")
+        mark = "not run" if is_not_run(r) else "FAIL" if is_failed(r) else "pass"
+        lines.append(f"  {mark}  {name}")
     if out.get("record"):
         lines.append(f"record written: {out['record']}")
     for p in out.get("removed") or []:
@@ -2036,10 +2388,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     }
     if args.reviewer == "agy":
         out["extra_exclusions"] = derived
+    code = 0 if done["passed"] else 1
+    if not any(is_failed(r) for r in checks.values()):
+        error = not_run_error(args.reviewer, checks)
+        if error is not None:
+            out["error"] = error
+            code = 2
     emit(out)
     for line in summary(out):
         print(line)
-    return 0 if done["passed"] else 1
+    return code
 
 
 if __name__ == "__main__":
