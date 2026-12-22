@@ -931,15 +931,21 @@ class LaunchCli(LaunchCase):
         keyed = trial.state_root() / "verification" / "agy" / CLI_VERSION
         keyed.mkdir(parents=True)
 
+        shared = {
+            "trial_version": "repo-access-v2",
+            "reviewer": "agy",
+            "cli_version": CLI_VERSION,
+            "passed": True,
+            "binding_sha256": trial.isolation_binding_sha256(proto, "agy"),
+        }
+        (keyed / "structural.json").write_text(json.dumps(shared))
+
         def verified(family):
-            record = {
-                "trial_version": "repo-access-v2",
-                "reviewer": "agy",
-                "cli_version": CLI_VERSION,
-                "model_family": family,
-                "passed": True,
-                "extra_exclusions": ["AGENTS.md", "GEMINI.md"],
-            }
+            record = dict(
+                shared,
+                model_family=family,
+                extra_exclusions=["AGENTS.md", "GEMINI.md"],
+            )
             (keyed / f"{family}.json").write_text(json.dumps(record))
 
         verified("gemini-4-neon")

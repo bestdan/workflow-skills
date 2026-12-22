@@ -217,6 +217,37 @@ class TrialCase(unittest.TestCase):
     def save_protocol(self):
         write(self.protocol_path, self.proto)
 
+    def pin_isolation_files(self):
+        """The two pins the isolation binding needs, for a keyed fixture. Not
+        in setUp(), so that a binding computed in legacy mode raises. The
+        caller saves the protocol."""
+        for rel in trial.ISOLATION_PINS:
+            body = (ROOT / rel).read_bytes()
+            write(self.plugin / rel, body)
+            self.proto["pinned_files"][rel] = hashlib.sha256(body).hexdigest()
+
+    def keyed_record(self, reviewer, version, family=None, **over):
+        """Write a record that is current for the saved protocol: `family`'s,
+        or the structural one without a family. A None in `over` drops the
+        field."""
+        proto = trial.load_protocol(self.protocol_path)
+        data = {
+            "trial_version": VERSION,
+            "reviewer": reviewer,
+            "cli_version": version,
+            "passed": True,
+            "binding_sha256": trial.isolation_binding_sha256(proto, reviewer),
+        }
+        if family is not None:
+            data["model_family"] = family
+            if reviewer == "agy":
+                data["extra_exclusions"] = ["AGENTS.md", "GEMINI.md"]
+        data.update(over)
+        folder = self.state / "verification" / reviewer / version
+        path = folder / f"{family or 'structural'}.json"
+        write(path, {k: v for k, v in data.items() if v is not None})
+        return path
+
     def fake_run_version(self, argv):
         self.version_calls.append(argv)
         return self.installed
@@ -2235,13 +2266,15 @@ HYDROGEN, NEON = "gemini-4-hydrogen", "gemini-4-neon"
 
 class KeyedVerificationTests(TrialCase):
     """A protocol with no models.reviewers: records are keyed by CLI version
-    and by the model family co-review resolves."""
+    and by the model family co-review resolves, beside a structural one the
+    families share."""
 
     AGY = "1.6.1"
 
     def setUp(self):
         super().setUp()
         del self.proto["models"]["reviewers"]
+        self.pin_isolation_files()
         self.save_protocol()
         write(
             self.state / "permissions" / "agy.json",
@@ -2259,17 +2292,36 @@ class KeyedVerificationTests(TrialCase):
         )
 
     def record(self, family, version=AGY, reviewer="agy", **over):
-        path = self.state / "verification" / reviewer / version / f"{family}.json"
-        data = {
-            "trial_version": VERSION,
-            "reviewer": reviewer,
-            "cli_version": version,
-            "model_family": family,
-            "passed": True,
-            "extra_exclusions": ["AGENTS.md", "GEMINI.md"],
-        }
-        write(path, dict(data, **over))
-        return path
+        """The structural record and `family`'s, whose path it returns;
+        `over` is for the family's."""
+        self.keyed_record(reviewer, version)
+        return self.keyed_record(reviewer, version, family, **over)
+
+    def verified(self, family=NEON, reviewer="agy"):
+        return trial.verified_version(
+            reviewer, trial.load_protocol(self.protocol_path), family
+        )
+
+    def due(self, family=NEON, reviewer="agy", version=AGY):
+        proto = trial.load_protocol(self.protocol_path)
+        return trial.reverify_due(reviewer, proto, version, family)
+
+    def edit_protocol(self, change):
+        change(self.proto)
+        self.save_protocol()
+
+    def force_codex_hooks(self, *commands):
+        """codex under test, on a host whose system layer forces hooks on."""
+        system = self.tmp / "codex-system"
+        write(system / "managed_config.toml", "[features]\nhooks = true\n")
+        hooks = [{"type": "command", "command": c} for c in commands]
+        write(system / "hooks.json", {"hooks": {"PreToolUse": [{"hooks": hooks}]}})
+        write(self.state / "consent.json", {REPO: ["codex"]})
+        self.installed = f"codex-cli {CLI_PIN}"
+        where = {"CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR": str(system)}
+        patch = mock.patch.dict(os.environ, where)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def detect(self):
         out = io.StringIO()
@@ -2302,7 +2354,98 @@ class KeyedVerificationTests(TrialCase):
 
     def test_a_keyed_record_still_needs_the_protocols_exclusions(self):
         self.record(NEON, extra_exclusions=["GEMINI.md"])
-        self.assertIn("cli_verification", self.gate("agy")[1]["missing"])
+        code, out = self.gate("agy")
+        self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+        # Another run would derive the same list, so none starts.
+        self.assertIsNone(out["reverify"])
+        self.assertIsNone(self.detect()["reverify"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_both_records_are_needed_and_a_run_is_due_without_either(self):
+        for missing in ("structural", NEON):
+            with self.subTest(missing):
+                path = self.record(NEON)
+                self.assertEqual((self.verified(), self.due()), (self.AGY, False))
+                path.with_name(f"{missing}.json").unlink()
+                self.assertEqual((self.verified(), self.due()), (None, True))
+
+    def test_a_record_that_is_not_current_counts_as_absent(self):
+        cases: List[dict] = [
+            {"binding_sha256": None},  # one written before bindings
+            {"binding_sha256": "0" * 64},
+            {"passed": False},
+            {"cli_version": "1.6.0"},
+        ]
+        for over in cases:
+            for family in (None, NEON):
+                with self.subTest(over, family=family):
+                    self.record(NEON)
+                    self.keyed_record("agy", self.AGY, family, **over)
+                    self.assertEqual((self.verified(), self.due()), (None, True))
+
+    def test_a_malformed_structural_record_counts_as_absent(self):
+        path = self.record(NEON).with_name("structural.json")
+        for text in ("{", "[]"):
+            with self.subTest(text):
+                path.write_text(text)
+                self.assertIsNone(self.verified())
+                self.assertTrue(self.due())
+
+    def test_a_change_to_the_cli_entry_makes_a_run_due(self):
+        self.record(NEON)
+        self.assertEqual(self.gate("agy")[1]["missing"], [])
+        self.edit_protocol(lambda p: p["cli"]["agy"].update(note="changed"))
+        self.assertEqual((self.verified(), self.due()), (None, True))
+        self.assertEqual(self.gate("agy")[1]["reverify"], self.AGY)
+
+    def test_no_binding_closes_the_gate_and_starts_nothing(self):
+        self.record(NEON)
+        self.edit_protocol(lambda p: p["cli"]["agy"].pop("invocations"))
+        self.assertEqual((self.verified(), self.due()), (None, False))
+        code, out = self.gate("agy")
+        self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+        self.assertIsNone(out["reverify"])
+        line = self.detect()
+        self.assertIsNone(line["reverify"])
+        self.assertIn("cli.agy.invocations", line["reason"])
+        self.assertEqual(self.reverify_calls, [])
+
+    def test_no_family_can_name_the_structural_record(self):
+        for family in ("structural", "Structural"):
+            with self.subTest(family):
+                with self.assertRaisesRegex(trial.TrialError, "cannot key a record"):
+                    trial.keyed_record_file("agy", self.AGY, family)
+        with self.assertRaisesRegex(trial.TrialError, "cannot key a record"):
+            trial.keyed_structural_file("agy", "1.6.1/../x")
+
+    def test_forced_hooks_need_an_allow_list_in_both_records(self):
+        self.force_codex_hooks(AIWATCH)
+        family = CODEX_MODEL["model_family"]
+        listed = {"allowed_managed_hooks": [AIWATCH]}
+        for structural, own in (({}, listed), (listed, {}), ({}, {})):
+            with self.subTest(structural=structural, own=own):
+                self.keyed_record("codex", CLI_PIN, **structural)
+                self.keyed_record("codex", CLI_PIN, family, **own)
+                out = self.gate()[1]
+                self.assertEqual(out["missing"], ["cli_verification"])
+                # Only the owner can approve a hook, so no run starts.
+                self.assertIsNone(out["reverify"])
+        self.assertEqual(self.reverify_calls, [])
+        self.keyed_record("codex", CLI_PIN, **listed)
+        self.keyed_record("codex", CLI_PIN, family, **listed)
+        self.assertEqual(self.gate()[1]["missing"], [])
+
+    def test_the_structural_records_allow_list_is_carried_first(self):
+        self.force_codex_hooks(AIWATCH, "other")
+        carried = trial.carried_managed_hooks
+        first = {"allowed_managed_hooks": [AIWATCH]}
+        other = {"allowed_managed_hooks": ["other"]}
+        self.assertEqual(carried("codex", other, other, first), [AIWATCH])
+        self.assertEqual(carried("codex", first, other, {"passed": True}), [AIWATCH])
+        # The run for a family with no record gets it.
+        self.keyed_record("codex", CLI_PIN, **first)
+        self.assertEqual(self.gate()[1]["reverify"], CLI_PIN)
+        self.assertEqual(self.reverify_hooks, [[AIWATCH]])
 
     def test_a_resolver_that_raises_closes_the_gate(self):
         self.record(NEON)
@@ -2345,20 +2488,17 @@ class KeyedVerificationTests(TrialCase):
         store_available.assert_not_called()
 
     def test_reverify_due_counts_only_the_same_family(self):
-        def due(family=None):
-            return trial.reverify_due("agy", self.proto, self.AGY, family)
-
         trial.record_outcome("agy", self.proto, "failed", self.AGY, time.time(),
                              None, HYDROGEN)  # fmt: skip
-        self.assertFalse(due(HYDROGEN))
-        self.assertTrue(due(NEON))
+        self.assertFalse(self.due(HYDROGEN))
+        self.assertTrue(self.due(NEON))
         self.record(NEON)
-        self.assertFalse(due(NEON))
+        self.assertFalse(self.due(NEON))
         # With no family yet, only a run in flight says no.
-        self.assertTrue(due())
+        self.assertTrue(self.due(None))
         lock = trial.hold_running_lock("agy")
         self.addCleanup(lock.close)
-        self.assertFalse(due())
+        self.assertFalse(self.due(None))
 
     def test_an_outcome_without_a_family_keeps_the_claims(self):
         # A setup error before the resolve: without the claim's family every
@@ -2375,19 +2515,12 @@ class KeyedVerificationTests(TrialCase):
         self.assertNotIn("model_family", self.attempt("agy"))
 
     def test_the_allow_list_carries_to_a_family_with_no_record(self):
-        system = self.tmp / "codex-system"
-        write(system / "managed_config.toml", "[features]\nhooks = true\n")
-        hook = {"hooks": [{"type": "command", "command": AIWATCH}]}
-        write(system / "hooks.json", {"hooks": {"PreToolUse": [hook]}})
-        write(self.state / "consent.json", {REPO: ["codex"]})
-        self.installed = f"codex-cli {CLI_PIN}"
+        self.force_codex_hooks(AIWATCH)
         self.record("old", CLI_PIN, "codex", allowed_managed_hooks=[AIWATCH])
         trial.record_outcome("codex", self.proto, "passed", CLI_PIN, time.time(),
                              [AIWATCH], "old")  # fmt: skip
         self.resolves_to("new", "codex")
-        where = {"CO_REVIEW_TRIAL_CODEX_SYSTEM_DIR": str(system)}
-        with mock.patch.dict(os.environ, where):
-            self.assertEqual(self.gate()[1]["reverify"], CLI_PIN)
+        self.assertEqual(self.gate()[1]["reverify"], CLI_PIN)
         self.assertEqual(self.reverify_hooks, [[AIWATCH]])
         attempt = self.attempt()
         self.assertEqual(attempt["allowed_managed_hooks"], [AIWATCH])
