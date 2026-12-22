@@ -93,9 +93,12 @@ directories are the child's cwd, its export (the repo arm only), and its
 workspace, which holds the review input a reviewer may cite. Each is matched as
 the launcher spells it and with its symlinks resolved, in plain text, as a
 `file:` URL, and with any of its bytes percent-encoded. What follows the
-directory (the path, a line, a fragment) stays as the child wrote it, and so
-does every other path. `<child>.events`, `.err`, `.reads` and `.raw` are not
-rewritten.
+directory (the path, a line, a fragment) stays as the child wrote it. A
+directory with no file name after it becomes `.`, or `./` when a slash follows,
+so a glob `<dir>/*.py` reads `./*.py`. Nothing is asked of what comes before a
+directory, so one inside a longer path or URL is taken out too:
+`/backup<dir>/a.py` becomes `/backupa.py`. A path that holds none of them stays
+as written. `<child>.events`, `.err`, `.reads` and `.raw` are not rewritten.
 
 ## Isolation
 
@@ -413,16 +416,18 @@ _FILE_URL = b"(?:(?<![A-Za-z0-9])(?i:file)%s(?:%s{2}(?i:localhost)?)?)?" % (
     _any_spelling(b":"),
     _SLASH,
 )
-# What cannot start a file name after a directory's slash, so that
-# "in /ws/cwd/, line 3" names the directory itself.
+# What does not start a file name after a directory's slash: the slash is then
+# kept, so "in /ws/cwd/, line 3" reads "in ./, line 3".
 _AFTER_DIR = b" \t\r\n\"'`)]}>,;:|*#?"
 
 
 def strip_roots(data: bytes, roots: List[Path]) -> bytes:
     """`data` with every path under one of `roots` made relative to it, and a
-    bare root made `.`. The module docstring's "Published text" is the rule.
-    A longer name that only starts with a root's (`/ws/cwd-old`) is another
-    path."""
+    bare root made `.` (`./` with its slash). The module docstring's "Published
+    text" is the rule. A longer name that only starts with a root's
+    (`/ws/cwd-old`) is another path. There is no such check on the left: with
+    root `/ws/cwd`, `/backup/ws/cwd/a.py` becomes `/backupa.py`. A check there
+    would miss a root glued to other text, and a missed root names the arm."""
     spelled = {
         os.fsencode(form).rstrip(b"/")
         for root in roots
@@ -438,9 +443,10 @@ def strip_roots(data: bytes, roots: List[Path]) -> bytes:
     )
 
     def relative(m: "re.Match[bytes]") -> bytes:
+        if m.group("slash") is None:
+            return b"."
         rest = data[m.end() : m.end() + 1]
-        named = m.group("slash") is not None and rest and rest not in _AFTER_DIR
-        return b"" if named else b"."
+        return b"" if rest and rest not in _AFTER_DIR else b"./"
 
     return pattern.sub(relative, data)
 

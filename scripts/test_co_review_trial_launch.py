@@ -632,7 +632,15 @@ class PublishedText(LaunchCase):
             # The input a prompt points at is outside the cwd.
             (f"{ws}/input/input:12", "input/input:12"),
             # The directory itself.
-            (f"in {ws}/cwd. ({ws}/cwd/) {ws}/cwd", "in .. (.) ."),
+            (f"in {ws}/cwd. ({ws}/cwd/) {ws}/cwd", "in .. (./) ."),
+            (f"{ws}/cwd/", "./"),
+            # A glob under it stays a relative glob.
+            (f"{ws}/cwd/*.py {ws}/cwd/**/*.py", "./*.py ./**/*.py"),
+            (f"file://{ws}/cwd/*.py file://{encoded}*.py", "./*.py ./*.py"),
+            (f"{ws}%2Fcwd%2F?.py", "./?.py"),
+            (f"**{ws}/cwd/**", "**./**"),
+            # A root inside a longer path goes too: left in, it names the arm.
+            (f"/backup{ws}/cwd/a.py", "/backupa.py"),
             # Other paths, a longer name included.
             ("/t/children/diff-a1_bc/cwd/a.py", None),
             ("/t/exports/ex 1.bak/a.py", None),
