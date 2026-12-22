@@ -67,13 +67,16 @@ late to skip.) The protocol names a **preferred
 model** and an **allowed set**. Resolution reads the CLI's roster
 (`agy models`, `codex debug models`):
 
-1. If the preferred model is on the roster, use it.
+1. If the preferred model is on the roster and in the allowed set, use it.
 2. Otherwise use the first model on the protocol's ordered fallback list that
    is on the roster and in the allowed set.
 3. Otherwise skip the pair before reserving a slot, with reason
    `model_unavailable`, as for any skip known before enrollment. `candidates`
    reports the same reason, so the "Am I enrolling?" table in
    `skills/co-review/references/repo-access-trial.md` gains a row for it.
+
+Protocol load and `audit` both reject an operations file whose preferred,
+fallback, grader or matcher model falls outside its core family bound.
 
 Resolution matches the **model ID**, never the display name. Display names are
 labels for people and change without the model changing. Where a CLI offers
@@ -94,7 +97,11 @@ The allowed set is per reviewer and lives in the protocol:
   reconciler are Claude, and a Claude reviewer would be judged by its own
   family, which the design avoids.
 - **codex:** any GPT model at any effort level, except the Astra family, which
-  is the Codex-reconciled cohort's reconciler family.
+  is the Codex-reconciled cohort's reconciler family, and the Sol family,
+  which `skills/co-review/reviewers/codex.md` excludes from every review.
+  codex enrollment under v3 waits on the availability signal in
+  [Open questions](#open-questions): its catalog does not show what the
+  account can run.
 
 A model outside the allowed set never enrolls, whatever the roster offers.
 Changing the allowed set is a protocol change.
@@ -111,7 +118,7 @@ the analysis.
 
 | Role                                | Family bound (core) | Exact model (operations)      | Recorded on          |
 | ----------------------------------- | ------------------- | ----------------------------- | -------------------- |
-| codex reviewer                      | GPT, not Astra      | preferred and fallbacks       | each child           |
+| codex reviewer                      | GPT, not Astra/Sol  | preferred and fallbacks       | each child           |
 | agy reviewer                        | Gemini              | preferred and fallbacks       | each child           |
 | reconciler, main cohort (v3)        | Claude Opus         | none: whatever the review ran | each pair            |
 | reconciler, Astra cohort (astra-v2) | GPT Astra           | none: whatever the review ran | each pair            |
@@ -120,6 +127,10 @@ the analysis.
 
 A family bound is a pattern over model IDs (`^claude-opus-`, `^gpt-[0-9.]+-astra$`), so
 whether a model is in it never depends on a list someone has to keep current.
+A family bound can cover several model families as `model_family` records
+them (below): the Gemini bound covers `gemini-4-hydrogen` and
+`gemini-4-neon`. Elsewhere in this design, "family bound" means the coarse
+pattern and "model family" means `model_family`.
 
 #### Reconciler
 
@@ -150,8 +161,10 @@ pair substituted. Instead each pair records:
 The grader and the matcher move out of the core's exact pin into the
 operations layer, under the core's Claude Opus bound. They change only by a
 logged operations edit, never automatically: a grader whose model is
-unavailable never falls back to another. Both halves of a pair are always graded by the same grader model, and
-`audit` fails a pair whose halves differ. Each grading row records the grader
+unavailable never falls back to another. Both halves of a pair are graded by
+the same grader model: grading a pair's second half uses the grader model
+recorded on its first, even if the operations layer has changed since, and
+`audit` fails a pair whose halves differ as a backstop. Each grading row records the grader
 and matcher models that ran (#2098). The matcher gets the same treatment
 because it is the same kind of instrument: it compares both arms' findings in
 one call, so one matcher per pair is automatic, and only drift across pairs
@@ -164,7 +177,10 @@ needs recording.
   `model-not-allowed`, checked against the allowed set.
 - **CLI invocations.** Both arms' argv embed the model string
   (`cli.codex.invocations.*`, `cli.agy.invocations.*`). They take a `{model}`
-  placeholder that `launch` fills with the pair's resolved model.
+  placeholder that `launch` fills with the pair's resolved model. codex's
+  argv also takes an `{effort}` placeholder, passed as a config override,
+  because codex effort is a setting rather than part of the model ID; its
+  fallback entries are `(model_id, effort)` pairs.
 - **Sample size.** The pair targets were sized on specific models. That is a
   statement about power, not a pin, and stays as written below.
 
@@ -203,7 +219,15 @@ Written before the freeze, so the split is not chosen after seeing results:
   pairs within strata, so no draw can leave a stratum empty. Today any
   undefined draw makes the whole interval undefined
   (`analysis.py` `percentile_interval()`), which a sparse fallback stratum
-  would trigger.
+  would trigger. A non-empty stratum can still have zero grades in one arm.
+  If the residual stratum has fewer than 15 pairs, or zero grades in an arm
+  of the point estimate, it is left out of the primary and its raw counts are
+  reported beside it. A bootstrap draw in which any stratum has zero grades
+  in an arm drops that stratum's term and renormalises the pair weights, and
+  the report gives the number of such draws. The residual stratum pools its
+  models, so its own contrast carries the model-mix bias the stratification
+  removes elsewhere. That bias is bounded by the residual's share of pairs,
+  which the fallback-share note below flags when it is material.
 - **Secondary:** the same estimate by `model_family`, by `effort` within
   family, by reconciler model and by grader model, reported only for cells
   with n ≥ 15 pairs, the threshold the design's
@@ -254,8 +278,8 @@ The astra failure reported five isolation checks as failed when agy had
 exited before the model was called. A check whose subject never ran should
 report `"not_run"` with the CLI's error, and the gate should report the
 cause (`model_unavailable`) rather than `cli_verification` missing. That
-change is to the verifier, not to the protocol, and can land before the new
-versions.
+change is to the verifier's code, which the frozen protocols pin, so it ships
+with repo-access-v3 and repo-access-astra-v2, not before.
 
 ## A frozen core and an operations layer
 
@@ -310,7 +334,7 @@ cohort. A change to the operations file is allowed when all of these hold:
 2. **Recorded.** Each pair records the value it ran with, as the model and
    CLI version fields above do.
 3. **Anticipated.** The core's analysis already says how the field is
-   reported (pooled primary, a secondary split where cells are large enough).
+   reported (the stratified primary, a secondary split where cells are large enough).
 4. **Not outcome-driven.** It is made without looking at graded outcomes.
    Outcomes are first read at the safety look, so `audit` flags any
    amendment dated after it, and the report lists each flagged amendment
@@ -385,7 +409,9 @@ weak evidence about another.
   effort fallback never re-closes the gate.
 - The verifier runs the preferred family and the first fallback family on
   detection, so a fallback is usually verified before it is needed. A pair
-  whose resolved family is unverified is skipped as `verification_pending`.
+  whose resolved family is unverified is skipped as `verification_pending`,
+  and that skip enqueues verification for the family, under the same
+  completed-failure backoff.
 - For codex, each resolved model ID is also checked against the stripped model
   catalog at launch, which costs no model calls.
 
@@ -454,7 +480,7 @@ one freeze of the new versions, not as two re-freezes.
 
 ### After the 2026-12-19 review
 
-Three consultants reviewed this design blind: Fable, `gpt-6.3-astra` at high
+Three consultants reviewed this design blind: Claude Fable, `gpt-6.3-astra` at high
 effort, and agy's Gemini Neon (High). Neon saw the key files pasted into its
 prompt, because agy's print mode refused its read-only shell commands. They
 agreed on the core/operations split, narrowed to the lists above, and on the
@@ -482,5 +508,6 @@ version with a per-model catalog check for codex. This design takes Astra's
 key, because agy's exclusions depend on model behaviour, and Neon's catalog
 check. The same consult found that resolution sat after `reserve`, that the
 24-hour backoff counted from an attempt's start, that a sparse stratum would
-leave the interval undefined, and that a rehearsal sharing the live trial
+leave the interval undefined (the zero-grade case was fixed after
+co-review), and that a rehearsal sharing the live trial
 version would leak into its ledger. Each is fixed above.
