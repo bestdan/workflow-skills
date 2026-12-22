@@ -316,7 +316,7 @@ class EligibleTests(TrialCase):
                 "reconciler",
                 {"reconciler_model": "claude-fable-5-2"},
                 None,
-                "reconciler-model-mismatch",
+                "reconciler-vendor-mismatch",
             ),
             (
                 # A Codex coordinator that reconciles itself plans its own
@@ -324,7 +324,7 @@ class EligibleTests(TrialCase):
                 "codex reconciles itself",
                 {"reconciler_model": "gpt-6-astra"},
                 None,
-                "reconciler-model-mismatch",
+                "reconciler-vendor-mismatch",
             ),
             ("unselected", {"selected": False}, None, "not-selected"),
             ("skipped", {"skipped": True}, None, "skipped"),

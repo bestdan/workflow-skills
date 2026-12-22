@@ -203,6 +203,9 @@ class GradeInput:
     diff: str
     sources: List[Dict[str, str]]
     enrolled: List[Enrolled]
+    # The model that produced the live verdicts, None when unknown. It goes on
+    # the rows and in the manifest, never into a packet.
+    reconciler_model: Optional[str] = None
 
 
 def _text(obj: Dict[str, Any], key: str, where: str) -> str:
@@ -229,6 +232,16 @@ def parse_input(
     capture = _text(data, "capture", "grade.json")
     if not capture_re.match(capture):
         raise GradeError("grade.json: capture must be a capture id")
+    # Absent from a grade.json written before `submit` recorded it.
+    reconciler = data.get("reconciler", {})
+    if not isinstance(reconciler, dict) or not all(
+        reconciler.get(k) is None or _model_name(reconciler[k])
+        for k in ("planned", "actual")
+    ):
+        raise GradeError(
+            "grade.json: reconciler must be an object whose planned and actual"
+            " are each a model name or null"
+        )
     live = data.get("live")
     if not isinstance(live, dict):
         raise GradeError("grade.json: live must be an object")
@@ -303,6 +316,7 @@ def parse_input(
         diff=diff,
         sources=sources,
         enrolled=enrolled,
+        reconciler_model=reconciler.get("actual"),
     )
 
 
@@ -1160,6 +1174,10 @@ def read_manifest(path: Path) -> Optional[Dict[str, Any]]:
         # Absent from a manifest written before the models were recorded.
         or ("grader_model" in data and not _model_name(data["grader_model"]))
         or not (data.get("matcher_model") is None or _model_name(data["matcher_model"]))
+        or not (
+            data.get("reconciler_model") is None
+            or _model_name(data["reconciler_model"])
+        )
         or not isinstance(runs, list)
         or not isinstance(enrolled, list)
     ):
@@ -1376,6 +1394,10 @@ class Grading:
         self.grader_model: Optional[str] = None
         matcher = (proto.get("models") or {}).get("matcher")
         self.matcher_model: Optional[str] = matcher if _model_name(matcher) else None
+        # False only for a recovery whose manifest predates the live
+        # reconciler's record: its rows then lack the field, as the
+        # original's do.
+        self.has_reconciler = True
 
     def _deadline_s(self, key: str) -> float:
         value = (self.proto.get("deadlines") or {}).get(key)
@@ -1500,6 +1522,7 @@ class Grading:
             "grader_cli_version": self.claude_version,
             "grader_model": self.grader_model,
             "matcher_model": self.matcher_model,
+            "reconciler_model": self.inp.reconciler_model,
             "enrolled": [
                 {"reviewer": e.reviewer, "label": e.label, "pair_key": e.pair_key}
                 for e in self.inp.enrolled
@@ -1881,6 +1904,8 @@ class Grading:
             "diff_no_output": list(self.diff_no_output),
             "grader_cli_version": self.claude_version,
         }
+        if self.has_reconciler:
+            common["reconciler_model"] = self.inp.reconciler_model
         if self.recovered:
             common["recovered"] = True
         return common
@@ -2248,6 +2273,7 @@ def recover_grading(
             Enrolled(e["reviewer"], e["label"], dict(e["pair_key"]), Path("/"))
             for e in manifest["enrolled"]
         ],
+        reconciler_model=manifest.get("reconciler_model"),
     )
     g = Grading(
         inp,
@@ -2265,6 +2291,7 @@ def recover_grading(
     )
     g.grading_id = manifest["grading_id"]
     g.recovered = True
+    g.has_reconciler = "reconciler_model" in manifest
     g.base_matches_live = bool(manifest.get("base_matches_live", True))
     g.live_text_differs = manifest.get("live_text_differs")
     g.diff_no_output = list(manifest.get("diff_no_output") or [])

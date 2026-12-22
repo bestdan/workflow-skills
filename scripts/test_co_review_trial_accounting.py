@@ -64,11 +64,13 @@ class Case(gt.GradeCase):
         self.assertEqual(len(lines), 1, lines)
         return code, json.loads(lines[0])
 
-    def grade_once(self, mode="ok", capture=None, **arms):
+    def grade_once(self, mode="ok", capture=None, reconciler=None, **arms):
         data = self.write_input(**arms)
         if capture is not None:
             data["capture"] = capture
-            (self.grade_dir / "grade.json").write_text(json.dumps(data))
+        if reconciler is not None:
+            data["reconciler"] = reconciler
+        (self.grade_dir / "grade.json").write_text(json.dumps(data))
         inp = trial.load_grade_input(self.grade_dir, self.proto)
         exporter = gt.launcher.SnapshotExporter(
             inp.capture, 1800, exports=self.exports, store=self.store,
@@ -585,6 +587,29 @@ class Recover(Case):
                 self.assertIs(r["recovered"], True)
                 self.assertIs(r["base_matches_live"], True)
                 self.assertEqual(r["live_text_differs"], want)
+
+    def test_a_recovery_repeats_the_live_reconciler(self):
+        result, code = self.grade_once(
+            mode="crash",
+            reconciler={"planned": "live-m", "actual": "live-m"},
+            codex=("1. src/a.py:1 prints b\n", "CRASHME\n"),
+        )
+        self.assertEqual(code, 1, result)
+        path = self.gradings / result["grading_id"] / "manifest.json"
+        manifest = json.loads(path.read_text())
+        # A grading from before the field has rows without it, and so does its
+        # recovery: a null there would read as an unknown reconciler.
+        old = {k: v for k, v in manifest.items() if k != "reconciler_model"}
+        for m, want in ((manifest, "live-m"), (old, "absent")):
+            path.write_text(json.dumps(m))
+            before = len(self.rows())
+            with mock.patch.object(
+                grade, "default_grader_command", self.builder("crash")
+            ):
+                self.cli("recover", "--all")
+            new = self.rows()[before:]
+            self.assertTrue(new)
+            self.assertEqual({r.get("reconciler_model", "absent") for r in new}, {want})
 
     def test_a_recovery_uses_the_grader_the_grading_started_with(self):
         self.proto["models"]["grader"] = "A"

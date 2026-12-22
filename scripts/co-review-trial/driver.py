@@ -20,8 +20,9 @@ every branch against stubbed children and a fake store.
 
 Under T/runs/<run_id>/ (T is co-review-trial.py's state root), 0700:
 
-    start.json          {"run_id", "mode", "capture": {"capture_id",
-                        "digest"}|null, "reviewer_diff": <path>, "reviewers":
+    start.json          {"run_id", "mode", "planned_reconciler": <model>,
+                        "capture": {"capture_id", "digest"}|null,
+                        "reviewer_diff": <path>, "reviewers":
                         [{"reviewer", "status": "enrolled"|"fallback",
                         "stage"?, "reason"?, "reserved", "abandoned"?,
                         "pair_key"?, "run_dir"?}]}
@@ -33,7 +34,7 @@ Under T/runs/<run_id>/ (T is co-review-trial.py's state root), 0700:
     submit.json         {"started", "skipped_line", "grade_started_at"?,
                         "shown_at"?, "enrolled", "not_enrolled",
                         "reconciler": {"planned", "actual", "substituted",
-                        "reason"?}}
+                        "changed", "reason"?}}
     grade/              grade.json and live-findings.json (submit), and
                         grade's own appendix.json; grade.out, grade.err and
                         grade.exit come from the detached wrapper
@@ -315,6 +316,29 @@ def resolve_failure(exc: Exception) -> str:
     return f"{kind}: {exc}"
 
 
+# --- the reconciler --------------------------------------------------------------
+
+
+def reconciler_matches(proto: Dict[str, Any], model: str) -> bool:
+    """Whether `proto`'s cohort takes reviews `model` reconciles. The rule is
+    `eligibility.reconciler_vendor`, a pattern matched from the start of the
+    model ID, or, in a protocol without one, the exact
+    `eligibility.reconciler_model`. ValueError on an unusable pattern."""
+    eligibility = proto.get("eligibility")
+    if not isinstance(eligibility, dict):
+        return False
+    if "reconciler_vendor" not in eligibility:
+        return bool(model == eligibility.get("reconciler_model"))
+    vendor = eligibility["reconciler_vendor"]
+    where = f"{proto.get('trial_version')}: eligibility.reconciler_vendor {vendor!r}"
+    if not isinstance(vendor, str):
+        raise ValueError(f"{where} is not a string")
+    try:
+        return re.match(vendor, model) is not None
+    except re.error as exc:
+        raise ValueError(f"{where} is not a pattern: {exc}") from exc
+
+
 # --- candidates ------------------------------------------------------------------
 
 
@@ -451,11 +475,15 @@ def start(
     config: Path,
     root: Path,
     chosen: List[str],
+    planned_reconciler: str,
 ) -> Result:
     """Capture once, write the reviewer diff from it, then resolve the model,
     reserve, assemble and launch for each candidate. Exit 0 when any reviewer
-    is enrolled, else 1."""
+    is enrolled, else 1. `planned_reconciler` is the model `candidates` was
+    given; it is recorded for submit and never checked against the cohort."""
     tdir = run_dir(env, run_id)
+    if not planned_reconciler:
+        raise DriverError("--reconciler-model is empty")
     if mode == "pr" and (not head or raw_diff is None or base is not None):
         raise DriverError("--mode pr takes --head and --raw-diff, not --base")
     if mode == "local" and (not base or head is not None or raw_diff is not None):
@@ -564,6 +592,7 @@ def start(
             {
                 "run_id": run_id,
                 "mode": mode,
+                "planned_reconciler": planned_reconciler,
                 "capture": out["capture"],
                 "reviewer_diff": str(reviewer_diff),
                 "reviewers": entries,
@@ -971,18 +1000,32 @@ def _skip_rows(
 
 
 def reconciler_record(
-    env: Env, actual: Optional[str], reason: Optional[str]
+    env: Env,
+    start_state: Optional[Dict[str, Any]],
+    actual: Optional[str],
+    reason: Optional[str],
 ) -> Dict[str, Any]:
     """The reconciler that ran against the one the pair was reserved for.
-    Every enrolled pair's planned reconciler is the protocol's: `candidates`
-    enrolls no reviewer under any other. `actual` None is a reconciler whose
-    model is unknown, which counts as substituted. A substituted pair keeps
-    its slot and is still graded; `audit` lists it."""
-    planned = (env.proto.get("eligibility") or {}).get("reconciler_model")
+    `planned` is what `start` recorded; a run started before it recorded one
+    has the protocol's exact model, or null when the protocol names none.
+    `substituted`: the cohort's rule rejects `actual`, or `actual` is None, a
+    reconciler whose model is unknown. `changed`: the rule accepts it, but it
+    is not the planned one. Either pair keeps its slot and is still graded;
+    `audit` lists both."""
+    state = start_state or {}
+    if "planned_reconciler" in state:
+        planned = state["planned_reconciler"]
+    else:
+        planned = (env.proto.get("eligibility") or {}).get("reconciler_model")
+    try:
+        matches = actual is not None and reconciler_matches(env.proto, actual)
+    except ValueError as exc:
+        raise DriverError(str(exc)) from exc
     rec: Dict[str, Any] = {
         "planned": planned,
         "actual": actual,
-        "substituted": actual is None or actual != planned,
+        "substituted": not matches,
+        "changed": matches and planned is not None and actual != planned,
     }
     if reason:
         rec["reason"] = reason
@@ -1003,8 +1046,10 @@ def submit(
     when grade started, 1 when it did not. `reconciler_model` is the model
     that produced the live verdicts, None when unknown."""
     tdir = run_dir(env, run_id)
-    reconciler = reconciler_record(env, reconciler_model, reconciler_reason)
     start_state = load_start(env, run_id)
+    reconciler = reconciler_record(
+        env, start_state, reconciler_model, reconciler_reason
+    )
     marker = tdir / "submit.json"
     if marker.exists():
         raise DriverError(f"run {run_id} was already submitted; grade never runs twice")
@@ -1088,6 +1133,7 @@ def submit(
         "run_id": run_id,
         "host": env.host,
         "capture": capture.get("capture_id"),
+        "reconciler": {k: reconciler[k] for k in ("planned", "actual")},
         "live": {
             "diff": diff_text,
             "sources": [

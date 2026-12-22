@@ -39,6 +39,9 @@ ASTRA = "repo-access-astra-v1"
 ASTRA_RECONCILER = "gpt-6.3-astra"
 HOST = "testhost"
 OPUS = "claude-opus-5-5"
+# A test-only cohort whose rule is a vendor pattern, with no exact model.
+VENDOR = "repo-access-vendor-v1"
+PLANNED = {VERSION: OPUS, ASTRA: ASTRA_RECONCILER, VENDOR: OPUS}
 RUN = "run-1"
 CAPTURE = "0123456789abcdef-20261209T000000Z-a1b2c3"
 DIGEST = "d" * 64
@@ -300,6 +303,8 @@ class DriverCase(unittest.TestCase):
             str(self.config),
             "--root",
             str(self.checkout),
+            "--reconciler-model",
+            PLANNED[self.trial_version],
         ]
         for c in candidates:
             argv += ["--candidate", c]
@@ -918,7 +923,7 @@ class StartTests(DriverCase):
             "start", "--run-id", RUN, "--mode", "local", "--base", "b" * 40,
             "--reviewer-diff", str(self.out), "--input-part", str(self.part),
             "--config", str(self.config), "--root", str(self.checkout),
-            "--candidate", "codex",
+            "--candidate", "codex", "--reconciler-model", OPUS,
         )  # fmt: skip
         self.assertEqual(code, 0, out)
         self.assertEqual(out["reviewers"][0]["status"], "enrolled")
@@ -929,6 +934,7 @@ class StartTests(DriverCase):
         self.assertNotIn("--raw-diff", cap)
         state = json.loads((self.tdir / "start.json").read_text())
         self.assertEqual(state["mode"], "local")
+        self.assertEqual(state["planned_reconciler"], OPUS)
         self.assertEqual(self.out.read_text(), "REVIEWER DIFF\n")
 
     def test_argument_checks(self):
@@ -942,8 +948,23 @@ class StartTests(DriverCase):
             "start", "--run-id", "../x", "--mode", "local", "--base", "b",
             "--reviewer-diff", str(self.out), "--config", str(self.config),
             "--root", str(self.checkout), "--candidate", "codex",
+            "--reconciler-model", OPUS,
         )  # fmt: skip
         self.assertEqual(code, 2)
+        self.assertIn("run", out["error"])
+
+    def test_the_planned_reconciler_is_required(self):
+        argv = (
+            "start", "--run-id", RUN, "--mode", "local", "--base", "b" * 40,
+            "--reviewer-diff", str(self.out), "--config", str(self.config),
+            "--root", str(self.checkout), "--candidate", "codex",
+        )  # fmt: skip
+        for extra in ((), ("--reconciler-model", "")):
+            with self.subTest(extra):
+                code, out = self.main(*argv, *extra)
+                self.assertEqual(code, 2)
+                self.assertIn("--reconciler-model", out["error"])
+        self.assertEqual(self.fx.calls, [])
 
 
 # --- wait-diff ----------------------------------------------------------------------
@@ -1349,8 +1370,25 @@ class SubmitTests(SubmitCase):
 
     def test_the_planned_reconciler_is_not_flagged(self):
         rec, flags = self.substituted(("--reconciler-model", OPUS))
-        self.assertEqual(rec, {"planned": OPUS, "actual": OPUS, "substituted": False})
-        self.assertEqual(flags, {"reconciler_substituted": [], "unreadable_runs": []})
+        self.assertEqual(
+            rec,
+            {
+                "planned": OPUS,
+                "actual": OPUS,
+                "substituted": False,
+                "changed": False,
+            },
+        )
+        self.assertEqual(
+            flags,
+            {
+                "reconciler_substituted": [],
+                "reconciler_changed": [],
+                "unreadable_runs": [],
+            },
+        )
+        packet = json.loads((self.tdir / "grade" / "grade.json").read_text())
+        self.assertEqual(packet["reconciler"], {"planned": OPUS, "actual": OPUS})
 
     def test_a_substituted_reconciler_is_recorded_and_flagged(self):
         rec, flags = self.substituted(
@@ -1362,9 +1400,11 @@ class SubmitTests(SubmitCase):
                 "planned": OPUS,
                 "actual": "gpt-5.5",
                 "substituted": True,
+                "changed": False,
                 "reason": "opus failed",
             },
         )
+        self.assertEqual(flags["reconciler_changed"], [])
         [flag] = flags["reconciler_substituted"]
         self.assertEqual(
             (flag["run_id"], flag["planned"], flag["actual"], flag["reason"]),
@@ -1575,16 +1615,15 @@ class SubmitTests(SubmitCase):
 # --- appendix -----------------------------------------------------------------------
 
 
-class AstraSubstitutionTests(SubmitCase):
-    """A reconciler change after reservation in the astra cohort (#2078).
-    `submit` finds the run under the astra root, so the change is measured
-    against astra's planned reconciler, not v2's Opus."""
-
-    trial_version = ASTRA
+class CohortSubmitCase(SubmitCase):
+    """`submit` and `audit` for a run in a cohort other than the default."""
 
     def submit_as(self, *reconciler):
         self.enroll("codex")
         self.ran("codex")
+        return self.resubmit(*reconciler)
+
+    def resubmit(self, *reconciler):
         sources = [
             {"label": "Reviewer A", "findings": "mine"},
             {"label": "Reviewer B", "findings": "x", "reviewer": "codex"},
@@ -1598,6 +1637,13 @@ class AstraSubstitutionTests(SubmitCase):
         self.assertEqual(state["reconciler"], out["reconciler"])
         return out["reconciler"]
 
+    def forget_the_plan(self):
+        """Rewrite start.json as a run started before it recorded a plan."""
+        path = self.tdir / "start.json"
+        state = json.loads(path.read_text())
+        del state["planned_reconciler"]
+        path.write_text(json.dumps(state))
+
     def audit(self, *argv):
         # The store is a live fetch; an empty one leaves only the run flags.
         def no_pairs(proto):
@@ -1606,6 +1652,14 @@ class AstraSubstitutionTests(SubmitCase):
         with mock.patch.object(trial, "store_pairs", no_pairs):
             _, out = self.main("audit", *argv)
         return out
+
+
+class AstraSubstitutionTests(CohortSubmitCase):
+    """A reconciler change after reservation in the astra cohort (#2078).
+    `submit` finds the run under the astra root, so the change is measured
+    against astra's planned reconciler, not v2's Opus."""
+
+    trial_version = ASTRA
 
     def test_a_change_to_opus_is_recorded_and_flagged(self):
         rec = self.submit_as(
@@ -1617,6 +1671,7 @@ class AstraSubstitutionTests(SubmitCase):
                 "planned": ASTRA_RECONCILER,
                 "actual": OPUS,
                 "substituted": True,
+                "changed": False,
                 "reason": "astra unavailable",
             },
         )
@@ -1637,11 +1692,91 @@ class AstraSubstitutionTests(SubmitCase):
                 "planned": ASTRA_RECONCILER,
                 "actual": ASTRA_RECONCILER,
                 "substituted": False,
+                "changed": False,
             },
         )
         out = self.audit("--trial-version", ASTRA)
         self.assertEqual(
             (out["reconciler_substituted"], out["unreadable_runs"]), ([], [])
+        )
+
+    def test_a_run_started_before_the_plan_was_recorded(self):
+        # The plan is then the version's exact model.
+        self.enroll("codex")
+        self.ran("codex")
+        self.forget_the_plan()
+        rec = self.resubmit("--reconciler-model", ASTRA_RECONCILER)
+        self.assertEqual(
+            (rec["planned"], rec["substituted"], rec["changed"]),
+            (ASTRA_RECONCILER, False, False),
+        )
+
+
+class VendorReconcilerTests(CohortSubmitCase):
+    """A cohort whose rule is `reconciler_vendor`: another model of the vendor
+    is a change, not a substitution."""
+
+    trial_version = VENDOR
+
+    def setUp(self):
+        super().setUp()
+        protocols = self.tmp / "protocols"
+        protocols.mkdir()
+        shipped = trial.DEFAULT_PROTOCOL
+        data = json.loads(shipped.read_text())
+        (protocols / shipped.name).write_text(json.dumps(data))
+        data["trial_version"] = VENDOR
+        del data["eligibility"]["reconciler_model"]
+        data["eligibility"]["reconciler_vendor"] = "^claude-"
+        (protocols / "vendor.json").write_text(json.dumps(data))
+        for name, value in (
+            ("DEFAULT_PROTOCOL", protocols / shipped.name),
+            ("PROTOCOL_DIR", protocols),
+        ):
+            patch = mock.patch.object(trial, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_another_model_of_the_vendor_is_changed(self):
+        rec = self.submit_as("--reconciler-model", "claude-opus-5-6")
+        self.assertEqual(
+            rec,
+            {
+                "planned": OPUS,
+                "actual": "claude-opus-5-6",
+                "substituted": False,
+                "changed": True,
+            },
+        )
+        out = self.audit("--trial-version", VENDOR)
+        [flag] = out["reconciler_changed"]
+        self.assertEqual(
+            (flag["run_id"], flag["planned"], flag["actual"]),
+            (RUN, OPUS, "claude-opus-5-6"),
+        )
+        self.assertEqual(flag["pair_keys"]["codex"]["trial_version"], VENDOR)
+        self.assertEqual(out["reconciler_substituted"], [])
+        self.assertIs(out["clean"], True)
+
+    def test_another_vendor_or_an_unknown_model_is_substituted(self):
+        self.enroll("codex")
+        self.ran("codex")
+        env = trial.make_env()
+        env.proto["eligibility"] = {"reconciler_vendor": "^claude-"}
+        state = {"planned_reconciler": OPUS}
+        for actual in (ASTRA_RECONCILER, None):
+            with self.subTest(actual):
+                rec = driver.reconciler_record(env, state, actual, None)
+                self.assertEqual((rec["substituted"], rec["changed"]), (True, False))
+
+    def test_a_run_started_before_the_plan_was_recorded(self):
+        # No plan and no exact model: nothing to have changed from.
+        self.enroll("codex")
+        self.ran("codex")
+        self.forget_the_plan()
+        rec = self.resubmit("--reconciler-model", "claude-opus-5-6")
+        self.assertEqual(
+            (rec["planned"], rec["substituted"], rec["changed"]), (None, False, False)
         )
 
 

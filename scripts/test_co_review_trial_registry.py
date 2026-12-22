@@ -161,6 +161,7 @@ class RegistryTests(RegistryCase):
             self.assertEqual(list(trial.registry()), [DEFAULT, ASTRA])
             self.assertEqual(trial.protocol_for_reconciler(ASTRA_RECONCILER), ASTRA)
             self.assertEqual(trial.protocol_for_reconciler("claude-opus-5-5"), DEFAULT)
+            self.assertIsNone(trial.protocol_for_reconciler("claude-opus-5-6"))
 
     def test_a_split_protocol_registers_once_by_its_core(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -206,6 +207,37 @@ class RegistryTests(RegistryCase):
         write_json(self.other_path, data)
         with self.assertRaisesRegex(trial.TrialError, "claimed by"):
             trial.protocol_for_reconciler("claude-opus-5-5")
+
+    def vendor_versions(self, **patterns):
+        """Register a version per keyword whose rule is only that vendor
+        pattern, in place of the exact-model `other`."""
+        self.other_path.unlink(missing_ok=True)
+        for name, pattern in patterns.items():
+            data = json.loads(self.default_path.read_text())
+            data["trial_version"] = f"repo-access-{name}-v1"
+            del data["eligibility"]["reconciler_model"]
+            data["eligibility"]["reconciler_vendor"] = pattern
+            write_json(self.protocols / f"{name}.json", data)
+
+    def test_a_vendor_pattern_takes_any_model_of_that_vendor(self):
+        self.vendor_versions(claude="^claude-", gpt="^gpt-")
+        for model, want in (
+            ("claude-opus-5-6", "repo-access-claude-v1"),
+            ("gpt-6.4-astra", "repo-access-gpt-v1"),
+            ("gemini-4-hydrogen-high", None),
+        ):
+            with self.subTest(model):
+                self.assertEqual(trial.protocol_for_reconciler(model), want)
+        # v2's exact model is the claude pattern's too.
+        with self.assertRaisesRegex(trial.TrialError, "claimed by"):
+            trial.protocol_for_reconciler("claude-opus-5-5")
+
+    def test_an_unusable_vendor_pattern_names_its_version(self):
+        for bad in ("(", 5, None):
+            with self.subTest(bad):
+                self.vendor_versions(bad=bad)
+                with self.assertRaisesRegex(trial.TrialError, "repo-access-bad-v1"):
+                    trial.protocol_for_reconciler("claude-opus-5-5")
 
     def test_a_duplicate_version_is_an_error(self):
         write_json(
@@ -371,6 +403,17 @@ class CandidatesVersionTests(RegistryCase):
         for argv in self.calls:
             self.assertNotIn("--trial-version", argv)
 
+    def test_a_vendor_cohort_takes_a_newer_model(self):
+        data = json.loads(self.other_path.read_text())
+        data["eligibility"]["reconciler_vendor"] = "^claude-"
+        write_json(self.other_path, data)
+        self.cohort(DEFAULT, "closed")
+        self.cohort(OTHER, "open")
+        code, out = self.candidates("claude-opus-5-6")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["trial_version"], OTHER)
+        self.assertEqual(out["candidates"][0]["eligible"]["reasons"], [])
+
     def test_an_unclaimed_reconciler_is_a_mismatch(self):
         self.cohort(DEFAULT, "open")
         self.cohort(ASTRA, "open")
@@ -379,7 +422,7 @@ class CandidatesVersionTests(RegistryCase):
         self.assertEqual(out["trial_version"], DEFAULT)
         codex = out["candidates"][0]
         self.assertFalse(codex["candidate"])
-        self.assertEqual(codex["eligible"]["reasons"], ["reconciler-model-mismatch"])
+        self.assertEqual(codex["eligible"]["reasons"], ["reconciler-vendor-mismatch"])
         self.assertEqual([c[0] for c in self.calls], ["detect", "eligible"])
 
 
@@ -429,7 +472,7 @@ class DriverVersionTests(RegistryCase):
             ),
             ("grade", "--run-dir", "d"),
             ("start", "--run-id", "r", "--mode", "pr", "--reviewer-diff", "o")
-            + ("--config", "c", "--root", "."),
+            + ("--config", "c", "--root", ".", "--reconciler-model", "m"),
         ):
             code, out = self.run_json(*argv, "--trial-version", "repo-access-v9")
             self.assertEqual(code, 2, argv)
