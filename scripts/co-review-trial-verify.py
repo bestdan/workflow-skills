@@ -209,10 +209,12 @@ An unreadable structural.json is not reused, and the run replaces it.
 The protocol pins no CLI
 version: the gate opens on whatever version is installed once a record names
 it, and in the keyed layout once both records do, for the family co-review
-resolves then and the binding then (co-review-trial.py's verified_version()). For agy the gate also needs the
-derived exclusions to equal the protocol's
-snapshot_policy.agy_extra_exclusions; when they do not, the record is still
-written and a note says the gate stays closed.
+resolves then and the binding then (co-review-trial.py's verified_version()).
+For agy the gate also checks the derived exclusions against the protocol's
+snapshot_policy.agy_extra_exclusions (co-review-trial.py's
+exclusions_accepted()): in the keyed layout each must be on that list, and in
+the legacy one the two must be equal. When the gate refuses them, the record
+is still written and a note says the gate stays closed.
 
 The whole run sets AGY_CLI_DISABLE_AUTO_UPDATE=true, so its own agy runs
 cannot replace the binary under test. The version is read again after the
@@ -1225,16 +1227,17 @@ def finalize(
 def gate_note(
     reviewer: str, proto: Dict[str, Any], derived: Optional[List[str]]
 ) -> Optional[str]:
-    """Why a passing agy record still leaves the gate closed: its derived
-    exclusions are not the protocol's, which only a new protocol can change."""
-    if reviewer != "agy":
+    """Why a passing agy record still leaves the gate closed: the protocol
+    does not accept its derived exclusions (exclusions_accepted())."""
+    found = list(derived or [])
+    if reviewer != "agy" or trial.exclusions_accepted(proto, found):
         return None
-    expected = trial.get(proto, "snapshot_policy", "agy_extra_exclusions")
-    if list(derived or []) == expected:
-        return None
+    listed = trial.get(proto, "snapshot_policy", "agy_extra_exclusions")
+    keyed = trial.keyed_verification(proto, reviewer)
+    rule = "are not all on" if keyed else "do not equal"
     return (
-        f"derived exclusions {json.dumps(list(derived or []))} are not the "
-        f"protocol's {json.dumps(expected)}: the gate stays closed"
+        f"derived exclusions {json.dumps(found)} {rule} the protocol's list "
+        f"{json.dumps(listed)}: the gate stays closed"
     )
 
 

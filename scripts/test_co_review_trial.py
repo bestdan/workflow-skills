@@ -1024,6 +1024,16 @@ class GateTests(TrialCase):
                 self.save_protocol()
                 self.assertEqual(self.gate("agy")[1]["missing"], ["cli_verification"])
 
+    def test_a_pinned_model_needs_every_listed_exclusion(self):
+        self.prepare_agy()
+        self.assertEqual(self.gate("agy")[1]["missing"], [])
+        path = self.state / "verification" / "agy.json"
+        record = json.loads(path.read_text())
+        for found in ([], ["GEMINI.md"]):
+            with self.subTest(found):
+                write(path, dict(record, extra_exclusions=found))
+                self.assertEqual(self.gate("agy")[1]["missing"], ["cli_verification"])
+
     def test_shared_trial_pins_apply_to_both_reviewers(self):
         self.prepare_agy()
 
@@ -2524,13 +2534,27 @@ class KeyedVerificationTests(TrialCase):
         self.installed = "1.6.2"
         self.assertIn("cli_verification", self.gate("agy")[1]["missing"])
 
-    def test_a_keyed_record_still_needs_the_protocols_exclusions(self):
-        self.record(NEON, extra_exclusions=["GEMINI.md"])
-        code, out = self.gate("agy")
-        self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
-        # Another run would derive the same list, so none starts.
-        self.assertIsNone(out["reverify"])
-        self.assertIsNone(self.detect()["reverify"])
+    def test_a_keyed_record_may_list_fewer_exclusions_than_the_protocol(self):
+        for found in ([], ["GEMINI.md"], ["AGENTS.md", "GEMINI.md"]):
+            with self.subTest(found):
+                self.record(NEON, extra_exclusions=found)
+                out = self.gate("agy")[1]
+                self.assertEqual((out["missing"], out["cause"]), ([], None))
+
+    def test_a_keyed_record_with_an_exclusion_off_the_list_closes_the_gate(self):
+        # None drops the field. The others are not lists of paths.
+        refused: List[object] = [
+            ["GEMINI.md", "pkg/AGENTS.md"], None, "GEMINI.md", [1], [[]],
+        ]  # fmt: skip
+        for found in refused:
+            with self.subTest(found):
+                self.record(NEON, extra_exclusions=found)
+                code, out = self.gate("agy")
+                self.assertEqual((code, out["missing"]), (1, ["cli_verification"]))
+                self.assertEqual(out["cause"], "isolation_failed")
+                # The record passed, so no other run starts.
+                self.assertIsNone(out["reverify"])
+                self.assertIsNone(self.detect()["reverify"])
         self.assertEqual(self.reverify_calls, [])
 
     def test_both_records_are_needed_and_a_run_is_due_without_either(self):
@@ -2829,10 +2853,6 @@ class KeyedVerificationTests(TrialCase):
         lock.close()
         self.assertEqual(self.cause(), "cli_verification")
         self.assertEqual(self.reverify_calls, [])
-
-    def test_a_passing_keyed_record_that_is_not_enough_is_isolation_failed(self):
-        self.record(NEON, extra_exclusions=["GEMINI.md"])
-        self.assertEqual(self.cause(), "isolation_failed")
 
     def test_a_pass_whose_record_is_not_current_is_pending(self):
         self.turn(NEON, "passed")

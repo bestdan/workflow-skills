@@ -378,6 +378,25 @@ class ShippedRehearsalTests(unittest.TestCase):
                 self.assertTrue(trial.reconciler_matches(proto, takes))
                 self.assertFalse(trial.reconciler_matches(proto, refuses))
 
+    def test_only_the_rehearsals_accept_fewer_agy_exclusions(self):
+        pinned = {p.stem: trial.load_protocol(p) for p in (SHIPPED, SHIPPED_ASTRA)}
+        record = {"reviewer": "agy", "passed": True, "cli_version": "1.6.1"}
+        for version, proto in {**pinned, **self.protos}.items():
+            listed = proto["snapshot_policy"]["agy_extra_exclusions"]
+            for found, accepted in (
+                (listed, True),
+                (listed[:1], version not in pinned),
+                ([], version not in pinned),
+                ([*listed, "CLAUDE.md"], False),
+            ):
+                with self.subTest(version, found=found):
+                    self.assertEqual(
+                        trial.agy_exclusions(
+                            proto, dict(record, extra_exclusions=found)
+                        ),
+                        listed if accepted else None,
+                    )
+
     def test_the_frozen_inputs_hold(self):
         for version, proto in self.protos.items():
             with self.subTest(version):

@@ -780,7 +780,8 @@ distort the historical reviewer scores.
   binding alone costs no verifier run. The file digests are provenance, never
   compared. For codex the gate re-reads the system layer
   (codex_managed_hooks()): hooks forced on there run in every arm, so each
-  must be on that list, in both keyed records.
+  must be on that list, in both keyed records. For agy it checks
+  "extra_exclusions" against the protocol's list (exclusions_accepted()).
   The protocol pins no reviewer CLI version (cli.<reviewer>.version_policy
   "verified"): the `cli_verification` gate record holds when this record
   names the installed version, or under the keyed layout when that version's
@@ -826,8 +827,9 @@ distort the historical reviewer scores.
   the convention files whose planted marker reached an agy arm's output,
   written with agy's record (removed with it): repo-relative paths, one per
   line after a `#` comment line, the format `co-review-snapshot.py export
-  --exclude-file` reads. For launch we materialize the verified protocol list
-  in the private run dir.
+  --exclude-file` reads. For launch we materialize the protocol's whole list
+  in the private run dir, whichever of its files the record names
+  (agy_exclusions()).
 - T/runs/<run_id>/ — the driver's per-run state: start.json, each
   reviewer's pair, stamps, input and launch run dir, its wait-diff result,
   submit.json and the grade/ dir (co-review-trial/driver.py lays it out).
@@ -1646,23 +1648,39 @@ def input_hashes_hold(proto: Dict[str, Any], root: Path) -> bool:
     )
 
 
+def exclusions_accepted(proto: Dict[str, Any], derived: Any) -> bool:
+    """Whether `derived`, the instruction files agy followed in a passing
+    verification, lets agy enroll. The repo arm's export omits the protocol's
+    whole snapshot_policy.agy_extra_exclusions, so under a protocol that leaves
+    the model to co-review every derived file must be on that list, and none is
+    fine. A protocol that pins agy's model needs the two lists to be equal.
+    False when either is not a list of plain paths."""
+    listed = get(proto, "snapshot_policy", "agy_extra_exclusions")
+    for paths in (listed, derived):
+        if not isinstance(paths, list) or not all(
+            isinstance(path, str) and re.fullmatch(r"[a-zA-Z0-9_./-]+", path)
+            for path in paths
+        ):
+            return False
+    if keyed_verification(proto, "agy"):
+        return set(derived) <= set(listed)
+    return bool(derived == listed)
+
+
 def agy_exclusions(
     proto: Dict[str, Any], record: Optional[Dict[str, Any]]
 ) -> Optional[List[str]]:
-    paths = get(proto, "snapshot_policy", "agy_extra_exclusions")
+    """What the repo arm's export omits for agy: the protocol's whole list,
+    never the record's. None when `record` is no passing agy record or
+    exclusions_accepted() refuses its list."""
     if (
         get(record, "reviewer") != "agy"
         or get(record, "passed") is not True
         or not isinstance(get(record, "cli_version"), str)
-        or not isinstance(paths, list)
-        or paths != get(record, "extra_exclusions")
+        or not exclusions_accepted(proto, get(record, "extra_exclusions"))
     ):
         return None
-    if not all(
-        isinstance(path, str) and re.fullmatch(r"[a-zA-Z0-9_./-]+", path)
-        for path in paths
-    ):
-        return None
+    paths: List[str] = proto["snapshot_policy"]["agy_extra_exclusions"]
     return paths
 
 
@@ -2968,7 +2986,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
         )
         paths = agy_exclusions(proto, record)
         if paths is None:
-            raise TrialError("agy exclusions do not match verification")
+            raise TrialError("the protocol does not accept agy's verified exclusions")
         exclude_file = run_dir / "agy-extra-exclusions.txt"
         launcher.write_atomic(exclude_file, "".join(path + "\n" for path in paths))
     exporter = launcher.SnapshotExporter(
