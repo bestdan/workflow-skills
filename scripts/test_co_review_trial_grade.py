@@ -91,6 +91,12 @@ FAKE = textwrap.dedent(
     if mode == "usage":
         envelope["usage"] = {"input_tokens": 10, "cache_read_input_tokens": 100,
                              "cache_creation_input_tokens": 5, "output_tokens": 7}
+    if mode.startswith("models:"):
+        # Shaped like the real CLI's: one object per model that ran.
+        envelope["modelUsage"] = {m: {"outputTokens": 7}
+                                  for m in mode[len("models:"):].split(",") if m}
+        if "GARBAGE" in packet:
+            envelope["result"] = "not verdicts"
     print(json.dumps(envelope))
     """
 )
@@ -687,6 +693,23 @@ class Grading(GradeCase):
         self.assertIsNone(row["grader_input_tokens"])
         self.assertIsNone(row["grader_output_tokens"])
         self.assertEqual(row["matcher_input_tokens"], 0)
+
+    def test_each_row_carries_the_models_its_grader_reported(self):
+        """The envelope's own models, sorted, on the invalid run too; never
+        the model the protocol asked for."""
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "GARBAGE\n"))
+        result, code = self.run_grading(mode="models:model-b,model-a")
+        self.assertEqual(code, 1, result)
+        rows = self.rows()
+        self.assertEqual({r["status"] for r in rows}, {"graded", "invalid"})
+        for r in rows:
+            self.assertEqual(r["grader_models"], ["model-a", "model-b"])
+
+    def test_a_grader_that_reports_no_model_leaves_it_unknown(self):
+        self.write_input()
+        _, code = self.run_grading(mode="models:")
+        self.assertEqual(code, 0)
+        self.assertEqual({r["grader_models"] for r in self.rows()}, {None})
 
     def test_a_grader_that_exits_non_zero_is_invalid(self):
         self.write_input(codex=("1. src/a.py:1 prints b\n", "CRASHME\n"))

@@ -132,13 +132,18 @@ caller.
        "diff_no_output": [label], "graded_at": <iso>|null,
        "usage_attempt", "grader_input_tokens", "grader_output_tokens",
        "matcher_input_tokens", "matcher_output_tokens",
-       "grader_cli_version": <x.y.z>|null}
+       "grader_cli_version": <x.y.z>|null,
+       "grader_models": [<model>]|null}
 
   `grader_cli_version` is the `claude` version installed when the grading
   attempt began; the graders and matcher run whatever is installed when
   each starts (protocol cli.claude, version_policy "recorded": not pinned, since it
   updates itself; null when it could not be read). A graded run whose grader returned no verdict objects gets one row with
   every verdict field null, so every dispatched run leaves at least one row.
+  `grader_models` is the models that run's own grader reported using (the
+  keys of its JSON envelope's `modelUsage`, sorted), not the one asked for;
+  null when it reported none, a run that never started included. A row
+  without the field predates it. It stays on this host: the sync drops it.
   `stderr_tail` names the run-dir file holding the last 8 KiB of the grader's
   stderr. It is set on an invalid row when the grader emitted stderr and
   grading had a run dir.
@@ -256,7 +261,10 @@ caller.
   "aborted", "missing", "lost", "ungraded", "no_input"}}},
   "unattributed_ungraded", "bad_gradings", "skipped_lines",
   "reconciler_substituted": [{"run_id", "planned", "actual", "reason"?,
-  "pair_keys": {reviewer: pair_key}}], "unreadable_runs": [run_id]}.
+  "pair_keys": {reviewer: pair_key}}], "unreadable_runs": [run_id],
+  "grader_mismatch": [{"grading_id", "packet", "target", "dispatch_index",
+  "status", "planned", "actual": [model]}], "grader_unrecorded":
+  [{"grading_id", "packet", "target", "dispatch_index", "status"}]}.
   `aborted` lists
   each child `start` recorded `abandoned` because its pair was reserved and
   then refused before launch (its data's `aborted_stage`): the slot is
@@ -265,7 +273,12 @@ caller.
   runs whose submit recorded a substituted reconciler, with every pair
   `start` reserved for the run; it flags them and never changes `clean` or
   the exit. `unreadable_runs` names run dirs whose submit.json or
-  start.json could not be read. `runs` holds every run whose state is
+  start.json could not be read. `grader_mismatch` lists each run with a row
+  whose `grader_models` is anything but the protocol's models.grader alone,
+  a row a later recovery superseded included; `grader_unrecorded` lists the
+  graded runs with a row that names no model, so nothing shows who graded
+  them. Both only flag: no recovery clears them, so neither changes `clean`
+  or the exit. `runs` holds every run whose state is
   missing or invalid, a manifest's run with no row at all included (its
   reason "no row": the grader died before its append). A run is
   `recoverable` when its manifest, its packet file with the manifest's

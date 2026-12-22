@@ -484,6 +484,18 @@ def envelope_usage(stdout: Optional[str]) -> Optional[Dict[str, int]]:
     return {"input_tokens": sum(counts[:-1]), "output_tokens": counts[-1]}
 
 
+def envelope_models(stdout: Optional[str]) -> Optional[List[str]]:
+    """The models that ran, from the same envelope's `modelUsage` keys as the
+    CLI spells them, sorted; None when it names none: unknown, never the
+    model that was asked for."""
+    try:
+        envelope = json.loads(stdout) if isinstance(stdout, str) else None
+    except ValueError:
+        return None
+    used = envelope.get("modelUsage") if isinstance(envelope, dict) else None
+    return sorted(used) if isinstance(used, dict) and used else None
+
+
 def attempt_usage(
     graders: List[Tuple[bool, Optional[Dict[str, int]]]],
     matcher_calls: int,
@@ -1138,6 +1150,7 @@ class _GradeRun:
     files: List[Any] = field(default_factory=list)
     graded_at: Optional[str] = None
     usage: Optional[Dict[str, int]] = None  # envelope_usage() of its output
+    models: Optional[List[str]] = None  # envelope_models() of its output
 
 
 def _launcher() -> Any:
@@ -1608,6 +1621,7 @@ class Grading:
         except OSError as exc:
             stdout, unreadable = None, _clip(f"output unreadable: {exc}")
         r.usage = envelope_usage(stdout)
+        r.models = envelope_models(stdout)
         if r.proc.returncode != 0:
             r.status, r.reason = "invalid", f"exit {r.proc.returncode}"
         elif stdout is None:
@@ -1657,6 +1671,7 @@ class Grading:
                 dispatch_index=r.index,
                 status=r.status,
                 stderr_tail=r.stderr_tail,
+                grader_models=r.models,
                 source_contexts=ctx,
             )
             # A graded run with no verdict objects still gets one row, so
