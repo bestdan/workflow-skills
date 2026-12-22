@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.308.5] - 2026-12-22
+
+### Fixes
+
+- skip an unreadable settings file in rule-drift [#2107] (#2108) (b394907a)
+
 ## [2.308.4] - 2026-12-22
 
 ### Fixes
