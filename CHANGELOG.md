@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.314.0] - 2026-12-22
+
+### Features
+
+- resolve the trial pair's model before reserve [#2133] (#2154) (fde948dc)
+
 ## [2.313.0] - 2026-12-22
 
 ### Features
