@@ -8,6 +8,7 @@ than in prose (#1908).
 
   input    build one run's reviewer input and print where it is
   command  print the exact dispatch for one built-in reviewer
+  resolve  print the model and effort a reviewer will run at
 
 ## input
 
@@ -95,6 +96,23 @@ checks cover only the CLI. --json prints the same object on the cli route, with 
 Exit: 0 printed; 2 usage (an unknown or custom reviewer, an unsafe value, a
 missing input, conflicting rules, a path inside a git checkout); 3 skip this
 reviewer on this route.
+
+## resolve
+
+  resolve REVIEWER [--codex-home DIR]
+
+Prints one JSON line, {"model_id", "model_family", "effort"}, for codex or agy,
+the two reviewers the repo-access trial enrolls (resolve_reviewer() is the
+same call for an in-process caller). agy resolves its pin against `agy models`
+and splits the ID (`gemini-4-hydrogen-high` is `gemini-4-hydrogen` at `high`);
+codex's effort is read as codex_effort()'s docstring says. --codex-home names
+the CODEX_HOME to read (codex only).
+
+Exit: 0 printed; 2 usage (copilot, crush, grok, book and unknown names, which
+have no model and effort to resolve here; --codex-home with another reviewer);
+3 unresolvable (the agy roster lacks the pin or its ID names no effort, or the
+codex effort is set in a form this cannot read, set under a `profile`, or not
+in the catalog). The reason goes to stderr; stdout is empty unless exit 0.
 
 codex_argv() and agy_argv() hold each command's tokens; the repo-access
 trial's arm builders (co-review-trial/arms.py) run the same tokens with their
@@ -190,6 +208,10 @@ EXIT_READ = 4
 
 class Refused(Exception):
     """A usage error: print the message and exit 2."""
+
+
+class Unresolvable(Exception):
+    """A reviewer's model or effort could not be determined: exit 3."""
 
 
 def warn(msg: str) -> None:
@@ -971,6 +993,172 @@ def chain(
     )
 
 
+def pinned_model(reviewer: str) -> Optional[str]:
+    """The model a built-in reviewer is pinned to; no roster or process is read."""
+    return PINS[reviewer]
+
+
+# Blanks comments and multi-line strings in one left-to-right pass, so a `#` in
+# a string, a quote in a comment and a key inside a """ string are never read.
+_TOML_BLANK = re.compile(
+    r"\"\"\"(?:\\.|[^\\])*?\"\"\"|'''.*?'''|\"(?:\\.|[^\"\\\n])*\"|'[^'\n]*'|#[^\n]*",
+    re.S,
+)
+_TOML_STR = re.compile(r"\"(?:\\.|[^\"\\])*\"|'[^']*'")
+_TOML_KEY = re.compile(r"\s*(?P<key>[a-z_]+|\"[a-z_]+\"|'[a-z_]+')\s*=(?P<value>.*)")
+_TOML_PLAIN = re.compile(r"\"([^\"\\]+)\"|'([^']+)'")
+
+
+def top_level_toml(text: str, names: Sequence[str]) -> Dict[str, str]:
+    """The raw value text of each top-level key in `names`, up to the first table.
+
+    A line scan rather than `tomllib` (3.11+; the consumer's python3 is 3.9),
+    after blanking what hides a key or fakes one. A multi-line string value
+    comes back as a NUL, which no plain-string pattern accepts.
+    """
+
+    def blank(m: "re.Match[str]") -> str:
+        t = m[0]
+        return "" if t[0] == "#" else "\0" if t[:3] in ('"""', "'''") else t
+
+    found: Dict[str, str] = {}
+    depth = 0
+    for line in _TOML_BLANK.sub(blank, text).splitlines():
+        if depth == 0 and line.lstrip().startswith("["):
+            break
+        m = _TOML_KEY.fullmatch(line) if depth == 0 else None
+        if m and m["key"].strip("\"'") in names:
+            found.setdefault(m["key"].strip("\"'"), m["value"].strip())
+        bare = _TOML_STR.sub("", line)
+        opened = sum(bare.count(c) for c in "[{")
+        closed = sum(bare.count(c) for c in "]}")
+        depth = max(0, depth + opened - closed)
+    return found
+
+
+def codex_effort(model: str, codex_home: Optional[str]) -> str:
+    """The reasoning effort `codex exec` runs `model` at under `codex_home`.
+
+    <codex_home> is the argument, else a non-empty $CODEX_HOME, else ~/.codex.
+    Only `<codex_home>/config.toml` is read: codex also takes settings from
+    layers this does not see (managed or system config, a trusted project's
+    .codex/config.toml, --profile files, -c flags), and co-review passes none.
+
+    A top-level `model_reasoning_effort` that is a plain one-line string is
+    returned as written, as codex sends it verbatim; any other form raises.
+    A top-level `profile` raises: codex-cli 0.179.0 refuses to start on it
+    ("legacy `profile = "x"` config is no longer supported"), and co-review
+    passes no --profile, so no `x.config.toml` applies. That replaces taking
+    the active profile's value, which that measurement contradicts; `[profiles.x]`
+    tables without a top-level `profile` have no effect and are ignored.
+
+    Unset, the pinned model's `default_reasoning_level` from `codex debug
+    models` is used, run in <codex_home> so no project config is read.
+    """
+    base = codex_home or os.environ.get("CODEX_HOME") or os.path.join(home(), ".codex")
+    base = os.path.abspath(expand(base))
+    if not os.path.isdir(base):
+        raise Unresolvable(f"codex home is not a directory: {base}")
+    path = os.path.join(base, "config.toml")
+    try:
+        with open(path, "rb") as fh:
+            text = fh.read().decode("utf-8")
+        keys = top_level_toml(text, ("model_reasoning_effort", "profile"))
+    except FileNotFoundError:
+        keys = {}
+    except (OSError, UnicodeError) as exc:
+        raise Unresolvable(f"cannot read {path}: {exc}") from exc
+    if "profile" in keys:
+        raise Unresolvable(
+            f"{path} sets profile = {keys['profile']}, which codex refuses to start on"
+        )
+    if "model_reasoning_effort" in keys:
+        raw = keys["model_reasoning_effort"]
+        m = _TOML_PLAIN.fullmatch(raw)
+        if not m:
+            raise Unresolvable(
+                f"{path}: model_reasoning_effort is not a plain one-line string: {raw!r}"
+            )
+        return m[1] or m[2]
+    try:
+        run = subprocess.run(
+            ["codex", "debug", "models"],
+            env=dict(os.environ, CODEX_HOME=base),
+            cwd=base,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+        if run.returncode:
+            raise Unresolvable(f"codex debug models exited {run.returncode}")
+        catalog = json.loads(run.stdout.decode("utf-8"))
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        UnicodeError,
+        ValueError,
+        RecursionError,
+    ) as exc:
+        raise Unresolvable(f"codex debug models failed: {exc}") from exc
+    models = catalog.get("models") if isinstance(catalog, dict) else None
+    for entry in models if isinstance(models, list) else []:
+        if isinstance(entry, dict) and entry.get("slug") == model:
+            level = entry.get("default_reasoning_level")
+            if isinstance(level, str) and level:
+                return level
+            raise Unresolvable(
+                f"codex catalog gives {model} no default_reasoning_level"
+            )
+    raise Unresolvable(f"codex catalog does not list {model}")
+
+
+def resolve_reviewer(reviewer: str, codex_home: Optional[str] = None) -> Dict[str, str]:
+    """The model ID, family and effort a trial reviewer runs at.
+
+    Raises Refused for a reviewer with nothing to resolve, Unresolvable when
+    the model or effort cannot be determined.
+    """
+    if codex_home is not None and reviewer != "codex":
+        raise Refused("--codex-home applies to codex only")
+    if reviewer == "codex":
+        model = pinned_model("codex")
+        assert model is not None
+        return {
+            "model_id": model,
+            "model_family": model,
+            "effort": codex_effort(model, codex_home),
+        }
+    if reviewer == "agy":
+        pinned = pinned_model("agy")
+        assert pinned is not None
+        try:
+            model = agy_roster.resolve(pinned, agy_roster.roster())
+            family, effort = agy_roster.split_effort(model)
+        except agy_roster.RosterError as exc:
+            raise Unresolvable(str(exc)) from exc
+        return {"model_id": model, "model_family": family, "effort": effort}
+    why = {
+        "copilot": "copilot pins no model",
+        "crush": "the trial does not enroll crush, and it has no effort to resolve",
+        "grok": "the trial does not enroll grok, and it has no effort to resolve",
+        "book": "book is a subagent, not a CLI with a pinned model",
+    }.get(reviewer, f"{reviewer!r} is not a built-in reviewer")
+    raise Refused(f"cannot resolve {reviewer}: {why}")
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    codex_home = None
+    if args.codex_home is not None:
+        codex_home = os.path.abspath(expand(args.codex_home))
+    try:
+        print(json.dumps(resolve_reviewer(args.reviewer, codex_home)))
+    except Unresolvable as exc:
+        warn(str(exc))
+        return EXIT_SKIP
+    return 0
+
+
 def cmd_command(args: argparse.Namespace) -> int:
     reviewer = args.reviewer
     if reviewer == "book":
@@ -984,7 +1172,7 @@ def cmd_command(args: argparse.Namespace) -> int:
     check_run(args.run)
     if not re.fullmatch(r"[a-z0-9-]+", args.route):
         raise Refused(f"--route must be a route name: {args.route!r}")
-    model = safe_value(args.model, "--model") if args.model else PINS[reviewer]
+    model = safe_value(args.model, "--model") if args.model else pinned_model(reviewer)
     if (
         not os.path.isfile(expand(args.input))
         or os.path.getsize(expand(args.input)) == 0
@@ -1078,8 +1266,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     pc.add_argument("--dir")
     pc.add_argument("--json", action="store_true")
 
+    pr = sub.add_parser("resolve", help="print a reviewer's model and effort")
+    pr.add_argument("reviewer")
+    pr.add_argument("--codex-home")
+
     args = parser.parse_args(argv)
     try:
+        if args.verb == "resolve":
+            return cmd_resolve(args)
         return cmd_input(args) if args.verb == "input" else cmd_command(args)
     except Refused as exc:
         warn(str(exc))
