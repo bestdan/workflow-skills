@@ -63,7 +63,8 @@ identity. Left out of the agreement, and counted:
                  no verdicts sends every live finding of its grading here.
 
 A grading whose `base_matches_live` is false is left out whole: an enrolled
-label's diff.out differed from its live text, so the base packet was not the
+label's diff.out differed from its live text in more than its ending
+(`base_matches_live` in co-review-trial.py), so the base packet was not the
 live input. Agreement is the matched pairs with the same verdict over the
 matched pairs, with the disagreements counted by (live, base) verdict.
 

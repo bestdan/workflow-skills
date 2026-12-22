@@ -528,6 +528,30 @@ class Recover(Case):
         code, out = self.cli("recover", "--all")
         self.assertEqual((code, out["runs"]), (0, []))
 
+    def test_a_recovery_repeats_the_recorded_transcription_slip(self):
+        slip = "1. src/a.py:1 prints b"
+        result, code = self.grade_once(
+            mode="crash", codex=(slip, "CRASHME\n"), codex_live=slip + "\n"
+        )
+        self.assertEqual(code, 1, result)
+        path = self.gradings / result["grading_id"] / "manifest.json"
+        manifest = json.loads(path.read_text())
+        # A manifest from before the field has nothing to repeat: unknown.
+        old = {k: v for k, v in manifest.items() if k != "live_text_differs"}
+        for m, want in ((manifest, ["Reviewer B"]), (old, None)):
+            path.write_text(json.dumps(m))
+            before = len(self.rows())
+            with mock.patch.object(
+                grade, "default_grader_command", self.builder("crash")
+            ):
+                self.cli("recover", "--all")
+            new = self.rows()[before:]
+            self.assertTrue(new)
+            for r in new:
+                self.assertIs(r["recovered"], True)
+                self.assertIs(r["base_matches_live"], True)
+                self.assertEqual(r["live_text_differs"], want)
+
     def test_a_tampered_packet_is_lost_not_regraded(self):
         result, code = self.grade_once(
             mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME\n")

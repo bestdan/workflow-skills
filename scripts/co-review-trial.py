@@ -129,6 +129,7 @@ caller.
        "pair_keys": {reviewer: pair_key}, "source_contexts": {label:
        "diff"|"repo"|null}, "sources", "file", "line", "verdict", "issue",
        "evidence", "recommended_fix", "rationale", "omitted_path", "base_matches_live",
+       "live_text_differs": [label]|null,
        "diff_no_output": [label], "graded_at": <iso>|null,
        "usage_attempt", "grader_input_tokens", "grader_output_tokens",
        "matcher_input_tokens", "matcher_output_tokens",
@@ -148,8 +149,8 @@ caller.
   stderr. It is set on an invalid row when the grader emitted stderr and
   grading had a run dir.
   A recovery's rows (`recover`, below) repeat the original's grading_id,
-  seed, packet, target, dispatch_index, pair_keys, base_matches_live and
-  diff_no_output, and add `"recovered": true`; a row without the field is
+  seed, packet, target, dispatch_index, pair_keys, base_matches_live,
+  live_text_differs and diff_no_output, and add `"recovered": true`; a row without the field is
   an original. A run's state is the status of the last row with its
   (grading_id, packet, target, dispatch_index).
 
@@ -158,7 +159,12 @@ caller.
   `omitted_path` is co-review-snapshot.py's cites_omitted_path(file), so a
   finding the grader could not check can be left out of live-versus-base
   agreement; `base_matches_live` is false when an enrolled label's
-  `diff.out` differs from its live text (graded all the same);
+  `diff.out` differs from its live text (graded all the same), trailing
+  newlines and one terminal REVIEW_COMPLETE line on either side ignored;
+  `live_text_differs` lists, in position order, the enrolled labels whose
+  live text is not `diff.out` byte for byte, those endings included (null on
+  a recovery of a grading whose manifest predates the field, and never
+  synced);
   `diff_no_output` lists, in position order, the enrolled labels whose diff
   child left no `.out` or never reached a `.done`. Each such label carries
   its live findings in every packet, so the base packet stays the live
@@ -185,7 +191,8 @@ caller.
   [{"packet", "target", "dispatch_index", "status", "reason"?,
   "stderr_tail"?}],
   "deadline_hit",
-  "base_matches_live", "diff_no_output", "omitted": {"base": n,
+  "base_matches_live", "live_text_differs", "diff_no_output",
+  "omitted": {"base": n,
   "swap:<reviewer>": n},
   "appendix": null | {"swap_high": {reviewer: [verdict objects graded
   high that name its label]}}, "purge"?, "notes"?}; `appendix` is null when
@@ -241,7 +248,8 @@ caller.
   appendix.json delivered, and reach R in the same append as the
   grading rows: one row per finding, {"schema", "trial_version", "host",
   "run_id", "grading_id", "seed", "pair_keys", "base_matches_live",
-  "diff_no_output" as on the grading rows, "appendix": true, "raised_by",
+  "live_text_differs", "diff_no_output" as on the grading rows,
+  "appendix": true, "raised_by",
   "file", "line", "issue", "recommended_fix", "skipped": null}; with no
   finding, one row with "skipped": null and those five fields null; on a
   skip, one row with "skipped": "<reason>" and those five fields null.
@@ -573,8 +581,8 @@ distort the historical reviewer scores.
 - T/gradings/<grading_id>/manifest.json — the grading record `grade` writes
   before any grader starts, metadata only, kept forever:
   {"schema": 1, "trial_version", "host", "run_id", "grading_id", "seed",
-  "capture", "created_at", "base_matches_live", "diff_no_output",
-  "grader_cli_version",
+  "capture", "created_at", "base_matches_live", "live_text_differs",
+  "diff_no_output", "grader_cli_version",
   "enrolled": [{"reviewer", "label", "pair_key"}], "runs":
   [{"dispatch_index", "packet", "target", "sha256", "labels",
   "labels_with_findings", "contexts": {label: "diff"|"repo"|null}}]}.
