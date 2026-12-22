@@ -238,6 +238,17 @@ class Audit(Case):
             [("base", None), ("swap", "agy")],
         )
 
+    def test_an_invalid_run_another_model_graded_is_flagged_too(self):
+        self.clean_store()
+        self.grade_once(
+            mode="models:other-model", codex=("1. src/a.py:1 prints b\n", "GARBAGE\n")
+        )
+        _, out = self.cli("audit")
+        [flag] = [f for f in out["grader_mismatch"] if f["status"] == "invalid"]
+        self.assertEqual((flag["packet"], flag["target"]), ("swap", "codex"))
+        self.assertEqual(flag["actual"], ["other-model"])
+        self.assertEqual(out["grader_unrecorded"], [])
+
     def test_a_pair_abandoned_before_launch_is_listed_not_outstanding(self):
         # start's abandon path, end to end: queue, flush, fold, audit.
         pk = self.pair_key("codex")
