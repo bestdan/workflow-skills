@@ -204,8 +204,8 @@ Written before the freeze, so the split is not chosen after seeing results:
   differences, weighting each stratum by its number of pairs. With one model
   at one effort, this equals the current primary. That holds at any size: a
   cohort whose pairs form exactly one stratum, counted before any merging and
-  with pairs of unknown model as a stratum of their own, is never merged into
-  a residual or left out for its size (added 2026-12-22,
+  with pairs of unknown model or effort as a stratum of their own, is never
+  merged into a residual or left out for its size (added 2026-12-22,
   [issue #2140](https://github.com/bestdan/workflow-skills/issues/2140)). In a
   cohort with several strata, those with fewer than 15 pairs are merged
   into one residual stratum before the analysis, so a mixed cohort of fewer
@@ -234,10 +234,19 @@ Written before the freeze, so the split is not chosen after seeing results:
   is the residual's share of pairs, so the report gives that share and the
   residual's finding counts per model beside the primary.
 - **Secondary:** the same estimate by `model_family`, by `effort` within
-  model family, by reconciler model, by grader model and by matcher model,
-  reported only for cells
+  model family, by reconciler model, by grader model, by matcher model and
+  by plugin version, reported only for cells
   with n ≥ 15 pairs, the threshold the design's
-  [Why](2026-12-06-reviewer-repo-access-rct.md#why) table uses.
+  [Why](2026-12-06-reviewer-repo-access-rct.md#why) table uses; smaller cells
+  are given by count. Each cell is estimated with the primary's own
+  stratification, formed from the cell's pairs alone. When every stratum in a
+  cell is under 15 pairs they merge into one residual that is the whole cell,
+  so that estimate carries the model-mix bias above, and the report gives its
+  residual share as 100%. The grader and matcher are the models the grading
+  asked for. The cells are descriptive and unadjusted for their number. The
+  breakdown by plugin version is reporting only: it never blocks a pair or an
+  amendment (the owner's decision, 2026-12-22,
+  [issue #2141](https://github.com/bestdan/workflow-skills/issues/2141)).
 - **Cost outcomes:** seconds and tokens are compared within `effort`, because
   effort moves both directly. The pooled cost figure is reported beside the
   per-effort figures, not alone.
@@ -251,7 +260,10 @@ Written before the freeze, so the split is not chosen after seeing results:
 The pair targets stay at 285 codex and 100 agy. They were sized on the
 wrong-finding rates of `gpt-6.1-terra` and Gemini 4 Hydrogen High. If more
 than a fifth of a cohort's pairs ran a different model or effort, the report
-says so beside the primary result.
+says so beside the primary result. For codex the comparison is on the model
+only, because its target was sized with no effort named. Pairs of unknown
+model or effort stay in the denominator but are not counted as off target;
+the report gives their number.
 
 ## CLI updates
 

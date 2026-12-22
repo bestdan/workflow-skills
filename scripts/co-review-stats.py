@@ -113,7 +113,19 @@ pair:
                Under the table: the residual's share of pairs and its counts
                per model, the strata left out, and the draws that dropped a
                stratum or were undefined. co-review-trial/analysis.py's
-               docstring has the definitions.
+               docstring has the definitions. A note follows when more than
+               a fifth of the store pairs are known to have run off the
+               reviewer model (and, for agy, effort) the target was sized on.
+  secondary    shown with the estimates. The primary's estimate within each
+               cell of six dimensions, over the analysed pairs: model family,
+               effort within model family, reconciler, grader and matcher
+               (the models the grading asked for), and plugin version. A cell
+               under 15 pairs is a count only; an estimated one says how many
+               of its pairs the estimate covers, its residual's share when
+               the estimate uses one, and the strata left out. Then store
+               pair counts per reviewer model and grader. Descriptive,
+               unadjusted for the number of cells, and no input to the
+               decision.
   wait replay  shown with the estimates. Per input, observed and with the
                reviewer's diff-only finish replayed at its repo-access
                finish: how often it was last, median and p90 gap when
@@ -135,9 +147,10 @@ pair:
                median and p90 over the runs whose ledger row stamps both
                ends (read as the wait replay reads them). Grading usage,
                grader plus matcher tokens per pair, apart from the
-               reviewer's, from the synced trial files. Each figure says how
-               many runs or pairs it covers. co-review-trial/costs.py's
-               docstring has the definitions.
+               reviewer's, from the synced trial files. Elapsed seconds and
+               tokens again per reviewer effort, each table led by the pooled
+               figure. Each figure says how many runs or pairs it covers.
+               co-review-trial/costs.py's docstring has the definitions.
   sensitivity  shown with the estimates, over the analysed pairs. Secondary
                outcomes per arm: not-applicable and out-of-scope shares,
                findings and unique-high per assignment (a high finding the
@@ -145,7 +158,10 @@ pair:
                human_corroborated), with repo − diff and its interval.
                Findings on generated paths stubbed in the reviewer diff are
                not recorded, and the report says so. Robustness: counts per
-               repo (an unknown bucket for runs the ledger does not name);
+               repo (an unknown bucket for runs the ledger does not name)
+               and per reviewer CLI version; drift, as counts of the store
+               pairs by model_id, by plugin version, and by model_id within
+               blocks of 50 in enrollment order;
                the primary standardized to the enrolled repo mix over the
                repos where both arms have grades, with its interval and the
                share of the mix covered; and the primary, stratified again
@@ -699,6 +715,17 @@ def several_strata(primary: Any) -> bool:
     return len(whole) + len(primary.residual_models) > 1
 
 
+def left_out_line(s: Any, primary: Any) -> str:
+    """One stratum left out of `primary`, a StratifiedPrimary, and why."""
+    least = trial_analysis.STRATUM_MIN_PAIRS
+    why = []
+    if s.difference is None:
+        why.append("no grades in an arm")
+    if s is primary.residual and s.pairs < least:
+        why.append(f"under {least} pairs")
+    return f"{stratum_line(s)} ({', '.join(why)})"
+
+
 def render_strata(primary: Any) -> List[str]:
     """How the stratified primary was formed: `primary` is analysis.py's
     StratifiedPrimary."""
@@ -723,14 +750,7 @@ def render_strata(primary: Any) -> List[str]:
         lines += [f"    {stratum_line(s)}" for s in primary.residual_models]
     if primary.left_out:
         lines.append("  left out of the estimate and the draws:")
-        least = trial_analysis.STRATUM_MIN_PAIRS
-        for s in primary.left_out:
-            why = []
-            if s.difference is None:
-                why.append("no grades in an arm")
-            if s is primary.residual and s.pairs < least:
-                why.append(f"under {least} pairs")
-            lines.append(f"    {stratum_line(s)} ({', '.join(why)})")
+        lines += [f"    {left_out_line(s, primary)}" for s in primary.left_out]
     else:
         lines.append("  left out: none")
     ci = primary.interval
@@ -739,6 +759,138 @@ def render_strata(primary: Any) -> List[str]:
         f"undefined draws: {ci.undefined_draws}"
     )
     return lines
+
+
+def render_off_target(rec: Any) -> List[str]:
+    """The note that more than a fifth of the store pairs are known to have
+    run off the model the target was sized on, or nothing."""
+    an = trial_analysis
+    got = an.off_target(rec.reviewer, [p["pair_id"] for p in rec.all_pairs], rec.strata)
+    if got is None or not got.exceeds:
+        return []
+    family, effort = an.TARGET_SIZED_ON[rec.reviewer]
+    sized = f"{family} at any effort" if effort is None else f"{family} / {effort}"
+    line = (
+        f"off target: {got.off} of {got.pairs} store pairs ({share(got.share)}) did "
+        f"not run {sized}, which the pair target was sized on"
+    )
+    if got.unknown:
+        line += (
+            f"; {got.unknown} more are of unknown model or effort and are not "
+            "counted as off target"
+        )
+    return [line]
+
+
+UNKNOWN = "unknown"
+NOT_GRADED = "not graded"
+
+
+def by_name(counts: Dict[Any, int]) -> List[Tuple[Any, int]]:
+    """Counts in key order, None (unknown) last."""
+    return sorted(counts.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
+
+
+def unknown_why(rec: Any, pair_id: str, role: str) -> str:
+    """Why a pair's grading model is unknown: "not graded" for a pair without
+    one grading that has a synced manifest, else that manifest lacks it."""
+    return f"{role} not recorded" if pair_id in rec.manifested else NOT_GRADED
+
+
+def cell_line(cell: Any, label: str) -> List[str]:
+    """One estimated SecondaryCell, and the strata its estimate leaves out."""
+    est = cell.estimate
+    if est.point is None:
+        head = f"no estimate over its {cell.pairs} pairs"
+    else:
+        kept = len(est.kept)
+        head = (
+            f"{pp(est.point)} pp "
+            f"{interval(est.interval.lower, est.interval.upper, pp)}; estimate over "
+            f"{sum(s.pairs for s in est.kept)} of {cell.pairs} pairs, {kept} "
+            f"{'stratum' if kept == 1 else 'strata'}"
+        )
+        if any(s is est.residual for s in est.kept):
+            head += f"; residual share {share(est.residual_share)} of the cell"
+    return [f"    {label}: {head}"] + [
+        f"      left out: {left_out_line(s, est)}" for s in est.left_out
+    ]
+
+
+def render_secondary(rec: Any, pairs: List[Any], primary: Any) -> List[str]:
+    """The secondary cells over the analysed `pairs`, whose StratifiedPrimary
+    is `primary`, and the reviewer by grader counts (co-review-trial/
+    analysis.py, "Secondary cells"). Nothing here reaches the decision."""
+    an = trial_analysis
+    least = an.STRATUM_MIN_PAIRS
+    families = {pid: s[0] if s else None for pid, s in rec.strata.items()}
+    # (heading, {pair_id: key}, the manifest role an unknown is explained by)
+    dimensions: List[Tuple[str, Dict[str, Any], Optional[str]]] = [
+        ("model family", families, None),
+        ("effort within model family", rec.strata, None),
+        ("reconciler", rec.reconcilers, "reconciler"),
+        ("grader, the model asked for", rec.graders, "grader"),
+        ("matcher, the model asked for", rec.matchers, "matcher"),
+        ("plugin version", rec.plugin_versions, None),
+    ]
+    lines = [
+        "",
+        f"secondary ({rec.reviewer}): wrong share, repo − diff, estimated as the "
+        f"primary is within each cell of the {len(pairs)} analysed pairs",
+        "  descriptive only: unadjusted for the number of cells, and no input to "
+        "the decision",
+        "  a residual stratum pools its models, so its share of a cell still "
+        f"carries their mix; {NOT_GRADED}: no single grading with a synced manifest",
+    ]
+    for heading, key_of, role in dimensions:
+        lines.append(f"  by {heading} (analysed pairs):")
+        cells = an.secondary_cells(
+            pairs, key_of, rec.strata, an.BOOTSTRAP_DRAWS, an.BOOTSTRAP_SEED, primary
+        )
+        small = []
+        for cell in cells:
+            why: Dict[Any, int] = {}
+            if cell.key is None and role is not None:
+                for p in pairs:
+                    if key_of.get(p.pair_id) is None:
+                        reason = unknown_why(rec, p.pair_id, role)
+                        why[reason] = why.get(reason, 0) + 1
+            parts = ", ".join(f"{reason} {n}" for reason, n in by_name(why))
+            if cell.estimate is None:
+                small.append(
+                    f"{cell.label} {cell.pairs}" + (f" ({parts})" if parts else "")
+                )
+            else:
+                lines += cell_line(cell, cell.label + (f" ({parts})" if parts else ""))
+        if small:
+            lines.append(f"    under {least} pairs, counted only: {', '.join(small)}")
+        if not cells:
+            lines.append("    none")
+
+    combos: Dict[Tuple[str, str], int] = {}
+    for p in rec.all_pairs:
+        pid = p["pair_id"]
+        grader = rec.graders.get(pid)
+        if grader is None:
+            grader = f"{UNKNOWN} ({unknown_why(rec, pid, 'grader')})"
+        combo = (rec.model_ids.get(pid) or UNKNOWN, grader)
+        combos[combo] = combos.get(combo, 0) + 1
+    table = [["reviewer model_id", "grader asked for", "pairs"]]
+    for (model, grader), n in sorted(
+        combos.items(),
+        key=lambda kv: (
+            kv[0][0] == UNKNOWN,
+            kv[0][0],
+            kv[0][1].startswith(UNKNOWN),
+            kv[0][1],
+        ),
+    ):
+        table.append([model, grader, str(n)])
+    lines += [
+        "",
+        f"  reviewer model by grader, counts of the {len(rec.all_pairs)} store pairs:",
+    ]
+    return lines + ["    " + line for line in table_lines(table)]
 
 
 def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
@@ -799,6 +951,7 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
          DASH if ci is None else interval(ci[0], ci[1], pp)],
     ]  # fmt: skip
     lines += [""] + table_lines(contrast) + render_strata(primary)
+    lines += render_off_target(rec)
     f = report.failures
     lines += [
         f"intervals: pair bootstrap, {boot.draws} draws, seed {boot.seed}, "
@@ -817,7 +970,7 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
         verdict += f" ({decision.classification})"
     lines += ["", f"decision: {verdict}"]
     lines += [f"  {reason}" for reason in decision.reasons]
-    return lines
+    return lines + render_secondary(rec, pairs, primary)
 
 
 def seconds(value: Optional[float]) -> str:
@@ -927,11 +1080,12 @@ def render_costs(
     pairs: List[Dict[str, Any]],
     run_rows: Dict[Any, Dict[str, Any]],
     grading_usage: List[Optional[Dict[str, Any]]],
+    efforts: List[Optional[str]],
 ) -> List[str]:
     """Elapsed time and tokens for one reviewer's enrolled pairs: `run_rows`
     are the ledger's run rows by (host, run_id), `grading_usage` each pair's
-    grading usage (co-review-trial/costs.py's docstring has the
-    definitions)."""
+    grading usage and `efforts` each pair's reviewer effort, None when unknown
+    (co-review-trial/costs.py's docstring has the definitions)."""
     tc, an = trial_costs, trial_analysis
     draws, seed = an.BOOTSTRAP_DRAWS, an.BOOTSTRAP_SEED
     el = tc.elapsed_summary(pairs, draws, seed)
@@ -978,6 +1132,29 @@ def render_costs(
         f"of {live.pairs} runs stamped; median {seconds(live.spread.median)} s, "
         f"p90 {seconds(live.spread.p90)} s; counted apart: {apart}"
     )
+    # One group is the pooled call over again, so its summaries are reused.
+    groups = tc.by_effort(pairs, efforts)
+    one = len(groups) == 1
+    table = [
+        ["effort", "pairs", "diff timed", "diff median", "diff p90", "repo timed",
+         "repo median", "repo p90", "both timed", "repo − diff median",
+         "95% interval"],
+    ]  # fmt: skip
+    for label_, e in [("pooled", el)] + [
+        (effort or UNKNOWN, el if one else tc.elapsed_summary(members, draws, seed))
+        for effort, members in groups
+    ]:
+        w, ci = e.within_pair, e.within_pair_interval
+        row = [label_, str(e.pairs)]
+        for arm in tc.ARMS:
+            a = e.arms[arm].elapsed
+            row += [str(a.n), seconds(a.median), seconds(a.p90)]
+        table.append(row + [
+            str(w.n), signed_seconds(w.median),
+            interval(ci.lower, ci.upper, signed_seconds),
+        ])  # fmt: skip
+    lines.append("  elapsed seconds by reviewer effort (store pairs):")
+    lines += ["    " + line for line in table_lines(table)]
     tk = tc.token_summary(pairs, draws, seed)
     lines += [
         "",
@@ -1005,6 +1182,26 @@ def render_costs(
             f"{interval(p.interval.lower, p.interval.upper, signed_tokens)}; "
             f"reviewer total per pair {tokens(p.total)}"
         )
+    table = [
+        ["effort", "pairs", "diff input", "repo input", "input repo − diff",
+         "95% interval", "diff output", "repo output", "output repo − diff",
+         "95% interval"],
+    ]  # fmt: skip
+    for label_, t in [("pooled", tk)] + [
+        (effort or UNKNOWN, tk if one else tc.token_summary(members, draws, seed))
+        for effort, members in groups
+    ]:
+        row = [label_, str(t.pairs)]
+        for name in tc.CONTRAST_FIELDS:
+            p = t.paired[name]
+            row += [coverage(t.arms[arm].means[name]) for arm in tc.ARMS]
+            row += [
+                signed_tokens(p.difference),
+                interval(p.interval.lower, p.interval.upper, signed_tokens),
+            ]
+        table.append(row)
+    lines.append("  tokens by reviewer effort (store pairs), mean per assignment:")
+    lines += ["    " + line for line in table_lines(table)]
     lines += [
         "  zero: a verified pre-model failure; unknown: no usage recorded. A "
         "partial mean is over the assignments whose count is known.",
@@ -1015,11 +1212,44 @@ def render_costs(
     return lines
 
 
+def render_drift(rec: Any) -> List[str]:
+    """Counts of the store pairs by model_id, by plugin version, and by
+    model_id within blocks of the safety look's size in enrollment order, so a
+    reader can see whether the mix moved over the cohort."""
+    ids = [p["pair_id"] for p in rec.all_pairs]
+    size = trial_analysis.SAFETY_LOOK_PAIRS
+
+    def tally(values: Dict[str, Optional[str]], of: List[str]) -> Dict[Any, int]:
+        counts: Dict[Any, int] = {}
+        for pid in of:
+            value = values.get(pid)
+            counts[value] = counts.get(value, 0) + 1
+        return counts
+
+    lines = ["", f"  drift, counts of the {len(ids)} store pairs:"]
+    models = by_name(tally(rec.model_ids, ids))
+    for head, counts in (
+        ("model_id", models),
+        ("plugin version", by_name(tally(rec.plugin_versions, ids))),
+    ):
+        table = [[head, "pairs"]] + [[k or UNKNOWN, str(n)] for k, n in counts]
+        lines += ["    " + line for line in table_lines(table)] + [""]
+    table = [["enrollment order"] + [k or UNKNOWN for k, _ in models]]
+    for start in range(0, len(ids), size):
+        block = ids[start : start + size]
+        counts_ = tally(rec.model_ids, block)
+        table.append(
+            [f"{start + 1}-{start + len(block)}"]
+            + [str(counts_.get(k, 0)) for k, _ in models]
+        )
+    return lines + ["    " + line for line in table_lines(table)]
+
+
 def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[str]:
     """Secondary outcomes and robustness checks over one reviewer's analysed
-    pairs: `rec` is its ReviewerRecords, `run_rows` the ledger's run rows by
-    (host, run_id) (co-review-trial/sensitivity.py's docstring has the
-    definitions)."""
+    pairs, with the drift counts over its store pairs: `rec` is its
+    ReviewerRecords, `run_rows` the ledger's run rows by (host, run_id)
+    (co-review-trial/sensitivity.py's docstring has the definitions)."""
     ts, an = trial_sensitivity, trial_analysis
     draws, seed = an.BOOTSTRAP_DRAWS, an.BOOTSTRAP_SEED
     pairs = [an.pair_from_dict(p) for p in rec.analysed]
@@ -1103,6 +1333,7 @@ def render_sensitivity(rec: Any, run_rows: Dict[Any, Dict[str, Any]]) -> List[st
             str(r.grades), str(r.wrong), str(r.high), str(r.failures),
         ])  # fmt: skip
     lines += ["    " + line for line in table_lines(table)]
+    lines += render_drift(rec)
 
     weights = ts.repo_mix((p["pair_id"] for p in rec.all_pairs), repo_of)
     std = ts.standardized_primary(pairs, repo_of, weights, indices)
@@ -1349,7 +1580,9 @@ def cohort_report(
                     store_pairs.get(reviewer, []),
                     run_rows.rows,
                     [usage.get(g) if g else None for g in rec.gradings],
-                )
+                    [(rec.strata.get(p["pair_id"]) or (None, None))[1]
+                     for p in rec.all_pairs],
+                )  # fmt: skip
                 lines += render_sensitivity(rec, run_rows.rows)
                 if local is not None:
                     lines += render_descriptive(rec, manifests, local, proto)

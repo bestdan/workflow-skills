@@ -85,6 +85,25 @@ pair is None, unknown, when no child recorded them (a pair launched before
 the fields existed, or both children failed in setup), when a recorded value
 is null or empty, and when the two children differ, which `audit` also fails.
 
+Five more feed only the report's secondary tables, each `{pair_id: value or
+None}`, None being unknown:
+
+- `model_ids`: the store data's `model_id`, read by the rule of `strata`.
+- `plugin_versions`: the `plugin_version` stamp, read by the rule of
+  `cli_versions`, so a child without one makes the pair unknown.
+- `graders`, `matchers` and `reconcilers`: `grader_model`, `matcher_model` and
+  `reconciler_model` of the manifest of the pair's one grading. The first two
+  are the models the grading asked for; the model the CLI reported is on the
+  rows alone, as `grader_models`, which the sync leaves behind. The third is
+  the live reconciler that ran.
+
+A manifest lacks a model field when it was written before the field existed or
+first pushed by a sync that dropped it. Nothing fills the gap from the
+protocol: that names what a cohort asks for, not what this grading recorded.
+`manifested` holds the pairs whose one grading has a synced manifest, so a
+report can tell a pair that was not graded from one whose manifest lacks the
+field.
+
 ## Grading usage
 
 Every row one grading attempt (a `grade` or a `recover`) appends carries the
@@ -355,6 +374,15 @@ class Manifest:
     findings: Dict[Tuple[str, Optional[str], int], FrozenSet[str]] = field(
         default_factory=dict
     )
+    # The models the grading asked for, and the live reconciler that ran; None
+    # when the manifest does not record one.
+    grader_model: Optional[str] = None
+    matcher_model: Optional[str] = None
+    reconciler_model: Optional[str] = None
+
+
+def _name(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and value else None
 
 
 def index_manifests(
@@ -417,7 +445,18 @@ def index_manifests(
         if not ok:
             bad += 1
             continue
-        out.setdefault((host, gid), Manifest(labels, pks, parsed, findings))
+        out.setdefault(
+            (host, gid),
+            Manifest(
+                labels,
+                pks,
+                parsed,
+                findings,
+                grader_model=_name(m.get("grader_model")),
+                matcher_model=_name(m.get("matcher_model")),
+                reconciler_model=_name(m.get("reconciler_model")),
+            ),
+        )
     return out, bad
 
 
@@ -442,6 +481,10 @@ class ReviewerRecords:
                   pair (module docstring, "Unique high and run identity").
     strata        {pair_id: (model_family, effort) or None} for every store
                   pair (module docstring, "Unique high and run identity").
+    model_ids, plugin_versions, graders, matchers, reconcilers
+                  {pair_id: value or None} for every store pair, and
+    manifested    the pair_ids whose one grading has a synced manifest (the
+                  same paragraph).
     """
 
     reviewer: str
@@ -455,6 +498,12 @@ class ReviewerRecords:
     pair_runs: Dict[str, Tuple[str, str]] = field(default_factory=dict)
     cli_versions: Dict[str, Optional[str]] = field(default_factory=dict)
     strata: Dict[str, Optional[Tuple[str, str]]] = field(default_factory=dict)
+    model_ids: Dict[str, Optional[str]] = field(default_factory=dict)
+    plugin_versions: Dict[str, Optional[str]] = field(default_factory=dict)
+    graders: Dict[str, Optional[str]] = field(default_factory=dict)
+    matchers: Dict[str, Optional[str]] = field(default_factory=dict)
+    reconcilers: Dict[str, Optional[str]] = field(default_factory=dict)
+    manifested: Set[str] = field(default_factory=set)
 
 
 def pair_stamp(pair: Dict[str, Any], key: str) -> Optional[str]:
@@ -476,22 +525,34 @@ def pair_cli_version(pair: Dict[str, Any]) -> Optional[str]:
     return pair_stamp(pair, "cli_version")
 
 
-def pair_stratum(pair: Dict[str, Any]) -> Optional[Tuple[str, str]]:
-    """The (model_family, effort) the pair's spawned children recorded and
-    agree on, else None (module docstring, "Unique high and run identity").
-    Unlike `pair_stamp`, a child that recorded neither does not decide it."""
+def _spawned(pair: Dict[str, Any], *keys: str) -> Optional[Tuple[str, ...]]:
+    """The `keys` values the pair's spawned children recorded and agree on,
+    else None (module docstring, "Unique high and run identity"). Unlike
+    `pair_stamp`, a child that did not record them all does not decide it."""
     children = pair.get("children")
     if not isinstance(children, dict):
         return None
-    seen: Set[Optional[Tuple[str, str]]] = set()
+    seen: Set[Optional[Tuple[str, ...]]] = set()
     for child in children.values():
         data = child.get("data") if isinstance(child, dict) else None
-        if not isinstance(data, dict) or not {"model_family", "effort"} <= set(data):
+        if not isinstance(data, dict) or not set(keys) <= set(data):
             continue
-        family, effort = data["model_family"], data["effort"]
-        known = all(isinstance(v, str) and v for v in (family, effort))
-        seen.add((family, effort) if known else None)
+        values = tuple(data[k] for k in keys)
+        known = all(isinstance(v, str) and v for v in values)
+        seen.add(values if known else None)
     return seen.pop() if len(seen) == 1 else None
+
+
+def pair_stratum(pair: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """The (model_family, effort) the pair ran at, or None (`_spawned`)."""
+    got = _spawned(pair, "model_family", "effort")
+    return (got[0], got[1]) if got else None
+
+
+def pair_model_id(pair: Dict[str, Any]) -> Optional[str]:
+    """The `model_id` the pair ran, or None (`_spawned`)."""
+    got = _spawned(pair, "model_id")
+    return got[0] if got else None
 
 
 def _pair_id(pk: PairKey) -> str:
@@ -733,15 +794,31 @@ def build(
         pair_runs: Dict[str, Tuple[str, str]] = {}
         cli_versions: Dict[str, Optional[str]] = {}
         strata: Dict[str, Optional[Tuple[str, str]]] = {}
+        model_ids: Dict[str, Optional[str]] = {}
+        plugin_versions: Dict[str, Optional[str]] = {}
+        graders: Dict[str, Optional[str]] = {}
+        matchers: Dict[str, Optional[str]] = {}
+        reconcilers: Dict[str, Optional[str]] = {}
+        manifested: Set[str] = set()
         for pair in pairs:
             record, gaps, unique = builder.pair(pair, reviewer)
             key = _pair_key(pair.get("pair_key"))
             assert key is not None  # builder.pair raised otherwise
-            gradings.append(builder.grading_of(key))
-            unique_high[record["pair_id"]] = unique
-            pair_runs[record["pair_id"]] = (key[1], key[2])
-            cli_versions[record["pair_id"]] = pair_cli_version(pair)
-            strata[record["pair_id"]] = pair_stratum(pair)
+            pid = record["pair_id"]
+            grading = builder.grading_of(key)
+            gradings.append(grading)
+            unique_high[pid] = unique
+            pair_runs[pid] = (key[1], key[2])
+            cli_versions[pid] = pair_cli_version(pair)
+            strata[pid] = pair_stratum(pair)
+            model_ids[pid] = pair_model_id(pair)
+            plugin_versions[pid] = pair_stamp(pair, "plugin_version")
+            manifest = manifests.get(grading) if grading else None
+            graders[pid] = manifest.grader_model if manifest else None
+            matchers[pid] = manifest.matcher_model if manifest else None
+            reconcilers[pid] = manifest.reconciler_model if manifest else None
+            if manifest:
+                manifested.add(pid)
             all_pairs.append(record)
             if gaps:
                 missing_pairs += 1
@@ -760,6 +837,12 @@ def build(
             pair_runs,
             cli_versions,
             strata,
+            model_ids,
+            plugin_versions,
+            graders,
+            matchers,
+            reconcilers,
+            manifested,
         )
     return out
 

@@ -69,6 +69,22 @@ result gives the residual's share of pairs and its counts per model instead.
 `decide` reads the stratified one. Yield and failure rate are per assignment
 and are not stratified: they keep the draws of `bootstrap_indices`.
 
+## Secondary cells
+
+`secondary_cells` gives the same estimate within each cell of one dimension
+(reviewer model, effort, reconciler, grader, matcher, plugin version). A cell
+under STRATUM_MIN_PAIRS pairs is counted and not estimated. A larger one is
+passed to `stratified_primary` alone, so its strata, its residual and what is
+left out are formed from its own pairs, and all of the rules above apply. When
+every stratum of a cell is small they merge into one residual that is the
+whole cell: its estimate is then pooled, with the model-mix bias the primary
+avoids, and its residual share is 1. The cells are descriptive: they are not
+adjusted for their number, and `decide` never reads them.
+
+`off_target` counts the pairs known to have run off TARGET_SIZED_ON, the
+reviewer model and effort the pair target was sized on. A pair of unknown
+model or effort is counted apart, not as off target.
+
 ## Exactness
 
 Counts are integers and every ratio is a `fractions.Fraction`, so a point
@@ -128,6 +144,16 @@ STRATUM_MIN_PAIRS = 15
 UNKNOWN_STRATUM = "unknown"
 RESIDUAL_STRATUM = "residual"
 
+# What each reviewer's pair target was sized on: model_family, and the effort,
+# or None where it was sized with no effort named, which compares the model
+# alone. A report says so when more than OFF_TARGET_ABOVE of the pairs ran
+# something else.
+TARGET_SIZED_ON: Dict[str, Tuple[str, Optional[str]]] = {
+    "codex": ("gpt-6.1-terra", None),
+    "agy": ("gemini-4-hydrogen", "high"),
+}
+OFF_TARGET_ABOVE = Fraction(1, 5)
+
 # Newcombe's paired score interval: the two-sided 95% normal quantile.
 Z_975 = statistics.NormalDist().inv_cdf(0.975)
 
@@ -151,6 +177,7 @@ YIELD_HARM_UPPER_BELOW = Fraction(0)
 Estimate = Union[Fraction, float]
 Statistic = Callable[[Sequence["Pair"]], Optional[Estimate]]
 Stratum = Tuple[str, str]  # model_family, effort
+CellKey = Union[str, Stratum]
 
 
 # --------------------------------------------------------------------------
@@ -745,6 +772,101 @@ def stratified_primary(
         residual_models=residual_models,
         dropped_draws=dropped,
     )
+
+
+# --------------------------------------------------------------------------
+# Secondary cells and the off-target share
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SecondaryCell:
+    """One cell of a secondary dimension (module docstring, "Secondary cells").
+
+    key       what the cell's pairs share; None is unknown.
+    pairs     the cell's pairs.
+    estimate  `stratified_primary` of those pairs; None when they are fewer
+              than STRATUM_MIN_PAIRS, so the cell is a count only.
+    """
+
+    key: Optional[CellKey]
+    pairs: int
+    estimate: Optional[StratifiedPrimary]
+
+    @property
+    def label(self) -> str:
+        return self.key if isinstance(self.key, str) else _stratum_label(self.key)
+
+
+def secondary_cells(
+    pairs: Sequence[Pair],
+    key_of: Mapping[str, Optional[CellKey]],
+    strata: Mapping[str, Optional[Stratum]],
+    draws: int = BOOTSTRAP_DRAWS,
+    seed: int = BOOTSTRAP_SEED,
+    whole: Optional[StratifiedPrimary] = None,
+) -> List[SecondaryCell]:
+    """The cells of `pairs` by `key_of[pair_id]`, in key order, unknown (None
+    or a missing pair_id) last.
+
+    `whole` is `stratified_primary(pairs, strata, draws, seed)` when the
+    caller has it already: a cell that holds every pair is that same call, so
+    it is not run again.
+    """
+    groups: Dict[Optional[CellKey], List[Pair]] = {}
+    for pair in pairs:
+        groups.setdefault(key_of.get(pair.pair_id), []).append(pair)
+    keys = sorted(groups, key=lambda k: (k is None, k or ""))
+    cells = []
+    for key in keys:
+        members = groups[key]
+        estimate: Optional[StratifiedPrimary] = None
+        if len(members) >= STRATUM_MIN_PAIRS:
+            if whole is not None and len(members) == len(pairs):
+                estimate = whole
+            else:
+                estimate = stratified_primary(members, strata, draws, seed)
+        cells.append(SecondaryCell(key, len(members), estimate))
+    return cells
+
+
+@dataclass(frozen=True)
+class OffTarget:
+    """How many of `pairs` ran off the reviewer's TARGET_SIZED_ON; `unknown`
+    are the pairs whose model or effort is not known, never counted as off."""
+
+    pairs: int
+    off: int
+    unknown: int
+
+    @property
+    def share(self) -> Fraction:
+        """The off-target share of all the pairs, unknown ones included."""
+        return Fraction(self.off, self.pairs) if self.pairs else Fraction(0)
+
+    @property
+    def exceeds(self) -> bool:
+        return self.share > OFF_TARGET_ABOVE
+
+
+def off_target(
+    reviewer: str,
+    pair_ids: Sequence[str],
+    strata: Mapping[str, Optional[Stratum]],
+) -> Optional[OffTarget]:
+    """`OffTarget` over `pair_ids`; None for a reviewer with no reference."""
+    reference = TARGET_SIZED_ON.get(reviewer)
+    if reference is None:
+        return None
+    family, effort = reference
+    off = unknown = 0
+    for pair_id in pair_ids:
+        ran = strata.get(pair_id)
+        if ran is None:
+            unknown += 1
+        elif ran[0] != family or (effort is not None and ran[1] != effort):
+            off += 1
+    return OffTarget(len(pair_ids), off, unknown)
 
 
 # --------------------------------------------------------------------------
