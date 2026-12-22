@@ -492,8 +492,7 @@ def parse_grader_output(
     One bad verdict, such as a `static` one with no file:line citation, voids
     the whole run, on purpose. Scoring the rest would change what a graded run
     means partway through the trial, so runs graded before and after could not
-    be compared. The missing citations that voided v1 runs had their cause in
-    the reconciler instructions, which now show the citation format."""
+    be compared."""
     try:
         envelope = json.loads(stdout)
     except ValueError:
@@ -504,8 +503,10 @@ def parse_grader_output(
         return None, "the grader reported an error"
     structured = envelope.get("structured_output")
     try:
-        if isinstance(structured, dict):
-            answer = structured.get("verdicts")
+        if structured is not None:
+            answer = (
+                structured.get("verdicts") if isinstance(structured, dict) else None
+            )
         elif isinstance(envelope.get("result"), str):
             result = envelope["result"].strip()
             m = _FENCE_RE.match(result)
@@ -525,7 +526,8 @@ def parse_grader_output(
 def grader_reply(stdout: Optional[str]) -> str:
     """What the grader said, for a run that did not grade: the envelope's
     `result`, then its `structured_output` when `result` is not that same
-    JSON. "" when the envelope has neither."""
+    JSON, then the `subtype` and `errors` the CLI reports in place of a
+    `result` when it gives up. "" when the envelope has none of them."""
     try:
         envelope = json.loads(stdout) if isinstance(stdout, str) else None
     except ValueError:
@@ -541,6 +543,8 @@ def grader_reply(stdout: Optional[str]) -> str:
             same = False
         if not same:
             parts.append(json.dumps(structured))
+    if envelope.get("errors"):
+        parts.append(json.dumps({k: envelope.get(k) for k in ("subtype", "errors")}))
     return "\n".join(parts)
 
 
@@ -1750,7 +1754,9 @@ class Grading:
             path = self.run_dir / f"grader-{r.index}.reply"
             try:
                 if reply:
-                    write_private(path, reply[:REPLY_BYTES])
+                    # Whole characters only, so the file reads back as UTF-8.
+                    kept = reply[:REPLY_BYTES].decode("utf-8", "ignore")
+                    write_private(path, kept.encode("utf-8"))
                     r.reply = path.name
             except OSError as exc:
                 self.notes.append(_clip(f"grader reply {path.name}: {exc}"))

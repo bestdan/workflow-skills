@@ -97,7 +97,7 @@ FAKE = textwrap.dedent(
                                   for m in mode[len("models:"):].split(",") if m}
         if "GARBAGE" in packet:
             envelope["result"] = "not verdicts"
-    prose = "I checked each finding.\\n\\n" + body
+    prose = "I checked each finding\\u2026\\n\\n" + body
     if mode == "structured":
         envelope.update(result=prose, structured_output={"verdicts": verdicts})
     if mode in ("prose", "prose-exit") and "GARBAGE" in packet:
@@ -821,7 +821,7 @@ class Grading(GradeCase):
             with self.subTest(mode=mode):
                 if self.ledger().exists():
                     self.ledger().unlink()
-                with mock.patch.object(grade, "REPLY_BYTES", 40):
+                with mock.patch.object(grade, "REPLY_BYTES", 24):
                     result, code = self.run_grading(mode=mode, run_dir=self.grade_dir)
                 self.assertEqual(code, 1, result)
                 runs = {(r["packet"], r["target"]): r for r in result["runs"]}
@@ -836,8 +836,8 @@ class Grading(GradeCase):
                         self.assertEqual(row["reply"], want)
                 path = self.grade_dir / name
                 text = path.read_text()
-                self.assertEqual(len(text), 40)
-                self.assertTrue(text.startswith("I checked each finding.\n\n```json"))
+                # Byte 24 falls inside the ellipsis, which is dropped whole.
+                self.assertEqual(text, "I checked each finding")
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
                 self.assertNotIn("I checked each finding", self.ledger().read_text())
 
@@ -1139,6 +1139,10 @@ class Grader(unittest.TestCase):
                 {"result": json.dumps([good]), "structured_output": {}},
                 (None, "result is not a JSON array"),
             ),
+            (
+                {"result": json.dumps([good]), "structured_output": []},
+                (None, "result is not a JSON array"),
+            ),
             ({"result": prose}, (None, "Expecting value: line 1 column 1 (char 0)")),
             ({"result": ""}, (None, "Expecting value: line 1 column 1 (char 0)")),
             ({}, (None, "output has no result string")),
@@ -1171,6 +1175,19 @@ class Grader(unittest.TestCase):
             (
                 json.dumps({"result": "prose", "structured_output": answer}),
                 "prose\n" + json.dumps(answer),
+            ),
+            # The CLI gave up: no result, only why.
+            (
+                json.dumps(
+                    {
+                        "type": "result",
+                        "is_error": True,
+                        "subtype": "error_max_turns",
+                        "errors": ["Reached maximum number of turns (1)"],
+                    }
+                ),
+                '{"subtype": "error_max_turns", '
+                '"errors": ["Reached maximum number of turns (1)"]}',
             ),
         ):
             with self.subTest(stdout=stdout):
