@@ -502,13 +502,44 @@ The protocol defaults to co-review-trial/repo-access-v2.json beside this
 script. Its `pinned_files` are repo-relative paths under the plugin root, each
 pinned to a sha256 hex digest, or null until the protocol is frozen.
 
-The registry (registry()) is every *.json in co-review-trial/, keyed by its
-trial_version: the default first, then the others by file name. A protocol
-whose `superseded_by` names its successor is closed and is not registered:
-repo-access-v1.json is kept for the record, and repo-access-v2 took over its
-store, key and state root (dev_docs/designs/2026-12-06-reviewer-repo-access-
-rct.md, "CLI versions"). A second
-file with a registered version is an error, and so is a version that is not
+A protocol is one <stem>.json, or is split into files that sit together:
+
+- <stem>.core.json, the scientific commitments. Frozen: a change is a new
+  version and a new cohort. This is the file the registry holds.
+- <stem>.ops.json, the operational bindings. Amendable under the core's rule.
+- <stem>.amendments.jsonl, the log of those amendments. protocol_files()
+  names it; nothing here reads it yet.
+
+load_protocol() merges the operations file into the core and returns the one
+dict every caller reads, so a caller cannot tell the two forms apart but by
+the pins below. The merge refuses, as an error:
+
+- a core with no operations file, or an operations file with no core beside
+  it, or two files whose trial_version differs;
+- a leaf (any value but a non-empty object) set by both files;
+- an operations leaf no prefix in the core's `amendment_rule.fields` covers.
+  A prefix is a dotted path matched by whole keys: `models.grader` covers
+  itself and everything under it, never `models.grader_x`. Each maps to
+  "recorded", or to "reported_by:<secondary analysis>" when the field can
+  affect what is graded or how. `trial_version` needs no prefix; `pinned_files`
+  does;
+- a core whose `model_requirements` is not a list of exactly
+  same_model_and_effort_per_pair, exact_models_recorded, one_grader_per_pair
+  and isolation_verified_before_enrollment, or one that sets models.grader,
+  models.matcher or reservation_store.remote, which are operations fields;
+- `models.reviewers` in either file: co-review chooses the reviewer models.
+
+Each file pins its own `pinned_files`, and no path may be in both. The merged
+dict carries them as `pinned_files_core` and `pinned_files_ops`, with their
+union as `pinned_files`; the gate's `frozen` record needs both sets to hold.
+
+The registry (registry()) is every *.json in co-review-trial/ but the
+*.ops.json, keyed by its trial_version: the default first, then the others by
+file name. A protocol whose `superseded_by` names its successor is closed and
+is not registered: repo-access-v1.json is kept for the record, and
+repo-access-v2 took over its store, key and state root
+(dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md, "CLI versions"). A
+second file with a registered version is an error, and so is a version that is not
 a safe path segment or that names one of T's own entries.
 protocol_for_reconciler() finds the version whose
 eligibility.reconciler_model is a given model, and two versions claiming
@@ -654,7 +685,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PROTOCOL = (
@@ -798,7 +829,9 @@ RESERVED_ROOT_NAMES = frozenset(
 
 def registry() -> Dict[str, Path]:
     """Every registered protocol, trial_version -> file: the default protocol
-    first, then each other *.json in PROTOCOL_DIR by name, except one whose
+    first, then each other *.json in PROTOCOL_DIR by name, except an
+    operations file, which its core loads (one with no core is an error), and
+    one whose
     `superseded_by` names its successor (a closed protocol kept for the
     record). A version other than the default's names a directory under T,
     so it must be a safe path segment and not one of T's own entries; two
@@ -809,6 +842,11 @@ def registry() -> Dict[str, Path]:
     out: Dict[str, Path] = {default: DEFAULT_PROTOCOL}
     outside = DEFAULT_PROTOCOL.resolve().parent != PROTOCOL_DIR.resolve()
     for path in sorted(PROTOCOL_DIR.glob("*.json")):
+        if path.name.endswith(OPS_SUFFIX):
+            core = path.with_name(path.name[: -len(OPS_SUFFIX)] + CORE_SUFFIX)
+            if not core.is_file():
+                raise TrialError(f"{path}: operations file has no {core.name}")
+            continue
         if path.resolve() == DEFAULT_PROTOCOL.resolve():
             continue
         proto = load_protocol(path)
@@ -932,10 +970,158 @@ def get(obj: Any, *keys: str) -> Any:
     return obj
 
 
+# --- the protocol's files ----------------------------------------------------
+
+CORE_SUFFIX = ".core.json"
+OPS_SUFFIX = ".ops.json"
+LOG_SUFFIX = ".amendments.jsonl"
+MODEL_REQUIREMENTS = (
+    "same_model_and_effort_per_pair",
+    "exact_models_recorded",
+    "one_grader_per_pair",
+    "isolation_verified_before_enrollment",
+)
+# Set by the operations file, so a core that also sets one would freeze it.
+OPS_ONLY_FIELDS = (
+    ("models", "grader"),
+    ("models", "matcher"),
+    ("reservation_store", "remote"),
+)
+AMENDMENT_CLASS_RE = re.compile(r"recorded|reported_by:\S.*")
+KeyPath = Tuple[str, ...]
+
+
+def protocol_files(path: Path) -> Dict[str, Optional[Path]]:
+    """The files of the protocol at `path`: {"core", "ops", "log"}. Only a
+    <stem>.core.json has the last two; they are named, not checked to exist."""
+    if not path.name.endswith(CORE_SUFFIX):
+        return {"core": path, "ops": None, "log": None}
+    stem = path.name[: -len(CORE_SUFFIX)]
+    return {
+        "core": path,
+        "ops": path.with_name(stem + OPS_SUFFIX),
+        "log": path.with_name(stem + LOG_SUFFIX),
+    }
+
+
+def leaves(obj: Dict[str, Any], prefix: KeyPath = ()) -> Iterator[KeyPath]:
+    """The key path of each leaf: any value but a non-empty object."""
+    for key, value in obj.items():
+        if isinstance(value, dict) and value:
+            yield from leaves(value, prefix + (key,))
+        else:
+            yield prefix + (key,)
+
+
+def has_path(obj: Any, keys: KeyPath) -> bool:
+    """True when `keys` is set, a null included."""
+    for key in keys:
+        if not isinstance(obj, dict) or key not in obj:
+            return False
+        obj = obj[key]
+    return True
+
+
+def amendable_prefixes(path: Path, core: Dict[str, Any]) -> List[KeyPath]:
+    """The core's amendment_rule.fields as key paths, once its shape holds."""
+    fields = get(core, "amendment_rule", "fields")
+    if not isinstance(fields, dict):
+        raise TrialError(f"{path}: amendment_rule.fields must be an object")
+    for name, kind in fields.items():
+        if not all(name.split(".")):
+            raise TrialError(f"{path}: amendment_rule.fields has a bad path {name!r}")
+        if not isinstance(kind, str) or not AMENDMENT_CLASS_RE.fullmatch(kind):
+            raise TrialError(
+                f'{path}: amendment_rule.fields {name!r} must be "recorded" or'
+                ' "reported_by:<secondary analysis>"'
+            )
+    return [tuple(name.split(".")) for name in fields]
+
+
+def check_core(path: Path, core: Dict[str, Any]) -> None:
+    requirements = core.get("model_requirements")
+    if (
+        not isinstance(requirements, list)
+        or not all(isinstance(r, str) for r in requirements)
+        or sorted(requirements) != sorted(MODEL_REQUIREMENTS)
+    ):
+        raise TrialError(
+            f"{path}: model_requirements must be exactly"
+            f" {', '.join(MODEL_REQUIREMENTS)}"
+        )
+    for keys in OPS_ONLY_FIELDS:
+        if has_path(core, keys):
+            raise TrialError(f"{path}: {'.'.join(keys)} belongs in the operations file")
+
+
+def merge_ops(
+    path: Path, core: Dict[str, Any], ops: Dict[str, Any], at: KeyPath = ()
+) -> Dict[str, Any]:
+    """`core` with every leaf of `ops` added. TrialError when both set one."""
+    out = dict(core)
+    for key, value in ops.items():
+        if key not in out:
+            out[key] = value
+        elif all(isinstance(v, dict) and v for v in (out[key], value)):
+            out[key] = merge_ops(path, out[key], value, at + (key,))
+        else:
+            raise TrialError(f"{path}: {'.'.join(at + (key,))} is also set in the core")
+    return out
+
+
+def merge_protocol(
+    core_path: Path, core: Dict[str, Any], ops_path: Path
+) -> Dict[str, Any]:
+    """The core with its operations file merged in. The module docstring has
+    the rules; each broken one is a TrialError."""
+    ops = read_object(ops_path)
+    if ops is None:
+        raise TrialError(f"{ops_path}: operations file not found")
+    prefixes = amendable_prefixes(core_path, core)
+    check_core(core_path, core)
+    if ops.get("trial_version") != core.get("trial_version"):
+        raise TrialError(
+            f"{ops_path}: trial_version {ops.get('trial_version')!r} is not the"
+            f" core's {core.get('trial_version')!r}"
+        )
+    pins = {}
+    for path, data in ((core_path, core), (ops_path, ops)):
+        if has_path(data, ("models", "reviewers")):
+            raise TrialError(
+                f"{path}: models.reviewers is co-review's choice, not the trial's"
+            )
+        pins[path] = data.get("pinned_files", {})
+        if not isinstance(pins[path], dict):
+            raise TrialError(f"{path}: pinned_files must be an object")
+    ops = {k: v for k, v in ops.items() if k != "trial_version"}
+    for leaf in leaves(ops):
+        if not any(leaf[: len(p)] == p for p in prefixes):
+            raise TrialError(
+                f"{ops_path}: {'.'.join(leaf)} is not in the core's"
+                " amendment_rule.fields"
+            )
+    both = sorted(set(pins[core_path]) & set(pins[ops_path]))
+    if both:
+        raise TrialError(f"{ops_path}: pinned in the core too: {', '.join(both)}")
+    bare = {k: v for k, v in core.items() if k != "pinned_files"}
+    ops.pop("pinned_files", None)
+    return {
+        **merge_ops(ops_path, bare, ops),
+        "pinned_files": {**pins[core_path], **pins[ops_path]},
+        "pinned_files_core": pins[core_path],
+        "pinned_files_ops": pins[ops_path],
+    }
+
+
 def load_protocol(path: Path) -> Dict[str, Any]:
+    """The protocol at `path` as one dict: the file itself, or for a
+    <stem>.core.json, the core merged with its operations file."""
     proto = read_object(path)
     if proto is None:
         raise TrialError(f"{path}: protocol not found")
+    ops_path = protocol_files(path)["ops"]
+    if ops_path is not None:
+        proto = merge_protocol(path, proto, ops_path)
     if not isinstance(proto.get("trial_version"), str):
         raise TrialError(f"{path}: protocol has no trial_version")
     reviewers = proto.get("reviewers")
@@ -1422,6 +1608,13 @@ def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
         and pins_hold(proto.get("pinned_files"), root)
         and input_hashes_hold(proto, root)
     )
+    if "pinned_files_core" in proto:
+        # Each side on its own: the union would hide a side that pins nothing.
+        present["frozen"] = (
+            present["frozen"]
+            and pins_hold(proto["pinned_files_core"], root)
+            and pins_hold(proto.get("pinned_files_ops"), root)
+        )
 
     return [name for name in GATE_RECORDS if not present[name]]
 

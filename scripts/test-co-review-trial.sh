@@ -30,7 +30,8 @@
 # scripts/test_co_review_trial_descriptive.py, the grader noise and overlap of
 # high findings in co-review-trial/descriptive.py, and
 # scripts/test_co_review_trial_registry.py, the protocol registry and each
-# version's own state root.
+# version's own state root, and scripts/test_co_review_trial_protocol.py, the
+# protocol loader and the core and operations files it merges.
 #
 # Run directly: bash scripts/test-co-review-trial.sh
 set -uo pipefail
@@ -52,4 +53,5 @@ python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_sensitivity.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_descriptive.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_registry.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_protocol.py" || rc=1
 exit "$rc"

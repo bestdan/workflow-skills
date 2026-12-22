@@ -231,6 +231,14 @@ trial_waits = _trial_module("co_review_trial_waits", "waits.py")
 trial_costs = _trial_module("co_review_trial_costs", "costs.py")
 trial_sensitivity = _trial_module("co_review_trial_sensitivity", "sensitivity.py")
 trial_descriptive = _trial_module("co_review_trial_descriptive", "descriptive.py")
+
+
+def _trial_cli() -> Any:
+    """co-review-trial.py, which owns load_protocol(). Loaded on first use:
+    only --trial needs it, and it brings in the launcher and the driver."""
+    return _trial_module("co_review_trial", "../co-review-trial.py")
+
+
 # Each trial's cohorts, one protocol file each, the default cohort first. A
 # cohort is analysed alone, from its own records, and reported as its own
 # section: no line combines two of them.
@@ -564,6 +572,15 @@ class TrialInputError(Exception):
     """The trial's protocol, store or synced files could not be read."""
 
 
+def read_protocol(protocol: Path) -> Dict[str, Any]:
+    """The protocol as co-review-trial.py loads it, a split one merged."""
+    trial = _trial_cli()
+    try:
+        return trial.load_protocol(protocol)
+    except trial.TrialError as exc:
+        raise TrialInputError(str(exc))
+
+
 def pp(value: Any) -> str:
     """A proportion or difference as percentage points, one decimal."""
     return DASH if value is None else f"{float(value) * 100:+.1f}"
@@ -615,13 +632,8 @@ def load_trial(
 ]:
     """(protocol, {reviewer: ReviewerRecords}, TrialFiles, {reviewer: folded
     store pairs}, {grading: usage})."""
-    try:
-        proto = json.loads(protocol.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise TrialInputError(f"{protocol}: {exc}")
-    tv = proto.get("trial_version") if isinstance(proto, dict) else None
-    if not isinstance(tv, str):
-        raise TrialInputError(f"{protocol}: no trial_version")
+    proto = read_protocol(protocol)
+    tv = proto["trial_version"]
     tr = trial_records
     try:
         if store_dir is not None:
@@ -1154,19 +1166,6 @@ def render_safety(rec: Any, tv: str) -> Tuple[List[str], bool]:
     return lines, False
 
 
-def protocol_reviewers(protocol: Path) -> List[str]:
-    try:
-        proto = json.loads(protocol.read_text(encoding="utf-8"))
-        reviewers = proto["reviewers"]
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise TrialInputError(f"{protocol}: {exc}")
-    if not isinstance(reviewers, list) or not all(
-        isinstance(r, str) for r in reviewers
-    ):
-        raise TrialInputError(f"{protocol}: reviewers must be a list of names")
-    return reviewers
-
-
 def cohort_report(
     args: argparse.Namespace,
     protocol: Path,
@@ -1184,12 +1183,9 @@ def cohort_report(
     it `enrolled`, so --reviewer never hides a cohort another has started."""
     state_root = Path(trial_records.STATE_ROOT)
     if not default:
-        try:
-            proto = json.loads(protocol.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise TrialInputError(f"{protocol}: {exc}")
-        tv = proto.get("trial_version") if isinstance(proto, dict) else None
-        if not isinstance(tv, str) or not tv or "/" in tv or tv.startswith("."):
+        proto = read_protocol(protocol)
+        tv = proto["trial_version"]
+        if not tv or "/" in tv or tv.startswith("."):
             raise TrialInputError(f"{protocol}: no usable trial_version")
         remote = (proto.get("reservation_store") or {}).get("remote")
         if args.store_dir is None and not (isinstance(remote, str) and remote):
@@ -1322,7 +1318,7 @@ def trial_main(args: argparse.Namespace) -> int:
         cohorts: List[Tuple[int, Path, List[str]]] = []
         for i, p in enumerate(protocols):
             try:
-                cohorts.append((i, p, protocol_reviewers(p)))
+                cohorts.append((i, p, read_protocol(p)["reviewers"]))
             except TrialInputError as exc:
                 if i == 0:
                     raise
