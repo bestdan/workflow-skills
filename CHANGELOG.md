@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.320.0] - 2026-12-22
+
+### Features
+
+- report trial secondaries by model and plugin version [#2141] (#2161) (82d37e50)
+
 ## [2.319.0] - 2026-12-22
 
 ### Features
