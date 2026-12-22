@@ -220,17 +220,21 @@ Written before the freeze, so the split is not chosen after seeing results:
   when there are any, the interval is reported as unavailable, as
   `percentile_interval()` does today. The residual stratum pools its
   models, so its own contrast carries the model-mix bias the stratification
-  removes elsewhere. That bias is bounded by the residual's share of pairs,
-  which the model-share note below flags when it is material.
+  removes elsewhere. Within the residual that bias has no bound, because
+  findings, not pairs, weight its pooled contrast. Its weight in the primary
+  is the residual's share of pairs, so the report gives that share and the
+  residual's finding counts per model beside the primary.
 - **Secondary:** the same estimate by `model_family`, by `effort` within
-  model family, by reconciler model and by grader model, reported only for cells
+  model family, by reconciler model, by grader model and by matcher model,
+  reported only for cells
   with n ≥ 15 pairs, the threshold the design's
   [Why](2026-12-06-reviewer-repo-access-rct.md#why) table uses.
 - **Cost outcomes:** seconds and tokens are compared within `effort`, because
   effort moves both directly. The pooled cost figure is reported beside the
   per-effort figures, not alone.
-- **Drift:** the report gives counts by `model_id` and by enrollment order, so
-  a reader can see whether the mix shifted over the cohort.
+- **Drift:** the report gives counts by `model_id`, by plugin version and by
+  enrollment order, so a reader can see whether the mix shifted over the
+  cohort.
 - **Reviewer by grader:** the report gives pair counts for each reviewer model
   and grader model combination, so same-vendor grading is visible. It is
   descriptive only, not an exclusion.
@@ -330,9 +334,13 @@ cohort. A change to the operations file is allowed when all of these hold:
    files, so it runs longer and a shorter deadline fails it more often. A
    change to one arm's prompt or tools fails this test outright.
 2. **Recorded.** Each pair records the value it ran with, as the model and
-   CLI version fields above do.
-3. **Anticipated.** The core's analysis already says how the field is
-   reported (the stratified primary, a secondary split where cells are large enough).
+   CLI version fields above do. The operations-file hash stamped on every
+   child record covers the rest.
+3. **Anticipated.** If the field can affect what is graded or how it is
+   graded, the core's analysis already reports by it: the reviewer, grader
+   and matcher models and the plugin version are each reported above.
+   Fields with no route to outcomes, such as the store remote, the verifier
+   schedule and CLI plumbing, need only be recorded.
 4. **Not outcome-driven.** It is made without looking at graded outcomes.
    Outcomes are first read at the safety look, so `audit` flags any
    amendment dated after it, and the report lists each flagged amendment
@@ -513,7 +521,8 @@ The owner set a principle: the trial constrains nothing it does not
 specifically need, and does not repeat rules that live elsewhere in
 co-review. Three calls followed directly. The bans on Astra and Sol as
 reviewers are gone: Sol is co-review's own rule, and Astra is not graded by
-Astra, because the grader is Claude. There is no rule that a reviewer is never
+Astra, because the grader is Claude today; any later grader is recorded, and
+the reviewer-by-grader counts show the combination. There is no rule that a reviewer is never
 graded by its own vendor: Opus may grade Opus, and Opus is the grader for
 convenience. The "never a Claude model through agy" restriction went with it.
 
