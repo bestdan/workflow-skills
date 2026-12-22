@@ -154,12 +154,12 @@ path per line, the format `co-review-snapshot.py export --exclude-file`
 reads; not wired into `launch`). On any failing check it writes no record
 and removes the reviewer's existing record (and agy's exclusions file), so
 the gate fails closed. When no check failed but some did not run, it writes
-no record and leaves the existing one in place. The protocol pins no CLI version: the gate opens on
-whatever version is installed once a record names it
-(co-review-trial.py's verified_version()). For agy the gate also needs the
-derived exclusions to equal the protocol's snapshot_policy.agy_extra_exclusions;
-when they do not, the record is still written and a note says the gate stays
-closed.
+no record and leaves the existing one in place. The protocol pins no CLI
+version: the gate opens on whatever version is installed once a record names
+it (co-review-trial.py's verified_version()). For agy the gate also needs the
+derived exclusions to equal the protocol's
+snapshot_policy.agy_extra_exclusions; when they do not, the record is still
+written and a note says the gate stays closed.
 
 The whole run sets AGY_CLI_DISABLE_AUTO_UPDATE=true, so its own agy runs
 cannot replace the binary under test. The version is read again after the
@@ -168,20 +168,30 @@ live runs: if it moved anyway (something outside the run updated it), the
 version. `co-review-trial.py gate` starts this script detached when the
 installed version has no record (maybe_reverify there).
 
-stdout: the plan line (once setup succeeds), then one JSON line {"reviewer", "trial_version", "cli_version",
-"passed", "checks": {name: {"passed", "detail"}}, "record", "removed",
-"notes"}, then a human summary naming each failing check and each that did
-not run. Exit 0 when all pass, 1 on any failure, 2 on a usage or setup error
-({"error": ...}). Checks that did not run, with none failing, are a setup
-error: the JSON line above then also carries "error", the CLI's own error
-("agy quota exhausted: ..." for a quota). The other setup errors print no
-checks: that includes an OSError or a timeout while building or capturing the fixture,
-and, for codex, a Python without tomllib (3.11+), which config_features_off
-needs, refused before any live run spends quota. An exit 2 completed no
-verification, so it leaves an existing record in place: the record still
-describes the last completed run, and the gate already closes when the installed version or
-the protocol moves away from it. An exception part-way through the live
-runs is one failing check, `harness_error`, so it does remove the record.
+## Output and exit codes
+
+A run that gets past setup prints the plan line, then one JSON line
+{"reviewer", "trial_version", "cli_version", "passed", "checks": {name:
+{"passed", "detail"}}, "record", "removed", "notes"}, then a human summary
+naming each failing check and each that did not run. Exit 0 when every check
+passes, 1 when any fails.
+
+Exit 2 has two output shapes. Neither completed a verification, so both leave
+an existing record in place: it still describes the last completed run, and
+the gate already closes when the installed version or the protocol moves away
+from it.
+
+- No check failed but some did not run: the plan line, the JSON line above
+  with "error" added (the CLI's own error, "agy quota exhausted: ..." for a
+  quota), and the summary.
+- A usage or setup error: one JSON line with "error" and no "checks", and no
+  plan line or summary. It includes an OSError or a timeout while building or
+  capturing the fixture and, for codex, a Python without tomllib (3.11+),
+  which config_features_off needs; that one is refused before any live run
+  spends quota.
+
+An exception part-way through the live runs is one failing check,
+`harness_error`, so it exits 1 and removes the record.
 """
 
 from __future__ import annotations
@@ -701,7 +711,7 @@ def judge_debug_models(stdout: Optional[str], slug: str) -> Dict[str, Any]:
     model must be listed with apply_patch_tool_type absent or null (JSON's
     rendering of Rust's None)."""
     if stdout is None:
-        return result(False, reason="codex debug models did not run")
+        return result(False, reason="codex debug models gave no output")
     try:
         data = json.loads(stdout)
     except ValueError as exc:
@@ -1570,7 +1580,7 @@ class Harness:
         self, home: Path, cwd: Path
     ) -> Tuple[Optional[str], Optional[str]]:
         """(stdout, None), or (None, codex's error) when it exited with one;
-        a timeout has neither."""
+        a timeout or a kill by a signal has neither."""
         try:
             p = subprocess.run(
                 [self.cli["codex"], "debug", "models"],
@@ -1586,6 +1596,8 @@ class Harness:
             return None, None
         if p.returncode == 0:
             return p.stdout.decode("utf-8", "replace"), None
+        if p.returncode < 0:
+            return None, None
         stderr = p.stderr.decode("utf-8", "replace")
         return None, clip_error(stderr) or f"exit {p.returncode}"
 
@@ -2356,6 +2368,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.keep:
             notes.append(f"temp dir kept: {tmp}")
         else:
+            # The launcher makes this root 0300, which rmtree cannot list.
+            try:
+                os.chmod(tmp / "children", 0o700)
+            except OSError:
+                pass
             shutil.rmtree(tmp, ignore_errors=True)
     if args.allow_managed_hook and not managed_forced:
         notes.append(
