@@ -37,6 +37,9 @@ def load(name, path):
 DRIFT = load("coreview_rule_drift", ROOT / "scripts" / "coreview-rule-drift.py")
 DISPATCH = load("coreview_dispatch", SCRIPT)
 
+# agy 1.6.1's roster row for the pin: a tabbed ID, then its display name.
+HYDROGEN_ROW = "gemini-4-hydrogen-high\tGemini Hydrogen (High)"
+
 # Each fake reviewer records how it was called and echoes the input it was
 # given, so a test can tell which bytes reached it.
 FAKES = {
@@ -95,7 +98,7 @@ class Base(unittest.TestCase):
             HOME=str(self.home),
             PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             AGENT_GUIDANCE_DIR=str(guidance),
-            AGY_TEST_ROSTER="  Gemini 4 Hydrogen (High)\n  Gemini 4 Neon (High)",
+            AGY_TEST_ROSTER=f"{HYDROGEN_ROW}\ngemini-4-neon-high\tGemini Neon (High)",
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_CONFIG_NOSYSTEM="1",
         )
@@ -190,14 +193,26 @@ class CommandShapes(Base):
 
     def test_model_override_and_copilot_model(self):
         self.assertIn(
-            '--model "Gemini 4 Neon (High)"',
-            self.render("agy", "--model", "Gemini 4 Neon (High)"),
+            '--model "gemini-4-neon-high"',
+            self.render("agy", "--model", "gemini-4-neon-high"),
         )
         self.assertIn(
             '--no-custom-instructions --model "m-1" > ',
             self.render("copilot", "--model", "m-1"),
         )
         self.assertNotIn("--model", self.render("copilot"))
+
+    def test_agy_label_request_dispatches_the_model_id(self):
+        argv = ("command", "agy", "--input", str(self.write_input()), "--run", "R1")
+        p = self.run_script(*argv, "--json", "--model", "Gemini 4 Neon (High)")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertEqual(
+            (out["requested_model"], out["model"]),
+            ("Gemini 4 Neon (High)", "gemini-4-neon-high"),
+        )
+        self.assertIn('--model "gemini-4-neon-high"', out["command"])
+        self.assertNotIn("fallback", p.stderr)
 
     def test_agy_fallback_requires_roster_and_exact_command_approval(self):
         inp = self.write_input()
@@ -207,9 +222,9 @@ class CommandShapes(Base):
         override = Path(self.tmp.name) / "settings.json"
         override.write_text(json.dumps({"permissions": {"allow": [exact]}}))
         for models, rules, expected in (
-            ("  Gemini 4 Hydrogen (High)", [exact], 0),
-            ("  Gemini 4 Hydrogen (High)", ["Bash(agy:*)"], 3),
-            ("  Gemini 4 Hydrogen (XHigh)", [exact], 3),
+            (HYDROGEN_ROW, [exact], 0),
+            (HYDROGEN_ROW, ["Bash(agy:*)"], 3),
+            ("gemini-4-hydrogen-xhigh\tGemini Hydrogen (XHigh)", [exact], 3),
             ("not a roster", [exact], 3),
         ):
             with self.subTest(models=models, rules=rules):
@@ -223,7 +238,7 @@ class CommandShapes(Base):
                     "--run",
                     "R1",
                     "--model",
-                    "Gemini 4 Neon (High)",
+                    "gemini-4-neon-high",
                     "--json",
                     "--settings",
                     str(override),
@@ -231,10 +246,10 @@ class CommandShapes(Base):
                 self.assertEqual(result.returncode, expected, result.stderr)
                 if expected == 0:
                     command = json.loads(result.stdout)
-                    self.assertEqual(command["requested_model"], "Gemini 4 Neon (High)")
-                    self.assertEqual(command["model"], "Gemini 4 Hydrogen (High)")
+                    self.assertEqual(command["requested_model"], "gemini-4-neon-high")
+                    self.assertEqual(command["model"], "gemini-4-hydrogen-high")
                     self.assertIn(
-                        '--model "Gemini 4 Hydrogen (High)"', command["command"]
+                        '--model "gemini-4-hydrogen-high"', command["command"]
                     )
                     self.assertIn("agy fallback:", result.stderr)
                     run = subprocess.run(
@@ -246,7 +261,7 @@ class CommandShapes(Base):
                     self.assertEqual(run.returncode, 0, run.stderr)
                     self.assertEqual(
                         (self.home / "agy-model").read_text().strip(),
-                        "Gemini 4 Hydrogen (High)",
+                        "gemini-4-hydrogen-high",
                     )
                     self.assertEqual(
                         Path(command["output"]).read_text(), inp.read_text()
@@ -376,7 +391,7 @@ class CommandShapes(Base):
 AGY_TAIL = (
     'Bash(agy --sandbox --add-dir "{d}" -p "'
     + DISPATCH.AGY_POINTER.replace("<INPUT>", "{i}")
-    + '" --model "Gemini 4 Hydrogen (High)")'
+    + '" --model "gemini-4-hydrogen-high")'
 )
 GROK_TAIL = (
     'Bash(grok --cwd "{n}" --sandbox strict --permission-mode auto '

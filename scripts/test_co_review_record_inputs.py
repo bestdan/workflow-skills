@@ -876,7 +876,7 @@ class ModelTests(InputsCase):
                 "--route",
                 "t3",
                 "--pin",
-                "agy=Gemini 4 Hydrogen (High)",
+                "agy=gemini-4-hydrogen-high",
                 "--capabilities",
                 "-",
             ],
@@ -904,7 +904,7 @@ class ModelTests(InputsCase):
         )
         self.ok("label", "--label", "Reviewer D", "--reviewer", "agy")
         row = next(r for r in self.built_run()["reviewers"] if r["name"] == "agy")
-        self.assertEqual(row["requested_model"], "Gemini 4 Hydrogen (High)")
+        self.assertEqual(row["requested_model"], "gemini-4-hydrogen-high")
         self.assertEqual(row["dispatch_model"], "gemini-4-hydrogen")
         self.assertEqual(row["dispatch_options"], {"thought_level": "high"})
         self.assertEqual(row["model"], "gemini-4-hydrogen-high")

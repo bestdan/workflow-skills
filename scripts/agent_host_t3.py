@@ -51,14 +51,20 @@ def matching_providers(
     return matches
 
 
-# A CLI pin such as "Gemini 4 Hydrogen (High)": a model label and its
-# thinking level. T3 lists the same model as an ID with that label and a
-# thought_level option, so the pin names a served model only when both match.
+# A CLI pin joins a model and its thinking level: an ID such as
+# "gemini-4-hydrogen-high", or a label such as "Gemini 4 Hydrogen (High)". T3
+# lists the model with a separate thought_level option, so the pin names a
+# served model only when both match.
+_LEVELED_ID = re.compile(
+    r"^(?P<id>[a-z0-9][a-z0-9_.:/-]*)-(?P<level>low|medium|high|xhigh)$"
+)
 _LEVELED_PIN = re.compile(r"^(?P<label>.+?) \((?P<level>[A-Za-z]+)\)$")
 
 
 def pin_search(pin: str) -> str:
     """T3 searches names and IDs, while thinking levels are separate options."""
+    if match := _LEVELED_ID.fullmatch(pin):
+        return match.group("id")
     match = _LEVELED_PIN.fullmatch(pin)
     return match.group("label") if match else pin
 
@@ -74,7 +80,8 @@ def pin_equivalent(
     Require one model identity and an explicit level on a runnable account.
     Keep the first such account and the catalog's spelling of the level.
     """
-    m = _LEVELED_PIN.match(pin)
+    by_id = _LEVELED_ID.fullmatch(pin)
+    m = by_id or _LEVELED_PIN.match(pin)
     providers = data.get("providers") if isinstance(data, dict) else None
     if (
         not m
@@ -82,14 +89,18 @@ def pin_equivalent(
         or (driver is None and instance is None)
     ):
         return None
-    label, level = m.group("label"), m.group("level").lower()
-    # Antigravity dropped the version from Hydrogen's display name. Both
-    # spellings still require the same versioned ID.
-    required_id = None
-    labels: tuple[str, ...] = (label,)
-    if driver == "antigravity" and label == "Gemini 4 Hydrogen":
-        required_id = "gemini-4-hydrogen"
-        labels = (label, "Gemini Hydrogen")
+    level = m.group("level").lower()
+    # An ID names its model whatever the label says. Antigravity dropped the
+    # version from Hydrogen's display name, so that label pin accepts both
+    # spellings and still requires the versioned ID.
+    required_id = by_id.group("id") if by_id else None
+    labels: Optional[tuple[str, ...]] = None
+    if not by_id:
+        label = m.group("label")
+        labels = (label,)
+        if driver == "antigravity" and label == "Gemini 4 Hydrogen":
+            required_id = "gemini-4-hydrogen"
+            labels = (label, "Gemini Hydrogen")
     matches: dict[str, tuple[str, dict[str, str], str]] = {}
     for row in providers:
         if not isinstance(row, dict):
@@ -110,9 +121,13 @@ def pin_equivalent(
         if required_id is None and _partial(data, row):
             return None
         for model in row.get("models") or []:
-            if not isinstance(model, dict) or model.get("label") not in labels:
+            model_id = model.get("id") if isinstance(model, dict) else model
+            if by_id and model_id == pin:
+                return None  # The host lists the whole pin as a model ID.
+            if not isinstance(model, dict):
                 continue
-            model_id = model.get("id")
+            if labels is not None and model.get("label") not in labels:
+                continue
             if not isinstance(model_id, str) or not model_id:
                 continue
             if required_id is not None and model_id != required_id:

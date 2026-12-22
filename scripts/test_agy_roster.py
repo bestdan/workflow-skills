@@ -1,6 +1,9 @@
 """Hermetic tests for the roster shared by agy review and coding dispatch."""
 
+import contextlib
+import io
 import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -18,7 +21,9 @@ Default model: Gemini 4 Neon (High)  gemini-4-neon-high
         result = subprocess.CompletedProcess(["agy", "models"], 0, output, "")
         with mock.patch.object(agy_roster.subprocess, "run", return_value=result):
             available = agy_roster.roster()
-        self.assertEqual(available, {agy_roster.HYDROGEN, "Gemini 4 Neon (XHigh)"})
+        self.assertEqual(
+            available, {"Gemini 4 Hydrogen (High)", "Gemini 4 Neon (XHigh)"}
+        )
         requested = "Gemini 4 Neon (High)"
         with self.assertRaises(agy_roster.RosterError):
             agy_roster.resolve(requested, available)
@@ -30,8 +35,60 @@ Default model: Gemini 4 Neon (High)  gemini-4-neon-high
             agy_roster.resolve(
                 requested, available | {requested}, fallback_approved=True
             ),
-            requested,
+            "gemini-4-neon-high",
         )
+
+    def test_a_known_label_resolves_to_its_listed_id(self):
+        available = {"gemini-4-hydrogen-high", "Gemini Hydrogen (High)"}
+        for requested in (
+            "gemini-4-hydrogen-high",
+            "Gemini 4 Hydrogen (High)",
+            "Gemini Hydrogen (High)",
+            "  gemini 4  hydrogen (HIGH) ",
+        ):
+            with self.subTest(requested=requested):
+                self.assertEqual(
+                    agy_roster.resolve(requested, available), "gemini-4-hydrogen-high"
+                )
+        for requested in ("Gemini 4 Neon (High)", "Gemini 4 Hydrogen (Low)", "other"):
+            with self.subTest(requested=requested):
+                with self.assertRaisesRegex(
+                    agy_roster.RosterError, "agy model unavailable: "
+                ):
+                    agy_roster.resolve(requested, available)
+
+    def test_a_label_reused_by_a_newer_model_does_not_serve_the_pin(self):
+        available = {"gemini-5-hydrogen-high", "Gemini Hydrogen (High)"}
+        with self.assertRaises(agy_roster.RosterError):
+            agy_roster.resolve(agy_roster.HYDROGEN, available, fallback_approved=True)
+
+    def test_only_the_exact_string_counts_for_a_strict_caller(self):
+        available = {"gemini-4-hydrogen-high", "Gemini Hydrogen (High)"}
+        self.assertTrue(agy_roster.lists_exactly("gemini-4-hydrogen-high", available))
+        self.assertFalse(
+            agy_roster.lists_exactly("Gemini 4 Hydrogen (High)", available)
+        )
+
+    def test_main_prints_the_id_and_says_what_changed(self):
+        output = "gemini-4-hydrogen-high\tGemini Hydrogen (High)\n"
+        result = subprocess.CompletedProcess(["agy", "models"], 0, output, "")
+        for argv, note in (
+            (["gemini-4-hydrogen-high"], ""),
+            (["Gemini 4 Hydrogen (High)"], "agy model: "),
+            (["Gemini 4 Neon (High)", "--approve-fallback"], "agy fallback: "),
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(argv=argv),
+                mock.patch.object(agy_roster.subprocess, "run", return_value=result),
+                mock.patch.object(sys, "argv", ["agy_roster.py", *argv]),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                self.assertEqual(agy_roster.main(), 0)
+                self.assertEqual(out.getvalue(), "gemini-4-hydrogen-high\n")
+                self.assertTrue(err.getvalue().startswith(note))
+                self.assertEqual(bool(err.getvalue()), bool(note))
 
     def test_tabular_report_matches_names_and_ids(self):
         output = (
@@ -43,7 +100,7 @@ Default model: Gemini 4 Neon (High)  gemini-4-neon-high
             self.assertEqual(
                 agy_roster.roster(),
                 {
-                    agy_roster.HYDROGEN,
+                    "Gemini 4 Hydrogen (High)",
                     "gemini-4-hydrogen-high",
                     "Gemini 4 Neon (XHigh)",
                     "gemini-4-neon-xhigh",
@@ -61,7 +118,7 @@ Default model:	Gemini 4 Neon (XHigh)
             self.assertEqual(
                 agy_roster.roster(),
                 {
-                    agy_roster.HYDROGEN,
+                    "Gemini 4 Hydrogen (High)",
                     "gemini-4-hydrogen-high",
                     "Gemini 4 Neon (High)",
                     "gemini-4-neon-high",

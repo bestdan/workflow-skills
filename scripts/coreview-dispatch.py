@@ -1029,7 +1029,7 @@ def cmd_command(args: argparse.Namespace) -> int:
         warn(str(exc))
         return EXIT_SKIP
     if actual != model:
-        warn(f"agy fallback: requested {model}; selected {actual}")
+        warn(agy_roster.change_note(str(model), str(actual)))
         obj["requested_model"] = model
         obj["model"] = actual
     if reviewer == "codex":
