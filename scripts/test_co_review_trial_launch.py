@@ -696,6 +696,7 @@ class LaunchCli(LaunchCase):
         patch = mock.patch.dict(trial.ARM_BUILDERS)
         patch.start()
         self.addCleanup(patch.stop)
+        self.real_verified_version = trial.verified_version
         # The gate's version check has its own tests; here every CLI is
         # verified unless a test says otherwise.
         verified = mock.patch.object(
@@ -913,6 +914,56 @@ class LaunchCli(LaunchCase):
                 trial.cmd_launch(self.launch_args(pair, self.tmp / "drift"))
             self.assertEqual(exporter.call_count, 2)
 
+    def test_a_keyed_launch_needs_the_reserved_familys_record(self):
+        proto = json.loads(trial.DEFAULT_PROTOCOL.read_text())
+        del proto["models"]["reviewers"]
+        path = self.tmp / "keyed.json"
+        path.write_text(json.dumps(proto))
+        pair = make_pair()
+        pair["pair_key"]["reviewer"] = "agy"
+        pair["model"] = {
+            "model_id": "gemini-4-hydrogen-high",
+            "model_family": "gemini-4-hydrogen",
+            "effort": "high",
+        }
+        now = {"model_id": "gemini-4-neon-high", "model_family": "gemini-4-neon",
+               "effort": "high"}  # fmt: skip
+        keyed = trial.state_root() / "verification" / "agy" / CLI_VERSION
+        keyed.mkdir(parents=True)
+
+        def verified(family):
+            record = {
+                "trial_version": "repo-access-v2",
+                "reviewer": "agy",
+                "cli_version": CLI_VERSION,
+                "model_family": family,
+                "passed": True,
+                "extra_exclusions": ["AGENTS.md", "GEMINI.md"],
+            }
+            (keyed / f"{family}.json").write_text(json.dumps(record))
+
+        verified("gemini-4-neon")
+        with (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", path),
+            mock.patch.object(trial, "verified_version", self.real_verified_version),
+            mock.patch.object(trial, "run_version", return_value=CLI_VERSION),
+            mock.patch.object(
+                trial.driver._DISPATCH, "resolve_reviewer", return_value=now
+            ) as resolve,
+            mock.patch.object(trial, "detach", return_value="parent") as detach,
+            mock.patch.object(trial, "emit"),
+            mock.patch.object(trial.launcher, "SnapshotExporter") as exporter,
+        ):
+            with self.assertRaisesRegex(trial.TrialError, "not verified"):
+                trial.cmd_launch(self.launch_args(pair, self.tmp / "refused"))
+            detach.assert_not_called()
+            verified("gemini-4-hydrogen")
+            trial.cmd_launch(self.launch_args(pair, self.tmp / "launched"))
+            detach.assert_called_once()
+            excluded = exporter.call_args.kwargs["exclude_file"]
+            self.assertEqual(excluded.read_text(), "AGENTS.md\nGEMINI.md\n")
+            resolve.assert_not_called()
+
     def test_launch_detaches_and_finishes_both_children(self):
         helper = self.tmp / "cli.py"
         helper.write_text(
@@ -928,7 +979,7 @@ class LaunchCli(LaunchCase):
                     store_data=ctx.pair["model"],
                 )
             mod.ARM_BUILDERS["codex"] = {{"diff": build, "repo": build}}
-            mod.verified_version = lambda reviewer, proto: {CLI_VERSION!r}
+            mod.verified_version = lambda reviewer, proto, family=None: {CLI_VERSION!r}
             sys.exit(mod.main(sys.argv[1:]))
             """
             )

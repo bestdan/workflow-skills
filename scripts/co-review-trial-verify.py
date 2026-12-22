@@ -142,23 +142,36 @@ neither is a CLI killed by a signal: it ran, and how far it got is unknown.
 
 ## The record
 
-Only when every check passes it writes T/verification/<reviewer>.json
-atomically (T = co-review-trial.py's state_root() for the verified
-version: T itself for the default protocol, else T/<trial_version>):
-trial_version, reviewer,
+Only when every check passes it writes the record atomically, at one of two
+paths (T = co-review-trial.py's state_root() for the verified version: T
+itself for the default protocol, else T/<trial_version>):
+
+- legacy, under a protocol that pins the reviewer's model (v2, astra-v1):
+  T/verification/<reviewer>.json;
+- keyed, under one that leaves the model to co-review:
+  T/verification/<reviewer>/<cli_version>/<model_family>.json, for the family
+  co-review resolved for this run. Each directory it creates is 0700. A
+  version or family that is not a safe path segment is a setup error.
+
+It holds trial_version, reviewer,
 cli_version (the installed version, parsed as installed_version() does),
-passed, checks, protocol_sha256, checked_at, for codex on a host whose
+passed, checks, protocol_sha256, checked_at, in the keyed layout model_id and
+model_family (never the effort), for codex on a host whose
 system layer forces hooks on allowed_managed_hooks (the gate re-reads
 /etc/codex at each launch and closes when a system hook is not on it), and
 for agy extra_exclusions,
-which also go to T/verification/agy-extra-exclusions.txt (one repo-relative
-path per line, the format `co-review-snapshot.py export --exclude-file`
-reads; not wired into `launch`). On any failing check it writes no record
+which also go to T/verification/agy-extra-exclusions.txt, or in the keyed
+layout to <model_family>.agy-extra-exclusions.txt beside the record, since
+families share the directory (one repo-relative path per line, the format
+`co-review-snapshot.py export --exclude-file` reads; not wired into `launch`). On any failing check it writes no record
 and removes the reviewer's existing record (and agy's exclusions file), so
-the gate fails closed. When no check failed but some did not run, it writes
+the gate fails closed. In the keyed layout that is this key's record alone: the
+records of other families, and of this family on other CLI versions, stay.
+When no check failed but some did not run, it writes
 no record and leaves the existing one in place. The protocol pins no CLI
 version: the gate opens on whatever version is installed once a record names
-it (co-review-trial.py's verified_version()). For agy the gate also needs the
+it, and in the keyed layout names the family co-review resolves then
+(co-review-trial.py's verified_version()). For agy the gate also needs the
 derived exclusions to equal the protocol's
 snapshot_policy.agy_extra_exclusions; when they do not, the record is still
 written and a note says the gate stays closed.
@@ -168,14 +181,16 @@ cannot replace the binary under test. The version is read again after the
 live runs: if it moved anyway (something outside the run updated it), the
 `cli_version_stable` check fails, since the runs cannot be tied to one
 version. `co-review-trial.py`'s `detect` and `gate` start this script detached
-when the installed version has no record (maybe_reverify there).
+when the installed version, or in the keyed layout that version and family, has
+no record (maybe_reverify there).
 
 A run, automatic or by hand, holds T/verification/<reviewer>.running.lock
 from start to end and writes its outcome to
 T/verification/<reviewer>.attempt.json before it lets go (record_outcome in
 co-review-trial.py, whose docstring has the layout): `passed` for exit 0,
 `failed` for exit 1, and for exit 2 `not_run` when the checks were reached and
-`setup_error` when they were not. Before its live runs it replaces an earlier
+`setup_error` when they were not. In the keyed layout the attempt also names
+the model family. Before its live runs it replaces an earlier
 run's attempt with one that has no outcome, so a crash is not read as that
 run's failure. The outcome sets how long the automatic runs wait. A run that
 finds the lock held is refused (exit 2) and writes nothing; so does a usage
@@ -296,6 +311,8 @@ class Attempt:
 
     outcome: str = "setup_error"
     cli_version: Optional[str] = None
+    # Set only under a keyed protocol, once the model is resolved.
+    model_family: Optional[str] = None
     # Set only when hooks are forced on, as in the verification record.
     allowed_managed_hooks: Optional[List[str]] = None
 
@@ -1009,14 +1026,21 @@ def finalize(
     extra_exclusions: Optional[List[str]] = None,
     checked_at: Optional[str] = None,
     allowed_managed_hooks: Optional[List[str]] = None,
+    model_family: Optional[str] = None,
+    model_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Write the record when every check passed. When one failed, or there
     are none, remove any existing one (and agy's exclusions file), so the
     gate fails closed. When none failed but some did not run, leave it: the
-    run showed nothing that outdates it."""
+    run showed nothing that outdates it. With a `model_family` all of this
+    is the keyed record's for `cli_version` and that family, and touches no
+    other key's."""
     vdir = verification_dir()
     path = vdir / f"{reviewer}.json"
     excl = vdir / EXCLUSIONS_FILE
+    if model_family is not None:
+        path = trial.keyed_record_file(reviewer, cli_version, model_family)
+        excl = path.with_name(f"{model_family}.{EXCLUSIONS_FILE}")
     passed = bool(checks) and all(c.get("passed") is True for c in checks.values())
     if checks and not passed and not any(is_failed(c) for c in checks.values()):
         return {"passed": False, "record": None, "removed": []}
@@ -1038,11 +1062,17 @@ def finalize(
         "protocol_sha256": hashlib.sha256(protocol_bytes).hexdigest(),
         "checked_at": checked_at or utc_now(),
     }
+    if model_family is not None:
+        record.update(model_id=model_id, model_family=model_family)
     if reviewer == "agy":
         record["extra_exclusions"] = list(extra_exclusions or [])
     if allowed_managed_hooks is not None:
         record["allowed_managed_hooks"] = sorted(set(allowed_managed_hooks))
     vdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if model_family is not None:
+        # One at a time: `parents` would create the outer one without the mode.
+        for directory in (path.parent.parent, path.parent):
+            directory.mkdir(mode=0o700, exist_ok=True)
     if reviewer == "agy":
         lines = [
             f"# agy's extra reviewer-export exclusions, derived by "
@@ -2335,6 +2365,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 attempt.cli_version,
                 started,
                 attempt.allowed_managed_hooks,
+                attempt.model_family,
             )
         except OSError as exc:
             # The run then counts as crashed, which only shortens the wait.
@@ -2393,6 +2424,10 @@ def run_verification(
             model = trial.driver.trial_model(args.reviewer, proto)
         except (trial.driver.ModelUnavailable, trial.driver.ResolveRefused) as exc:
             raise SetupError(trial.driver.resolve_failure(exc)) from exc
+        if trial.keyed_verification(proto, args.reviewer):
+            attempt.model_family = model["model_family"]
+            # Refused here, before the live runs, when it is no safe path.
+            trial.keyed_record_file(args.reviewer, version, attempt.model_family)
         protocol_bytes = PROTOCOL.read_bytes()
     except (SetupError, trial.TrialError, OSError) as exc:
         emit({"error": str(exc)})
@@ -2400,7 +2435,12 @@ def run_verification(
     try:
         # An earlier run's outcome must not stand for this one if it crashes.
         trial.record_start(
-            args.reviewer, proto, version, started, attempt.allowed_managed_hooks
+            args.reviewer,
+            proto,
+            version,
+            started,
+            attempt.allowed_managed_hooks,
+            attempt.model_family,
         )
     except OSError as exc:
         print(f"attempt record not written: {exc}", file=sys.stderr)
@@ -2466,6 +2506,8 @@ def run_verification(
         checks,
         derived,
         allowed_managed_hooks=attempt.allowed_managed_hooks,
+        model_family=attempt.model_family,
+        model_id=model["model_id"],
     )
     note = gate_note(args.reviewer, proto, derived) if done["passed"] else None
     if note:
