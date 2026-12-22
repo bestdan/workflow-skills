@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import contextlib
 import copy
-import hashlib
 import importlib.util
 import io
 import json
@@ -171,6 +170,27 @@ class RegistryTests(RegistryCase):
             self.assertEqual(trial.protocol_for_reconciler(ASTRA_RECONCILER), ASTRA)
             self.assertEqual(trial.protocol_for_reconciler("claude-opus-5-5"), DEFAULT)
             self.assertIsNone(trial.protocol_for_reconciler("claude-opus-5-6"))
+
+    def test_every_shipped_split_protocol_has_its_key_and_its_log(self):
+        with (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", SHIPPED),
+            mock.patch.object(trial, "PROTOCOL_DIR", SHIPPED.parent),
+        ):
+            shipped = trial.registry()
+        commitments = []
+        for version, path in shipped.items():
+            files = trial.protocol_files(path)
+            if files["ops"] is None:
+                continue
+            with self.subTest(version):
+                proto = trial.load_protocol(path)
+                self.assertIs(proto["frozen"], True)
+                commitment = proto["launch_slots"]["key_commitment"]
+                self.assertRegex(str(commitment), r"\A[0-9a-f]{64}\Z")
+                commitments.append(commitment)
+                # A log that is missing, or behind the operations file, is one.
+                self.assertEqual(trial.amendment_log_problems(proto, files), [])
+        self.assertEqual(len(set(commitments)), len(commitments))
 
     def test_a_split_protocol_registers_once_by_its_core(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -358,12 +378,12 @@ class ShippedRehearsalTests(unittest.TestCase):
             set_leaves(self.protos[v]) for v in (V3_REHEARSAL, ASTRA_REHEARSAL)
         )
         differ = {k for k in set(v3) | set(astra) if v3.get(k) != astra.get(k)}
-        # The key commitment is each rehearsal's own once `keygen` has run.
         self.assertEqual(
-            differ - {("launch_slots", "key_commitment")},
+            differ,
             {
                 ("trial_version",),
                 ("eligibility", "reconciler_vendor"),
+                ("launch_slots", "key_commitment"),
                 ("operations", "initial_ops_sha256"),
             },
         )
@@ -409,20 +429,6 @@ class ShippedRehearsalTests(unittest.TestCase):
                 for side in sides:
                     self.assertTrue(trial.pins_hold(side, ROOT))
                 self.assertTrue(trial.input_hashes_hold(proto, ROOT))
-
-    def test_the_core_names_its_first_operations_file(self):
-        for version, path in self.paths.items():
-            with self.subTest(version):
-                files = trial.protocol_files(path)
-                if files["log"].exists():
-                    # An amendment may have moved the file on; the log says so.
-                    problems = trial.amendment_log_problems(self.protos[version], files)
-                    self.assertEqual(problems, [])
-                    continue
-                self.assertEqual(
-                    self.protos[version]["operations"]["initial_ops_sha256"],
-                    hashlib.sha256(files["ops"].read_bytes()).hexdigest(),
-                )
 
     def test_the_core_describes_the_analysis_that_runs(self):
         run = self.analysis
