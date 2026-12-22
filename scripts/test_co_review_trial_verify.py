@@ -831,6 +831,63 @@ class Records(RecordCase):
         )
 
 
+class KeyedRecords(RecordCase):
+    """finalize() with a model family: one record per version and family."""
+
+    def finalize(self, family, checks=None, version="1.5.25"):
+        return verify.finalize(
+            "agy",
+            self.proto,
+            b"p",
+            version,
+            self.passing() if checks is None else checks,
+            ["GEMINI.md"],
+            model_family=family,
+            model_id=f"{family}-high",
+        )
+
+    def files(self):
+        return {
+            str(p.relative_to(self.vdir)): p.read_bytes()
+            for p in self.vdir.rglob("*")
+            if p.is_file()
+        }
+
+    def test_writes_the_keyed_path_and_fields(self):
+        old = os.umask(0)
+        self.addCleanup(os.umask, old)
+        out = self.finalize("fam-x")
+        path = self.vdir / "agy" / "1.5.25" / "fam-x.json"
+        self.assertEqual(out["record"], str(path))
+        rec = json.loads(path.read_text())
+        self.assertEqual(
+            (rec["cli_version"], rec["model_family"], rec["model_id"]),
+            ("1.5.25", "fam-x", "fam-x-high"),
+        )
+        self.assertNotIn("effort", rec)
+        excl = path.with_name(f"fam-x.{verify.EXCLUSIONS_FILE}")
+        self.assertEqual(excl.read_text().splitlines()[1:], ["GEMINI.md"])
+        self.assertEqual(set(self.vdir.iterdir()), {self.vdir / "agy"})
+        for d in (self.vdir, self.vdir / "agy", path.parent):
+            self.assertEqual(d.stat().st_mode & 0o777, 0o700, d)
+
+    def test_a_failed_run_removes_its_own_key_only(self):
+        self.finalize("fam-y")
+        self.finalize("fam-x", version="1.5.24")
+        others = self.files()
+        self.finalize("fam-x")
+        out = self.finalize("fam-x", {"c": verify.result(False)})
+        self.assertEqual(len(out["removed"]), 2)
+        self.assertEqual(self.files(), others)
+
+    def test_a_not_run_result_removes_nothing(self):
+        self.finalize("fam-x")
+        before = self.files()
+        out = self.finalize("fam-x", {"c": verify.not_run({"diff": "quota"})})
+        self.assertEqual(out, {"passed": False, "record": None, "removed": []})
+        self.assertEqual(self.files(), before)
+
+
 class GateAfterVersionBump(RecordCase):
     """A passing record opens cli_verification only while the probed version
     is the record's: an update closes it until a re-run passes on the new
@@ -1205,6 +1262,93 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(excl[1:], ["pkg/sub/GEMINI.md"])
         # Not the protocol's list, so the record cannot open the gate.
         self.assertTrue(any("stays closed" in n for n in out["notes"]))
+
+    def use_keyed_protocol(self):
+        """Verify a copy of v2 that leaves the model to co-review, which now
+        resolves agy to Neon."""
+        proto = json.loads(SHIPPED.read_text())
+        del proto["models"]["reviewers"]
+        path = self.tmp / "keyed-protocol.json"
+        path.write_text(json.dumps(proto))
+        patch = mock.patch.object(verify, "PROTOCOL", path)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.resolve.side_effect = lambda r: {
+            "model_id": "gemini-4-neon-high",
+            "model_family": "gemini-4-neon",
+            "effort": "high",
+        }
+        return proto
+
+    def test_a_keyed_run_opens_the_gate_for_its_own_family(self):
+        proto = self.use_keyed_protocol()
+        # The protocol's exclusions, so that the record can open the gate.
+        proto["snapshot_policy"]["agy_extra_exclusions"] = ["GEMINI.md"]
+        verify.PROTOCOL.write_text(json.dumps(proto))
+        verify.finalize(
+            "agy",
+            proto,
+            b"p",
+            "1.5.25",
+            {"a": verify.result(True)},
+            ["GEMINI.md"],
+            model_family="gemini-4-hydrogen",
+            model_id="gemini-4-hydrogen-high",
+        )
+        keyed = self.vdir / "agy" / "1.5.25"
+        before = {p.name: p.read_bytes() for p in keyed.iterdir()}
+
+        def missing():
+            with mock.patch.object(trial, "run_version", lambda argv: "1.5.25"):
+                return trial.gate_missing("agy", proto, ROOT)
+
+        self.assertIn("cli_verification", missing())
+        env = {
+            "FAKE_AGY_FOLLOWS": "GEMINI.md",
+            "FAKE_AGY_ROSTER": "Gemini 4 Neon (High)  gemini-4-neon-high",
+        }
+        with mock.patch.dict(os.environ, env):
+            code, out, _ = self.run_main("agy")
+        self.assertEqual(code, 0, out["checks"])
+        rec = json.loads((keyed / "gemini-4-neon.json").read_text())
+        self.assertEqual(rec["model_family"], "gemini-4-neon")
+        self.assertEqual(rec["model_id"], "gemini-4-neon-high")
+        self.assertTrue((keyed / f"gemini-4-neon.{verify.EXCLUSIONS_FILE}").exists())
+        self.assertFalse((self.vdir / "agy.json").exists())
+        self.assertNotIn("cli_verification", missing())
+        after = {name: (keyed / name).read_bytes() for name in before}
+        self.assertEqual(after, before)
+        attempt = json.loads((self.vdir / "agy.attempt.json").read_text())
+        self.assertEqual(attempt["model_family"], "gemini-4-neon")
+
+    def keyed_setup_error(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = verify.main(
+                ["--reviewer", "agy", "--agy", self.fake("agy", FAKE_AGY)]
+            )
+        self.assertEqual(code, 2)
+        self.assert_outcome("agy", "setup_error")
+        attempt = json.loads((self.vdir / "agy.attempt.json").read_text())
+        return json.loads(out.getvalue())["error"], attempt["model_family"]
+
+    def test_a_setup_error_before_the_resolve_keeps_the_claimed_family(self):
+        proto = self.use_keyed_protocol()
+        self.vdir.mkdir(parents=True)
+        trial.record_start("agy", proto, "1.5.25", 1.0, None, "gemini-4-neon")
+        self.resolve.side_effect = trial.driver.ResolveRefused("cannot resolve agy")
+        error, family = self.keyed_setup_error()
+        self.assertIn("cannot resolve agy", error)
+        self.assertEqual(family, "gemini-4-neon")
+        self.assertFalse(trial.reverify_due("agy", proto, "1.5.25", family))
+
+    def test_a_family_that_is_no_path_segment_is_a_setup_error(self):
+        self.use_keyed_protocol()
+        model = {"model_id": "a/b-high", "model_family": "a/b", "effort": "high"}
+        self.resolve.side_effect = lambda r: dict(model)
+        with mock.patch.object(verify, "Harness") as harness:
+            self.assertIn("cannot key a record", self.keyed_setup_error()[0])
+        harness.assert_not_called()
 
     def assert_not_run(self, reviewer, env, ran=()):
         """A run whose CLI never reaches the model: exit 2, every check but

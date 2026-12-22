@@ -767,30 +767,47 @@ distort the historical reviewer scores.
   they are purged with the capture.
 - Captures live in co-review-snapshot.py's store
   ($CO_REVIEW_TRIAL_HOME/captures, else T/captures); see that script.
-- T/verification/<reviewer>.json — per-host CLI verification, written
-  atomically by co-review-trial-verify.py only when every check passes (a
-  failing run removes it): {"trial_version": ..., "reviewer": ...,
+- The per-host CLI verification record, at one of two paths
+  (keyed_verification(); record_file()):
+  - legacy, a protocol that pins the reviewer's model in
+    models.reviewers.<reviewer> (v2, astra-v1):
+    T/verification/<reviewer>.json;
+  - keyed, one that leaves the model to co-review:
+    T/verification/<reviewer>/<cli_version>/<model_family>.json, one record
+    per model family. Effort is not part of the key. The version and the
+    family must be safe path segments (store.is_segment()), else nothing is
+    verified, launched or written.
+  Written atomically by co-review-trial-verify.py only when every check
+  passes. A failing run removes it: under the keyed layout that key's alone,
+  so the records of other families and other CLI versions stay.
+  {"trial_version": ..., "reviewer": ...,
   "cli_version": "<x.y.z>" (the installed version, parsed as
   installed_version() does), "passed": true, "checks": {"<check>":
   {"passed": true, "detail": {...}}}, "protocol_sha256": "<sha256 of the
   protocol file's bytes>", "checked_at": "<iso>"}, for agy
-  "extra_exclusions": ["<repo-relative path>", ...], and for codex on a
+  "extra_exclusions": ["<repo-relative path>", ...], under the keyed layout
+  "model_id" and "model_family", and for codex on a
   host whose system layer forces hooks on "allowed_managed_hooks":
   ["<command>", ...]. The gate reads only trial_version, reviewer, passed,
-  cli_version, agy extra_exclusions and codex allowed_managed_hooks, and
-  for codex it re-reads the system layer (codex_managed_hooks()): hooks
+  cli_version, a keyed record's model_family, agy extra_exclusions and codex
+  allowed_managed_hooks, and for codex it re-reads the system layer (codex_managed_hooks()): hooks
   forced on there run in every arm, so each must be on that list.
   The protocol pins no reviewer CLI version (cli.<reviewer>.version_policy
   "verified"): the `cli_verification` gate record holds when this record
-  names the installed version (verified_version()). `launch` stamps that
+  names the installed version and, under the keyed layout, the family
+  co-review resolves now (verified_version()). So there `gate` and `detect`
+  each run co-review's resolver, even when a record exists; `launch` reads
+  the record of the family reserved with the pair instead. It stamps the
   version on both children's store updates (`data.cli_version`), so the
   analysis can group pairs by it.
 - T/verification/<reviewer>.attempt.json — the last verification run:
   {"trial_version", "reviewer", "cli_version", "started_at": <epoch s>,
   "outcome": "passed"|"failed"|"not_run"|"setup_error",
-  "finished_at": <epoch s>}, and for codex the "allowed_managed_hooks" the
-  run was given. maybe_reverify() (from `gate` or `detect`) writes it without
-  the last two when it starts a run, and so does co-review-trial-verify.py
+  "finished_at": <epoch s>}, under the keyed layout the "model_family" it
+  ran (one attempt file per reviewer, so a run for another family replaces
+  it), and for codex the "allowed_managed_hooks" the run was given.
+  maybe_reverify() (from `gate` or `detect`) writes it without `outcome` and
+  `finished_at` when it starts a run, and so does co-review-trial-verify.py
   before its live runs (record_start()); as it ends that script writes it
   whole (record_outcome()), also when the owner ran it by hand.
   `failed` is its exit 1, a check that executed and failed; `not_run` and
@@ -803,11 +820,13 @@ distort the historical reviewer scores.
   T/verification/reverify.lock serializes the claim. `gate`'s line
   {"reviewer", "gate", "missing", "reverify", "trial_version"} names in
   `reverify` the version a run was just started for, else null.
-- T/verification/agy-extra-exclusions.txt — the convention files whose
-  planted marker reached an agy arm's output, written with agy's record
-  (removed with it): repo-relative paths, one per line after a `#` comment
-  line, the format `co-review-snapshot.py export --exclude-file` reads. For
-  launch we materialize the verified protocol list in the private run dir.
+- T/verification/agy-extra-exclusions.txt, or under the keyed layout
+  T/verification/agy/<cli_version>/<model_family>.agy-extra-exclusions.txt —
+  the convention files whose planted marker reached an agy arm's output,
+  written with agy's record (removed with it): repo-relative paths, one per
+  line after a `#` comment line, the format `co-review-snapshot.py export
+  --exclude-file` reads. For launch we materialize the verified protocol list
+  in the private run dir.
 - T/runs/<run_id>/ — the driver's per-run state: start.json, each
   reviewer's pair, stamps, input and launch run dir, its wait-diff result,
   submit.json and the grade/ dir (co-review-trial/driver.py lays it out).
@@ -1787,15 +1806,58 @@ def managed_hooks_blockers(allowed: Any) -> List[str]:
     )
 
 
-def verified_version(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
+def keyed_verification(proto: Dict[str, Any], reviewer: str) -> bool:
+    """Whether `reviewer`'s verification records are keyed by CLI version and
+    model family: the protocol pins no model for it, so co-review's choice can
+    change under a record. Under a pin the verifier refuses any other model,
+    and there is one record per reviewer."""
+    return get(proto, "models", "reviewers", reviewer) is None
+
+
+def keyed_record_file(reviewer: str, cli_version: Any, model_family: Any) -> Path:
+    """The keyed record's path. TrialError when the version or the family is
+    not a safe path segment: an agy model ID can hold a `/`, and a pair's
+    family comes from a file."""
+    for name, value in (("CLI version", cli_version), ("model family", model_family)):
+        if not store.is_segment(value):
+            raise TrialError(f"{reviewer}: {name} {value!r} cannot key a record")
+    return (
+        state_root() / "verification" / reviewer / cli_version / f"{model_family}.json"
+    )
+
+
+def record_file(
+    reviewer: str, proto: Dict[str, Any], cli_version: Any, model_family: Any
+) -> Path:
+    """The verification record for that version and family, which only a keyed
+    protocol's path depends on (keyed_verification())."""
+    if keyed_verification(proto, reviewer):
+        return keyed_record_file(reviewer, cli_version, model_family)
+    return state_root() / "verification" / f"{reviewer}.json"
+
+
+def verified_version(
+    reviewer: str, proto: Dict[str, Any], family: Optional[str] = None
+) -> Optional[str]:
     """The installed CLI version, when this host's passing verification record
     is for that version, else None. The protocol pins no CLI version
     (cli.<reviewer>.version_policy is "verified"): whatever is installed may
     enroll once co-review-trial-verify.py has passed on it, so an update
-    closes the gate until the new version passes."""
+    closes the gate until the new version passes. Under a keyed protocol
+    (keyed_verification()) the record must be `family`'s too; otherwise
+    `family` is ignored."""
     if get(proto, "cli", reviewer, "version_policy") != "verified":
         return None
-    record = current_record(state_root() / "verification" / f"{reviewer}.json", proto)
+    keyed = keyed_verification(proto, reviewer)
+    installed = None
+    if keyed:
+        # First: the version is part of the record's path.
+        installed = installed_version(get(proto, "cli", reviewer, "version_command"))
+    try:
+        path = record_file(reviewer, proto, installed, family)
+    except TrialError:
+        return None
+    record = current_record(path, proto)
     version = get(record, "cli_version")
     if (
         get(record, "reviewer") != reviewer
@@ -1811,6 +1873,9 @@ def verified_version(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
         )
     ):
         return None
+    if keyed:
+        same = version == installed and get(record, "model_family") == family
+        return installed if same else None
     # Last: the CLI is only invoked once the record holds.
     installed = installed_version(get(proto, "cli", reviewer, "version_command"))
     return installed if installed == version else None
@@ -1898,6 +1963,15 @@ def gate_checks(
             and record.get("passed") is True
         )
 
+    def cli_verification() -> bool:
+        family = None
+        if keyed_verification(proto, reviewer):
+            try:
+                family = driver.trial_model(reviewer, proto)["model_family"]
+            except (driver.ModelUnavailable, driver.ResolveRefused):
+                return False
+        return verified_version(reviewer, proto, family) is not None
+
     def frozen() -> bool:
         holds = (
             proto.get("frozen") is True
@@ -1920,7 +1994,7 @@ def gate_checks(
         "store": store,
         "store_record": store_record,
         "key_commitment": key_matches,
-        "cli_verification": lambda: verified_version(reviewer, proto) is not None,
+        "cli_verification": cli_verification,
         "permissions": permissions,
         "frozen": frozen,
     }
@@ -2700,13 +2774,17 @@ def record_outcome(
     cli_version: Optional[str],
     started_at: float,
     allowed_hooks: Optional[List[str]] = None,
+    model_family: Optional[str] = None,
 ) -> None:
     """Write how a verification run ended to the attempt record, before the
-    run releases its running lock. A run that never read the CLI version
-    (None) keeps the one its claim names, and one that recorded no allow-list
-    of its own (None) keeps the attempt's, which may be the only copy."""
+    run releases its running lock. A run that never read the CLI version or
+    never resolved a model (None) keeps the one its claim names, and one that
+    recorded no allow-list of its own (None) keeps the attempt's, which may be
+    the only copy. `model_family` is written under a keyed protocol only."""
     ended = {"outcome": outcome, "finished_at": time.time()}
-    _write_attempt(reviewer, proto, cli_version, started_at, allowed_hooks, ended)
+    _write_attempt(
+        reviewer, proto, cli_version, started_at, allowed_hooks, model_family, ended
+    )
 
 
 def record_start(
@@ -2715,10 +2793,14 @@ def record_start(
     cli_version: str,
     started_at: float,
     allowed_hooks: Optional[List[str]] = None,
+    model_family: Optional[str] = None,
 ) -> None:
     """Write the attempt record of a run that has not ended, in place of any
-    earlier run's. `allowed_hooks` is as in record_outcome()."""
-    _write_attempt(reviewer, proto, cli_version, started_at, allowed_hooks, {})
+    earlier run's. `allowed_hooks` and `model_family` are as in
+    record_outcome()."""
+    _write_attempt(
+        reviewer, proto, cli_version, started_at, allowed_hooks, model_family, {}
+    )
 
 
 def _write_attempt(
@@ -2727,6 +2809,7 @@ def _write_attempt(
     cli_version: Optional[str],
     started_at: float,
     allowed_hooks: Optional[List[str]],
+    model_family: Optional[str],
     ended: Dict[str, Any],
 ) -> None:
     path = attempt_file(reviewer)
@@ -2741,6 +2824,10 @@ def _write_attempt(
         "started_at": started_at,
         **ended,
     }
+    if keyed_verification(proto, reviewer):
+        # Without the claim's family the backoff would match no family, and
+        # every `gate` would start another run.
+        attempt["model_family"] = model_family or get(last, "model_family")
     hooks = _hook_list(
         get(last, "allowed_managed_hooks") if allowed_hooks is None else allowed_hooks
     )
@@ -2749,11 +2836,20 @@ def _write_attempt(
     launcher.write_atomic(path, json.dumps(attempt) + "\n")
 
 
-def reverify_due(reviewer: str, proto: Dict[str, Any], installed: str) -> bool:
+def reverify_due(
+    reviewer: str,
+    proto: Dict[str, Any],
+    installed: str,
+    family: Optional[str] = None,
+) -> bool:
     """Whether the records allow a run for `installed` now (maybe_reverify()'s
     backoff). False when its passing record already names that version: the
     gate is then closed for another reason, which re-verifying would not
-    fix. Reads files only."""
+    fix. Reads files only.
+
+    Under a keyed protocol a record or a backoff counts only when it is
+    `family`'s. Without a family, before the model is resolved, only a run in
+    flight says no. TrialError when the key is no safe path."""
     # The lock first: a verifier writes its record and outcome before it lets
     # go, so once the lock is free both reads below see them.
     try:
@@ -2761,11 +2857,20 @@ def reverify_due(reviewer: str, proto: Dict[str, Any], installed: str) -> bool:
             return False
     except OSError:
         return False
-    record = current_record(state_root() / "verification" / f"{reviewer}.json", proto)
-    if get(record, "cli_version") == installed and get(record, "passed") is True:
+    keyed = keyed_verification(proto, reviewer)
+    if keyed and family is None:
+        return True
+
+    def same_key(record: Optional[Dict[str, Any]]) -> bool:
+        return get(record, "cli_version") == installed and (
+            not keyed or get(record, "model_family") == family
+        )
+
+    record = current_record(record_file(reviewer, proto, installed, family), proto)
+    if same_key(record) and get(record, "passed") is True:
         return False
     attempt = current_record(attempt_file(reviewer), proto)
-    if get(attempt, "cli_version") != installed:
+    if not same_key(attempt):
         return True
     outcome = get(attempt, "outcome")
     if outcome == "passed":
@@ -2790,6 +2895,11 @@ def maybe_reverify(
     not: a verification of a model the protocol cannot run could only end
     `not_run`.
 
+    Under a keyed protocol "for it" means for the installed version and the
+    family co-review resolves now, so the model is resolved before the records
+    are read. There is one attempt file, so a run for another family replaces
+    this one's backoff, which can then be retried early once.
+
     Backoff, from the attempt record of a run for the installed version:
     - a run in flight, of any version: nothing starts;
     - it `failed`: nothing until REVERIFY_RETRY_SECONDS after it finished;
@@ -2808,9 +2918,19 @@ def maybe_reverify(
     if installed is None or not reverify_due(reviewer, proto, installed):
         return None, None
     try:
-        driver.trial_model(reviewer, proto)
+        model = driver.trial_model(reviewer, proto)
     except (driver.ModelUnavailable, driver.ResolveRefused) as exc:
         return None, driver.resolve_failure(exc)
+    family = None
+    if keyed_verification(proto, reviewer):
+        family = model["model_family"]
+    try:
+        record_path = record_file(reviewer, proto, installed, family)
+    except TrialError as exc:  # the verifier would refuse it too
+        return None, str(exc)
+    # The first call knew no family, so a keyed protocol's records are unread.
+    if family is not None and not reverify_due(reviewer, proto, installed, family):
+        return None, None
     if store_holds is not None and not store_holds():
         return None, None
     attempt_path = attempt_file(reviewer)
@@ -2820,11 +2940,11 @@ def maybe_reverify(
         with open(vdir / "reverify.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             # Again under the lock: another review may have claimed it since.
-            if not reverify_due(reviewer, proto, installed):
+            if not reverify_due(reviewer, proto, installed, family):
                 return None, None
             hooks = carried_managed_hooks(
                 reviewer,
-                current_record(vdir / f"{reviewer}.json", proto),
+                current_record(record_path, proto),
                 current_record(attempt_path, proto),
             )
             claim: Dict[str, Any] = {
@@ -2833,6 +2953,8 @@ def maybe_reverify(
                 "cli_version": installed,
                 "started_at": time.time(),
             }
+            if family is not None:
+                claim["model_family"] = family
             if hooks:
                 claim["allowed_managed_hooks"] = hooks
             launcher.write_atomic(attempt_path, json.dumps(claim) + "\n")
@@ -2874,8 +2996,9 @@ def carried_managed_hooks(
     reviewer: str, record: Optional[Any], attempt: Optional[Any]
 ) -> List[str]:
     """The codex system hooks to pass to an automatic re-verification: the
-    operator's allow-list from this version's last passing record, or from
-    the last attempt when no record carries one (a failed run removed it).
+    operator's allow-list from this trial version's last passing record (under
+    a keyed protocol, the key's own), or from the last attempt when no record
+    carries one (a failed run removed it, or the key is new).
     A record's list decides even when empty, so a hook the operator dropped
     is not revived from an older attempt. When the system layer forces hooks
     on, only entries that are still system hooks are kept: the verifier
@@ -3019,7 +3142,8 @@ def cmd_launch(args: argparse.Namespace) -> int:
     pair = load_pair(args.pair, proto)
     reviewer = pair["pair_key"]["reviewer"]
     builders = complete_builders(reviewer)
-    check_pair_model(reviewer, proto, pair.get("model"))
+    # Reserved with the pair: a fresh resolve could name another family.
+    family = check_pair_model(reviewer, proto, pair.get("model"))["model_family"]
     if not CAPTURE_ID_RE.match(args.capture):
         raise TrialError("--capture must be a capture id")
     review_input = read_review_input(args.input)
@@ -3036,12 +3160,14 @@ def cmd_launch(args: argparse.Namespace) -> int:
         raise TrialError(f"{workspaces}: unusable workspace root: {exc}")
     # The version both children run, read once here: the gate opened on it,
     # and an update since then would launch a version nobody verified.
-    cli_version = verified_version(reviewer, proto)
+    cli_version = verified_version(reviewer, proto, family=family)
     if cli_version is None:
         raise TrialError(f"{reviewer}: the installed CLI version is not verified")
     exclude_file = None
     if reviewer == "agy":
-        record = current_record(state_root() / "verification" / "agy.json", proto)
+        record = current_record(
+            record_file(reviewer, proto, cli_version, family), proto
+        )
         paths = agy_exclusions(proto, record)
         if paths is None:
             raise TrialError("agy exclusions do not match verification")
