@@ -264,10 +264,10 @@ Left behind, with the reason:
 - **Rows with `appendix: true`**, dropped whole rather than stripped. They
   are the swap-only high findings, and every field that makes them one is
   finding text.
-- **`seed`, a manifest's `capture`, `created_at`, `base_matches_live` and
-  `diff_no_output`, and each run's `sha256`**: the analysis does not use them,
-  and `capture` and the packet digest identify repo content. The rows carry
-  `base_matches_live` and `diff_no_output`.
+- **`seed`, a manifest's `capture`, `created_at`, `base_matches_live`,
+  `live_text_differs` and `diff_no_output`, and each run's `sha256`**: the
+  analysis does not use them, and `capture` and the packet digest identify repo
+  content. The rows carry `base_matches_live` and `diff_no_output`.
 - **A driver skip row's `submit_skip`**, and any field R gains later, until
   someone adds it here on purpose.
 
