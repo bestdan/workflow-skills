@@ -788,12 +788,6 @@ class ShadowHoldTests(Base):
 
     def test_each_hold_line_lands_in_its_category(self):
         rows = [
-            ("tier human: README.md matches no auto glob", "tier-no-auto-glob"),
-            (
-                "tier human: scripts/land-pr.py is part of the landing gate, always human",
-                "tier-always-human",
-            ),
-            ("tier human: title is not a Conventional Commit", "tier-other"),
             # The wording before v2.325.0, still in older comments.
             ("evidence: 2 unresolved finding(s)", "evidence-findings"),
             ("no co-review evidence for head abcdef0", "no-evidence"),
@@ -802,17 +796,50 @@ class ShadowHoldTests(Base):
                 "`co-review` status on abcdef0 is missing, not success",
                 "co-review-status",
             ),
-            ("required check `gate` has not reported", "checks"),
-            ("no checks have reported on the head", "checks"),
             ("PR is closed", "other"),
         ]
         for reason, want in rows:
             with self.subTest(reason):
                 self.assertEqual(audit.hold_category(reason), want)
 
+    # The next three take the lander's own lines, so rewording one there fails
+    # here instead of moving its PRs to `other` or `tier-other`.
+
+    def test_each_tier_hold_the_lander_writes_has_a_category(self):
+        files = [
+            {"path": path, "additions": 100, "deletions": 0, "status": "modified"}
+            for path in (
+                "README.md",
+                "notes/always_human.md",
+                "scripts/land-pr.py",
+                "docs/a.md",
+            )
+        ]
+        policy = POLICY_300 + 'always_human:\n  - "docs/**"\n'
+        _, reasons, _, _ = land.tier({"title": "tidy"}, files, policy, "on")
+        _, invalid, _, _ = land.tier({}, files, "always_human: docs\n", "on")
+        self.assertEqual(
+            [audit.hold_category(f"tier human: {r}") for r in reasons + invalid],
+            [
+                "tier-other",  # the title
+                "tier-no-auto-glob",
+                "tier-no-auto-glob",  # a path naming another category
+                "tier-always-human",
+                "tier-always-human",
+                "tier-size",
+                "tier-other",  # an invalid policy naming another category
+            ],
+            reasons + invalid,
+        )
+
+    def test_each_check_hold_the_lander_writes_has_a_category(self):
+        holds = land.check_holds({}, [], {"gate"}) + land.check_holds(
+            {"lint": "pending", "unit": "failure"}, [], set()
+        )
+        self.assertEqual(len(holds), 4, holds)
+        self.assertEqual({audit.hold_category(h) for h in holds}, {"checks"}, holds)
+
     def test_each_evidence_hold_the_lander_writes_has_a_category(self):
-        # The lander writes these lines, so rewording one there fails here
-        # instead of moving its PRs to `other`.
         record = {
             "unresolved_findings": 2,
             "verification_open": 1,
@@ -842,7 +869,7 @@ class ShadowHoldTests(Base):
                 lander_comment(
                     "no",
                     sha(30),
-                    ["tier human: size 350 changed lines over size_cap 300"],
+                    ["tier human: title is not a Conventional Commit"],
                 )
             ]
         }
@@ -861,6 +888,7 @@ class ShadowHoldTests(Base):
         self.addCleanup(Path(fh.name).unlink)
         _, lines = self.run_audit("--mode", "shadow", "--policy", fh.name)
         self.assertTrue(lines[-2].startswith("HOLDS: held=1 tier-size=1/1 "), lines[-2])
+        self.assertIn(" tier-other=0/0 ", lines[-2])
 
 
 LANDED_MESSAGE = (

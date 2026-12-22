@@ -68,7 +68,8 @@ Three modes, all read-only:
   the summary tallies why: `held=H` and, per category, `<category>=N/K`, where
   N PRs have at least one hold of that category and K have it as their only
   category. A PR counts once per category however many of its holds fall in
-  it, so the Ns can add up to more than H. The categories are `tier-size`,
+  it, so the Ns can add up to more than H. A PR counted `unknown` is not in
+  `held`. The categories are `tier-size`,
   `tier-always-human`, `tier-no-auto-glob` and `tier-other` (the tier holds,
   from the comment or the `--policy` re-tier), `evidence-findings`,
   `evidence-verification`, `evidence-preference`, `evidence-stack`,
@@ -176,7 +177,11 @@ LIFECYCLE_HOLDS = ("PR is a draft",)
 # comment with no hold this script can read is `unparsed`.
 HOLD_CATEGORIES = (
     ("tier-size", ("tier human: ",), ("over size_cap",)),
-    ("tier-always-human", ("tier human: ",), ("always_human", "always human")),
+    (
+        "tier-always-human",
+        ("tier human: ",),
+        ("matches always_human", "part of the landing gate"),
+    ),
     ("tier-no-auto-glob", ("tier human: ",), ("matches no auto glob",)),
     ("tier-other", TIER_HOLDS),
     (
