@@ -221,14 +221,12 @@ class SplitTrialCase(base.TrialCase):
 
     def setUp(self):
         super().setUp()
+        self.pin_isolation_files()
+        self.save_protocol()
         # A split protocol pins no reviewer model, so its records are keyed.
-        legacy = self.state / "verification" / "codex.json"
-        family = base.CODEX_MODEL["model_family"]
-        base.write(
-            legacy.parent / "codex" / base.CLI_PIN / f"{family}.json",
-            dict(json.loads(legacy.read_text()), model_family=family),
-        )
-        legacy.unlink()
+        (self.state / "verification" / "codex.json").unlink()
+        self.keyed_record("codex", base.CLI_PIN)
+        self.keyed_record("codex", base.CLI_PIN, base.CODEX_MODEL["model_family"])
 
     def save_protocol(self):
         core = copy.deepcopy(self.proto)
@@ -308,6 +306,21 @@ class SplitGateTests(SplitTrialCase):
     def test_open_when_both_pin_sets_hold(self):
         code, out = self.gate()
         self.assertEqual((code, out["missing"]), (0, []))
+
+    def test_only_an_isolation_change_outdates_the_records(self):
+        family = base.CODEX_MODEL["model_family"]
+
+        def state():
+            proto = trial.load_protocol(self.protocol_path)
+            return (
+                trial.verified_version("codex", proto, family),
+                trial.reverify_due("codex", proto, base.CLI_PIN, family),
+            )
+
+        self.edit_grader()
+        self.assertEqual(state(), (base.CLI_PIN, False))
+        self.edit(self.protocol_path, lambda p: p["cli"]["codex"].update(note="x"))
+        self.assertEqual(state(), (None, True))
 
     def test_closed_when_a_pinned_file_of_either_side_changes(self):
         for rel in (self.OPS_PIN, "scripts/co-review-trial.py"):
@@ -813,6 +826,23 @@ class IsolationBindingTests(unittest.TestCase):
             trial.TrialError, "no scripts/co-review-trial/arms"
         ):
             self.hash()
+
+    def test_missing_or_malformed_invocations_are_refused(self):
+        entry = self.proto["cli"]["codex"]
+        del entry["invocations"]
+        with self.assertRaisesRegex(trial.TrialError, "cli.codex.invocations"):
+            self.hash()
+        bads: List[Any] = [None, {}, ["codex"], {"diff": "codex"}, {"diff": [1]}]
+        for bad in bads:
+            with self.subTest(bad):
+                entry["invocations"] = bad
+                with self.assertRaisesRegex(trial.TrialError, "cli.codex.invocations"):
+                    self.hash()
+
+    def test_a_reviewer_with_no_arm_commands_is_refused(self):
+        self.proto["cli"]["grok"] = {"invocations": {"diff": ["grok"]}}
+        with self.assertRaisesRegex(trial.TrialError, "no arm commands for grok"):
+            self.hash("grok")
 
 
 class ShippedPinTests(unittest.TestCase):

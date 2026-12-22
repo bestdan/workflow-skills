@@ -462,10 +462,9 @@ limits:
 - **An edit to `coreview-dispatch.py` can change what both arms run without
   closing a cohort.** It builds the review input, and `codex_argv()` and
   `agy_argv()` build the shared command. Such an edit is a logged amendment. A
-  changed command will force a fresh verifier run once
-  [issue #2118](https://github.com/bestdan/workflow-skills/issues/2118) keys
-  verification records on `isolation_binding_sha256()`; nothing reads that hash
-  yet. A changed review input will not. The symmetry review of the diff must
+  changed command forces a fresh verifier run, because a keyed verification
+  record is reused only while `isolation_binding_sha256()` is unchanged. A
+  changed review input does not. The symmetry review of the diff must
   catch that one. The owner has confirmed this file list with
   `coreview-dispatch.py` in operations, so such an edit stays a logged amendment
   and the symmetry review of the diff is the check.
@@ -498,9 +497,10 @@ the model actually follows (`derive_exclusions` in
 model to invoke the patch handler. One model ignoring a leaked instruction is
 weak evidence about another.
 
-- Structural checks (sandbox flags, canary readability, export bytes) run once
-  per CLI version and are shared across model families.
-- Model-dependent probes run per model family. Effort is not part of the key, so an
+- Structural checks (config flags, export bytes, hooks) run once per CLI
+  version and are shared across model families.
+- Model-dependent probes run per model family. Canary readability is one: it
+  passes when a model never tries the path. Effort is not part of the key, so an
   effort change never re-closes the gate.
 - On detection of a new CLI version, the verifier runs the model family
   co-review currently resolves for that reviewer. A pair whose resolved model

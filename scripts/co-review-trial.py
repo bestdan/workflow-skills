@@ -470,14 +470,16 @@ caller.
   whether or not the review at hand is eligible. For each registered version
   (or --trial-version's alone) and each reviewer it enrolls, it starts
   co-review-trial-verify.py in the background when every gate record but
-  `cli_verification` holds, the installed version has no passing record and
+  `cli_verification` holds, the installed version has no passing record (or,
+  under the keyed layout below, none for the reviewer's isolation binding) and
   maybe_reverify()'s backoff allows it. It never waits for a run. Each line is
   {"reviewer", "installed", "reverify", "reason", "trial_version"}:
   `installed` is the installed version, null when it cannot be read or was
   not asked for (no consent names the reviewer); `reverify` is the version a
   run was just started for, else null; `reason` is `model_unavailable:
   <why>` when co-review resolves no model for the reviewer or the version
-  pins another, `resolve error: <why>` when the resolver refused it, or the
+  pins another, `resolve error: <why>` when the resolver refused it, the
+  error when no record can be keyed or bound (maybe_reverify()), or the
   error when one of the reviewer's state records is unreadable or malformed,
   else null. Exit 0 whether or not a run started. The cheap checks come
   first: the resolver (`agy models`, or `codex debug models` when the
@@ -772,30 +774,40 @@ distort the historical reviewer scores.
   - legacy, a protocol that pins the reviewer's model in
     models.reviewers.<reviewer> (v2, astra-v1):
     T/verification/<reviewer>.json;
-  - keyed, one that leaves the model to co-review:
-    T/verification/<reviewer>/<cli_version>/<model_family>.json, one record
-    per model family. Effort is not part of the key. The version and the
-    family must be safe path segments (store.is_segment()), else nothing is
+  - keyed, one that leaves the model to co-review: two records, and both must
+    hold. T/verification/<reviewer>/<cli_version>/structural.json has the
+    checks no model can affect, shared by every family on that version, and
+    <model_family>.json beside it has the rest, one per family. Effort is not
+    part of the key. The version and the family must be safe path segments
+    (store.is_segment()) and the family not `structural`, else nothing is
     verified, launched or written.
-  Written atomically by co-review-trial-verify.py only when every check
-  passes. A failing run removes it: under the keyed layout that key's alone,
-  so the records of other families and other CLI versions stay.
+  Written atomically by co-review-trial-verify.py only when every check it
+  holds passes. A check that fails removes the record that holds it: under
+  the keyed layout the records of other families and other CLI versions stay.
   {"trial_version": ..., "reviewer": ...,
   "cli_version": "<x.y.z>" (the installed version, parsed as
   installed_version() does), "passed": true, "checks": {"<check>":
   {"passed": true, "detail": {...}}}, "protocol_sha256": "<sha256 of the
   protocol file's bytes>", "checked_at": "<iso>"}, for agy
-  "extra_exclusions": ["<repo-relative path>", ...], under the keyed layout
-  "model_id" and "model_family", and for codex on a
+  "extra_exclusions": ["<repo-relative path>", ...], and for codex on a
   host whose system layer forces hooks on "allowed_managed_hooks":
-  ["<command>", ...]. The gate reads only trial_version, reviewer, passed,
-  cli_version, a keyed record's model_family, agy extra_exclusions and codex
-  allowed_managed_hooks, and for codex it re-reads the system layer (codex_managed_hooks()): hooks
-  forced on there run in every arm, so each must be on that list.
+  ["<command>", ...]. Both keyed records add "binding_sha256"
+  (isolation_binding_sha256() as the run started), and "core_sha256" and
+  "ops_sha256" (protocol_digests()), and both carry codex's
+  "allowed_managed_hooks". Only the family's has "model_id", "model_family"
+  and agy's "extra_exclusions". The gate reads only trial_version, reviewer,
+  passed, cli_version, agy extra_exclusions, codex allowed_managed_hooks and
+  a keyed record's model_family and binding_sha256: a keyed record holds only
+  while its binding is the protocol's now, so an amendment that leaves the
+  binding alone costs no verifier run. The file digests are provenance, never
+  compared. For codex the gate re-reads the system layer
+  (codex_managed_hooks()): hooks forced on there run in every arm, so each
+  must be on that list, in both keyed records.
   The protocol pins no reviewer CLI version (cli.<reviewer>.version_policy
   "verified"): the `cli_verification` gate record holds when this record
-  names the installed version and, under the keyed layout, the family
-  co-review resolves now (verified_version()). So there `gate` and `detect`
+  names the installed version, or under the keyed layout when that version's
+  structural record and the one of the family co-review resolves now both
+  hold (verified_version()). So there `gate` and `detect`
   each run co-review's resolver, even when a record exists; `launch` reads
   the record of the family reserved with the pair instead. It stamps the
   version on both children's store updates (`data.cli_version`), so the
@@ -1817,12 +1829,53 @@ def keyed_verification(proto: Dict[str, Any], reviewer: str) -> bool:
 def keyed_record_file(reviewer: str, cli_version: Any, model_family: Any) -> Path:
     """The keyed record's path. TrialError when the version or the family is
     not a safe path segment: an agy model ID can hold a `/`, and a pair's
-    family comes from a file."""
-    for name, value in (("CLI version", cli_version), ("model family", model_family)):
-        if not store.is_segment(value):
-            raise TrialError(f"{reviewer}: {name} {value!r} cannot key a record")
+    family comes from a file. TrialError too for a family that would name the
+    shared structural record, in any letter case: some file systems fold it."""
+    shared = keyed_structural_file(reviewer, cli_version)
+    if not store.is_segment(model_family) or model_family.casefold() == shared.stem:
+        raise TrialError(
+            f"{reviewer}: model family {model_family!r} cannot key a record"
+        )
+    return shared.with_name(f"{model_family}.json")
+
+
+def keyed_structural_file(reviewer: str, cli_version: Any) -> Path:
+    """The record every family on that CLI version shares. TrialError when the
+    version is not a safe path segment."""
+    if not store.is_segment(cli_version):
+        raise TrialError(f"{reviewer}: CLI version {cli_version!r} cannot key a record")
+    return state_root() / "verification" / reviewer / cli_version / "structural.json"
+
+
+def keyed_structural_record(
+    reviewer: str, proto: Dict[str, Any], cli_version: Any
+) -> Optional[Dict[str, Any]]:
+    """The shared structural record, or None when it is absent or unreadable:
+    a run then makes every check and replaces it. TrialError only when the
+    version cannot key one."""
+    path = keyed_structural_file(reviewer, cli_version)
+    try:
+        return current_record(path, proto)
+    except TrialError:
+        return None
+
+
+def keyed_record_holds(
+    record: Optional[Dict[str, Any]],
+    reviewer: str,
+    cli_version: str,
+    binding: str,
+    family: Optional[str] = None,
+) -> bool:
+    """Whether a keyed record passed for this CLI version under this isolation
+    binding, and for `family` when given (the structural record names none).
+    When it does not, a verifier run is what fixes it."""
     return (
-        state_root() / "verification" / reviewer / cli_version / f"{model_family}.json"
+        get(record, "passed") is True
+        and get(record, "reviewer") == reviewer
+        and get(record, "cli_version") == cli_version
+        and get(record, "binding_sha256") == binding
+        and (family is None or get(record, "model_family") == family)
     )
 
 
@@ -1844,20 +1897,14 @@ def verified_version(
     (cli.<reviewer>.version_policy is "verified"): whatever is installed may
     enroll once co-review-trial-verify.py has passed on it, so an update
     closes the gate until the new version passes. Under a keyed protocol
-    (keyed_verification()) the record must be `family`'s too; otherwise
+    (keyed_verification()) that version's structural record and `family`'s
+    must both hold for the reviewer's isolation binding now; otherwise
     `family` is ignored."""
     if get(proto, "cli", reviewer, "version_policy") != "verified":
         return None
-    keyed = keyed_verification(proto, reviewer)
-    installed = None
-    if keyed:
-        # First: the version is part of the record's path.
-        installed = installed_version(get(proto, "cli", reviewer, "version_command"))
-    try:
-        path = record_file(reviewer, proto, installed, family)
-    except TrialError:
-        return None
-    record = current_record(path, proto)
+    if keyed_verification(proto, reviewer):
+        return _keyed_verified_version(reviewer, proto, family)
+    record = current_record(record_file(reviewer, proto, None, None), proto)
     version = get(record, "cli_version")
     if (
         get(record, "reviewer") != reviewer
@@ -1873,12 +1920,40 @@ def verified_version(
         )
     ):
         return None
-    if keyed:
-        same = version == installed and get(record, "model_family") == family
-        return installed if same else None
     # Last: the CLI is only invoked once the record holds.
     installed = installed_version(get(proto, "cli", reviewer, "version_command"))
     return installed if installed == version else None
+
+
+def _keyed_verified_version(
+    reviewer: str, proto: Dict[str, Any], family: Optional[str]
+) -> Optional[str]:
+    """verified_version() under a keyed protocol. A binding or a key that
+    cannot be computed is None."""
+    try:
+        binding = isolation_binding_sha256(proto, reviewer)
+        # The version is part of the records' path.
+        installed = installed_version(get(proto, "cli", reviewer, "version_command"))
+        path = record_file(reviewer, proto, installed, family)
+        structural = keyed_structural_record(reviewer, proto, installed)
+    except TrialError:
+        return None
+    assert installed is not None  # None keys no record
+    record = current_record(path, proto)
+    if not (
+        keyed_record_holds(structural, reviewer, installed, binding)
+        and keyed_record_holds(record, reviewer, installed, binding, family)
+    ):
+        return None
+    if reviewer == "agy" and agy_exclusions(proto, record) is None:
+        return None
+    # As in verified_version(), for the list each record was made with.
+    if reviewer == "codex" and any(
+        managed_hooks_blockers(get(r, "allowed_managed_hooks"))
+        for r in (structural, record)
+    ):
+        return None
+    return installed
 
 
 ISOLATION_PINS = (
@@ -1888,8 +1963,8 @@ ISOLATION_PINS = (
 
 
 def isolation_binding_sha256(proto: Dict[str, Any], reviewer: str) -> str:
-    """The key #2118 will reuse a verification record on, so that an amendment
-    that leaves it alone needs no new verifier run. Nothing reads it yet. It
+    """What a keyed verification record is reused on (keyed_record_holds()), so
+    that an amendment that leaves it alone needs no new verifier run. It
     covers the reviewer's `cli` entry, the snapshot policy, the verifier's and
     arms.py's pinned hashes, and the command each arm runs, whose flags
     coreview-dispatch.py (an operations file) sets. The model and the effort
@@ -1906,7 +1981,24 @@ def isolation_binding_sha256(proto: Dict[str, Any], reviewer: str) -> str:
     gaps = sorted(name for name, value in binding.items() if not value)
     if gaps:
         raise TrialError(f"{reviewer}: the protocol has no {', '.join(gaps)}")
-    binding["commands"] = arms.command_template(reviewer, proto)
+    # command_template() reads codex's, which load_protocol() does not check.
+    invocations = get(proto, "cli", reviewer, "invocations")
+    if (
+        not isinstance(invocations, dict)
+        or not invocations
+        or not all(
+            isinstance(argv, list) and all(isinstance(a, str) for a in argv)
+            for argv in invocations.values()
+        )
+    ):
+        raise TrialError(
+            f"{reviewer}: the protocol's cli.{reviewer}.invocations must be a "
+            "non-empty object of string lists"
+        )
+    try:
+        binding["commands"] = arms.command_template(reviewer, proto)
+    except ValueError as exc:
+        raise TrialError(f"{reviewer}: {exc}") from exc
     text = json.dumps(binding, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -2847,7 +2939,11 @@ def reverify_due(
     gate is then closed for another reason, which re-verifying would not
     fix. Reads files only.
 
-    Under a keyed protocol a record or a backoff counts only when it is
+    Under a keyed protocol that takes the structural record and `family`'s,
+    each with the isolation binding the protocol has now
+    (keyed_record_holds()). agy's exclusions and codex's hook blockers are
+    not asked here: they are such other reasons. So is a binding that cannot
+    be computed, which gives False. A backoff counts only when it is
     `family`'s. Without a family, before the model is resolved, only a run in
     flight says no. TrialError when the key is no safe path."""
     # The lock first: a verifier writes its record and outcome before it lets
@@ -2867,7 +2963,18 @@ def reverify_due(
         )
 
     record = current_record(record_file(reviewer, proto, installed, family), proto)
-    if same_key(record) and get(record, "passed") is True:
+    if keyed:
+        try:
+            binding = isolation_binding_sha256(proto, reviewer)
+        except TrialError:
+            return False
+        structural = keyed_structural_record(reviewer, proto, installed)
+        verified = keyed_record_holds(
+            structural, reviewer, installed, binding
+        ) and keyed_record_holds(record, reviewer, installed, binding, family)
+    else:
+        verified = same_key(record) and get(record, "passed") is True
+    if verified:
         return False
     attempt = current_record(attempt_file(reviewer), proto)
     if not same_key(attempt):
@@ -2893,12 +3000,14 @@ def maybe_reverify(
     because it goes to the network. Returns the version a run was started
     for, else None, and `detect`'s reason when the reviewer's model is why
     not: a verification of a model the protocol cannot run could only end
-    `not_run`.
+    `not_run`. So could one whose key or isolation binding cannot be computed.
 
-    Under a keyed protocol "for it" means for the installed version and the
-    family co-review resolves now, so the model is resolved before the records
-    are read. There is one attempt file, so a run for another family replaces
-    this one's backoff, which can then be retried early once.
+    Under a keyed protocol "for it" means for the installed version, the
+    family co-review resolves now and the isolation binding now
+    (reverify_due()), so the model is resolved before the records are read.
+    There is one attempt file: each run for another family replaces this
+    one's backoff, so families that alternate can each be retried early
+    repeatedly.
 
     Backoff, from the attempt record of a run for the installed version:
     - a run in flight, of any version: nothing starts;
@@ -2926,6 +3035,8 @@ def maybe_reverify(
         family = model["model_family"]
     try:
         record_path = record_file(reviewer, proto, installed, family)
+        if family is not None:
+            isolation_binding_sha256(proto, reviewer)
     except TrialError as exc:  # the verifier would refuse it too
         return None, str(exc)
     # The first call knew no family, so a keyed protocol's records are unread.
@@ -2942,10 +3053,14 @@ def maybe_reverify(
             # Again under the lock: another review may have claimed it since.
             if not reverify_due(reviewer, proto, installed, family):
                 return None, None
+            structural = None
+            if family is not None:
+                structural = keyed_structural_record(reviewer, proto, installed)
             hooks = carried_managed_hooks(
                 reviewer,
                 current_record(record_path, proto),
                 current_record(attempt_path, proto),
+                structural,
             )
             claim: Dict[str, Any] = {
                 "trial_version": proto["trial_version"],
@@ -2993,12 +3108,16 @@ def keep_hooks_only(
 
 
 def carried_managed_hooks(
-    reviewer: str, record: Optional[Any], attempt: Optional[Any]
+    reviewer: str,
+    record: Optional[Any],
+    attempt: Optional[Any],
+    structural: Optional[Any] = None,
 ) -> List[str]:
     """The codex system hooks to pass to an automatic re-verification: the
     operator's allow-list from this trial version's last passing record (under
-    a keyed protocol, the key's own), or from the last attempt when no record
-    carries one (a failed run removed it, or the key is new).
+    a keyed protocol, the version's `structural` one, then the key's own), or
+    from the last attempt when no record carries one (a failed run removed it,
+    or the key is new).
     A record's list decides even when empty, so a hook the operator dropped
     is not revived from an older attempt. When the system layer forces hooks
     on, only entries that are still system hooks are kept: the verifier
@@ -3007,10 +3126,12 @@ def carried_managed_hooks(
     changed since still blocks the run."""
     if reviewer != "codex":
         return []
-    if isinstance(record, dict) and "allowed_managed_hooks" in record:
-        hooks = _hook_list(record["allowed_managed_hooks"])
-    else:
-        hooks = _hook_list(get(attempt, "allowed_managed_hooks"))
+    holders = [
+        r
+        for r in (structural, record)
+        if isinstance(r, dict) and "allowed_managed_hooks" in r
+    ]
+    hooks = _hook_list(get(holders[0] if holders else attempt, "allowed_managed_hooks"))
     managed = codex_managed_hooks()
     if managed["forced_on"]:
         hooks = [h for h in hooks if h in managed["commands"]]
@@ -3113,9 +3234,9 @@ def read_review_input(path: Path) -> bytes:
     return data
 
 
-def launch_stamps() -> Dict[str, Optional[str]]:
-    """What both children of a pair record about the protocol and the plugin
-    they ran under."""
+def protocol_digests(path: Path) -> Dict[str, Optional[str]]:
+    """The sha256 of the core and operations files of the protocol at `path`,
+    `ops_sha256` None when it has no operations file."""
 
     def digest(path: Path) -> str:
         found = sha256_file(path, strict=True)
@@ -3123,17 +3244,23 @@ def launch_stamps() -> Dict[str, Optional[str]]:
             raise TrialError(f"{path}: not found")
         return found
 
-    files = protocol_files(active_protocol_path())
+    files = protocol_files(path)
     assert files["core"] is not None
+    return {
+        "core_sha256": digest(files["core"]),
+        "ops_sha256": None if files["ops"] is None else digest(files["ops"]),
+    }
+
+
+def launch_stamps() -> Dict[str, Optional[str]]:
+    """What both children of a pair record about the protocol and the plugin
+    they ran under."""
+    digests = protocol_digests(active_protocol_path())
     manifest = PLUGIN_ROOT / ".claude-plugin" / "plugin.json"
     version = get(read_object(manifest), "version")
     if not isinstance(version, str) or not version:
         raise TrialError(f"{manifest}: no version")
-    return {
-        "core_sha256": digest(files["core"]),
-        "ops_sha256": None if files["ops"] is None else digest(files["ops"]),
-        "plugin_version": version,
-    }
+    return {**digests, "plugin_version": version}
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
