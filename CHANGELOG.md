@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.308.6] - 2026-12-22
+
+### Fixes
+
+- report trial checks that did not run as not_run [#2093] (#2127) (ad26818f)
+
 ## [2.308.5] - 2026-12-22
 
 ### Fixes
