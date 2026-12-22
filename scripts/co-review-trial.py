@@ -19,6 +19,7 @@ Usage:
   co-review-trial.py grade --run-dir DIR [--trial-version V]
   co-review-trial.py permissions-check <reviewer> [--trial-version V]
   co-review-trial.py audit [--trial-version V]
+  co-review-trial.py amend --reason TEXT [--trial-version V]
   co-review-trial.py recover (--pair HOST/RUN_ID/REVIEWER | --all)
       [--trial-version V]
   co-review-trial.py purge [--trial-version V]
@@ -46,7 +47,7 @@ and exits 0, with no JSON line.
 `eligible` does not evaluate the gate: the skill calls both.
 
 `eligible`, `gate`, `reserve`, `launch`, `grade`, `start`, `check-key`,
-`flush`, `permissions-check`, `audit`, `recover` and `purge` read the
+`flush`, `permissions-check`, `audit`, `amend`, `recover` and `purge` read the
 protocol --trial-version names, the default's when it is absent,
 and keep their state in that version's state root (State records, below);
 `keygen` reads no protocol but writes to that root. `store-check` checks
@@ -272,7 +273,26 @@ caller.
   "pair_keys": {reviewer: pair_key}}], "unreadable_runs": [run_id],
   "grader_mismatch": [{"grading_id", "packet", "target", "dispatch_index",
   "status", "planned", "actual": [model]}], "grader_unrecorded":
-  [{"grading_id", "packet", "target", "dispatch_index", "status"}]}.
+  [{"grading_id", "packet", "target", "dispatch_index", "status"}],
+  "amendments": [{"seq", "date", "reason", "changed"}]|null,
+  "unanticipated"?: [{"seq", "date", "reason", "uncovered"}],
+  "after_safety_look"?: [{"seq", "date", "reason", "reviewers"}],
+  "amendment_log"?: [message]}.
+  `amendments` lists the amendment log's entries (State records, below), with
+  `changed` recomputed; it is null for a single-file protocol, which then has
+  none of the three keys after it. `unanticipated` lists each entry that
+  changed a leaf, named in `uncovered`, that no prefix in the core's
+  amendment_rule.fields covers. The merge refuses such an operations file, so
+  this catches only a past entry written by hand; an entry absent from it is
+  covered by a prefix, and nothing more is shown. `amendment_log` lists what
+  is wrong with the log. Either one non-empty makes the audit unclean.
+  `after_safety_look` lists each entry dated after the safety look of the
+  `reviewers` it names, and never changes `clean` or the exit. A reviewer's
+  safety look is the latest `ended_at` among the children of its first 50
+  pairs. A terminal child with no `ended_at` never ran (a pair `start`
+  abandoned) and is passed over. With fewer pairs, one of those children not
+  terminal, or no `ended_at` among them, the reviewer has no safety look and
+  is not named.
   `aborted` lists
   each child `start` recorded `abandoned` because its pair was reserved and
   then refused before launch (its data's `aborted_stage`): the slot is
@@ -301,9 +321,18 @@ caller.
   reviewer's arm in that packet (a label of no enrolled reviewer counts
   only in unattributed_ungraded). `skipped_lines` counts lines of R that
   are not a row (a torn last line). Exit 0 when nothing is non-terminal,
-  missing, lost or ungraded and every grading dir has a readable manifest,
-  1 otherwise, 2 on error, an unset or unreadable store included (the
+  missing, lost or ungraded, every grading dir has a readable manifest, and
+  `unanticipated` and `amendment_log` are empty or absent; 1 otherwise, 2 on error, an unset or unreadable store included (the
   reservation store or the capture store).
+- `amend` (owner-run) records the operations file as it now stands in the
+  amendment log beside it (State records, below), and prints the entry it
+  added. Run it in the checkout the change is committed from. With no log it
+  takes only `--reason freeze`, and only when the file's sha256 is the core's
+  operations.initial_ops_sha256; with a log, `freeze` is refused. Exit 2, with
+  the log unchanged, on that, on a protocol that does not load (an edit the
+  merge refuses included), a single-file protocol, a blank reason, an
+  operations file the last entry already records, or a log that is already
+  broken.
 - `recover` (owner-run) re-runs, through `grade`'s own path, the missing
   and invalid runs of every grading (`--all`) or of the gradings whose
   pair_keys name one pair, spelled HOST/RUN_ID/REVIEWER (the trial_version
@@ -507,8 +536,8 @@ A protocol is one <stem>.json, or is split into files that sit together:
 - <stem>.core.json, the scientific commitments. Frozen: a change is a new
   version and a new cohort. This is the file the registry holds.
 - <stem>.ops.json, the operational bindings. Amendable under the core's rule.
-- <stem>.amendments.jsonl, the log of those amendments. protocol_files()
-  names it; nothing here reads it yet.
+- <stem>.amendments.jsonl, the log of those amendments (State records,
+  below).
 
 load_protocol() merges the operations file into the core and returns the one
 dict every caller reads, so a caller cannot tell the two forms apart but by
@@ -531,7 +560,8 @@ the pins below. The merge refuses, as an error:
 
 Each file pins its own `pinned_files`, and no path may be in both. The merged
 dict carries them as `pinned_files_core` and `pinned_files_ops`, with their
-union as `pinned_files`; the gate's `frozen` record needs both sets to hold.
+union as `pinned_files`; the gate's `frozen` record needs both sets to hold,
+and an amendment log with nothing wrong with it.
 
 The registry (registry()) is every *.json in co-review-trial/ but the
 *.ops.json, keyed by its trial_version: the default first, then the others by
@@ -562,6 +592,23 @@ $HOME/.claude/co-review/ but R, and only the owner-run `audit`, `recover`
 and `purge` read that: the trial keeps its records apart so they cannot
 distort the historical reviewer scores.
 
+- <stem>.amendments.jsonl — not under T: it sits beside a split protocol's
+  two files and is committed with them. Written only by `amend`, append-only,
+  one JSON object per line: {"seq", "date": "<iso>", "reason", "ops": <the
+  parsed operations file>, "ops_sha256": "<sha256 of that file's bytes>",
+  "previous_ops_sha256", "changed": [[key, ...], ...]}. `changed` is the
+  sorted key paths of the leaves that differ from the entry before; a path is
+  an array because a pinned path has dots in it. It is informational: every
+  reader recomputes it. Entry 0 is the file as frozen: `seq` 0, `reason`
+  "freeze", `previous_ops_sha256` null, `changed` [], and `ops_sha256` equal
+  to the core's operations.initial_ops_sha256, the sha256 of the operations
+  file at freeze. `frozen` does not hold while that field is unset.
+  amendment_log_problems() is the check `gate` and `audit` share: every line
+  is such an object, `seq` has no gap, each `previous_ops_sha256` is the
+  entry before's `ops_sha256`, each `changed` is the recomputed one, entry 0
+  is the frozen file with `reason` "freeze", and the last entry's hash and `ops` are the operations
+  file's. A hash is of bytes, which `ops` does not keep, so an earlier
+  entry's `ops` is not checked against its `ops_sha256`.
 - T/consent.json — operator consent per provider and repo:
   {"<owner>/<repo>": ["codex", "agy"]}. Malformed is an error. `gate` needs
   the reviewer consented in at least one repo; `eligible` checks the repo
@@ -684,8 +731,9 @@ import socket
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PROTOCOL = (
@@ -932,8 +980,12 @@ def state_root() -> Path:
     return trial_home() if _active is None else trial_home() / _active[0]
 
 
+def active_protocol_path() -> Path:
+    return DEFAULT_PROTOCOL if _active is None else _active[1]
+
+
 def active_protocol() -> Dict[str, Any]:
-    return load_protocol(DEFAULT_PROTOCOL if _active is None else _active[1])
+    return load_protocol(active_protocol_path())
 
 
 def version_args() -> List[str]:
@@ -1004,15 +1056,6 @@ def protocol_files(path: Path) -> Dict[str, Optional[Path]]:
     }
 
 
-def leaves(obj: Dict[str, Any], prefix: KeyPath = ()) -> Iterator[KeyPath]:
-    """The key path of each leaf: any value but a non-empty object."""
-    for key, value in obj.items():
-        if isinstance(value, dict) and value:
-            yield from leaves(value, prefix + (key,))
-        else:
-            yield prefix + (key,)
-
-
 def has_path(obj: Any, keys: KeyPath) -> bool:
     """True when `keys` is set, a null included."""
     for key in keys:
@@ -1035,7 +1078,7 @@ def amendable_prefixes(path: Path, core: Dict[str, Any]) -> List[KeyPath]:
                 f'{path}: amendment_rule.fields {name!r} must be "recorded" or'
                 ' "reported_by:<secondary analysis>"'
             )
-    return [tuple(name.split(".")) for name in fields]
+    return accounting.rule_prefixes(fields)
 
 
 def check_core(path: Path, core: Dict[str, Any]) -> None:
@@ -1094,8 +1137,8 @@ def merge_protocol(
         if not isinstance(pins[path], dict):
             raise TrialError(f"{path}: pinned_files must be an object")
     ops = {k: v for k, v in ops.items() if k != "trial_version"}
-    for leaf in leaves(ops):
-        if not any(leaf[: len(p)] == p for p in prefixes):
+    for leaf in accounting.leaves(ops):
+        if not accounting.covered(leaf, prefixes):
             raise TrialError(
                 f"{ops_path}: {'.'.join(leaf)} is not in the core's"
                 " amendment_rule.fields"
@@ -1130,6 +1173,102 @@ def load_protocol(path: Path) -> Dict[str, Any]:
     ):
         raise TrialError(f"{path}: protocol reviewers must be a list of names")
     return proto
+
+
+# --- the amendment log -------------------------------------------------------
+
+
+def log_entry(line: bytes) -> Optional[Dict[str, Any]]:
+    """One line of the log as an entry; None when it is not one. `seq`,
+    `previous_ops_sha256` and `changed` are the chain check's to judge."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    if (
+        not isinstance(entry, dict)
+        or not {"seq", "previous_ops_sha256", "changed"} <= set(entry)
+        or accounting._parse_iso(entry.get("date")) is None
+        or not isinstance(entry.get("reason"), str)
+        or not isinstance(entry.get("ops"), dict)
+        or not isinstance(entry.get("ops_sha256"), str)
+    ):
+        return None
+    return entry
+
+
+def read_amendment_log(path: Path) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """The entries of the log at `path`, and why any of it could not be read.
+    A line that is not an entry is left out of the entries."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return [], [f"{path.name}: not found"]
+    except OSError as exc:
+        return [], [f"{path.name}: unreadable: {exc}"]
+    entries, problems = [], []
+    for number, line in enumerate(data.removesuffix(b"\n").split(b"\n"), 1):
+        entry = log_entry(line)
+        if entry is None:
+            problems.append(f"{path.name}: line {number} is not a log entry")
+        else:
+            entries.append(entry)
+    return entries, problems
+
+
+def log_chain_problems(
+    proto: Dict[str, Any], entries: List[Dict[str, Any]]
+) -> List[str]:
+    """What is wrong between the entries, and with entry 0."""
+    problems = []
+    previous: Optional[Dict[str, Any]] = None
+    for index, entry in enumerate(entries):
+        if type(entry["seq"]) is not int or entry["seq"] != index:
+            problems.append(f"entry {index}: seq is {entry['seq']!r}")
+        prior_sha = None if previous is None else previous["ops_sha256"]
+        if entry["previous_ops_sha256"] != prior_sha:
+            problems.append(
+                f"entry {index}: previous_ops_sha256 is not the entry before's"
+            )
+        changed = (
+            []
+            if previous is None
+            else accounting.changed_leaves(previous["ops"], entry["ops"])
+        )
+        if entry["changed"] != [list(leaf) for leaf in changed]:
+            problems.append(f"entry {index}: changed is not what its ops changed")
+        previous = entry
+    initial = get(proto, "operations", "initial_ops_sha256")
+    if initial is None:
+        problems.append("the core has no operations.initial_ops_sha256")
+    elif entries and entries[0]["ops_sha256"] != initial:
+        problems.append("entry 0 is not the core's operations.initial_ops_sha256")
+    if entries and entries[0]["reason"] != "freeze":
+        problems.append(f"entry 0: reason is {entries[0]['reason']!r}, not 'freeze'")
+    return problems
+
+
+def amendment_log_problems(
+    proto: Dict[str, Any], files: Optional[Dict[str, Optional[Path]]]
+) -> List[str]:
+    """What is wrong with a split protocol's amendment log, `files` being its
+    protocol_files(); empty when nothing is. A single-file protocol has none."""
+    if "pinned_files_core" not in proto:
+        return []
+    ops_path, log_path = (files or {}).get("ops"), (files or {}).get("log")
+    if ops_path is None or log_path is None:
+        return ["the split protocol's files were not named"]
+    entries, problems = read_amendment_log(log_path)
+    problems += log_chain_problems(proto, entries)
+    if entries:
+        last = entries[-1]
+        if sha256_file(ops_path) != last["ops_sha256"]:
+            problems.append(f"{ops_path.name} is not the last entry's: run `amend`")
+        elif accounting.canonical(read_object(ops_path)) != accounting.canonical(
+            last["ops"]
+        ):
+            problems.append(f"the last entry's ops is not {ops_path.name}'s content")
+    return problems
 
 
 def load_consent() -> Dict[str, List[str]]:
@@ -1573,7 +1712,15 @@ def store_available(remote: str) -> bool:
         return False
 
 
-def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
+def gate_missing(
+    reviewer: str,
+    proto: Dict[str, Any],
+    root: Path,
+    *,
+    files: Optional[Dict[str, Optional[Path]]] = None,
+) -> List[str]:
+    """The gate records that do not hold. `files` is the protocol's
+    protocol_files(); without it a split protocol is never `frozen`."""
     t = state_root()
     present = {}
 
@@ -1614,6 +1761,7 @@ def gate_missing(reviewer: str, proto: Dict[str, Any], root: Path) -> List[str]:
             present["frozen"]
             and pins_hold(proto["pinned_files_core"], root)
             and pins_hold(proto.get("pinned_files_ops"), root)
+            and not amendment_log_problems(proto, files)
         )
 
     return [name for name in GATE_RECORDS if not present[name]]
@@ -1658,7 +1806,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
         raise TrialError(
             f"reviewer {args.reviewer!r} is not enrolled in {proto['trial_version']}"
         )
-    missing = gate_missing(args.reviewer, proto, PLUGIN_ROOT)
+    files = protocol_files(active_protocol_path())
+    missing = gate_missing(args.reviewer, proto, PLUGIN_ROOT, files=files)
     reverify = None
     # Only when the version is all that keeps the gate closed: with another
     # record missing, a verification run would spend quota on a reviewer
@@ -2738,8 +2887,78 @@ def cmd_audit(args: argparse.Namespace) -> int:
         result.update(accounting.reconciler_flags(state_root() / "runs"))
     except OSError as exc:
         raise TrialError(f"run state: {exc}")
+    files = protocol_files(active_protocol_path())
+    entries = [] if files["log"] is None else read_amendment_log(files["log"])[0]
+    result.update(accounting.amendment_checks(proto, entries, pairs, store.TERMINAL))
+    if files["log"] is not None:
+        result["amendment_log"] = amendment_log_problems(proto, files)
+        if result["unanticipated"] or result["amendment_log"]:
+            result["clean"] = False
+            code = max(code, 1)
     emit(result)
     return code
+
+
+def cmd_amend(args: argparse.Namespace) -> int:
+    # First, so an edit the merge refuses is never logged.
+    proto = active_protocol()
+    files = protocol_files(active_protocol_path())
+    ops_path, log_path = files["ops"], files["log"]
+    if ops_path is None or log_path is None:
+        raise TrialError(
+            f"{proto['trial_version']} is a single file: it has no operations"
+            " file to amend"
+        )
+    reason = args.reason.strip()
+    if not reason:
+        raise TrialError("--reason is empty")
+    try:
+        data = ops_path.read_bytes()
+        log = log_path.read_bytes() if log_path.exists() else None
+        ops = json.loads(data)
+    except (OSError, ValueError) as exc:
+        raise TrialError(f"{ops_path.parent}: unreadable: {exc}")
+    digest = hashlib.sha256(data).hexdigest()
+    last: Optional[Dict[str, Any]] = None
+    if log is None:
+        if reason != "freeze":
+            raise TrialError(f"{log_path}: not found; start it with --reason freeze")
+        if digest != get(proto, "operations", "initial_ops_sha256"):
+            raise TrialError(
+                f"{ops_path}: not the core's operations.initial_ops_sha256"
+            )
+    else:
+        entries, problems = read_amendment_log(log_path)
+        problems += log_chain_problems(proto, entries)
+        if problems:
+            raise TrialError(f"{log_path}: broken: {'; '.join(problems)}")
+        last = entries[-1]
+        if reason == "freeze":
+            raise TrialError(f"{log_path}: already frozen; give the change's reason")
+        if digest == last["ops_sha256"]:
+            raise TrialError(f"{ops_path}: unchanged since the log's last entry")
+    entry = {
+        "seq": 0 if last is None else last["seq"] + 1,
+        "date": store.iso(datetime.fromtimestamp(now_s(), timezone.utc)),
+        "reason": reason,
+        "ops": ops,
+        "ops_sha256": digest,
+        "previous_ops_sha256": None if last is None else last["ops_sha256"],
+        "changed": []
+        if last is None
+        else [list(leaf) for leaf in accounting.changed_leaves(last["ops"], ops)],
+    }
+    head = log or b""
+    if head and not head.endswith(b"\n"):
+        head += b"\n"
+    try:
+        launcher.write_atomic_bytes(
+            log_path, head + json.dumps(entry).encode("utf-8") + b"\n"
+        )
+    except OSError as exc:
+        raise TrialError(f"{log_path}: cannot write: {exc}")
+    emit(entry)
+    return 0
 
 
 def cmd_recover(args: argparse.Namespace) -> int:
@@ -3028,6 +3247,13 @@ def build_parser() -> Parser:
     p = sub.add_parser("audit", help="list unfinished children and grades")
     add_trial_version(p)
     p.set_defaults(func=cmd_audit)
+
+    p = sub.add_parser("amend", help="log the operations file's current content")
+    p.add_argument(
+        "--reason", required=True, help='why it changed; "freeze" starts the log'
+    )
+    add_trial_version(p)
+    p.set_defaults(func=cmd_amend)
 
     p = sub.add_parser("recover", help="re-run missing grading runs")
     which = p.add_mutually_exclusive_group(required=True)
