@@ -380,7 +380,7 @@ The reviewer models are in neither file: they are co-review's, so changing
 them needs no trial amendment. The grader and matcher have no model bound;
 an edit to either is a logged amendment, tested like any other.
 
-`pinned_files` is split along the same line. Today it lists 34 paths, and the
+`pinned_files` is split along the same line. Today it lists 35 paths, and the
 frozen protocols have been re-pinned in place for code fixes:
 `repo-access-v2.json` has 12 commits since it was first frozen, and
 `repo-access-astra-v1.json` was edited by `876206e4` hours after its freeze
@@ -393,44 +393,45 @@ logged amendment instead of an unlogged re-pin.
 
 Code that decides what a reviewer sees, how it is graded or how outcomes are
 computed is core. Orchestration is operations. The new versions' `pinned_files`
-follow this table: 25 core, 9 operations.
+follow this table: 25 core, 10 operations.
 
-| Path                                             | Side       | Why                                                                       |
-| ------------------------------------------------ | ---------- | ------------------------------------------------------------------------- |
-| `agents/co-review-reconciler.md`                 | core       | the graders' instructions                                                 |
-| `scripts/co-review-record.py`                    | core       | writes the live run's rows and timings, which the report reads            |
-| `scripts/co_review_verdicts.py`                  | core       | decides which grader output is a valid verdict                            |
-| `scripts/co-review-snapshot.py`                  | core       | builds the repo arm's export                                              |
-| `scripts/co-review-snapshot-reader.py`           | core       | the repo arm's file access, and both arms' codex home                     |
-| `scripts/co-review-trial-verify.py`              | core       | the isolation checks a CLI passes before it enrolls                       |
-| `scripts/co-review-trial.py`                     | core       | the gate, eligibility, launch and abandonment: which pairs count          |
-| `scripts/co-review-trial/accounting.py`          | core       | audit, recovery and purge of graded data                                  |
-| `scripts/co-review-trial/analysis.py`            | core       | the primary analysis                                                      |
-| `scripts/co-review-trial/arms.py`                | core       | each arm's prompt, input and command                                      |
-| `scripts/co-review-trial/costs.py`               | core       | the time and token outcomes                                               |
-| `scripts/co-review-trial/descriptive.py`         | core       | the grader-noise and overlap analyses                                     |
-| `scripts/co-review-trial/grade.py`               | core       | builds the grading packets and grades them                                |
-| `scripts/co-review-trial/launcher.py`            | core       | the start barrier, the deadlines and each child's disposition             |
-| `scripts/co-review-trial/matcher-prompt.md`      | core       | the matcher's prompt                                                      |
-| `scripts/co-review-trial/records.py`             | core       | builds the records the analysis reads                                     |
-| `scripts/co-review-trial/sensitivity.py`         | core       | the secondary outcomes and robustness checks                              |
-| `scripts/co-review-trial/store.py`               | core       | allocation: the slot order and the enrollment order                       |
-| `scripts/co-review-trial/waits.py`               | core       | computes the wait-replay outcome, as `costs.py` does its own              |
-| `scripts/coreview-conventions.sh`                | core       | picks the conventions a reviewer sees                                     |
-| `scripts/coreview-reviewer-diff.py`              | core       | makes the diff a reviewer sees                                            |
-| `scripts/coreview-reviewer-gate.py`              | core       | `classify()` decides whether a diff child ran; `VERDICT_RE` feeds grading |
-| `scripts/co-review-stats.py`                     | core       | runs the analysis and prints the trial's report                           |
-| `skills/co-review/review_prompt.md`              | core       | the rubric both arms get                                                  |
-| `skills/co-review/references/generated-files.md` | core       | the rule for what is left out of a reviewer's diff                        |
-| `scripts/co-review-trial/driver.py`              | operations | orders the trial's steps at co-review's hooks                             |
-| `scripts/coreview-dispatch.py`                   | operations | holds `PINS`; a new reviewer model must never close a cohort              |
-| `scripts/agy_roster.py`                          | operations | looks up agy's model IDs                                                  |
-| `scripts/coreview-rule-drift.py`                 | operations | checks the operator's permission rules                                    |
-| `skills/co-review/SKILL.md`                      | operations | co-review's procedure, which calls the trial's hooks                      |
-| `skills/co-review/references/permissions.md`     | operations | one-time permission setup                                                 |
-| `skills/co-review/references/recording.md`       | operations | the procedure for recording a run                                         |
-| `skills/co-review/reviewers/agy.md`              | operations | notes on the agy dispatch                                                 |
-| `skills/co-review/reviewers/codex.md`            | operations | notes on the codex dispatch                                               |
+| Path                                             | Side       | Why                                                              |
+| ------------------------------------------------ | ---------- | ---------------------------------------------------------------- |
+| `agents/co-review-reconciler.md`                 | core       | the graders' instructions                                        |
+| `scripts/co-review-record.py`                    | core       | writes the live run's rows and timings, which the report reads   |
+| `scripts/co_review_verdicts.py`                  | core       | decides which grader output is a valid verdict                   |
+| `scripts/co-review-snapshot.py`                  | core       | builds the repo arm's export                                     |
+| `scripts/co-review-snapshot-reader.py`           | core       | the repo arm's file access, and both arms' codex home            |
+| `scripts/co-review-trial-verify.py`              | core       | the isolation checks a CLI passes before it enrolls              |
+| `scripts/co-review-trial.py`                     | core       | the gate, eligibility, launch and abandonment: which pairs count |
+| `scripts/co-review-trial/accounting.py`          | core       | audit, recovery and purge of graded data                         |
+| `scripts/co-review-trial/analysis.py`            | core       | the primary analysis                                             |
+| `scripts/co-review-trial/arms.py`                | core       | each arm's prompt, input and command                             |
+| `scripts/co-review-trial/costs.py`               | core       | the time and token outcomes                                      |
+| `scripts/co-review-trial/descriptive.py`         | core       | the grader-noise and overlap analyses                            |
+| `scripts/co-review-trial/grade.py`               | core       | builds the grading packets and grades them                       |
+| `scripts/co-review-trial/launcher.py`            | core       | the start barrier, the deadlines and each child's disposition    |
+| `scripts/co-review-trial/matcher-prompt.md`      | core       | the matcher's prompt                                             |
+| `scripts/co-review-trial/records.py`             | core       | builds the records the analysis reads                            |
+| `scripts/co-review-trial/sensitivity.py`         | core       | the secondary outcomes and robustness checks                     |
+| `scripts/co-review-trial/store.py`               | core       | allocation: the slot order and the enrollment order              |
+| `scripts/co-review-trial/waits.py`               | core       | computes the wait-replay outcome, as `costs.py` does its own     |
+| `scripts/coreview-conventions.sh`                | core       | picks the conventions a reviewer sees                            |
+| `scripts/coreview-reviewer-diff.py`              | core       | makes the diff a reviewer sees                                   |
+| `scripts/coreview_classify.py`                   | core       | decides whether a diff child ran; `VERDICT_RE` feeds grading     |
+| `scripts/co-review-stats.py`                     | core       | runs the analysis and prints the trial's report                  |
+| `skills/co-review/review_prompt.md`              | core       | the rubric both arms get                                         |
+| `skills/co-review/references/generated-files.md` | core       | the rule for what is left out of a reviewer's diff               |
+| `scripts/co-review-trial/driver.py`              | operations | orders the trial's steps at co-review's hooks                    |
+| `scripts/coreview-dispatch.py`                   | operations | holds `PINS`; a new reviewer model must never close a cohort     |
+| `scripts/coreview-reviewer-gate.py`              | operations | version pins and auth probes only                                |
+| `scripts/agy_roster.py`                          | operations | looks up agy's model IDs                                         |
+| `scripts/coreview-rule-drift.py`                 | operations | checks the operator's permission rules                           |
+| `skills/co-review/SKILL.md`                      | operations | co-review's procedure, which calls the trial's hooks             |
+| `skills/co-review/references/permissions.md`     | operations | one-time permission setup                                        |
+| `skills/co-review/references/recording.md`       | operations | the procedure for recording a run                                |
+| `skills/co-review/reviewers/agy.md`              | operations | notes on the agy dispatch                                        |
+| `skills/co-review/reviewers/codex.md`            | operations | notes on the codex dispatch                                      |
 
 The split is by whole file, and some files hold both kinds of code. The known
 limits:
@@ -444,12 +445,13 @@ limits:
   [issue #2118](https://github.com/bestdan/workflow-skills/issues/2118) keys
   verification records on `isolation_binding_sha256()`; nothing reads that hash
   yet. A changed review input will not. The symmetry review of the diff must
-  catch that one. Moving the two command builders and the input assembly into a
-  core module was considered, and the owner did not approve it.
-- **An ordinary co-review gate change closes a cohort.** A `CRUSH_VERSION` bump
-  is an edit to `coreview-reviewer-gate.py`, which is core for `classify()`.
-  [Issue #2150](https://github.com/bestdan/workflow-skills/issues/2150) moves
-  `classify()` into a core module of its own.
+  catch that one. The owner has confirmed this file list with
+  `coreview-dispatch.py` in operations, so such an edit stays a logged amendment
+  and the symmetry review of the diff is the check.
+- **An edit to the gate's `classify` call does not close a cohort.** The trial
+  runs the core `coreview_classify.py` through `coreview-reviewer-gate.py`, which
+  stays the entry point, so an edit to that call is a logged amendment, and the
+  symmetry review of the diff is the check.
 - **A bookkeeping fix closes a cohort.** `co-review-trial.py`, `accounting.py`
   and `records.py` hold gate, retry, launch and accounting code beside the code
   that decides which pairs count.
