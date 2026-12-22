@@ -259,7 +259,126 @@ class OverlapTests(unittest.TestCase):
         self.assertEqual(dict(got.not_compared), {"an arm has no graded output": 2})
 
 
+def verdict(sources: List[str], file: str, line: Optional[int], issue: str,
+            grade: str = "high") -> Dict[str, Any]:  # fmt: skip
+    """One finding as a grader answers it."""
+    return {"sources": sources, "file": file, "line": line, "issue": issue,
+            "verdict": grade, "evidence": "static", "recommended_fix": "fix",
+            "rationale": "because"}  # fmt: skip
+
+
+class ReplayEndToEndTests(unittest.TestCase):
+    def test_a_real_grading_replays_from_its_own_files(self):
+        """grade.py matches a codex grading's appendix against the live report
+        written here, and writes R and matcher.jsonl; descriptive.py's readers
+        then rebuild the matcher's input from those files. If the two sides
+        assemble it differently, the pair is not covered.
+
+        Repo highs naming C: "null deref" ./f.py:10, "leak" h.py. Base rows
+        naming C: "null deref" f.py:10 high, "race" f.py medium, "overflow"
+        k.py high. The matcher joins the two "null deref" highs, so 1 issue
+        both, "overflow" diff only, "leak" repo only."""
+        grade, records = td._grade(), td._records()
+        tv, host, run_id = "repo-access-test", "h1", "r1"
+        key = {"trial_version": tv, "host": host, "run_id": run_id,
+               "reviewer": "codex"}  # fmt: skip
+        base_verdicts = [
+            verdict([A], "f.py", 2, "main only"),
+            verdict([C], "f.py", 10, "null deref"),
+            verdict([A, C], "f.py", None, "race", "medium"),
+            verdict([C], "k.py", 3, "overflow"),
+        ]
+        swap_verdicts = [
+            verdict([A], "f.py", 2, "main only"),
+            verdict([C], "f.py", 7, "style", "medium"),
+            verdict([A, C], "./f.py", 10, "null deref"),
+            verdict([C], "h.py", 1, "leak"),
+        ]
+
+        def matcher(input_obj: Dict[str, Any], _timeout: float) -> str:
+            return json.dumps({"pairs": [
+                [x["id"], y["id"]] for x in input_obj["a"] for y in input_obj["b"]
+                if x["issue"] == y["issue"]
+            ]})  # fmt: skip
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows_file, runs_root = root / "rows.jsonl", root / "runs"
+            run_dir = runs_root / run_id / "grade"
+            run_dir.mkdir(parents=True)
+            (run_dir / grade.LIVE_FINDINGS).write_text(json.dumps([
+                {"file": "z.py", "line": 1, "issue": "elsewhere", "severity": "high"},
+                {"file": "f.py", "line": 10, "issue": "live deref", "severity": "high"},
+            ]))  # fmt: skip
+            grading = grade.Grading(
+                grade.GradeInput(tv, run_id, host, "cap", "", [],
+                                 [grade.Enrolled("codex", C, key, root)]),
+                {"models": {"matcher": "m", "matcher_prompt_sha256": "a" * 64}},
+                None, None, ROOT, rows_file, lambda: 0.0, lambda _s: None, 0.0, 1,
+                0.0, run_dir=run_dir, matcher_backend=matcher,
+                gradings=root / "gradings",
+            )  # fmt: skip
+            contexts = {("base", None): {A: None, C: "diff"},
+                        ("swap", "codex"): {A: None, C: "repo"}}  # fmt: skip
+            runs = [
+                grade._GradeRun(
+                    i, grade.Packet(kind, target, "", [A, C], contexts[(kind, target)]),
+                    kind, target, status="graded", verdicts=verdicts,
+                )
+                for i, (kind, target, verdicts) in enumerate(
+                    [("base", None, base_verdicts), ("swap", "codex", swap_verdicts)]
+                )
+            ]  # fmt: skip
+            grading._survivors(runs, False)
+            grade.append_rows(rows_file, grading._rows(runs, contexts, {}, True))
+            manifests, bad = records.index_manifests([grading.manifest(runs)], tv)
+            self.assertEqual(bad, 0)
+            local, skipped = td.read_local(
+                rows_file, [], root / "record", runs_root, tv
+            )
+        self.assertEqual(skipped, 0)
+        pair = {"pair_id": "p1"}
+        rec = records.ReviewerRecords(
+            "codex", 1, [pair], [pair], {}, 0,
+            gradings=[(host, grading.grading_id)], pair_runs={"p1": (host, run_id)},
+        )  # fmt: skip
+        inputs, left, missed = td.overlap_inputs(rec, manifests, local)
+        self.assertEqual((dict(left), dict(missed)), ({}, {}))
+        # The pair shares f.py, so it is compared only through a recorded call.
+        self.assertEqual([len(i.calls) for i in inputs], [1])
+        got = td.overlap(inputs)
+        self.assertEqual(dict(got.not_covered), {})
+        self.assertEqual((got.pairs, got.compared), (1, 1))
+        self.assertEqual((got.both, got.diff_only, got.repo_only), (1, 1, 1))
+
+
 class ReaderTests(unittest.TestCase):
+    def test_only_this_trials_well_formed_runs_are_read_from_the_ledger(self):
+        """Of R's rows, one names a run of this trial; the others hold a list
+        or dict where a string belongs, or belong to another trial. The ledger
+        repeats each of them. Only (h1, r1) is read."""
+        runs: List[Dict[str, Any]] = [
+            {"host": "h1", "run_id": "r1"},
+            {"host": ["h1"], "run_id": "r1"},
+            {"host": "h1", "run_id": {"id": "r1"}},
+            {"host": "h1", "run_id": "r2"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows_file, ledger = root / "rows.jsonl", root / "ledger.jsonl"
+            rows_file.write_text("".join(
+                json.dumps(dict(r, trial_version="old" if r["run_id"] == "r2" else "tv")) + "\n"
+                for r in runs
+            ))  # fmt: skip
+            ledger.write_text("".join(
+                json.dumps(dict(r, type=kind)) + "\n"
+                for r in runs for kind in ("run", "finding")
+            ))  # fmt: skip
+            local, _ = td.read_local(rows_file, [ledger], root, root, "tv")
+        self.assertEqual(
+            {k: len(v) for k, v in local.ledger.items()}, {("h1", "r1"): 1}
+        )
+
     def test_mapping_and_ledger_findings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
