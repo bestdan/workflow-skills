@@ -505,9 +505,8 @@ class Classify(unittest.TestCase):
 
 
 class CommandContract(unittest.TestCase):
-    """The command line as it was before `classify` moved to
-    coreview_classify.py (#2150). Every expected line and exit code was
-    recorded from the single-file script at 45a79772."""
+    """The script's command line, run from another directory: output, stderr
+    and exit codes for `classify`, and the stable parts of the help text."""
 
     START, END = 1_800_000_000, 1_800_000_090
 
@@ -529,7 +528,7 @@ class CommandContract(unittest.TestCase):
         )
         return done.returncode, done.stdout, done.stderr
 
-    def test_classify_prints_what_the_single_file_script_did(self) -> None:
+    def test_classify_prints_each_disposition(self) -> None:
         done = f"{self.START}\n{self.END}\n"
         fresh, old = self.START + 45, self.START - 600
         rejection = (

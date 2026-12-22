@@ -6,7 +6,8 @@ co-review-trial/grade.py loads this file for VERDICT_RE.
 
 It is separate because the repo-access trial freezes how an output is read,
 while the gate's version pins and probes change with ordinary reviewer
-upgrades. Keep anything that decides a disposition here, and nothing else.
+upgrades. Keep anything that decides a disposition here. Besides that it holds
+only the small text helpers the gate shares.
 """
 
 from __future__ import annotations

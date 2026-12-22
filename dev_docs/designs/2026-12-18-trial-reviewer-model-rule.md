@@ -464,7 +464,7 @@ reuse on the isolation-relevant bindings only: the CLI invocation, exclusions
 and verifier code. An amendment to scheduling or the grader does not close a
 gate; one that touches how the CLI is invoked forces a fresh
 verifier run. The verifier's own hash is pinned in the frozen protocols today
-(`repo-access-v2.json:313`), so the verifier changes in this design land with
+(`repo-access-v2.json:314`), so the verifier changes in this design land with
 the new versions, not before.
 
 ### Verification per model family
