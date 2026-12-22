@@ -817,6 +817,27 @@ class Grading(GradeCase):
         for r in rows:
             self.assertEqual(r["grader_models"], ["model-a", "model-b"])
 
+    def test_the_live_reconciler_is_on_every_row_and_in_no_packet(self):
+        data = self.write_input()
+        for reconciler, want in (
+            ({"planned": "plan-m", "actual": "live-m"}, "live-m"),
+            ({"planned": "plan-m", "actual": None}, None),
+            (None, None),  # grade.json from before the field
+        ):
+            with self.subTest(reconciler):
+                if reconciler is None:
+                    data.pop("reconciler")
+                else:
+                    data["reconciler"] = reconciler
+                (self.grade_dir / "grade.json").write_text(json.dumps(data))
+                self.ledger().unlink(missing_ok=True)
+                result, code = self.run_grading()
+                self.assertEqual(code, 0, result)
+                self.assertEqual({r["reconciler_model"] for r in self.rows()}, {want})
+        for s in self.seen():
+            self.assertNotIn("live-m", s["packet"])
+            self.assertNotIn("plan-m", s["packet"])
+
     def test_a_grader_that_reports_no_model_leaves_it_unknown(self):
         self.write_input()
         _, code = self.run_grading(mode="models:")
@@ -2309,6 +2330,8 @@ class Input(GradeCase):
             ),
             (lambda d: d["enrolled"][0].update(reviewer="grok"), "not enrolled"),
             (lambda d: d["live"].update(sources=[]), "non-empty"),
+            (lambda d: d.update(reconciler=None), "reconciler must be"),
+            (lambda d: d.update(reconciler={"actual": ""}), "reconciler must be"),
         ]
         for i, (fn, message) in enumerate(cases):
             with self.subTest(message=message):
