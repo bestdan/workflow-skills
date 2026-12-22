@@ -1245,6 +1245,18 @@ class Grader(unittest.TestCase):
             with self.subTest(stdout=stdout):
                 self.assertEqual(grade.grader_reply(stdout), want)
 
+    def test_the_grader_error_is_only_what_the_cli_reported(self):
+        why = {"errors": ["Reached maximum number of turns (1)"]}
+        for envelope, want in (
+            ({"is_error": True, **why}, json.dumps(why["errors"])),
+            ({"is_error": True, "result": " ", **why}, json.dumps(why["errors"])),
+            ({"is_error": True}, ""),
+            # The grader's own words stay out of the reason.
+            ({"is_error": False, "result": "prose"}, ""),
+        ):
+            with self.subTest(envelope=envelope):
+                self.assertEqual(grade.grader_error(json.dumps(envelope)), want)
+
     def test_live_and_trial_evidence_contracts(self):
         finding = {
             "file": "src/a.py",

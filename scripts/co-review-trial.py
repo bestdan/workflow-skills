@@ -313,8 +313,8 @@ caller.
   a row a later recovery superseded included: `planned` is that model, from
   the grading's manifest, so a logged change of models.grader flags no
   grading started before it. A grading whose manifest has no `grader_model`
-  (it predates the field) is held to the protocol's models.grader. A
-  mismatch makes the audit unclean, and no recovery clears it.
+  (it predates the field), or that has no readable manifest, is held to the
+  protocol's models.grader. A mismatch makes the audit unclean, and no recovery clears it.
   `grader_unrecorded` lists the graded runs with a row that names no model,
   so nothing shows who graded them; it only flags, and never changes `clean`
   or the exit. `runs` holds every run whose state is
