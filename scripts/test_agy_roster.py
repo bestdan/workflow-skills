@@ -57,6 +57,18 @@ Default model: Gemini 4 Neon (High)  gemini-4-neon-high
                 ):
                     agy_roster.resolve(requested, available)
 
+    def test_a_roster_of_bare_labels_serves_the_id(self):
+        for requested in (
+            "gemini-4-hydrogen-high",
+            "Gemini 4 Hydrogen (High)",
+            "Gemini Hydrogen (High)",
+        ):
+            with self.subTest(requested=requested):
+                self.assertEqual(
+                    agy_roster.resolve(requested, {"Gemini Hydrogen (High)"}),
+                    "gemini-4-hydrogen-high",
+                )
+
     def test_a_label_reused_by_a_newer_model_does_not_serve_the_pin(self):
         available = {"gemini-5-hydrogen-high", "Gemini Hydrogen (High)"}
         with self.assertRaises(agy_roster.RosterError):
