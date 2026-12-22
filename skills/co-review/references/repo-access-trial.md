@@ -81,6 +81,7 @@ starts a verification run, it records the attempt under that version's
 | `gate closed: cli_verification`           | no passing `verification/<reviewer>.json` for the installed CLI version                   | owner runs `co-review-trial-verify.py`; when it is the only record missing, `gate` starts it |
 | `gate closed: permissions`                | no passing `permissions/<reviewer>.json`                                                  | owner runs `permissions-check <reviewer>` with that `--trial-version`                        |
 | `gate closed: frozen`                     | the installed plugin's pinned files or inputs differ from the protocol's hashes           | install a release whose pins match; a pinned-file edit closes the gate                       |
+| `gate closed: frozen`                     | a split protocol's ops file differs from its log's last entry, or the log is broken       | owner runs `amend` for a changed ops file; `audit`'s `amendment_log` says what is wrong      |
 | `gate closed: <agy pin error>`            | agy only, every record present, but the protocol's agy model is not in the roster         | owner fixes the roster or the CLI                                                            |
 | `eligible error: …`, `gate error: …`      | a malformed state or protocol file (that check exited 2)                                  | read the error; never fatal to the review                                                    |
 

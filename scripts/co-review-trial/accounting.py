@@ -30,7 +30,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 STATUSES = ("graded", "missing", "invalid", "no-input")
 ARMS = ("diff", "repo")
@@ -59,6 +59,21 @@ def _grade() -> Any:
 
 def _snapshot() -> Any:
     return _grade()._snapshot()
+
+
+def _analysis() -> Any:
+    mod = sys.modules.get("co_review_trial_analysis")
+    if mod is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "co_review_trial_analysis", Path(__file__).resolve().parent / "analysis.py"
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+    return mod
 
 
 def window_days(proto: Dict[str, Any]) -> int:
@@ -420,6 +435,121 @@ def audit(
         **grader_flags(folded, (proto.get("models") or {}).get("grader")),
     }
     return out, 0 if clean else 1
+
+
+# --- the amendment log -------------------------------------------------------
+# co-review-trial.py reads and checks the log; its docstring has the format.
+
+KeyPath = Tuple[str, ...]
+
+
+def leaves(obj: Dict[str, Any], prefix: KeyPath = ()) -> Iterator[KeyPath]:
+    """The key path of each leaf: any value but a non-empty object."""
+    for key, value in obj.items():
+        if isinstance(value, dict) and value:
+            yield from leaves(value, prefix + (key,))
+        else:
+            yield prefix + (key,)
+
+
+def rule_prefixes(fields: Dict[str, Any]) -> List[KeyPath]:
+    """`amendment_rule.fields` as key paths."""
+    return [tuple(name.split(".")) for name in fields]
+
+
+def covered(leaf: KeyPath, prefixes: List[KeyPath]) -> bool:
+    """True when a prefix covers `leaf`, matched by whole keys."""
+    return any(leaf[: len(p)] == p for p in prefixes)
+
+
+def canonical(value: Any) -> str:
+    """`value` as comparable JSON text: in Python alone, 1 == 1.0 == True."""
+    return json.dumps(value, sort_keys=True)
+
+
+def changed_leaves(old: Dict[str, Any], new: Dict[str, Any]) -> List[KeyPath]:
+    """The sorted leaves that were added, removed or given another value."""
+
+    def values(obj: Dict[str, Any]) -> Dict[KeyPath, str]:
+        out = {}
+        for leaf in leaves(obj):
+            value: Any = obj
+            for key in leaf:
+                value = value[key]
+            out[leaf] = canonical(value)
+        return out
+
+    a, b = values(old), values(new)
+    return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+
+
+def safety_look_time(pairs: List[Dict[str, Any]], terminal: Any) -> Optional[float]:
+    """When the last child of the safety look's pairs ended. None while there
+    are too few pairs, or a child of theirs is not terminal or has no
+    `ended_at`."""
+    size = _analysis().SAFETY_LOOK_PAIRS
+    if len(pairs) < size:
+        return None
+    ends: List[float] = []
+    for pair in pairs[:size]:
+        for arm in ARMS:
+            state = (pair.get("children") or {}).get(arm) or {}
+            ended = (state.get("data") or {}).get("ended_at")
+            if state.get("disposition") not in terminal:
+                return None
+            if isinstance(ended, bool) or not isinstance(ended, (int, float)):
+                return None
+            ends.append(ended)
+    return max(ends)
+
+
+def amendment_checks(
+    proto: Dict[str, Any],
+    log_entries: List[Dict[str, Any]],
+    pairs_by_reviewer: Dict[str, List[Dict[str, Any]]],
+    terminal: Any,
+) -> Dict[str, Any]:
+    """The amendment log's part of the audit line. `amendments` is null for a
+    single-file protocol, which has no log. `unanticipated` shows only that no
+    amendment_rule.fields prefix covers a changed leaf; a covered one may
+    still break the rule's other tests."""
+    if "pinned_files_core" not in proto:
+        return {"amendments": None}
+    prefixes = rule_prefixes(proto["amendment_rule"]["fields"])
+    looks = {
+        reviewer: safety_look_time(pairs, terminal)
+        for reviewer, pairs in pairs_by_reviewer.items()
+    }
+    amendments: List[Dict[str, Any]] = []
+    unanticipated: List[Dict[str, Any]] = []
+    after: List[Dict[str, Any]] = []
+    previous: Optional[Dict[str, Any]] = None
+    for entry in log_entries:
+        line = {k: entry[k] for k in ("seq", "date", "reason")}
+        changed = [] if previous is None else changed_leaves(previous, entry["ops"])
+        previous = entry["ops"]
+        amendments.append(dict(line, changed=[list(leaf) for leaf in changed]))
+        # The merge exempts trial_version from the prefixes too.
+        uncovered = [
+            list(leaf)
+            for leaf in changed
+            if leaf[0] != "trial_version" and not covered(leaf, prefixes)
+        ]
+        if uncovered:
+            unanticipated.append(dict(line, uncovered=uncovered))
+        made = _parse_iso(entry["date"])
+        reviewers = [
+            reviewer
+            for reviewer, look in looks.items()
+            if made is not None and look is not None and made > look
+        ]
+        if reviewers:
+            after.append(dict(line, reviewers=reviewers))
+    return {
+        "amendments": amendments,
+        "unanticipated": unanticipated,
+        "after_safety_look": after,
+    }
 
 
 def reconciler_flags(runs: Path) -> Dict[str, Any]:
