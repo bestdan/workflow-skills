@@ -815,5 +815,14 @@ class IsolationBindingTests(unittest.TestCase):
             self.hash()
 
 
+class ShippedPinTests(unittest.TestCase):
+    def test_every_registered_protocol_pins_the_shipped_classifier(self):
+        for version, path in trial.registry().items():
+            with self.subTest(version):
+                pins = trial.load_protocol(path)["pinned_files"]
+                self.assertIn("scripts/coreview_classify.py", pins)
+                self.assertTrue(trial.pins_hold(pins, ROOT))
+
+
 if __name__ == "__main__":
     unittest.main()

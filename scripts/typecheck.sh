@@ -83,6 +83,7 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/SKILL.md and commands/doctor.md, diff-anchor-check.py is
 # invoked the same way by skills/co-review/SKILL.md step 12,
 # coreview-reviewer-gate.py the same way by skills/co-review/SKILL.md step 5,
+# with coreview_classify.py, its output classifier, which grade.py also loads,
 # and grok-telemetry-gate.py, which that script runs for the grok gate,
 # co-review-record.py is the reviewer-ledger write /co-review invokes the
 # same way, co-review-record-inputs.py, which builds that write's inputs and
@@ -136,6 +137,7 @@ CONSUMER_FILES=(
   scripts/grok-telemetry-gate.py
   scripts/agy_roster.py
   scripts/coreview-reviewer-gate.py
+  scripts/coreview_classify.py
   scripts/coreview-pr-guard.py
   scripts/co-review-record.py
   scripts/co_review_verdicts.py

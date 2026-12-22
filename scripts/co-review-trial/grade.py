@@ -116,7 +116,7 @@ WORKDIR_LINE = (
 OUTPUT_LINE = "Return that JSON array as the `verdicts` field of the structured output."
 TRIAL_EVIDENCE = ("static", "hypothesis", "contradicted")
 SNAPSHOT = Path(__file__).resolve().parents[1] / "co-review-snapshot.py"
-REVIEWER_GATE = Path(__file__).resolve().parents[1] / "coreview-reviewer-gate.py"
+CLASSIFY = Path(__file__).resolve().parents[1] / "coreview_classify.py"
 MATCHER_PROMPT = Path(__file__).resolve().parent / "matcher-prompt.md"
 VERSION_RE = re.compile(r"\d+(?:\.\d+)+\S*")
 VERSION_TIMEOUT_S = 15
@@ -351,7 +351,7 @@ def comparable(findings: str) -> str:
     agent copies the live text by hand and slips there. Packets never use it."""
     text = findings.rstrip("\n")
     body, _, last = text.rpartition("\n")
-    return body.rstrip("\n") if _reviewer_gate().VERDICT_RE.match(last) else text
+    return body.rstrip("\n") if _classify().VERDICT_RE.match(last) else text
 
 
 def _fence(text: str) -> str:
@@ -2155,21 +2155,21 @@ def _snapshot() -> Any:
     return _SNAPSHOT_MOD
 
 
-_GATE_MOD: Optional[Any] = None
+_CLASSIFY_MOD: Optional[Any] = None
 
 
-def _reviewer_gate() -> Any:
-    """coreview-reviewer-gate.py, loaded once by path for VERDICT_RE."""
-    global _GATE_MOD
-    if _GATE_MOD is None:
+def _classify() -> Any:
+    """coreview_classify.py, loaded once by path for VERDICT_RE."""
+    global _CLASSIFY_MOD
+    if _CLASSIFY_MOD is None:
         spec = importlib.util.spec_from_file_location(
-            "coreview_reviewer_gate_for_grade", REVIEWER_GATE
+            "coreview_classify_for_grade", CLASSIFY
         )
         assert spec is not None and spec.loader is not None
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        _GATE_MOD = mod
-    return _GATE_MOD
+        _CLASSIFY_MOD = mod
+    return _CLASSIFY_MOD
 
 
 @contextlib.contextmanager

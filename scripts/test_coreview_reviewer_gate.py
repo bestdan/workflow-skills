@@ -504,5 +504,224 @@ class Classify(unittest.TestCase):
         self.assertEqual((rc, out), (0, "DISPOSITION: ran agent=codex verdict=PASS"))
 
 
+class CommandContract(unittest.TestCase):
+    """The script's command line, run from another directory: output, stderr
+    and exit codes for `classify`, and the stable parts of the help text."""
+
+    START, END = 1_800_000_000, 1_800_000_090
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.elsewhere = self.tmp / "elsewhere"
+        self.elsewhere.mkdir()
+
+    def run_script(self, *argv: str) -> tuple[int, str, str]:
+        done = subprocess.run(
+            [sys.executable, str(SCRIPT), *argv],
+            capture_output=True,
+            text=True,
+            cwd=self.elsewhere,
+            env={**os.environ, "COLUMNS": "200"},
+            check=False,
+        )
+        return done.returncode, done.stdout, done.stderr
+
+    def test_classify_prints_each_disposition(self) -> None:
+        done = f"{self.START}\n{self.END}\n"
+        fresh, old = self.START + 45, self.START - 600
+        rejection = (
+            "ERROR: unexpected status 404 Not Found: The model `m` does not exist "
+            "or you do not have access to it.\n"
+        )
+        review = "a.py:3 bug\nREVIEW_COMPLETE: FINDINGS\n"
+        failed = "DISPOSITION: failed agent=codex class="
+        for name, output, err, stamps, written, expected in (
+            (
+                "ran",
+                review,
+                "",
+                done,
+                fresh,
+                (0, "DISPOSITION: ran agent=codex verdict=FINDINGS\n"),
+            ),
+            (
+                "ran without a verdict",
+                "a.py:3 bug\n",
+                "",
+                done,
+                fresh,
+                (0, "DISPOSITION: ran agent=codex verdict=missing\n"),
+            ),
+            (
+                "auth",
+                "Error: unauthorized\n",
+                "",
+                done,
+                fresh,
+                (1, f"{failed}auth reason=Error: unauthorized\n"),
+            ),
+            (
+                "no review",
+                "Reading the diff...\n",
+                "",
+                done,
+                fresh,
+                (
+                    1,
+                    f"{failed}error reason=no REVIEW_COMPLETE line and no findings\n",
+                ),
+            ),
+            (
+                "nonzero exit",
+                review,
+                "",
+                f"{self.START}\n{self.END} exit=7\n",
+                fresh,
+                (1, f"{failed}error reason=dispatch exited 7\n"),
+            ),
+            (
+                "codex model rejection",
+                review,
+                rejection,
+                f"{self.START}\n{self.END} exit=1\n",
+                fresh,
+                (1, f"{failed}error reason=pinned model unservable\n"),
+            ),
+            (
+                "no output file",
+                None,
+                "",
+                done,
+                fresh,
+                (
+                    1,
+                    f"{failed}error reason=no output: the dispatch finished "
+                    "without creating its capture file\n",
+                ),
+            ),
+            (
+                "pending",
+                review,
+                "",
+                f"{self.START}\n",
+                fresh,
+                (
+                    3,
+                    "DISPOSITION: pending agent=codex reason=the dispatch has not "
+                    "written its closing stamp; wait for its own task to finish\n",
+                ),
+            ),
+            (
+                "stale",
+                review,
+                "",
+                done,
+                old,
+                (
+                    3,
+                    "DISPOSITION: stale agent=codex reason=output last written at "
+                    "1799999400, before this dispatch began at 1800000000; it is an "
+                    "earlier run's leftover\n",
+                ),
+            ),
+        ):
+            with self.subTest(name):
+                case = self.tmp / name.replace(" ", "-")
+                case.mkdir()
+                out = case / "codex.run1.out"
+                if output is not None:
+                    out.write_text(output)
+                    os.utime(out, (written, written))
+                if err:
+                    out.with_suffix(".err").write_text(err)
+                    os.utime(out.with_suffix(".err"), (written, written))
+                (case / "codex.run1.time").write_text(stamps)
+                self.assertEqual(
+                    self.run_script(
+                        "classify",
+                        "codex",
+                        "--output",
+                        str(out),
+                        "--stamps",
+                        str(case / "codex.run1.time"),
+                    ),
+                    (*expected, ""),
+                )
+
+    def test_each_unreadable_input_keeps_its_exit_2_message(self) -> None:
+        good = self.tmp / "good.time"
+        good.write_text(f"{self.START}\n{self.END}\n")
+        bad = self.tmp / "bad.time"
+        bad.write_text("not-a-time\n")
+        missing = self.tmp / "missing.time"
+        directory = self.tmp / "directory.out"
+        directory.mkdir()
+        os.utime(directory, (self.START + 45, self.START + 45))
+        under_a_file = good / "codex.out"
+        for output, stamps, message in (
+            (
+                directory,
+                missing,
+                f"cannot read stamps: [Errno 2] No such file or directory: '{missing}'",
+            ),
+            (
+                directory,
+                bad,
+                "bad stamp file: invalid literal for int() with base 10: 'not-a-time'",
+            ),
+            (
+                under_a_file,
+                good,
+                f"cannot read output: [Errno 20] Not a directory: '{under_a_file}'",
+            ),
+            (
+                directory,
+                good,
+                f"cannot read output: [Errno 21] Is a directory: '{directory}'",
+            ),
+        ):
+            with self.subTest(message):
+                self.assertEqual(
+                    self.run_script(
+                        "classify",
+                        "codex",
+                        "--output",
+                        str(output),
+                        "--stamps",
+                        str(stamps),
+                    ),
+                    (2, "", f"coreview-reviewer-gate: {message}\n"),
+                )
+
+    def test_help_keeps_its_text(self) -> None:
+        # Only the parts argparse lays out alike on every Python version.
+        for argv, parts in (
+            (
+                ("--help",),
+                (
+                    "coreview-reviewer-gate.py — co-review's per-reviewer gate and "
+                    "output classifier.",
+                    "run a reviewer's pre-flight gate",
+                    "classify a finished dispatch's output",
+                ),
+            ),
+            (("pre", "--help"), ("coreview-reviewer-gate.py pre [-h] agent",)),
+            (
+                ("classify", "--help"),
+                (
+                    "the captured output file",
+                    "the dispatch's own stamp file, <reviewer>.<run_id>.time",
+                ),
+            ),
+        ):
+            with self.subTest(argv):
+                rc, out, err = self.run_script(*argv)
+                self.assertEqual((rc, err), (0, ""))
+                for part in parts:
+                    self.assertIn(part, out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
