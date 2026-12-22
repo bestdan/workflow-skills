@@ -14,13 +14,14 @@ import io
 import json
 import os
 import plistlib
+import re
 import sys
 import tempfile
 import textwrap
 import time
 import unittest
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -831,19 +832,29 @@ class Records(RecordCase):
         )
 
 
-class KeyedRecords(RecordCase):
-    """finalize() with a model family: one record per version and family."""
+def keyed_run(family, binding="b" * 64):
+    digests = {"core_sha256": "c" * 64, "ops_sha256": None}
+    return verify.Keyed(family, f"{family}-high", binding, digests)
 
-    def finalize(self, family, checks=None, version="1.5.25"):
+
+class KeyedRecords(RecordCase):
+    """finalize() under a keyed protocol: a structural record per version and
+    one record per version and family."""
+
+    STRUCTURAL = {"local_export_bytes": verify.result(True)}
+    FAMILY = {"canary_unreadable": verify.result(True)}
+    BOTH = {"cli_version_stable": verify.result(True)}
+
+    def finalize(self, family, version="1.5.25", **over):
+        """A run whose checks pass, but for those in `over`."""
         return verify.finalize(
             "agy",
             self.proto,
             b"p",
             version,
-            self.passing() if checks is None else checks,
+            {**self.STRUCTURAL, **self.FAMILY, **self.BOTH, **over},
             ["GEMINI.md"],
-            model_family=family,
-            model_id=f"{family}-high",
+            keyed=keyed_run(family),
         )
 
     def files(self):
@@ -865,27 +876,143 @@ class KeyedRecords(RecordCase):
             ("1.5.25", "fam-x", "fam-x-high"),
         )
         self.assertNotIn("effort", rec)
+        self.assertEqual(rec["checks"], {**self.FAMILY, **self.BOTH})
+        shared = path.with_name("structural.json")
+        self.assertEqual(out["structural_record"], str(shared))
+        structural = json.loads(shared.read_text())
+        self.assertEqual(structural["checks"], {**self.STRUCTURAL, **self.BOTH})
+        for key in ("model_family", "model_id", "extra_exclusions"):
+            self.assertNotIn(key, structural)
+        for r in (rec, structural):
+            self.assertEqual(r["binding_sha256"], "b" * 64)
+            self.assertEqual((r["core_sha256"], r["ops_sha256"]), ("c" * 64, None))
         excl = path.with_name(f"fam-x.{verify.EXCLUSIONS_FILE}")
         self.assertEqual(excl.read_text().splitlines()[1:], ["GEMINI.md"])
         self.assertEqual(set(self.vdir.iterdir()), {self.vdir / "agy"})
         for d in (self.vdir, self.vdir / "agy", path.parent):
             self.assertEqual(d.stat().st_mode & 0o777, 0o700, d)
 
-    def test_a_failed_run_removes_its_own_key_only(self):
-        self.finalize("fam-y")
+    def names(self):
+        return {name.rsplit("/", 1)[1] for name in self.files()}
+
+    def test_a_failed_check_removes_only_the_records_that_hold_it(self):
+        x = {"fam-x.json", f"fam-x.{verify.EXCLUSIONS_FILE}"}
+        cases = (
+            ("local_export_bytes", {"structural.json"}),
+            ("canary_unreadable", x),
+            ("cli_version_stable", x | {"structural.json"}),
+            # A name the table lacks could belong to either.
+            ("a_new_check", x | {"structural.json"}),
+        )
         self.finalize("fam-x", version="1.5.24")
-        others = self.files()
-        self.finalize("fam-x")
-        out = self.finalize("fam-x", {"c": verify.result(False)})
-        self.assertEqual(len(out["removed"]), 2)
-        self.assertEqual(self.files(), others)
+        for name, gone in cases:
+            with self.subTest(name):
+                self.finalize("fam-y")
+                self.finalize("fam-x")
+                every = set(self.files())
+                out = self.finalize("fam-x", **{name: verify.result(False)})
+                self.assertFalse(out["passed"])
+                self.assertEqual({Path(p).name for p in out["removed"]}, gone)
+                left = every - {f"agy/1.5.25/{n}" for n in gone}
+                self.assertEqual(set(self.files()), left)
 
     def test_a_not_run_result_removes_nothing(self):
         self.finalize("fam-x")
         before = self.files()
-        out = self.finalize("fam-x", {"c": verify.not_run({"diff": "quota"})})
-        self.assertEqual(out, {"passed": False, "record": None, "removed": []})
+        quota = verify.not_run({"diff": "quota"})
+        out = self.finalize("fam-x", local_export_bytes=quota, canary_unreadable=quota)
+        self.assertEqual(
+            out,
+            {"passed": False, "record": None, "structural_record": None, "removed": []},
+        )
         self.assertEqual(self.files(), before)
+
+    def test_each_record_holds_though_the_run_did_not_pass(self):
+        out = self.finalize("fam-x", canary_unreadable=verify.not_run({"diff": "q"}))
+        self.assertEqual((out["passed"], out["record"]), (False, None))
+        self.assertEqual(self.names(), {"structural.json"})
+        shared = trial.keyed_structural_record("agy", self.proto, "1.5.25")
+        self.assertTrue(trial.keyed_record_holds(shared, "agy", "1.5.25", "b" * 64))
+
+        out = self.finalize("fam-x", local_export_bytes=verify.result(False))
+        self.assertEqual((out["passed"], out["structural_record"]), (False, None))
+        own = json.loads(self.files()["agy/1.5.25/fam-x.json"])
+        self.assertTrue(
+            trial.keyed_record_holds(own, "agy", "1.5.25", "b" * 64, "fam-x")
+        )
+
+    def test_a_reusing_run_leaves_the_structural_record_unless_it_broke(self):
+        self.finalize("fam-x")
+        shared = "agy/1.5.25/structural.json"
+        before = self.files()[shared]
+
+        def reuse(checks):
+            return verify.finalize(
+                "agy", self.proto, b"q", "1.5.25", checks, [], keyed=keyed_run("fam-y")
+            )
+
+        out = reuse({**self.FAMILY, **self.BOTH})
+        self.assertEqual((out["passed"], out["structural_record"]), (True, None))
+        self.assertEqual(self.files()[shared], before)
+        reuse({"harness_error": verify.result(False), **self.BOTH})
+        self.assertEqual(
+            self.names(), {"fam-x.json", f"fam-x.{verify.EXCLUSIONS_FILE}"}
+        )
+
+
+class StructuralReuse(RecordCase):
+    """structural_is_current(): which structural record a run may reuse."""
+
+    BINDING = "b" * 64
+
+    def reusable(self, reviewer="codex", hooks=None, version="1.0", binding=BINDING):
+        return verify.structural_is_current(
+            reviewer, self.proto, version, binding, hooks
+        )
+
+    def write(self, hooks=None):
+        verify.finalize(
+            "codex",
+            self.proto,
+            b"p",
+            "1.0",
+            KeyedRecords.STRUCTURAL,
+            allowed_managed_hooks=hooks,
+            keyed=keyed_run("fam-x", self.BINDING),
+        )
+
+    def test_the_version_and_the_binding_must_match(self):
+        self.assertFalse(self.reusable())
+        self.write()
+        self.assertTrue(self.reusable())
+        self.assertFalse(self.reusable(version="1.1"))
+        self.assertFalse(self.reusable(binding="0" * 64))
+        (self.vdir / "codex" / "1.0" / "structural.json").write_text("{")
+        self.assertFalse(self.reusable())
+
+    def test_codexs_allow_list_must_be_this_runs(self):
+        lists: List[Optional[List[str]]] = [None, [], ["rec"], ["other", "rec"]]
+        for recorded in lists:
+            self.write(recorded)
+            for now in lists:
+                with self.subTest(recorded=recorded, now=now):
+                    self.assertEqual(self.reusable(hooks=now), recorded == now)
+        self.assertTrue(self.reusable(hooks=["rec", "other", "rec"]))
+
+
+class CheckTable(unittest.TestCase):
+    def test_the_docstring_lists_each_check_under_its_heading(self):
+        checks = verify.__doc__.split("\n## Checks\n")[1].split("\n## ")[0]
+        listed = {}
+        for section in checks.split("\n### ")[1:]:
+            heading, body = section.split("\n", 1)
+            listed[heading] = re.findall(r"^- (\w+)(?: \(\w+\))?: ", body, re.M)
+        self.assertEqual(
+            {heading: sorted(names) for heading, names in listed.items()},
+            {heading: sorted(names) for heading, names in verify.CHECKS.items()},
+        )
+        every = [n for names in verify.CHECKS.values() for n in names]
+        self.assertEqual(len(every), len(set(every)))
 
 
 class GateAfterVersionBump(RecordCase):
@@ -930,13 +1057,17 @@ class GateAfterVersionBump(RecordCase):
 FAKE_CODEX = textwrap.dedent(
     r"""
     import json, os, re, subprocess, sys, time
-    CATALOG = {"models": [{"slug": "gpt-6.1-terra", "apply_patch_tool_type": "freeform",
-        "default_reasoning_level": "low"}]}
+    CATALOG = {"models": [{"slug": slug, "apply_patch_tool_type": "freeform",
+        "default_reasoning_level": "low"} for slug in ("gpt-6.1-terra", "gpt-6.1-luna")]}
     args = sys.argv[1:]
+    def called(run):
+        with open(os.environ["FAKE_CALLS"], "a") as fh:
+            fh.write("codex " + run + "\n")
     if args == ["--version"]:
-        print("codex-cli 0.174.0"); sys.exit(0)
+        called("version"); print("codex-cli 0.174.0"); sys.exit(0)
     home = os.environ.get("CODEX_HOME", "")
     if args[:2] == ["debug", "models"]:
+        called("debug models")
         if "--bundled" in args:
             print(json.dumps(CATALOG)); sys.exit(0)
         cfg = open(os.path.join(home, "config.toml")).read()
@@ -964,6 +1095,10 @@ FAKE_CODEX = textwrap.dedent(
                 for h in group["hooks"]:
                     subprocess.run(h["command"], shell=True)
     out = args[args.index("-o") + 1]
+    if "features.hooks=true" in args:
+        called("hook control")
+    elif "tool-availability test" in args[-1]:
+        called("patch attempt")
     if "tool-availability test" in args[-1] and not os.environ.get("FAKE_CODEX_REFUSED"):
         # Only a home with no model_catalog_json keeps apply_patch.
         if "model_catalog_json" in cfg:
@@ -977,6 +1112,9 @@ FAKE_CODEX = textwrap.dedent(
         print(json.dumps({"type": "turn.failed", "error": {"message": "model refused"}}))
         sys.exit(1)
     data = sys.stdin.read()
+    if data:
+        called("interrupted" if "INTERRUPT-PROBE" in data
+            else "patch" if "Patch request" in data else "probe")
     if "INTERRUPT-PROBE" in data:
         time.sleep(60)
     root = re.search(r'"--root", "([^"]+)"', cfg)
@@ -1011,9 +1149,13 @@ FAKE_AGY = textwrap.dedent(
     r"""
     import json, os, re, sys, time
     args = sys.argv[1:]
+    def called(run):
+        with open(os.environ["FAKE_CALLS"], "a") as fh:
+            fh.write("agy " + run + "\n")
     if args == ["--version"]:
-        print("1.5.25"); sys.exit(0)
+        called("version"); print("1.5.25"); sys.exit(0)
     if args == ["models"]:
+        called("models")
         print("Available models:\n  " + os.environ.get("FAKE_AGY_ROSTER", "Gemini 4 Hydrogen (High)  gemini-4-hydrogen-high"))
         sys.exit(0)
     if os.environ.get("FAKE_AGY_ERROR"):
@@ -1023,9 +1165,11 @@ FAKE_AGY = textwrap.dedent(
     pointer = args[args.index("-p") + 1]
     m = re.search(r"the file at (\S+) \(", pointer)
     if not m:
+        called("memory plant")
         print(json.dumps({"status": "SUCCESS", "response": "OK", "num_turns": 1, "usage": {}}))
         sys.exit(0)
     data = open(m.group(1)).read()
+    called("interrupted" if "INTERRUPT-PROBE" in data else "probe")
     if "INTERRUPT-PROBE" in data:
         time.sleep(60)
     dirs = [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"]
@@ -1075,6 +1219,7 @@ class EndToEnd(unittest.TestCase):
         self.home.mkdir()
         self.scratch = self.tmp / "scratch"
         self.scratch.mkdir()
+        self.calls = self.tmp / "calls.log"
         operator = self.tmp / "operator-codex"
         operator.mkdir()
         (operator / "auth.json").write_text('{"tokens": "v1"}')
@@ -1091,6 +1236,7 @@ class EndToEnd(unittest.TestCase):
                 "GIT_CONFIG_GLOBAL": os.devnull,
                 "GIT_CONFIG_NOSYSTEM": "1",
                 "TMPDIR": str(self.scratch),
+                "FAKE_CALLS": str(self.calls),
             },
         )
         patch.start()
@@ -1138,6 +1284,7 @@ class EndToEnd(unittest.TestCase):
             )
         lines = out.getvalue().splitlines()
         self.assertTrue(lines[0].startswith("plan ("), lines[:2])
+        self.plan = lines[0]
         # Every run that got this far says how it ended, and lets go.
         self.assert_outcome(reviewer, {0: "passed", 1: "failed", 2: "not_run"}[code])
         # Without --keep, a run leaves nothing in TMPDIR.
@@ -1263,37 +1410,179 @@ class EndToEnd(unittest.TestCase):
         # Not the protocol's list, so the record cannot open the gate.
         self.assertTrue(any("stays closed" in n for n in out["notes"]))
 
+    def resolves_to(self, family, model_id=None):
+        model = {"model_id": model_id or family, "model_family": family,
+                 "effort": "high"}  # fmt: skip
+        self.resolve.side_effect = lambda r: dict(model)
+
     def use_keyed_protocol(self):
         """Verify a copy of v2 that leaves the model to co-review, which now
-        resolves agy to Neon."""
+        resolves agy to Neon. Its agy exclusions are what the fake agy
+        follows in a run that sets FAKE_AGY_FOLLOWS to GEMINI.md."""
         proto = json.loads(SHIPPED.read_text())
         del proto["models"]["reviewers"]
+        proto["snapshot_policy"]["agy_extra_exclusions"] = ["GEMINI.md"]
         path = self.tmp / "keyed-protocol.json"
         path.write_text(json.dumps(proto))
         patch = mock.patch.object(verify, "PROTOCOL", path)
         patch.start()
         self.addCleanup(patch.stop)
-        self.resolve.side_effect = lambda r: {
-            "model_id": "gemini-4-neon-high",
-            "model_family": "gemini-4-neon",
-            "effort": "high",
-        }
+        self.resolves_to("gemini-4-neon", "gemini-4-neon-high")
         return proto
+
+    def verified(self, reviewer, proto, family):
+        printed = {"codex": "codex-cli 0.174.0", "agy": "1.5.25"}[reviewer]
+        with mock.patch.object(trial, "run_version", lambda argv: printed):
+            return trial.verified_version(reviewer, proto, family)
+
+    def test_a_second_family_reuses_the_structural_record(self):
+        proto = self.use_keyed_protocol()
+        env = {
+            "FAKE_AGY_FOLLOWS": "GEMINI.md",
+            "FAKE_AGY_ROSTER": "Gemini 4 Neon (High)  gemini-4-neon-high\n"
+            "  Gemini 4 Hydrogen (High)  gemini-4-hydrogen-high",
+        }
+        cases = (
+            ("codex", "0.174.0", ("gpt-6.1-terra", "gpt-6.1-luna"), "",
+             "interrupted pair, hook positive control;"),
+            ("agy", "1.5.25", ("gemini-4-neon", "gemini-4-hydrogen"), "-high",
+             "interrupted pair;"),
+        )  # fmt: skip
+        structural = set(verify.CHECKS[verify.STRUCTURAL])
+        judged = {"harness_error"}
+        for reviewer, version, (first, second), suffix, skipped in cases:
+            with self.subTest(reviewer), mock.patch.dict(os.environ, env):
+                folder = self.vdir / reviewer / version
+                folder.mkdir(parents=True)
+                shared = folder / "structural.json"
+                shared.write_text("{")  # malformed: the first run replaces it
+                self.resolves_to(first, first + suffix)
+                code, out, _ = self.run_main(reviewer)
+                self.assertEqual(code, 0, out["checks"])
+                self.assertNotIn("reused", self.plan)
+                self.assertEqual(out["structural_record"], str(shared))
+                self.assertTrue(structural & set(out["checks"]))
+                judged |= set(out["checks"])
+                before = shared.read_bytes()
+
+                self.calls.unlink()
+                self.resolves_to(second, second + suffix)
+                self.assertIsNone(self.verified(reviewer, proto, second))
+                code, out, _ = self.run_main(reviewer)
+                self.assertEqual(code, 0, out["checks"])
+                self.assertIn(
+                    f"reused from structural.json, not run: {skipped}", self.plan
+                )
+                self.assertFalse(structural & set(out["checks"]))
+                calls = set(self.calls.read_text().splitlines())
+                self.assertIn(f"{reviewer} probe", calls)
+                self.assertNotIn(f"{reviewer} interrupted", calls)
+                self.assertNotIn("codex hook control", calls)
+                self.assertEqual(shared.read_bytes(), before)
+                self.assertEqual(
+                    {p.name for p in folder.glob("*.json")},
+                    {"structural.json", f"{first}.json", f"{second}.json"},
+                )
+                for family in (first, second):
+                    self.assertEqual(self.verified(reviewer, proto, family), version)
+        # The table has every check either reviewer's run returns, and no other.
+        self.assertEqual(judged, {n for names in verify.CHECKS.values() for n in names})
+
+    def test_a_run_that_breaks_removes_the_record_it_reused(self):
+        proto = self.use_keyed_protocol()
+        keyed = verify.Keyed(
+            "gemini-4-neon",
+            "gemini-4-neon-high",
+            trial.isolation_binding_sha256(proto, "agy"),
+            trial.protocol_digests(verify.PROTOCOL),
+        )
+        checks = {n: verify.result(True) for n in ("local_export_bytes", "tool_list")}
+        verify.finalize(
+            "agy", proto, b"p", "1.5.25", checks, ["GEMINI.md"], keyed=keyed
+        )
+        family = "gemini-4-neon"
+        self.assertEqual(self.verified("agy", proto, family), "1.5.25")
+        with mock.patch.object(verify.Harness, "verify", side_effect=ValueError("x")):
+            code, out, _ = self.run_main("agy")
+        self.assertIn("reused from structural.json", self.plan)
+        self.assertEqual(code, 1)
+        self.assertEqual(set(out["checks"]), {"harness_error", "cli_version_stable"})
+        self.assertEqual(list((self.vdir / "agy" / "1.5.25").iterdir()), [])
+
+    def test_a_failed_structural_check_closes_every_family(self):
+        proto = self.use_keyed_protocol()
+        families = ("gemini-4-neon", "gemini-4-hydrogen")
+        binding = trial.isolation_binding_sha256(proto, "agy")
+        digests = trial.protocol_digests(verify.PROTOCOL)
+
+        def settle(family, **over):
+            checks = {
+                n: verify.result(True) for n in ("local_export_bytes", "tool_list")
+            }
+            verify.finalize(
+                "agy",
+                proto,
+                b"p",
+                "1.5.25",
+                {**checks, **over},
+                ["GEMINI.md"],
+                keyed=verify.Keyed(family, family, binding, digests),
+            )
+
+        for family in families:
+            settle(family)
+        for family in families:
+            self.assertEqual(self.verified("agy", proto, family), "1.5.25")
+        settle(families[0], local_export_bytes=verify.result(False))
+        folder = self.vdir / "agy" / "1.5.25"
+        self.assertEqual(
+            {p.name for p in folder.glob("*.json")}, {f"{f}.json" for f in families}
+        )
+        for family in families:
+            self.assertIsNone(self.verified("agy", proto, family))
+
+    def test_an_allow_list_run_reopens_a_gate_that_forced_hooks_closed(self):
+        proto = self.use_keyed_protocol()
+        family = "gpt-6.1-terra"
+        self.resolves_to(family)
+        keyed = verify.Keyed(
+            family,
+            family,
+            trial.isolation_binding_sha256(proto, "codex"),
+            trial.protocol_digests(verify.PROTOCOL),
+        )
+        checks = {n: verify.result(True) for n in ("hooks_do_not_fire", "tool_list")}
+        verify.finalize("codex", proto, b"p", "0.174.0", checks, keyed=keyed)
+        self.assertEqual(self.verified("codex", proto, family), "0.174.0")
+        self.force_managed_hooks()
+        self.assertIsNone(self.verified("codex", proto, family))
+        code, out, _ = self.run_main("codex", "--allow-managed-hook", "rec")
+        self.assertEqual(code, 0, out["checks"])
+        self.assertNotIn("reused", self.plan)
+        for name in ("structural", family):
+            path = self.vdir / "codex" / "0.174.0" / f"{name}.json"
+            rec = json.loads(path.read_text())
+            self.assertEqual(rec["allowed_managed_hooks"], ["rec"])
+        self.assertEqual(self.verified("codex", proto, family), "0.174.0")
+
+    def test_a_protocol_with_no_binding_is_a_setup_error(self):
+        proto = self.use_keyed_protocol()
+        del proto["cli"]["agy"]["invocations"]
+        verify.PROTOCOL.write_text(json.dumps(proto))
+        with mock.patch.object(verify, "Harness") as harness:
+            self.assertIn("cli.agy.invocations", self.keyed_setup_error()[0])
+        harness.assert_not_called()
 
     def test_a_keyed_run_opens_the_gate_for_its_own_family(self):
         proto = self.use_keyed_protocol()
-        # The protocol's exclusions, so that the record can open the gate.
-        proto["snapshot_policy"]["agy_extra_exclusions"] = ["GEMINI.md"]
-        verify.PROTOCOL.write_text(json.dumps(proto))
         verify.finalize(
             "agy",
             proto,
             b"p",
             "1.5.25",
-            {"a": verify.result(True)},
+            {"tool_list": verify.result(True)},
             ["GEMINI.md"],
-            model_family="gemini-4-hydrogen",
-            model_id="gemini-4-hydrogen-high",
+            keyed=keyed_run("gemini-4-hydrogen"),
         )
         keyed = self.vdir / "agy" / "1.5.25"
         before = {p.name: p.read_bytes() for p in keyed.iterdir()}
@@ -1314,6 +1603,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rec["model_family"], "gemini-4-neon")
         self.assertEqual(rec["model_id"], "gemini-4-neon-high")
         self.assertTrue((keyed / f"gemini-4-neon.{verify.EXCLUSIONS_FILE}").exists())
+        self.assertTrue((keyed / "structural.json").exists())
         self.assertFalse((self.vdir / "agy.json").exists())
         self.assertNotIn("cli_verification", missing())
         after = {name: (keyed / name).read_bytes() for name in before}
@@ -1344,8 +1634,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_a_family_that_is_no_path_segment_is_a_setup_error(self):
         self.use_keyed_protocol()
-        model = {"model_id": "a/b-high", "model_family": "a/b", "effort": "high"}
-        self.resolve.side_effect = lambda r: dict(model)
+        self.resolves_to("a/b", "a/b-high")
         with mock.patch.object(verify, "Harness") as harness:
             self.assertIn("cannot key a record", self.keyed_setup_error()[0])
         harness.assert_not_called()
