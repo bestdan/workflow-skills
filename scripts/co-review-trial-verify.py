@@ -173,9 +173,11 @@ from start to end and writes its outcome to
 T/verification/<reviewer>.attempt.json before it lets go (record_outcome in
 co-review-trial.py, whose docstring has the layout): `passed` for exit 0,
 `failed` for exit 1, and for exit 2 `not_run` when the checks were reached and
-`setup_error` when they were not. That outcome sets how long the automatic
-runs wait. A run that finds the lock held is refused (exit 2) and writes
-nothing; so does a usage error, or any error before the state folder is known.
+`setup_error` when they were not. Before its live runs it replaces an earlier
+run's attempt with one that has no outcome, so a crash is not read as that
+run's failure. The outcome sets how long the automatic runs wait. A run that
+finds the lock held is refused (exit 2) and writes nothing; so does a usage
+error, or any error before the state folder is known.
 
 ## Output and exit codes
 
@@ -2316,7 +2318,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     with lock:
         started = time.time()
         attempt = Attempt()
-        code = run_verification(args, proto, attempt)
+        code = run_verification(args, proto, attempt, started)
         try:
             trial.record_outcome(
                 args.reviewer,
@@ -2333,12 +2335,18 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 def run_verification(
-    args: argparse.Namespace, proto: Dict[str, Any], attempt: Attempt
+    args: argparse.Namespace, proto: Dict[str, Any], attempt: Attempt, started: float
 ) -> int:
     """The run itself, under the running lock: the exit code, with what the
     attempt record needs left in `attempt`."""
     managed_forced = False
     try:
+        # First, so that a setup error below is recorded for this version.
+        cli = {"codex": arms.resolve_exe(args.codex), "agy": arms.resolve_exe(args.agy)}
+        version = cli_version(args.reviewer, cli[args.reviewer], proto)
+        if version is None:
+            raise SetupError(f"cannot read the installed {args.reviewer} version")
+        attempt.cli_version = version
         if args.reviewer == "codex" and not tomllib_available():
             raise SetupError(
                 "verifying codex needs Python 3.11+ (tomllib) to read the trial "
@@ -2372,15 +2380,17 @@ def run_verification(
                 )
             if managed_forced:
                 attempt.allowed_managed_hooks = list(args.allow_managed_hook)
-        cli = {"codex": arms.resolve_exe(args.codex), "agy": arms.resolve_exe(args.agy)}
-        version = cli_version(args.reviewer, cli[args.reviewer], proto)
-        if version is None:
-            raise SetupError(f"cannot read the installed {args.reviewer} version")
-        attempt.cli_version = version
         protocol_bytes = PROTOCOL.read_bytes()
     except (SetupError, trial.TrialError, OSError) as exc:
         emit({"error": str(exc)})
         return 2
+    try:
+        # An earlier run's outcome must not stand for this one if it crashes.
+        trial.record_start(
+            args.reviewer, proto, version, started, attempt.allowed_managed_hooks
+        )
+    except OSError as exc:
+        print(f"attempt record not written: {exc}", file=sys.stderr)
     try:
         tmp = Path(tempfile.mkdtemp(prefix="co-review-verify-"))
         os.chmod(tmp, 0o700)

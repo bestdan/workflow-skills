@@ -17,6 +17,7 @@ import plistlib
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from typing import Optional
@@ -1052,13 +1053,13 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(list(self.scratch.iterdir()), [])
         return code, json.loads(lines[1]), lines[2:]
 
-    def assert_outcome(self, reviewer, outcome, version=True):
+    def assert_outcome(self, reviewer, outcome):
         attempt = json.loads((self.vdir / f"{reviewer}.attempt.json").read_text())
         self.assertEqual(attempt["trial_version"], "repo-access-v2")
         self.assertEqual(attempt["reviewer"], reviewer)
         self.assertEqual(attempt["outcome"], outcome)
         self.assertGreaterEqual(attempt["finished_at"], attempt["started_at"])
-        want = {"codex": "0.174.0", "agy": "1.5.25"}[reviewer] if version else None
+        want = {"codex": "0.174.0", "agy": "1.5.25"}[reviewer]
         self.assertEqual(attempt["cli_version"], want)
         self.assertFalse(trial.verifying(reviewer))
         return attempt
@@ -1088,12 +1089,23 @@ class EndToEnd(unittest.TestCase):
         self.assert_outcome("codex", "setup_error")
 
     def test_an_uncaught_exception_leaves_no_outcome(self):
-        # Such a run is a crash: no outcome, and its lock is free.
+        # Such a run is a crash: no outcome, and its lock is free. An earlier
+        # run's failure is gone, but not the allow-list only it holds.
         codex = self.fake("codex", FAKE_CODEX)
+        self.vdir.mkdir(parents=True, exist_ok=True)
+        old = time.time() - 3600
+        trial.record_outcome(
+            "codex", trial.active_protocol(), "failed", "0.174.0", old, ["rec"]
+        )
         with mock.patch.object(verify, "Harness", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 verify.main(["--reviewer", "codex", "--codex", codex])
-        self.assertFalse((self.vdir / "codex.attempt.json").exists())
+        attempt = json.loads((self.vdir / "codex.attempt.json").read_text())
+        self.assertNotIn("outcome", attempt)
+        self.assertNotIn("finished_at", attempt)
+        self.assertEqual(attempt["cli_version"], "0.174.0")
+        self.assertGreater(attempt["started_at"], old)
+        self.assertEqual(attempt["allowed_managed_hooks"], ["rec"])
         self.assertFalse(trial.verifying("codex"))
 
     def test_codex_passes_and_records(self):
@@ -1282,7 +1294,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(len(lines), 1, lines)  # no plan line: nothing ran
         self.assertIn("not allow-listed: rec", json.loads(lines[0])["error"])
-        self.assert_outcome("codex", "setup_error", version=False)
+        # For the installed version, so the short wait applies to it.
+        self.assert_outcome("codex", "setup_error")
         self.assertEqual((self.vdir / "codex.json").read_text(), '{"kept": true}')
 
     def test_forced_hooks_pass_untrusted_and_record_the_allow_list(self):

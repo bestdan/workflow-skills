@@ -716,8 +716,9 @@ distort the historical reviewer scores.
   "outcome": "passed"|"failed"|"not_run"|"setup_error",
   "finished_at": <epoch s>}, and for codex the "allowed_managed_hooks" the
   run was given. maybe_reverify() (from `gate` or `detect`) writes it without
-  the last two when it starts a run; co-review-trial-verify.py writes it whole
-  as it ends (record_outcome()), also when the owner ran it by hand.
+  the last two when it starts a run, and so does co-review-trial-verify.py
+  before its live runs (record_start()); as it ends that script writes it
+  whole (record_outcome()), also when the owner ran it by hand.
   `failed` is its exit 1, a check that executed and failed; `not_run` and
   `setup_error` are its exit 2. No `outcome` and a free running lock is a run
   that crashed, or stopped before it knew this folder. "Backoff" in
@@ -2593,25 +2594,48 @@ def record_outcome(
     run releases its running lock. A run that never read the CLI version
     (None) keeps the one its claim names, and one that recorded no allow-list
     of its own (None) keeps the attempt's, which may be the only copy."""
+    ended = {"outcome": outcome, "finished_at": time.time()}
+    _write_attempt(reviewer, proto, cli_version, started_at, allowed_hooks, ended)
+
+
+def record_start(
+    reviewer: str,
+    proto: Dict[str, Any],
+    cli_version: str,
+    started_at: float,
+    allowed_hooks: Optional[List[str]] = None,
+) -> None:
+    """Write the attempt record of a run that has not ended, in place of any
+    earlier run's. `allowed_hooks` is as in record_outcome()."""
+    _write_attempt(reviewer, proto, cli_version, started_at, allowed_hooks, {})
+
+
+def _write_attempt(
+    reviewer: str,
+    proto: Dict[str, Any],
+    cli_version: Optional[str],
+    started_at: float,
+    allowed_hooks: Optional[List[str]],
+    ended: Dict[str, Any],
+) -> None:
     path = attempt_file(reviewer)
     try:
-        claim = current_record(path, proto)
+        last = current_record(path, proto)
     except TrialError:
-        claim = None
-    ended: Dict[str, Any] = {
+        last = None
+    attempt: Dict[str, Any] = {
         "trial_version": proto["trial_version"],
         "reviewer": reviewer,
-        "cli_version": cli_version or get(claim, "cli_version"),
+        "cli_version": cli_version or get(last, "cli_version"),
         "started_at": started_at,
-        "outcome": outcome,
-        "finished_at": time.time(),
+        **ended,
     }
     hooks = _hook_list(
-        get(claim, "allowed_managed_hooks") if allowed_hooks is None else allowed_hooks
+        get(last, "allowed_managed_hooks") if allowed_hooks is None else allowed_hooks
     )
     if hooks:
-        ended["allowed_managed_hooks"] = hooks
-    launcher.write_atomic(path, json.dumps(ended) + "\n")
+        attempt["allowed_managed_hooks"] = hooks
+    launcher.write_atomic(path, json.dumps(attempt) + "\n")
 
 
 def reverify_due(reviewer: str, proto: Dict[str, Any], installed: str) -> bool:

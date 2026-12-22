@@ -210,8 +210,12 @@ class TrialCase(unittest.TestCase):
         return json.loads(path.read_text())
 
     def end_run(self, outcome, version, reviewer="codex"):
-        """What a stub verifier leaves behind when it exits."""
-        trial.record_outcome(reviewer, self.proto, outcome, version, time.time())
+        """What a stub verifier leaves behind when it exits. The start is the
+        claim's, so a test can tell the two times apart."""
+        path = self.state / "verification" / f"{reviewer}.attempt.json"
+        claim = json.loads(path.read_text()) if path.exists() else {}
+        started = claim.get("started_at", time.time())
+        trial.record_outcome(reviewer, self.proto, outcome, version, started)
 
     def age_attempt(self, seconds, reviewer="codex"):
         """The attempt as it reads `seconds` later."""
