@@ -227,12 +227,13 @@ from start to end and writes its outcome to
 T/verification/<reviewer>.attempt.json before it lets go (record_outcome in
 co-review-trial.py, whose docstring has the layout): `passed` for exit 0,
 `failed` for exit 1, and for exit 2 `not_run` when the checks were reached and
-`setup_error` when they were not. In the keyed layout the attempt also names
-the model family. Before its live runs it replaces an earlier
-run's attempt with one that has no outcome, so a crash is not read as that
-run's failure. The outcome sets how long the automatic runs wait. A run that
-finds the lock held is refused (exit 2) and writes nothing; so does a usage
-error, or any error before the state folder is known.
+`setup_error` when they were not, with the first 500 characters of the
+"error" it printed. In the keyed layout the attempt also names the model
+family. Before its live runs it replaces an earlier run's attempt with one
+that has no outcome, so a crash is not read as that run's failure. The outcome
+sets how long the automatic runs wait. A run that finds the lock held is
+refused (exit 2) and writes nothing; so does a usage error, or any error
+before the state folder is known.
 
 ## Output and exit codes
 
@@ -385,6 +386,8 @@ class Attempt:
     model_family: Optional[str] = None
     # Set only when hooks are forced on, as in the verification record.
     allowed_managed_hooks: Optional[List[str]] = None
+    # What the run printed as "error", clipped.
+    error: Optional[str] = None
 
 
 def toml_loads(text: str) -> Any:
@@ -548,7 +551,7 @@ def not_run_error(reviewer: str, checks: Dict[str, Dict[str, Any]]) -> Optional[
         return None
     quota = next((e for e in errors if QUOTA_RE.search(e)), None)
     if quota is not None:
-        return f"{reviewer} quota exhausted: {quota}"
+        return trial.quota_error(reviewer, quota)
     return f"{reviewer} did not run: {errors[0]}"
 
 
@@ -2525,6 +2528,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 started,
                 attempt.allowed_managed_hooks,
                 attempt.model_family,
+                attempt.error,
             )
         except OSError as exc:
             # The run then counts as crashed, which only shortens the wait.
@@ -2605,6 +2609,7 @@ def run_verification(
             )
         protocol_bytes = PROTOCOL.read_bytes()
     except (SetupError, trial.TrialError, OSError) as exc:
+        attempt.error = clip_error(str(exc))
         emit({"error": str(exc)})
         return 2
     try:
@@ -2623,6 +2628,7 @@ def run_verification(
         tmp = Path(tempfile.mkdtemp(prefix="co-review-verify-"))
         os.chmod(tmp, 0o700)
     except OSError as exc:
+        attempt.error = clip_error(f"setup: {exc}")
         emit({"error": f"setup: {exc}"})
         return 2
     harness: Optional[Harness] = None
@@ -2641,6 +2647,7 @@ def run_verification(
         ) as exc:
             # SubprocessError covers the capture's timeout. Nothing was
             # verified, so the existing record stays (see the docstring).
+            attempt.error = clip_error(f"setup: {exc}")
             emit(
                 {"error": f"setup: {exc}", "temp_dir": str(tmp) if args.keep else None}
             )
@@ -2707,6 +2714,7 @@ def run_verification(
         error = not_run_error(args.reviewer, checks)
         if error is not None:
             out["error"] = error
+            attempt.error = clip_error(error)
             code = 2
     attempt.outcome = {0: "passed", 1: "failed", 2: "not_run"}[code]
     emit(out)

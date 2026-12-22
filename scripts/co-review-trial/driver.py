@@ -70,6 +70,15 @@ CAPTURE_TIMEOUT_S = 600.0
 RESERVE_TIMEOUT_S = 300.0
 LAUNCH_TIMEOUT_S = 120.0
 QUICK_TIMEOUT_S = 120.0
+# The `cause` names of `gate` that `candidates` reports in place of the missing
+# records (gate_cause() in co-review-trial.py).
+NAMED_CAUSES = (
+    "consent_missing",
+    "key_mismatch",
+    "model_unavailable",
+    "verification_pending",
+    "isolation_failed",
+)
 CHILD_DISPOSITIONS = ("ran", "failed", "timed-out", "abandoned")
 # A pair's two children, as store.CHILDREN names them.
 PAIR_CHILDREN = ("diff", "repo")
@@ -427,9 +436,11 @@ def candidates(
             entry["candidate"] = True
             entry["reason"] = "eligible, gate open"
         elif gt.code == 1:
-            missing = (entry["gate"] or {}).get("missing") or []
+            line = entry["gate"] or {}
+            cause = line.get("cause")
+            names = [cause] if cause in NAMED_CAUSES else line.get("missing") or []
             entry["reason"] = "gate closed: " + (
-                ", ".join(str(m) for m in missing) or "no record named"
+                ", ".join(str(n) for n in names) or "no record named"
             )
         else:
             entry["reason"] = f"gate error: {error_of(gt)}"
