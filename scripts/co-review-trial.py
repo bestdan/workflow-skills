@@ -126,7 +126,7 @@ caller.
        "seed", "packet": "base"|"swap", "target": <reviewer>|null,
        "dispatch_index": <int>|null, "status":
        "graded"|"missing"|"invalid"|"no-input", "reason"?,
-       "stderr_tail": <name>|null,
+       "stderr_tail": <name>|null, "reply": <name>|null,
        "pair_keys": {reviewer: pair_key}, "source_contexts": {label:
        "diff"|"repo"|null}, "sources", "file", "line", "verdict", "issue",
        "evidence", "recommended_fix", "rationale", "omitted_path", "base_matches_live",
@@ -148,7 +148,10 @@ caller.
   without the field predates it. It stays on this host: the sync drops it.
   `stderr_tail` names the run-dir file holding the last 8 KiB of the grader's
   stderr. It is set on an invalid row when the grader emitted stderr and
-  grading had a run dir.
+  grading had a run dir. `reply` names the one holding the first 64 KiB of
+  the grader's reply (grade.py's grader_reply), set on an invalid row when
+  its envelope held one and grading had a run dir; a row without the field
+  predates it. The sync drops both.
   A recovery's rows (`recover`, below) repeat the original's grading_id,
   seed, packet, target, dispatch_index, pair_keys, base_matches_live,
   live_text_differs and diff_no_output, and add `"recovered": true`; a row without the field is
@@ -190,7 +193,7 @@ caller.
   T/gradings/<grading_id>/ (State records, below). Stdout is one line
   {"grading_id", "seed", "order": [{"packet", "target"}], "runs":
   [{"packet", "target", "dispatch_index", "status", "reason"?,
-  "stderr_tail"?}],
+  "stderr_tail"?, "reply"?}],
   "deadline_hit",
   "base_matches_live", "live_text_differs", "diff_no_output",
   "omitted": {"base": n,
