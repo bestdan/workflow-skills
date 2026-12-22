@@ -85,7 +85,10 @@ TRIAL_ROW_FIELDS = (
     "grader_input_tokens", "grader_output_tokens", "matcher_input_tokens",
     "matcher_output_tokens", "grader_cli_version",
 )  # fmt: skip
-TRIAL_MANIFEST_FIELDS = ("schema", "trial_version", "host", "run_id", "grading_id")
+TRIAL_MANIFEST_FIELDS = (
+    "schema", "trial_version", "host", "run_id", "grading_id",
+    "grader_model", "matcher_model", "reconciler_model",
+)  # fmt: skip
 TRIAL_ENROLLED_FIELDS = ("reviewer", "label", "pair_key")
 TRIAL_PAIR_KEY_FIELDS = ("trial_version", "host", "run_id", "reviewer")
 TRIAL_RUN_FIELDS = (

@@ -235,13 +235,13 @@ The firewall is the same: an allowlist, a receipt-only flush, and nothing
 inside a review reads the synced files. The file holds two kinds of record,
 told apart by `type`, which the flush adds; R rows carry no `type`.
 
-| Record                      | Fields copied                                                                                                                                                                                                                                                                                                                                                     |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `grade` (one R row)         | `schema`, `trial_version`, `host`, `run_id`, `grading_id`, `packet`, `target`, `dispatch_index`, `status`, `pair_keys`, `source_contexts`, `sources`, `verdict`, `omitted_path`, `base_matches_live`, `diff_no_output`, `recovered`, `graded_at`, `usage_attempt`, `grader_input_tokens`, `grader_output_tokens`, `matcher_input_tokens`, `matcher_output_tokens` |
-| `manifest` (one grading)    | `schema`, `trial_version`, `host`, `run_id`, `grading_id`, `enrolled`, `runs`                                                                                                                                                                                                                                                                                     |
-| manifest → each `enrolled`  | `reviewer`, `label`, `pair_key`                                                                                                                                                                                                                                                                                                                                   |
-| manifest → each `runs` item | `dispatch_index`, `packet`, `target`, `labels`, `labels_with_findings`, `contexts`                                                                                                                                                                                                                                                                                |
-| each `pair_key`             | `trial_version`, `host`, `run_id`, `reviewer`                                                                                                                                                                                                                                                                                                                     |
+| Record                      | Fields copied                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `grade` (one R row)         | `schema`, `trial_version`, `host`, `run_id`, `grading_id`, `packet`, `target`, `dispatch_index`, `status`, `pair_keys`, `source_contexts`, `sources`, `verdict`, `omitted_path`, `base_matches_live`, `diff_no_output`, `recovered`, `graded_at`, `usage_attempt`, `grader_input_tokens`, `grader_output_tokens`, `matcher_input_tokens`, `matcher_output_tokens`, `grader_cli_version` |
+| `manifest` (one grading)    | `schema`, `trial_version`, `host`, `run_id`, `grading_id`, `grader_model`, `matcher_model`, `reconciler_model`, `enrolled`, `runs`                                                                                                                                                                                                                                                      |
+| manifest → each `enrolled`  | `reviewer`, `label`, `pair_key`                                                                                                                                                                                                                                                                                                                                                         |
+| manifest → each `runs` item | `dispatch_index`, `packet`, `target`, `labels`, `labels_with_findings`, `contexts`                                                                                                                                                                                                                                                                                                      |
+| each `pair_key`             | `trial_version`, `host`, `run_id`, `reviewer`                                                                                                                                                                                                                                                                                                                                           |
 
 Each field means what `co-review-trial.py`'s docstring says it means in R and
 in the manifest ("State records"). A field is absent when R or the manifest
@@ -268,12 +268,17 @@ Left behind, with the reason:
   `live_text_differs` and `diff_no_output`, and each run's `sha256`**: the
   analysis does not use them, and `capture` and the packet digest identify repo
   content. The rows carry `base_matches_live` and `diff_no_output`.
+- **A row's `grader_models` and `reconciler_model`**: the report groups by the
+  manifest's models, one value per grading.
 - **A driver skip row's `submit_skip`**, and any field R gains later, until
   someone adds it here on purpose.
 
 **Which records are already pushed.** A manifest is keyed by its
-`grading_id`, and is written once. A row cannot be keyed by its fields: a
-recovery repeats its original's `grading_id`, `packet`, `target` and
+`grading_id`, and is written once. A manifest already pushed is not pushed
+again, so one that a host pushed before its plugin knew a field never gains it
+(`grader_model`, `matcher_model` and `reconciler_model`, added 2026-12-22), and
+the trial report counts its pairs as unknown there. A row cannot be keyed by
+its fields: a recovery repeats its original's `grading_id`, `packet`, `target` and
 `dispatch_index`, and the run's state is the status of its last row, so order
 matters too. A row is therefore keyed by its `grading_id` and its position
 among that grading's rows in R, appendix rows not counted. R is append-only

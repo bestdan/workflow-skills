@@ -83,6 +83,17 @@ def elapsed_pairs():
     ]
 
 
+class ByEffortTests(unittest.TestCase):
+    def test_groups_keep_order_with_unknown_last(self):
+        p = elapsed_pairs()
+        got = tc.by_effort(p, ["low", None, "high", "low", None])
+        self.assertEqual(
+            got, [("high", [p[2]]), ("low", [p[0], p[3]]), (None, [p[1], p[4]])]
+        )
+        with self.assertRaises(ValueError):
+            tc.by_effort(p, ["low"])
+
+
 class ElapsedTests(unittest.TestCase):
     def test_per_arm_percentiles_cover_only_timed_children(self):
         """diff timed: p1 100, p2 200 -> median rank ceil(1) = 100, p90 rank

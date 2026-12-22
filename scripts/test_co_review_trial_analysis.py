@@ -449,6 +449,44 @@ class StratifiedPrimaryTests(unittest.TestCase):
         self.assertEqual((got.dropped_draws, got.residual_share), (0, 0))
 
 
+class SecondaryCellTests(unittest.TestCase):
+    def test_a_cell_is_the_primary_of_its_own_pairs(self):
+        # Grader g1 has 15 HIGH, 10 LOW and 5 OTHER pairs: HIGH (0) and a
+        # residual of 15 (diff 0/15, repo 10/15) average to 1/3. g2 has two
+        # strata of 10, both small: one residual, the whole cell. g3 has 14.
+        same, worse = (child("wrong"), child("wrong")), (child("high"), child("wrong"))
+        right = (child("high"), child("high"))
+        pairs, strata = cohort(
+            (HIGH, 15, *same), (LOW, 10, *worse), (OTHER, 5, *right),
+            (HIGH, 10, *worse), (LOW, 10, *worse), (OTHER, 14, *right),
+            (OTHER, 15, *right),
+        )  # fmt: skip
+        names = ["g1"] * 30 + ["g2"] * 20 + ["g3"] * 14 + [None] * 15
+        graders = {p.pair_id: g for p, g in zip(pairs, names)}
+        cells = an.secondary_cells(pairs, graders, strata, draws=50)
+        self.assertEqual(
+            [(c.label, c.pairs) for c in cells],
+            [("g1", 30), ("g2", 20), ("g3", 14), ("unknown", 15)],
+        )
+        g1, g2, g3, unknown = (c.estimate for c in cells)
+        self.assertEqual(g1, an.stratified_primary(pairs[:30], strata, 50))
+        self.assertEqual(g1.point, F(1, 3))
+        self.assertEqual([s.pairs for s in g1.kept], [15, 15])
+        self.assertEqual(g1.residual_share, F(1, 2))
+        self.assertEqual([s.label for s in g2.kept], ["residual"])
+        self.assertEqual((g2.point, g2.residual_share), (1, 1))
+        self.assertIsNone(g3)
+        self.assertEqual(unknown.point, 0)
+
+    def test_a_whole_cohort_cell_reuses_the_given_primary(self):
+        pairs, strata = cohort((HIGH, 15, child("high"), child("wrong")))
+        whole = an.stratified_primary(pairs, strata, 50)
+        by_stratum = an.secondary_cells(pairs, strata, strata, 50, whole=whole)
+        self.assertIs(by_stratum[0].estimate, whole)
+        self.assertEqual(by_stratum[0].label, "m1 / high")
+        self.assertEqual(by_stratum, an.secondary_cells(pairs, strata, strata, 50))
+
+
 # Newcombe RG. Improved confidence intervals for the difference between
 # binomial proportions based on paired data. Statistics in Medicine
 # 1998;17:2635-2650. Table III, pp. 2641-2642, method 10 rows: (e, f, g, h)

@@ -533,11 +533,12 @@ trial_row() {
     "$2" "$3" "${4:-}" >>"$1/trial-repo-access.jsonl"
 }
 
-# trial_manifest <dir> <grading_id>: a grading manifest with every field.
+# trial_manifest <dir> <grading_id> [extra json fields]: a grading manifest with
+# every field but the grading's models.
 trial_manifest() {
   mkdir -p "$1.trial/gradings/$2"
-  printf '{"schema": 1, "trial_version": "rct-1", "host": "ha", "run_id": "r1", "grading_id": "%s", "seed": 42, "capture": "cap-secret", "created_at": "2026-12-01T00:00:00Z", "base_matches_live": true, "diff_no_output": [], "enrolled": [{"reviewer": "codex", "label": "Reviewer A", "pair_key": {"trial_version": "rct-1", "host": "ha", "run_id": "r1", "reviewer": "codex"}, "extra": "unlisted"}], "runs": [{"dispatch_index": 0, "packet": "base", "target": null, "sha256": "digest-secret", "labels": ["Reviewer A", "Reviewer B"], "labels_with_findings": ["Reviewer A"], "contexts": {"Reviewer A": "diff", "Reviewer B": null}}]}\n' \
-    "$2" >"$1.trial/gradings/$2/manifest.json"
+  printf '{"schema": 1, "trial_version": "rct-1", "host": "ha", "run_id": "r1", "grading_id": "%s", "seed": 42, "capture": "cap-secret", "created_at": "2026-12-01T00:00:00Z", "base_matches_live": true, "diff_no_output": [], "enrolled": [{"reviewer": "codex", "label": "Reviewer A", "pair_key": {"trial_version": "rct-1", "host": "ha", "run_id": "r1", "reviewer": "codex"}, "extra": "unlisted"}], "runs": [{"dispatch_index": 0, "packet": "base", "target": null, "sha256": "digest-secret", "labels": ["Reviewer A", "Reviewer B"], "labels_with_findings": ["Reviewer A"], "contexts": {"Reviewer A": "diff", "Reviewer B": null}}]%s}\n' \
+    "$2" "${3:-}" >"$1.trial/gradings/$2/manifest.json"
 }
 
 @test "trial rows and manifests reach trial/<host>.jsonl through their allowlists" {
@@ -575,6 +576,18 @@ print(recs[2]["status"], "reason" in recs[2])
   # The findings ledger is untouched by trial data.
   run git --git-dir="$REMOTE" show main:ledgers/ha.jsonl
   assert_failure
+}
+
+@test "a manifest's grading models reach trial/<host>.jsonl" {
+  trial_manifest "$A" g1 ', "grader_model": "g", "matcher_model": "m", "reconciler_model": "r"'
+  tsync "$A" ha push
+  assert_success
+  run python3 -c '
+import json, sys
+r = json.loads(sys.stdin.readline())
+print([r[k] for k in ("grader_model", "matcher_model", "reconciler_model")])
+' < <(trial_file ha)
+  assert_output "['g', 'm', 'r']"
 }
 
 @test "a value of the wrong shape under an allowlisted key is dropped, not copied" {
