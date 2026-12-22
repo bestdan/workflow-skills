@@ -54,7 +54,8 @@ and exits 0, with no JSON line.
 protocol --trial-version names, the default's when it is absent,
 and keep their state in that version's state root (State records, below);
 `keygen` reads no protocol but writes to that root. `store-check` and `detect`
-cover every registered version unless --trial-version names one. A version that
+cover every registered version but a rehearsal unless --trial-version names
+one, and `candidates` picks its version when none is named. A version that
 is not registered is exit 2 (`store-check`: a WARN). No subcommand takes a
 command, a working directory, an environment or a remote URL from its
 caller.
@@ -468,11 +469,11 @@ write of the run state included; 3 is --max-wait
 running out first, `{"pending": true}`, with nothing stamped or recorded, so
 calling again resumes the wait.
 
-- `candidates` runs `detect` once, for every registered version, and ignores
-  its result; then `eligible` (with --own-repo --selected) and, on exit
-  0, co-review's model resolver and, when it gives a model this version can
-  run, `gate`, for each protocol reviewer. A reviewer not
-  named by --reviewer NAME is not selected; NAME=MODEL is read as NAME, and
+- `candidates` runs `detect` once, for every registered version but a
+  rehearsal, and ignores its result; then `eligible` (with --own-repo
+  --selected) and, on exit 0, co-review's model resolver and, when it gives
+  a model this version can run, `gate`, for each protocol reviewer. A
+  reviewer not named by --reviewer NAME is not selected; NAME=MODEL is read as NAME, and
   its MODEL ignored. Under --mode local with no
   --repo, the repo is origin's OWNER/NAME read in --root; no GitHub origin
   means no candidate. Prints {"mode", "repo", "candidates": [{"reviewer",
@@ -486,10 +487,11 @@ calling again resumes the wait.
   resolver's refusal (`resolve error: <why>`). With
   --reconciler-available no, neither check runs and every selected
   reviewer's reason is "planned reconciler <M> unavailable".
-  It acts for the registered version whose reconciler rule accepts M
-  (protocol_for_reconciler), else the default, whose `eligible` then
-  reports reconciler-vendor-mismatch. Both checks run for that version, and
-  the line adds its "trial_version", which `start` takes as --trial-version.
+  It acts for --trial-version when given, else for the registered version
+  whose reconciler rule accepts M (protocol_for_reconciler), else the
+  default. When the version's rule does not accept M, its `eligible` reports
+  reconciler-vendor-mismatch. Both checks run for that version, and the line
+  adds its "trial_version", which `start` takes as --trial-version.
   A registry error (a malformed protocol file or an unusable
   reconciler_vendor pattern, or two versions claiming M)
   exits 2 for the whole command, before any reviewer is checked.
@@ -624,6 +626,13 @@ ID; a version without one takes only its exact eligibility.reconciler_model
 (driver.py's reconciler_matches). repo-access-astra-v1 is v2 for reviews gpt-6.3-astra
 reconciles, a cohort of its own, with its own key commitment and store
 remote.
+
+A protocol with `"rehearsal": true` is registered but acts only when
+--trial-version names it: protocol_for_reconciler(), and `detect` and
+`store-check` without the flag, leave it out (live_registry()), so it may
+share its cohort's reconciler rule. A `rehearsal` that is not a boolean is an
+error, and so is a default protocol that is one, as a review no version
+claims falls back to the default.
 
 ## State records
 
@@ -1050,6 +1059,17 @@ def registry() -> Dict[str, Path]:
     return out
 
 
+def live_registry() -> Dict[str, Path]:
+    """registry() without the rehearsals: the versions a command acts for when
+    no --trial-version names one. load_protocol() refuses a default that is
+    a rehearsal, so the default is always here."""
+    return {
+        version: path
+        for version, path in registry().items()
+        if not load_protocol(path).get("rehearsal", False)
+    }
+
+
 def reconciler_matches(proto: Dict[str, Any], model: str) -> bool:
     """driver.reconciler_matches(), with an unusable pattern as a TrialError."""
     try:
@@ -1059,12 +1079,12 @@ def reconciler_matches(proto: Dict[str, Any], model: str) -> bool:
 
 
 def protocol_for_reconciler(model: str) -> Optional[str]:
-    """The registered trial_version whose reconciler rule accepts `model`, or
-    None. TrialError when more than one does: which cohort a review enrolls
-    in must never depend on file order."""
+    """The live trial_version (live_registry()) whose reconciler rule accepts
+    `model`, or None. TrialError when more than one does: which cohort a
+    review enrolls in must never depend on file order."""
     found = [
         version
-        for version, path in registry().items()
+        for version, path in live_registry().items()
         if reconciler_matches(load_protocol(path), model)
     ]
     if len(found) > 1:
@@ -1316,6 +1336,11 @@ def load_protocol(path: Path) -> Dict[str, Any]:
         isinstance(r, str) for r in reviewers
     ):
         raise TrialError(f"{path}: protocol reviewers must be a list of names")
+    # Read as "not a rehearsal", a malformed marker would enroll live reviews.
+    if not isinstance(proto.get("rehearsal", False), bool):
+        raise TrialError(f"{path}: rehearsal must be true or false")
+    if proto.get("rehearsal", False) and path == DEFAULT_PROTOCOL:
+        raise TrialError(f"{path}: the default cannot be a rehearsal")
     return proto
 
 
@@ -3386,9 +3411,11 @@ def parse_reviewers(items: List[str]) -> List[str]:
 def cmd_candidates(args: argparse.Namespace) -> int:
     if args.repo is not None and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
         raise TrialError("--repo must be OWNER/NAME")
-    # The planned reconciler picks the cohort; an unclaimed model stays on
-    # the default, where `eligible` reports reconciler-vendor-mismatch.
-    activate(protocol_for_reconciler(args.reconciler_model))
+    # Without --trial-version, which main() has activated, the planned
+    # reconciler picks the cohort; an unclaimed model stays on the default,
+    # where `eligible` reports reconciler-vendor-mismatch.
+    if args.trial_version is None:
+        activate(protocol_for_reconciler(args.reconciler_model))
     return run_driver(
         driver.candidates,
         args.mode,
@@ -3445,10 +3472,11 @@ def emit(obj: Dict[str, Any]) -> None:
     print(json.dumps(obj, separators=(",", ":")))
 
 
-def add_trial_version(p: argparse.ArgumentParser) -> None:
+def add_trial_version(
+    p: argparse.ArgumentParser, default: str = "the default protocol's"
+) -> None:
     p.add_argument(
-        "--trial-version",
-        help="a registered trial_version (default: the default protocol's)",
+        "--trial-version", help=f"a registered trial_version (default: {default})"
     )
 
 
@@ -3496,9 +3524,10 @@ def build_parser() -> Parser:
         "detect",
         help="start the verifier for a new CLI version; a line per reviewer",
         description=(
-            "For every registered version and reviewer whose other gate records"
-            " hold, start the verifier in the background when the installed CLI"
-            " version has no passing record. A version that failed waits a day,"
+            "For every registered version but a rehearsal, or --trial-version's"
+            " alone, and every reviewer whose other gate records hold, start"
+            " the verifier in the background when the installed CLI version"
+            " has no passing record. A version that failed waits a day,"
             " and one whose checks did not run waits 15 minutes."
         ),
     )
@@ -3600,6 +3629,7 @@ def build_parser() -> Parser:
         help="NAME of each selected reviewer; NAME=MODEL is read as NAME",
     )
     p.add_argument("--root", type=Path, default=Path("."), help="the checkout")
+    add_trial_version(p, default="the one that accepts --reconciler-model")
     p.set_defaults(func=cmd_candidates)
 
     p = sub.add_parser("start", help="capture, reserve, assemble and launch")

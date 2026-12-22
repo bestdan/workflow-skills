@@ -35,7 +35,8 @@ with an `eligibility.reconciler_vendor` pattern takes any model of that
 vendor. One without takes only its exact `reconciler_model`: v2 takes
 `claude-opus-5-5` and astra-v1 takes `gpt-6.3-astra`. A model no protocol
 accepts gets the default, the file `co-review-trial.py`'s `DEFAULT_PROTOCOL`
-names. The line's `trial_version` names the one picked.
+names. The line's `trial_version` names the one picked. A
+[rehearsal](#rehearsal) is never picked this way.
 The trial takes each reviewer's model from co-review's own resolver, so no
 command names one. The commands below are for a PR review; under `--local`, use
 `--mode local` and drop `--repo`.
@@ -48,8 +49,8 @@ command names one. The commands below are for a PR review; under `--local`, use
 ```
 
 This check is not read-only. It first runs `detect`, which looks for a new CLI
-version under every registered protocol, whether or not this review is
-eligible. For each reviewer whose other gate records all hold and whose
+version under every registered protocol but a rehearsal, whether or not this
+review is eligible. For each reviewer whose other gate records all hold and whose
 installed version has no passing, current record, `detect` starts a detached
 verification run, which makes live CLI calls. `gate` does the same for the
 reviewer it checks, and `reverify` in its line names the version it started.
@@ -137,6 +138,77 @@ still needs the owner.
   activity, they run `co-review-trial-verify.py --reviewer codex` with
   `--allow-managed-hook '<command>'` for every system hook, and with
   `--trial-version` for any version but the default.
+
+### Rehearsal
+
+A rehearsal runs one full pair per reviewer on each enrolling host before the
+real core is frozen
+([why](../../../dev_docs/designs/2026-12-18-trial-reviewer-model-rule.md#rehearsal-before-the-freeze)).
+Its protocol has `"rehearsal": true`, so nothing uses it unless a command names
+its `trial_version`. **Add that flag only when the user asked for a rehearsal
+by that name.**
+
+The protocol is a copy of its cohort's files that differs only in:
+
+- `trial_version`, and `"rehearsal": true` in the core;
+- `reservation_store.remote`, a test store of its own;
+- `launch_slots.key_commitment`, for a key of its own;
+- the core's `operations.initial_ops_sha256`, with its own amendment log;
+- `allocation.target_pairs`: for each reviewer, at least the number of
+  enrolling hosts, because the store counts pairs across all of them.
+
+**To run one,** the user asks for a co-review as a rehearsal of `<rehearsal>`,
+its `trial_version`. Add `--trial-version <rehearsal>` to step 4's
+`candidates`. Everything after is unchanged: `candidates` prints that
+`trial_version`, `start` takes it, and the later steps find the run. A planned
+reconciler the rehearsal does not accept is `reconciler-vendor-mismatch`; no
+other version is tried.
+
+**Host setup, all the owner's.** `T` below is `$HOME/.claude/co-review-trial/`.
+Scripts named without `<TRIAL>` are in the plugin's `scripts/`; no review runs
+them.
+
+1. `gh repo create bestdan/<test-store> --private`, as the owner: the bot
+   cannot create repos.
+2. In the browser, at
+   `https://github.com/bestdan/<test-store>/settings/access`, invite
+   `bestdan-bot` with Write.
+3. On one host only, from a checkout whose rehearsal files have no commitment
+   yet, run
+   `python3 scripts/co-review-trial.py keygen --trial-version <rehearsal>`.
+   Put the commitment it prints in the rehearsal's core. Once a release
+   carries it, copy `T/<rehearsal>/hmac.key` (mode 0600) to every other
+   enrolling host. A second `keygen` makes a key that does not match.
+
+Then on each host, on that release:
+
+4. `<TRIAL> check-key --trial-version <rehearsal>` prints `"key": "match"`.
+5. `<TRIAL> store-check --trial-version <rehearsal>` writes the store record.
+6. `<TRIAL> permissions-check <reviewer> --trial-version <rehearsal>`, once per
+   reviewer.
+7. Write `T/<rehearsal>/cohorts.json`:
+   `{"codex": {"status": "open", "enrolled": 0}, "agy": {"status": "open", "enrolled": 0}}`.
+   `T/consent.json`, shared by every version, must list both reviewers under the repo the
+   rehearsal review runs in.
+8. `co-review-trial-verify.py --reviewer <reviewer> --trial-version <rehearsal>`,
+   once per reviewer. It makes live CLI runs and spends quota.
+
+For `gate closed: store`, the owner runs step 5 again, not `/doctor`, which
+leaves a rehearsal out.
+
+**To read the result,** the owner runs
+`<TRIAL> audit --trial-version <rehearsal>` and the report:
+
+```bash
+co-review-stats.py --trial repo-access --protocol <the default protocol's file> --protocol <the rehearsal's file>
+```
+
+The default's file must come first. The report reads the first `--protocol` as
+the default cohort, whose state is at `T` itself, so a rehearsal's file given
+alone would replace the live cohort's `T/store-clone` with the test store's.
+
+**To end it,** the owner sets each reviewer's `status` to `closed` in
+`T/<rehearsal>/cohorts.json` on every host.
 
 ## Step 5: `start`, then `wait-diff`
 

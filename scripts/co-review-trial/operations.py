@@ -31,11 +31,11 @@ the state layout (T, the outbox and the keyed records):
   runs in the foreground instead: it prints the plain `flush` line and exits
   as `flush` does, and writes the same line to T/last-flush.log.
 - `store-check` is what makes the `store` gate record hold. For each
-  registered version in registry order (or --trial-version's alone) it
-  reads that protocol, builds T/store-clone in that version's root for
-  reservation_store.remote, runs a live `ls-remote` and writes T/store.json
-  there, and prints one line; the default protocol's line is the one below,
-  and another version's names it, `co-review trial store (<version>)`. It
+  registered version but a rehearsal, in registry order (or
+  --trial-version's alone, which may be one), it reads that protocol, builds
+  T/store-clone in that version's root for reservation_store.remote, runs a
+  live `ls-remote` and writes T/store.json there, and prints one line; the
+  default protocol's line is the one below, and another version's names it, `co-review trial store (<version>)`. It
   exits 0 only when every line is a PASS. Each line is
   `PASS  co-review trial store — ...` (exit 0: the store is off because the
   remote is unset and the outbox holds nothing, queued or rejected, or the
@@ -44,8 +44,8 @@ the state layout (T, the outbox and the keyed records):
   queued and rejected counts). It never prints the remote URL.
 - `detect` starts a re-verification as soon as a new CLI version is seen,
   whether or not the review at hand is eligible. For each registered version
-  (or --trial-version's alone) and each reviewer it enrolls, it starts
-  co-review-trial-verify.py in the background when every gate record but
+  but a rehearsal (or --trial-version's alone, which may be one) and each
+  reviewer it enrolls, it starts co-review-trial-verify.py in the background when every gate record but
   `cli_verification` holds, the installed version has no passing record (or,
   under the keyed layout, none for the reviewer's isolation binding) and
   maybe_reverify()'s backoff allows it. It never waits for a run. Each line is
@@ -201,7 +201,9 @@ def detect_reviewer(reviewer: str, proto: Dict[str, Any]) -> Dict[str, Any]:
 
 def cmd_detect(args: argparse.Namespace) -> int:
     versions = (
-        list(core.registry()) if args.trial_version is None else [args.trial_version]
+        list(core.live_registry())
+        if args.trial_version is None
+        else [args.trial_version]
     )
     for version in versions:
         core.activate(version)
@@ -506,14 +508,14 @@ def store_check_line(name: str = STORE_CHECK_NAME) -> str:
 
 def cmd_store_check(args: argparse.Namespace) -> int:
     # The one subcommand that prints /doctor lines, not JSON, and never exits
-    # 2: every failure is a WARN naming its reason. One line per registered
-    # version, or for --trial-version alone; the default's line is unnamed,
-    # so with one protocol registered the output is the one line it was.
+    # 2: every failure is a WARN naming its reason. One line per live version
+    # (core.live_registry()), or for --trial-version alone; the default's line
+    # is unnamed, so with one protocol registered the output is the one line it was.
     try:
-        protocols = core.registry()
-        default = next(iter(protocols))
-        versions = list(protocols)
-        if args.trial_version is not None:
+        default = next(iter(core.registry()))
+        if args.trial_version is None:
+            versions = list(core.live_registry())
+        else:
             core.activate(args.trial_version)
             versions = [args.trial_version]
     except (core.TrialError, OSError) as exc:
