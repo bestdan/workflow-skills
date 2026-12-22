@@ -133,6 +133,8 @@ class TrialCase(unittest.TestCase):
         rel = "scripts/co-review-trial/matcher-prompt.md"
         write(self.plugin / rel, (ROOT / rel).read_bytes())
         self.proto["pinned_files"] = pins
+        # `launch` stamps the plugin version on both children.
+        write(self.plugin / ".claude-plugin" / "plugin.json", {"version": "1.2.3"})
         self.protocol_path = self.tmp / "protocol.json"
         self.save_protocol()
 

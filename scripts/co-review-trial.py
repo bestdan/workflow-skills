@@ -285,15 +285,20 @@ caller.
   "amendments": [{"seq", "date", "reason", "changed"}]|null,
   "unanticipated"?: [{"seq", "date", "reason", "uncovered"}],
   "after_safety_look"?: [{"seq", "date", "reason", "reviewers"}],
-  "amendment_log"?: [message]}.
+  "amendment_log"?: [message],
+  "stamp_mismatch"?: [{"pair_key", "reasons": [message]}]}.
   `amendments` lists the amendment log's entries (State records, below), with
   `changed` recomputed; it is null for a single-file protocol, which then has
-  none of the three keys after it. `unanticipated` lists each entry that
+  none of the four keys after it. `unanticipated` lists each entry that
   changed a leaf, named in `uncovered`, that no prefix in the core's
   amendment_rule.fields covers. The merge refuses such an operations file, so
   this catches only a past entry written by hand; an entry absent from it is
   covered by a prefix, and nothing more is shown. `amendment_log` lists what
-  is wrong with the log. Either one non-empty makes the audit unclean.
+  is wrong with the log. `stamp_mismatch` lists each launched pair with a
+  child whose `core_sha256`, `ops_sha256` or `plugin_version` is missing or
+  differs from its sibling's, whose core is not the current core file, or
+  whose operations file is in no log entry (T/outbox/, below, has the
+  stamps). Any of the three non-empty makes the audit unclean.
   `after_safety_look` lists each entry dated after the safety look of the
   `reviewers` it names, and never changes `clean` or the exit. A reviewer's
   safety look is the latest `ended_at` among the children of its first 50
@@ -672,7 +677,11 @@ distort the historical reviewer scores.
   and after any update already queued; two processes queuing at the same
   moment can tie on ns and fall back to pid order, which is harmless since
   each pair's updates all come from its one launcher process:
-  {"pair_key", "child", "disposition", "data", "queued_at"}, mode 0600. Written
+  {"pair_key", "child", "disposition", "data", "queued_at"}, mode 0600. Every
+  update of a pair that `launch` ran has these in `data`, the same on both
+  children: `cli_version`; `core_sha256` and `ops_sha256`, the hashes of the
+  protocol files it ran under (a single-file protocol is its own core, with a
+  null `ops_sha256`); and `plugin_version`. Written
   by queue_child_update(), which never touches the network. Dot-prefixed files
   are half-written temps and are ignored. `flush` sends them in order and
   deletes each once stored (a repeat is a no-op in the store, so a flush that
@@ -1751,6 +1760,36 @@ def verified_version(reviewer: str, proto: Dict[str, Any]) -> Optional[str]:
     # Last: the CLI is only invoked once the record holds.
     installed = installed_version(get(proto, "cli", reviewer, "version_command"))
     return installed if installed == version else None
+
+
+ISOLATION_PINS = (
+    "scripts/co-review-trial-verify.py",
+    "scripts/co-review-trial/arms.py",
+)
+
+
+def isolation_binding_sha256(proto: Dict[str, Any], reviewer: str) -> str:
+    """The key #2118 will reuse a verification record on, so that an amendment
+    that leaves it alone needs no new verifier run. Nothing reads it yet. It
+    covers the reviewer's `cli` entry, the snapshot policy, the verifier's and
+    arms.py's pinned hashes, and the command each arm runs, whose flags
+    coreview-dispatch.py (an operations file) sets. The model is a placeholder
+    in those commands: a record is keyed apart by CLI version and model
+    family. Other core code a run depends on, such as the codex home's
+    builder, is not covered, since changing it takes a new trial version.
+    TrialError when the protocol lacks one of these: a hash over a gap would
+    match another gap."""
+    binding = {
+        "cli": get(proto, "cli", reviewer),
+        "snapshot_policy": proto.get("snapshot_policy"),
+        **{rel: get(proto, "pinned_files", rel) for rel in ISOLATION_PINS},
+    }
+    gaps = sorted(name for name, value in binding.items() if not value)
+    if gaps:
+        raise TrialError(f"{reviewer}: the protocol has no {', '.join(gaps)}")
+    binding["commands"] = arms.command_template(reviewer)
+    text = json.dumps(binding, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def store_available(remote: str) -> bool:
@@ -2893,8 +2932,32 @@ def read_review_input(path: Path) -> bytes:
     return data
 
 
+def launch_stamps() -> Dict[str, Optional[str]]:
+    """What both children of a pair record about the protocol and the plugin
+    they ran under."""
+
+    def digest(path: Path) -> str:
+        found = sha256_file(path, strict=True)
+        if found is None:
+            raise TrialError(f"{path}: not found")
+        return found
+
+    files = protocol_files(active_protocol_path())
+    assert files["core"] is not None
+    manifest = PLUGIN_ROOT / ".claude-plugin" / "plugin.json"
+    version = get(read_object(manifest), "version")
+    if not isinstance(version, str) or not version:
+        raise TrialError(f"{manifest}: no version")
+    return {
+        "core_sha256": digest(files["core"]),
+        "ops_sha256": None if files["ops"] is None else digest(files["ops"]),
+        "plugin_version": version,
+    }
+
+
 def cmd_launch(args: argparse.Namespace) -> int:
     proto = active_protocol()
+    stamps = launch_stamps()
     pair = load_pair(args.pair, proto)
     reviewer = pair["pair_key"]["reviewer"]
     builders = complete_builders(reviewer)
@@ -2948,7 +3011,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             workspaces,
             exporter=exporter,
             review_input=review_input,
-            store_data={"cli_version": cli_version},
+            store_data={"cli_version": cli_version, **stamps},
         )
         opportunistic_purge(proto)
     finally:
@@ -3152,7 +3215,10 @@ def cmd_audit(args: argparse.Namespace) -> int:
     result.update(accounting.amendment_checks(proto, entries, pairs, store.TERMINAL))
     if files["log"] is not None:
         result["amendment_log"] = amendment_log_problems(proto, files)
-        if result["unanticipated"] or result["amendment_log"]:
+        assert files["core"] is not None
+        core_sha256 = sha256_file(files["core"], strict=True)
+        result.update(accounting.stamp_checks(proto, entries, pairs, core_sha256))
+        if any(result[k] for k in ("unanticipated", "amendment_log", "stamp_mismatch")):
             result["clean"] = False
             code = max(code, 1)
     emit(result)

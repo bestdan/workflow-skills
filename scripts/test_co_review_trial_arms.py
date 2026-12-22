@@ -453,6 +453,19 @@ class AgySpecs(ArmCase):
             self.builders["agy"]["diff"](ctx)
 
 
+class CommandTemplate(unittest.TestCase):
+    def test_it_is_the_frozen_invocation_with_the_model_left_out(self):
+        proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
+        for reviewer in ("codex", "agy"):
+            model = proto["models"]["reviewers"][reviewer]
+            frozen = proto["cli"][reviewer]["invocations"]
+            swap = {reviewer: "<EXE>", model: "<MODEL>"}
+            self.assertEqual(
+                arms.command_template(reviewer),
+                {arm: [swap.get(t, t) for t in argv] for arm, argv in frozen.items()},
+            )
+
+
 class ResolveExe(unittest.TestCase):
     def test_skips_a_terminal_shim_directory(self):
         with tempfile.TemporaryDirectory() as tmp:

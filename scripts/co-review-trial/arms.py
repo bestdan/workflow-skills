@@ -314,6 +314,56 @@ def agy_usage(stdout: bytes, exit_code: Optional[int], launcher: Any) -> Dict:
     return launcher.usage_record("reported", **counts)
 
 
+# --- the commands ------------------------------------------------------------------
+
+
+def codex_command(arm: str, exe: str, model: str, last: str) -> list:
+    """One codex arm's argv; `last` is the file its findings are read from."""
+    return tokens(
+        _DISPATCH.codex_argv(
+            model,
+            CODEX_REPO_POINTER if arm == "repo" else CODEX_POINTER,
+            exe=exe,
+            trial=TRIAL_CODEX_FLAGS,
+            output=[("--json", False), ("-o", False), (last, False)],
+        )
+    )
+
+
+def agy_command(
+    arm: str, exe: str, model: str, input_dir: str, path: str, export: str
+) -> list:
+    """One agy arm's argv; `path` is its input file. Only the repo arm uses
+    `export`."""
+    dirs = [input_dir]
+    pointer = AGY_POINTER.replace("<INPUT>", path)
+    if arm == "repo":
+        dirs.append(export)
+        pointer = AGY_REPO_POINTER.replace("<INPUT>", path).replace("<EXPORT>", export)
+    return tokens(
+        _DISPATCH.agy_argv(dirs, pointer, model, exe=exe, output=TRIAL_AGY_OUTPUT)
+    )
+
+
+def command_template(reviewer: str) -> Dict[str, list]:
+    """{arm: argv} as the builders below run it, with a fixed placeholder for
+    each value that changes from pair to pair. A new such value (the effort,
+    once a command passes one) needs a placeholder here too."""
+    if reviewer == "codex":
+        return {
+            arm: codex_command(arm, "<EXE>", "<MODEL>", "<WORKSPACE>/last-message.txt")
+            for arm in ("diff", "repo")
+        }
+    if reviewer == "agy":
+        return {
+            arm: agy_command(
+                arm, "<EXE>", "<MODEL>", "<INPUT_DIR>", "<INPUT>", "<EXPORT>"
+            )
+            for arm in ("diff", "repo")
+        }
+    raise ValueError(f"no arm commands for {reviewer}")
+
+
 # --- the builders ------------------------------------------------------------------
 
 
@@ -416,7 +466,6 @@ def arm_builders(
             digest = receipt["auth_digest"]
             cwd = _private_dir(ws / "cwd")
             last = ws / "last-message.txt"
-            pointer = CODEX_REPO_POINTER if arm == "repo" else CODEX_POINTER
 
             def collect(stdout: Path, exit_code: Optional[int]) -> Any:
                 events = stdout.read_bytes() if stdout.is_file() else b""
@@ -429,15 +478,7 @@ def arm_builders(
                 return rd.sync_auth_back(str(home), digest)
 
             return launcher.ChildSpec(
-                argv=tokens(
-                    _DISPATCH.codex_argv(
-                        model,
-                        pointer,
-                        exe=exe,
-                        trial=TRIAL_CODEX_FLAGS,
-                        output=[("--json", False), ("-o", False), (str(last), False)],
-                    )
-                ),
+                argv=codex_command(arm, exe, model, str(last)),
                 cwd=cwd,
                 env=child_env(CODEX_HOME=str(home)),
                 stdin=stdin,
@@ -461,17 +502,8 @@ def arm_builders(
                 raise SetupError(str(exc)) from exc
             path = _write_input(ctx, data)
             cwd = _private_dir(ws / "cwd")
-            dirs = [str(ctx.input_dir)]
-            pointer = AGY_POINTER.replace("<INPUT>", str(path))
-            if arm == "repo":
-                dirs.append(str(ctx.export_path))
-                pointer = AGY_REPO_POINTER.replace("<INPUT>", str(path)).replace(
-                    "<EXPORT>", str(ctx.export_path)
-                )
-            argv = tokens(
-                _DISPATCH.agy_argv(
-                    dirs, pointer, model, exe=exe, output=TRIAL_AGY_OUTPUT
-                )
+            argv = agy_command(
+                arm, exe, model, str(ctx.input_dir), str(path), str(ctx.export_path)
             )
 
             def collect(stdout: Path, exit_code: Optional[int]) -> Any:

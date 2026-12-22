@@ -445,17 +445,23 @@ class ReviewerRecords:
     cli_versions: Dict[str, Optional[str]] = field(default_factory=dict)
 
 
-def pair_cli_version(pair: Dict[str, Any]) -> Optional[str]:
-    """The `cli_version` both children's store data carry, else None."""
+def pair_stamp(pair: Dict[str, Any], key: str) -> Optional[str]:
+    """The `key` both children's store data carry, else None. A null and a
+    missing key read alike."""
     children = pair.get("children")
     if not isinstance(children, dict):
         return None
     seen = set()
     for child in children.values():
         data = child.get("data") if isinstance(child, dict) else None
-        version = data.get("cli_version") if isinstance(data, dict) else None
-        seen.add(version if isinstance(version, str) and version else None)
+        value = data.get(key) if isinstance(data, dict) else None
+        seen.add(value if isinstance(value, str) and value else None)
     return seen.pop() if len(seen) == 1 else None
+
+
+def pair_cli_version(pair: Dict[str, Any]) -> Optional[str]:
+    """The `cli_version` both children's store data carry, else None."""
+    return pair_stamp(pair, "cli_version")
 
 
 def _pair_id(pk: PairKey) -> str:
