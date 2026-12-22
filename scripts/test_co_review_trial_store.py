@@ -61,6 +61,13 @@ print(json.dumps(g.reserve(pk, a["target"], a["digest"], 900, bytes.fromhex(a["k
 """
 
 
+MODEL = {
+    "model_id": "gpt-6.1-terra",
+    "model_family": "gpt-6.1-terra",
+    "effort": "high",
+}
+
+
 def git(*args, check=True):
     proc = subprocess.run(
         ["git", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL
@@ -74,8 +81,10 @@ def pk(run_id="run-1", host="host-a", reviewer="codex"):
     return store.make_pair_key(VERSION, host, run_id, reviewer)
 
 
-def reserve_event(events, key, target=5):
-    kind, pair, event = store.decide_reserve(events, key, target, DIGEST, 900, KEY, NOW)
+def reserve_event(events, key, target=5, model=None):
+    kind, pair, event = store.decide_reserve(
+        events, key, target, DIGEST, 900, KEY, NOW, model
+    )
     return kind, pair, event
 
 
@@ -434,6 +443,26 @@ class FoldAndDecideTests(unittest.TestCase):
             )
         self.assertEqual(event["slot_order"], store.slot_order(KEY, pk()))
 
+    def test_a_pair_keeps_the_model_it_was_reserved_for(self):
+        kind, _, event = reserve_event([], pk(), model=MODEL)
+        self.assertEqual((kind, event["model"]), ("new", MODEL))
+        events = store.parse_events(store.dumps(event) + "\n")
+        kind, pair, _ = reserve_event(events, pk(), model=MODEL)
+        self.assertEqual((kind, pair["model"]), ("existing", MODEL))
+        for other in (dict(MODEL, effort="low"), None):
+            with (
+                self.subTest(other),
+                self.assertRaisesRegex(store.StoreError, "reserved for model"),
+            ):
+                reserve_event(events, pk(), model=other)
+
+    def test_a_reservation_without_a_model_still_folds(self):
+        _, _, event = reserve_event([], pk())
+        self.assertNotIn("model", event)
+        events = store.parse_events(store.dumps(event) + "\n")
+        self.assertIsNone(store.get_pair(events, pk())["model"])
+        self.assertEqual(reserve_event(events, pk())[0], "existing")
+
     def test_aborted_pair_still_counts_toward_the_target(self):
         events: list = []
         for run in ("a", "b"):
@@ -572,6 +601,14 @@ class ParseEventsTests(unittest.TestCase):
             "reserve: bad digest": dict(reserve, capture_digest="x"),
             "reserve: slot_order one child": dict(reserve, slot_order=["repo"]),
             "reserve: slot_order a string": dict(reserve, slot_order="repo,diff"),
+            "reserve: model null": dict(reserve, model=None),
+            "reserve: model without effort": dict(
+                reserve, model=without(MODEL, "effort")
+            ),
+            "reserve: model effort empty": dict(reserve, model=dict(MODEL, effort="")),
+            "reserve: model effort a number": dict(
+                reserve, model=dict(MODEL, effort=3)
+            ),
             "child: child a list": dict(child, child=["diff"]),
             "child: unknown child": dict(child, child="other"),
             "child: disposition an object": dict(child, disposition={}),

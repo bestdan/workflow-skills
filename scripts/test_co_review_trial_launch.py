@@ -121,6 +121,11 @@ def make_pair(slot_order=("diff", "repo"), deadline_s=60, run_id="run-1"):
         "position": 1,
         "reserved_at": iso(now),
         "slot_order": list(slot_order),
+        "model": {
+            "model_id": "gpt-6.1-terra",
+            "model_family": "gpt-6.1-terra",
+            "effort": "high",
+        },
         "children": {
             c: {"condition": c, "deadline": deadline, "disposition": "reserved"}
             for c in ("diff", "repo")
@@ -811,6 +816,28 @@ class LaunchCli(LaunchCase):
                     trial.cmd_launch(self.launch_args(pair, run_dir))
                 self.assertFalse(run_dir.exists())
 
+    def test_refuses_a_pair_whose_model_is_missing_or_not_the_pinned_one(self):
+        trial.ARM_BUILDERS["codex"] = {
+            "diff": lambda ctx: None,
+            "repo": lambda ctx: None,
+        }
+        unmodelled = make_pair()
+        del unmodelled["model"]
+        other = make_pair()
+        other["model"]["model_id"] = "gpt-6-astra"
+        for pair, message in (
+            (unmodelled, "model needs a non-empty"),
+            (other, "pins gpt-6.1-terra, co-review resolves gpt-6-astra"),
+        ):
+            run_dir = self.tmp / "no-model"
+            with (
+                self.subTest(message),
+                mock.patch.object(trial, "detach", side_effect=AssertionError("ran")),
+            ):
+                with self.assertRaisesRegex(trial.TrialError, message):
+                    trial.cmd_launch(self.launch_args(pair, run_dir))
+                self.assertFalse(run_dir.exists())
+
     def test_a_failed_fork_refuses_instead_of_running_inline(self):
         trial.ARM_BUILDERS["codex"] = {
             "diff": lambda ctx: None,
@@ -870,7 +897,6 @@ class LaunchCli(LaunchCase):
         )
         with (
             mock.patch.object(trial, "current_record", return_value=record),
-            mock.patch.object(trial.arms, "check_agy_pin"),
             mock.patch.object(trial, "detach", return_value="parent"),
             mock.patch.object(trial, "emit"),
             mock.patch.object(trial.launcher, "SnapshotExporter") as exporter,
@@ -878,6 +904,7 @@ class LaunchCli(LaunchCase):
             trial.cmd_launch(self.launch_args(pair, self.tmp / "codex"))
             self.assertIsNone(exporter.call_args.kwargs["exclude_file"])
             pair["pair_key"]["reviewer"] = "agy"
+            pair["model"]["model_id"] = "Gemini 4 Hydrogen (High)"
             trial.cmd_launch(self.launch_args(pair, self.tmp / "agy"))
             path = exporter.call_args.kwargs["exclude_file"]
             self.assertEqual(path.read_text(), "AGENTS.md\nGEMINI.md\n")

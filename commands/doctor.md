@@ -698,8 +698,8 @@ per protocol and reviewer; report each as `co-review trial verification
 
 - `reverify` names a version → `WARN`: a run for it has started, and that
   reviewer's gate stays closed until it passes.
-- `reason` is set → `WARN`, quoting it: the protocol's agy model is not
-  available, or a trial state record cannot be read, so nothing can be verified.
+- `reason` is set → `WARN`, quoting it: the reviewer's model is unavailable to
+  the protocol, or a trial state record cannot be read, so nothing can be verified.
 - both null → `PASS`, saying only that no run was started. It does not show that
   the gate is open; `co-review-trial.py gate <reviewer>` does.
 

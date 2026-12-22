@@ -90,6 +90,15 @@ class DriverError(Exception):
     """Bad arguments or unusable state; the caller exits 2."""
 
 
+class ModelUnavailable(Exception):
+    """The reviewer has no model this protocol can run; the message says why."""
+
+
+# The resolver's refusal of a reviewer it never resolves. The trial enrolls
+# only codex and agy, so callers report it as an error, not as unavailable.
+ResolveRefused = _DISPATCH.Refused
+
+
 @dataclass
 class Proc:
     code: int
@@ -266,6 +275,46 @@ def origin_repo(env: Env, root: Path) -> Optional[str]:
     return f"{match.group(1)}/{match.group(2)}" if match else None
 
 
+# --- the reviewer's model --------------------------------------------------------
+
+
+def legacy_pin_problem(
+    proto: Dict[str, Any], reviewer: str, model_id: str
+) -> Optional[str]:
+    """Why a protocol that still pins the reviewer's literal model cannot run
+    `model_id`, else None. Its frozen invocation sends that literal whatever
+    the pair says, so a pair reserved for another model would record one it
+    never ran."""
+    pinned = ((proto.get("models") or {}).get("reviewers") or {}).get(reviewer)
+    if pinned is None or pinned == model_id:
+        return None
+    return f"{proto['trial_version']} pins {pinned}, co-review resolves {model_id}"
+
+
+def trial_model(reviewer: str, proto: Dict[str, Any]) -> Dict[str, str]:
+    """The {model_id, model_family, effort} co-review runs `reviewer` at.
+    ModelUnavailable when it resolves none, or one `proto` cannot run;
+    ResolveRefused passes through.
+
+    No codex_home is passed: the effort is the operator's, the one an
+    ordinary co-review runs at, never the default a trial child's own home
+    gives. store.py's docstring says when the children do not run at it."""
+    try:
+        model: Dict[str, str] = _DISPATCH.resolve_reviewer(reviewer)
+    except _DISPATCH.Unresolvable as exc:
+        raise ModelUnavailable(str(exc)) from exc
+    problem = legacy_pin_problem(proto, reviewer, model["model_id"])
+    if problem:
+        raise ModelUnavailable(problem)
+    return model
+
+
+def resolve_failure(exc: Exception) -> str:
+    """The `reason` for a trial_model() that raised."""
+    kind = "model_unavailable" if isinstance(exc, ModelUnavailable) else "resolve error"
+    return f"{kind}: {exc}"
+
+
 # --- candidates ------------------------------------------------------------------
 
 
@@ -276,11 +325,11 @@ def candidates(
     review_mode: str,
     reconciler_model: str,
     reconciler_available: bool,
-    selected: Dict[str, str],
+    selected: List[str],
     root: Path,
 ) -> Result:
-    """`detect` once, then `eligible` and `gate` for every reviewer the
-    protocol enrolls. Exit 0 when any reviewer is a candidate, else 1.
+    """`detect` once, then `eligible`, trial_model() and `gate` for every
+    reviewer the protocol enrolls. Exit 0 when any reviewer is a candidate, else 1.
 
     `reconciler_model` is the planned reconciler, fixed before this call,
     not the coordinator's model. When its path is unavailable no reviewer is
@@ -301,6 +350,7 @@ def candidates(
             "reviewer": reviewer,
             "candidate": False,
             "eligible": None,
+            "model": None,
             "gate": None,
         }
         entries.append(entry)
@@ -323,8 +373,6 @@ def candidates(
                 review_mode,
                 "--reconciler-model",
                 reconciler_model,
-                "--model",
-                selected[reviewer],
                 "--own-repo",
                 "--selected",
             ),
@@ -339,6 +387,13 @@ def candidates(
             continue
         if el.code != 0:
             entry["reason"] = f"eligible error: {error_of(el)}"
+            continue
+        # After `eligible`, so a host without consent or an open cohort never
+        # asks a CLI for its models.
+        try:
+            entry["model"] = trial_model(reviewer, env.proto)
+        except (ModelUnavailable, ResolveRefused) as exc:
+            entry["reason"] = resolve_failure(exc)
             continue
         gt = env.run(env.trial_argv("gate", reviewer), QUICK_TIMEOUT_S)
         entry["gate"] = last_json(gt.stdout)
@@ -396,8 +451,8 @@ def start(
     root: Path,
     chosen: List[str],
 ) -> Result:
-    """Capture once, write the reviewer diff from it, then reserve, assemble
-    and launch each candidate. Exit 0 when any reviewer is enrolled, else 1."""
+    """Capture once, write the reviewer diff from it, then resolve the model,
+    reserve, assemble and launch for each candidate. Exit 0 when any reviewer is enrolled, else 1."""
     tdir = run_dir(env, run_id)
     if mode == "pr" and (not head or raw_diff is None or base is not None):
         raise DriverError("--mode pr takes --head and --raw-diff, not --base")
@@ -532,6 +587,14 @@ def _start_one(
 ) -> None:
     reviewer = e["reviewer"]
     pair_file = tdir / f"{reviewer}.pair.json"
+    # Resolved again, not read from `candidates`, which was another process:
+    # the model must be fixed when the slot is taken, and an unavailable one
+    # must not take it.
+    try:
+        model = trial_model(reviewer, env.proto)
+    except (ModelUnavailable, ResolveRefused) as exc:
+        e.update(stage="resolve", reason=resolve_failure(exc))
+        return
     res = env.run(
         env.trial_argv(
             "reserve",
@@ -541,6 +604,12 @@ def _start_one(
             run_id,
             "--capture-digest",
             digest,
+            "--model-id",
+            model["model_id"],
+            "--model-family",
+            model["model_family"],
+            "--effort",
+            model["effort"],
         ),
         RESERVE_TIMEOUT_S,
     )

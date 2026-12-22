@@ -304,9 +304,15 @@ class CandidatesVersionTests(RegistryCase):
 
             return dataclasses.replace(real_env(), run=self.run_child)
 
-        patch = mock.patch.object(trial, "make_env", make_env)
-        patch.start()
-        self.addCleanup(patch.stop)
+        resolved = {"model_id": "gpt-6.1-terra", "model_family": "f", "effort": "e"}
+        for patch in (
+            mock.patch.object(trial, "make_env", make_env),
+            mock.patch.object(
+                trial.driver._DISPATCH, "resolve_reviewer", return_value=resolved
+            ),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def cohort(self, version, status):
         root = self.t if version == DEFAULT else self.t / version
@@ -338,7 +344,7 @@ class CandidatesVersionTests(RegistryCase):
             "--reconciler-available",
             "yes",
             "--reviewer",
-            "codex=gpt-6.1-terra",
+            "codex",
         )
 
     def test_astra_reconciler_enrolls_under_astra(self):
@@ -393,7 +399,7 @@ class DriverVersionTests(RegistryCase):
     def test_start_and_its_children_take_the_flag(self):
         for argv in (
             ("eligible", "codex", "--repo", "o/n", "--mode", "interactive")
-            + ("--reconciler-model", "m", "--model", "m"),
+            + ("--reconciler-model", "m"),
             ("gate", "codex"),
             (
                 "reserve",
@@ -403,6 +409,12 @@ class DriverVersionTests(RegistryCase):
                 "r",
                 "--capture-digest",
                 "d",
+                "--model-id",
+                "m",
+                "--model-family",
+                "f",
+                "--effort",
+                "e",
             ),
             (
                 "launch",

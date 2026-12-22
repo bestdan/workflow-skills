@@ -48,6 +48,26 @@ GRADING = 1200
 PROMPT = b"RUBRIC\n"
 
 
+CODEX_MODEL = {
+    "model_id": "gpt-6.1-terra",
+    "model_family": "gpt-6.1-terra",
+    "effort": "high",
+}
+# What co-review resolves for agy, which v2 pins by its display label.
+AGY_BY_ID = {
+    "model_id": "gemini-4-hydrogen-high",
+    "model_family": "gemini-4-hydrogen",
+    "effort": "high",
+}
+AGY_PIN = "Gemini 4 Hydrogen (High)"
+AGY_PIN_REASON = f"{VERSION} pins {AGY_PIN}, co-review resolves gemini-4-hydrogen-high"
+
+
+def fake_resolve(reviewer):
+    """co-review's resolver, giving each reviewer the model v2 pins."""
+    return {"codex": CODEX_MODEL, "agy": dict(AGY_BY_ID, model_id=AGY_PIN)}[reviewer]
+
+
 def proc(code=0, out=None, err=""):
     if out is None:
         stdout = ""
@@ -161,6 +181,12 @@ class DriverCase(unittest.TestCase):
         ):
             patch.start()
             self.addCleanup(patch.stop)
+        # Never this machine's `agy models` or codex config.
+        resolver = mock.patch.object(
+            driver._DISPATCH, "resolve_reviewer", side_effect=fake_resolve
+        )
+        self.resolve = resolver.start()
+        self.addCleanup(resolver.stop)
         self.fx = Fakes()
         self.spawned = []
         self.abandoned = []
@@ -349,7 +375,7 @@ class CandidatesTests(DriverCase):
                 "gate:codex": proc(0, {"gate": "open", "missing": []}),
             }
         )
-        code, out = self.candidates("--reviewer", "codex=m1")
+        code, out = self.candidates("--reviewer", "codex")
         self.assertEqual(code, 0)
         self.assertTrue(out["candidates"][0]["candidate"])
         el = dict(self.fx.calls)["eligible:codex"]
@@ -359,7 +385,7 @@ class CandidatesTests(DriverCase):
         # The Opus path is unavailable, so no reviewer is a candidate and,
         # past detection, neither eligible nor gate runs: nothing can reach reservation.
         code, out = self.candidates(
-            "--reviewer", "codex=m1", "--reviewer", "agy=m2", available="no"
+            "--reviewer", "codex", "--reviewer", "agy", available="no"
         )
         self.assertEqual(code, 1)
         self.assertEqual(self.fx.keys(), ["detect"])
@@ -369,7 +395,7 @@ class CandidatesTests(DriverCase):
         )
 
     def test_reconciler_availability_is_required(self):
-        code, out = self.candidates("--reviewer", "codex=m1", available=None)
+        code, out = self.candidates("--reviewer", "codex", available=None)
         self.assertEqual(code, 2)
         self.assertIn("--reconciler-available", out["error"])
         self.assertEqual(self.fx.calls, [])
@@ -382,7 +408,7 @@ class CandidatesTests(DriverCase):
                 "eligible:agy": proc(1, {"eligible": "no", "reasons": ["no-consent"]}),
             }
         )
-        code, out = self.candidates("--reviewer", "codex=m1", "--reviewer", "agy=m2")
+        code, out = self.candidates("--reviewer", "codex", "--reviewer", "agy")
         self.assertEqual(code, 0)
         by = {c["reviewer"]: c for c in out["candidates"]}
         self.assertTrue(by["codex"]["candidate"])
@@ -395,7 +421,7 @@ class CandidatesTests(DriverCase):
         el = dict(self.fx.calls)["eligible:codex"]
         for flag in ("--own-repo", "--selected"):
             self.assertIn(flag, el)
-        self.assertEqual(el[el.index("--model") + 1], "m1")
+        self.assertNotIn("--model", el)
         self.assertEqual(el[el.index("--mode") + 1], "unattended")
         self.assertEqual(el[el.index("--repo") + 1], "owner/name")
 
@@ -409,7 +435,7 @@ class CandidatesTests(DriverCase):
                 "eligible:agy": proc(2, {"error": "consent.json: malformed JSON"}),
             }
         )
-        code, out = self.candidates("--reviewer", "codex=m1", "--reviewer", "agy=m2")
+        code, out = self.candidates("--reviewer", "codex", "--reviewer", "agy")
         self.assertEqual(code, 1)
         by = {c["reviewer"]: c for c in out["candidates"]}
         self.assertEqual(by["codex"]["reason"], "gate closed: store, frozen")
@@ -425,9 +451,9 @@ class CandidatesTests(DriverCase):
                 self.fx.calls.clear()
                 code, _ = self.candidates(
                     "--reviewer",
-                    "codex=m1",
+                    "codex",
                     "--reviewer",
-                    "agy=m2",
+                    "agy",
                     reconciler=reconciler,
                 )
                 self.assertEqual(code, 1)
@@ -445,7 +471,7 @@ class CandidatesTests(DriverCase):
                 "gate:codex": proc(0, {"gate": "open", "missing": []}),
             }
         )
-        code, out = self.candidates("--reviewer", "codex=m1")
+        code, out = self.candidates("--reviewer", "codex")
         self.assertEqual(code, 0)
         self.assertTrue(out["candidates"][0]["candidate"])
 
@@ -456,7 +482,7 @@ class CandidatesTests(DriverCase):
                 "gate:codex": proc(2, {"error": "protocol unreadable"}),
             }
         )
-        code, out = self.candidates("--reviewer", "codex=m1")
+        code, out = self.candidates("--reviewer", "codex")
         self.assertEqual(code, 1)
         self.assertEqual(
             out["candidates"][0]["reason"], "gate error: protocol unreadable"
@@ -478,7 +504,7 @@ class CandidatesTests(DriverCase):
                 "gate:codex": proc(0, {"gate": "open", "missing": []}),
             }
         )
-        code, out = self.candidates("--reviewer", "codex=m1", mode="local", repo=None)
+        code, out = self.candidates("--reviewer", "codex", mode="local", repo=None)
         self.assertEqual(code, 0)
         self.assertEqual(out["repo"], "someone/proj")
         el = dict(self.fx.calls)["eligible:codex"]
@@ -494,7 +520,7 @@ class CandidatesTests(DriverCase):
 
     def test_local_without_github_origin_has_no_candidate(self):
         self.fx.handlers["git"] = proc(0, "https://gitlab.com/a/b.git\n")
-        code, out = self.candidates("--reviewer", "codex=m1", mode="local", repo=None)
+        code, out = self.candidates("--reviewer", "codex", mode="local", repo=None)
         self.assertEqual(code, 1)
         self.assertIsNone(out["repo"])
         self.assertEqual(out["candidates"][0]["reason"], "no GitHub origin")
@@ -502,21 +528,70 @@ class CandidatesTests(DriverCase):
 
     def test_local_with_no_origin(self):
         self.fx.handlers["git"] = proc(2, "", "error: No such remote 'origin'")
-        code, out = self.candidates("--reviewer", "agy=m2", mode="local", repo=None)
+        code, out = self.candidates("--reviewer", "agy", mode="local", repo=None)
         self.assertEqual(code, 1)
         self.assertEqual(out["candidates"][1]["reason"], "no GitHub origin")
 
     def test_pr_mode_needs_repo(self):
-        code, out = self.candidates("--reviewer", "codex=m1", repo=None)
+        code, out = self.candidates("--reviewer", "codex", repo=None)
         self.assertEqual(code, 2)
         self.assertIn("--repo", out["error"])
 
     def test_bad_reviewer_spec(self):
-        code, out = self.candidates("--reviewer", "codex")
-        self.assertEqual(code, 2)
+        for bad in (("=m",), ("codex", "--reviewer", "codex=m")):
+            code, out = self.candidates("--reviewer", *bad)
+            self.assertEqual(code, 2)
         code, out = self.candidates("--reviewer", "devin=m")
         self.assertEqual(code, 2)
         self.assertIn("devin", out["error"])
+
+    def test_the_model_is_resolved_once_between_eligible_and_gate(self):
+        yes = proc(0, {"eligible": "yes", "reasons": []})
+
+        def gate(argv):
+            self.assertEqual(self.resolve.call_count, 1)
+            return proc(0, {"gate": "open", "missing": []})
+
+        self.fx.handlers.update(
+            {"eligible:codex": yes, "eligible:agy": yes, "gate:codex": gate}
+        )
+        self.resolve.side_effect = {"codex": CODEX_MODEL, "agy": AGY_BY_ID}.get
+        # SKILL.md still names a model; it is not read.
+        code, out = self.candidates("--reviewer", "codex=x", "--reviewer", "agy=y")
+        self.assertEqual(code, 0)
+        by = {c["reviewer"]: c for c in out["candidates"]}
+        self.assertEqual(by["codex"]["model"], CODEX_MODEL)
+        self.assertEqual(
+            by["agy"],
+            {
+                "reviewer": "agy",
+                "candidate": False,
+                "reason": f"model_unavailable: {AGY_PIN_REASON}",
+                "eligible": {"eligible": "yes", "reasons": []},
+                "model": None,
+                "gate": None,
+            },
+        )
+        # Neither call names a codex_home, so the operator's effort is read.
+        self.assertEqual(
+            self.resolve.call_args_list, [mock.call("codex"), mock.call("agy")]
+        )
+        self.assertNotIn("gate:agy", self.fx.keys())
+
+    def test_an_ineligible_reviewer_is_never_resolved(self):
+        no = proc(1, {"eligible": "no", "reasons": ["no-consent"]})
+        self.fx.handlers.update({"eligible:codex": no, "eligible:agy": no})
+        self.candidates("--reviewer", "codex", "--reviewer", "agy")
+        self.resolve.assert_not_called()
+
+    def test_a_resolver_refusal_is_a_reason(self):
+        self.fx.handlers["eligible:codex"] = proc(0, {"eligible": "yes"})
+        self.resolve.side_effect = driver._DISPATCH.Refused("cannot resolve codex")
+        code, out = self.candidates("--reviewer", "codex")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out["candidates"][0]["reason"], "resolve error: cannot resolve codex"
+        )
 
 
 # --- start --------------------------------------------------------------------------
@@ -616,6 +691,44 @@ class StartTests(DriverCase):
         self.assertEqual(out["reviewer_diff"]["exit"], 3)
         self.assertEqual(out["reviewers"][0]["reason"], "the reviewer diff is empty")
         self.assertNotIn("reserve:codex", self.fx.keys())
+
+    def test_a_reviewer_without_a_usable_model_reserves_nothing(self):
+        dispatch = driver._DISPATCH
+        for result, reason in (
+            (AGY_BY_ID, f"model_unavailable: {AGY_PIN_REASON}"),
+            (dispatch.Unresolvable("no roster"), "model_unavailable: no roster"),
+            (dispatch.Refused("no"), "resolve error: no"),
+        ):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.ok_capture()
+                self.ok_reserve("codex")
+                self.ok_launch("codex")
+                self.resolve.side_effect = [CODEX_MODEL, result]
+                code, out = self.start("codex", "agy")
+                self.assertEqual(code, 0)
+                self.assertEqual(out["reviewers"][0]["status"], "enrolled")
+                self.assertEqual(
+                    out["reviewers"][1],
+                    {
+                        "reviewer": "agy",
+                        "status": "fallback",
+                        "stage": "resolve",
+                        "reason": reason,
+                        "reserved": False,
+                    },
+                )
+                self.assertNotIn("reserve:agy", self.fx.keys())
+
+    def test_reserve_is_given_the_resolved_model(self):
+        self.enroll("codex")
+        res = dict(self.fx.calls)["reserve:codex"]
+        for flag, field in (
+            ("--model-id", "model_id"),
+            ("--model-family", "model_family"),
+            ("--effort", "effort"),
+        ):
+            self.assertEqual(res[res.index(flag) + 1], CODEX_MODEL[field])
 
     def test_every_reserve_exit_code_falls_back_without_launching(self):
         cases = [

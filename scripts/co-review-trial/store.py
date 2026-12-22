@@ -22,16 +22,21 @@ The pair key is {trial_version, host, run_id, reviewer}. Two event types:
 
 - reserve: {"type": "reserve", "pair_key", "position", "target",
   "capture_digest" (sha256 hex of the frozen input), "reserved_at",
-  "slot_order", "children": {"diff"|"repo": {"condition", "deadline",
+  "slot_order", "model"?: {"model_id", "model_family", "effort"},
+  "children": {"diff"|"repo": {"condition", "deadline",
   "disposition": "reserved"}}}. Positions count reserve events in file order,
   never dispositions, so an aborted pair keeps its slot. A reserve whose
-  position would pass the target is refused and never written.
+  position would pass the target is refused and never written. `model` is
+  what co-review resolved for the reviewer before the slot was taken; events
+  written before #2133 have none. Its `effort` is therefore not always the
+  effort the children ran at: repo-access-v2 and repo-access-astra-v1 pass
+  codex no effort, so their codex children run at the catalog default.
 - child: {"type": "child", "pair_key", "child", "disposition", "at",
   "data"?}. `data` maps names to JSON scalars and is merged into the child's
   `data` in the fold.
 
 parse_events checks every line against these shapes (types, both children,
-a known disposition, slot_order a permutation of the children, data as
+a complete `model` when there is one, a known disposition, slot_order a permutation of the children, data as
 check_data allows) and raises StoreError on the first that fails, so a
 malformed store is the `error` outcome and fold never sees an event it
 cannot fold.
@@ -113,6 +118,7 @@ from pathlib import Path
 from typing import IO, Any, Callable, Dict, List, Optional, Tuple
 
 CHILDREN = ("diff", "repo")
+MODEL_FIELDS = ("model_id", "model_family", "effort")
 RANK = {
     "reserved": 0,
     "launched": 1,
@@ -242,6 +248,17 @@ def _is_disposition(value: Any) -> bool:
     return isinstance(value, str) and value in RANK
 
 
+def check_model(model: Any) -> Dict[str, str]:
+    """`model` as reserve events hold it; StoreError when it is not."""
+    if (
+        not isinstance(model, dict)
+        or set(model) != set(MODEL_FIELDS)
+        or not all(isinstance(v, str) and v for v in model.values())
+    ):
+        raise StoreError(f"model needs a non-empty {', '.join(MODEL_FIELDS)}")
+    return dict(model)
+
+
 def _check_reserve(event: Event) -> None:
     """StoreError unless `event` has the reserve shape decide_reserve writes."""
     if not _is_int(event.get("position")) or event["position"] < 1:
@@ -256,6 +273,8 @@ def _check_reserve(event: Event) -> None:
     order = event.get("slot_order")
     if not isinstance(order, list) or sorted(order, key=str) != sorted(CHILDREN):
         raise StoreError(f"slot_order must order {', '.join(CHILDREN)}")
+    if "model" in event:
+        check_model(event["model"])
     children = event.get("children")
     if not isinstance(children, dict) or set(children) != set(CHILDREN):
         raise StoreError(f"children must be exactly {', '.join(CHILDREN)}")
@@ -417,6 +436,7 @@ def fold(events: List[Event]) -> Dict[Tuple[str, str, str, str], Dict[str, Any]]
                 "capture_digest": event.get("capture_digest"),
                 "reserved_at": event.get("reserved_at"),
                 "slot_order": event.get("slot_order"),
+                "model": copy.deepcopy(event.get("model")),
                 "children": copy.deepcopy(event.get("children") or {}),
             }
             continue
@@ -458,15 +478,19 @@ def decide_reserve(
     deadline_seconds: int,
     key: bytes,
     now: datetime,
+    model: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, Optional[Dict[str, Any]], Optional[Event]]:
     """("existing", pair, None) | ("refused", None, None) | ("new", None, event).
 
     The existing check comes first, so a retry of a reservation whose push
     landed gets it back even once the target is reached: the folded pair, with
     its position, slot order and deadlines unchanged and its child
-    dispositions current.
+    dispositions current. A retry that names another model is a StoreError:
+    one pair has one model.
     """
     make_pair_key(**pk)
+    if model is not None:
+        model = check_model(model)
     if type(target) is not int or target < 0:
         raise StoreError("target must be a non-negative integer")
     if type(deadline_seconds) is not int or deadline_seconds <= 0:
@@ -477,6 +501,10 @@ def decide_reserve(
         raise StoreError("the HMAC key is empty")
     existing = get_pair(events, pk)
     if existing is not None:
+        if existing["model"] != model:
+            raise StoreError(
+                f"the pair is reserved for model {existing['model']}, not {model}"
+            )
         return "existing", existing, None
     position = reserve_count(events) + 1
     if position > target:
@@ -495,6 +523,8 @@ def decide_reserve(
             for c in CHILDREN
         },
     }
+    if model is not None:
+        event["model"] = model
     return "new", None, event
 
 
@@ -894,6 +924,7 @@ class GitStore:
         capture_digest: str,
         deadline_seconds: int,
         key: bytes,
+        model: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """The outcome and its result, by outcome:
 
@@ -912,7 +943,14 @@ class GitStore:
             events: List[Event],
         ) -> Tuple[str, Dict[str, Any], Optional[Event]]:
             kind, pair, event = decide_reserve(
-                events, pk, target, capture_digest, deadline_seconds, key, self.now()
+                events,
+                pk,
+                target,
+                capture_digest,
+                deadline_seconds,
+                key,
+                self.now(),
+                model,
             )
             if kind == "existing":
                 return "existing", {"pair": pair}, None
