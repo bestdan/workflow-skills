@@ -412,10 +412,10 @@ def applied_effort(model_id: str, catalog: Any, passed: Optional[str]) -> str:
     (the one its CODEX_HOME holds) gives `model_id`. ValueError when neither
     names one.
 
-    With no `model_reasoning_effort` set, codex sends that default. #2129
-    measured it on codex-cli 0.179.0 (skills/co-review/reviewers/codex.md,
-    "The effort rule"); a trial child leaves nothing that shows it, since
-    `--ephemeral` writes no rollout and `--json` names no effort."""
+    With no `model_reasoning_effort` set, codex sends that default (measured
+    on codex-cli 0.179.0: skills/co-review/reviewers/codex.md, "The effort
+    rule"). A trial child leaves nothing that shows it, since `--ephemeral`
+    writes no rollout and `--json` names no effort."""
     if passed is not None:
         return passed
     models = catalog.get("models") if isinstance(catalog, dict) else None

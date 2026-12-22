@@ -707,9 +707,10 @@ distort the historical reviewer scores.
   protocol files it ran under (a single-file protocol is its own core, with a
   null `ops_sha256`); and `plugin_version`. Once a child's command is built,
   its updates also have `model_id`, `model_family` and `effort` (arms.py),
-  which siblings must share. `effort` is the one the child runs at: the
-  pair's when the command passes it, else the default codex's catalog gives
-  the model, so it can differ from the reservation's. Written
+  which siblings must share. `effort` is the one the child runs at. For agy
+  it is the pair's, which the model ID names. For codex it is the pair's when
+  the command passes it, else the default codex's catalog gives the model, so
+  a codex child's can differ from the reservation's. Written
   by queue_child_update(), which never touches the network. Dot-prefixed files
   are half-written temps and are ignored. `flush` sends them in order and
   deletes each once stored (a repeat is a no-op in the store, so a flush that
