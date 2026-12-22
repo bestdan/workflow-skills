@@ -109,7 +109,7 @@ Changing the allowed set is a protocol change.
 ### Every model pin is a family bound
 
 The same principle covers every model the trial names, not only the
-reviewers: **the frozen core bounds each role to a model family, the
+reviewers: **the frozen core bounds each role by a family bound, the
 operations layer names the exact model in use, and every pair records the
 exact model that ran.** A new model release in an allowed family (Opus 5.6,
 say) is then adopted by a logged operations edit, with no new freeze and no
@@ -129,8 +129,9 @@ A family bound is a pattern over model IDs (`^claude-opus-`, `^gpt-[0-9.]+-astra
 whether a model is in it never depends on a list someone has to keep current.
 A family bound can cover several model families as `model_family` records
 them (below): the Gemini bound covers `gemini-4-hydrogen` and
-`gemini-4-neon`. Elsewhere in this design, "family bound" means the coarse
-pattern and "model family" means `model_family`.
+`gemini-4-neon`. Elsewhere in this design, "model family" always means
+`model_family`, and a bare "family" (the Astra family, the reconciler's
+family) means a family bound.
 
 #### Reconciler
 
@@ -220,11 +221,15 @@ Written before the freeze, so the split is not chosen after seeing results:
   undefined draw makes the whole interval undefined
   (`analysis.py` `percentile_interval()`), which a sparse fallback stratum
   would trigger. A non-empty stratum can still have zero grades in one arm.
-  If the residual stratum has fewer than 15 pairs, or zero grades in an arm
-  of the point estimate, it is left out of the primary and its raw counts are
-  reported beside it. A bootstrap draw in which any stratum has zero grades
+  Any stratum, model or residual, with zero grades in an arm of the point
+  estimate is left out of the primary and its raw counts are reported beside
+  it; the residual is also left out when it has fewer than 15 pairs. If no
+  stratum remains, the primary is reported as unavailable. A bootstrap draw in which any stratum has zero grades
   in an arm drops that stratum's term and renormalises the pair weights, and
-  the report gives the number of such draws. The residual stratum pools its
+  the report gives the number of such draws. A draw in which no stratum has
+  grades in both arms is undefined; the report counts undefined draws, and
+  when there are any, the interval is reported as unavailable, as
+  `percentile_interval()` does today. The residual stratum pools its
   models, so its own contrast carries the model-mix bias the stratification
   removes elsewhere. That bias is bounded by the residual's share of pairs,
   which the fallback-share note below flags when it is material.
@@ -404,13 +409,14 @@ model to invoke the patch handler. One model ignoring a leaked instruction is
 weak evidence about another.
 
 - Structural checks (sandbox flags, canary readability, export bytes) run once
-  per CLI version and are shared across families.
-- Model-dependent probes run per family. Effort is not part of the key, so an
+  per CLI version and are shared across model families.
+- Model-dependent probes run per model family. Effort is not part of the key, so an
   effort fallback never re-closes the gate.
-- The verifier runs the preferred family and the first fallback family on
-  detection, so a fallback is usually verified before it is needed. A pair
-  whose resolved family is unverified is skipped as `verification_pending`,
-  and that skip enqueues verification for the family, under the same
+- The verifier runs the preferred model family and the first fallback model
+  family on detection, so a fallback is usually verified before it is needed.
+  A pair whose resolved model family is unverified is skipped as
+  `verification_pending`, and that skip enqueues verification for that model
+  family, under the same
   completed-failure backoff.
 - For codex, each resolved model ID is also checked against the stripped model
   catalog at launch, which costs no model calls.
