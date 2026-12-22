@@ -19,8 +19,9 @@ that only 3 of 8 v1 gradings were usable. It works through that record's
   hand, and `Grading.prepare` compares it byte for byte. Fix:
   [#2111](https://github.com/bestdan/workflow-skills/issues/2111).
 - **Invalid runs (12 v1 rows) have two causes.** 9 rows failed the citation
-  rule for `static` evidence. All 9 ran under the reconciler text from before
-  #2050, which fixed that prose and which v2 pins. The other 3 rows are
+  rule for `static` evidence. 8 of the 9 certainly ran under the reconciler
+  text from before #2050, which fixed that prose and which v2 pins, and the
+  ninth probably did. The other 3 rows are
   `Expecting value: line 1 column 1 (char 0)`: the grader exited cleanly but
   its `result` was not a bare JSON array. #2050 did not touch this, and one
   of the 3 ran after it. Fix:
@@ -76,12 +77,14 @@ cancellation or export failure: those make a run `missing`, not `invalid`.
 8 runs ended `invalid` on their first attempt. The 2026-12-15 `recover`
 attempt re-ran 5 of them. 4 failed again, as the table shows. The fifth,
 `aa087306` swap codex, graded on recovery: it has no `invalid` recovery row,
-but 8 `graded` rows with `recovered: true`. That leaves the 7 invalid runs the
-earlier record counted, taking each run's state from its latest row. The
+and all 8 rows with `recovered: true` and `status: graded` in the rows file
+are this run's, graded at 2026-12-15 04:09 UTC. That leaves the 7 invalid runs
+the earlier record counted, taking each run's state from its latest row. The
 earlier record says all 4 recoveries failed: those are the 4 that failed, and
-it leaves out the fifth, which graded. Each run that failed twice gave the
-same reason both times, except `c6f5fe21` swap codex. It first failed to
-parse, and on recovery it failed the citation rule.
+it leaves out the fifth, which graded. Each run that failed twice failed the
+same rule both times, though at a different verdict index, except `c6f5fe21`
+swap codex. It first failed to parse, and on recovery it failed the citation
+rule.
 
 ### Cause 1: a static verdict with no `path:line` in its rationale (9 rows)
 
@@ -184,9 +187,12 @@ ends in a newline and codex's does not, which is why only codex labels miss:
 the agent's copy tends to end the text with a newline, and sometimes leaves the
 sentinel out.
 
-So for these gradings, the base packet the graders saw differs from the live
-packet only by a sentinel line or a newline. Dropping them whole costs half
-the v1 gradings and protects nothing.
+The packets the graders saw differ even less. `render_packet` strips leading
+and trailing newlines from each source's findings, so for `c6f5fe21` and
+`aa087306` the rendered base and live packets are byte-identical. For
+`9d563885` and `b562613d` they differ by the one `REVIEW_COMPLETE:` sentinel
+line. Dropping these gradings whole costs half the v1 gradings and protects
+nothing.
 
 **Fix: [#2111](https://github.com/bestdan/workflow-skills/issues/2111).**
 Either `submit` takes an enrolled source's live text from its `diff.out`, so
