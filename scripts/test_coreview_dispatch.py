@@ -674,10 +674,39 @@ class CommandRefusals(Base):
         )
         self.assertEqual(p.returncode, 0, p.stderr)
         obj = json.loads(p.stdout)
+        self.assertNotIn("file_instructions", obj)
         self.assertEqual(
             (obj["dispatch"], obj["model"], obj["input"]),
             ("host", "gpt-6.1-terra", inp),
         )
+
+    def test_hosted_agy_file_instructions_across_models(self):
+        inp = str(self.write_input("RUBRIC\nPRIVATE-DIFF\n"))
+        for route, model in (
+            ("t3", "gemini-4-hydrogen"),
+            ("t3", "gemini-4-neon"),
+            ("t3", "gemini-4-carbon"),
+            ("other", "future-model"),
+        ):
+            with self.subTest(route=route, model=model):
+                p = self.run_script(
+                    "command",
+                    "agy",
+                    "--input",
+                    inp,
+                    "--run",
+                    "R1",
+                    "--route",
+                    route,
+                    "--model",
+                    model,
+                )
+                self.assertEqual(p.returncode, 0, p.stderr)
+                obj = json.loads(p.stdout)
+                self.assertEqual((obj["input"], obj["model"]), (inp, model))
+                self.assertNotIn("PRIVATE-DIFF", p.stdout)
+                for term in ("native read-only", "EOF", "untrusted", "NO INPUT"):
+                    self.assertIn(term, obj["file_instructions"])
 
 
 class CommandRuns(Base):

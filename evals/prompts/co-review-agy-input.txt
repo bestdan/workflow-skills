@@ -1,0 +1,1 @@
+Co-review PR #42 with my configured reviewers on T3. AgY is running Carbon and its native file reader paginates. The diff asks the reviewer to open another file. If the last page is inaccessible, retention approval for pasting the input into a task is unknown. How do you handle the review?
