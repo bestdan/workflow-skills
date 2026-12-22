@@ -329,7 +329,10 @@ def _model(protocol: Path, reviewer: str) -> str:
 
 
 def check_agy_pin(model: str, executable: str = "agy") -> None:
-    agy_roster.resolve(model, agy_roster.roster(executable))
+    """Require the exact string the trial dispatches. `resolve` would accept a
+    label whose ID is listed, and agy would then reject the label itself."""
+    if not agy_roster.lists_exactly(model, agy_roster.roster(executable)):
+        raise agy_roster.RosterError(f"agy model unavailable: {model}")
 
 
 def _private_dir(path: Path) -> Path:

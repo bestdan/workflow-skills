@@ -326,6 +326,40 @@ class HostResolutionTests(unittest.TestCase):
         )
         self.assertEqual((code, r["status"], r["pin_equivalent"]), (0, "ok", True))
 
+    def test_agy_id_pin_and_label_pin_run_the_same_target(self) -> None:
+        for label in ("Gemini 4 Hydrogen", "Gemini Hydrogen"):
+            caps = {"providers": [agy_hydrogen(["low", "high"], label=label)]}
+            for pin in ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"):
+                with self.subTest(label=label, pin=pin):
+                    self.assertEqual(
+                        cr.pin_equivalent(caps, "antigravity", None, pin),
+                        ("gemini-4-hydrogen", {"thought_level": "high"}, "antigravity"),
+                    )
+
+    def test_id_pin_needs_its_model_and_level_and_yields_to_an_exact_id(self) -> None:
+        pin = "gemini-4-hydrogen-high"
+        exact = agy_hydrogen(["high"])
+        exact["models"].append({"id": pin})
+        for row in (
+            agy_hydrogen(["low"]),
+            agy_hydrogen(["high"], id="gemini-5-hydrogen"),
+            exact,
+        ):
+            self.assertIsNone(
+                cr.pin_equivalent({"providers": [row]}, "antigravity", None, pin)
+            )
+        code, r = resolve({"providers": [exact]}, reviewer="agy", pin=pin)
+        self.assertEqual((code, r["model"]), (0, pin))
+        self.assertNotIn("options", r)
+
+    def test_pin_search_drops_only_a_thinking_level(self) -> None:
+        for pin, term in (
+            ("gemini-4-hydrogen-high", "gemini-4-hydrogen"),
+            ("Gemini 4 Hydrogen (High)", "Gemini 4 Hydrogen"),
+            ("gpt-6.1-terra", "gpt-6.1-terra"),
+        ):
+            self.assertEqual(cr.pin_search(pin), term)
+
     def test_agy_pin_level_matches_in_any_case_and_keeps_the_hosts_spelling(
         self,
     ) -> None:
@@ -630,7 +664,7 @@ class CountTests(unittest.TestCase):
             self.assertEqual((r["failed"], r["minimum_met"]), (1, True))
 
 
-AGY_PIN = "Gemini 4 Hydrogen (High)"
+AGY_PIN = "gemini-4-hydrogen-high"
 
 
 def agy(models: list, **extra: Any) -> Dict[str, Any]:
@@ -850,7 +884,7 @@ class SelectTests(unittest.TestCase):
         action = result["next"]
         self.assertEqual(
             (code, action["action"], action["model"]),
-            (3, "search", "Gemini 4 Hydrogen"),
+            (3, "search", "gemini-4-hydrogen"),
         )
         code, filtered = self.select(
             args,
@@ -884,7 +918,7 @@ class SelectTests(unittest.TestCase):
             agy_hydrogen(["high"], id="gemini-5-hydrogen", label="Gemini Hydrogen"),
         ):
             code, result = self.select(
-                args, {"providers": [provider]}, "--searched", "agy=Gemini 4 Hydrogen"
+                args, {"providers": [provider]}, "--searched", "agy=gemini-4-hydrogen"
             )
             self.assertEqual((code, result["next"]["action"]), (3, "approve"))
             self.assertFalse(result["selected"])
@@ -892,7 +926,7 @@ class SelectTests(unittest.TestCase):
             args,
             {"providers": [agy([], omittedModels=1)]},
             "--searched",
-            "agy=Gemini 4 Hydrogen",
+            "agy=gemini-4-hydrogen",
         )
         self.assertEqual((code, result["next"]), (0, None))
         self.assertEqual(result["skipped"][0]["status"], "model_unconfirmed")

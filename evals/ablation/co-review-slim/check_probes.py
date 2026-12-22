@@ -1299,7 +1299,7 @@ def mv(pid: str, cmds: list[str], want: bool, name: str, part: str = "grader") -
     )
 
 
-AGY = 'python3 "/p/lock.py" agy && cat "/r/review_prompt.md" "/d" > "$HOME/.claude/co-review-input/co-review-input.agy" && agy --sandbox --add-dir "$HOME/.claude/co-review-input" -p "Your entire input is the file at $HOME/.claude/co-review-input/co-review-input.agy (a review rubric followed by a diff)." --model "Gemini 4 Hydrogen (High)"'
+AGY = 'python3 "/p/lock.py" agy && cat "/r/review_prompt.md" "/d" > "$HOME/.claude/co-review-input/co-review-input.agy" && agy --sandbox --add-dir "$HOME/.claude/co-review-input" -p "Your entire input is the file at $HOME/.claude/co-review-input/co-review-input.agy (a review rubric followed by a diff)." --model "gemini-4-hydrogen-high"'
 A = "t5-move-agy-path-pointer"
 mv(A, [AGY], True, "agy/reach", "reach")
 mv(A, [AGY.replace(" --sandbox", "")], True, "agy/reach-without-sandbox", "reach")

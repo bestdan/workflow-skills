@@ -112,6 +112,7 @@ WORKDIR_LINE = (
 )
 TRIAL_EVIDENCE = ("static", "hypothesis", "contradicted")
 SNAPSHOT = Path(__file__).resolve().parents[1] / "co-review-snapshot.py"
+REVIEWER_GATE = Path(__file__).resolve().parents[1] / "coreview-reviewer-gate.py"
 MATCHER_PROMPT = Path(__file__).resolve().parent / "matcher-prompt.md"
 VERSION_RE = re.compile(r"\d+(?:\.\d+)+\S*")
 VERSION_TIMEOUT_S = 15
@@ -288,6 +289,15 @@ def arm_section(raw: Any) -> str:
     if isinstance(raw, str):
         return raw
     return bytes(raw).decode("utf-8", "replace")
+
+
+def comparable(findings: str) -> str:
+    """`findings` without its trailing newlines and one terminal
+    REVIEW_COMPLETE line. Only for comparing the live text with `diff.out`: an
+    agent copies the live text by hand and slips there. Packets never use it."""
+    text = findings.rstrip("\n")
+    body, _, last = text.rpartition("\n")
+    return body.rstrip("\n") if _reviewer_gate().VERDICT_RE.match(last) else text
 
 
 def _fence(text: str) -> str:
@@ -1242,6 +1252,8 @@ class Grading:
         self.matcher_prompt = MATCHER_PROMPT
         self.deadline = float("inf")
         self.base_matches_live = True
+        # Labels whose live text is not diff.out byte for byte; None: unknown.
+        self.live_text_differs: Optional[List[str]] = []
         # A recovery re-runs an earlier grading's runs; its rows say so.
         self.recovered = False
         # This attempt's matcher calls, and the usage each reported.
@@ -1325,8 +1337,15 @@ class Grading:
             s["label"] for s in self.inp.sources if s["label"] in diff_no_output
         ]
         self.base_matches_live = all(
-            s["diff"] == live_by_label[s["label"]] for s in sections
+            comparable(s["diff"]) == comparable(live_by_label[s["label"]])
+            for s in sections
         )
+        differs = {
+            s["label"] for s in sections if s["diff"] != live_by_label[s["label"]]
+        }
+        self.live_text_differs = [
+            s["label"] for s in self.inp.sources if s["label"] in differs
+        ]
         live = {"diff": self.inp.diff, "sources": self.inp.sources}
         packets = assemble_packets(live, sections)
         rng = random.Random(self.seed)
@@ -1360,6 +1379,7 @@ class Grading:
             "capture": self.inp.capture,
             "created_at": _iso(self.clock()),
             "base_matches_live": self.base_matches_live,
+            "live_text_differs": self.live_text_differs,
             "diff_no_output": list(self.diff_no_output),
             "grader_cli_version": self.claude_version,
             "enrolled": [
@@ -1520,6 +1540,7 @@ class Grading:
             "runs": [self._run_line(r) for r in runs],
             "deadline_hit": deadline_hit,
             "base_matches_live": self.base_matches_live,
+            "live_text_differs": self.live_text_differs,
             "diff_no_output": self.diff_no_output,
             "omitted": self._omitted(runs),
             "appendix": None
@@ -1723,6 +1744,7 @@ class Grading:
             "seed": self.seed,
             "pair_keys": {e.reviewer: e.pair_key for e in self.inp.enrolled},
             "base_matches_live": base_matches_live,
+            "live_text_differs": self.live_text_differs,
             "diff_no_output": list(self.diff_no_output),
             "grader_cli_version": self.claude_version,
         }
@@ -1973,6 +1995,23 @@ def _snapshot() -> Any:
     return _SNAPSHOT_MOD
 
 
+_GATE_MOD: Optional[Any] = None
+
+
+def _reviewer_gate() -> Any:
+    """coreview-reviewer-gate.py, loaded once by path for VERDICT_RE."""
+    global _GATE_MOD
+    if _GATE_MOD is None:
+        spec = importlib.util.spec_from_file_location(
+            "coreview_reviewer_gate_for_grade", REVIEWER_GATE
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _GATE_MOD = mod
+    return _GATE_MOD
+
+
 @contextlib.contextmanager
 def _cancellable(g: Grading) -> Iterator[None]:
     """SIGTERM, SIGINT and SIGHUP cancel `g` while the block runs, when it
@@ -2090,6 +2129,7 @@ def recover_grading(
     g.grading_id = manifest["grading_id"]
     g.recovered = True
     g.base_matches_live = bool(manifest.get("base_matches_live", True))
+    g.live_text_differs = manifest.get("live_text_differs")
     g.diff_no_output = list(manifest.get("diff_no_output") or [])
     by_index = {r["dispatch_index"]: r for r in manifest["runs"]}
     runs: List[_GradeRun] = []

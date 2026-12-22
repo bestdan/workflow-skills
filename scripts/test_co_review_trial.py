@@ -19,6 +19,7 @@ import json
 import os
 import plistlib
 import pwd
+import re
 import shutil
 import subprocess
 import sys
@@ -1207,9 +1208,8 @@ class ReserveCliTests(TrialCase):
         )  # fmt: skip
 
     def test_unavailable_agy_pin_blocks_reservation_and_launch(self):
-        with mock.patch.object(
-            trial.agy_roster, "roster", return_value={trial.agy_roster.HYDROGEN}
-        ):
+        pin = self.proto["models"]["reviewers"]["agy"]
+        with mock.patch.object(trial.agy_roster, "roster", return_value={pin}):
             code, reserved = self.reserve(reviewer="agy")
         self.assertEqual(code, 0, reserved)
         pair_file = self.tmp / "agy-pair.json"
@@ -1240,6 +1240,27 @@ class ReserveCliTests(TrialCase):
             self.assertEqual(code, 2)
             self.assertIn("agy model unavailable", out["error"])
             detach.assert_not_called()
+
+    def test_a_pin_agy_lists_only_by_id_is_refused(self):
+        # agy 1.6.1 renamed the label the protocol pins and kept its ID.
+        # Ordinary dispatch maps the label to the ID; the trial sends the label.
+        renamed = {"gemini-4-hydrogen-high", "Gemini Hydrogen (High)"}
+        self.assertEqual(
+            self.proto["models"]["reviewers"]["agy"], "Gemini 4 Hydrogen (High)"
+        )
+        with mock.patch.object(trial.agy_roster, "roster", return_value=renamed):
+            with self.assertRaisesRegex(
+                trial.TrialError,
+                re.escape("agy model unavailable: Gemini 4 Hydrogen (High)"),
+            ):
+                trial.require_trial_pin("agy", self.proto)
+            with mock.patch.object(trial.store.GitStore, "reserve") as reserve:
+                code, out = self.reserve(reviewer="agy")
+            with mock.patch.object(trial, "gate_missing", return_value=[]):
+                gate_code, gate = self.run_main("gate", "agy")
+        self.assertEqual(code, 2, out)
+        reserve.assert_not_called()
+        self.assertEqual((gate_code, gate["gate"]), (1, "closed"))
 
     def test_a_filesystem_failure_is_an_error_not_refused(self):
         # Exit 1 means `refused`, so an OSError must not escape as a traceback.

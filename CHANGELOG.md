@@ -4,6 +4,18 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.309.2] - 2026-12-22
+
+### Fixes
+
+- stop copy slips from voiding trial gradings [#2111] (#2143) (af76c997)
+
+## [2.309.1] - 2026-12-22
+
+### Fixes
+
+- resolve agy's model by ID so it runs on agy 1.6.1 [#2113] (#2142) (058f8760)
+
 ## [2.309.0] - 2026-12-22
 
 ### Features

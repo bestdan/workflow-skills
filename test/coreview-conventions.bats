@@ -98,7 +98,7 @@ assert_assembled() {
 # substituted. CONV is the <CONVENTIONS> argument string (possibly empty).
 agy_line() {
   local in="$INPUT_DIR/co-review-input.agy"
-  printf '%s' "cat \"$SKILL/review_prompt.md\"$CONV > \"$in\" && git diff HEAD >> \"$in\" && agy --sandbox --add-dir \"$INPUT_DIR\" -p \"Your entire input is the file at $in (a review rubric followed by a diff). Read that file and review ONLY it. Do NOT explore any other file, run commands, or retrieve any prior conversation or memory. If that file is missing or empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\" --model \"Gemini 4 Hydrogen (High)\""
+  printf '%s' "cat \"$SKILL/review_prompt.md\"$CONV > \"$in\" && git diff HEAD >> \"$in\" && agy --sandbox --add-dir \"$INPUT_DIR\" -p \"Your entire input is the file at $in (a review rubric followed by a diff). Read that file and review ONLY it. Do NOT explore any other file, run commands, or retrieve any prior conversation or memory. If that file is missing or empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.\" --model \"gemini-4-hydrogen-high\""
 }
 grok_line() {
   local in="$NEUTRAL/in.grok"

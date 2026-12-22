@@ -442,6 +442,7 @@ class Grading(GradeCase):
         )
         self.assertFalse(result["deadline_hit"])
         self.assertTrue(result["base_matches_live"])
+        self.assertEqual(result["live_text_differs"], [])
         self.assertEqual(result["omitted"], {"base": 1, "swap:codex": 1, "swap:agy": 1})
         self.assertEqual(len(result["order"]), 3)
         self.assertIsInstance(result["seed"], int)
@@ -541,6 +542,59 @@ class Grading(GradeCase):
         self.assertEqual(code, 0)
         self.assertFalse(result["base_matches_live"])
         self.assertEqual({r["base_matches_live"] for r in self.rows()}, {False})
+        self.assertEqual(result["live_text_differs"], ["Reviewer B"])
+
+    def test_a_live_copy_that_slips_only_at_its_end_still_matches(self):
+        """The endings of the four repo-access-v1 gradings #2111 names."""
+        done = "REVIEW_COMPLETE: FINDINGS"
+        body = "1. src/a.py:1 prints b"
+        cases = {
+            "newline added (c6f5fe21, aa087306)": (
+                f"{body}\n\n{done}",
+                f"{body}\n\n{done}\n",
+            ),
+            "sentinel dropped (9d563885)": (f"{body}\n\n{done}", f"{body}\n\n"),
+            "sentinel dropped (b562613d)": (f"{body}\n{done}", f"{body}\n"),
+        }
+        for name, (diff_out, live) in cases.items():
+            with self.subTest(name):
+                self.assertNotEqual(diff_out, live)
+                self.assertEqual(grade.comparable(diff_out), grade.comparable(live))
+
+        diff_out, live = cases["sentinel dropped (9d563885)"]
+        self.write_input(codex=(diff_out, "1. src/a.py:1 b\n"), codex_live=live)
+        result, code = self.run_grading()
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["base_matches_live"])
+        # The slip stays on record, on every row and in the manifest.
+        self.assertEqual(result["live_text_differs"], ["Reviewer B"])
+        rows = self.rows()
+        self.assertEqual({r["base_matches_live"] for r in rows}, {True})
+        for r in rows:
+            self.assertEqual(r["live_text_differs"], ["Reviewer B"])
+        [path] = (self.home / ".claude" / "co-review-trial" / "gradings").glob(
+            "*/manifest.json"
+        )
+        self.assertEqual(
+            json.loads(path.read_text())["live_text_differs"], ["Reviewer B"]
+        )
+        # The graders still get diff.out as written, sentinel included.
+        self.assertTrue(any(diff_out in s["packet"] for s in self.seen()))
+
+    def test_a_change_beyond_the_ending_does_not_match(self):
+        done = "REVIEW_COMPLETE: FINDINGS"
+        whole = f"a.py:1 one\na.py:2 two\n{done}"
+        for name, live in {
+            "changed finding": f"a.py:1 one\na.py:2 2\n{done}",
+            "missing last finding": f"a.py:1 one\n{done}",
+            "missing last finding and sentinel": "a.py:1 one\n",
+            "trailing space": f"a.py:1 one\na.py:2 two \n{done}",
+            "leading newline": f"\n{whole}",
+            "a second sentinel": f"{whole}\n{done}",
+            "a last finding quoting the sentinel": f"{whole} is wrong",
+        }.items():
+            with self.subTest(name):
+                self.assertNotEqual(grade.comparable(whole), grade.comparable(live))
 
     def test_a_repo_child_with_no_output_gets_a_no_input_row(self):
         self.write_input(agy=("- a.py looks fine\n", None))
