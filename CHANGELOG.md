@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.308.8] - 2026-12-22
+
+### Fixes
+
+- record the grader model that ran on each trial row [#2098] (#2124) (d8ebb4ad)
+
 ## [2.308.7] - 2026-12-22
 
 ### Fixes
