@@ -923,7 +923,10 @@ class LaunchCli(LaunchCase):
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             def build(ctx):
-                return mod.launcher.ChildSpec(argv=[sys.executable, {str(self.fake)!r}, "fast"])
+                return mod.launcher.ChildSpec(
+                    argv=[sys.executable, {str(self.fake)!r}, "fast"],
+                    store_data=ctx.pair["model"],
+                )
             mod.ARM_BUILDERS["codex"] = {{"diff": build, "repo": build}}
             mod.verified_version = lambda reviewer, proto: {CLI_VERSION!r}
             sys.exit(mod.main(sys.argv[1:]))
@@ -991,6 +994,19 @@ class LaunchCli(LaunchCase):
         )
         # Every update carries the verified version the pair ran on.
         self.assertEqual({q["data"]["cli_version"] for q in queued}, {CLI_VERSION})
+        # And the model and effort its builder set, which audit then accepts.
+        pair = make_pair()
+        for q in queued:
+            self.assertEqual(
+                {k: q["data"][k] for k in trial.accounting.MODEL_FIELDS}, pair["model"]
+            )
+            if q["disposition"] == "ran":
+                self.assertIn("started_at", q["data"])
+                pair["children"][q["child"]]["data"] = q["data"]
+        self.assertEqual(
+            trial.accounting.model_checks({"codex": [pair]}),
+            {"model_mismatch": [], "model_unrecorded": []},
+        )
         # And the protocol and plugin it ran under. A single-file protocol has
         # no operations file: the key is there, and null.
         plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())

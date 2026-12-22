@@ -283,15 +283,15 @@
     "scripts/co-review-snapshot-reader.py": "75c0fe082e1373dae3d0b75c25afb2a62692780daf299f89396928fddd3ad37e",
     "scripts/co-review-snapshot.py": "305f1d78cbf41adef74443e74619e4ee36f3365d22382dccc6b61975de13ef57",
     "scripts/co-review-stats.py": "b1962927d73abb0672a806c2903f6c13be330ff1df83eee3ad205d871b967880",
-    "scripts/co-review-trial.py": "911f143b04fa83a4c5bb73ed08e6575f906c836f95ec9accfede6abfd0ce77b0",
-    "scripts/co-review-trial/accounting.py": "f307a623c9b6ae0bf090ef9fcc2758fb986b789fd1fabd0e072f55ce1c61203b",
+    "scripts/co-review-trial.py": "77a794526293a87a1ff679d31b410e7ab39a7661aa057d4f7d50c327c8d2790d",
+    "scripts/co-review-trial/accounting.py": "c0bcbef40a001d08eac5e7b60271d5dc0f92baa0f3ec1c4d3eaede90d972c8a2",
     "scripts/co-review-trial/analysis.py": "ec99bcec776344d945ac2e9e02a8a7a1ac07a12db70a8df634068a7988ab76e4",
-    "scripts/co-review-trial/arms.py": "1c262ec80a12f7291605d4bbd8de252d039303951798b5067193bf4220917072",
+    "scripts/co-review-trial/arms.py": "84816c7cadcaf163a7fba21cdf1785f6f0fb36a16ba231ab7b387ed4dc838f36",
     "scripts/co-review-trial/costs.py": "8a608956b2a13f9bd2a10119b904921daf47e65602dfa49938458a1302ca87ab",
     "scripts/co-review-trial/descriptive.py": "8c315a13bc411462c1cc5d60109208e76c8f71c08829c148a11c56275768e4fd",
     "scripts/co-review-trial/driver.py": "8d13493f0dbd233079e55d38fbdb7ff7f15d07be81a4286f654d05b03999647f",
     "scripts/co-review-trial/grade.py": "2352bf870e2ad387231623f90c45f23bd122a62d495da7b360ba816c6a04d32f",
-    "scripts/co-review-trial/launcher.py": "25aa5db2b6b29c39b3c2349f0ad71f517f4c9b164b8b370898750e2655f7eef0",
+    "scripts/co-review-trial/launcher.py": "f79a6d466f40450b0aa87f8630a2d2774dff28b79eb856bc9fe413587aa8eb12",
     "scripts/co-review-trial/matcher-prompt.md": "0706bcc40bb36edde1cd4769ec499a4c0980b48f78cbcee4bd8b0d4346e86e93",
     "scripts/co-review-trial/records.py": "e986f936fecbfd32eeaa19774227ba4c9282b2598ef96e278c883f2026dd53ec",
     "scripts/co-review-trial/sensitivity.py": "3370f98ddfaa56f5c252b465409afda4bc4e8860034af5d2d88ca86356e56035",
@@ -310,6 +310,6 @@
     "skills/co-review/review_prompt.md": "196f8fdf5b176c0b21f146c062792ed2f17615933a63a7e578d84c731b1f2032",
     "skills/co-review/reviewers/agy.md": "32c104677a449be280be7baa957b5cfa252d1332598121e5242c814d759467ef",
     "skills/co-review/reviewers/codex.md": "5a0e49f62b7c95371f56f3820bb0fdd659992887c0140708d533c8286d501b7f",
-    "scripts/co-review-trial-verify.py": "b03b1bb76727ec93a6a5c2588990aeb9c2479f54a384c189b208e060d7aa7b47"
+    "scripts/co-review-trial-verify.py": "95d96251a9c7a2fd0fdde82d9f74626a7213e8df0146e07a7e2890359f57e70f"
   }
 }

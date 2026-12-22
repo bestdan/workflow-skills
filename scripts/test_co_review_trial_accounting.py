@@ -296,6 +296,7 @@ class Audit(Case):
         code, out = self.cli("audit")
         self.assertEqual(code, 0, out)
         self.assertTrue(out["clean"])
+        self.assertEqual((out["model_mismatch"], out["model_unrecorded"]), ([], []))
         self.assertEqual(out["non_terminal"], [])
         self.assertEqual(
             sorted((a["pair_key"]["reviewer"], a["child"], a["stage"], a["reason"])
@@ -314,6 +315,76 @@ class Audit(Case):
         code, out = self.cli("audit")
         self.assertEqual(code, 0, out)
         self.assertEqual(out["aborted"], [])
+
+    MODEL = {"model_id": "m-high", "model_family": "m", "effort": "high"}
+
+    def launch(self, reviewer="codex", model=MODEL, **children):
+        """A finished pair as `launch` stores it. `children` are changes to an
+        arm's data; a None value removes the key."""
+        pk = self.pair_key(reviewer)
+        out = self.gs.reserve(pk, 10, "ab" * 32, 900, b"key", model)
+        self.assertEqual(out["outcome"], "reserved", out)
+        for arm in ("diff", "repo"):
+            data = dict(self.MODEL, cli_version="1.0.0", started_at=1.0)
+            data.update(children.get(arm, {}))
+            data = {k: v for k, v in data.items() if v is not None}
+            final = "ran" if "started_at" in data else "failed"
+            out = self.gs.update_child(pk, arm, final, data)
+            self.assertEqual(out["outcome"], "updated", out)
+        return pk
+
+    def model_audit(self):
+        code, out = self.cli("audit")
+        self.assertEqual(out["clean"], code == 0, out)
+        return code, out["model_mismatch"], out["model_unrecorded"]
+
+    def test_siblings_on_one_model_and_effort_are_clean(self):
+        self.launch()
+        self.assertEqual(self.model_audit(), (0, [], []))
+
+    def test_siblings_that_differ_or_lack_a_field_fail_the_audit(self):
+        for key in accounting.MODEL_FIELDS:
+            for value, reason in (
+                ("other", f"{key} differs between the siblings"),
+                (None, f"repo: no {key}"),
+            ):
+                with self.subTest(key=key, value=value):
+                    data = dict(self.MODEL, cli_version="1.0.0", started_at=1.0)
+                    pair = {
+                        "pair_key": "k",
+                        "model": self.MODEL,
+                        "children": {
+                            "diff": {"data": data},
+                            "repo": {"data": dict(data, **{key: value})},
+                        },
+                    }
+                    self.assertEqual(
+                        accounting.model_checks({"codex": [pair]})["model_mismatch"],
+                        [{"pair_key": "k", "reasons": [reason]}],
+                    )
+        pk = self.launch(repo={"effort": "low"})
+        reasons = ["effort differs between the siblings"]
+        self.assertEqual(
+            self.model_audit(), (1, [{"pair_key": pk, "reasons": reasons}], [])
+        )
+
+    def test_a_child_that_never_spawned_needs_no_model(self):
+        # It failed in setup, so it got no ChildSpec and made no model call.
+        never = dict.fromkeys((*accounting.MODEL_FIELDS, "started_at"))
+        self.launch(repo=never)
+        self.assertEqual(self.model_audit(), (0, [], []))
+
+    def test_a_spawned_child_is_checked_without_its_sibling(self):
+        never = dict.fromkeys((*accounting.MODEL_FIELDS, "started_at"))
+        pk = self.launch(repo=never, diff={"model_family": None})
+        self.assertEqual(
+            self.model_audit(),
+            (1, [{"pair_key": pk, "reasons": ["diff: no model_family"]}], []),
+        )
+
+    def test_a_reservation_with_no_model_is_listed_and_stays_clean(self):
+        pk = self.launch(model=None, repo=dict.fromkeys(accounting.MODEL_FIELDS))
+        self.assertEqual(self.model_audit(), (0, [], [{"pair_key": pk}]))
 
     def test_a_hung_child_and_an_ungraded_finding_exit_1(self):
         self.pair("codex", repo="launched")
