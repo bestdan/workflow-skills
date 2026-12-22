@@ -13,8 +13,9 @@ reviewer held up reconciliation?"); the issue is #1851.
   (host, run_id). co-review-record.py stores each awaited input's `ready_at`
   and `ready_disposition` (ran, failed, timed-out) and the run's
   `prereqs_ready_at`, epoch seconds on the coordinator's clock (#1753).
-  co-review-ledger-sync.py does not carry these fields, so a synced copy of
-  another host's row has none: that run is reported as `no readiness fields`.
+  co-review-ledger-sync.py copies all three, so another host's runs replay
+  from the synced ledgers. A row recorded without them, or synced before the
+  sync copied them, is reported as `no readiness fields`.
 - The store pair, as store.py's `list_pairs` folds it. Its children's `data`
   hold the launcher's `ended_at` (epoch seconds, same host).
 
@@ -341,24 +342,13 @@ class RunRows:
     skipped: int
 
 
-# Run-level stamps only a host's own ledger row carries; the sync drops them.
-LOCAL_RUN_FIELDS = ("prereqs_ready_at", "invoked_at", "reconciled_at")
-
-
-def _has_readiness(row: Dict[str, Any]) -> bool:
-    reviewers = row.get("reviewers")
-    return any(k in row for k in LOCAL_RUN_FIELDS) or (
-        isinstance(reviewers, list)
-        and any(isinstance(r, dict) and "ready_at" in r for r in reviewers)
-    )
-
-
 def read_run_rows(paths: List[Path]) -> RunRows:
     """Schema-1 run rows by (host, run_id), from ledger files in the order
-    given. A run in several files keeps its first row that carries readiness
-    or run timing fields, else its first row: a host's own ledger has them,
-    and a synced copy of it does not. An unparseable line is skipped and counted; an
-    unreadable file raises OSError."""
+    given. A run in several files keeps its row with the most run-level fields,
+    the first on a tie: the sync copies a subset of them (not the run timing or
+    the `pr`, say), so the original wins over its synced copy in either order.
+    An unparseable line is skipped and counted; an unreadable file raises
+    OSError."""
     rows: Dict[RunKey, Dict[str, Any]] = {}
     skipped = 0
     for path in paths:
@@ -382,6 +372,6 @@ def read_run_rows(paths: List[Path]) -> RunRows:
                 continue
             key = (host, run_id)
             have = rows.get(key)
-            if have is None or (not _has_readiness(have) and _has_readiness(rec)):
+            if have is None or len(rec) > len(have):
                 rows[key] = rec
     return RunRows(rows, len(paths), skipped)

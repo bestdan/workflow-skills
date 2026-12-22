@@ -34,7 +34,7 @@ sync() {
 # add_run <dir> <host> <run_id>: a run with every field set, and one finding
 # carrying every field plus one nobody listed.
 add_run() {
-  printf '{"type": "run", "schema": 1, "run_id": "%s", "host": "%s", "ts": "2026-10-01T00:00:00Z", "repo": "org/private", "pr": 7, "base_sha": "aaa", "head_sha": "bbb", "mode": {"local": false}, "diff_lines": 10, "co_review_version": "2.94.0", "coordinator_model": "c", "reconciler_model": "m", "reviewers": [{"name": "claude", "disposition": "ran", "model": "m", "duration_s": 5, "command": "secret-cmd --token x", "reason": "r"}, {"name": "devin", "disposition": "ran", "model": null, "duration_s": 9}]}\n' \
+  printf '{"type": "run", "schema": 1, "run_id": "%s", "host": "%s", "ts": "2026-10-01T00:00:00Z", "repo": "org/private", "pr": 7, "base_sha": "aaa", "head_sha": "bbb", "mode": {"local": false}, "diff_lines": 10, "co_review_version": "2.94.0", "coordinator_model": "c", "reconciler_model": "m", "prereqs_ready_at": 90, "reviewers": [{"name": "claude", "disposition": "ran", "model": "m", "duration_s": 5, "ready_at": 100.5, "ready_disposition": "ran", "command": "secret-cmd --token x", "reason": "r"}, {"name": "devin", "disposition": "ran", "model": null, "duration_s": 9, "ready_at": null, "ready_disposition": "timed-out"}]}\n' \
     "$3" "$2" >>"$1/findings.jsonl"
   printf '{"type": "finding", "run_id": "%s", "host": "%s", "sources": ["devin"], "human_corroborated": false, "verdict": "wrong", "issue": "private prose", "rationale": "why", "recommended_fix": "fix", "file": "secret/path.py", "line": 3, "extra": "unlisted"}\n' \
     "$3" "$2" >>"$1/findings.jsonl"
@@ -94,8 +94,8 @@ print(sorted(recs[0]))
 print([sorted(r) for r in recs[0]["reviewers"]])
 print(sorted(recs[1]))
 ' < <(remote_file ha)
-  assert_line --index 0 "['co_review_version', 'coordinator_model', 'diff_lines', 'host', 'mode', 'reconciler_model', 'repo', 'reviewers', 'run_id', 'schema', 'ts', 'type']"
-  assert_line --index 1 "[['disposition', 'duration_s', 'model', 'name'], ['disposition', 'duration_s', 'model', 'name']]"
+  assert_line --index 0 "['co_review_version', 'coordinator_model', 'diff_lines', 'host', 'mode', 'prereqs_ready_at', 'reconciler_model', 'repo', 'reviewers', 'run_id', 'schema', 'ts', 'type']"
+  assert_line --index 1 "[['disposition', 'duration_s', 'model', 'name', 'ready_at', 'ready_disposition'], ['disposition', 'duration_s', 'model', 'name', 'ready_at', 'ready_disposition']]"
   assert_line --index 2 "['host', 'human_corroborated', 'run_id', 'sources', 'type', 'verdict']"
   run remote_file ha
   refute_output --partial "private prose"
@@ -317,6 +317,20 @@ time.sleep(float(sys.argv[3]))' "$1/shared.lock" "$TEST_TMPDIR/held" "$2" >/dev/
   assert_line --index 0 "ledger sync: pushed 1 runs"
   assert_line --index 1 "ledger sync: pulled 2 host files"
   assert_equal "${#lines[@]}" 2
+}
+
+@test "a pulled run row from another host keeps its readiness stamps" {
+  add_run "$B" hb x1
+  sync "$B" hb push
+  sync "$A" ha pull
+  run python3 -c '
+import json, sys
+run = json.loads(sys.stdin.readline())
+print(run["prereqs_ready_at"])
+print([(r["name"], r["ready_at"], r["ready_disposition"]) for r in run["reviewers"]])
+' <"$A/shared/ledgers/hb.jsonl"
+  assert_line --index 0 "90"
+  assert_line --index 1 "[('claude', 100.5, 'ran'), ('devin', None, 'timed-out')]"
 }
 
 @test "--pull resets a dirty clone and rebuilds one whose remote was rewritten" {

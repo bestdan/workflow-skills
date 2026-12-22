@@ -112,9 +112,7 @@ pair:
                and the shift in when reconciliation could start.
                co-review-trial/waits.py's docstring has the definitions. It
                reads the readiness stamps from the ledger run rows (--ledger,
-               default the local ledger then the synced ledgers); the sync
-               does not carry them, so another host's runs need that host's
-               own ledger.
+               default the local ledger then the synced ledgers).
   costs        shown with the estimates, from the store's child timings and
                usage. Elapsed seconds per arm (median and p90, with
                preparation and dispatch apart) over the children that ran
@@ -763,11 +761,6 @@ def render_waits(reviewer: str, summary: Any) -> List[str]:
                 for r in tw.REASONS
                 if summary.not_analysed[r]
             )
-        )
-    if summary.not_analysed[tw.NO_READINESS]:
-        lines.append(
-            "  readiness is stamped only in each host's own ledger; the ledger "
-            "sync does not carry it"
         )
     if not summary.analysed:
         return lines

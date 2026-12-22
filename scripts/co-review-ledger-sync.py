@@ -65,8 +65,11 @@ Key = Tuple[str, str]
 RUN_FIELDS = (
     "type", "schema", "run_id", "host", "ts", "repo", "mode", "diff_lines",
     "co_review_version", "coordinator_model", "reconciler_model",
+    "prereqs_ready_at",
 )  # fmt: skip
-REVIEWER_FIELDS = ("name", "disposition", "model", "duration_s")
+REVIEWER_FIELDS = (
+    "name", "disposition", "model", "duration_s", "ready_at", "ready_disposition",
+)  # fmt: skip
 FINDING_FIELDS = ("type", "run_id", "host", "sources", "human_corroborated", "verdict")
 
 # The trial's allowlists, for trial/<host>.jsonl. A row's `reason` is left out
