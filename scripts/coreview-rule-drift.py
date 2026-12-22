@@ -283,9 +283,11 @@ def load_allow_rules(paths):
             print(f"note: skipped {p}, not readable: {reason}", file=sys.stderr)
             unread.append(str(p))
             continue
+        except UnicodeDecodeError as exc:
+            die(f"{p} is not valid JSON: {exc}")
         try:
             data = json.loads(text)
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        except json.JSONDecodeError as exc:
             die(f"{p} is not valid JSON: {exc}")
         allow = data.get("permissions", {}).get("allow", [])
         if not isinstance(allow, list):

@@ -423,6 +423,20 @@ else
   chmod 600 "$BASE/unreadable.json"
 fi
 
+# A file that reads but is not UTF-8 is invalid, not unreadable: it stays fatal,
+# exit 2 through the same "not valid JSON" path, never a decode traceback.
+printf '\377\376' >"$BASE/not-utf8.json"
+"$SCRIPT" --plugin-root "$PLUGIN" --settings "$BASE/not-utf8.json" --json \
+  >/dev/null 2>"$BASE/not-utf8.err"
+RC=$?
+ERR="$(cat "$BASE/not-utf8.err")"
+if [ "$RC" -eq 2 ] && grep -q "is not valid JSON" <<<"$ERR" \
+  && ! grep -q Traceback <<<"$ERR"; then
+  pass "a non-UTF-8 settings file exits 2 as invalid JSON, no traceback"
+else
+  fail "non-UTF-8 settings did not exit 2 cleanly (rc=$RC): $ERR"
+fi
+
 # --- 9. the documented invocation runs with CLAUDE_PLUGIN_ROOT unset -------
 # Every other case here hands the script a root explicitly, so none of them can
 # see the failure #607 reported: the docs spell the root into the *path* via
