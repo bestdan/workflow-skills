@@ -288,7 +288,7 @@
     "scripts/co-review-trial/analysis.py": "ec99bcec776344d945ac2e9e02a8a7a1ac07a12db70a8df634068a7988ab76e4",
     "scripts/co-review-trial/arms.py": "c3628793318770e04ff68ed5b81b1dcffca5a69411f9b79761c077f7a0e3512c",
     "scripts/co-review-trial/costs.py": "8a608956b2a13f9bd2a10119b904921daf47e65602dfa49938458a1302ca87ab",
-    "scripts/co-review-trial/descriptive.py": "10888ed51654f7356adcc75ae2bb8976cb40bdfcdd2512df38fe28b74e3b72c1",
+    "scripts/co-review-trial/descriptive.py": "1fe4bcbc65a297511ec85490926a39c2775b46dabadc63b6fb245a38b0937fd1",
     "scripts/co-review-trial/driver.py": "1cb5377ae12f368e84c4b18ff81154a5254b85fdaff2719a1218fd4827afa8cc",
     "scripts/co-review-trial/grade.py": "d1d76e5c71cde86ed031fa6ad2555af54a75ebf45104f346c3286c26f4c55c28",
     "scripts/co-review-trial/launcher.py": "25aa5db2b6b29c39b3c2349f0ad71f517f4c9b164b8b370898750e2655f7eef0",

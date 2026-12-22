@@ -1173,6 +1173,23 @@ class DescriptiveReportTests(Case):
             out,
         )
 
+    def test_a_list_valued_host_is_skipped_and_the_report_renders(self):
+        """A row whose host is a list, in R and in the ledger, changes no line
+        of the descriptive section."""
+
+        def section() -> str:
+            code, out, err = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+            self.assertEqual(code, 0, out + err)
+            start = out.index("descriptive (codex)")
+            return out[start : out.index("trial files:", start)]
+
+        self.descriptive_fixture()
+        clean = section()
+        self.fx.local.append(dict(self.fx.local[0], host=["h1"]))
+        for row in [r for r in self.fx.runs if r["host"] == "h1"]:
+            self.fx.runs.append(dict(row, host=["h1"]))
+        self.assertEqual(section(), clean)
+
     def test_descriptive_waits_for_the_target(self):
         self.descriptive_fixture()
         code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 5})

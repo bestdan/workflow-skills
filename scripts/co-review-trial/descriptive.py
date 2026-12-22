@@ -565,6 +565,15 @@ def _jsonl(path: Path) -> Tuple[List[Dict[str, Any]], int]:
     return out, skipped
 
 
+def _run_ref(row: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """(host, run_id) of the live run a row names, None when either is not a
+    non-empty string, so a malformed row is skipped rather than hashed."""
+    host, run_id = row.get("host"), row.get("run_id")
+    if isinstance(host, str) and host and isinstance(run_id, str) and run_id:
+        return (host, run_id)
+    return None
+
+
 def read_local(
     rows_path: Path,
     ledgers: List[Path],
@@ -579,6 +588,7 @@ def read_local(
     folded = _records().fold_grades(rows, trial_version)
     flags: Dict[Grading, bool] = {}
     run_ids: Set[str] = set()
+    keys: Set[Tuple[str, str]] = set()
     for r in rows:
         if r.get("trial_version") != trial_version:
             continue
@@ -590,7 +600,9 @@ def read_local(
                 flags.setdefault((host, gid), True)
         if isinstance(run_id, str) and run_id:
             run_ids.add(run_id)
-    keys = {(r.get("host"), r.get("run_id")) for r in rows}
+        ref = _run_ref(r)
+        if ref is not None:
+            keys.add(ref)
     ledger = read_ledger_findings(ledgers, keys)
     mappings: Dict[str, Dict[str, Optional[str]]] = {}
     reports: Dict[str, Optional[List[Dict[str, Any]]]] = {}
@@ -611,7 +623,7 @@ def read_local(
 
 
 def read_ledger_findings(
-    paths: List[Path], keys: Set[Tuple[Any, Any]]
+    paths: List[Path], keys: Set[Tuple[str, str]]
 ) -> Dict[Tuple[str, str], List[Dict[str, Any]]]:
     """The finding rows of each run in `keys`, from the first file that holds
     the run's run row."""
@@ -620,16 +632,14 @@ def read_ledger_findings(
         rows, _ = _jsonl(path)
         here: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
         for r in rows:
-            key = (r.get("host"), r.get("run_id"))
-            if key not in keys or key in out:
+            key = _run_ref(r)
+            if key is None or key not in keys or key in out:
                 continue
             if r.get("type") == "run":
-                here.setdefault(key, [])  # type: ignore[arg-type]
+                here.setdefault(key, [])
             elif r.get("type") == "finding":
-                here.setdefault(key, []).append(r)  # type: ignore[arg-type]
-        has_run = {
-            (r.get("host"), r.get("run_id")) for r in rows if r.get("type") == "run"
-        }
+                here.setdefault(key, []).append(r)
+        has_run = {_run_ref(r) for r in rows if r.get("type") == "run"}
         for key, found in here.items():
             if key in has_run:
                 out[key] = found
