@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Read or build the co-review evidence record for one pull request head.
 
-The record is what the merge lander demotes on: unresolved findings, open
-verification items, consult-decided calls with their confidence and kind, and
-the next-round recommendation. co-review writes it into its stamp comment with
+The record is what the merge lander demotes on: unresolved blocking findings,
+open verification items, consult-decided calls with their confidence and kind,
+and the next-round recommendation. co-review writes it into its stamp comment with
 `co-review-stamp.py --evidence`; this script reads it back. The format, and the
 listing that finds the stamp, live in co-review-stamp.py, which this script
 loads, so the writer and the reader cannot drift apart.
@@ -84,12 +84,30 @@ def validate_findings(data: object, *, final: bool = False) -> list[dict[str, st
 
 
 def unresolved_findings(findings: list[dict[str, str]]) -> list[dict[str, str]]:
-    # A declined actionable finding still holds the stamp even when it
-    # was dropped from the overview or will never become a PR comment.
+    # Only a `blocking` finding can hold the lander: `non-blocking` and
+    # `if-minor` are optional by definition, so leaving one unfixed is a
+    # follow-up, not a hold. A declined blocking finding still holds
+    # even when it was dropped from the overview or will never become a PR
+    # comment.
     return [
         finding
         for finding in findings
         if finding["verdict"] in ACTIONABLE_VERDICTS
+        and finding["decoration"] == "blocking"
+        and finding["disposition"] != "fixed"
+    ]
+
+
+def optional_findings(findings: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Actionable `non-blocking` or `if-minor` findings left unfixed.
+
+    These never hold the lander; they are follow-up work.
+    """
+    return [
+        finding
+        for finding in findings
+        if finding["verdict"] in ACTIONABLE_VERDICTS
+        and finding["decoration"] != "blocking"
         and finding["disposition"] != "fixed"
     ]
 

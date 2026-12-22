@@ -36,7 +36,8 @@ So once auto-fix pushes, the stamp names the pre-fix head and the gauge reads
 the PR's new head as un-reviewed. That is correct, and it is the signal for
 the next round that step 12 recommends or declines. A later run that reviews
 the new head re-stamps the same comment with that head. The exception is a
-round that passed, or passed with only wording fixes and deferred mediums:
+round that passed, or passed with only wording fixes and optional findings left
+unfixed:
 `co-review-carry.py` re-stamps for the fix commit with a line saying whose
 pass it carries
 ([`status.md`](status.md#carrying-a-pass-to-the-fix-commit)).
@@ -113,9 +114,14 @@ For example, a deferred medium finding looks like this.
 
 - Verdicts are `high`, `medium`, `wrong`, `not-applicable` and `out-of-scope`.
 - Dispositions are `fixed` (actually applied), `deferred`, `posted` and
-  `dropped`. Every high or medium finding outside `fixed` counts as
-  unresolved, including a declined finding marked `dropped`.
+  `dropped`.
 - Decorations are `blocking`, `non-blocking` and `if-minor`.
+- A high or medium `(blocking)` finding outside `fixed` counts as unresolved,
+  including a declined one marked `dropped`, and holds the lander. A
+  `(non-blocking)` or `(if-minor)` finding never counts, whatever its verdict
+  or disposition: it is optional by definition, so one worth doing becomes
+  follow-up work, not a hold
+  ([decision](../../../dev_docs/decisions/2026-12-13-only-blocking-findings-hold-the-lander.md)).
 
 Save consult calls in `<run_id>.consult-calls.json` in the same directory.
 Use `[]` when there are none. Include each medium call settled or left

@@ -389,7 +389,7 @@ esac
         final.write_text(json.dumps(decisions))
         self.ok(*finish)
         evidence = self.dir / f"{RUN}.evidence.json"
-        self.assertEqual(json.loads(evidence.read_text())["unresolved_findings"], 2)
+        self.assertEqual(json.loads(evidence.read_text())["unresolved_findings"], 0)
         stamp_args = [
             "--repo",
             repo,
@@ -563,7 +563,7 @@ class FinishTests(InputsCase):
             "CARRY: eligible (pass with suggestions): wording fixes only", out
         )
         self.assertEqual(
-            json.loads(self.evidence.read_text())["unresolved_findings"], 1
+            json.loads(self.evidence.read_text())["unresolved_findings"], 0
         )
         self.assertEqual(json.loads(self.outputs()["findings"].read_text()), corrected)
         before = self.ledger.read_text()
