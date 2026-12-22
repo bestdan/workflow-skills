@@ -794,13 +794,8 @@ class ShadowHoldTests(Base):
                 "tier-always-human",
             ),
             ("tier human: title is not a Conventional Commit", "tier-other"),
-            ("evidence: 1 verification item(s) open", "evidence-verification"),
-            ("evidence: a stack-reaching call awaits the owner", "evidence-stack"),
-            (
-                "evidence: a consult call at 60% is below the 70% bar",
-                "evidence-consult",
-            ),
-            ("evidence: co-review recommends another round", "evidence-round"),
+            # The wording before v2.325.0, still in older comments.
+            ("evidence: 2 unresolved finding(s)", "evidence-findings"),
             ("no co-review evidence for head abcdef0", "no-evidence"),
             ("evidence unreadable: bad json", "no-evidence"),
             (
@@ -814,6 +809,31 @@ class ShadowHoldTests(Base):
         for reason, want in rows:
             with self.subTest(reason):
                 self.assertEqual(audit.hold_category(reason), want)
+
+    def test_each_evidence_hold_the_lander_writes_has_a_category(self):
+        # The lander writes these lines, so rewording one there fails here
+        # instead of moving its PRs to `other`.
+        record = {
+            "unresolved_findings": 2,
+            "verification_open": 1,
+            "consult_calls": [
+                {"confidence": 100, "kind": "preference"},
+                {"confidence": 0, "kind": "stack"},
+                {"confidence": 60, "kind": "technical"},
+            ],
+            "next_round": "another round",
+        }
+        self.assertEqual(
+            [audit.hold_category(h) for h in land.evidence_holds(record, 85)],
+            [
+                "evidence-findings",
+                "evidence-verification",
+                "evidence-preference",
+                "evidence-stack",
+                "evidence-consult",
+                "evidence-round",
+            ],
+        )
 
     def test_a_policy_re_tier_supplies_the_tier_hold(self):
         self.fake.prs = [pr(30, "2026-11-02T10:00:00Z")]

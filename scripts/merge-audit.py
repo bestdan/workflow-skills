@@ -179,7 +179,12 @@ HOLD_CATEGORIES = (
     ("tier-always-human", ("tier human: ",), ("always_human", "always human")),
     ("tier-no-auto-glob", ("tier human: ",), ("matches no auto glob",)),
     ("tier-other", TIER_HOLDS),
-    ("evidence-findings", ("evidence: ",), ("unresolved finding",)),
+    (
+        "evidence-findings",
+        ("evidence: ",),
+        # Comments posted before v2.325.0 say "unresolved finding(s)".
+        ("unresolved blocking finding", "unresolved finding"),
+    ),
     ("evidence-verification", ("evidence: ",), ("verification item",)),
     ("evidence-preference", ("evidence: a preference call",)),
     ("evidence-stack", ("evidence: a stack-reaching call",)),
