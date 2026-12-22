@@ -560,6 +560,51 @@ def amendment_checks(
     }
 
 
+STAMPS = ("core_sha256", "ops_sha256", "plugin_version")
+
+
+def stamp_checks(
+    proto: Dict[str, Any],
+    log_entries: List[Dict[str, Any]],
+    pairs_by_reviewer: Dict[str, List[Dict[str, Any]]],
+    core_sha256: Optional[str],
+) -> Dict[str, Any]:
+    """The pairs of a split protocol whose launched children do not carry the
+    stamps `launch` writes, or carry ones this protocol never had. Only a
+    child whose data has `cli_version` launched: `launch` alone writes it, so
+    a pair abandoned before launch, or only reserved, is passed over. A child
+    whose sibling has no such data yet is checked on its own."""
+    if "pinned_files_core" not in proto:
+        return {}
+    logged = {entry["ops_sha256"] for entry in log_entries}
+    mismatched: List[Dict[str, Any]] = []
+    for pairs in pairs_by_reviewer.values():
+        for pair in pairs:
+            launched: Dict[str, Dict[str, Any]] = {}
+            for arm in ARMS:
+                state = (pair.get("children") or {}).get(arm) or {}
+                data = state.get("data") or {}
+                if "cli_version" in data:
+                    launched[arm] = data
+            reasons: List[str] = []
+            for arm, data in launched.items():
+                reasons += [f"{arm}: no {key}" for key in STAMPS if not data.get(key)]
+                core, ops = data.get("core_sha256"), data.get("ops_sha256")
+                if core and core != core_sha256:
+                    reasons.append(f"{arm}: core_sha256 is not the core file's")
+                if ops and ops not in logged:
+                    reasons.append(f"{arm}: ops_sha256 is not in the amendment log")
+            for key in STAMPS:
+                values = [data.get(key) for data in launched.values()]
+                if len(values) == 2 and all(values) and values[0] != values[1]:
+                    reasons.append(f"{key} differs between the siblings")
+            if reasons:
+                mismatched.append(
+                    {"pair_key": pair.get("pair_key"), "reasons": reasons}
+                )
+    return {"stamp_mismatch": mismatched}
+
+
 def reconciler_flags(runs: Path) -> Dict[str, Any]:
     """The runs under `runs` whose submit.json records a substituted
     reconciler, with the pair keys `start` reserved for them, and the run

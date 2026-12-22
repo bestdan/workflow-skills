@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Tests for co-review-trial.py's protocol loader: a single file, and a
 <stem>.core.json merged with its <stem>.ops.json (#2130), and for the
-amendment log beside them: `amend`, the gate and `audit` (#2131).
+amendment log beside them: `amend`, the gate and `audit` (#2131). Also the
+stamps `launch` puts on a pair and `audit` checks, and the isolation binding
+hash (#2132).
 
 The split fixture is test_co_review_trial.py's frozen, all-present protocol
 cut in two, in a temp dir. The gate cases reuse that file's TrialCase, so
@@ -598,6 +600,207 @@ class SplitAuditTests(SplitTrialCase):
         self.assertEqual((code, out["amendments"]), (0, None))
         for key in ("unanticipated", "after_safety_look", "amendment_log"):
             self.assertNotIn(key, out)
+
+
+class StampTests(SplitTrialCase):
+    """Pairs that `launch` or abandon_pair() queued, read back by `audit`."""
+
+    def setUp(self):
+        super().setUp()
+        self.amend("freeze")
+
+    def reserved(self):
+        return {
+            "pair_key": {
+                "trial_version": base.VERSION,
+                "host": "h",
+                "run_id": "r1",
+                "reviewer": "codex",
+            },
+            "slot_order": ["diff", "repo"],
+            "children": {
+                arm: {"disposition": "reserved", "deadline": "2026-12-07T00:00:00Z"}
+                for arm in ("diff", "repo")
+            },
+        }
+
+    def stored(self, pair):
+        """`pair` once the store has every queued update."""
+        for path in trial.outbox_files():
+            update = json.loads(path.read_text())
+            self.assertEqual(update["pair_key"], pair["pair_key"])
+            pair["children"][update["child"]].update(
+                disposition=update["disposition"], data=update["data"]
+            )
+        return pair
+
+    def launched(self):
+        """A pair as `launch` leaves it; only the children are faked."""
+        pair = self.reserved()
+        base.write(self.tmp / "pair.json", pair)
+        rubric = (self.plugin / "skills/co-review/review_prompt.md").read_bytes()
+        base.write(self.tmp / "input", rubric + b"diff\n")
+
+        def run_pair(pair, run_dir, builders, queue, *_, store_data, **__):
+            for arm in ("diff", "repo"):
+                queue(pair["pair_key"], arm, "ran", store_data)
+
+        class Exited(Exception):
+            pass
+
+        with (
+            mock.patch.object(trial, "detach", return_value="child"),
+            mock.patch.object(trial.launcher, "run_pair", run_pair),
+            mock.patch.object(trial.os, "_exit", side_effect=Exited),
+            self.assertRaises(Exited),
+        ):
+            self.cli(
+                *("launch", "--capture", "c1", "--run-dir", str(self.tmp / "run")),
+                *("--pair", str(self.tmp / "pair.json")),
+                *("--input", str(self.tmp / "input")),
+            )
+        return self.stored(pair)
+
+    def mismatch(self, pair):
+        """The pair's reasons; `audit` must fail when there are any."""
+        code, out = self.audit([pair])
+        found = out["stamp_mismatch"]
+        self.assertEqual((code, out["clean"]), (1, False) if found else (0, True), out)
+        if not found:
+            return []
+        self.assertEqual([m["pair_key"] for m in found], [pair["pair_key"]])
+        return found[0]["reasons"]
+
+    def test_a_launched_pair_carries_the_stamps_and_audits_clean(self):
+        pair = self.launched()
+        expected = {
+            "core_sha256": hashlib.sha256(self.protocol_path.read_bytes()).hexdigest(),
+            "ops_sha256": hashlib.sha256(self.ops_path.read_bytes()).hexdigest(),
+            "plugin_version": "1.2.3",
+        }
+        for arm in ("diff", "repo"):
+            data = pair["children"][arm]["data"]
+            self.assertEqual({k: data[k] for k in expected}, expected)
+        self.assertEqual(self.mismatch(pair), [])
+
+    def test_a_pair_launched_before_a_logged_amendment_stays_clean(self):
+        pair = self.launched()
+        self.edit_grader()
+        self.amend("x")
+        self.assertEqual(self.mismatch(pair), [])
+
+    def test_a_bad_stamp_is_listed_and_fails_the_audit(self):
+        good = self.launched()
+        no_keys = [
+            f"{arm}: no {key}"
+            for arm in ("diff", "repo")
+            for key in trial.accounting.STAMPS
+        ]
+        cases = (
+            (
+                ("diff", "repo"),
+                {"ops_sha256": "0" * 64},
+                [
+                    f"{a}: ops_sha256 is not in the amendment log"
+                    for a in ("diff", "repo")
+                ],
+            ),
+            (
+                ("diff", "repo"),
+                {"core_sha256": "0" * 64},
+                [f"{a}: core_sha256 is not the core file's" for a in ("diff", "repo")],
+            ),
+            (
+                ("repo",),
+                {"plugin_version": "1.2.4"},
+                ["plugin_version differs between the siblings"],
+            ),
+            (("repo",), {"plugin_version": None}, ["repo: no plugin_version"]),
+            (("diff", "repo"), None, no_keys),
+        )
+        for arms, change, reasons in cases:
+            with self.subTest(reasons):
+                pair = copy.deepcopy(good)
+                for arm in arms:
+                    data = pair["children"][arm]["data"]
+                    if change is None:
+                        for key in trial.accounting.STAMPS:
+                            del data[key]
+                    else:
+                        data.update(change)
+                self.assertEqual(self.mismatch(pair), reasons)
+
+    def test_a_child_whose_sibling_has_no_data_is_checked_alone(self):
+        pair = self.launched()
+        # Terminal, so that only the stamps can make the audit unclean.
+        pair["children"]["repo"]["data"] = {}
+        self.assertEqual(self.mismatch(pair), [])
+        pair["children"]["diff"]["data"]["ops_sha256"] = "0" * 64
+        self.assertEqual(
+            self.mismatch(pair), ["diff: ops_sha256 is not in the amendment log"]
+        )
+
+    def test_a_pair_that_never_launched_is_not_checked(self):
+        pair = self.reserved()
+        # Its children are not terminal, so the audit is unclean without it.
+        _, out = self.audit([pair])
+        self.assertEqual(len(out["non_terminal"]), 2)
+        self.assertEqual(out["stamp_mismatch"], [])
+        with mock.patch.object(trial, "spawn_detached_flush"):
+            trial.abandon_pair(pair["pair_key"], "launch", "refused")
+        self.assertEqual(self.mismatch(self.stored(pair)), [])
+        self.assertEqual(pair["children"]["diff"]["disposition"], "abandoned")
+
+
+class IsolationBindingTests(unittest.TestCase):
+    def setUp(self):
+        self.proto = trial.load_protocol(base.SHIPPED)
+        self.before = self.hash()
+
+    def hash(self, reviewer="codex"):
+        return trial.isolation_binding_sha256(self.proto, reviewer)
+
+    def test_it_changes_with_each_isolation_input(self):
+        shipped = self.proto
+        for keys in (
+            ("cli", "codex", "version_policy"),
+            ("snapshot_policy", "omitted_paths"),
+            ("pinned_files", "scripts/co-review-trial-verify.py"),
+            ("pinned_files", "scripts/co-review-trial/arms.py"),
+        ):
+            with self.subTest(keys):
+                self.proto = copy.deepcopy(shipped)
+                at = self.proto
+                for key in keys[:-1]:
+                    at = at[key]
+                at[keys[-1]] = "changed"
+                self.assertNotEqual(self.hash(), self.before)
+
+    def test_it_changes_with_a_flag_of_the_shared_command(self):
+        dispatch = trial.arms._DISPATCH
+        for reviewer in ("codex", "agy"):
+            name = f"{reviewer}_argv"
+            real, before = getattr(dispatch, name), self.hash(reviewer)
+
+            def flagged(*args, real=real, **kwargs):
+                return real(*args, **kwargs) + [("--new-flag", False)]
+
+            with mock.patch.object(dispatch, name, flagged):
+                self.assertNotEqual(self.hash(reviewer), before)
+
+    def test_it_ignores_the_grader_and_the_reviewer_model(self):
+        self.proto["models"]["grader"] = "another-model"
+        self.proto["models"]["reviewers"]["codex"] = "another-model"
+        pins = trial.arms._DISPATCH.PINS
+        with mock.patch.dict(pins, {"codex": "another-model"}):
+            self.assertEqual(self.hash(), self.before)
+
+    def test_a_missing_input_is_refused(self):
+        del self.proto["pinned_files"]["scripts/co-review-trial/arms.py"]
+        with self.assertRaisesRegex(
+            trial.TrialError, "no scripts/co-review-trial/arms"
+        ):
+            self.hash()
 
 
 if __name__ == "__main__":
