@@ -269,10 +269,10 @@ def verdict(sources: List[str], file: str, line: Optional[int], issue: str,
 
 class ReplayEndToEndTests(unittest.TestCase):
     def test_a_real_grading_replays_from_its_own_files(self):
-        """grade.py matches a codex grading's appendix and writes R, the live
-        report and matcher.jsonl; the readers here then rebuild the matcher's
-        input from those files. If the two sides assemble it differently, the
-        pair is not covered.
+        """grade.py matches a codex grading's appendix against the live report
+        written here, and writes R and matcher.jsonl; descriptive.py's readers
+        then rebuild the matcher's input from those files. If the two sides
+        assemble it differently, the pair is not covered.
 
         Repo highs naming C: "null deref" ./f.py:10, "leak" h.py. Base rows
         naming C: "null deref" f.py:10 high, "race" f.py medium, "overflow"
