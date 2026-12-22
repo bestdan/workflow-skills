@@ -850,8 +850,9 @@ distort the historical reviewer scores.
   T/verification/reverify.lock serializes the claim. `gate`'s line
   {"reviewer", "gate", "missing", "cause", "reverify", "trial_version"} names
   in `reverify` the version a run was just started for, else null, and in
-  `cause` the one thing that keeps the gate closed (gate_cause()), null when
-  it is open: one of driver.NAMED_CAUSES, or the record's own name.
+  `cause` the one thing that keeps the gate closed (gate_cause(), and
+  verification_cause() when only `cli_verification` is missing), null when it
+  is open: one of driver.NAMED_CAUSES, or the record's own name.
 - T/verification/agy-extra-exclusions.txt, or under the keyed layout
   T/verification/agy/<cli_version>/<model_family>.agy-extra-exclusions.txt —
   the convention files whose planted marker reached an agy arm's output,
@@ -2160,9 +2161,9 @@ def missing_and_reverify(
     reviewer: str, proto: Dict[str, Any]
 ) -> Tuple[List[str], Optional[str], Optional[str]]:
     """The gate records that do not hold, the version a verification run was
-    just started for, else None, and gate_cause()'s name. A run starts only
-    when the version is all that keeps the gate closed: with another record
-    missing it would spend quota on a reviewer that still could not enroll."""
+    just started for, else None, and `gate`'s `cause`. A run starts only when
+    the version is all that keeps the gate closed: with another record missing
+    it would spend quota on a reviewer that still could not enroll."""
     files = protocol_files(active_protocol_path())
     checks = gate_checks(reviewer, proto, PLUGIN_ROOT, files)
     missing = missing_records(checks)

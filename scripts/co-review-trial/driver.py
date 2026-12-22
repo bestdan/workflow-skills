@@ -71,7 +71,7 @@ RESERVE_TIMEOUT_S = 300.0
 LAUNCH_TIMEOUT_S = 120.0
 QUICK_TIMEOUT_S = 120.0
 # The `cause` names of `gate` that `candidates` reports in place of the missing
-# records (gate_cause() in co-review-trial.py).
+# records (gate_cause() and verification_cause() in co-review-trial.py).
 NAMED_CAUSES = (
     "consent_missing",
     "key_mismatch",
