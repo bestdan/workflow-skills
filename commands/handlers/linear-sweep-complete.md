@@ -537,8 +537,8 @@ a session with none loaded, skip it too and report `dependents not re-checked
 (no Linear MCP): <identifiers>`. The next `/promote-tasks` run scores those
 dependents like any other backlog issue. Its writes are promotions only (Backlog → `unstarted` with
 `auto-eligible`, or `human-approval-requested` with a comment); it never
-completes or demotes anything. Design:
-`dev_docs/designs/2026-11-06-promote-after-complete.md`, part 2.
+completes or demotes anything. Decision:
+`dev_docs/decisions/2026-11-10-linear-dependents-read-reuses-the-hold-script.md`.
 
 ## 7. Report
 
