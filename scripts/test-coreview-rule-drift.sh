@@ -19,6 +19,8 @@
 #   - a reviewer with no rule at all is "not configured", not drift
 #   - a general-purpose `Bash(cd ...)` is never attributed to a reviewer
 #   - a missing plugin root exits 2, distinct from the exit 1 that means drift
+#   - an unreadable settings file is skipped with a note, and exits 2 only when
+#     no settings file could be read (issue #2107)
 #   - the script is runnable AS DOCUMENTED, with CLAUDE_PLUGIN_ROOT unset, and
 #     both documented call sites still pass --plugin-root (issue #607)
 #   - the shared rules are checked for coverage up to a whole shell token, one
@@ -378,6 +380,47 @@ if [ "$?" -eq 2 ]; then
   pass "a bad plugin root exits 2, distinct from drift's exit 1"
 else
   fail "bad plugin root did not exit 2"
+fi
+
+# --- 8b. an unreadable settings file is skipped, not a traceback (#2107) ----
+# Claude Code's Linux sandbox puts an unreadable placeholder where a repo has no
+# .claude/settings.json, and reading it raised PermissionError out of the
+# script. Beside a readable file it is skipped with a note on stderr and the
+# rest still answers; alone, the check has nothing to read and exits 2 with a
+# one-line reason. Root reads a mode-000 file anyway, so the case skips there.
+
+if [ "$(id -u)" -eq 0 ]; then
+  echo "  skip an unreadable settings file (running as root reads mode 000)"
+else
+  make_settings "$BASE/unreadable.json" "Bash(true)"
+  chmod 000 "$BASE/unreadable.json"
+
+  OUT="$("$SCRIPT" --plugin-root "$PLUGIN" --settings "$BASE/unreadable.json" \
+    --settings "$BASE/clean.json" --json 2>"$BASE/unreadable.err")"
+  RC=$?
+  ERR="$(cat "$BASE/unreadable.err")"
+  if [ "$RC" -eq 0 ] \
+    && [ "$(printf '%s' "$OUT" | jq -c '.settings')" = "[\"$BASE/clean.json\"]" ] \
+    && grep -q "note: skipped $BASE/unreadable.json" <<<"$ERR" \
+    && ! grep -q Traceback <<<"$ERR"; then
+    pass "an unreadable settings file beside a readable one is skipped with a note"
+  else
+    fail "unreadable beside readable (rc=$RC): stdout=$OUT stderr=$ERR"
+  fi
+
+  "$SCRIPT" --plugin-root "$PLUGIN" --settings "$BASE/unreadable.json" --json \
+    >/dev/null 2>"$BASE/unreadable.err"
+  RC=$?
+  ERR="$(cat "$BASE/unreadable.err")"
+  if [ "$RC" -eq 2 ] \
+    && grep -q "no settings file could be read" <<<"$ERR" \
+    && ! grep -q Traceback <<<"$ERR"; then
+    pass "only an unreadable settings file exits 2 with a reason, no traceback"
+  else
+    fail "unreadable alone did not exit 2 cleanly (rc=$RC): $ERR"
+  fi
+
+  chmod 600 "$BASE/unreadable.json"
 fi
 
 # --- 9. the documented invocation runs with CLAUDE_PLUGIN_ROOT unset -------

@@ -47,12 +47,14 @@ Usage:
                  the two can differ by several releases.
   --settings     a settings.json to read `permissions.allow` from; repeatable.
                  Defaults to ~/.claude/settings.json plus ./.claude/settings.json
-                 and ./.claude/settings.local.json when they exist.
+                 and ./.claude/settings.local.json when they exist. One that
+                 exists but cannot be read is skipped with a note on stderr.
   --teardown     check the teardown-script rules instead of co-review's.
   --trial        check the repo-access trial's launcher grant instead.
   --json         emit the findings as JSON instead of a report.
 
-Exit codes: 0 no drift, 1 drift found, 2 could not run (bad plugin root, etc).
+Exit codes: 0 no drift, 1 drift found, 2 could not run (bad plugin root, no
+settings file readable though some exist, etc).
 Under --trial, drift is a SKILL.md without the grant, or settings that carry
 a trial rule but none that is LIVE.
 Dead rules alone are not drift outside --teardown: they exit 0 with `stale`
@@ -259,14 +261,30 @@ def load_allow_rules(paths):
     A settings file that is absent is normal (most repos have no local
     override); one that is present but unparseable is a real problem the caller
     must hear about, so it is fatal rather than silently skipped.
+
+    One that is present but unreadable is skipped with a note on stderr, the
+    way an absent one is skipped silently: Claude Code's Linux sandbox puts an
+    unreadable placeholder where a repo has no `.claude/settings.json`, so a
+    sandboxed run in such a repo meets one every time (#2107). The check is a
+    heuristic over the files it can see, so the answer from the rest still
+    stands. Only when files exist and none of them could be read has the check
+    nothing to stand on, and that exits 2.
     """
     rules: list = []
     read: list = []
+    unread: list = []
     for p in paths:
         if not p.exists():
             continue
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            text = p.read_text(encoding="utf-8")
+        except OSError as exc:
+            reason = exc.strerror or exc
+            print(f"note: skipped {p}, not readable: {reason}", file=sys.stderr)
+            unread.append(str(p))
+            continue
+        try:
+            data = json.loads(text)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             die(f"{p} is not valid JSON: {exc}")
         allow = data.get("permissions", {}).get("allow", [])
@@ -274,6 +292,8 @@ def load_allow_rules(paths):
             die(f"{p}: permissions.allow is not a list")
         rules.extend(r for r in allow if isinstance(r, str))
         read.append(str(p))
+    if unread and not read:
+        die("no settings file could be read: " + ", ".join(unread))
     return rules, read
 
 
@@ -862,8 +882,9 @@ def main():
     # No settings file at all is not a failure to run: it is a machine with zero
     # allow-rules, which every reviewer already reports as "not configured".
     # Exiting 2 here would render as "the check could not run" when the check
-    # ran fine and has a more useful answer. A file that EXISTS but is
-    # unreadable or invalid stays fatal — load_allow_rules handles that.
+    # ran fine and has a more useful answer. A file that EXISTS but is invalid
+    # stays fatal, and one that is unreadable is skipped with a note unless no
+    # file could be read at all — load_allow_rules handles both.
     allow_rules, settings_read = load_allow_rules(settings_paths)
 
     if args.trial:
