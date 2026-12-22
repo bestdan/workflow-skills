@@ -314,7 +314,7 @@ class SplitGateTests(SplitTrialCase):
             proto = trial.load_protocol(self.protocol_path)
             return (
                 trial.verified_version("codex", proto, family),
-                trial.reverify_due("codex", proto, base.CLI_PIN, family),
+                trial.operations.reverify_due("codex", proto, base.CLI_PIN, family),
             )
 
         self.edit_grader()
@@ -651,7 +651,7 @@ class StampTests(SplitTrialCase):
 
     def stored(self, pair):
         """`pair` once the store has every queued update."""
-        for path in trial.outbox_files():
+        for path in trial.operations.outbox_files():
             update = json.loads(path.read_text())
             self.assertEqual(update["pair_key"], pair["pair_key"])
             pair["children"][update["child"]].update(
@@ -771,7 +771,7 @@ class StampTests(SplitTrialCase):
         _, out = self.audit([pair])
         self.assertEqual(len(out["non_terminal"]), 2)
         self.assertEqual(out["stamp_mismatch"], [])
-        with mock.patch.object(trial, "spawn_detached_flush"):
+        with mock.patch.object(trial.operations, "spawn_detached_flush"):
             trial.abandon_pair(pair["pair_key"], "launch", "refused")
         self.assertEqual(self.mismatch(self.stored(pair)), [])
         self.assertEqual(pair["children"]["diff"]["disposition"], "abandoned")
@@ -852,6 +852,17 @@ class ShippedPinTests(unittest.TestCase):
                 pins = trial.load_protocol(path)["pinned_files"]
                 self.assertIn("scripts/coreview_classify.py", pins)
                 self.assertTrue(trial.pins_hold(pins, ROOT))
+
+    def test_every_registered_protocol_pins_every_trial_module(self):
+        modules = {
+            str(path.relative_to(ROOT))
+            for path in (ROOT / "scripts" / "co-review-trial").glob("*.py")
+        }
+        self.assertIn("scripts/co-review-trial/operations.py", modules)
+        for version, path in trial.registry().items():
+            with self.subTest(version):
+                pins = trial.load_protocol(path)["pinned_files"]
+                self.assertEqual(modules - set(pins), set())
 
 
 if __name__ == "__main__":

@@ -220,7 +220,7 @@ live runs: if it moved anyway (something outside the run updated it), the
 `cli_version_stable` check fails, since the runs cannot be tied to one
 version. `co-review-trial.py`'s `detect` and `gate` start this script detached
 when the installed version, or in the keyed layout that version, family and
-binding, has no record (maybe_reverify there).
+binding, has no record (maybe_reverify in co-review-trial/operations.py).
 
 A run, automatic or by hand, holds T/verification/<reviewer>.running.lock
 from start to end and writes its outcome to
