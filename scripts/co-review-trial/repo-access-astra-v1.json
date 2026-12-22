@@ -302,7 +302,7 @@
     "scripts/coreview-dispatch.py": "b9898cb756c19479d05f532777e0ad70c8035fda40267e531c0c066b31a8a6eb",
     "scripts/coreview-reviewer-diff.py": "fd4ba6e16117d4557f8a1f8236b6999f96bcad8a5fba9583f39c9701c41ca3e9",
     "scripts/coreview-reviewer-gate.py": "8d05eded25dff03ff0e8a1f7d95453410f1c96bb5bae7cd23939c25e19831d79",
-    "scripts/coreview-rule-drift.py": "fcc2bb012b923d8c4bbb4a6b8fb5f04900d12c0a2395cf338e6069fa5fd5572b",
+    "scripts/coreview-rule-drift.py": "45b66ec2a98affd59703f0a021a9b3392703e0b1e9954a6e2ce07e6896c8c279",
     "skills/co-review/SKILL.md": "cf96640bdc073cc52f72900547163fd95af771bed59f86683bd81ffa83a29e18",
     "skills/co-review/references/generated-files.md": "977e171c122679b86bc4644ebb4ebc72aaf1bc4a19c0be03da0fa4cdc848bc76",
     "skills/co-review/references/permissions.md": "e2d1a5579c045bc7ff79ce41cd6d0175aae0776321677819d7786a85f8219d16",
