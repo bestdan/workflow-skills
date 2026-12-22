@@ -496,8 +496,8 @@ calling again resumes the wait.
   reviewer is checked. So do an unusable reconciler_vendor pattern and two
   versions claiming M, but only without --trial-version. With it, no other
   version's pattern is read, two claims on M are not looked for, and an
-  unusable pattern in the named version is an exit 2 from `eligible`, so
-  each checked reviewer's reason.
+  unusable pattern in the named version makes `eligible` exit 2, which is
+  reported as each checked reviewer's reason.
 - `start` captures once (co-review-snapshot.py `capture`), writes OUT from
   the capture (`diff --json`, written beside OUT and renamed into place),
   then for each --candidate: co-review's model resolver, `reserve` with what

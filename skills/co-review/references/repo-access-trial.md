@@ -171,8 +171,8 @@ Without that each is `not eligible: no-consent`. `T` is
 `$HOME/.claude/co-review-trial/`.
 
 **Host setup, all the owner's.** Scripts named without `<TRIAL>` are in the
-plugin's `scripts/`. A review never runs these steps, except that its `gate` can
-start step 9's verifier in the background.
+plugin's `scripts/`. A review never runs these steps, except that its `gate` or
+`reserve` can start step 9's verifier in the background.
 
 1. `gh repo create bestdan/<test-store> --private`, as the owner: the bot
    cannot create repos.
