@@ -75,9 +75,11 @@ from the reviewer's own tokens above.
 
 Every interval resamples the contributing pairs with analysis.py's
 `bootstrap_indices` and the protocol's draws and seed, and reads it with
-`percentile_interval`, so a cost interval is built exactly as the quality
-intervals are. Percentiles are nearest-rank (`analysis.nearest_rank`): the
-p-quantile of n values is the ceil(p*n)-th smallest.
+`percentile_interval`, so a cost interval is built exactly as the yield and
+failure intervals are; the primary's resamples pairs within strata instead
+(analysis.py, "The stratified primary"). Percentiles are nearest-rank
+(`analysis.nearest_rank`): the p-quantile of n values is the ceil(p*n)-th
+smallest.
 """
 
 from __future__ import annotations

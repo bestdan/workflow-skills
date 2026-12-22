@@ -35,10 +35,11 @@ Per arm, over the pairs given:
 
 repo − diff is given for the two shares, findings per assignment and
 unique-high per assignment, each with a percentile 95% interval from the
-pair-bootstrap draws the caller passes in (the draws analysis.py uses),
-resampling pairs with both children whole. A draw where a share's
-denominator is 0 is undefined, which makes that interval undefined, as
-`percentile_interval` treats it.
+pair-bootstrap draws the caller passes in (analysis.py's `bootstrap_indices`,
+the draws yield and failure use, not the stratified primary's), resampling
+pairs with both children whole. A draw where a share's denominator is 0 is
+undefined, which makes that interval undefined, as `percentile_interval`
+treats it.
 
 Findings on generated paths stubbed in the reviewer diff are not computable:
 the synced grade rows carry no file, and `omitted_path` flags the exposure
@@ -54,13 +55,15 @@ Each pair's repo is its ledger run row's `repo`, found by the pair's
 
 ## Standardized primary
 
-The primary is the pooled wrong share, wrong / grades, per arm. Here each
-arm's share is taken within a repo and the repos are averaged with the
-weights `w_r`, the overall enrolled repo mix: the number of enrolled pairs in
-repo r over every enrolled pair of the reviewer, missing-data pairs included
-(the caller passes the counts; only the ratio between them matters). A repo is
-eligible when it has a weight and both arms have grades > 0 in it, over the
-pairs given. For each arm:
+The primary is the wrong share, wrong / grades, repo minus diff, stratified by
+reviewer model and effort (analysis.py, "The stratified primary"). This check
+stratifies by repo instead, and not by model or effort: each arm's share is
+taken within a repo and the repos are averaged with the weights `w_r`, the
+overall enrolled repo mix: the number of enrolled pairs in repo r over every
+enrolled pair of the reviewer, missing-data pairs included (the caller passes
+the counts; only the ratio between them matters). A repo is eligible when it
+has a weight and both arms have grades > 0 in it, over the pairs given. For
+each arm:
 
   standardized wrong share = sum over eligible r of w_r * (wrong_r / grades_r)
                              / sum over eligible r of w_r
@@ -69,9 +72,9 @@ and the contrast is repo − diff of those. Reported with it: the eligible and
 the excluded repos (a known repo with a weight that is not eligible), the
 share of the mix covered (the eligible weight over the whole known-repo
 weight), and the count of pairs with an unknown repo, which are left out. The
-interval resamples pairs on the same draws, re-evaluating eligibility in each
-with the weights held fixed; a draw with no eligible repo is undefined, which
-makes the interval undefined.
+interval resamples pairs on the secondary outcomes' draws, re-evaluating
+eligibility in each with the weights held fixed; a draw with no eligible repo
+is undefined, which makes the interval undefined.
 
 ## First review per PR
 
@@ -82,8 +85,8 @@ enrolled pair, missing-data pairs included, as the design says ("the first
 enrolled review of each identifiable PR"): an analysed pair is kept only when
 it is its PR's first enrolled review, so when that review is missing data the
 PR's later reviews are dropped too, never promoted into its place.
-Unidentifiable pairs are all kept. The check re-runs the primary on the
-analysed pairs kept.
+Unidentifiable pairs are all kept. The caller re-runs the stratified primary
+on the analysed pairs kept, with the strata formed again from those pairs.
 """
 
 from __future__ import annotations
