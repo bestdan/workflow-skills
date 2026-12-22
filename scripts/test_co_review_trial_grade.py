@@ -62,6 +62,11 @@ FAKE = textwrap.dedent(
     if mode == "crash" and "CRASHME" in packet:
         print("boom " * 5000, file=sys.stderr)
         sys.exit(3)
+    if mode == "refused" and "REFUSEME" in packet:
+        # Shaped like the real CLI's answer to a model it does not offer.
+        print(json.dumps({"type": "result", "is_error": True,
+                          "result": "no access to\\nthat model"}))
+        sys.exit(1)
     if mode == "empty":
         print(json.dumps({"type": "result", "is_error": False, "result": "[]"}))
         sys.exit(0)
@@ -534,6 +539,53 @@ class Grading(GradeCase):
         self.assertEqual(len(manifests), 1)
         manifest = json.loads(manifests[0].read_text())
         self.assertEqual(manifest["grader_cli_version"], "2.1.346")
+
+    def test_a_grader_the_cli_refuses_is_invalid_and_never_retried(self):
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "REFUSEME\n"))
+        result, code = self.run_grading(mode="refused")
+        self.assertEqual(code, 1, result)
+        [bad] = [r for r in self.rows() if r["status"] == "invalid"]
+        self.assertEqual(bad["target"], "codex")
+        self.assertEqual(bad["reason"], "exit 1: no access to that model")
+        # One call per run, all on the one model.
+        self.assertEqual(len(self.seen()), 3)
+        self.assertEqual(
+            [c[0] for c in self.calls], [self.proto["models"]["grader"]] * 3
+        )
+
+    def test_the_grader_is_the_loaded_protocols(self):
+        def configured(path):
+            g = grade.Grading(
+                None, trial.load_protocol(path), None, None, ROOT, self.ledger(),
+                time.time, time.sleep, 0.02, 1, 0.5,
+            )  # fmt: skip
+            return g.config()[0]
+
+        v2 = ROOT / "scripts" / "co-review-trial" / "repo-access-v2.json"
+        self.assertEqual(configured(v2), "claude-opus-5-5")
+
+        # The same protocol split, its grader in the operations file.
+        core = json.loads(v2.read_text())
+        del core["models"]["reviewers"]  # a split core may not name them
+        ops = {
+            "trial_version": core["trial_version"],
+            "models": {k: core["models"].pop(k) for k in ("grader", "matcher")},
+            "reservation_store": {"remote": core["reservation_store"].pop("remote")},
+        }
+        ops["models"]["grader"] = "ops-grader"
+        core["model_requirements"] = [
+            "same_model_and_effort_per_pair",
+            "exact_models_recorded",
+            "one_grader_per_pair",
+            "isolation_verified_before_enrollment",
+        ]
+        core["amendment_rule"] = {
+            "fields": {"models": "recorded", "reservation_store.remote": "recorded"}
+        }
+        path = self.tmp / "split.core.json"
+        path.write_text(json.dumps(core))
+        path.with_name("split.ops.json").write_text(json.dumps(ops))
+        self.assertEqual(configured(path), "ops-grader")
 
     def test_an_unreadable_grader_version_is_recorded_as_null(self):
         self.write_input()
@@ -1193,6 +1245,18 @@ class Grader(unittest.TestCase):
             with self.subTest(stdout=stdout):
                 self.assertEqual(grade.grader_reply(stdout), want)
 
+    def test_the_grader_error_is_only_what_the_cli_reported(self):
+        why = {"errors": ["Reached maximum number of turns (1)"]}
+        for envelope, want in (
+            ({"is_error": True, **why}, json.dumps(why["errors"])),
+            ({"is_error": True, "result": " ", **why}, json.dumps(why["errors"])),
+            ({"is_error": True}, ""),
+            # The grader's own words stay out of the reason.
+            ({"is_error": False, "result": "prose"}, ""),
+        ):
+            with self.subTest(envelope=envelope):
+                self.assertEqual(grade.grader_error(json.dumps(envelope)), want)
+
     def test_live_and_trial_evidence_contracts(self):
         finding = {
             "file": "src/a.py",
@@ -1400,6 +1464,9 @@ class Appendix(GradeCase):
         entry = log[0]
         self.assertEqual(entry["purpose"], "live:codex")
         self.assertEqual(entry["model"], "m-match")
+        gradings = self.home / ".claude" / "co-review-trial" / "gradings"
+        record = gradings / result["grading_id"] / "manifest.json"
+        self.assertEqual(json.loads(record.read_text())["matcher_model"], "m-match")
         self.assertEqual(entry["prompt_sha256"], "a" * 64)
         self.assertEqual(entry["input"], self.mcalls[0][0])
         self.assertIn('"pairs"', entry["output"])
