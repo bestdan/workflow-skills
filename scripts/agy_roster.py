@@ -17,12 +17,15 @@ def _key(name: str) -> str:
     return " ".join(name.split()).casefold()
 
 
+# The effort levels a model ID can end in; display labels spell them this way.
+LEVELS = ("Low", "Medium", "High", "XHigh")
+
 # Display names agy has used, before and since 1.6.1, for each model ID.
 _LABEL_IDS = {
     _key(f"{prefix} {family} ({level})"): f"gemini-4-{family}-{level}".lower()
     for prefix in ("Gemini 4", "Gemini")
     for family in ("Hydrogen", "Neon", "Carbon")
-    for level in ("Low", "Medium", "High", "XHigh")
+    for level in LEVELS
 }
 
 
@@ -109,6 +112,15 @@ def resolve(
     if model is None:
         raise RosterError(f"agy model unavailable: {requested}")
     return model
+
+
+def split_effort(model_id: str) -> tuple[str, str]:
+    """A model ID as (family, effort): `gemini-4-hydrogen-high` is (`gemini-4-hydrogen`, `high`)."""
+    family, _, effort = model_id.rpartition("-")
+    effort = effort.lower()
+    if not family or effort not in {level.lower() for level in LEVELS}:
+        raise RosterError(f"agy model ID names no effort level: {model_id}")
+    return family, effort
 
 
 def lists_exactly(requested: str, available: set[str]) -> bool:

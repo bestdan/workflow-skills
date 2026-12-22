@@ -10,6 +10,19 @@ from unittest import mock
 import agy_roster
 
 
+class SplitEffort(unittest.TestCase):
+    def test_the_last_segment_is_the_effort(self):
+        for model_id, want in (
+            ("gemini-4-hydrogen-high", ("gemini-4-hydrogen", "high")),
+            ("Gemini-4-Neon-XHigh", ("Gemini-4-Neon", "xhigh")),
+        ):
+            with self.subTest(model_id):
+                self.assertEqual(agy_roster.split_effort(model_id), want)
+        for model_id in ("gemini-4-hydrogen", "gemini-4-neon-max", "high", ""):
+            with self.subTest(model_id), self.assertRaises(agy_roster.RosterError):
+                agy_roster.split_effort(model_id)
+
+
 class Roster(unittest.TestCase):
     def test_only_exact_entries_in_the_roster_count(self):
         output = """Default model: Gemini 4 Neon (High)  gemini-4-neon-high
