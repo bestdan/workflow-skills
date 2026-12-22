@@ -1054,7 +1054,7 @@ def merge_ops(
     for key, value in ops.items():
         if key not in out:
             out[key] = value
-        elif isinstance(out[key], dict) and isinstance(value, dict) and value:
+        elif all(isinstance(v, dict) and v for v in (out[key], value)):
             out[key] = merge_ops(path, out[key], value, at + (key,))
         else:
             raise TrialError(f"{path}: {'.'.join(at + (key,))} is also set in the core")

@@ -141,6 +141,9 @@ class RefusalTests(SplitCase):
         self.refuses("verifier.retry is also set in the core")
         self.core["verifier"] = {"hosts": {"h1": 1}}
         self.refuses("verifier.hosts is also set in the core")
+        # An empty object in the core is a leaf too.
+        self.core["verifier"] = {}
+        self.refuses("verifier is also set in the core")
 
     def test_an_operations_leaf_outside_the_amendable_fields(self):
         for leaf, extra in (
