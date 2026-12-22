@@ -1238,7 +1238,7 @@ def _finding_line(f: Dict[str, Any]) -> str:
 NOT_GRADED = {
     "invalid": "the grader's answer was invalid",
     "missing": "grading did not finish",
-    "no-input": "its repo review left no findings",
+    "no-input": "its repo review gave no output to grade",
 }
 
 

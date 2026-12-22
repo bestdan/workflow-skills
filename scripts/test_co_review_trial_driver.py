@@ -1963,7 +1963,7 @@ class AppendixTests(SubmitCase):
                 "swaps-ungraded",
                 "➖ unknown — no reviewer's swap graded",
                 "codex (the grader's answer was invalid); "
-                "agy (its repo review left no findings)",
+                "agy (its repo review gave no output to grade)",
             ),
         ):
             with self.subTest(summary=summary):
