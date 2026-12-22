@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.308.4] - 2026-12-22
+
+### Fixes
+
+- skip malformed host rows in the trial's descriptive report [#1889] (#2125) (c8f7f6c5)
+
 ## [2.308.3] - 2026-12-22
 
 ### Fixes
