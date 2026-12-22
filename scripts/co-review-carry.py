@@ -29,7 +29,9 @@ judgment stays explicit. The script checks the evidence and GitHub:
    a note on stderr. Otherwise the count stands; the paths never raise it.
 4. Its evidence record recommends `no further round` and counts no
    unresolved finding. Only a `blocking` finding not `fixed` counts, so this
-   catches a verdict the record contradicts.
+   catches a verdict that hides one. It cannot catch an explicit `--verdict
+   pass` that leaves optional findings unfixed; `--findings` derives the
+   verdict, so it can.
 5. The reviewed head's own `co-review` status is `success`, so at least two
    reviewers ran and none failed.
 6. The fix commit is exactly one commit on top of the reviewed head (GitHub's
@@ -253,7 +255,7 @@ def check(args, record, *, diff=None):
             "Run a new co-review on the fix commit."
         )
     if record["unresolved_findings"]:
-        raise Refused(f"{record['unresolved_findings']} finding(s) unresolved")
+        raise Refused(f"{record['unresolved_findings']} blocking finding(s) unresolved")
     state = reviewed_status(args.repo, args.reviewed)
     if state != "success":
         raise Refused(
@@ -306,7 +308,7 @@ def carry(args, record):
         expected_head=args.head if getattr(args, "check_current_head", False) else None,
         expected_base_branch=base_branch,
     )
-    deferred = getattr(args, "deferred_suggestions", 0)
+    deferred = args.deferred_suggestions
     note = f", {deferred} suggestion(s) deferred" if deferred else ""
     try:
         if base_branch is not None:
@@ -382,6 +384,7 @@ def parse_args(argv):
     p.add_argument("--expect-base-branch", help="require the pinned PR base branch")
     args = p.parse_args(argv)
     args.dropped_blocking = 0
+    args.deferred_suggestions = 0
     if args.findings is None:
         if args.verdict is None or args.applied_blocking is None:
             p.error("provide --findings or both --verdict and --applied-blocking")

@@ -38,8 +38,9 @@ it from one place:
   leaves the fix commit without `success`, which holds the lander, so keeping that refusal would have held the PR
   anyway. When the carry is given `--findings`, the carried status still names how many optional findings were left
   unfixed.
-- Step 9's roll-up is unchanged. It already rolls decorations up into `pass with suggestions` when only optional
-  findings remain, and that verdict never held.
+- Step 9's roll-up is unchanged. It already rolls decorations up into `pass with suggestions` when only `deferred` or
+  `posted` optional findings remain, and that verdict never held. It leaves `dropped` ones out, so when the carry is given
+  `--findings` it treats a dropped optional finding like a deferred one, and still requires wording-only fixes.
 
 The other evidence holds are unchanged: open verification items, a consult-decided call below the bar, a preference or
 stack call, and an "another round" recommendation.
@@ -53,6 +54,8 @@ stack call, and an "another round" recommendation.
   the reconciled one, which narrows but does not remove this risk.
 - Bad, because the shadow count from `merge-audit.py --mode shadow` measured under the old rule is evidence only for
   that rule. Re-run the audit after this lands and count from that point.
+- Evidence stamped before this change keeps the old count. Such a PR may still be held, and the hold may call an optional
+  finding blocking, until co-review stamps its head again.
 - The evidence record still carries only the count. To report how often an optional finding is a PR's only would-be
   hold, the record would need a count of optional findings too; that is a follow-up for the shadow audit
   ([issue #1983](https://github.com/bestdan/workflow-skills/issues/1983)).

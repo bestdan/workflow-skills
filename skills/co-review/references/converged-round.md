@@ -9,7 +9,8 @@ Deciding convergence, and what step 12 records in each case, stays in step 10.
 Every item step 10 does not apply on a converged round, high or decided-yes
 medium, is deferred:
 
-- Record it as `deferred` in the final findings. An optional
+- Record it as `deferred` in the final findings, or `dropped` when the user
+  declined it. An optional
   (`non-blocking` or `if-minor`) item does not count in the evidence record's
   `unresolved_findings` and never holds the lander; a `(blocking)` item left
   unapplied, such as one the user declined, still counts and holds

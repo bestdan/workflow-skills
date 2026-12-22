@@ -998,9 +998,11 @@ class RealLandingTests(unittest.TestCase):
         # The record: the tier reasons, the verdict's head, the evidence pointer.
         self.assertIn("all 1 paths match auto", body)
         self.assertIn(f"judged on head {HEAD}", body)
-        self.assertIn(f"co-review evidence for {HEAD[:7]}", body)
-        self.assertIn(" consult call(s),", body)
-        self.assertNotIn("{len(", body)
+        self.assertIn(
+            f"co-review evidence for {HEAD[:7]}: no unresolved blocking finding,"
+            " no open verification item, 1 consult call(s), none below the 85% bar",
+            body,
+        )
 
     def test_label_and_comment_follow_a_landing(self):
         lines = self.land()

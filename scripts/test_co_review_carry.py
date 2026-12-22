@@ -447,7 +447,7 @@ class CarryTests(unittest.TestCase):
 
     def test_suggestions_with_an_unresolved_blocking_finding_are_refused(self):
         self.assert_refused(
-            "1 finding(s) unresolved",
+            "1 blocking finding(s) unresolved",
             **self.suggestions(rec=record(unresolved_findings=1)),
         )
 
@@ -479,7 +479,7 @@ class CarryTests(unittest.TestCase):
 
     def test_an_unresolved_finding_is_refused_even_on_pass(self):
         self.assert_refused(
-            "1 finding(s) unresolved", rec=record(unresolved_findings=1)
+            "1 blocking finding(s) unresolved", rec=record(unresolved_findings=1)
         )
 
     def test_a_page_without_a_co_review_status_is_skipped(self):
