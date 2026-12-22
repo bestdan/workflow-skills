@@ -21,6 +21,7 @@ import os
 import sys
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
@@ -36,6 +37,8 @@ ASTRA_RECONCILER = "gpt-6.3-astra"
 OTHER = "repo-access-other-v1"
 OTHER_RECONCILER = "other-reconciler-model"
 REHEARSAL = "repo-access-other-v1-rehearsal"
+V3_REHEARSAL = "repo-access-v3-rehearsal"
+ASTRA_REHEARSAL = "repo-access-astra-v2-rehearsal"
 
 
 def load(name, path):
@@ -154,15 +157,40 @@ class RegistryTests(RegistryCase):
         with self.assertRaisesRegex(trial.TrialError, "not registered"):
             trial.activate(OTHER)
 
-    def test_shipped_dir_registers_the_default_and_astra(self):
+    def test_shipped_dir_registers_the_cohorts_and_their_rehearsals(self):
         with (
             mock.patch.object(trial, "DEFAULT_PROTOCOL", SHIPPED),
             mock.patch.object(trial, "PROTOCOL_DIR", SHIPPED.parent),
         ):
-            self.assertEqual(list(trial.registry()), [DEFAULT, ASTRA])
+            self.assertEqual(
+                list(trial.registry()),
+                [DEFAULT, ASTRA, ASTRA_REHEARSAL, V3_REHEARSAL],
+            )
+            self.assertEqual(list(trial.live_registry()), [DEFAULT, ASTRA])
             self.assertEqual(trial.protocol_for_reconciler(ASTRA_RECONCILER), ASTRA)
             self.assertEqual(trial.protocol_for_reconciler("claude-opus-5-5"), DEFAULT)
             self.assertIsNone(trial.protocol_for_reconciler("claude-opus-5-6"))
+
+    def test_every_shipped_split_protocol_has_its_key_and_its_log(self):
+        with (
+            mock.patch.object(trial, "DEFAULT_PROTOCOL", SHIPPED),
+            mock.patch.object(trial, "PROTOCOL_DIR", SHIPPED.parent),
+        ):
+            shipped = trial.registry()
+        commitments = []
+        for version, path in shipped.items():
+            files = trial.protocol_files(path)
+            if files["ops"] is None:
+                continue
+            with self.subTest(version):
+                proto = trial.load_protocol(path)
+                self.assertIs(proto["frozen"], True)
+                commitment = proto["launch_slots"]["key_commitment"]
+                self.assertRegex(str(commitment), r"\A[0-9a-f]{64}\Z")
+                commitments.append(commitment)
+                # A log that is missing, or behind the operations file, is one.
+                self.assertEqual(trial.amendment_log_problems(proto, files), [])
+        self.assertEqual(len(set(commitments)), len(commitments))
 
     def test_a_split_protocol_registers_once_by_its_core(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -318,6 +346,143 @@ class ShippedAstraTests(RegistryCase):
                 self.assertNotIn("frozen", out["missing"])
                 self.assertIn("key_commitment", out["missing"])
                 self.assertIn("store", out["missing"])
+
+
+def set_leaves(proto):
+    """Every leaf of `proto` by its key path."""
+    out = {}
+    for path in trial.accounting.leaves(proto):
+        value = proto
+        for key in path:
+            value = value[key]
+        out[path] = value
+    return out
+
+
+class ShippedRehearsalTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.v2 = json.loads(SHIPPED.read_text())
+        cls.paths = {
+            version: SHIPPED.parent / f"{version}.core.json"
+            for version in (V3_REHEARSAL, ASTRA_REHEARSAL)
+        }
+        cls.protos = {v: trial.load_protocol(p) for v, p in cls.paths.items()}
+        cls.analysis = load(
+            "co_review_trial_analysis_registry_under_test",
+            ROOT / "scripts" / "co-review-trial" / "analysis.py",
+        )
+
+    def test_they_differ_only_in_what_separates_the_cohorts(self):
+        v3, astra = (
+            set_leaves(self.protos[v]) for v in (V3_REHEARSAL, ASTRA_REHEARSAL)
+        )
+        differ = {k for k in set(v3) | set(astra) if v3.get(k) != astra.get(k)}
+        self.assertEqual(
+            differ,
+            {
+                ("trial_version",),
+                ("eligibility", "reconciler_vendor"),
+                ("launch_slots", "key_commitment"),
+                ("operations", "initial_ops_sha256"),
+            },
+        )
+
+    def test_each_takes_its_own_vendor(self):
+        for version, takes, refuses in (
+            (V3_REHEARSAL, "claude-opus-5-6", "gpt-6.4-astra"),
+            (ASTRA_REHEARSAL, "gpt-6.4-astra", "claude-opus-5-6"),
+        ):
+            with self.subTest(version):
+                proto = self.protos[version]
+                self.assertTrue(trial.reconciler_matches(proto, takes))
+                self.assertFalse(trial.reconciler_matches(proto, refuses))
+
+    def test_only_the_rehearsals_accept_fewer_agy_exclusions(self):
+        pinned = {p.stem: trial.load_protocol(p) for p in (SHIPPED, SHIPPED_ASTRA)}
+        record = {"reviewer": "agy", "passed": True, "cli_version": "1.6.1"}
+        for version, proto in {**pinned, **self.protos}.items():
+            listed = proto["snapshot_policy"]["agy_extra_exclusions"]
+            for found, accepted in (
+                (listed, True),
+                (listed[:1], version not in pinned),
+                ([], version not in pinned),
+                ([*listed, "CLAUDE.md"], False),
+            ):
+                with self.subTest(version, found=found):
+                    self.assertEqual(
+                        trial.agy_exclusions(
+                            proto, dict(record, extra_exclusions=found)
+                        ),
+                        listed if accepted else None,
+                    )
+
+    def test_the_frozen_inputs_hold(self):
+        for version, proto in self.protos.items():
+            with self.subTest(version):
+                self.assertIs(proto["frozen"], True)
+                sides = (proto["pinned_files_core"], proto["pinned_files_ops"])
+                self.assertEqual([len(side) for side in sides], [25, 11])
+                self.assertEqual(
+                    set(proto["pinned_files"]), set(self.v2["pinned_files"])
+                )
+                for side in sides:
+                    self.assertTrue(trial.pins_hold(side, ROOT))
+                self.assertTrue(trial.input_hashes_hold(proto, ROOT))
+
+    def test_the_core_describes_the_analysis_that_runs(self):
+        run = self.analysis
+        verdicts = load(
+            "co_review_verdicts_registry_under_test",
+            ROOT / "scripts" / "co_review_verdicts.py",
+        )
+        for version, proto in self.protos.items():
+            with self.subTest(version):
+                said = proto["analysis"]
+                self.assertEqual(said["bootstrap_resamples"], run.BOOTSTRAP_DRAWS)
+                self.assertEqual(said["bootstrap_seed"], run.BOOTSTRAP_SEED)
+                for floor in (
+                    said["primary"]["stratum_min_pairs"],
+                    said["secondary"]["cell_min_pairs"],
+                ):
+                    self.assertEqual(floor, run.STRATUM_MIN_PAIRS)
+                note = said["off_target_note"]
+                self.assertEqual(
+                    {
+                        reviewer: (model["model_family"], model.get("effort"))
+                        for reviewer, model in note["compared_with"].items()
+                    },
+                    run.TARGET_SIZED_ON,
+                )
+                self.assertEqual(
+                    Fraction(str(note["given_when_share_above"])), run.OFF_TARGET_ABOVE
+                )
+                look = proto["stopping"]["safety_look"]
+                self.assertEqual(look["first_enrolled_pairs"], run.SAFETY_LOOK_PAIRS)
+                self.assertEqual(
+                    Fraction(look["pause_if_treatment_exceeds_control_by_pp"], 100),
+                    run.SAFETY_PAUSE_EXCESS,
+                )
+                self.assertEqual(
+                    [Fraction(str(v)) for v in proto["thresholds"].values()],
+                    [
+                        run.PRIMARY_UPPER_BELOW,
+                        run.YIELD_LOWER_ABOVE,
+                        run.FAILURE_INCREASE_MAX * 100,
+                    ],
+                )
+                self.assertEqual(
+                    proto["grade_mapping"]["labels"], list(verdicts.VERDICTS)
+                )
+
+    def test_every_reported_field_is_a_secondary_analysis(self):
+        for version, proto in self.protos.items():
+            with self.subTest(version):
+                kinds = proto["amendment_rule"]["fields"].values()
+                reported = {k.split(":", 1)[1] for k in kinds if ":" in k}
+                self.assertLessEqual(
+                    reported, set(proto["analysis"]["secondary"]["cells"])
+                )
 
 
 class CandidatesCase(RegistryCase):

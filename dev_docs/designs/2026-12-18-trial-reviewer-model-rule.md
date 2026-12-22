@@ -511,6 +511,11 @@ weak evidence about another.
 - For codex, each resolved model ID is also checked against the stripped model
   catalog at launch, which costs no model calls.
 
+A model that follows fewer files than the protocol's exclusion list still
+passes, because the repo arm's export hides the whole list; a file outside it
+closes the gate. v2 and astra-v1 keep the exact match (the owner's decision,
+2026-12-22, [issue #2166](https://github.com/bestdan/workflow-skills/issues/2166#issuecomment-7965978916)).
+
 ### Rehearsal before the freeze
 
 The core is frozen only after a rehearsal: one full pair per reviewer per

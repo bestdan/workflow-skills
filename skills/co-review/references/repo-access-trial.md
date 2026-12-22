@@ -97,7 +97,7 @@ version's `verification/`, and the run adds how it ended.
 | `gate closed: store`                       | the version's `store.json` is absent, stale or unreachable                                                                                                                                                                            | owner runs `/doctor`, whose `store-check` rewrites it                                                                                                                                                                |
 | `gate closed: key_mismatch`                | the version's `hmac.key` is absent or its sha256 is not the protocol's `key_commitment`                                                                                                                                               | owner installs the committed key; `check-key` reports `match`. A fresh `keygen` never does                                                                                                                           |
 | `gate closed: verification_pending`        | no passing, current record for the installed CLI version yet ([which records](#verification-records)), and nothing to act on: a run is in flight or was just started, none has run, or the last one crashed or hit an exhausted quota | wait: a later `detect` or `gate` starts the next run (see above)                                                                                                                                                     |
-| `gate closed: isolation_failed`            | one of three: the last run ended `failed`; the record passed but agy's derived exclusions differ from the protocol's; or it passed but codex's system layer now forces on a hook it does not allow                                    | owner acts, [by case](#isolation_failed)                                                                                                                                                                             |
+| `gate closed: isolation_failed`            | one of three: the last run ended `failed`; the record passed but the protocol does not accept agy's derived exclusions; or it passed but codex's system layer now forces on a hook it does not allow                                  | owner acts, [by case](#isolation_failed)                                                                                                                                                                             |
 | `gate closed: model_unavailable`           | the resolver gave `gate` no model this version can run, or the last run ended because the model was not in the CLI's roster or catalog                                                                                                | as for `model_unavailable: …` above; the attempt's `error` names the model. It can stay up to 15 minutes after the model is back                                                                                     |
 | `gate closed: cli_verification`            | no run can start as things are (the CLI's version cannot be read, its records cannot be keyed, or the resolver refuses the reviewer), or the last run could not be set up or its CLI did not run, e.g. a missing codex login          | owner fixes what `error` in `verification/<reviewer>.attempt.json` says (`<reviewer>.reverify.log` beside it has it in full); when no run could start, `detect`'s line says why: a null `installed`, or its `reason` |
 | `gate closed: permissions`                 | no passing `permissions/<reviewer>.json`                                                                                                                                                                                              | owner runs `permissions-check <reviewer>` with that `--trial-version`                                                                                                                                                |
@@ -132,8 +132,12 @@ still needs the owner.
 - **The last run failed:** read its log, `verification/<reviewer>.reverify.log`
   for an automatic run. It is not always a leak: `failed` also covers an error
   in the harness and a CLI that changed version mid-run.
-- **agy's exclusions differ:** no run fixes it. The list is the protocol's
-  `snapshot_policy.agy_extra_exclusions`, so it takes a new protocol version.
+- **The protocol does not accept agy's exclusions:** the verifier found agy
+  following an instruction file that is not on the protocol's
+  `snapshot_policy.agy_extra_exclusions`. The gate starts no new run for it, and
+  adding a file to the list takes a new protocol version. A version that pins
+  agy's model needs the two lists to match, so there a listed file that agy did
+  not follow closes the gate too.
 - **A new codex hook:** once the owner has checked that it only records
   activity, they run `co-review-trial-verify.py --reviewer codex` with
   `--allow-managed-hook '<command>'` for every system hook, and with
@@ -145,8 +149,8 @@ A rehearsal runs one full pair per reviewer on each enrolling host before the
 real core is frozen
 ([why](../../../dev_docs/designs/2026-12-18-trial-reviewer-model-rule.md#rehearsal-before-the-freeze)).
 Its protocol has `"rehearsal": true`, so nothing uses it unless a command names
-its `trial_version`. **Add that flag only when the user asked for a rehearsal
-by that name.**
+its `trial_version`. **Pass `--trial-version <rehearsal>` only when the user
+asked for a rehearsal by that name.**
 
 The protocol is a copy of its cohort's files that differs only in:
 
@@ -164,9 +168,15 @@ its `trial_version`. Add `--trial-version <rehearsal>` to step 4's
 reconciler the rehearsal does not accept is `reconciler-vendor-mismatch`; no
 other version is tried.
 
-**Host setup, all the owner's.** `T` below is `$HOME/.claude/co-review-trial/`.
-Scripts named without `<TRIAL>` are in the plugin's `scripts/`; no review runs
-them.
+**Consent comes first.** A rehearsal enrolls real reviews, under the same
+consent as the live trial. The owner lists both reviewers under the repo the
+rehearsal review runs in, in `T/consent.json`, which every version shares.
+Without that each is `not eligible: no-consent`. `T` is
+`$HOME/.claude/co-review-trial/`.
+
+**Host setup, all the owner's.** Scripts named without `<TRIAL>` are in the
+plugin's `scripts/`. A review never runs these steps, except that its `gate` or
+`reserve` can start step 9's verifier in the background.
 
 1. `gh repo create bestdan/<test-store> --private`, as the owner: the bot
    cannot create repos.
@@ -176,24 +186,27 @@ them.
 3. On one host only, from a checkout whose rehearsal files have no commitment
    yet, run
    `python3 scripts/co-review-trial.py keygen --trial-version <rehearsal>`.
-   Put the commitment it prints in the rehearsal's core. Once a release
-   carries it, copy `T/<rehearsal>/hmac.key` (mode 0600) to every other
-   enrolling host. A second `keygen` makes a key that does not match.
+   Put the commitment it prints in the rehearsal's core. A second `keygen`
+   makes a key that does not match.
+4. In that same checkout, run
+   `python3 scripts/co-review-trial.py amend --reason freeze --trial-version <rehearsal>`.
+   It starts the amendment log, `<stem>.amendments.jsonl`, beside the
+   rehearsal's files. Commit the log together with the commitment: without it
+   the gate's `frozen` record is missing. Once a release carries both, copy
+   `T/<rehearsal>/hmac.key` (mode 0600) to every other enrolling host.
 
 Then on each host, on that release:
 
-4. `<TRIAL> check-key --trial-version <rehearsal>` prints `"key": "match"`.
-5. `<TRIAL> store-check --trial-version <rehearsal>` writes the store record.
-6. `<TRIAL> permissions-check <reviewer> --trial-version <rehearsal>`, once per
+5. `<TRIAL> check-key --trial-version <rehearsal>` prints `"key": "match"`.
+6. `<TRIAL> store-check --trial-version <rehearsal>` writes the store record.
+7. `<TRIAL> permissions-check <reviewer> --trial-version <rehearsal>`, once per
    reviewer.
-7. Write `T/<rehearsal>/cohorts.json`:
+8. Write `T/<rehearsal>/cohorts.json`:
    `{"codex": {"status": "open", "enrolled": 0}, "agy": {"status": "open", "enrolled": 0}}`.
-   `T/consent.json`, shared by every version, must list both reviewers under the repo the
-   rehearsal review runs in.
-8. `co-review-trial-verify.py --reviewer <reviewer> --trial-version <rehearsal>`,
+9. `co-review-trial-verify.py --reviewer <reviewer> --trial-version <rehearsal>`,
    once per reviewer. It makes live CLI runs and spends quota.
 
-For `gate closed: store`, the owner runs step 5 again, not `/doctor`, which
+For `gate closed: store`, the owner runs step 6 again, not `/doctor`, which
 leaves a rehearsal out.
 
 **To read the result,** the owner runs

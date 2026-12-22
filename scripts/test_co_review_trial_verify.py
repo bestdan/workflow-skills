@@ -828,7 +828,15 @@ class Records(RecordCase):
         self.assertIsNone(verify.gate_note("codex", self.proto, None))
         self.assertIsNone(verify.gate_note("agy", self.proto, list(expected)))
         self.assertIn(
-            "stays closed", verify.gate_note("agy", self.proto, ["GEMINI.md"])
+            "do not equal", verify.gate_note("agy", self.proto, ["GEMINI.md"])
+        )
+        # Left to co-review, the model may follow fewer files but no others.
+        del self.proto["models"]["reviewers"]
+        for derived in ([], ["GEMINI.md"], expected):
+            self.assertIsNone(verify.gate_note("agy", self.proto, derived))
+        self.assertIn(
+            "are not all on",
+            verify.gate_note("agy", self.proto, ["GEMINI.md", "pkg/AGENTS.md"]),
         )
 
 

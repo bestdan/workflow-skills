@@ -941,11 +941,7 @@ class LaunchCli(LaunchCase):
         (keyed / "structural.json").write_text(json.dumps(shared))
 
         def verified(family):
-            record = dict(
-                shared,
-                model_family=family,
-                extra_exclusions=["AGENTS.md", "GEMINI.md"],
-            )
+            record = dict(shared, model_family=family, extra_exclusions=["GEMINI.md"])
             (keyed / f"{family}.json").write_text(json.dumps(record))
 
         verified("gemini-4-neon")
@@ -966,6 +962,7 @@ class LaunchCli(LaunchCase):
             verified("gemini-4-hydrogen")
             trial.cmd_launch(self.launch_args(pair, self.tmp / "launched"))
             detach.assert_called_once()
+            # The protocol's whole list, though the record names one of its files.
             excluded = exporter.call_args.kwargs["exclude_file"]
             self.assertEqual(excluded.read_text(), "AGENTS.md\nGEMINI.md\n")
             resolve.assert_not_called()
