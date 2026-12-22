@@ -35,6 +35,7 @@ ASTRA = "repo-access-astra-v1"
 ASTRA_RECONCILER = "gpt-6.3-astra"
 OTHER = "repo-access-other-v1"
 OTHER_RECONCILER = "other-reconciler-model"
+REHEARSAL = "repo-access-other-v1-rehearsal"
 
 
 def load(name, path):
@@ -319,9 +320,9 @@ class ShippedAstraTests(RegistryCase):
                 self.assertIn("store", out["missing"])
 
 
-class CandidatesVersionTests(RegistryCase):
-    """`candidates` picks the cohort from the planned reconciler. `eligible`
-    runs for real, in process; `gate` is a fixture that reports open."""
+class CandidatesCase(RegistryCase):
+    """`candidates` with astra registered too. `eligible` runs for real, in
+    process; `gate` is a fixture that reports open."""
 
     def setUp(self):
         super().setUp()
@@ -363,7 +364,7 @@ class CandidatesVersionTests(RegistryCase):
             code = trial.main(argv[2:])
         return trial.driver.Proc(code, out.getvalue(), "")
 
-    def candidates(self, reconciler):
+    def candidates(self, reconciler, *extra):
         return self.run_json(
             "candidates",
             "--mode",
@@ -378,7 +379,12 @@ class CandidatesVersionTests(RegistryCase):
             "yes",
             "--reviewer",
             "codex",
+            *extra,
         )
+
+
+class CandidatesVersionTests(CandidatesCase):
+    """`candidates` picks the cohort from the planned reconciler."""
 
     def test_astra_reconciler_enrolls_under_astra(self):
         # The default's cohort is closed, so only astra's own root can pass.
@@ -425,6 +431,118 @@ class CandidatesVersionTests(RegistryCase):
         self.assertFalse(codex["candidate"])
         self.assertEqual(codex["eligible"]["reasons"], ["reconciler-vendor-mismatch"])
         self.assertEqual([c[0] for c in self.calls], ["detect", "eligible"])
+
+
+class RehearsalTests(CandidatesCase):
+    """A protocol marked `"rehearsal": true` acts only when a command names it.
+    The fixture is `other` under its own version, so the two share a
+    reconciler."""
+
+    def setUp(self):
+        super().setUp()
+        # `detect` stops here: no CLI is asked for its version, no run starts.
+        patch = mock.patch.object(trial, "reverifiable_version", return_value=None)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def register(self, marker=True):
+        data = json.loads(self.other_path.read_text())
+        data["trial_version"] = REHEARSAL
+        data["rehearsal"] = marker
+        path = self.protocols / f"{REHEARSAL}.json"
+        write_json(path, data)
+        return path
+
+    def test_registering_it_changes_nothing_without_the_flag(self):
+        self.cohort(OTHER, "open")
+        commands = {
+            "candidates": lambda: self.candidates(OTHER_RECONCILER),
+            "detect": lambda: self.run_main("detect"),
+            "store-check": lambda: self.run_main("store-check"),
+        }
+        before = {name: run() for name, run in commands.items()}
+        self.assertEqual(before["candidates"][1]["trial_version"], OTHER)
+        self.register()
+        self.assertIn(REHEARSAL, trial.registry())
+        for name, run in commands.items():
+            with self.subTest(name):
+                self.assertEqual(run(), before[name])
+
+    def test_candidates_acts_for_the_named_rehearsal(self):
+        self.register()
+        self.cohort(OTHER, "closed")
+        self.cohort(REHEARSAL, "open")
+        code, out = self.candidates(OTHER_RECONCILER, "--trial-version", REHEARSAL)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["trial_version"], REHEARSAL)
+        self.assertTrue(out["candidates"][0]["candidate"])
+        self.assertEqual([c[0] for c in self.calls], ["detect", "eligible", "gate"])
+        for argv in self.calls[1:]:
+            self.assertEqual(argv[-2:], ["--trial-version", REHEARSAL])
+
+    def test_a_later_hook_finds_its_run(self):
+        self.register()
+        (self.t / REHEARSAL / "runs" / "r1").mkdir(parents=True)
+        trial.activate_run("r1")
+        self.assertEqual(trial.state_root(), self.t / REHEARSAL)
+
+    def test_a_named_version_never_falls_through_to_another(self):
+        # The default accepts this reconciler and is open; neither named
+        # version does, a rehearsal or a live cohort.
+        self.register()
+        for version in (DEFAULT, OTHER, REHEARSAL):
+            self.cohort(version, "open")
+        for version in (OTHER, REHEARSAL):
+            with self.subTest(version):
+                code, out = self.candidates(
+                    "claude-opus-5-5", "--trial-version", version
+                )
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out["trial_version"], version)
+                self.assertEqual(
+                    out["candidates"][0]["eligible"]["reasons"],
+                    ["reconciler-vendor-mismatch"],
+                )
+
+    def test_candidates_refuses_an_unregistered_version(self):
+        code, out = self.candidates(OTHER_RECONCILER, "--trial-version", REHEARSAL)
+        self.assertEqual(code, 2)
+        self.assertIn("not registered", out["error"])
+
+    def test_store_check_and_detect_reach_it_by_name(self):
+        self.register()
+        code, lines = self.run_main("store-check", "--trial-version", REHEARSAL)
+        self.assertEqual((code, len(lines)), (0, 1), lines)
+        self.assertIn(f"({REHEARSAL})", lines[0])
+        code, lines = self.run_main("detect", "--trial-version", REHEARSAL)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [(d["trial_version"], d["reviewer"]) for d in map(json.loads, lines)],
+            [(REHEARSAL, "codex"), (REHEARSAL, "agy")],
+        )
+
+    def test_a_marker_that_is_not_a_boolean_is_an_error(self):
+        for bad in ("yes", 1, None):
+            with self.subTest(bad):
+                path = self.register(bad)
+                with self.assertRaisesRegex(trial.TrialError, f"{path}: rehearsal"):
+                    trial.registry()
+
+    def test_the_default_cannot_be_a_rehearsal(self):
+        data = json.loads(self.default_path.read_text())
+        data["rehearsal"] = True
+        write_json(self.default_path, data)
+        for run in (
+            lambda: self.candidates("claude-opus-5-5"),
+            lambda: self.run_json("detect"),
+        ):
+            code, out = run()
+            self.assertEqual(code, 2, out)
+            self.assertIn(f"{self.default_path}: ", out["error"])
+        # store-check never exits 2: its line names the file.
+        code, lines = self.run_main("store-check")
+        self.assertEqual((code, len(lines)), (1, 1), lines)
+        self.assertIn(f"{self.default_path}: ", lines[0])
 
 
 class DriverVersionTests(RegistryCase):
