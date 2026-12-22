@@ -1,5 +1,7 @@
 # co-review reviewer — `agy` (Google Antigravity CLI)
 
+For any hosted agy model, follow the [hosted input rules](../references/routes.md#hosted-agy-input). The rest of this playbook covers the CLI.
+
 `agy` is a built-in default reviewer. Unlike `codex`, it talks to a cloud backend, so it **requires an Antigravity login** and **network access** — its invocation cannot run inside a restrictive Bash sandbox. If `agy` errors with `not logged into Antigravity` or a network/permission failure, treat it like any missing reviewer: note it, skip it, never fatal.
 
 Its dispatch line is rendered by `scripts/coreview-dispatch.py command agy` ([`../SKILL.md`](../SKILL.md), **Reviewer input and commands**); this file says why that line has the shape it has, including its **Pre-flight gates**.
