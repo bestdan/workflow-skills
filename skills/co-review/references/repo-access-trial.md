@@ -269,8 +269,12 @@ Start every ordinary dispatch, then wait on each enrolled reviewer:
 <TRIAL> wait-diff --run-id <run_id> --reviewer <reviewer> --max-wait 540
 ```
 
-Record its `duration_s`, `ready_at`, `ready_disposition` (from `record`) and
-`context: "diff"`. Exit 0 → `output` is the reviewer's output. Exit 1 → note
+Record its `duration_s`, `ready_at` (when the reviewer finished, however late
+you looked), `ready_disposition` (from `record`) and
+`context: "diff"`. Exit 0 → `output` is the reviewer's output, with paths into
+its own directories already repo-relative; the untouched text is in
+`diff.raw` beside it, which names the arm, so never read or paste that one.
+Exit 1 → note
 `disposition`, `reason` and any `classify` on the reviewer line, and keep
 its output from the reconciler. Exit 2 means the wait errored. Leave the
 result outstanding and retry until you confirm the child has terminated or
@@ -306,7 +310,8 @@ exact one each names. The pair is still graded; `audit` lists both.
 <TRIAL> submit --run-id <run_id> --sources <sources.json> --findings <the recorded findings.json> --diff "<the diff file the reconciler got>" --reconciler-model <model>
 ```
 
-Whatever it exits, `appendix` reports the outcome; never run `submit` twice.
+The detached grade asks a grader whose answer fails validation to correct it
+once, as step 8 does the live reconciler. Whatever `submit` exits, `appendix` reports the outcome; never run `submit` twice.
 
 ## After step 12: `appendix`
 
@@ -316,7 +321,9 @@ Whatever it exits, `appendix` reports the outcome; never run `submit` twice.
 
 Print its `markdown` (on exit 2, the section is `➖ skipped — <error>`),
 replacing each `<label>` per `SKILL.md`'s **Comment style** as for a high
-finding: `issue` for a defect, `suggestion` for an improvement. These are
+finding: `issue` for a defect, `suggestion` for an improvement. Keep its
+**Not graded** line: it names each reviewer whose repo review has no grade, so
+nothing is known of that one's extra findings. These are
 judgment calls, never applied by this round: interactively, put each to the
 user in turn, as step 9 does; under `--non-interactive`, record each as a
 deferred judgment call in the run summary. An accepted fix goes in a

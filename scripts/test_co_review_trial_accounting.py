@@ -635,6 +635,30 @@ class Recover(Case):
         code, out = self.cli("recover", "--all")
         self.assertEqual((code, out["runs"]), (0, []))
 
+    def test_a_recovery_gets_the_same_one_correction(self):
+        result, code = self.grade_once(
+            mode="crash", codex=("1. src/a.py:1 prints b\n", "CRASHME GARBAGE\n")
+        )
+        self.assertEqual(code, 1, result)
+        before = len(self.rows())
+        with mock.patch.object(
+            grade, "default_grader_command", self.builder("bad-once")
+        ):
+            code, out = self.cli("recover", "--all")
+        self.assertEqual(code, 0, out)
+        [run] = out["runs"]
+        self.assertEqual((run["status"], run["correction"]), ("graded", True))
+        new = self.rows()[before:]
+        self.assertTrue(new)
+        for r in new:
+            self.assertIs(r["recovered"], True)
+            self.assertIs(r["correction"], True)
+            self.assertIn("needs a file:line citation", r["rejected_reason"])
+            # A recovery has no run dir to keep the reply in.
+            self.assertIsNone(r["rejected_reply"])
+            # Both calls, and only this attempt's.
+            self.assertEqual(r["grader_input_tokens"], 20)
+
     def test_a_recovery_repeats_the_recorded_transcription_slip(self):
         slip = "1. src/a.py:1 prints b"
         result, code = self.grade_once(

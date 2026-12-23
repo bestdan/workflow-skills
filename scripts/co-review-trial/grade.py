@@ -36,6 +36,17 @@ review and blinded grading"; the issue is #1761.
    unfinished grader's group is killed and its run is `missing`. SIGTERM,
    SIGINT or SIGHUP do the same with reason `cancelled (<signal>)`.
 7. Each finished grader's output is validated (`graded`, else `invalid`).
+   A reply that arrived and is not valid gets one correction, as the live
+   review does (SKILL.md's "ask the reconciler to correct its output"): the
+   same model is sent the same packet, its rejected reply and the validator's
+   message (correction_packet()), inside the same grading deadline, and that
+   answer decides the run. A grader that failed, reported an error, answered
+   nothing, or was stopped gets none, and no run gets two. The packet kind
+   never matters. The row says so in `correction` and keeps the first
+   reply's `rejected_reason`; with a run_dir the reply itself is in
+   `<run_dir>/grader-<dispatch_index>.rejected.json` ({"reason", "reply"}, the
+   reply's first REPLY_BYTES), named by `rejected_reply`. Both calls count in
+   the attempt's usage.
    With a run_dir, a run that did not grade leaves the last
    STDERR_TAIL_BYTES of its grader's stderr in
    `<run_dir>/grader-<dispatch_index>.stderr`, named by its row's
@@ -51,7 +62,9 @@ review and blinded grading"; the issue is #1761.
    candidate, all inside the grading deadline; a cancel or the deadline
    kills a running matcher call. Any skip or failure skips the whole
    appendix. `appendix.json` is written to run_dir on every path, and the
-   appendix rows record what it delivered.
+   appendix rows record what it delivered. It names every enrolled reviewer
+   whose swap did not grade (`ungraded`), so an appendix with nothing to show
+   is told from one that never looked.
 9. Every row of the grading, appendix rows included, is appended under one
    lock, each stamped with this attempt's grading usage (attempt_usage()).
    The rows file is only ever appended to: nothing here reads it, or
@@ -60,8 +73,9 @@ review and blinded grading"; the issue is #1761.
    the capture too unless another grading's manifest names it.
 
 recover_grading() is the same path from step 4's record: the stored packet
-bytes, the original grading_id and seed, a fresh grader export, no child
-wait, no appendix, and rows marked `recovered`. accounting.py decides what to
+bytes, the original grading_id and seed, a fresh grader export, the same one
+correction, no child wait, no appendix, no run_dir to keep a reply in, and
+rows marked `recovered`. accounting.py decides what to
 recover.
 
 The packet carries the diff and each source's findings under its neutral
@@ -504,7 +518,8 @@ def parse_grader_output(
     read from `result`, which must then be the bare or fenced array.
 
     One bad verdict, such as a `static` one with no file:line citation, voids
-    the whole run, on purpose. Scoring the rest would change what a graded run
+    the whole reply, on purpose: the grader gets one correction, and then the
+    run is invalid. Scoring the rest would change what a graded run
     means partway through the trial, so runs graded before and after could not
     be compared."""
     try:
@@ -560,6 +575,45 @@ def grader_reply(stdout: Optional[str]) -> str:
     if envelope.get("errors"):
         parts.append(json.dumps({k: envelope.get(k) for k in ("subtype", "errors")}))
     return "\n".join(parts)
+
+
+def _first_bytes(text: str) -> str:
+    """The first REPLY_BYTES of `text`, in whole characters, so what is kept
+    reads back as UTF-8."""
+    return text.encode("utf-8", "replace")[:REPLY_BYTES].decode("utf-8", "ignore")
+
+
+def answered(stdout: str) -> bool:
+    """Whether the envelope carries an answer, right or wrong: the CLI reported
+    no error and there is text or structured output to correct."""
+    try:
+        envelope = json.loads(stdout)
+    except ValueError:
+        return False
+    if not isinstance(envelope, dict) or envelope.get("is_error") is True:
+        return False
+    result = envelope.get("result")
+    return envelope.get("structured_output") is not None or (
+        isinstance(result, str) and bool(result.strip())
+    )
+
+
+def correction_packet(packet: str, reply: str, why: str) -> str:
+    """The one correction's stdin: `packet` unchanged, then the grader's own
+    rejected `reply` and the validator's message. It says nothing the first
+    packet did not about who wrote which findings."""
+    fence = _fence(reply)
+    return (
+        f"{packet}\n## Your previous answer was rejected\n\n"
+        "You already judged the findings above, and your answer did not pass "
+        "validation. The validator said (it counts verdicts from 0):\n\n"
+        f"{why}\n\n"
+        "Return the whole array again, corrected. Fix what the validator "
+        "names in every verdict it applies to, check each fact you add, and "
+        "leave the rest as it was. Do not drop a finding or change a judgment "
+        "to satisfy the format.\n\n"
+        f"Your previous answer:\n\n{fence}\n{reply}\n{fence}\n"
+    )
 
 
 def grader_error(stdout: Optional[str]) -> str:
@@ -627,8 +681,9 @@ def attempt_usage(
     matcher: List[Optional[Dict[str, int]]],
 ) -> Dict[str, Optional[int]]:
     """One grading attempt's usage, as its rows carry it. `graders` is
-    (started, usage) per run: a run never started spent nothing, and a
-    started one without usage leaves the grader counts unknown (None).
+    (started, usage) per grader call, a correction being a call of its own: a
+    call never started spent nothing, and a started one without usage leaves
+    the grader counts unknown (None).
     The matcher's are unknown unless each of its `matcher_calls` reported."""
 
     def total(
@@ -1288,6 +1343,30 @@ class _GradeRun:
     graded_at: Optional[str] = None
     usage: Optional[Dict[str, int]] = None  # envelope_usage() of its output
     models: Optional[List[str]] = None  # envelope_models() of its output
+    # Set once a correction has started. The fields above are then that call's,
+    # and these are the first call's.
+    correction: bool = False
+    rejected_reason: Optional[str] = None
+    rejected_reply: Optional[str] = None
+    first_usage: Optional[Dict[str, int]] = None
+    first_models: Optional[List[str]] = None
+
+    def calls(self) -> List[Tuple[bool, Optional[Dict[str, int]]]]:
+        """(started, usage) per grader call, for attempt_usage()."""
+        first = [(True, self.first_usage)] if self.correction else []
+        return first + [(self.proc is not None, self.usage)]
+
+    def stop(self, why: str) -> None:
+        """The run ended before its grader did. One that had already answered
+        is invalid, as that answer was; any other is missing."""
+        if self.correction:
+            self.status = "invalid"
+            self.reason = _clip(
+                f"correction: {why}; first answer: {self.rejected_reason}"
+            )
+            self.models = self.first_models
+        else:
+            self.status, self.reason = "missing", why
 
 
 def _launcher() -> Any:
@@ -1631,7 +1710,12 @@ class Grading:
                         r.status, r.reason = "missing", _clip(why)
                 else:
                     deadline_hit = self._dispatch(
-                        dispatched, export_path, model, instructions, workdir, deadline
+                        dispatched,
+                        lambda: self.builder(model, instructions, export_path),
+                        export_path,
+                        verdicts,
+                        workdir,
+                        deadline,
                     )
                     for r in dispatched:
                         if r.status == "done":
@@ -1641,7 +1725,7 @@ class Grading:
                     if r.proc is not None and r.proc.poll() is None:
                         _launcher().kill_group(r.proc, self.kill_grace)
                         if r.status == "pending":
-                            r.status, r.reason = "missing", "grading runner error"
+                            r.stop("grading runner error")
                     for fh in r.files:
                         fh.close()
                     r.files = []
@@ -1667,7 +1751,7 @@ class Grading:
             rows += self._appendix_rows(appendix, self.base_matches_live)
         usage = dict(
             attempt_usage(
-                [(r.proc is not None, r.usage) for r in runs],
+                [call for r in runs for call in r.calls()],
                 self.matcher_calls,
                 self.matcher_usage,
             ),
@@ -1708,41 +1792,112 @@ class Grading:
             return "grading deadline"
         return None
 
-    def _dispatch(
+    def _spawn(
         self,
-        runs: List[_GradeRun],
+        r: _GradeRun,
+        stem: Path,
+        packet: str,
+        build: Callable[[], Any],
         export_path: Path,
-        model: str,
-        instructions: str,
+    ) -> None:
+        """Start one grader on `packet`; `r` changes only once it runs."""
+        packet_file = stem.with_suffix(".in")
+        packet_file.write_text(packet, encoding="utf-8")
+        spec = build()
+        out_path = stem.with_suffix(".out")
+        files: List[Any] = []
+        try:
+            for path, mode in (
+                (packet_file, "rb"),
+                (out_path, "wb"),
+                (stem.with_suffix(".err"), "wb"),
+            ):
+                files.append(path.open(mode))
+            proc = subprocess.Popen(
+                spec.argv,
+                cwd=str(spec.cwd or export_path),
+                env=spec.env,
+                stdin=files[0],
+                stdout=files[1],
+                stderr=files[2],
+                start_new_session=True,
+                close_fds=True,
+            )
+        except BaseException:
+            for fh in files:
+                fh.close()
+            raise
+        for fh in r.files:
+            fh.close()
+        r.proc, r.out_path, r.files = proc, out_path, files
+
+    def _correct(
+        self,
+        r: _GradeRun,
+        build: Callable[[], Any],
+        export_path: Path,
+        verdicts: List[str],
         workdir: Path,
         deadline: float,
     ) -> bool:
-        """Start every grader, poll to the end; True when the deadline hit."""
+        """Start `r`'s one correction when its first answer earned one; True
+        when it runs. A correction that cannot start is a note, and the first
+        answer stands."""
+        assert r.proc is not None and r.packet is not None and r.out_path is not None
+        if r.correction or r.proc.returncode != 0 or self._stop(deadline):
+            return False
+        try:
+            stdout = r.out_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        if not answered(stdout):
+            return False
+        _, why = parse_grader_output(stdout, r.packet.labels, verdicts)
+        if why is None:
+            return False
+        reply = grader_reply(stdout)
+        try:
+            self._spawn(
+                r,
+                workdir / f"run-{r.index}-correction",
+                correction_packet(r.packet.text, reply, why),
+                build,
+                export_path,
+            )
+        except Exception as exc:
+            self.notes.append(_clip(f"correction of run {r.index}: {exc}"))
+            return False
+        r.correction, r.rejected_reason = True, why
+        r.first_usage, r.first_models = envelope_usage(stdout), envelope_models(stdout)
+        if self.run_dir is not None:
+            path = self.run_dir / f"grader-{r.index}.rejected.json"
+            kept = json.dumps({"reason": why, "reply": _first_bytes(reply)}, indent=1)
+            try:
+                write_private(path, (kept + "\n").encode("utf-8"))
+                r.rejected_reply = path.name
+            except OSError as exc:
+                self.notes.append(_clip(f"rejected reply {path.name}: {exc}"))
+        return True
+
+    def _dispatch(
+        self,
+        runs: List[_GradeRun],
+        build: Callable[[], Any],
+        export_path: Path,
+        verdicts: List[str],
+        workdir: Path,
+        deadline: float,
+    ) -> bool:
+        """Start every grader, poll to the end, sending each run its one
+        correction as its first answer is rejected; True when the deadline
+        hit."""
         for r in runs:
             assert r.packet is not None and r.index is not None
             if self._stop(deadline):
                 break
-            stem = workdir / f"run-{r.index}"
-            packet_file = stem.with_suffix(".in")
             try:
-                packet_file.write_text(r.packet.text, encoding="utf-8")
-                spec = self.builder(model, instructions, export_path)
-                r.out_path = stem.with_suffix(".out")
-                out = r.out_path.open("wb")
-                r.files.append(out)
-                err = stem.with_suffix(".err").open("wb")
-                r.files.append(err)
-                inp = packet_file.open("rb")
-                r.files.append(inp)
-                r.proc = subprocess.Popen(
-                    spec.argv,
-                    cwd=str(spec.cwd or export_path),
-                    env=spec.env,
-                    stdin=inp,
-                    stdout=out,
-                    stderr=err,
-                    start_new_session=True,
-                    close_fds=True,
+                self._spawn(
+                    r, workdir / f"run-{r.index}", r.packet.text, build, export_path
                 )
             except Exception as exc:
                 r.status, r.reason = "missing", _clip(f"spawn: {exc}")
@@ -1751,9 +1906,13 @@ class Grading:
             live = [r for r in runs if r.proc is not None and r.status == "pending"]
             for r in live:
                 assert r.proc is not None
-                if r.proc.poll() is not None:
-                    r.status = "done"
-                    r.graded_at = _iso(self.clock())
+                if r.proc.poll() is None:
+                    continue
+                ended = _iso(self.clock())
+                if not self._correct(
+                    r, build, export_path, verdicts, workdir, deadline
+                ):
+                    r.status, r.graded_at = "done", ended
             live = [r for r in live if r.status == "pending"]
             unstarted = [r for r in runs if r.proc is None and r.status == "pending"]
             if not live and not unstarted:
@@ -1765,7 +1924,7 @@ class Grading:
                     assert r.proc is not None
                     _launcher().kill_group(r.proc, self.kill_grace)
                 for r in live + unstarted:
-                    r.status, r.reason = "missing", why
+                    r.stop(why)
                 break
             self.sleep(self.poll_s)
         return deadline_hit
@@ -1784,6 +1943,13 @@ class Grading:
             stdout, unreadable = None, _clip(f"output unreadable: {exc}")
         r.usage = envelope_usage(stdout)
         r.models = envelope_models(stdout)
+        if r.correction:
+            # Every model that graded this run; unknown when either call's is.
+            r.models = (
+                sorted({*r.first_models, *r.models})
+                if r.first_models and r.models
+                else None
+            )
         if r.proc.returncode != 0:
             r.status, r.reason = "invalid", f"exit {r.proc.returncode}"
         elif stdout is None:
@@ -1811,13 +1977,11 @@ class Grading:
                     r.stderr_tail = path.name
             except OSError as exc:
                 self.notes.append(_clip(f"stderr tail {path.name}: {exc}"))
-            reply = grader_reply(stdout).encode("utf-8", "replace")
+            reply = _first_bytes(grader_reply(stdout))
             path = self.run_dir / f"grader-{r.index}.reply"
             try:
                 if reply:
-                    # Whole characters only, so the file reads back as UTF-8.
-                    kept = reply[:REPLY_BYTES].decode("utf-8", "ignore")
-                    write_private(path, kept.encode("utf-8"))
+                    write_private(path, reply.encode("utf-8"))
                     r.reply = path.name
             except OSError as exc:
                 self.notes.append(_clip(f"grader reply {path.name}: {exc}"))
@@ -1848,6 +2012,9 @@ class Grading:
                 status=r.status,
                 stderr_tail=r.stderr_tail,
                 reply=r.reply,
+                correction=r.correction,
+                rejected_reason=r.rejected_reason,
+                rejected_reply=r.rejected_reply,
                 grader_models=r.models,
                 source_contexts=ctx,
             )
@@ -1913,7 +2080,13 @@ class Grading:
     def _appendix_rows(
         self, appendix: Dict[str, Any], base_matches_live: bool
     ) -> List[Dict[str, Any]]:
-        common = dict(self._common(base_matches_live), appendix=True)
+        ungraded = appendix.get("ungraded")
+        common = dict(
+            self._common(base_matches_live),
+            appendix=True,
+            # Reviewers whose swap did not grade; null on a skip.
+            ungraded=None if ungraded is None else [u["reviewer"] for u in ungraded],
+        )
         # A skip, or an appendix that ran and kept nothing, is one row with
         # the finding fields null, so the rows tell it from one never run.
         if "skipped" in appendix or not appendix["findings"]:
@@ -1943,6 +2116,11 @@ class Grading:
             line["stderr_tail"] = r.stderr_tail
         if r.reply:
             line["reply"] = r.reply
+        if r.correction:
+            line["correction"] = True
+            line["rejected_reason"] = r.rejected_reason
+        if r.rejected_reply:
+            line["rejected_reply"] = r.rejected_reply
         return line
 
     def _omitted(self, runs: List[_GradeRun]) -> Dict[str, int]:
@@ -1979,7 +2157,8 @@ class Grading:
     def matched_appendix(
         self, runs: List[_GradeRun], deadline_hit: bool
     ) -> Dict[str, Any]:
-        """appendix.json's object: {"grading_id", "findings"} or {"skipped"}."""
+        """appendix.json's object: {"grading_id", "findings", "ungraded"} or
+        {"skipped"}."""
         try:
             findings = self._survivors(runs, deadline_hit)
         except AppendixSkip as skip:
@@ -1987,7 +2166,25 @@ class Grading:
         except Exception as exc:  # recording, or anything unforeseen
             why = _clip(str(exc)) or type(exc).__name__
             return {"skipped": f"matcher failed: {why}"}
-        return {"grading_id": self.grading_id, "findings": findings}
+        return {
+            "grading_id": self.grading_id,
+            "findings": findings,
+            "ungraded": self._ungraded(runs),
+        }
+
+    def _ungraded(self, runs: List[_GradeRun]) -> List[Dict[str, Any]]:
+        """The enrolled reviewers whose swap did not grade, in enrollment
+        order: their extra findings are unknown, not none."""
+        swaps = {r.target: r for r in runs if r.kind == "swap"}
+        return [
+            {
+                "reviewer": e.reviewer,
+                "status": swaps[e.reviewer].status,
+                "reason": swaps[e.reviewer].reason,
+            }
+            for e in self.inp.enrolled
+            if swaps[e.reviewer].status != "graded"
+        ]
 
     def _survivors(
         self, runs: List[_GradeRun], deadline_hit: bool

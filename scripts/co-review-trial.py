@@ -71,7 +71,8 @@ caller.
   the treatment child with the rubric's access clause replaced (arms.py).
   DIR must not exist or be
   empty; it is created 0700. The run itself, the run-dir files (`diff.done`
-  is the one a caller waits on) and the timing fields are documented in
+  is the one a caller waits on; `diff.out` names no directory of the child's)
+  and the timing fields are documented in
   co-review-trial/launcher.py. Child updates go to the outbox, and the
   detached launcher starts `flush --detach` as it exits. Exit 2 when the
   pair is malformed or not this trial's, its `model` is missing or is not
@@ -122,7 +123,9 @@ caller.
   terminal (bounded by the shared deadline plus a margin), starts the
   grading deadline when the wait ends, then grades the base packet and one
   swap packet per reviewer whose repo child reached a `.done` and left a
-  `.out` against a `--purpose grader` export of the capture. One function renders packets,
+  `.out` against a `--purpose grader` export of the capture. A grader whose
+  answer arrives and fails validation is asked once, inside that deadline,
+  to correct it (grade.py, "One grading", step 7). One function renders packets,
   and one (arm_section) turns both `diff.out` and `repo.out` into findings
   text. Rows are appended, write-only and under one flock, to
   R = $HOME/.claude/co-review/trial-repo-access.jsonl: one per verdict
@@ -134,6 +137,8 @@ caller.
        "dispatch_index": <int>|null, "status":
        "graded"|"missing"|"invalid"|"no-input", "reason"?,
        "stderr_tail": <name>|null, "reply": <name>|null,
+       "correction": bool, "rejected_reason": <text>|null,
+       "rejected_reply": <name>|null,
        "pair_keys": {reviewer: pair_key}, "source_contexts": {label:
        "diff"|"repo"|null}, "sources", "file", "line", "verdict", "issue",
        "evidence", "recommended_fix", "rationale", "omitted_path", "base_matches_live",
@@ -168,6 +173,16 @@ caller.
   the grader's reply (grade.py's grader_reply), set on an invalid row when
   its envelope held one and grading had a run dir; a row without the field
   predates it. The sync drops both.
+  `correction` says the run's first answer was rejected and the grader was
+  asked to correct it. Every other field then describes the correction (its
+  verdicts, `reason`, `reply`, `graded_at`), except that `grader_models`
+  covers both calls (the first alone when the correction was stopped), and
+  the usage fields count both. `rejected_reason` is the validator's message
+  about the first answer, and `rejected_reply` names the run-dir file holding
+  that answer, {"reason", "reply": <its first 64 KiB>}, when grading had a run
+  dir. A correction the deadline, a cancel or the runner stopped leaves the
+  run `invalid`, not `missing`. A row without the three fields predates them,
+  when no answer was ever corrected. The sync drops all three.
   A recovery's rows (`recover`, below) repeat the original's grading_id,
   seed, packet, target, dispatch_index, pair_keys, base_matches_live,
   live_text_differs and diff_no_output, and add `"recovered": true`; a row without the field is
@@ -209,7 +224,8 @@ caller.
   T/gradings/<grading_id>/ (State records, below). Stdout is one line
   {"grading_id", "seed", "order": [{"packet", "target"}], "runs":
   [{"packet", "target", "dispatch_index", "status", "reason"?,
-  "stderr_tail"?, "reply"?}],
+  "stderr_tail"?, "reply"?, "correction"?: true, "rejected_reason"?,
+  "rejected_reply"?}],
   "deadline_hit",
   "base_matches_live", "live_text_differs", "diff_no_output",
   "omitted": {"base": n,
@@ -257,13 +273,17 @@ caller.
   or 1 is ever seen without it. The file is:
 
       {"grading_id", "findings": [{"file", "line", "issue",
-       "recommended_fix", "raised_by": [reviewer]}]}  or
+       "recommended_fix", "raised_by": [reviewer]}],
+       "ungraded": [{"reviewer", "status": "missing"|"invalid"|"no-input",
+       "reason"}]}  or
       {"skipped": "cancelled (<SIGNAL>)" | "grading deadline" |
        "live report missing" | "live report invalid" | "matcher not frozen"
        | "matcher failed: <reason>"}
 
   Each finding is a survivor's verdict fields, once per merged finding,
-  `raised_by` sorted. A skip or failure at any step skips the whole
+  `raised_by` sorted. `ungraded` names each enrolled reviewer whose swap run
+  did not grade, so nothing is known of its extra findings; a file without it
+  predates the field. A skip or failure at any step skips the whole
   appendix; the matcher must finish inside the grading deadline, checked
   once more after the last comparison. The appendix rows record what
   appendix.json delivered, and reach R in the same append as the
@@ -273,7 +293,8 @@ caller.
   grading rows, "appendix": true, "raised_by",
   "file", "line", "issue", "recommended_fix", "skipped": null}; with no
   finding, one row with "skipped": null and those five fields null; on a
-  skip, one row with "skipped": "<reason>" and those five fields null.
+  skip, one row with "skipped": "<reason>" and those five fields null. Each
+  also carries "ungraded": [reviewer], null on a skip.
   When appendix.json cannot be written (exit 2), the one row is "skipped":
   "appendix.json not written", a reason only R carries.
   Stdout's `appendix.swap_high` is unchanged by any of this.
@@ -380,12 +401,14 @@ caller.
   is the protocol's). Each run is sent its stored packet bytes, checked
   against the manifest's sha256, under the original grading_id and seed,
   against a fresh `--purpose grader` export of the manifest's capture; no
-  child is waited on, and the grading deadline applies. The grader is the
+  child is waited on, and the grading deadline applies. An answer that fails
+  validation gets the same one correction as in `grade`. The grader is the
   manifest's `grader_model`, even when models.grader has changed since; a
   manifest without one (it predates the field) uses models.grader. A run that is not
   recoverable (as in `audit`) is not run. Prints {"gradings": [ids],
   "runs": [{"grading_id", "packet", "target", "dispatch_index", "status":
-  "graded"|"missing"|"invalid"|"lost", "reason"?}], "purged_captures",
+  "graded"|"missing"|"invalid"|"lost", "reason"?, "correction"?,
+  "rejected_reason"?}], "purged_captures",
   "purged_packets", "bad_gradings", "skipped_lines", "purge_errors"?:
   [{"grading_id", "error"}], "error"?}. A grading dir whose manifest is
   unreadable or malformed is listed in `bad_gradings` and never re-run. A
@@ -531,10 +554,13 @@ calling again resumes the wait.
   coreview-reviewer-gate.py `classify --stamps`. Prints {"reviewer",
   "disposition": "ran"|"failed"|"timed-out"|"abandoned", "reason",
   "classify": {"disposition", "agent", "verdict"?, "class"?, "reason"?}|null,
-  "record": "ran"|"failed"|"timed-out", "ready_at": <closing stamp>,
+  "record": "ran"|"failed"|"timed-out", "ready_at": <epoch s>,
   "duration_s", "output": <diff.out path>|null}. `output` is set only when
   the child ran and classify said ran; `record` is the run record's
-  disposition. Exit 0 when output is set, else 1. A repeat call returns the
+  disposition. `ready_at` is when the child finished (its `diff.done`'s
+  `ended_at`), or the closing stamp when that is earlier or there is no such
+  time, as on a timed-out wait. `duration_s` is opening to closing stamp, so
+  it includes any time the caller took to look. Exit 0 when output is set, else 1. A repeat call returns the
   saved result and never stamps again; one whose result failed to save
   reuses the closing stamp it wrote.
 - `submit` reads --sources, the reconciler's sources in label order as
@@ -572,9 +598,13 @@ calling again resumes the wait.
   deadlines.shared_deadline_seconds plus grading_deadline_seconds from
   grade's start, and reads grade/appendix.json. It never starts or re-runs
   grade. Prints {"outcome": "none-enrolled"|"skipped"|"grading-deadline"|
-  "grading-failed"|"no-findings"|"findings", "summary", "findings":
+  "grading-failed"|"no-findings"|"swaps-ungraded"|"findings", "summary",
+  "findings":
   [{"file", "line", "issue", "severity", "recommended_fix", "raised_by"}],
-  "extra_time_s"|null, "extra_time", "markdown"}; exit 0. In `markdown`
+  "ungraded": [{"reviewer", "status"}],
+  "extra_time_s"|null, "extra_time", "markdown"}; exit 0. `ungraded` is
+  appendix.json's, and `markdown` names each reviewer in it. With any there
+  and no finding the outcome is `swaps-ungraded`, never `no-findings`. In `markdown`
   each finding's Comment-style label is the literal `<label>`, for the skill
   to fill in.
 

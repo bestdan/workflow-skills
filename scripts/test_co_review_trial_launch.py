@@ -27,6 +27,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-trial.py"
@@ -612,6 +613,104 @@ class Cancel(LaunchCase):
         self.assertEqual(list(self.workspaces.iterdir()), [])
 
 
+class PublishedText(LaunchCase):
+    """A child's own directories never reach `<child>.out`."""
+
+    def test_each_spelling_of_a_root_and_what_follows_it(self):
+        ws = "/t/children/diff-a1_b"
+        roots = [Path(ws + "/cwd"), Path("/t/exports/ex 1"), Path(ws)]
+        encoded = "".join(f"%{ord(c):02x}" for c in ws + "/cwd/")
+        for text, want in (
+            (f"see {ws}/cwd/src/a.py:3", "see src/a.py:3"),
+            (f"[a]({ws}/cwd/src/a.py#L3-L9)", "[a](src/a.py#L3-L9)"),
+            (f"file://{ws}/cwd/src/a%20b.py#L3", "src/a%20b.py#L3"),
+            (f"FILE:{ws}/cwd/a.py file://localhost{ws}/cwd/b.py", "a.py b.py"),
+            (f"profile:{ws}/cwd/a.py", "profile:a.py"),
+            (f"file://{encoded}src/a.py", "src/a.py"),
+            ("file:///t%2Fchildren%2Fdiff-a1%5Fb%2fcwd%2Fa.py", "a.py"),
+            ("/t/exports/ex 1/a.py file:///t/exports/ex%201/a.py", "a.py a.py"),
+            # The input a prompt points at is outside the cwd.
+            (f"{ws}/input/input:12", "input/input:12"),
+            # The directory itself.
+            (f"in {ws}/cwd. ({ws}/cwd/) {ws}/cwd", "in .. (./) ."),
+            (f"{ws}/cwd/", "./"),
+            # A glob under it stays a relative glob.
+            (f"{ws}/cwd/*.py {ws}/cwd/**/*.py", "./*.py ./**/*.py"),
+            (f"file://{ws}/cwd/*.py file://{encoded}*.py", "./*.py ./*.py"),
+            (f"{ws}%2Fcwd%2F?.py", "./?.py"),
+            (f"**{ws}/cwd/**", "**./**"),
+            # A root inside a longer path goes too: left in, it names the arm.
+            (f"/backup{ws}/cwd/a.py", "/backupa.py"),
+            # Other paths, a longer name included.
+            ("/t/children/diff-a1_bc/cwd/a.py", None),
+            ("/t/exports/ex 1.bak/a.py", None),
+            ("/usr/lib/a.py file:///etc/hosts src/cwd/a.py", None),
+        ):
+            with self.subTest(text=text):
+                got = launcher.strip_roots(text.encode(), roots)
+                self.assertEqual(got.decode(), text if want is None else want)
+        # Bytes that are not UTF-8 pass through.
+        got = launcher.strip_roots(b"\xff " + ws.encode() + b"/cwd/\xe9.py", roots)
+        self.assertEqual(got, b"\xff \xe9.py")
+
+    def test_both_arms_publish_repo_relative_text_and_keep_the_raw_bytes(self):
+        # The launcher is handed a symlink and the child sees the real path.
+        real = self.tmp / "real-children"
+        real.mkdir()
+        self.workspaces.symlink_to(real)
+        self.addCleanup(os.chmod, real, 0o700)
+        wrote = {}
+
+        def build(collects):
+            def builder(ctx):
+                cwd = ctx.workspace / "cwd"
+                cwd.mkdir()
+                roots = [cwd, cwd.resolve()]
+                if ctx.export_path is not None:
+                    roots.append(ctx.export_path)
+                text = "".join(
+                    f"{r}/src/a.py:1 [x](file://{quote(str(r))}/src/a.py#L1)\n"
+                    for r in roots
+                )
+                text += "/usr/lib/other.py:4 stays\n"
+                wrote[ctx.child] = (text, len(roots))
+
+                def collect(stdout, exit_code):
+                    return launcher.Collected(
+                        out=stdout.read_bytes(), usage=launcher.UNKNOWN_USAGE
+                    )
+
+                return launcher.ChildSpec(
+                    argv=[
+                        sys.executable,
+                        "-c",
+                        "import sys; sys.stdout.write(sys.argv[1])",
+                        text,
+                    ],
+                    cwd=cwd,
+                    collect=collect if collects else None,
+                )
+
+            return builder
+
+        # One arm publishes its stdout, the other what its collect hook gave.
+        self.run_pair(
+            make_pair(),
+            {"diff": build(False), "repo": build(True)},
+            exporter=self.exporter(),
+        )
+        self.assertEqual(wrote["repo"][1], 3)
+        for child, (text, roots) in wrote.items():
+            published = (self.run_dir / f"{child}.out").read_text()
+            self.assertEqual(
+                published,
+                "src/a.py:1 [x](src/a.py#L1)\n" * roots + "/usr/lib/other.py:4 stays\n",
+            )
+            raw = self.run_dir / f"{child}.raw"
+            self.assertEqual(raw.read_text(), text)
+            self.assertEqual(raw.stat().st_mode & 0o777, 0o600)
+
+
 @unittest.skipIf(os.geteuid() == 0, "root reads every directory")
 class Isolation(LaunchCase):
     def test_a_child_cannot_find_or_open_its_siblings_input(self):
@@ -635,7 +734,8 @@ class Isolation(LaunchCase):
         self.assertNotIn("repo-only", (self.run_dir / "diff.out").read_text())
         ws = {c: seen[c].workspace for c in ("diff", "repo")}
         self.assertNotEqual(ws["diff"], ws["repo"])
-        self.assertEqual(self.out("diff")["cwd"], str(ws["diff"]))
+        raw = json.loads((self.run_dir / "diff.raw").read_text())
+        self.assertEqual(raw["cwd"], str(ws["diff"]))
         # Workspaces are removed at the end of the run.
         self.assertFalse(ws["diff"].exists() or ws["repo"].exists())
 

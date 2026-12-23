@@ -321,12 +321,15 @@ class DriverCase(unittest.TestCase):
         self.assertEqual(code, 0, out)
         return out
 
-    def finish_diff(self, reviewer, disposition="ran", body="a.py:1 bug\n"):
+    def finish_diff(
+        self, reviewer, disposition="ran", body="a.py:1 bug\n", ended_at=None
+    ):
         d = self.tdir / reviewer
         (d / "diff.out").write_text(body)
-        (d / "diff.done").write_text(
-            json.dumps({"child": "diff", "disposition": disposition})
-        )
+        record = {"child": "diff", "disposition": disposition}
+        if ended_at is not None:
+            record["timings"] = {"ended_at": ended_at}
+        (d / "diff.done").write_text(json.dumps(record))
 
     def classify(self, reviewer, line="DISPOSITION: ran agent={r} verdict=FINDINGS"):
         self.fx.handlers[f"classify:{reviewer}"] = proc(
@@ -1019,6 +1022,28 @@ class WaitDiffTests(DriverCase):
             argv[argv.index("--stamps") + 1], str(self.tdir / "codex.time")
         )
         self.assertEqual(out["classify"]["verdict"], "FINDINGS")
+
+    def test_ready_at_is_when_the_child_finished_not_when_it_was_seen(self):
+        for disposition, ended_at, want in (
+            # The caller looked 300 s in, long after the child had finished.
+            ("ran", T0 + 89.7, int(T0) + 89),
+            ("failed", T0 + 89.7, int(T0) + 89),
+            # Not earlier than the look, or no usable time: the look.
+            ("ran", T0 + 301, int(T0) + 300),
+            ("ran", T0 - 1, int(T0) + 300),
+            ("ran", "soon", int(T0) + 300),
+            ("ran", None, int(T0) + 300),
+        ):
+            with self.subTest(disposition=disposition, ended_at=ended_at):
+                self.setUp()
+                self.classify("codex")
+                self.finish_diff("codex", disposition, ended_at=ended_at)
+                self.fx.t = T0 + 300
+                _, out = self.wait("codex")
+                self.assertEqual(out["ready_at"], want)
+                # The stamp file and the wait it measures are the call's own.
+                self.assertEqual(self.stamps("codex")[1], str(int(T0) + 300))
+                self.assertEqual(out["duration_s"], 300)
 
     def test_times_out_at_the_shared_deadline_plus_grace(self):
         code, out = self.wait("codex")
@@ -1898,6 +1923,68 @@ class AppendixTests(SubmitCase):
         )
         self.assertEqual(out["extra_time_s"], 0)
 
+    def test_a_reviewer_whose_swap_did_not_grade_is_named(self):
+        finding = {
+            "file": "a.py",
+            "line": 3,
+            "issue": "off by one",
+            "recommended_fix": "use <=",
+            "raised_by": ["agy"],
+        }
+        state = self.tdir / "submit.json"
+        state.write_text(
+            json.dumps(dict(json.loads(state.read_text()), enrolled=["codex", "agy"]))
+        )
+
+        def missing(**statuses):
+            return [
+                {"reviewer": r, "status": s, "reason": "exit 1"}
+                for r, s in statuses.items()
+            ]
+
+        for findings, ungraded, outcome, summary, named in (
+            (
+                [finding],
+                missing(codex="invalid"),
+                "findings",
+                "1 judgment call, never fixes:",
+                "codex (the grader's answer was invalid)",
+            ),
+            (
+                [],
+                missing(codex="missing"),
+                "swaps-ungraded",
+                "➖ incomplete — the swaps that graded add nothing",
+                "codex (grading did not finish)",
+            ),
+            (
+                [],
+                missing(codex="invalid", agy="no-input"),
+                "swaps-ungraded",
+                "➖ unknown — no reviewer's swap graded",
+                "codex (the grader's answer was invalid); "
+                "agy (its repo review gave no output to grade)",
+            ),
+        ):
+            with self.subTest(summary=summary):
+                self.grade_exits(
+                    1,
+                    {"grading_id": "g", "findings": findings, "ungraded": ungraded},
+                )
+                code, out = self.appendix()
+                self.assertEqual(code, 0)
+                self.assertEqual((out["outcome"], out["summary"]), (outcome, summary))
+                self.assertEqual(
+                    [u["reviewer"] for u in out["ungraded"]],
+                    [u["reviewer"] for u in ungraded],
+                )
+                md = out["markdown"]
+                self.assertIn(
+                    f"\n\n**Not graded, extra findings unknown:** {named}\n", md
+                )
+                self.assertNotIn("no extra findings", md)
+                self.assertEqual("off by one" in md, bool(findings))
+
     def test_skipped_appendix(self):
         self.grade_exits(1, {"skipped": "matcher not frozen"})
         code, out = self.appendix()
@@ -1934,9 +2021,14 @@ class AppendixTests(SubmitCase):
         self.assertEqual(out["outcome"], "no-findings")
 
     def test_malformed_appendix(self):
-        self.grade_exits(0, {"grading_id": "g", "findings": [{"file": "a.py"}]})
-        code, out = self.appendix()
-        self.assertEqual(out["outcome"], "grading-failed")
+        for bad in (
+            {"findings": [{"file": "a.py"}]},
+            {"findings": [], "ungraded": ["codex"]},
+        ):
+            with self.subTest(bad):
+                self.grade_exits(0, dict(bad, grading_id="g"))
+                code, out = self.appendix()
+                self.assertEqual(out["outcome"], "grading-failed")
 
     def test_max_wait(self):
         code, out = self.appendix("--max-wait", "10")

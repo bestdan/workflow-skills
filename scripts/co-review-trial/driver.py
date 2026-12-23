@@ -809,11 +809,25 @@ def _written_after(done: Path, closed: Optional[int]) -> bool:
         return False
 
 
+def _finished_at(record: Any, opening: int, closing: int) -> int:
+    """When the child finished, as its `diff.done` says, in whole seconds;
+    `closing`, when the wait first saw it, if that is earlier or the record
+    gives no usable time."""
+    timings = record.get("timings") if isinstance(record, dict) else None
+    ended = timings.get("ended_at") if isinstance(timings, dict) else None
+    if isinstance(ended, bool) or not isinstance(ended, (int, float)):
+        return closing
+    return int(ended) if opening <= ended < closing else closing
+
+
 def wait_diff(
     env: Env, run_id: str, reviewer: str, max_wait: Optional[float]
 ) -> Result:
     """Wait for `diff.done` up to the shared deadline plus GRACE_S from the
-    opening stamp, close the stamp file and classify a `ran` output. Exit 0
+    opening stamp, close the stamp file and classify a `ran` output. The
+    closing stamp is when this call saw the child done, which can be long
+    after it finished when the caller was waiting on something else;
+    `ready_at` is when it finished. Exit 0
     when the output may reach the reconciler, 1 when it may not, 3 when
     --max-wait ran out first (nothing stamped; call again)."""
     tdir = run_dir(env, run_id)
@@ -848,11 +862,13 @@ def wait_diff(
         except OSError as exc:
             raise DriverError(f"{stamps}: cannot close: {exc}")
     reason: Optional[str] = None
+    ready_at = closing
     if done.is_file() and not _written_after(done, closed):
         try:
             record = read_json_file(done)
         except DriverError:
             record = None
+        ready_at = _finished_at(record, opening, closing)
         disposition = record.get("disposition") if isinstance(record, dict) else None
         if disposition not in CHILD_DISPOSITIONS:
             disposition, reason = "failed", "diff.done unreadable"
@@ -896,7 +912,7 @@ def wait_diff(
         "reason": reason,
         "classify": classify,
         "record": record_as,
-        "ready_at": closing,
+        "ready_at": ready_at,
         "duration_s": closing - opening,
         "output": output,
     }
@@ -1218,16 +1234,31 @@ def _finding_line(f: Dict[str, Any]) -> str:
     )
 
 
+# Why a reviewer's swap has no grade, by its run's status.
+NOT_GRADED = {
+    "invalid": "the grader's answer was invalid",
+    "missing": "grading did not finish",
+    "no-input": "its repo review gave no output to grade",
+}
+
+
 def render(
     outcome: str,
     summary: str,
     findings: List[Dict[str, Any]],
     extra_time_s: Optional[int],
+    ungraded: Tuple[Dict[str, str], ...] = (),
 ) -> Dict[str, Any]:
     lines = [HEADING, "", summary]
     if findings:
         lines.append("")
         lines.extend(_finding_line(f) for f in findings)
+    if ungraded:
+        named = "; ".join(
+            f"{u['reviewer']} ({NOT_GRADED.get(u['status'], u['status'])})"
+            for u in ungraded
+        )
+        lines += ["", f"**Not graded, extra findings unknown:** {named}"]
     extra = None
     if extra_time_s is not None:
         extra = f"**Extra time:** {extra_time_s}s after the live report, apart from its latency"
@@ -1236,6 +1267,7 @@ def render(
         "outcome": outcome,
         "summary": summary,
         "findings": findings,
+        "ungraded": list(ungraded),
         "extra_time_s": extra_time_s,
         "extra_time": extra,
         "markdown": "\n".join(lines) + "\n",
@@ -1271,6 +1303,20 @@ def _appendix_findings(data: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
             }
         )
     return out
+
+
+def _appendix_ungraded(data: Dict[str, Any]) -> Optional[Tuple[Dict[str, str], ...]]:
+    """The reviewers appendix.json says have no graded swap; None when that
+    list is malformed. A file from before the list has none to name."""
+    raw = data.get("ungraded", [])
+    if not isinstance(raw, list) or not all(
+        isinstance(u, dict)
+        and isinstance(u.get("reviewer"), str)
+        and isinstance(u.get("status"), str)
+        for u in raw
+    ):
+        return None
+    return tuple({k: u[k] for k in ("reviewer", "status")} for u in raw)
 
 
 def _grade_failure(grade_dir: Path) -> str:
@@ -1354,15 +1400,25 @@ def appendix(env: Env, run_id: str, max_wait: Optional[float]) -> Result:
     if "skipped" in data:
         return render("skipped", f"➖ skipped — {data['skipped']}", [], extra), 0
     findings = _appendix_findings(data)
-    if findings is None:
+    ungraded = _appendix_ungraded(data)
+    if findings is None or ungraded is None:
         return render(
             "grading-failed",
             "➖ skipped — grading failed: appendix.json malformed",
             [],
             extra,
         ), 0
+    if ungraded and not findings:
+        # Never "no extra findings": nobody looked at these reviewers' swaps.
+        missing = {u["reviewer"] for u in ungraded}
+        summary = (
+            "➖ unknown — no reviewer's swap graded"
+            if missing >= set(state.get("enrolled") or [])
+            else "➖ incomplete — the swaps that graded add nothing"
+        )
+        return render("swaps-ungraded", summary, [], extra, ungraded), 0
     if not findings:
         return render("no-findings", "➖ none — no extra findings", [], extra), 0
     n = len(findings)
     summary = f"{n} judgment call{'s' if n != 1 else ''}, never fixes:"
-    return render("findings", summary, findings, extra), 0
+    return render("findings", summary, findings, extra, ungraded), 0
