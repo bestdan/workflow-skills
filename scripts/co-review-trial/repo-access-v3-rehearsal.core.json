@@ -1,6 +1,7 @@
 {
   "trial_version": "repo-access-v3-rehearsal",
   "frozen": true,
+  "superseded_by": "repo-access-v3",
   "rehearsal": true,
   "design": [
     "dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md",

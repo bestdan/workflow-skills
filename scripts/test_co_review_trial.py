@@ -2121,8 +2121,9 @@ class OutboxTests(LocalRemoteCase):
         )
         shutil.copy(SCRIPT, script)
         shutil.copy(SCRIPT.parent / "co_review_verdicts.py", script.parent)
-        # arms.py takes the reviewer pointers from coreview-dispatch.py.
-        for name in ("coreview-dispatch.py", "agy_roster.py"):
+        # arms.py takes the reviewer pointers from coreview-dispatch.py, and
+        # launcher.py judges an output by coreview_classify.py.
+        for name in ("coreview-dispatch.py", "agy_roster.py", "coreview_classify.py"):
             shutil.copy(SCRIPT.parent / name, script.parent)
         shutil.copy(
             self.protocol_path,

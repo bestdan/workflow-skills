@@ -875,6 +875,11 @@ def wait_diff(
         disposition = record.get("disposition") if isinstance(record, dict) else None
         if disposition not in CHILD_DISPOSITIONS:
             disposition, reason = "failed", "diff.done unreadable"
+        elif isinstance(record, dict) and record.get("rejected"):
+            # It exited 0 and the launcher, by classify's own rule, ended it
+            # `failed` for the store. The live review reads it as it always
+            # has: a child that ran, with classify's rejection below.
+            disposition = "ran"
         elif isinstance(record, dict) and isinstance(record.get("reason"), str):
             reason = record["reason"]
     else:
@@ -956,16 +961,22 @@ def _live_findings(path: Path) -> List[Dict[str, Any]]:
         if not isinstance(f, dict):
             raise DriverError(f"{where} must be an object")
         severity = f.get("verdict", f.get("severity"))
+        # A finding about the change as a whole names no file: null, as
+        # co_review_verdicts.py accepts it.
+        file = f.get("file")
         if not (
-            isinstance(f.get("file"), str)
+            "file" in f
+            and (file is None or isinstance(file, str))
             and isinstance(f.get("issue"), str)
             and isinstance(severity, str)
         ):
-            raise DriverError(f"{where} needs a string file, issue and verdict")
+            raise DriverError(
+                f"{where} needs a string issue and verdict, and a string or null file"
+            )
         line = f.get("line")
         out.append(
             {
-                "file": f["file"],
+                "file": file,
                 "line": line if type(line) is int else None,
                 "issue": f["issue"],
                 "severity": severity,
@@ -974,12 +985,21 @@ def _live_findings(path: Path) -> List[Dict[str, Any]]:
     return out
 
 
-def _not_reached(reviewer: str, wait: Any, tagged: bool) -> str:
+def _mishandled(reviewer: str, wait: Any, tagged: bool) -> str:
+    """Why the live review's own handling leaves `reviewer` ungraded, "" when
+    it does not. This says nothing about either child: records.py reads a child
+    that ran as missing data here, never as a failure."""
     if not isinstance(wait, dict):
         return f"{reviewer}'s diff child was never waited on"
+    if wait.get("output") and not tagged:
+        return f"{reviewer}'s diff.out did not reach the reconciler"
+    return ""
+
+
+def _diff_failure(reviewer: str, wait: Any) -> str:
+    """Why `reviewer`'s diff child gave the live review nothing, "" when it
+    gave something."""
     if wait.get("output"):
-        if not tagged:
-            return f"{reviewer}'s diff.out did not reach the reconciler"
         return ""
     disposition = wait.get("disposition")
     classify = wait.get("classify")
@@ -991,11 +1011,30 @@ def _not_reached(reviewer: str, wait: Any, tagged: bool) -> str:
     return f"{reviewer}'s diff child {disposition}"
 
 
+LABEL_RE = re.compile(r"Reviewer ([A-Z]{1,2})")
+
+
+def next_label(labels: List[str]) -> str:
+    """The neutral label that follows the last of `labels`, as the live review
+    would have given it: no letter is skipped or used twice, so a packet with
+    it reads like any other."""
+    used = [m.group(1) for m in map(LABEL_RE.fullmatch, labels) if m]
+    if not used:
+        return "Reviewer A"
+    last = max(used, key=lambda s: (len(s), s))
+    if last == "ZZ":
+        raise DriverError("no neutral label is left")
+    if last[-1] != "Z":
+        return f"Reviewer {last[:-1]}{chr(ord(last[-1]) + 1)}"
+    return "Reviewer AA" if len(last) == 1 else f"Reviewer {chr(ord(last[0]) + 1)}A"
+
+
 def _skip_rows(
     env: Env, run_id: str, skipped: List[Tuple[Dict[str, Any], str]]
 ) -> List[Dict[str, Any]]:
     """One no-input row per ungraded repo half, shaped like grade's own
-    no-input rows, so the owner's `audit` lists it under `no_input`."""
+    no-input rows, so the owner's `audit` lists it under `no_input`. records.py
+    reads no failure from it: a grading that did not happen is missing data."""
     grading_id = uuid.uuid4().hex
     rows = []
     for e, reason in skipped:
@@ -1074,7 +1113,12 @@ def submit(
     reconciler_reason: Optional[str] = None,
 ) -> Result:
     """Write grade.json and live-findings.json and start `grade` detached;
-    with no enrolled reviewer left, record the skip and start nothing. Exit 0
+    with no enrolled reviewer left, record the skip and start nothing. A
+    reviewer whose diff child failed is still graded, for its repo child: the
+    live packet has no section for it, so it gets the next free label, which
+    only its own swap packet will carry. Two such reviewers share that label,
+    since no packet carries both, and a packet with the second letter alone
+    would show that one is missing. Exit 0
     when grade started, 1 when it did not. `reconciler_model` is the model
     that produced the live verdicts, None when unknown."""
     tdir = run_dir(env, run_id)
@@ -1100,26 +1144,40 @@ def submit(
             "skipped_line": NONE_ENROLLED,
             "enrolled": [],
             "not_enrolled": [],
+            "diff_failed": [],
             "reconciler": reconciler,
         }, 1
 
     enrolled: List[Dict[str, Any]] = []
     graded_runs: List[Dict[str, Any]] = []
     not_enrolled: List[Tuple[Dict[str, Any], str]] = []
+    diff_failed: List[Dict[str, str]] = []
+    unlisted = next_label([s["label"] for s in sources])
     for e in runs:
         reviewer = e["reviewer"]
         wait = read_json_file(tdir / f"{reviewer}.wait.json")
         tagged = next((s for s in sources if s.get("reviewer") == reviewer), None)
-        why = _not_reached(reviewer, wait, tagged is not None)
+        why = _mishandled(reviewer, wait, tagged is not None)
+        failure = "" if why else _diff_failure(reviewer, wait)
+        if tagged and (why or failure):
+            # wait-diff gave the live review nothing to paste. An empty section
+            # would put a "(none)" in the base packet, which tells its grader
+            # that a review failed.
+            raise DriverError(
+                f"source {tagged['label']!r} is tagged {reviewer}, but "
+                f"{why or failure}: a reviewer with no output has no source"
+            )
         if why:
             not_enrolled.append((e, why))
             continue
-        assert tagged is not None
+        if failure:
+            diff_failed.append({"reviewer": reviewer, "reason": failure})
         graded_runs.append(e)
         enrolled.append(
             {
                 "reviewer": reviewer,
-                "label": tagged["label"],
+                "label": tagged["label"] if tagged else unlisted,
+                "live": tagged is not None,
                 "pair_key": e.get("pair_key"),
                 "launch_dir": str(Path(str(e["run_dir"])).absolute()),
             }
@@ -1129,6 +1187,7 @@ def submit(
         "not_enrolled": [
             {"reviewer": e["reviewer"], "reason": r} for e, r in not_enrolled
         ],
+        "diff_failed": diff_failed,
         "reconciler": reconciler,
     }
     out: Dict[str, Any] = dict(state)
@@ -1230,9 +1289,14 @@ def submit(
 
 
 def _finding_line(f: Dict[str, Any]) -> str:
-    where = f["file"] if f.get("line") is None else f"{f['file']}:{f['line']}"
+    if f["file"] is None:
+        where = "no file"
+    elif f.get("line") is None:
+        where = f"`{f['file']}`"
+    else:
+        where = f"`{f['file']}:{f['line']}`"
     return (
-        f"- ❓ {LABEL_PLACEHOLDER}: {f['issue']} — `{where}` · raised by "
+        f"- ❓ {LABEL_PLACEHOLDER}: {f['issue']} — {where} · raised by "
         f"{', '.join(f['raised_by'])} · fix: {f['recommended_fix']}"
     )
 
@@ -1285,9 +1349,10 @@ def _appendix_findings(data: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
     for f in raw:
         if not isinstance(f, dict):
             return None
-        raised = f.get("raised_by")
+        raised, file = f.get("raised_by"), f.get("file")
         if (
-            not isinstance(f.get("file"), str)
+            "file" not in f
+            or not (file is None or isinstance(file, str))
             or not isinstance(f.get("issue"), str)
             or not isinstance(raised, list)
             or not all(isinstance(r, str) for r in raised)
@@ -1297,7 +1362,7 @@ def _appendix_findings(data: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
         fix = f.get("recommended_fix")
         out.append(
             {
-                "file": f["file"],
+                "file": file,
                 "line": line if type(line) is int else None,
                 "issue": f["issue"],
                 "severity": "high",

@@ -327,14 +327,20 @@ class AttributionTests(Case):
                 self.assertTrue(p[arm]["terminal"])
             an.pair_from_dict(p)  # the analysis accepts the record as built
 
-    def test_diff_no_output_is_one_failure_and_no_findings(self):
+    def test_live_findings_that_stood_in_are_never_the_diff_childs(self):
+        # The base packet graded codex's live findings (two highs), since its
+        # diff child left no output. Whether that child failed is the store's
+        # to say.
         two_reviewer_grading(self.fx, dno=[LABEL["codex"]])
         recs = self.fx.records()
+        self.assertEqual(recs["codex"].missing, {("diff", "not in the base run"): 1})
+        self.assertEqual(recs["codex"].all_pairs[0]["diff"]["grades"], [])
+        for event in self.fx.events["codex"]:
+            if event.get("child") == "diff" and event["disposition"] == "ran":
+                event["disposition"] = "timed-out"
+        recs = self.fx.records()
         diff = recs["codex"].analysed[0]["diff"]
-        # The base packet graded codex's live findings (two highs); none count.
-        self.assertEqual(diff["grades"], [])
-        self.assertEqual(diff["outcome"], "no_result")
-        self.assertEqual(diff["reason"], "diff_no_output")
+        self.assertEqual((diff["outcome"], diff["grades"]), ("timed_out", []))
         self.assertEqual(recs["codex"].analysed[0]["repo"]["grades"], ["wrong"])
         self.assertEqual(
             sorted(recs["agy"].analysed[0]["diff"]["grades"]), ["high", "wrong"]
@@ -367,36 +373,56 @@ class AttributionTests(Case):
             (r3["repo"]["outcome"], r3["repo"]["reason"]), ("abandoned", "abandoned")
         )
 
-    def test_driver_no_input_row_with_failed_diff_is_known_failure(self):
-        # The diff child timed out, so the driver graded nothing for codex and
-        # wrote one no-input row under a grading of its own, with no manifest.
-        self.fx.enroll("h1", "r1", "codex", diff="timed-out", repo="ran")
-        self.fx.row(
-            "h1", "gx", "r1", ["codex"], "swap", "codex", None, status="no-input"
-        )
-        recs = self.fx.records(["codex"])["codex"]
-        self.assertEqual(recs.missing_pairs, 0)
-        p = recs.analysed[0]
-        self.assertEqual((p["diff"]["outcome"], p["diff"]["grades"]), ("timed_out", []))
-        self.assertEqual(
-            (p["repo"]["outcome"], p["repo"]["reason"]), ("no_result", "no-input")
-        )
+    def test_a_driver_skip_row_is_never_a_childs_failure(self):
+        # The driver graded nothing for codex, so it left one no-input row
+        # under a grading of its own, with no manifest.
+        gap = "no synced manifest"
+        for i, (diff, repo, missing) in enumerate((
+            ("timed-out", "ran", {("repo", gap): 1}),
+            ("ran", "timed-out", {("diff", gap): 1}),
+            ("ran", "ran", {("diff", gap): 1, ("repo", gap): 1}),
+            ("timed-out", "failed", {}),
+        )):  # fmt: skip
+            with self.subTest(diff=diff, repo=repo):
+                root = self.root / str(i)
+                root.mkdir()
+                fx = Fixture(root)
+                fx.enroll("h1", "r1", "codex", diff=diff, repo=repo)
+                fx.row(
+                    "h1", "gx", "r1", ["codex"], "swap", "codex", None,
+                    status="no-input",
+                )  # fmt: skip
+                recs = fx.records(["codex"])["codex"]
+                self.assertEqual(recs.missing, missing)
+                names = {"ran": "ok", "timed-out": "timed_out", "failed": "failed"}
+                p = recs.all_pairs[0]
+                self.assertEqual(
+                    (p["diff"]["outcome"], p["repo"]["outcome"]),
+                    (names[diff], names[repo]),
+                )
 
-    def test_graded_no_input_swap_is_a_repo_failure(self):
+    def test_a_no_input_swap_is_a_failure_only_when_the_store_says_so(self):
         both = ["codex"]
         C = LABEL["codex"]
         self.fx.enroll("h1", "r1", "codex")
-        self.fx.manifest("h1", "g1", "r1", both, [
-            {"dispatch_index": 0, "packet": "base", "target": None, "labels": [C],
-             "labels_with_findings": [C], "contexts": {C: "diff"}},
-        ])  # fmt: skip
-        self.fx.row(
-            "h1", "g1", "r1", both, "base", None, 0, sources=[C], verdict="high"
-        )
-        self.fx.row("h1", "g1", "r1", both, "swap", "codex", None, status="no-input")
-        p = self.fx.records(["codex"])["codex"].analysed[0]
-        self.assertEqual(p["diff"]["grades"], ["high"])
-        self.assertEqual((p["repo"]["outcome"], p["repo"]["grades"]), ("no_result", []))
+        self.fx.enroll("h1", "r2", "codex", repo="failed")
+        for gid, run_id in (("g1", "r1"), ("g2", "r2")):
+            self.fx.manifest("h1", gid, run_id, both, [
+                {"dispatch_index": 0, "packet": "base", "target": None, "labels": [C],
+                 "labels_with_findings": [C], "contexts": {C: "diff"}},
+            ])  # fmt: skip
+            self.fx.row(
+                "h1", gid, run_id, both, "base", None, 0, sources=[C], verdict="high"
+            )
+            self.fx.row(
+                "h1", gid, run_id, both, "swap", "codex", None, status="no-input"
+            )
+        recs = self.fx.records(["codex"])["codex"]
+        self.assertEqual(recs.missing, {("repo", "no swap run"): 1})
+        ran, failed = recs.all_pairs
+        for p, outcome in ((ran, "ok"), (failed, "failed")):
+            self.assertEqual(p["diff"]["grades"], ["high"])
+            self.assertEqual((p["repo"]["outcome"], p["repo"]["grades"]), (outcome, []))
 
     def test_two_gradings_for_one_pair_is_missing(self):
         two_reviewer_grading(self.fx, gid="g1")
@@ -1743,13 +1769,15 @@ class DescriptiveReportTests(Case):
 class SafetyLookTests(Case):
     def fifty(self, repo_failures: int, last_terminal: bool = True) -> None:
         """50 codex pairs, each graded alone on its own run. The first
-        `repo_failures` get a graded no-input swap (the repo child left no
-        output), so their repo child fails from the rows, not the store."""
+        `repo_failures` have a repo child that failed in the store, and a
+        no-input row in place of its swap run."""
         C = LABEL["codex"]
         for i in range(50):
             run_id = f"r{i:02d}"
             gid = f"g{i:02d}"
-            repo = "ran" if (last_terminal or i < 49) else "launched"
+            repo = "failed" if i < repo_failures else "ran"
+            if i == 49 and not last_terminal:
+                repo = "launched"
             self.fx.enroll("h1", run_id, "codex", repo=repo)
             runs = [{"dispatch_index": 0, "packet": "base", "target": None,
                      "labels": [C], "labels_with_findings": [], "contexts": {C: "diff"}}]  # fmt: skip

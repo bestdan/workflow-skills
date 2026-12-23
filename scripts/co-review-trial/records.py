@@ -35,27 +35,27 @@ way. A line that is not such a record is counted as skipped, never fatal.
 ## Attribution
 
 A store pair is joined to its grading through the manifests' `enrolled:
-[{reviewer, label, pair_key}]`, and to a driver no-input row (a grade record
-under a grading of its own, with no manifest) through that row's
-`pair_keys[target]`.
+[{reviewer, label, pair_key}]`.
 
 - Diff child: the base run's verdict records whose `sources` name the
-  reviewer's manifest label. A label in the grading's `diff_no_output` carried
-  its live findings, so the child counts one `no_result` failure and no
-  findings, whatever the base run graded.
+  reviewer's manifest label. A base run that does not carry the label, or a
+  label in the grading's `diff_no_output` (it carried its live findings), held
+  no diff output of this child, so nothing it graded is this child's.
 - Repo child: the verdict records of the swap run whose target is the
   reviewer, credited through the same label. The other reviewer's label in
-  that packet is never counted. A no-input swap run is one `no_result`
-  failure with no findings.
+  that packet is never counted.
+- Only the store says that a child failed. A grading row never does: a
+  no-input row, `diff_no_output`, or no grading at all says that nothing was
+  graded, which is one of two things by the store's disposition for the child.
+  A child that failed is a known failure with no output: no findings, one
+  operational failure. A child that ran is missing data, with a reason
+  ("Missing data"). Both arms are read this way, each on its own.
 - A child whose store disposition is a failure keeps that failure as its
   outcome (`failed`, `timed_out`, `abandoned`), with the store's reason, or
   the disposition when the store gives none. It still counts any grades its
   run has. `crossed-over` maps to outcome `failed`, reason `crossed-over`: the
   child did not run in its intended condition, so its assignment failed, and
   any grades stay with the condition it was assigned (intention to treat).
-- A diff child with no grading that failed in the store is a known failure
-  with no output: the driver grades only a reviewer whose diff child ran.
-  The same holds for a repo child that failed in the store and has no swap run.
 - A child that is not yet terminal is a record with `terminal: false` and
   outcome "ok"; the analysis treats it as missing data on its own.
 
@@ -118,19 +118,17 @@ that died before its append left no rows, so its usage is not seen.
 An arm whose findings cannot be reconstructed is missing, with a reason:
 `no synced manifest` (the child ran, but no synced grading enrolls it),
 `two gradings` (two gradings name the pair), `base run <state>` or `swap run
-<state>` (the run is missing, invalid, or has no record), `no swap run`
-(the repo child ran, but its grading neither dispatched nor skipped it), and
-`ungraded findings` (the run's `labels_with_findings` lists the reviewer's
+<state>` (the run is missing, invalid, or has no record), `not in the base run`
+or `no swap run` (the child ran, but its grading had no output of it to give a
+grader), and `ungraded findings` (the run's `labels_with_findings` lists the reviewer's
 label, but no verdict names it: the grades were lost). A label the graded run
 does not list there is not missing: its reviewer found nothing, which is zero
 findings.
 
 A pair with a missing arm is left out of the analysed pairs and counted by arm
 and reason; the caller passes `missing_data=True` to the decision. It still
-gets a best-known record, which the safety look reads: there its failures
-come from the store, plus any no_result a grading row establishes (a no-input
-swap row, or the grading's `diff_no_output`), since the look reads failures
-only.
+gets a best-known record, which the safety look reads: its failures come from
+the store, and the look reads failures only.
 """
 
 from __future__ import annotations
@@ -156,9 +154,7 @@ FAILURE_OUTCOMES = {
     "crossed-over": "failed",
 }
 CROSSED_OVER = "crossed-over"
-DIFF_NO_OUTPUT = "diff_no_output"
 UNGRADED = "ungraded findings"
-NO_INPUT = "no-input"
 
 PairKey = Tuple[str, str, str, str]  # trial_version, host, run_id, reviewer
 Grading = Tuple[str, str]  # host, grading_id
@@ -287,7 +283,6 @@ class RunState:
     # (sources, verdict) of the graded verdict records since the last
     # non-graded one.
     verdicts: List[Tuple[List[str], str]] = field(default_factory=list)
-    pair_keys: Dict[str, PairKey] = field(default_factory=dict)
     # The rows behind `verdicts`, whole and in the same order: a host's own
     # rows file keeps the file, line and issue the synced copy drops.
     rows: List[Dict[str, Any]] = field(default_factory=list)
@@ -340,14 +335,7 @@ def fold_grades(rows: List[Dict[str, Any]], trial_version: str) -> Folded:
         if status == "graded" and prev is not None and prev.status == "graded":
             verdicts = list(prev.verdicts)
             kept = list(prev.rows)
-        pks: Dict[str, PairKey] = {}
-        raw = row.get("pair_keys")
-        if isinstance(raw, dict):
-            for reviewer, value in raw.items():
-                pk = _pair_key(value)
-                if isinstance(reviewer, str) and pk is not None:
-                    pks[reviewer] = pk
-        state = RunState(status, verdicts, pks, kept)
+        state = RunState(status, verdicts, kept)
         verdict = row.get("verdict")
         if status == "graded" and isinstance(verdict, str) and verdict:
             srcs = row.get("sources")
@@ -375,6 +363,10 @@ class Manifest:
     runs: List[Tuple[str, Optional[str], int]]  # (packet, target, dispatch_index)
     # run -> the labels whose reviewer output had findings for the grader
     findings: Dict[Tuple[str, Optional[str], int], FrozenSet[str]] = field(
+        default_factory=dict
+    )
+    # run -> the labels in its packet
+    carried: Dict[Tuple[str, Optional[str], int], FrozenSet[str]] = field(
         default_factory=dict
     )
     # The models the grading asked for, and the live reconciler that ran; None
@@ -411,6 +403,7 @@ def index_manifests(
         pks: Dict[str, PairKey] = {}
         parsed: List[Tuple[str, Optional[str], int]] = []
         findings: Dict[Tuple[str, Optional[str], int], FrozenSet[str]] = {}
+        carried: Dict[Tuple[str, Optional[str], int], FrozenSet[str]] = {}
         ok = True
         for e in enrolled:
             reviewer = e.get("reviewer") if isinstance(e, dict) else None
@@ -438,13 +431,16 @@ def index_manifests(
                 ok = False
                 break
             with_findings = r.get("labels_with_findings", [])
-            if not isinstance(with_findings, list) or not all(
-                isinstance(lbl, str) for lbl in with_findings
+            in_packet = r.get("labels", [])
+            if not all(
+                isinstance(names, list) and all(isinstance(lbl, str) for lbl in names)
+                for names in (with_findings, in_packet)
             ):
                 ok = False
                 break
             parsed.append((packet, target, index))
             findings[(packet, target, index)] = frozenset(with_findings)
+            carried[(packet, target, index)] = frozenset(in_packet)
         if not ok:
             bad += 1
             continue
@@ -455,6 +451,7 @@ def index_manifests(
                 pks,
                 parsed,
                 findings,
+                carried,
                 grader_model=_name(m.get("grader_model")),
                 matcher_model=_name(m.get("matcher_model")),
                 reconciler_model=_name(m.get("reconciler_model")),
@@ -629,6 +626,17 @@ def _graded_child(
     )
 
 
+def _not_graded(
+    outcome: Optional[str], reason: Optional[str], terminal: bool, gap: str
+) -> Tuple[Dict[str, Any], Optional[str], int]:
+    """(child, missing reason, 0) for a child of either arm that no run graded:
+    a known failure with no output, a child not finished yet, or one that ran,
+    whose grades are missing data for the reason `gap`."""
+    if outcome is not None or not terminal:
+        return _child([], outcome, reason, terminal), None, 0
+    return _child([], None, None, terminal), gap, 0
+
+
 def _state_name(state: Optional[RunState]) -> str:
     return "has no record" if state is None else state.status
 
@@ -640,20 +648,11 @@ class _Builder:
         self.folded = folded
         self.manifests = manifests
         self.terminal = terminal
-        # pair key -> gradings that name it: manifests that enroll it, and
-        # no-input runs whose target's pair key it is.
+        # pair key -> gradings whose manifest enrolls it.
         self.gradings: Dict[PairKey, Set[Grading]] = {}
         for grading, m in manifests.items():
             for pk in m.pair_keys.values():
                 self.gradings.setdefault(pk, set()).add(grading)
-        self.no_input: Dict[Tuple[Grading, str], RunState] = {}
-        for (host, gid, packet, target, _), st in folded.states.items():
-            if packet != "swap" or target is None or st.status != NO_INPUT:
-                continue
-            self.no_input[((host, gid), target)] = st
-            named = st.pair_keys.get(target)
-            if named is not None:
-                self.gradings.setdefault(named, set()).add((host, gid))
 
     def grading_of(self, pk: Optional[PairKey]) -> Optional[Grading]:
         """The one grading that names `pk`, or None for none or two."""
@@ -707,25 +706,15 @@ class _Builder:
         manifest = self.manifests.get(grading) if grading else None
         label = manifest.labels.get(reviewer) if manifest else None
         if manifest is None or label is None:
-            if outcome is not None or not terminal:
-                # A known failure with no output (the driver grades only a
-                # reviewer whose diff child ran), or not finished yet.
-                return _child([], outcome, reason, terminal), None, 0
-            return _child([], None, None, terminal), "no synced manifest", 0
+            return _not_graded(outcome, reason, terminal, "no synced manifest")
         assert grading is not None
-        if label in self.folded.diff_no_output.get(grading, set()):
-            return (
-                _child([], outcome or "no_result", reason or DIFF_NO_OUTPUT, terminal),
-                None,
-                0,
-            )
-        base = [(p, t, i) for p, t, i in manifest.runs if p == "base"]
+        base = [
+            r for r in manifest.runs if r[0] == "base" and label in manifest.carried[r]
+        ]
+        if not base or label in self.folded.diff_no_output.get(grading, set()):
+            return _not_graded(outcome, reason, terminal, "not in the base run")
         if len(base) != 1:
-            return (
-                _child([], outcome, reason, terminal),
-                "base run not in the manifest",
-                0,
-            )
+            return _child([], outcome, reason, terminal), "two base runs", 0
         p, t, i = base[0]
         st = self.folded.states.get((grading[0], grading[1], p, t, i))
         if st is None or st.status != "graded":
@@ -763,18 +752,11 @@ class _Builder:
             return _graded_child(
                 manifest, swaps[0], st, label, outcome, reason, terminal
             )
-        if grading is not None and (grading, reviewer) in self.no_input:
-            return (
-                _child([], outcome or "no_result", reason or NO_INPUT, terminal),
-                None,
-                0,
-            )
-        if outcome is not None or not terminal:
-            return _child([], outcome, reason, terminal), None, 0
-        return (
-            _child([], None, None, terminal),
+        return _not_graded(
+            outcome,
+            reason,
+            terminal,
             "no swap run" if manifest is not None else "no synced manifest",
-            0,
         )
 
 

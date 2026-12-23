@@ -1135,6 +1135,27 @@ class WaitDiffTests(DriverCase):
                 self.assertEqual(out["record"], "failed")
                 self.assertIsNone(out["output"])
 
+    def test_a_child_the_launcher_rejected_reads_as_it_did_before(self):
+        # The launcher now ends such a child `failed` in the store. The live
+        # review still reads one that ran, with classify's rejection.
+        line = "DISPOSITION: failed agent={r} class=auth reason=login required"
+        results = []
+        for extra in (None, {"class": "auth", "reason": "login required"}):
+            self.setUp()
+            self.finish_diff("codex")
+            if extra is not None:
+                path = self.tdir / "codex" / "diff.done"
+                done = json.loads(path.read_text())
+                done.update(
+                    disposition="failed", reason="output rejected: auth", rejected=extra
+                )
+                path.write_text(json.dumps(done))
+            self.classify("codex", line)
+            results.append(self.wait("codex"))
+        before, after = results
+        self.assertEqual(before[0], 1)
+        self.assertEqual(after, before)
+
     def test_missing_verdict_still_runs(self):
         self.finish_diff("codex")
         self.classify("codex", "DISPOSITION: ran agent={r} verdict=missing")
@@ -1294,21 +1315,17 @@ class SubmitTests(SubmitCase):
         self.assertEqual(len(self.spawned), 1)
 
     def test_no_enrolled_reviewer_left_records_the_skip_and_starts_nothing(self):
+        # Both diff children gave a review, and the live packet has neither.
         self.enroll("codex", "agy")
-        self.finish_diff("codex", "timed-out")
-        self.wait("codex")
-        self.finish_diff("agy")
-        self.classify(
-            "agy", "DISPOSITION: stale agent={r} reason=output predates the dispatch"
-        )
-        self.wait("agy")
+        self.ran("codex")
+        self.ran("agy")
         code, out = self.submit([{"label": "Reviewer A", "findings": "mine"}])
         self.assertEqual(code, 1)
         self.assertFalse(out["started"])
         self.assertEqual(
             out["skipped_line"],
-            "➖ skipped — codex's diff child timed-out; agy's diff child ran, "
-            "but classify said stale (output predates the dispatch)",
+            "➖ skipped — codex's diff.out did not reach the reconciler; agy's "
+            "diff.out did not reach the reconciler",
         )
         self.assertEqual(self.spawned, [])
         self.assertFalse((self.tdir / "grade").exists())
@@ -1333,6 +1350,118 @@ class SubmitTests(SubmitCase):
         self.assertEqual([n["target"] for n in result["no_input"]], ["agy", "codex"])
         self.assertEqual(result["counts"]["codex"]["repo"]["no_input"], 1)
         self.assertEqual(result["counts"]["agy"]["repo"]["no_input"], 1)
+
+    def entries(self):
+        packet = json.loads((self.tdir / "grade" / "grade.json").read_text())
+        trial.check_grade_input(packet)
+        return [(e["reviewer"], e["label"], e["live"]) for e in packet["enrolled"]]
+
+    def test_a_failed_diff_child_is_graded_under_the_next_label(self):
+        self.enroll("codex", "agy")
+        self.finish_diff("codex", "timed-out")
+        self.wait("codex")
+        self.ran("agy")
+        code, out = self.submit(
+            [
+                {"label": "Reviewer A", "findings": "mine"},
+                {"label": "Reviewer B", "findings": "x", "reviewer": "agy"},
+                {"label": "Reviewer C", "findings": "a commenter"},
+            ]
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual((out["enrolled"], out["not_enrolled"]), (["codex", "agy"], []))
+        self.assertEqual(
+            out["diff_failed"],
+            [{"reviewer": "codex", "reason": "codex's diff child timed-out"}],
+        )
+        self.assertEqual(
+            self.entries(),
+            [("codex", "Reviewer D", False), ("agy", "Reviewer B", True)],
+        )
+        self.assertEqual(self.rows(), [])
+
+    def test_with_every_diff_child_failed_grade_still_starts(self):
+        for sources, label in (
+            ([{"label": "Reviewer A", "findings": "mine"}], "Reviewer B"),
+            ([], "Reviewer A"),
+        ):
+            with self.subTest(label):
+                self.setUp()
+                self.enroll("codex", "agy")
+                self.finish_diff("codex", "failed")
+                self.wait("codex")
+                self.finish_diff("agy")
+                self.classify(
+                    "agy",
+                    "DISPOSITION: failed agent={r} class=error reason=empty output",
+                )
+                self.wait("agy")
+                code, out = self.submit(sources)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(len(self.spawned), 1)
+                self.assertEqual(
+                    self.entries(), [("codex", label, False), ("agy", label, False)]
+                )
+                self.assertEqual(self.rows(), [])
+
+    def test_a_tagged_source_for_a_reviewer_with_no_diff_output_is_refused(self):
+        """Its section would tell the base packet's grader a review failed."""
+        refused = "DISPOSITION: failed agent={r} class=error reason=empty output"
+        for name, disposition, line, why in (
+            ("failed", "failed", None, "codex's diff child failed"),
+            ("timed out", "timed-out", None, "codex's diff child timed-out"),
+            ("rejected", "ran", refused, "classify said failed (empty output)"),
+            ("never waited on", None, None, "never waited on"),
+        ):
+            for findings in ("", "a.py:1 bug\n"):
+                with self.subTest(name, findings=findings):
+                    self.setUp()
+                    self.enroll("codex", "agy")
+                    if disposition:
+                        self.finish_diff("codex", disposition)
+                        if line:
+                            self.classify("codex", line)
+                        self.wait("codex")
+                    self.ran("agy")
+                    source = {"findings": findings, "reviewer": "codex"}
+                    code, out = self.submit(
+                        [
+                            {"label": "Reviewer A", "findings": "x", "reviewer": "agy"},
+                            dict(source, label="Reviewer B"),
+                        ]
+                    )
+                    self.assertEqual(code, 2, out)
+                    self.assertIn("'Reviewer B' is tagged codex", out["error"])
+                    self.assertIn(why, out["error"])
+                    self.assertEqual((self.rows(), self.spawned), ([], []))
+                    self.assertFalse((self.tdir / "submit.json").exists())
+                    self.assertFalse((self.tdir / "grade").exists())
+
+    def test_the_next_label(self):
+        for labels, want in (
+            ([], "Reviewer A"),
+            (["Reviewer A", "Reviewer B"], "Reviewer C"),
+            (["Reviewer C", "Reviewer A"], "Reviewer D"),
+            (["Reviewer Z"], "Reviewer AA"),
+            (["Reviewer Z", "Reviewer AA"], "Reviewer AB"),
+            (["Reviewer AZ"], "Reviewer BA"),
+        ):
+            with self.subTest(labels):
+                self.assertEqual(driver.next_label(labels), want)
+
+    def test_a_live_finding_may_name_no_file(self):
+        self.enroll("codex")
+        self.ran("codex")
+        finding = {"file": None, "line": None, "issue": "no tests", "verdict": "high"}
+        code, out = self.submit(
+            [{"label": "Reviewer A", "findings": "x", "reviewer": "codex"}], [finding]
+        )
+        self.assertEqual(code, 0, out)
+        live = json.loads((self.tdir / "grade" / "live-findings.json").read_text())
+        self.assertEqual(
+            live,
+            [{"file": None, "line": None, "issue": "no tests", "severity": "high"}],
+        )
 
     def test_an_ungraded_sibling_is_recorded_beside_a_graded_one(self):
         self.enroll("codex", "agy")
@@ -1392,8 +1521,7 @@ class SubmitTests(SubmitCase):
     def test_a_failed_submit_records_no_skip_row_until_the_retry(self):
         self.enroll("codex", "agy")
         self.ran("codex")
-        self.finish_diff("agy", "timed-out")
-        self.wait("agy")
+        self.ran("agy")  # and no source carries its tag
         bad = [
             {"label": "Same", "findings": "a"},
             {"label": "Same", "findings": "b", "reviewer": "codex"},
@@ -1507,8 +1635,7 @@ class SubmitTests(SubmitCase):
     def test_grade_that_cannot_start_is_a_skip_not_a_wait(self):
         self.enroll("codex", "agy")
         self.ran("codex")
-        self.finish_diff("agy", "timed-out")
-        self.wait("agy")
+        self.ran("agy")  # and no source carries its tag
 
         def no_fork(grade_dir):
             raise OSError(11, "Resource temporarily unavailable")
@@ -1581,8 +1708,7 @@ class SubmitTests(SubmitCase):
     def test_a_marker_write_failure_is_exit_2_and_appends_no_row(self):
         self.enroll("codex", "agy")
         self.ran("codex")
-        self.finish_diff("agy", "timed-out")
-        self.wait("agy")
+        self.ran("agy")  # and no source carries its tag
         self.failing_write("submit.json")
         sources = [
             {"label": "Reviewer A", "findings": "mine"},
@@ -1598,8 +1724,7 @@ class SubmitTests(SubmitCase):
 
     def test_a_skip_marker_write_failure_appends_no_row_until_the_retry(self):
         self.enroll("codex")
-        self.finish_diff("codex", "failed")
-        self.wait("codex")
+        self.ran("codex")
         self.failing_write("submit.json")
         code, _ = self.submit([{"label": "Reviewer A", "findings": "mine"}])
         self.assertEqual(code, 2)
@@ -1925,6 +2050,26 @@ class AppendixTests(SubmitCase):
             )
         )
 
+    def test_a_finding_may_name_no_file_but_must_say_so(self):
+        finding = {
+            "file": None,
+            "line": None,
+            "issue": "title vague",
+            "recommended_fix": "reword",
+            "raised_by": ["codex"],
+        }
+        self.grade_exits(0, {"grading_id": "g", "findings": [finding]})
+        code, out = self.appendix()
+        self.assertEqual((code, out["outcome"]), (0, "findings"))
+        self.assertIsNone(out["findings"][0]["file"])
+        self.assertIn(
+            "- ❓ <label>: title vague — no file · raised by codex · fix: reword\n",
+            out["markdown"],
+        )
+        del finding["file"]
+        self.grade_exits(0, {"grading_id": "g", "findings": [finding]})
+        self.assertEqual(self.appendix()[1]["outcome"], "grading-failed")
+
     def test_no_findings(self):
         self.grade_exits(0, {"grading_id": "g", "findings": []})
         code, out = self.appendix()
@@ -2061,13 +2206,15 @@ class AppendixWithoutGradeTests(SubmitCase):
 
     def test_submit_skip_is_the_whole_section(self):
         self.enroll("codex")
-        self.finish_diff("codex", "failed")
-        self.wait("codex")
+        self.ran("codex")
         self.submit([{"label": "Reviewer A", "findings": "mine"}])
         sleeps = self.fx.sleeps
         code, out = self.main("appendix", "--run-id", RUN)
         self.assertEqual(code, 0)
-        self.assertEqual(out["summary"], "➖ skipped — codex's diff child failed")
+        self.assertEqual(
+            out["summary"],
+            "➖ skipped — codex's diff.out did not reach the reconciler",
+        )
         self.assertIsNone(out["extra_time"])
         self.assertNotIn("Extra time", out["markdown"])
         self.assertEqual(self.fx.sleeps, sleeps)
