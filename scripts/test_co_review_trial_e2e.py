@@ -23,7 +23,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -151,6 +151,8 @@ class Review:
         self.rows: List[Dict[str, Any]] = []
         self.manifests: List[Dict[str, Any]] = []
         self.audit: Dict[str, Any] = {}
+        # (reviewer, arm) of each child `audit` lists as never graded
+        self.never_graded: Set[Tuple[str, str]] = set()
         # (packet, target) -> its text
         self.packets: Dict[Tuple[str, Optional[str]], str] = {}
 
@@ -357,13 +359,21 @@ class ReviewCase(unittest.TestCase):
         out.manifests = [x for x in lines if x["type"] == "manifest"]
         manifests, bad = grade.read_manifests(gradings)
         raw, skipped = accounting.read_rows(path)
+        pairs = {r: store.list_pairs(ev) for r, ev in out.events.items()}
+        folded = accounting.fold_rows(raw, VERSION, skipped)
         out.audit, _ = accounting.audit(
-            json.loads(PROTO.read_text()),
-            {r: store.list_pairs(ev) for r, ev in out.events.items()},
-            accounting.fold_rows(raw, VERSION, skipped),
-            manifests, bad, gradings, self.tmp / "captures", time.time(),
-            store.TERMINAL,
+            json.loads(PROTO.read_text()), pairs, folded, manifests, bad, gradings,
+            self.tmp / "captures", time.time(), store.TERMINAL,
         )  # fmt: skip
+        never = accounting.never_graded(
+            VERSION, pairs, folded, manifests, HOST, trial.state_root() / "runs",
+            time.time() + 2 * accounting.DAY_S, store.TERMINAL,
+        )  # fmt: skip
+        out.never_graded = {
+            (e["pair_key"]["reviewer"], arm)
+            for e in never["never_graded"]
+            for arm in e["children"]
+        }
         for gid, m in manifests.items():
             for r in m["runs"]:
                 file = grade.packet_path(gradings, gid, r["dispatch_index"])
@@ -382,7 +392,7 @@ class BothArmsAlike(ReviewCase):
                     got = self.review(kinds["diff"], kinds["repo"])
                     self.assertEqual(got.child(arm), expected)
                     self.assertEqual(got.child(other), EXPECTED["findings"])
-                    self.assertEqual(got.missing(), {})
+                    self.assertEqual((got.missing(), got.never_graded), ({}, set()))
                     self.assertTrue(got.audit["clean"], got.audit)
 
     def test_no_child_text_reaches_the_store(self):
@@ -396,6 +406,7 @@ class BothArmsAlike(ReviewCase):
         self.assertEqual(got.child("diff"), EXPECTED["sign-in message"])
         self.assertEqual(got.child("repo"), EXPECTED["timeout"])
         self.assertEqual((got.missing(), got.packets), ({}, {}))
+        self.assertEqual(got.never_graded, set())
         self.assertTrue(got.audit["clean"], got.audit)
         self.assertEqual(got.appendix["outcome"], "swaps-ungraded")
 
@@ -465,6 +476,7 @@ class FailedDiffPackets(ReviewCase):
         self.assertEqual(got.child("repo", "agy"), EXPECTED["wrong finding"])
         self.assertEqual((got.missing(), got.missing("agy")), ({}, {}))
         self.assertTrue(got.audit["clean"], got.audit)
+        self.assertEqual(got.never_graded, set())
         # The user still sees what only the repo child found.
         self.assertEqual(
             [f["raised_by"] for f in got.appendix["findings"]], [["codex"]]
@@ -507,7 +519,8 @@ class FailedDiffPackets(ReviewCase):
 
 
 class GradingThatDidNotHappen(ReviewCase):
-    """No grading is missing data for a child that ran, never its failure."""
+    """No grading is missing data for a child that ran, never its failure.
+    `audit` lists each such child, unless the grading's own runs show the loss."""
 
     REASONS = {
         "never starts": ("no synced manifest", "no synced manifest"),
@@ -522,6 +535,7 @@ class GradingThatDidNotHappen(ReviewCase):
                 self.assertEqual(got.missing(), {("diff", diff): 1, ("repo", repo): 1})
                 for arm in ARMS:
                     self.assertEqual(got.child(arm), ("ok", None, []))
+                self.check_audit(got, grading, set(ARMS))
 
     def test_one_child_failed(self):
         for grading, reasons in self.REASONS.items():
@@ -532,6 +546,14 @@ class GradingThatDidNotHappen(ReviewCase):
                     self.assertEqual(got.missing(), {(other, gap): 1})
                     self.assertEqual(got.child(arm), EXPECTED["timeout"])
                     self.assertEqual(got.child(other), ("ok", None, []))
+                    self.check_audit(got, grading, {other})
+
+    def check_audit(self, got: Review, grading: str, ran: Set[str]) -> None:
+        if grading == "dies later":
+            self.assertEqual(got.never_graded, set())
+            self.assertFalse(got.audit["clean"])
+        else:
+            self.assertEqual(got.never_graded, {("codex", arm) for arm in ran})
 
     def test_the_live_review_lost_the_source(self):
         got = self.review("findings", "findings", drop_source=True)
@@ -539,6 +561,7 @@ class GradingThatDidNotHappen(ReviewCase):
         self.assertEqual(
             got.missing(), {(arm, "no synced manifest"): 1 for arm in ARMS}
         )
+        self.assertEqual(got.never_graded, {("codex", arm) for arm in ARMS})
 
 
 class LiveFindingWithNoFile(ReviewCase):

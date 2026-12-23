@@ -297,7 +297,7 @@ reconciler got, in label order, as `[{"label", "findings", "reviewer"?}]`:
 `findings` is that source's text as a string, exactly as the reconciler got
 it, and `reviewer` names the enrolled reviewer whose `output` that source
 is; leave it out of every other source. A reviewer whose `wait-diff` gave no
-`output` has no source and no label here: never add an empty one. `submit`
+`output` has no source and no label here: never add an empty one, which `submit` refuses (exit 2). It
 still has its repo child graded, and lists it under `diff_failed`. Pass the
 full diff the reconciler
 got as `--diff`: without it, `submit` reads the stubbed `<REVIEWER-DIFF>`.

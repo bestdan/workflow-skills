@@ -1158,10 +1158,18 @@ def submit(
         wait = read_json_file(tdir / f"{reviewer}.wait.json")
         tagged = next((s for s in sources if s.get("reviewer") == reviewer), None)
         why = _mishandled(reviewer, wait, tagged is not None)
+        failure = "" if why else _diff_failure(reviewer, wait)
+        if tagged and (why or failure):
+            # wait-diff gave the live review nothing to paste. An empty section
+            # would put a "(none)" in the base packet, which tells its grader
+            # that a review failed.
+            raise DriverError(
+                f"source {tagged['label']!r} is tagged {reviewer}, but "
+                f"{why or failure}: a reviewer with no output has no source"
+            )
         if why:
             not_enrolled.append((e, why))
             continue
-        failure = _diff_failure(reviewer, wait)
         if failure:
             diff_failed.append({"reviewer": reviewer, "reason": failure})
         graded_runs.append(e)

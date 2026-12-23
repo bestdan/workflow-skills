@@ -322,7 +322,7 @@ caller.
   "reason"}], "counts": {reviewer: {"diff"|"repo": {"non_terminal",
   "aborted", "missing", "lost", "ungraded", "no_input"}}},
   "unattributed_ungraded", "bad_gradings", "skipped_lines",
-  "never_graded": [{"pair_key"}],
+  "never_graded": [{"pair_key", "children": ["diff"|"repo"]}],
   "reconciler_substituted": [{"run_id", "planned", "actual", "reason"?,
   "pair_keys": {reviewer: pair_key}}], "reconciler_changed": [<the same>],
   "unreadable_runs": [run_id],
@@ -397,12 +397,13 @@ caller.
   reviewer's arm in that packet (a label of no enrolled reviewer counts
   only in unattributed_ungraded). `skipped_lines` counts lines of R that
   are not a row (a torn last line). `never_graded` lists each of this host's
-  pairs whose children have ended, at least one `ran`, that no grading names:
-  the review stopped before `submit`, `submit` left out a reviewer whose diff
-  child ran, or `grade` exited before its manifest. A review can still be in
-  progress, so a pair is listed only once its run's `grade` has exited or a
-  day has passed since its children's deadlines. A pair `submit` skipped
-  because its diff child did not run is under `no_input` alone. Exit 0 when
+  pairs whose children have ended, with each child that `ran` whose output
+  went into no grading: the review stopped before `submit`, `submit` left the
+  reviewer out or could not start `grade`, `grade` exited before its manifest,
+  or the grading had none of that child's output. A failed sibling excuses
+  neither child, and a pair with no child that `ran` is never listed. A review
+  can still be in progress, so a pair is listed only once its run's `grade` has
+  exited or a day has passed since its children's deadlines. Exit 0 when
   nothing is non-terminal, missing, lost, ungraded or never graded, every
   grading dir has a readable manifest,
   `grader_mismatch` is empty, and `unanticipated` and `amendment_log` are
@@ -597,8 +598,8 @@ calling again resumes the wait.
   never waited on, or whose output no source carries, is not graded. It gets
   one no-input row in R (the shape of grade's
   no-input rows plus "submit_skip": true), so `audit` lists its ungraded
-  repo half under `no_input`, and the report counts each of its children that
-  ran as missing data. With one or more graded it writes
+  repo half under `no_input` and each of its children that ran under
+  `never_graded`, and the report counts those as missing data. With one or more graded it writes
   grade/grade.json (checked by grade's own parser first) and
   grade/live-findings.json, starts `grade` detached, and records the time
   the live report is shown. Prints {"started", "skipped_line": "➖ skipped —
@@ -617,8 +618,9 @@ calling again resumes the wait.
   lists it. --reconciler-reason says why. When
   `grade` itself cannot be started, that is exit 1 too: the skip line names
   the error and each graded reviewer also gets a no-input row, so `appendix`
-  returns at once. A source tagged with a reviewer `start` did not launch is
-  exit 2. A second submit for one run is exit 2: grade never runs twice.
+  returns at once. A source tagged with a reviewer `start` did not launch, or
+  one whose `wait-diff` gave the live review no output, is exit 2 with nothing
+  written. A second submit for one run is exit 2: grade never runs twice.
   With no reviewer launched it records nothing, so a repeat is the same
   exit 1.
 - `appendix` renders the "Repo-access appendix" section. With no reviewer

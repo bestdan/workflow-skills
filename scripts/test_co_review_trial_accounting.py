@@ -341,7 +341,10 @@ class Audit(Case):
     def never_graded(self, later=2 * DAY):
         code, out = self.cli("audit", now=time.time() + later)
         self.assertEqual(out["clean"], code == 0, out)
-        return code, [e["pair_key"]["reviewer"] for e in out["never_graded"]]
+        self.left = {
+            e["pair_key"]["reviewer"]: e["children"] for e in out["never_graded"]
+        }
+        return code, list(self.left)
 
     def test_a_finished_pair_no_grading_names_fails_the_audit(self):
         # The review stopped before `submit`. One child's result is enough.
@@ -374,17 +377,49 @@ class Audit(Case):
         (self.gradings / result["grading_id"] / "manifest.json").unlink()
         self.assertEqual(self.never_graded()[1], [])
 
-    def test_a_pair_submit_skipped_is_listed_only_when_its_diff_child_ran(self):
-        for reviewer, diff in (("codex", "timed-out"), ("agy", "ran")):
-            pk = self.pair(reviewer, diff=diff)
-            row = {
-                "trial_version": pk["trial_version"], "grading_id": f"s-{reviewer}",
-                "packet": "swap", "target": reviewer, "dispatch_index": None,
-                "status": "no-input", "reason": "not graded: x",
-                "pair_keys": {reviewer: pk}, "submit_skip": True,
-            }  # fmt: skip
-            grade.append_rows(self.ledger(), [row])
-        self.assertEqual(self.never_graded(), (1, ["agy"]))
+    def skip(self, pk):
+        """The row `submit` writes for a reviewer no grading will name."""
+        reviewer = pk["reviewer"]
+        row = {
+            "trial_version": pk["trial_version"], "grading_id": f"s-{reviewer}",
+            "packet": "swap", "target": reviewer, "dispatch_index": None,
+            "status": "no-input", "reason": "not graded: x",
+            "pair_keys": {reviewer: pk}, "submit_skip": True,
+        }  # fmt: skip
+        grade.append_rows(self.ledger(), [row])
+
+    def test_a_skipped_pair_is_listed_when_either_child_ran(self):
+        for skipped in (True, False):
+            with self.subTest(skipped=skipped):
+                self.setUp()
+                pairs = [
+                    self.pair("codex", diff="failed", repo="ran"),
+                    self.pair("agy", diff="ran", repo="failed"),
+                ]
+                for pk in pairs if skipped else ():
+                    self.skip(pk)
+                self.assertEqual(self.never_graded(), (1, ["codex", "agy"]))
+                self.assertEqual(self.left, {"codex": ["repo"], "agy": ["diff"]})
+                self.assertEqual(self.never_graded(later=DAY), (0, []))
+
+    def test_a_skipped_pair_with_no_child_that_ran_is_not_listed(self):
+        self.skip(self.pair("codex", diff="failed", repo="timed-out"))
+        self.skip(self.pair("agy", diff="abandoned", repo="failed"))
+        self.assertEqual(self.never_graded(), (0, []))
+
+    def test_a_child_that_ran_and_its_grading_left_out_is_listed(self):
+        """The store says both children ran, but the grading was given no output
+        of agy's repo child, and codex's live section was not its own."""
+        self.pair("codex")
+        self.pair("agy")
+        result, _ = self.grade_once(
+            codex=(None, "1. src/a.py:1 b\n"),
+            agy=("- a.py looks fine\n", None),
+            codex_live="1. src/a.py:1 prints b\n",
+        )
+        self.assertIn("grading_id", result)
+        self.assertEqual(self.never_graded(), (1, ["codex", "agy"]))
+        self.assertEqual(self.left, {"codex": ["diff"], "agy": ["repo"]})
 
     MODEL = {"model_id": "m-high", "model_family": "m", "effort": "high"}
 

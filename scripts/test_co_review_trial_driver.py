@@ -1404,6 +1404,39 @@ class SubmitTests(SubmitCase):
                 )
                 self.assertEqual(self.rows(), [])
 
+    def test_a_tagged_source_for_a_reviewer_with_no_diff_output_is_refused(self):
+        """Its section would tell the base packet's grader a review failed."""
+        refused = "DISPOSITION: failed agent={r} class=error reason=empty output"
+        for name, disposition, line, why in (
+            ("failed", "failed", None, "codex's diff child failed"),
+            ("timed out", "timed-out", None, "codex's diff child timed-out"),
+            ("rejected", "ran", refused, "classify said failed (empty output)"),
+            ("never waited on", None, None, "never waited on"),
+        ):
+            for findings in ("", "a.py:1 bug\n"):
+                with self.subTest(name, findings=findings):
+                    self.setUp()
+                    self.enroll("codex", "agy")
+                    if disposition:
+                        self.finish_diff("codex", disposition)
+                        if line:
+                            self.classify("codex", line)
+                        self.wait("codex")
+                    self.ran("agy")
+                    source = {"findings": findings, "reviewer": "codex"}
+                    code, out = self.submit(
+                        [
+                            {"label": "Reviewer A", "findings": "x", "reviewer": "agy"},
+                            dict(source, label="Reviewer B"),
+                        ]
+                    )
+                    self.assertEqual(code, 2, out)
+                    self.assertIn("'Reviewer B' is tagged codex", out["error"])
+                    self.assertIn(why, out["error"])
+                    self.assertEqual((self.rows(), self.spawned), ([], []))
+                    self.assertFalse((self.tdir / "submit.json").exists())
+                    self.assertFalse((self.tdir / "grade").exists())
+
     def test_the_next_label(self):
         for labels, want in (
             ([], "Reviewer A"),
