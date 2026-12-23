@@ -150,8 +150,10 @@ move.
    `co-review-trial.py flush`, with `--trial-version repo-access-astra-v1` for
    the second. Once v2 is retired, v3 sends what is left in the first, and
    nothing sends the second.
-2. Rename v2's two files. **Never delete or overwrite the old key**: it is the
-   key for v1's data too.
+2. Rename v2's two files, once, before v3's key exists, and never again after:
+   on a host with no `hmac.key.repo-access-v2`, a repeat would move v3's own key
+   aside. **Never delete or overwrite the old key**: it is the key for v1's data
+   too.
 
    ```bash
    T="$HOME/.claude/co-review-trial"

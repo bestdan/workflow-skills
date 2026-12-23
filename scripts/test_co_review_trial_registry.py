@@ -387,6 +387,8 @@ class ShippedTests(unittest.TestCase):
                 ("superseded_by",),
                 ("allocation", "target_pairs", "codex"),
                 ("allocation", "target_pairs", "agy"),
+                ("grading_packets", "base"),
+                ("grading_packets", "swap"),
                 ("launch_slots", "key_commitment"),
                 ("operations", "initial_ops_sha256"),
             },
@@ -430,6 +432,15 @@ class ShippedTests(unittest.TestCase):
                     proto["reservation_store"]["remote"],
                     retired["reservation_store"]["remote"],
                 )
+                # The rehearsal's rule, plus what happens when a child fails.
+                rehearsal = json.loads(
+                    (PROTOCOLS / f"{version}-rehearsal.core.json").read_text()
+                )
+                for kind in ("base", "swap"):
+                    text = proto["grading_packets"][kind]
+                    before = rehearsal["grading_packets"][kind]
+                    self.assertTrue(text.startswith(before + "; "))
+                    self.assertIn("child failed", text[len(before) :])
                 # Null until the owner's keygen, then this version's own.
                 commitment = proto["launch_slots"]["key_commitment"]
                 if commitment is not None:

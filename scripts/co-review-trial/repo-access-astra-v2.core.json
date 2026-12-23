@@ -270,8 +270,8 @@
     "assignment": "HMAC over the compact UTF-8 JSON array in message order. The low bit of the last digest byte selects the repo slot (0 first, 1 second)."
   },
   "grading_packets": {
-    "base": "the live packet unchanged: other reviewers' findings plus each enrolled reviewer's diff-only instance",
-    "swap": "one per enrolled reviewer: the base packet with that reviewer's diff-only findings replaced by its repo-access sibling's",
+    "base": "the live packet unchanged: other reviewers' findings plus each enrolled reviewer's diff-only instance; a reviewer whose diff-only child failed has no section; no base packet when the live packet has no section from an enrolled reviewer, as when every enrolled diff-only child failed",
+    "swap": "one per enrolled reviewer: the base packet with that reviewer's diff-only findings replaced by its repo-access sibling's; when its diff-only child failed, the live packet's sections with its repo-access findings added last, under the next neutral label; none when its repo-access child gave no usable review, or when the live review mishandled its diff-only child (never waited on it, or did not pass its review to the reconciler)",
     "dispatch": "concurrent, random order, identical setup, neutral labels and positions",
     "judge_against": "the frozen reviewed tree",
     "harness": "claude -p --restricted, tools Read/Glob/Grep, no Bash: the reconciler body's gh api check on Action pins cannot run, so live-versus-base disagreement is harness difference plus noise, and model difference too when any compared run's live reconciler is not the model that graded it, or either is unknown",
