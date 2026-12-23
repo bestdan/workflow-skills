@@ -52,8 +52,10 @@ stack call, and an "another round" recommendation.
 - Bad, because the decoration now decides a hold. A review that marks a real defect `(non-blocking)` lets it through, so
   decoration accuracy matters more than before. co-review's step 9 already replaces any reviewer-written decoration with
   the reconciled one, which narrows but does not remove this risk.
-- Bad, because the shadow count from `merge-audit.py --mode shadow` measured under the old rule is evidence only for
-  that rule. Re-run the audit after this lands and count from that point.
+- Neutral: clean would-land PRs shadowed under the old rule still count toward the 30 (amended 2026-12-22, owner's
+  decision). This record first said to count again from the merge. The new rule only loosens the findings hold, so a PR
+  with no unresolved finding under the old rule has none under the new one. The carried PRs say nothing about PRs that
+  land with an optional finding left open, so watch those in the audit.
 - Evidence stamped before this change keeps the old count. Such a PR may still be held, and the hold may call an optional
   finding blocking, until co-review stamps its head again.
 - The evidence record still carries only the count. To report how often an optional finding is a PR's only would-be
