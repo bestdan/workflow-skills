@@ -33,8 +33,9 @@ a timeout wait when a last finisher's `ready_disposition` is `timed-out`.
 ## Replayed
 
 The target's diff-only finish is moved by its repo-access sibling's lead or
-lag on the launcher's clock, `repo.ended_at - diff.ended_at`, and every other
-stamp is held fixed. The difference, rather than `repo.ended_at` itself, keeps
+lag on the launcher's clock, `repo.ended_at - diff.ended_at`, each floored to
+whole seconds first, as `ready_at` already is: flooring their exact difference
+instead would lose up to a second of a lag. Every other stamp is held fixed. The difference, rather than `repo.ended_at` itself, keeps
 the coordinator's own delay between a child ending and its input counting as
 ready out of the replay. The target's replayed disposition is the repo
 child's: `ran`, `timed-out`, or otherwise `failed`. No live report ever waits
@@ -216,7 +217,7 @@ def replay_finish(
         return None, NO_DIFF_END
     if repo_end is None:
         return None, NO_REPO_END
-    at = max(0.0, finish.at + (repo_end - diff_end))
+    at = max(0.0, finish.at + math.floor(repo_end) - math.floor(diff_end))
     return Finish(finish.name, at, REPLAY_DISPOSITIONS[disposition]), None
 
 
