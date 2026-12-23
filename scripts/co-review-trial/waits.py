@@ -32,15 +32,15 @@ a timeout wait when a last finisher's `ready_disposition` is `timed-out`.
 
 ## Replayed
 
-The target's diff-only finish is moved by its repo-access sibling's lead or
-lag on the launcher's clock, `repo.ended_at - diff.ended_at`, each floored to
-whole seconds first, as `ready_at` already is: flooring their exact difference
-instead would lose up to a second of a lag. Every other stamp is held fixed. The difference, rather than `repo.ended_at` itself, keeps
-the coordinator's own delay between a child ending and its input counting as
-ready out of the replay. The target's replayed disposition is the repo
-child's: `ran`, `timed-out`, or otherwise `failed`. No live report ever waits
-on a repo-access instance, so this is a replay under the trial's concurrent
-load, not an observation.
+The target's diff-only finish is moved by its repo-access sibling's lead or lag
+on the launcher's clock, `repo.ended_at - diff.ended_at`, each floored to whole
+seconds first, as `ready_at` already is: flooring their exact difference
+instead would lose up to a second of a lag. Every other stamp is held fixed.
+The difference, rather than `repo.ended_at` itself, keeps the coordinator's own
+delay between a child ending and its input counting as ready out of the replay.
+The target's replayed disposition is the repo child's: `ran`, `timed-out`, or
+otherwise `failed`. No live report ever waits on a repo-access instance, so
+this is a replay under the trial's concurrent load, not an observation.
 
 ## Not analysed
 
