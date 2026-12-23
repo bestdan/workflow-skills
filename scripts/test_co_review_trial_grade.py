@@ -406,12 +406,14 @@ class Packets(unittest.TestCase):
             {
                 "reviewer": "codex",
                 "label": "Reviewer B",
+                "live": True,
                 "diff": b_diff,
                 "repo": b_repo,
             },
             {
                 "reviewer": "agy",
                 "label": "Reviewer C",
+                "live": True,
                 "diff": "- live c\n",
                 "repo": None,
             },
@@ -470,8 +472,11 @@ class Packets(unittest.TestCase):
             ("PASS after prose", f"{prose}\n\n{clean}\n", False),
             ("PASS after a URL with a port", f"See http://a.b:80/\n{clean}\n", False),
             ("FINDINGS with nothing above it", f"{done}\n", False),
-            ("PASS after a finding", f"{finding}\n{clean}\n", True),
-            ("PASS, then more text", f"{clean}\n{prose}\n", True),
+            ("PASS after a line that cites a file", f"{finding}\n{clean}\n", False),
+            ("PASS, then more text", f"{clean}\n{prose}\n", False),
+            ("PASS, then a finding", f"{clean}\n{finding}\n", True),
+            ("PASS, taken back", f"{clean}\n{finding}\n{done}\n", True),
+            ("FINDINGS, then PASS", f"{done}\n{clean}\n", False),
             ("FINDINGS with a body", f"{finding}\n{done}\n", True),
             ("FINDINGS over prose", f"{prose}\n{done}\n", True),
             ("a finding, no verdict line", f"{finding}\n", True),
@@ -499,6 +504,48 @@ class Packets(unittest.TestCase):
         )
         for p in packets:
             self.assertEqual(p.with_findings, ["Reviewer A", "Reviewer C"])
+
+    def test_a_failed_diff_child_leaves_no_sign_in_any_packet(self):
+        # Reviewer C's diff child worked, codex's did not: the live packet has
+        # no section for codex, so its repo output goes last in its own swap.
+        live = {
+            "diff": LIVE_DIFF,
+            "sources": [
+                {"label": "Reviewer A", "findings": "- main\n"},
+                {"label": "Reviewer B", "findings": "- live c\n"},
+            ],
+        }
+        codex, agy = self.sections()
+        codex.update(label="Reviewer C", live=False, diff="")
+        agy.update(label="Reviewer B", repo="- agy repo\n")
+        packets = grade.assemble_packets(live, [codex, agy])
+        self.assertEqual(
+            [(p.kind, p.target, p.labels) for p in packets],
+            [
+                ("base", None, ["Reviewer A", "Reviewer B"]),
+                ("swap", "codex", ["Reviewer A", "Reviewer B", "Reviewer C"]),
+                ("swap", "agy", ["Reviewer A", "Reviewer B"]),
+            ],
+        )
+        self.assertEqual(
+            packets[0].text, grade.render_packet(live["diff"], live["sources"])
+        )
+        self.assertEqual(
+            packets[1].contexts,
+            {"Reviewer A": None, "Reviewer B": "diff", "Reviewer C": "repo"},
+        )
+        for p in packets:
+            self.assertNotIn("(none)", p.text)
+        # Both failed: one label, never in one packet, and no base packet.
+        agy.update(label="Reviewer C", live=False, diff="")
+        packets = grade.assemble_packets(live, [codex, agy])
+        self.assertEqual(
+            [(p.kind, p.target, p.labels[-1]) for p in packets],
+            [("swap", "codex", "Reviewer C"), ("swap", "agy", "Reviewer C")],
+        )
+        # Its repo child failed too: nothing of the trial to grade.
+        codex["repo"] = agy["repo"] = None
+        self.assertEqual(grade.assemble_packets(live, [codex, agy]), [])
 
     def test_the_fence_outgrows_backticks_in_the_change(self):
         packet = grade.render_packet("x = '````'\n", [{"label": "R", "findings": "f"}])
@@ -2019,7 +2066,7 @@ class Appendix(GradeCase):
         self.assert_skipped("live report invalid")
 
     def test_live_report_validation(self):
-        good = [live_item(), live_item(line=None)]
+        good = [live_item(), live_item(line=None), live_item(file=None, line=None)]
         self.write_live(good)
         self.assertEqual(grade.read_live_findings(self.grade_dir), good)
         for bad in (
@@ -2027,7 +2074,8 @@ class Appendix(GradeCase):
             [1],
             [dict(live_item(), line=True)],
             [dict(live_item(), line="1")],
-            [dict(live_item(), file=None)],
+            [dict(live_item(), file=3)],
+            [{"line": 1, "issue": "i", "severity": "high"}],
             [{"file": "x", "line": 1, "issue": "i"}],
             [live_item(), dict(live_item(), issue=3)],
         ):
@@ -2649,7 +2697,14 @@ class Input(GradeCase):
                 "this review",
             ),
             (lambda d: d["enrolled"][0].update(reviewer="grok"), "not enrolled"),
-            (lambda d: d["live"].update(sources=[]), "non-empty"),
+            (lambda d: d["live"].update(sources={}), "must be a list"),
+            (lambda d: d["live"].update(sources=[]), "not a live label"),
+            (lambda d: d["enrolled"][0].update(live=False), "not a new neutral"),
+            (
+                lambda d: d["enrolled"][0].update(live=False, label="codex"),
+                "not a new neutral",
+            ),
+            (lambda d: d["enrolled"][0].update(live=1), "live must be a boolean"),
             (lambda d: d.update(reconciler=None), "reconciler must be"),
             (lambda d: d.update(reconciler={"actual": ""}), "reconciler must be"),
         ]

@@ -363,11 +363,14 @@ def audit(
     for gid, m in sorted(manifests.items()):
         if m.get("trial_version") != proto["trial_version"]:
             continue
-        reviewers = [e["reviewer"] for e in m["enrolled"]]
         label_owner = {e["label"]: e["reviewer"] for e in m["enrolled"]}
         for r in m["runs"]:
             key = run_key(gid, r)
             seen.add(key)
+            # A failed diff child's label is in its own swap alone (grade.py).
+            reviewers = [
+                e["reviewer"] for e in m["enrolled"] if e["label"] in r["labels"]
+            ]
             status, reason = run_status(gid, r, folded)
             line = {
                 "grading_id": gid,
@@ -391,8 +394,8 @@ def audit(
                 for label in r["labels_with_findings"]:
                     if any(label in srcs for srcs in named):
                         continue
-                    owner = label_owner.get(label)
                     arm = r["contexts"].get(label)
+                    owner = r["target"] if arm == "repo" else label_owner.get(label)
                     entry = {k: v for k, v in line.items() if k != "status"}
                     ungraded.append(dict(entry, label=label, reviewer=owner, arm=arm))
                     if owner is None or arm is None:

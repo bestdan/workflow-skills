@@ -1488,8 +1488,8 @@ def render_safety(rec: Any, tv: str) -> Tuple[List[str], bool]:
     ]
     if gaps:
         lines.append(
-            f"{gaps} of these pairs lack grading data; their failures are read "
-            "from the store, plus any no-result failure a grading row records."
+            f"{gaps} of these pairs lack grading data; the look counts "
+            "failures only, and reads them from the store."
         )
     return lines, False
 

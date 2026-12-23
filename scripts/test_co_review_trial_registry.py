@@ -157,15 +157,12 @@ class RegistryTests(RegistryCase):
         with self.assertRaisesRegex(trial.TrialError, "not registered"):
             trial.activate(OTHER)
 
-    def test_shipped_dir_registers_the_cohorts_and_their_rehearsals(self):
+    def test_shipped_dir_registers_the_cohorts_and_no_rehearsal(self):
         with (
             mock.patch.object(trial, "DEFAULT_PROTOCOL", SHIPPED),
             mock.patch.object(trial, "PROTOCOL_DIR", SHIPPED.parent),
         ):
-            self.assertEqual(
-                list(trial.registry()),
-                [DEFAULT, ASTRA, ASTRA_REHEARSAL, V3_REHEARSAL],
-            )
+            self.assertEqual(list(trial.registry()), [DEFAULT, ASTRA])
             self.assertEqual(list(trial.live_registry()), [DEFAULT, ASTRA])
             self.assertEqual(trial.protocol_for_reconciler(ASTRA_RECONCILER), ASTRA)
             self.assertEqual(trial.protocol_for_reconciler("claude-opus-5-5"), DEFAULT)
@@ -176,7 +173,10 @@ class RegistryTests(RegistryCase):
             mock.patch.object(trial, "DEFAULT_PROTOCOL", SHIPPED),
             mock.patch.object(trial, "PROTOCOL_DIR", SHIPPED.parent),
         ):
-            shipped = trial.registry()
+            shipped = dict(trial.registry())
+        # Retired, but their records are still read under these files.
+        for version in (V3_REHEARSAL, ASTRA_REHEARSAL):
+            shipped[version] = SHIPPED.parent / f"{version}.core.json"
         commitments = []
         for version, path in shipped.items():
             files = trial.protocol_files(path)
@@ -382,6 +382,7 @@ class ShippedRehearsalTests(unittest.TestCase):
             differ,
             {
                 ("trial_version",),
+                ("superseded_by",),
                 ("eligibility", "reconciler_vendor"),
                 ("launch_slots", "key_commitment"),
                 ("operations", "initial_ops_sha256"),
@@ -417,7 +418,14 @@ class ShippedRehearsalTests(unittest.TestCase):
                         listed if accepted else None,
                     )
 
-    def test_the_frozen_inputs_hold(self):
+    def test_each_is_retired_for_the_protocol_it_rehearsed(self):
+        # Its pins name the files it ran on, so they no longer match.
+        self.assertEqual(
+            {v: p["superseded_by"] for v, p in self.protos.items()},
+            {V3_REHEARSAL: "repo-access-v3", ASTRA_REHEARSAL: "repo-access-astra-v2"},
+        )
+
+    def test_the_frozen_inputs_are_split_in_two(self):
         for version, proto in self.protos.items():
             with self.subTest(version):
                 self.assertIs(proto["frozen"], True)
@@ -426,9 +434,6 @@ class ShippedRehearsalTests(unittest.TestCase):
                 self.assertEqual(
                     set(proto["pinned_files"]), set(self.v2["pinned_files"])
                 )
-                for side in sides:
-                    self.assertTrue(trial.pins_hold(side, ROOT))
-                self.assertTrue(trial.input_hashes_hold(proto, ROOT))
 
     def test_the_core_describes_the_analysis_that_runs(self):
         run = self.analysis

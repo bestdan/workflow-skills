@@ -31,7 +31,10 @@
 # high findings in co-review-trial/descriptive.py, and
 # scripts/test_co_review_trial_registry.py, the protocol registry and each
 # version's own state root, and scripts/test_co_review_trial_protocol.py, the
-# protocol loader and the core and operations files it merges.
+# protocol loader and the core and operations files it merges, and
+# scripts/test_co_review_trial_e2e.py, which follows one review from its
+# children's output through the launcher, the grading and the sync to the
+# report's counts and decisions.
 #
 # Run directly: bash scripts/test-co-review-trial.sh
 set -uo pipefail
@@ -54,4 +57,5 @@ python3 "$ROOT/scripts/test_co_review_trial_sensitivity.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_descriptive.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_registry.py" || rc=1
 python3 "$ROOT/scripts/test_co_review_trial_protocol.py" || rc=1
+python3 "$ROOT/scripts/test_co_review_trial_e2e.py" || rc=1
 exit "$rc"

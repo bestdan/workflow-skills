@@ -32,7 +32,8 @@ noted in launch.json's `errors` and never fails the child or its sibling.
    session and process group. Each is recorded `launched` in the outbox.
    Only once both have spawned is the repo child's export leased to its pid:
    the lease is a subprocess, and it must not delay the sibling's start.
-4. Each child is polled until it exits (`ran` on exit 0, else `failed`) or
+4. Each child is polled until it exits (`ran` on exit 0 with an output `judge`
+   accepts, "Judging the output" below, else `failed`) or
    its deadline passes (`timed-out`: SIGTERM to the group, then SIGKILL after
    KILL_GRACE_S). SIGTERM, SIGINT or SIGHUP to the launcher ends every child
    not yet terminal as `abandoned`.
@@ -61,9 +62,9 @@ noted in launch.json's `errors` and never fails the child or its sibling.
     <run_dir>/<child>.events   the raw stdout, when a collect hook ran
     <run_dir>/<child>.err      the child's stderr
     <run_dir>/<child>.reads    the child's read log, when its reader wrote one
-    <run_dir>/<child>.done     {"child", "disposition", "reason"?, "exit_code"?,
-                               "slot"?, "timings": {...}, "usage": {...}},
-                               written after the .out
+    <run_dir>/<child>.done     {"child", "disposition", "reason"?, "rejected"?,
+                               "exit_code"?, "slot"?, "timings": {...},
+                               "usage": {...}}, written after the .out
 
 `usage` is {"status": "reported"|"zero"|"unknown", "input_tokens",
 "cached_input_tokens", "output_tokens", "reasoning_output_tokens"}, each
@@ -80,6 +81,24 @@ or abandoned), atomically and last, so its presence means the other files for
 that child are complete. `.out`, `.raw`, `.events`, `.err` and `.reads` exist
 only for a child that was spawned, and `slot` only for one that was.
 `launch.json` reaches `"status": "done"` once both children are terminal.
+
+## Judging the output
+
+A CLI can exit 0 and leave no review: a sign-in message, a crash trace, prose
+that stops half way, nothing. So `launch` passes judge_output() as `judge`, and
+an exit-0 child whose published text it rejects ends `failed`, in `.done` and in
+the store alike. It reads `<child>.out` and `<child>.err` by
+coreview_classify.py's rule, the one `wait-diff` holds the live review's diff
+child to. It is called at one place, for either child, and is not told which.
+
+Such a `.done` has `rejected`, {"class", "reason"}: classify's own fields. That
+is how `wait-diff` tells it from a child that exited non-zero, so it still
+reports the exit-0 child as `ran` with classify's rejection beside it. `reason`,
+which goes to the shared store, names only the kind of rejection: classify's
+reason can quote the child's own text.
+
+A run with no `judge` calls every exit 0 `ran`. co-review-trial-verify.py wants
+that: its probes ask for something other than a review.
 
 ## Published text
 
@@ -144,6 +163,7 @@ A field with no value (a child that never started) is omitted.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -164,6 +184,16 @@ POLL_S = 0.02
 REASON_MAX = 200
 SNAPSHOT = Path(__file__).resolve().parents[1] / "co-review-snapshot.py"
 CANCEL_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+# Loaded with this file, so a broken install fails `launch` before it detaches
+# and never in the middle of a pair.
+_CLASSIFY_SPEC = importlib.util.spec_from_file_location(
+    "coreview_classify_for_launch",
+    Path(__file__).resolve().parents[1] / "coreview_classify.py",
+)
+assert _CLASSIFY_SPEC is not None and _CLASSIFY_SPEC.loader is not None
+_classify = importlib.util.module_from_spec(_CLASSIFY_SPEC)
+_CLASSIFY_SPEC.loader.exec_module(_classify)
 
 
 class SetupError(Exception):
@@ -248,6 +278,7 @@ class _Child:
     ended_at: Optional[float] = None
     exit_code: Optional[int] = None
     reason: Optional[str] = None
+    rejected: Optional[Dict[str, str]] = None
     slot: Optional[int] = None
     usage: Dict[str, Any] = field(default_factory=lambda: dict(UNKNOWN_USAGE))
     files: List[Any] = field(default_factory=list)
@@ -482,6 +513,34 @@ def clip(text: str) -> str:
     return " ".join(text.split())[:REASON_MAX]
 
 
+# --- judging the output --------------------------------------------------------
+
+# (published output or None, stderr) -> None, or {"class", "reason"}
+Judge = Callable[[Optional[bytes], bytes], Optional[Dict[str, str]]]
+
+
+def judge_output(out: Optional[bytes], err: bytes) -> Optional[Dict[str, str]]:
+    """None when `out` is a review, else why it is not, by
+    coreview_classify.py's rule (module docstring, "Judging the output")."""
+    if out is None:
+        return {"class": "error", "reason": "no output"}
+    ran, fields = _classify.classify(
+        out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+    )
+    if ran:
+        return None
+    kind, _, reason = fields.partition(" reason=")
+    return {"class": kind.partition("class=")[2], "reason": reason}
+
+
+def rejection_kind(rejected: Dict[str, str]) -> str:
+    """The rejection without the child's own text, which classify quotes after
+    an auth class or a `crashed:`."""
+    if rejected["class"] == "auth":
+        return "auth"
+    return rejected["reason"].partition(":")[0]
+
+
 # --- the run -----------------------------------------------------------------
 
 
@@ -499,10 +558,12 @@ class _Run:
         kill_grace: float,
         review_input: Optional[bytes] = None,
         extra_data: Optional[Dict[str, Any]] = None,
+        judge: Optional[Judge] = None,
     ):
         self.pair = pair
         self.review_input = review_input
         self.extra_data = dict(extra_data or {})
+        self.judge = judge
         self.pk = pair["pair_key"]
         self.run_dir = run_dir
         self.builders = builders
@@ -589,6 +650,8 @@ class _Run:
         rec: Dict[str, Any] = {"child": ch.name, "disposition": ch.disposition}
         if ch.reason:
             rec["reason"] = ch.reason
+        if ch.rejected is not None:
+            rec["rejected"] = ch.rejected
         if ch.exit_code is not None:
             rec["exit_code"] = ch.exit_code
         if ch.slot is not None:
@@ -622,6 +685,11 @@ class _Run:
             ch.usage = dict(ZERO_USAGE)
         if ch.ctx is not None:
             self.publish(ch)
+        if disposition == "ran" and self.judge is not None:
+            ch.rejected = self.judged(ch, self.judge)
+            if ch.rejected is not None:
+                ch.disposition = "failed"
+                ch.reason = clip(f"output rejected: {rejection_kind(ch.rejected)}")
         if ch.spec is not None and ch.spec.cleanup is not None:
             try:
                 ch.spec.cleanup()
@@ -635,7 +703,19 @@ class _Run:
             )
         except OSError as exc:
             self.note(f"{ch.name}.done: {exc}")
-        self.queue_update(ch, disposition)
+        self.queue_update(ch, ch.disposition)
+
+    def judged(self, ch: _Child, judge: Judge) -> Optional[Dict[str, str]]:
+        """`judge` on the files publish() left, which are what `wait-diff` and
+        a grading read."""
+
+        def read(suffix: str) -> Optional[bytes]:
+            try:
+                return (self.run_dir / f"{ch.name}.{suffix}").read_bytes()
+            except OSError:
+                return None
+
+        return judge(read("out"), read("err") or b"")
 
     def publish(self, ch: _Child) -> None:
         """Copy the child's files into the run dir, its findings through its
@@ -892,6 +972,7 @@ def run_pair(
     kill_grace: float = KILL_GRACE_S,
     review_input: Optional[bytes] = None,
     store_data: Optional[Dict[str, Any]] = None,
+    judge: Optional[Judge] = None,
 ) -> Dict[str, Any]:
     """Run one reserved pair to two terminal children; returns each child's
     done record. `pair` is the reservation as the store folds it (pair_key,
@@ -900,7 +981,9 @@ def run_pair(
     `review_input` is handed to every builder as ChildContext.review_input.
     `store_data` (JSON scalars, e.g. {"cli_version"}) is added to every
     update queued for either child, before that child's own
-    ChildSpec.store_data.
+    ChildSpec.store_data. `judge` reads each exit-0 child's published output
+    and ends it `failed` when it is no review (module docstring, "Judging the
+    output"); None calls every exit 0 `ran`.
     SIGTERM, SIGINT and SIGHUP are handled for the run's duration when it runs
     on the main thread."""
     run = _Run(
@@ -915,6 +998,7 @@ def run_pair(
         kill_grace,
         review_input,
         store_data,
+        judge,
     )
 
     def on_signal(signum: int, _frame: Any) -> None:

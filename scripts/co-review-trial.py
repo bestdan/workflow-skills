@@ -73,7 +73,9 @@ caller.
   empty; it is created 0700. The run itself, the run-dir files (`diff.done`
   is the one a caller waits on; `diff.out` names no directory of the child's)
   and the timing fields are documented in
-  co-review-trial/launcher.py. Child updates go to the outbox, and the
+  co-review-trial/launcher.py. Either child that exits 0 with an output
+  coreview_classify.py rejects ends `failed` in the store (launcher.py,
+  "Judging the output"). Child updates go to the outbox, and the
   detached launcher starts `flush --detach` as it exits. Exit 2 when the
   pair is malformed or not this trial's, its `model` is missing or is not
   the one the protocol pins, the reviewer has no arm builder for either
@@ -109,19 +111,25 @@ caller.
                 "sources": [{"label": "Reviewer A", "findings": "<text>"}, ...]},
        "reconciler"?: {"planned": <model>|null, "actual": <model>|null},
        "enrolled": [{"reviewer": "codex", "label": "Reviewer C",
-                     "pair_key": {...}, "launch_dir": "<absolute path>"}]}
+                     "live": bool, "pair_key": {...},
+                     "launch_dir": "<absolute path>"}]}
 
   `live` is what the live reconciler got, `sources` in position order; the
   skill pastes each enrolled reviewer's `diff.out` into its label verbatim.
+  An entry's own `live` (absent: true) is false for a reviewer whose diff
+  child failed: the live packet has no section for it, so its label is a new
+  one that only its own swap packet carries, last (grade.py, step 3).
   `reconciler` is `submit`'s record, never put into a packet.
   Each `launch_dir` is that pair's `launch` run dir. Exit 2 (nothing graded)
-  when the file is malformed, from another trial, names an enrolled label
-  that is not a live label, repeats a label or reviewer, has a pair_key that
+  when the file is malformed, from another trial, names a label that its
+  entry's `live` contradicts, repeats a live label or a reviewer, has a
+  pair_key that
   is not this review's, has a launch_dir that is not an existing absolute
   path with a readable launch.json object for that pair, or has a capture
   that is not a capture id. It waits for every enrolled child to be
   terminal (bounded by the shared deadline plus a margin), starts the
-  grading deadline when the wait ends, then grades the base packet and one
+  grading deadline when the wait ends, then grades the base packet (unless
+  every enrolled reviewer's diff child failed) and one
   swap packet per reviewer whose repo child reached a `.done` and left a
   `.out` against a `--purpose grader` export of the capture. A grader whose
   answer arrives and fails validation is asked once, inside that deadline,
@@ -204,9 +212,9 @@ caller.
   a recovery of a grading whose manifest predates the field, and never
   synced);
   `diff_no_output` lists, in position order, the enrolled labels whose diff
-  child left no `.out` or never reached a `.done`. Each such label carries
-  its live findings in every packet, so the base packet stays the live
-  packet; a label not listed carried its real `diff.out`, even when that
+  child left no `.out` or never reached a `.done`. Each such live label
+  carries its live findings in every packet, so the base packet stays the live
+  packet, and one that is not live follows the live ones; a label not listed carried its real `diff.out`, even when that
   holds no findings. The list is the same on every row of a grading and
   empty when every diff child left output. `graded_at` is when the grader
   exited, and null on a missing or no-input row. The usage fields are the
@@ -250,8 +258,9 @@ caller.
   R, leaves it to the owner's `purge` or its expiry.
 
   The appendix file. The skill (#1768) writes DIR/live-findings.json, the
-  live report: a JSON array of {"file": str, "line": int|null, "issue":
-  str, "severity": str}. For each reviewer whose swap run graded, its
+  live report: a JSON array of {"file": str|null, "line": int|null,
+  "issue": str, "severity": str}; `file` is null for a finding about no one
+  file, which matches nothing. For each reviewer whose swap run graded, its
   `swap_high` verdicts are matched against the live report plus its
   diff-only sibling's findings, which are the base run's verdict objects
   naming its label (for a label in `diff_no_output`, its live findings as
@@ -378,9 +387,11 @@ caller.
   and that grade is recorded loss. `ungraded` lists, for each graded run,
   each label in its manifest's labels_with_findings that no verdict row of
   the run names in `sources` (a verdict naming it beside another label is a
-  documented duplicate). no-input runs are operational failures, listed
-  apart and not loss. Counts go by reviewer and arm: a child by its own
-  arm; the base packet counts against every enrolled reviewer's diff arm, a
+  documented duplicate). no-input runs are listed apart and are neither loss
+  nor, by themselves, a failure: the store says whether the child failed
+  (records.py, "Attribution"). Counts go by reviewer and arm: a child by its own
+  arm; the base packet counts against the diff arm of every enrolled
+  reviewer whose label it carries, a
   swap against its target's repo arm, and an ungraded label against its
   reviewer's arm in that packet (a label of no enrolled reviewer counts
   only in unattributed_ungraded). `skipped_lines` counts lines of R that
@@ -555,7 +566,8 @@ calling again resumes the wait.
 - `wait-diff` waits for the reviewer's `diff.done` up to
   deadlines.shared_deadline_seconds plus 60s from its opening stamp, then
   appends the closing stamp and, only when the diff child `ran`, runs
-  coreview-reviewer-gate.py `classify --stamps`. Prints {"reviewer",
+  coreview-reviewer-gate.py `classify --stamps`. A child that exited 0 is
+  `ran` here even when the launcher rejected its output. Prints {"reviewer",
   "disposition": "ran"|"failed"|"timed-out"|"abandoned", "reason",
   "classify": {"disposition", "agent", "verdict"?, "class"?, "reason"?}|null,
   "record": "ran"|"failed"|"timed-out", "ready_at": <epoch s>,
@@ -570,16 +582,21 @@ calling again resumes the wait.
 - `submit` reads --sources, the reconciler's sources in label order as
   [{"label", "findings", "reviewer"?}] (`reviewer` tags an enrolled
   reviewer's pasted diff.out and is stripped from grade.json), and
-  --findings, the reconciler's array. A reviewer is graded only when its
-  wait-diff output is set and a source carries its tag. Every launched
-  reviewer that is not gets one no-input row in R (the shape of grade's
+  --findings, the reconciler's array. A reviewer is graded when its
+  wait-diff output is set and a source carries its tag, and when its diff
+  child failed: then for its repo child, under the next label after the
+  sources' last ("live": false in grade.json). A launched reviewer that was
+  never waited on, or whose output no source carries, is not graded. It gets
+  one no-input row in R (the shape of grade's
   no-input rows plus "submit_skip": true), so `audit` lists its ungraded
-  repo half under `no_input`. With one or more graded it writes
+  repo half under `no_input`, and the report counts each of its children that
+  ran as missing data. With one or more graded it writes
   grade/grade.json (checked by grade's own parser first) and
   grade/live-findings.json, starts `grade` detached, and records the time
   the live report is shown. Prints {"started", "skipped_line": "➖ skipped —
   <why>"|"➖ none — no reviewer enrolled"|null, "enrolled": [reviewer],
-  "not_enrolled": [{"reviewer", "reason"}], "reconciler": {"planned",
+  "not_enrolled": [{"reviewer", "reason"}], "diff_failed": [{"reviewer",
+  "reason"}] (graded for the repo child alone), "reconciler": {"planned",
   "actual", "substituted", "changed", "reason"?}, "record_error"?,
   "shown_at_error"?}; exit 0 when grade started, 1 when it did not.
   --reconciler-model names the model that produced the live verdicts
@@ -653,7 +670,9 @@ The registry (registry()) is every *.json in co-review-trial/ but the
 file name. A protocol whose `superseded_by` names its successor is closed and
 is not registered: repo-access-v1.json is kept for the record, and
 repo-access-v2 took over its store, key and state root
-(dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md, "CLI versions"). A
+(dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md, "CLI versions"). The
+two rehearsals are closed the same way: they ran on files that have since
+changed, so their pins no longer hold. A
 second file with a registered version is an error, and so is a version that is not
 a safe path segment or that names one of T's own entries.
 protocol_for_reconciler() finds the version whose reconciler rule accepts a
@@ -771,8 +790,8 @@ distort the historical reviewer scores.
   `runs` lists the dispatched runs (no-input runs are only in R); `labels`
   is the packet's labels in position order, `labels_with_findings` those
   whose section reports findings (grade.py's has_findings: a blank section,
-  a bare terminal REVIEW_COMPLETE line, or one ending `REVIEW_COMPLETE: PASS`
-  with no finding above it, does not), and `sha256` the packet's bytes.
+  a bare terminal REVIEW_COMPLETE line, or one whose last such line says PASS
+  with no finding after it, does not), and `sha256` the packet's bytes.
   `grader_model` and `matcher_model` are models.grader and models.matcher as
   the grading started (null: no matcher set). Every run of the grading uses
   that grader, `recover`'s included. `reconciler_model` is the rows' field of
@@ -3048,6 +3067,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             exporter=exporter,
             review_input=review_input,
             store_data={"cli_version": cli_version, **stamps},
+            judge=launcher.judge_output,
         )
         opportunistic_purge(proto)
     finally:

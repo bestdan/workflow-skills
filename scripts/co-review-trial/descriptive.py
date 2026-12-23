@@ -88,7 +88,8 @@ each other, so each counts as its own issue. This matching never changes a
 grade.
 
 A pair is not compared when an arm has no graded output (a diff label in
-`diff_no_output`, or a swap run that is not graded). It is not covered when
+`diff_no_output`, a grading with no base run, or a swap run that is not
+graded). It is not covered when
 the highs share a file and there is no usable record: no recorded call, two
 of them, no live report, or a record that does not match the rows.
 """
@@ -455,6 +456,9 @@ def noise_inputs(
     for g, (host, run_id) in _runs_by_grading(rec).items():
         m = manifests.get(g)
         base = _run(m, "base", None) if m is not None else None
+        if m is not None and base is None:
+            missed["no base run: every diff child failed"] += 1
+            continue
         key = (g[0], g[1], *base) if base else None
         st = local.folded.states.get(key) if key else None
         if m is None or st is None:
@@ -505,7 +509,10 @@ def overlap_inputs(
             left["an arm has no graded output"] += 1
             continue
         base_run = _run(m, "base", None)
-        if base_run is None or (g[0], g[1], *base_run) not in local.folded.states:
+        if base_run is None:
+            left["an arm has no graded output"] += 1
+            continue
+        if (g[0], g[1], *base_run) not in local.folded.states:
             missed["not in this host's rows file"] += 1
             continue
         base = _graded(local, g, base_run)
