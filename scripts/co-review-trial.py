@@ -130,8 +130,8 @@ caller.
   terminal (bounded by the shared deadline plus a margin), starts the
   grading deadline when the wait ends, then grades the base packet (unless
   every enrolled reviewer's diff child failed) and one
-  swap packet per reviewer whose repo child reached a `.done` and left a
-  `.out` against a `--purpose grader` export of the capture. A grader whose
+  swap packet per reviewer whose repo child `ran` (its `.done`) and left a
+  `.out`, against a `--purpose grader` export of the capture. A grader whose
   answer arrives and fails validation is asked once, inside that deadline,
   to correct it (grade.py, "One grading", step 7). One function renders packets,
   and one (arm_section) turns both `diff.out` and `repo.out` into findings
@@ -212,11 +212,11 @@ caller.
   a recovery of a grading whose manifest predates the field, and never
   synced);
   `diff_no_output` lists, in position order, the enrolled labels whose diff
-  child left no `.out` or never reached a `.done`. Each such live label
-  carries its live findings in every packet, so the base packet stays the live
-  packet, and one that is not live follows the live ones; a label not listed carried its real `diff.out`, even when that
-  holds no findings. The list is the same on every row of a grading and
-  empty when every diff child left output. `graded_at` is when the grader
+  child did not end `ran` (its `.done`) or left no `.out`. Each such live
+  label carries its live findings in every packet, so the base packet stays
+  the live packet, and one that is not live follows the live ones; a label
+  not listed carried its real `diff.out`, even when that holds no findings. The list is the same on every row of a grading and
+  empty when every diff child `ran` and left output. `graded_at` is when the grader
   exited, and null on a missing or no-input row. The usage fields are the
   same on every row one `grade` or `recover` appends: `usage_attempt` is a
   fresh hex id per append, and each count is that attempt's total over its

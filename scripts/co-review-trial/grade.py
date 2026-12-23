@@ -17,8 +17,8 @@ review and blinded grading"; the issue is #1761.
    findings rebuilt from that pair's `diff.out`; one swap packet per enrolled
    reviewer replaces just that label's findings with its `repo.out`. Both go
    through arm_section(), so an arm's raw text reaches the grader in one form.
-   A reviewer whose repo child never produced a `.out` (or never reached a
-   `.done`) gets no swap run, only a `no-input` row.
+   A reviewer whose repo child did not end `ran` (its `.done`), or left no
+   `.out`, gets no swap run, only a `no-input` row.
    A reviewer whose diff child failed gave the live review nothing, so the
    live packet has no section for it (`"live": false` in grade.json). Its
    label is the next one after the live packet's, and only its own swap
@@ -26,8 +26,8 @@ review and blinded grading"; the issue is #1761.
    says that a review is missing: there is no empty section, and the labels
    run on without a gap. The base packet is left out when no enrolled label is
    in it, since it would then grade nothing of the trial.
-   A label the live packet does carry, whose diff child has no `.out` (or no
-   `.done`), keeps its live findings in every packet, so the base packet
+   A label the live packet does carry, whose diff child did not end `ran` or
+   left no `.out`, keeps its live findings in every packet, so the base packet
    stays the live packet. Every row of the grading names both kinds of label
    in `diff_no_output`.
 4. The grading record: T/gradings/<grading_id>/manifest.json, then each

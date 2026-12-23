@@ -367,7 +367,7 @@ def audit(
         for r in m["runs"]:
             key = run_key(gid, r)
             seen.add(key)
-            # A failed diff child's label is in its own swap alone (grade.py).
+            # The base packet has no label for a failed diff child (grade.py).
             reviewers = [
                 e["reviewer"] for e in m["enrolled"] if e["label"] in r["labels"]
             ]
