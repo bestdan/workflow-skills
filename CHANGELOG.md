@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.325.1] - 2026-12-23
+
+### Fixes
+
+- keep trial gradings and hide the arm [#2168] (#2169) (ce330b8c)
+
 ## [2.325.0] - 2026-12-22
 
 ### Features
