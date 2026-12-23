@@ -741,6 +741,156 @@ class ShadowTests(Base):
         )
 
 
+class ShadowHoldTests(Base):
+    def setUp(self):
+        super().setUp()
+        size = "tier human: size 350 changed lines over size_cap 300"
+        path = "tier human: scripts/typecheck.sh matches always_human"
+        self.fake.prs = [
+            pr(70, "2026-11-02T10:00:00Z"),
+            pr(71, "2026-11-02T11:00:00Z"),
+            pr(72, "2026-11-02T12:00:00Z"),
+            pr(73, "2026-11-02T13:00:00Z"),
+        ]
+        self.fake.comments = {
+            70: [
+                lander_comment(
+                    "no",
+                    sha(70),
+                    [size, path, path, "evidence: 2 unresolved finding(s)"],
+                )
+            ],
+            71: [lander_comment("no", sha(71), ["evidence: a preference call"])],
+            72: [lander_comment("no", sha(72), [])],
+            73: [lander_comment("yes", sha(73), [])],
+        }
+        self.fake.commits = {73: [{"sha": sha(73), "commit": {"message": "x"}}]}
+
+    def test_holds_are_tallied_once_per_category_with_only_counts(self):
+        _, lines = self.run_audit("--mode", "shadow")
+        self.assertEqual(
+            lines[-2],
+            "HOLDS: held=3 tier-size=1/0 tier-always-human=1/0 tier-no-auto-glob=0/0"
+            " tier-other=0/0 evidence-findings=1/0 evidence-verification=0/0"
+            " evidence-preference=1/1 evidence-stack=0/0 evidence-consult=0/0"
+            " evidence-round=0/0 no-evidence=0/0 co-review-status=0/0 checks=0/0"
+            " other=0/0 unparsed=1/1",
+        )
+        self.assertFalse(any("held:" in line for line in lines))
+
+    def test_holds_flag_lists_each_held_pr(self):
+        _, lines = self.run_audit("--mode", "shadow", "--holds")
+        text = "\n".join(lines)
+        self.assertIn("#70 held: tier-size, tier-always-human, evidence-findings", text)
+        self.assertIn("    evidence: 2 unresolved finding(s)", text)
+        self.assertIn("#72 held: unparsed", text)
+        self.assertNotIn("#73 held", text)
+
+    def test_each_hold_line_lands_in_its_category(self):
+        rows = [
+            # The wording before v2.325.0, still in older comments.
+            ("evidence: 2 unresolved finding(s)", "evidence-findings"),
+            ("no co-review evidence for head abcdef0", "no-evidence"),
+            ("evidence unreadable: bad json", "no-evidence"),
+            (
+                "`co-review` status on abcdef0 is missing, not success",
+                "co-review-status",
+            ),
+            ("PR is closed", "other"),
+        ]
+        for reason, want in rows:
+            with self.subTest(reason):
+                self.assertEqual(audit.hold_category(reason), want)
+
+    # The next three take the lander's own lines, so rewording one there fails
+    # here instead of moving its PRs to `other` or `tier-other`.
+
+    def test_each_tier_hold_the_lander_writes_has_a_category(self):
+        files = [
+            {"path": path, "additions": 100, "deletions": 0, "status": "modified"}
+            for path in (
+                "README.md",
+                "notes/always_human.md",
+                "scripts/land-pr.py",
+                "docs/a.md",
+            )
+        ]
+        policy = POLICY_300 + 'always_human:\n  - "docs/**"\n'
+        _, reasons, _, _ = land.tier({"title": "tidy"}, files, policy, "on")
+        _, invalid, _, _ = land.tier({}, files, "always_human: docs\n", "on")
+        self.assertEqual(
+            [audit.hold_category(f"tier human: {r}") for r in reasons + invalid],
+            [
+                "tier-other",  # the title
+                "tier-no-auto-glob",
+                "tier-no-auto-glob",  # a path naming another category
+                "tier-always-human",
+                "tier-always-human",
+                "tier-size",
+                "tier-other",  # an invalid policy naming another category
+            ],
+            reasons + invalid,
+        )
+
+    def test_each_check_hold_the_lander_writes_has_a_category(self):
+        holds = land.check_holds({}, [], {"gate"}) + land.check_holds(
+            {"lint": "pending", "unit": "failure"}, [], set()
+        )
+        self.assertEqual(len(holds), 4, holds)
+        self.assertEqual({audit.hold_category(h) for h in holds}, {"checks"}, holds)
+
+    def test_each_evidence_hold_the_lander_writes_has_a_category(self):
+        record = {
+            "unresolved_findings": 2,
+            "verification_open": 1,
+            "consult_calls": [
+                {"confidence": 100, "kind": "preference"},
+                {"confidence": 0, "kind": "stack"},
+                {"confidence": 60, "kind": "technical"},
+            ],
+            "next_round": "another round",
+        }
+        self.assertEqual(
+            [audit.hold_category(h) for h in land.evidence_holds(record, 85)],
+            [
+                "evidence-findings",
+                "evidence-verification",
+                "evidence-preference",
+                "evidence-stack",
+                "evidence-consult",
+                "evidence-round",
+            ],
+        )
+
+    def test_a_policy_re_tier_supplies_the_tier_hold(self):
+        self.fake.prs = [pr(30, "2026-11-02T10:00:00Z")]
+        self.fake.comments = {
+            30: [
+                lander_comment(
+                    "no",
+                    sha(30),
+                    ["tier human: title is not a Conventional Commit"],
+                )
+            ]
+        }
+        self.fake.files = {
+            30: [
+                {
+                    "filename": "scripts/a.py",
+                    "additions": 300,
+                    "deletions": 50,
+                    "status": "modified",
+                }
+            ]
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False) as fh:
+            fh.write(POLICY_300)
+        self.addCleanup(Path(fh.name).unlink)
+        _, lines = self.run_audit("--mode", "shadow", "--policy", fh.name)
+        self.assertTrue(lines[-2].startswith("HOLDS: held=1 tier-size=1/1 "), lines[-2])
+        self.assertIn(" tier-other=0/0 ", lines[-2])
+
+
 LANDED_MESSAGE = (
     "fix(scripts): tidy (#50)\n\nLanded-by: land-pr.sh\nCo-review-head: abc\n"
 )
@@ -1009,6 +1159,7 @@ class UsageTests(Base):
             ["--repo", REPO, "--since", "11/01/2026", "--mode", "review"],
             ["--repo", REPO, "--since", SINCE, "--mode", "review", "--policy", "x.yml"],
             ["--repo", REPO, "--since", SINCE, "--mode", "landed", "--owner", "x"],
+            ["--repo", REPO, "--since", SINCE, "--mode", "landed", "--holds"],
             [
                 "--repo",
                 REPO,
