@@ -982,6 +982,35 @@ class Exports(Fixture):
         )
         self.assertEqual(receipt["skipped"], [dict(path="link", kind="symlink")])
 
+    def test_local_capture_outlives_its_linked_worktree(self) -> None:
+        linked = Path(self._tmp.name) / "linked"
+        self.git("worktree", "add", "-q", "-b", "side", str(linked))
+        (linked / "app.py").write_text("changed\n")
+        cap = self.capture(
+            "--mode", "local", "--base", self.base_sha, "--repo", str(linked)
+        )["capture_id"]
+
+        def replay() -> tuple[dict[str, bytes], bytes]:
+            receipt = self.export("--capture", cap, "--purpose", "grader")
+            out = self.scratch / "replayed.diff"
+            p = self.snap("diff", "--capture", cap, "--out", str(out))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return self.tree_files(receipt["path"]), out.read_bytes()
+
+        before = replay()
+        self.assertEqual(before[0]["keep.txt"], b"keep\n")  # a HEAD blob
+        self.git("worktree", "remove", "--force", str(linked))
+        self.assertEqual(replay(), before)
+
+    def test_a_capture_without_a_common_dir_still_exports(self) -> None:
+        cap = self.capture("--mode", "local", "--base", self.base_sha)["capture_id"]
+        path = self.store / cap / "capture.json"
+        manifest = json.loads(path.read_text())
+        del manifest["repo"]["common_dir"]
+        path.write_text(json.dumps(manifest))
+        receipt = self.export("--capture", cap, "--purpose", "grader")
+        self.assertEqual(self.tree_files(receipt["path"])["keep.txt"], b"keep\n")
+
     def test_corrupt_capture_leaves_nothing(self) -> None:
         cid = self.fake_capture({"a.txt": b"a\n"})
         (self.store / cid / "files" / "a.txt").write_bytes(b"tampered\n")
