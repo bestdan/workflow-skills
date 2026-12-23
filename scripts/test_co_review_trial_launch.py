@@ -114,7 +114,7 @@ def make_pair(slot_order=("diff", "repo"), deadline_s=60, run_id="run-1"):
     deadline = iso(now + timedelta(seconds=deadline_s))
     return {
         "pair_key": {
-            "trial_version": "repo-access-v2",
+            "trial_version": "repo-access-v3",
             "host": "testhost",
             "run_id": run_id,
             "reviewer": "codex",
@@ -918,6 +918,12 @@ class LaunchCli(LaunchCase):
                 self.assertFalse(run_dir.exists())
 
     def test_refuses_a_pair_whose_model_is_missing_or_not_the_pinned_one(self):
+        # A protocol that names a model, as the retired ones do.
+        proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
+        proto["models"]["reviewers"] = {"codex": "gpt-6.1-terra"}
+        pinned = mock.patch.object(trial, "active_protocol", return_value=proto)
+        pinned.start()
+        self.addCleanup(pinned.stop)
         trial.ARM_BUILDERS["codex"] = {
             "diff": lambda ctx: None,
             "repo": lambda ctx: None,
@@ -1009,16 +1015,14 @@ class LaunchCli(LaunchCase):
             trial.cmd_launch(self.launch_args(pair, self.tmp / "agy"))
             path = exporter.call_args.kwargs["exclude_file"]
             self.assertEqual(path.read_text(), "AGENTS.md\nGEMINI.md\n")
-            record["extra_exclusions"] = []
+            # Fewer is a pass; a file the protocol does not list is not.
+            record["extra_exclusions"] = ["AGENTS.md", "CLAUDE.md"]
             with self.assertRaisesRegex(trial.TrialError, "exclusions"):
                 trial.cmd_launch(self.launch_args(pair, self.tmp / "drift"))
             self.assertEqual(exporter.call_count, 2)
 
     def test_a_keyed_launch_needs_the_reserved_familys_record(self):
-        proto = json.loads(trial.DEFAULT_PROTOCOL.read_text())
-        del proto["models"]["reviewers"]
-        path = self.tmp / "keyed.json"
-        path.write_text(json.dumps(proto))
+        proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
         pair = make_pair()
         pair["pair_key"]["reviewer"] = "agy"
         pair["model"] = {
@@ -1032,7 +1036,7 @@ class LaunchCli(LaunchCase):
         keyed.mkdir(parents=True)
 
         shared = {
-            "trial_version": "repo-access-v2",
+            "trial_version": "repo-access-v3",
             "reviewer": "agy",
             "cli_version": CLI_VERSION,
             "passed": True,
@@ -1046,7 +1050,6 @@ class LaunchCli(LaunchCase):
 
         verified("gemini-4-neon")
         with (
-            mock.patch.object(trial, "DEFAULT_PROTOCOL", path),
             mock.patch.object(trial, "verified_version", self.real_verified_version),
             mock.patch.object(trial, "run_version", return_value=CLI_VERSION),
             mock.patch.object(
@@ -1161,16 +1164,20 @@ class LaunchCli(LaunchCase):
             trial.accounting.model_checks({"codex": [pair]}),
             {"model_mismatch": [], "model_unrecorded": []},
         )
-        # And the protocol and plugin it ran under. A single-file protocol has
-        # no operations file: the key is there, and null.
+        # And the protocol and plugin it ran under.
         plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
-        protocol = SCRIPT.parent / "co-review-trial" / "repo-access-v2.json"
+        shas = {
+            side: hashlib.sha256(
+                (trial.PROTOCOL_DIR / f"repo-access-v3.{side}.json").read_bytes()
+            ).hexdigest()
+            for side in ("core", "ops")
+        }
         for q in queued:
             self.assertEqual(
                 {k: q["data"][k] for k in trial.accounting.STAMPS},
                 {
-                    "core_sha256": hashlib.sha256(protocol.read_bytes()).hexdigest(),
-                    "ops_sha256": None,
+                    "core_sha256": shas["core"],
+                    "ops_sha256": shas["ops"],
                     "plugin_version": plugin["version"],
                 },
             )

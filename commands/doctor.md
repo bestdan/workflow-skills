@@ -682,7 +682,9 @@ remote is unreachable, `reservation_store.remote` is the co-review ledger
 remote, the store clone pushes elsewhere, the launch-slot key is absent or does
 not match its commitment, or updates are queued or rejected in the outbox. The
 line suggests `co-review-trial.py flush` when updates are queued and the remote
-is reachable. **Never touched by `--fix`.**
+is reachable. For a launch-slot key that does not match on a host that ran v2,
+name [the move to v3](../skills/co-review/references/repo-access-trial.md#moving-a-host-from-v2-to-v3).
+**Never touched by `--fix`.**
 
 Then look for a reviewer CLI version the trial has not verified, unsandboxed too:
 

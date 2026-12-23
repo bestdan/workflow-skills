@@ -32,7 +32,12 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-trial.py"
-SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v2.json"
+PROTOCOLS = ROOT / "scripts" / "co-review-trial"
+SHIPPED = PROTOCOLS / "repo-access-v3.core.json"
+# The retired default. TrialCase's fixture has its shape, a single file that
+# names each reviewer's model; KeyedVerificationTests and the split-protocol
+# tests take the shape v3 has.
+V2 = PROTOCOLS / "repo-access-v2.json"
 # An empty codex system layer, so a host whose /etc/codex forces hooks on
 # does not close the gate these tests expect open.
 _NO_CODEX_SYSTEM = tempfile.TemporaryDirectory()
@@ -46,7 +51,7 @@ trial = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(trial)
 
 VERSION = "repo-access-v2"
-ASTRA = "repo-access-astra-v1"
+OTHER = "repo-access-other-v1"
 REPO = "owner/name"
 CLI_PIN = "0.174.0"
 KEY = b"trial secret key bytes"
@@ -146,10 +151,10 @@ class TrialCase(unittest.TestCase):
         self.resolve = resolver.start()
         self.addCleanup(resolver.stop)
 
-        shipped = json.loads(SHIPPED.read_text())
         self.origin = str(self.tmp / "origin.git")
         subprocess.run(["git", "init", "-q", "--bare", self.origin], check=True)
-        self.proto = copy.deepcopy(shipped)
+        self.proto = json.loads(V2.read_text())
+        del self.proto["superseded_by"]
         self.proto["frozen"] = True
         self.proto["reservation_store"]["remote"] = self.origin
         self.proto["launch_slots"]["key_commitment"] = hashlib.sha256(KEY).hexdigest()
@@ -1217,10 +1222,19 @@ class GateCauseTests(TrialCase):
         self.assertEqual(self.resolve.call_count, 1)
 
 
+def assert_only_frozen_may_hold(case, missing):
+    """The gate records missing on a host with no state. `frozen` holds once
+    the owner has written the amendment log."""
+    case.assertEqual(
+        [k for k in missing if k != "frozen"],
+        [k for k in trial.GATE_RECORDS if k != "frozen"],
+    )
+
+
 class ShippedProtocolTests(TrialCase):
     def test_fixed_values(self):
-        p = json.loads(SHIPPED.read_text())
-        self.assertEqual(p["trial_version"], VERSION)
+        p = trial.load_protocol(SHIPPED)
+        self.assertEqual(p["trial_version"], "repo-access-v3")
         self.assertIs(p["frozen"], True)
         self.assertEqual(p["reviewers"], ["codex", "agy"])
         self.assertEqual(p["allocation"]["target_pairs"], {"codex": 285, "agy": 100})
@@ -1252,12 +1266,11 @@ class ShippedProtocolTests(TrialCase):
         self.assertEqual(
             a["operational_failure_interval"], "newcombe-paired-score-method-10"
         )
-        self.assertEqual(
-            p["models"]["reviewers"],
-            {"codex": "gpt-6.1-terra", "agy": "Gemini 4 Hydrogen (High)"},
-        )
+        # co-review resolves the reviewers' models, and any Claude reconciles.
+        self.assertNotIn("reviewers", p["models"])
         self.assertEqual(p["models"]["grader"], "claude-opus-5-5")
-        self.assertEqual(p["eligibility"]["reconciler_model"], "claude-opus-5-5")
+        self.assertNotIn("reconciler_model", p["eligibility"])
+        self.assertEqual(p["eligibility"]["reconciler_vendor"], "^claude-")
         self.assertEqual(
             p["launch_slots"]["message"],
             ["trial_version", "host", "run_id", "reviewer"],
@@ -1270,19 +1283,20 @@ class ShippedProtocolTests(TrialCase):
         assert spec is not None and spec.loader is not None
         record = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(record)
-        labels = json.loads(SHIPPED.read_text())["grade_mapping"]["labels"]
+        labels = trial.load_protocol(SHIPPED)["grade_mapping"]["labels"]
         self.assertEqual(set(labels), record.VERDICTS)
 
     def test_frozen_inputs_match_installed_files(self):
-        p = json.loads(SHIPPED.read_text())
+        p = trial.load_protocol(SHIPPED)
         self.assertTrue(trial.pins_hold(p["pinned_files"], ROOT))
         for rel in SHARED_TRIAL_PINS:
             self.assertIn(rel, p["pinned_files"])
         self.assertTrue(trial.input_hashes_hold(p, ROOT))
+        # Null until the owner's keygen; the registry tests say when it is set.
+        del p["launch_slots"]["key_commitment"]
         self.assertNotIn(": null", json.dumps(p))
         self.assertEqual(p["models"]["matcher"], "claude-opus-5-5")
         self.assertEqual(p["reservation_store"]["branch"], trial.store.BRANCH)
-        self.assertRegex(p["launch_slots"]["key_commitment"], trial.SHA256_RE)
 
     def test_shipped_gate_is_closed_with_no_state(self):
         shutil.rmtree(self.state)
@@ -1290,10 +1304,8 @@ class ShippedProtocolTests(TrialCase):
             with mock.patch.object(trial, "PLUGIN_ROOT", ROOT):
                 code, out = self.run_main("gate", reviewer)
             self.assertEqual(code, 1)
-            self.assertEqual(
-                out["missing"], [k for k in trial.GATE_RECORDS if k != "frozen"]
-            )
-        self.assertEqual(self.version_calls, [])
+            assert_only_frozen_may_hold(self, out["missing"])
+            self.assertEqual((out["cause"], out["reverify"]), ("consent_missing", None))
 
 
 class ErrorTests(TrialCase):
@@ -2119,15 +2131,15 @@ class OutboxTests(LocalRemoteCase):
         shutil.copytree(
             SCRIPT.parent / "co-review-trial", script.parent / "co-review-trial"
         )
-        shutil.copy(SCRIPT, script)
+        shipped_default = '"repo-access-v3.core.json"'
+        source = SCRIPT.read_text()
+        self.assertEqual(source.count(shipped_default), 1)
+        script.write_text(source.replace(shipped_default, '"ours.json"'))
         shutil.copy(SCRIPT.parent / "co_review_verdicts.py", script.parent)
         # arms.py takes the reviewer pointers from coreview-dispatch.py.
         for name in ("coreview-dispatch.py", "agy_roster.py"):
             shutil.copy(SCRIPT.parent / name, script.parent)
-        shutil.copy(
-            self.protocol_path,
-            script.parent / "co-review-trial" / "repo-access-v2.json",
-        )
+        shutil.copy(self.protocol_path, script.parent / "co-review-trial" / "ours.json")
         env = dict(os.environ, HOME=str(self.home))
         started = time.monotonic()
         proc = subprocess.run(
@@ -2237,10 +2249,7 @@ class SubprocessTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(gate.returncode, 1, gate.stderr)
-            self.assertEqual(
-                json.loads(gate.stdout)["missing"],
-                [k for k in trial.GATE_RECORDS if k != "frozen"],
-            )
+            assert_only_frozen_may_hold(self, json.loads(gate.stdout)["missing"])
 
             state = Path(home) / ".claude" / "co-review-trial"
             write(state / "consent.json", {REPO: ["codex"]})
@@ -2272,6 +2281,16 @@ class SubprocessTests(unittest.TestCase):
 
 class DetectTests(TrialCase):
     """`detect`: the re-verification `gate` starts, without a review."""
+
+    def setUp(self):
+        super().setUp()
+        # One version registered beside the default, whatever ships.
+        other = copy.deepcopy(self.proto)
+        other["trial_version"] = OTHER
+        write(self.tmp / "registered" / "other.json", other)
+        patch = mock.patch.object(trial, "PROTOCOL_DIR", self.tmp / "registered")
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def detect(self, *argv):
         out = io.StringIO()
@@ -2432,7 +2451,7 @@ class DetectTests(TrialCase):
         lines = self.detect()
         self.assertEqual(
             [(x["trial_version"], x["reviewer"]) for x in lines],
-            [(v, r) for v in (VERSION, ASTRA) for r in ("codex", "agy")],
+            [(v, r) for v in (VERSION, OTHER) for r in ("codex", "agy")],
         )
         # The other version keeps its own records, and has none here.
         self.assertEqual([x["reverify"] for x in lines], ["0.175.0", None, None, None])
@@ -2706,7 +2725,7 @@ class KeyedVerificationTests(TrialCase):
         self.assertEqual(self.reverify_calls, ["agy"])
 
     def test_a_pinned_protocols_attempt_names_no_family(self):
-        proto = json.loads(SHIPPED.read_text())
+        proto = json.loads(V2.read_text())
         trial.record_outcome("agy", proto, "failed", self.AGY, 1.0, None, NEON)
         self.assertNotIn("model_family", self.attempt("agy"))
 

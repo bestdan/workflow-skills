@@ -10,6 +10,7 @@ data"). No network, no HOME: every path is passed in.
 
 import contextlib
 import dataclasses
+import hashlib
 import importlib.util
 import io
 import json
@@ -1751,6 +1752,7 @@ class SafetyLookTests(Case):
 
 
 ASTRA = "repo-access-astra-v1"
+V3 = "repo-access-v3"
 
 
 class CohortTests(Case):
@@ -1803,19 +1805,28 @@ class CohortTests(Case):
             for path in sorted(other.trial.glob("*.jsonl")):
                 (self.fx.trial / path.name).write_text(relabel(path.read_text()))
 
-    def test_shipped_protocols_leave_the_v2_report_unchanged(self):
-        # The real cohort list, against the real v2 protocol alone: with no
+    def test_shipped_protocols_leave_the_v3_report_unchanged(self):
+        # The real cohort list, against the real v3 protocol alone: with no
         # astra pair enrolled, not one byte of the report differs.
         two_reviewer_grading(self.fx)
         self.fx.enroll("h1", "r2", "codex")
         self.fx.write()
-        v2 = TRIAL / "repo-access-v2.json"
-        self.assertEqual(stats.TRIAL_PROTOCOLS["repo-access"][0], v2)
-        alone = self.stats([v2])
+        # The fixture's records are v2's; v3's have the same shape.
+        (self.fx.store / "pairs" / TV).rename(self.fx.store / "pairs" / V3)
+        for path in (
+            *(self.fx.store / "pairs" / V3).glob("*.jsonl"),
+            *self.fx.trial.glob("*.jsonl"),
+        ):
+            path.write_text(path.read_text().replace(f'"{TV}"', f'"{V3}"'))
+        shipped = [TRIAL / f"{v}.core.json" for v in (V3, "repo-access-astra-v2")]
+        self.assertEqual(list(stats.TRIAL_PROTOCOLS["repo-access"]), shipped)
+        alone = self.stats(shipped[:1])
         both = self.stats([])
         self.assertEqual(alone, both)
         self.assertEqual(both[0], 0, both)
-        self.assertNotIn(ASTRA, both[1])
+        self.assertIn(f"repo-access trial ({V3}): codex", both[1])
+        self.assertIn("enrolled 2 of 285 pairs", both[1])
+        self.assertNotIn("astra", both[1])
 
     def test_v2_report_unchanged_at_target_without_astra_pairs(self):
         two_reviewer_grading(self.fx)
@@ -2026,6 +2037,135 @@ class CohortTests(Case):
         for part in (live, grader, "model difference", "harness difference", "noise"):
             self.assertIn(part, text)
         self.assertNotIn("model difference", v2["grading_packets"]["harness"])
+
+
+class LateAmendmentTests(Case):
+    """The report names each amendment dated after a reviewer's safety look.
+    50 codex pairs are enrolled, so codex has had its look and agy has not."""
+
+    LOOK = 1_796_601_600  # 2026-12-07T00:00:00Z, when the 50th pair ended
+
+    def setUp(self) -> None:
+        super().setUp()
+        for i in range(50):
+            end = self.LOOK - i
+            self.fx.enroll("h1", f"r{i}", "codex", diff_end=end, repo_end=end)
+        self.fx.write()
+        # v3's own files, under the version the fixture's records name.
+        self.core_path = self.root / "split.core.json"
+        ops = json.loads((TRIAL / f"{V3}.ops.json").read_text())
+        ops["trial_version"] = TV
+        self.ops = json.dumps(ops)
+        core = json.loads((TRIAL / f"{V3}.core.json").read_text())
+        core["trial_version"] = TV
+        core["operations"]["initial_ops_sha256"] = self.sha256(self.ops)
+        self.core_path.write_text(json.dumps(core))
+        self.log: List[Dict[str, Any]] = []
+        self.amend("freeze", "2026-12-01T00:00:00Z", self.ops)
+
+    @staticmethod
+    def sha256(text: str) -> str:
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def amend(self, reason: str, date: str, ops: Optional[str] = None) -> None:
+        """Log the operations file with a new grader, or `ops`, as `amend`
+        does."""
+        last = self.log[-1] if self.log else None
+        if ops is None:
+            data = json.loads(self.ops)
+            data["models"]["grader"] = f"grader-{len(self.log)}"
+            ops = json.dumps(data)
+        self.log.append(
+            {
+                "seq": len(self.log),
+                "date": date,
+                "reason": reason,
+                "ops": json.loads(ops),
+                "ops_sha256": self.sha256(ops),
+                "previous_ops_sha256": last and last["ops_sha256"],
+                "changed": [["models", "grader"]] if last else [],
+            }
+        )
+        (self.root / "split.ops.json").write_text(ops)
+        self.log_path = self.root / "split.amendments.jsonl"
+        self.log_path.write_text("".join(json.dumps(e) + "\n" for e in self.log))
+
+    def report(self, *args: str) -> Dict[str, List[str]]:
+        """Each reviewer's report, as lines."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = stats.main([
+                "--trial", "repo-access", "--protocol", str(self.core_path),
+                "--store-dir", str(self.fx.store), "--trial-dir", str(self.fx.trial),
+                "--ledger", str(self.fx.ledger), *args,
+            ])  # fmt: skip
+        self.assertEqual(code, 0, err.getvalue())
+        sections = out.getvalue().split(f"repo-access trial ({TV}): ")[1:]
+        return {part.split("\n", 1)[0]: part.splitlines()[1:] for part in sections}
+
+    def assert_amendments(self, reviewer: str, lines: List[str]) -> None:
+        """The reviewer's report is the counts, `lines`, and the withholding
+        line: no figure of either arm."""
+        # The one footer follows the last reviewer's report.
+        report = [
+            line
+            for line in self.report()[reviewer]
+            if line and not line.startswith("trial files: ")
+        ]
+        self.assertTrue(report[0].startswith("enrolled "), report)
+        self.assertTrue(report[1].startswith("missing data: "), report)
+        self.assertEqual(report[2:-1], lines)
+        self.assertTrue(report[-1].startswith("estimates withheld until"), report)
+
+    def test_none(self) -> None:
+        for reviewer in ("codex", "agy"):
+            self.assert_amendments(reviewer, ["amendments after the safety look: none"])
+
+    def test_one_before_the_look_is_not_listed(self) -> None:
+        self.amend("grader retired", "2026-12-06T23:59:00Z")
+        self.assert_amendments("codex", ["amendments after the safety look: none"])
+
+    def test_one_after_the_look_is_listed_with_its_reason(self) -> None:
+        self.amend("grader retired", "2026-12-06T23:59:00Z")
+        self.amend("grader\nreplaced again", "2026-12-07T00:01:00Z")
+        self.assert_amendments(
+            "codex",
+            [
+                "amendments after the safety look: 1",
+                "  2026-12-07T00:01:00Z  grader replaced again",
+            ],
+        )
+        # agy has had no look, so nothing is after it.
+        self.assert_amendments("agy", ["amendments after the safety look: none"])
+
+    def test_it_lists_what_audit_does(self) -> None:
+        self.amend("late", "2026-12-07T00:01:00Z")
+        trial = stats._trial_cli()
+        proto = trial.load_protocol(self.core_path)
+        pairs = rec.store_pairs_from_dir(self.fx.store, TV, ["codex", "agy"])
+        entries, _ = trial.read_amendment_log(self.log_path)
+        audited = trial.accounting.amendment_checks(
+            proto, entries, pairs, store.TERMINAL
+        )["after_safety_look"]
+        self.assertEqual([e["reviewers"] for e in audited], [["codex"]])
+        self.assertEqual(
+            stats.late_amendments(self.core_path, proto, pairs), (audited, [])
+        )
+
+    def test_a_broken_log_is_said_so(self) -> None:
+        self.log_path.unlink()
+        self.assert_amendments(
+            "codex",
+            [
+                "amendments after the safety look: none",
+                "  amendment log problem: split.amendments.jsonl: not found",
+            ],
+        )
+
+    def test_a_single_file_protocol_has_no_line(self) -> None:
+        code, out, _ = self.run_stats()
+        self.assertEqual(code, 0)
+        self.assertNotIn("amendment", out)
 
 
 if __name__ == "__main__":

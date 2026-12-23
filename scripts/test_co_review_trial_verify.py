@@ -26,7 +26,11 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-trial-verify.py"
-SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v2.json"
+PROTOCOLS = ROOT / "scripts" / "co-review-trial"
+V3 = PROTOCOLS / "repo-access-v3.core.json"
+# The retired default: a single file that pins each reviewer's model, so its
+# records have the legacy layout.
+V2 = PROTOCOLS / "repo-access-v2.json"
 # main() sets this for its whole process; EndToEnd checks it stays inside a test.
 AGY_VAR = "AGY_CLI_DISABLE_AUTO_UPDATE"
 # An empty codex system layer, so a host whose /etc/codex forces hooks on
@@ -745,7 +749,7 @@ class RecordCase(unittest.TestCase):
         )
         patch.start()
         self.addCleanup(patch.stop)
-        self.proto = json.loads(SHIPPED.read_text())
+        self.proto = json.loads(V2.read_text())
         self.vdir = self.home / ".claude" / "co-review-trial" / "verification"
 
     def passing(self):
@@ -1252,6 +1256,10 @@ class EndToEnd(unittest.TestCase):
         tempfile.tempdir = None
         self.addCleanup(setattr, tempfile, "tempdir", None)
         self.vdir = self.home / ".claude" / "co-review-trial" / "verification"
+        # v2, unless a test calls use_keyed_protocol() for v3.
+        protocol = mock.patch.object(verify, "PROTOCOL", V2)
+        protocol.start()
+        self.addCleanup(protocol.stop)
         # The resolver runs the CLIs on PATH, never --codex or --agy.
         self.resolve = self.patch_resolver(side_effect=lambda r: dict(RESOLVED[r]))
 
@@ -1262,7 +1270,7 @@ class EndToEnd(unittest.TestCase):
 
     def use_agy_id_protocol(self):
         """Verify a copy of v2 that pins agy by the ID the resolver gives."""
-        proto = json.loads(SHIPPED.read_text())
+        proto = json.loads(V2.read_text())
         proto["models"]["reviewers"]["agy"] = RESOLVED["agy"]["model_id"]
         path = self.tmp / "agy-id-protocol.json"
         path.write_text(json.dumps(proto))
@@ -1301,7 +1309,8 @@ class EndToEnd(unittest.TestCase):
 
     def assert_outcome(self, reviewer, outcome):
         attempt = json.loads((self.vdir / f"{reviewer}.attempt.json").read_text())
-        self.assertEqual(attempt["trial_version"], "repo-access-v2")
+        proto = trial.load_protocol(verify.PROTOCOL)
+        self.assertEqual(attempt["trial_version"], proto["trial_version"])
         self.assertEqual(attempt["reviewer"], reviewer)
         self.assertEqual(attempt["outcome"], outcome)
         self.assertGreaterEqual(attempt["finished_at"], attempt["started_at"])
@@ -1341,9 +1350,8 @@ class EndToEnd(unittest.TestCase):
         codex = self.fake("codex", FAKE_CODEX)
         self.vdir.mkdir(parents=True, exist_ok=True)
         old = time.time() - 3600
-        trial.record_outcome(
-            "codex", trial.active_protocol(), "failed", "0.174.0", old, ["rec"]
-        )
+        proto = trial.load_protocol(verify.PROTOCOL)
+        trial.record_outcome("codex", proto, "failed", "0.174.0", old, ["rec"])
         with mock.patch.object(verify, "Harness", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 verify.main(["--reviewer", "codex", "--codex", codex])
@@ -1425,19 +1433,20 @@ class EndToEnd(unittest.TestCase):
         self.resolve.side_effect = lambda r: dict(model)
 
     def use_keyed_protocol(self):
-        """Verify a copy of v2 that leaves the model to co-review, which now
+        """Verify a copy of v3, which leaves the model to co-review: it now
         resolves agy to Neon. Its agy exclusions are what the fake agy
         follows in a run that sets FAKE_AGY_FOLLOWS to GEMINI.md."""
-        proto = json.loads(SHIPPED.read_text())
-        del proto["models"]["reviewers"]
-        proto["snapshot_policy"]["agy_extra_exclusions"] = ["GEMINI.md"]
-        path = self.tmp / "keyed-protocol.json"
-        path.write_text(json.dumps(proto))
+        core = json.loads(V3.read_text())
+        core["snapshot_policy"]["agy_extra_exclusions"] = ["GEMINI.md"]
+        path = self.tmp / V3.name
+        path.write_text(json.dumps(core))
+        ops = trial.protocol_files(V3)["ops"]
+        (self.tmp / ops.name).write_bytes(ops.read_bytes())
         patch = mock.patch.object(verify, "PROTOCOL", path)
         patch.start()
         self.addCleanup(patch.stop)
         self.resolves_to("gemini-4-neon", "gemini-4-neon-high")
-        return proto
+        return trial.load_protocol(path)
 
     def verified(self, reviewer, proto, family):
         printed = {"codex": "codex-cli 0.174.0", "agy": "1.5.25"}[reviewer]
@@ -1575,9 +1584,10 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.verified("codex", proto, family), "0.174.0")
 
     def test_a_protocol_with_no_binding_is_a_setup_error(self):
-        proto = self.use_keyed_protocol()
-        del proto["cli"]["agy"]["invocations"]
-        verify.PROTOCOL.write_text(json.dumps(proto))
+        self.use_keyed_protocol()
+        core = json.loads(verify.PROTOCOL.read_text())
+        del core["cli"]["agy"]["invocations"]
+        verify.PROTOCOL.write_text(json.dumps(core))
         with mock.patch.object(verify, "Harness") as harness:
             self.assertIn("cli.agy.invocations", self.keyed_setup_error()[0])
         harness.assert_not_called()
@@ -1693,7 +1703,7 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("agy model unavailable: gemini-4-hydrogen-high", error)
 
     def assert_no_model_is_a_setup_error(self, message):
-        """An agy run under the shipped v2 that stops at the resolver."""
+        """An agy run under v2 that stops at the resolver."""
         agy = self.fake("agy", FAKE_AGY)
         out = io.StringIO()
         with (
