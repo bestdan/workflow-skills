@@ -2017,6 +2017,26 @@ class AppendixTests(SubmitCase):
             )
         )
 
+    def test_a_finding_may_name_no_file_but_must_say_so(self):
+        finding = {
+            "file": None,
+            "line": None,
+            "issue": "title vague",
+            "recommended_fix": "reword",
+            "raised_by": ["codex"],
+        }
+        self.grade_exits(0, {"grading_id": "g", "findings": [finding]})
+        code, out = self.appendix()
+        self.assertEqual((code, out["outcome"]), (0, "findings"))
+        self.assertIsNone(out["findings"][0]["file"])
+        self.assertIn(
+            "- ❓ <label>: title vague — no file · raised by codex · fix: reword\n",
+            out["markdown"],
+        )
+        del finding["file"]
+        self.grade_exits(0, {"grading_id": "g", "findings": [finding]})
+        self.assertEqual(self.appendix()[1]["outcome"], "grading-failed")
+
     def test_no_findings(self):
         self.grade_exits(0, {"grading_id": "g", "findings": []})
         code, out = self.appendix()
