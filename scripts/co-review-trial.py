@@ -770,7 +770,9 @@ distort the historical reviewer scores.
   "labels_with_findings", "contexts": {label: "diff"|"repo"|null}}]}.
   `runs` lists the dispatched runs (no-input runs are only in R); `labels`
   is the packet's labels in position order, `labels_with_findings` those
-  whose findings section is not "(none)", and `sha256` the packet's bytes.
+  whose section reports findings (grade.py's has_findings: a blank section,
+  a bare terminal REVIEW_COMPLETE line, or one ending `REVIEW_COMPLETE: PASS`
+  with no finding above it, does not), and `sha256` the packet's bytes.
   `grader_model` and `matcher_model` are models.grader and models.matcher as
   the grading started (null: no matcher set). Every run of the grading uses
   that grader, `recover`'s included. `reconciler_model` is the rows' field of

@@ -27,6 +27,13 @@ trial = gt.trial
 grade = gt.grade
 accounting = trial.accounting
 store = trial.store
+stats = gt.load(
+    "co_review_stats_for_accounting_tests", gt.ROOT / "scripts" / "co-review-stats.py"
+)
+ledger_sync = gt.load(
+    "co_review_ledger_sync_for_accounting_tests",
+    gt.ROOT / "scripts" / "co-review-ledger-sync.py",
+)
 SNAPSHOT = gt.ROOT / "scripts" / "co-review-snapshot.py"
 DAY = 86400.0
 # GradeCase.capture() writes this created_at.
@@ -430,6 +437,94 @@ class Audit(Case):
         self.assertEqual(out["counts"]["codex"]["diff"]["ungraded"], 1)
         self.assertEqual(out["counts"]["codex"]["repo"]["non_terminal"], 1)
         self.assertEqual(out["counts"]["agy"]["diff"]["ungraded"], 0)
+
+    def report(self):
+        """({reviewer: ReviewerRecords}, the report) over what `grade_once`
+        and the store hold, synced as the ledger sync writes it."""
+        tv = self.proto["trial_version"]
+        trial_dir, clone = self.tmp / "trial", self.tmp / "clone"
+        trial_dir.mkdir()
+        lines = ledger_sync.read_trial_manifests(self.gradings)
+        lines += ledger_sync.read_trial_rows(self.ledger())
+        (trial_dir / "testhost.jsonl").write_text(
+            "".join(json.dumps(line) + "\n" for line in lines)
+        )
+        subprocess.run(
+            ["git", "clone", "-q", "-b", "main", self.remote, str(clone)],
+            check=True,
+            capture_output=True,
+        )
+        proto = json.loads(self.protocol_path.read_text())
+        proto["allocation"]["target_pairs"] = {"codex": 1, "agy": 1}
+        path = self.tmp / "at-target.json"
+        path.write_text(json.dumps(proto))
+        records = stats.trial_records
+        files = records.read_trial_files(trial_dir)
+        built = records.build(
+            records.store_pairs_from_dir(clone, tv, ["codex", "agy"]),
+            records.fold_grades(files.grades, tv),
+            records.index_manifests(files.manifests, tv)[0],
+            records.terminal_dispositions(),
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = stats.main([
+                "--trial", "repo-access", "--protocol", str(path),
+                "--store-dir", str(clone), "--trial-dir", str(trial_dir),
+                "--ledger", str(self.tmp / "no-ledger.jsonl"),
+                "--rows-file", str(self.ledger()),
+                "--record-dir", str(self.tmp / "no-record"),
+                "--runs-dir", str(self.tmp / "no-runs"),
+            ])  # fmt: skip
+        self.assertEqual(code, 0, out.getvalue())
+        return built, out.getvalue()
+
+    def test_reviewers_that_find_nothing_are_analysed_with_zero_findings(self):
+        """codex is clean on the diff arm, agy on both."""
+        clean = "REVIEW_COMPLETE: PASS\n"
+        found = "1. src/a.py:1 b\nREVIEW_COMPLETE: FINDINGS\n"
+        self.clean_store()
+        result, code = self.grade_once(
+            mode="faithful", codex=(clean, found), agy=(clean, clean)
+        )
+        self.assertEqual(code, 0, result)
+        code, out = self.cli("audit")
+        self.assertEqual((code, out["clean"], out["ungraded"]), (0, True, []), out)
+
+        built, text = self.report()
+        for reviewer, grades in (
+            ("codex", {"diff": [], "repo": ["high"]}),
+            ("agy", {"diff": [], "repo": []}),
+        ):
+            with self.subTest(reviewer=reviewer):
+                rec = built[reviewer]
+                self.assertEqual((rec.missing, rec.missing_pairs), ({}, 0))
+                [pair] = rec.analysed
+                self.assertEqual(
+                    {arm: pair[arm]["grades"] for arm in accounting.ARMS}, grades
+                )
+                self.assertEqual(
+                    {pair[arm]["outcome"] for arm in accounting.ARMS}, {"ok"}
+                )
+        self.assertEqual(text.count("analysed 1; non-terminal children 0"), 2, text)
+        self.assertEqual(text.count("\nmissing data: none\n"), 2, text)
+
+    def test_a_dropped_verdict_beside_a_clean_arm_is_still_missing(self):
+        clean = "REVIEW_COMPLETE: PASS\n"
+        lost = "1. src/a.py:1 @drop\nREVIEW_COMPLETE: FINDINGS\n"
+        self.clean_store()
+        self.grade_once(mode="faithful", codex=(clean, lost), agy=(clean, clean))
+        code, out = self.cli("audit")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(
+            [(u["packet"], u["reviewer"], u["arm"]) for u in out["ungraded"]],
+            [("swap", "codex", "repo")],
+        )
+        built, text = self.report()
+        self.assertEqual(built["codex"].missing, {("repo", "ungraded findings"): 1})
+        self.assertEqual(built["codex"].analysed, [])
+        self.assertEqual(built["agy"].missing_pairs, 0)
+        self.assertIn("missing data: 1 pair(s) (repo: ungraded findings 1)", text)
 
     def test_a_label_named_beside_another_counts_as_graded(self):
         self.clean_store()

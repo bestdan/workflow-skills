@@ -121,8 +121,11 @@ An arm whose findings cannot be reconstructed is missing, with a reason:
 <state>` (the run is missing, invalid, or has no record), `no swap run`
 (the repo child ran, but its grading neither dispatched nor skipped it), and
 `ungraded findings` (the run's `labels_with_findings` lists the reviewer's
-label, but no verdict names it: the grades were lost). A
-pair with a missing arm is left out of the analysed pairs and counted by arm
+label, but no verdict names it: the grades were lost). A label the graded run
+does not list there is not missing: its reviewer found nothing, which is zero
+findings.
+
+A pair with a missing arm is left out of the analysed pairs and counted by arm
 and reason; the caller passes `missing_data=True` to the decision. It still
 gets a best-known record, which the safety look reads: there its failures
 come from the store, plus any no_result a grading row establishes (a no-input
