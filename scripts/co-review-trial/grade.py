@@ -344,8 +344,8 @@ class Packet:
     text: str
     labels: List[str]
     contexts: Dict[str, Optional[str]]  # label -> "diff" | "repo" | None
-    # Labels whose findings section is not "(none)": the ones a grade must
-    # name (audit's ungraded-finding check reads this from the manifest).
+    # Labels whose section has_findings(): the ones a grade must name (audit's
+    # ungraded-finding check reads this from the manifest).
     with_findings: List[str] = field(default_factory=list)
 
 
@@ -374,13 +374,28 @@ def _fence(text: str) -> str:
 
 
 def has_findings(findings: str) -> bool:
-    """False when render_packet prints the section as "(none)"."""
-    return bool(findings.strip("\n"))
+    """Whether the section reports anything a grade must name. It does not when
+    it is blank, when it is only its terminal REVIEW_COMPLETE line, or when
+    that line says PASS and no line above it reads as a finding by
+    coreview_classify.py's own test. Packets never use it: the grader still
+    reads a clean section's text."""
+    lines = [line for line in findings.splitlines() if line.strip()]
+    if not lines:
+        return False
+    classify = _classify()
+    verdict = classify.VERDICT_RE.match(lines[-1])
+    if verdict is None:
+        return True
+    body = lines[:-1]
+    if verdict.group(1) == "PASS":
+        return any(classify._is_finding(line) for line in body)
+    return bool(body)
 
 
 def render_packet(diff: str, sources: List[Dict[str, str]]) -> str:
     """The packet a reconciler reads: the change, then each source's findings
-    under its label, in position order."""
+    under its label, in position order: its exact text, or "(none)" when it is
+    empty."""
     fence = _fence(diff)
     body = diff if diff.endswith("\n") or not diff else diff + "\n"
     parts = [
@@ -389,9 +404,7 @@ def render_packet(diff: str, sources: List[Dict[str, str]]) -> str:
         "## Findings\n",
     ]
     for src in sources:
-        findings = (
-            src["findings"].strip("\n") if has_findings(src["findings"]) else "(none)"
-        )
+        findings = src["findings"].strip("\n") or "(none)"
         parts.append(f"\n### {src['label']}\n\n{findings}\n")
     return "".join(parts)
 
@@ -2377,7 +2390,8 @@ _CLASSIFY_MOD: Optional[Any] = None
 
 
 def _classify() -> Any:
-    """coreview_classify.py, loaded once by path for VERDICT_RE."""
+    """coreview_classify.py, loaded once by path for VERDICT_RE and its
+    finding test."""
     global _CLASSIFY_MOD
     if _CLASSIFY_MOD is None:
         spec = importlib.util.spec_from_file_location(

@@ -2,7 +2,7 @@
 
 The `classify` half of coreview-reviewer-gate.py, which is its command line and
 documents the contract: the dispositions, the stamps and the exit codes.
-co-review-trial/grade.py loads this file for VERDICT_RE.
+co-review-trial/grade.py loads this file for VERDICT_RE and _is_finding.
 
 It is separate because the repo-access trial freezes how an output is read,
 while the gate's version pins and probes change with ordinary reviewer

@@ -76,6 +76,11 @@ FAKE = textwrap.dedent(
     parts = re.split(r"^### (.+)$", packet.partition("## Findings\\n")[2],
                      flags=re.M)
     texts = dict(zip(parts[1::2], parts[2::2]))
+    if mode == "faithful":
+        # Like a real grader: a section that reports nothing gets no verdict.
+        # @drop is a finding the grader loses.
+        labels = [lab for lab in labels if "@drop" not in texts[lab]
+                  and texts[lab].strip() != "REVIEW_COMPLETE: PASS"]
     def pick(lab, key, default):
         m = re.search("@" + key + r":(\\S+)", texts.get(lab, ""))
         return m.group(1) if m else default
@@ -452,6 +457,48 @@ class Packets(unittest.TestCase):
         base = next(p for p in packets if p.kind == "base")
         swap = next(p for p in packets if p.kind == "swap")
         self.assertEqual(base.text, swap.text)
+
+    def test_which_sections_hold_findings(self):
+        finding = "1. src/a.py:1 prints b"
+        prose = "I read the change and it looks right."
+        done, clean = "REVIEW_COMPLETE: FINDINGS", "REVIEW_COMPLETE: PASS"
+        for name, text, expected in (
+            ("blank", "", False),
+            ("only whitespace", "\n  \n", False),
+            ("PASS alone", f"{clean}\n", False),
+            ("PASS alone, in markdown", f"\n**{clean}**\n", False),
+            ("PASS after prose", f"{prose}\n\n{clean}\n", False),
+            ("PASS after a URL with a port", f"See http://a.b:80/\n{clean}\n", False),
+            ("FINDINGS with nothing above it", f"{done}\n", False),
+            ("PASS after a finding", f"{finding}\n{clean}\n", True),
+            ("PASS, then more text", f"{clean}\n{prose}\n", True),
+            ("FINDINGS with a body", f"{finding}\n{done}\n", True),
+            ("FINDINGS over prose", f"{prose}\n{done}\n", True),
+            ("a finding, no verdict line", f"{finding}\n", True),
+            ("prose, no verdict line", f"{prose}\n", True),
+        ):
+            with self.subTest(name):
+                self.assertIs(grade.has_findings(text), expected)
+
+    def test_a_clean_section_reaches_the_grader_as_written(self):
+        clean = "REVIEW_COMPLETE: PASS\n"
+        packets = grade.assemble_packets(
+            self.live, self.sections(b_diff=clean, b_repo="")
+        )
+        head = (
+            f"## Change under review\n\n```\n{LIVE_DIFF}```\n\n## Findings\n"
+            "\n### Reviewer A\n\n- main\n"
+        )
+        tail = "\n### Reviewer C\n\n- live c\n"
+        self.assertEqual(
+            [p.text for p in packets],
+            [
+                f"{head}\n### Reviewer B\n\n{clean}{tail}",
+                f"{head}\n### Reviewer B\n\n(none)\n{tail}",
+            ],
+        )
+        for p in packets:
+            self.assertEqual(p.with_findings, ["Reviewer A", "Reviewer C"])
 
     def test_the_fence_outgrows_backticks_in_the_change(self):
         packet = grade.render_packet("x = '````'\n", [{"label": "R", "findings": "f"}])
