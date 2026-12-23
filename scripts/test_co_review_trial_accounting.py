@@ -244,24 +244,34 @@ class Audit(Case):
             {(gid, "B", "A")},
         )  # fmt: skip
 
-    def test_only_the_pinned_grader_alone_goes_unflagged(self):
+    def test_only_a_run_without_the_planned_grader_is_flagged(self):
         pinned = self.proto["models"]["grader"]
         self.clean_store()
         self.grade_once(mode=f"models:{pinned}")
         _, out = self.cli("audit")
         self.assertEqual((out["grader_mismatch"], out["grader_unrecorded"]), ([], []))
 
-        # An earlier row of the base run, superseded by the good ones above,
-        # whose grader fell back part-way and so names both models.
-        both = [pinned, "other-model"]
+        # An earlier row of the base run, superseded by the good ones above.
         early = next(r for r in self.rows() if r["packet"] == "base")
         ledger = self.ledger()
-        ledger.write_text(
-            json.dumps(dict(early, grader_models=both)) + "\n" + ledger.read_text()
-        )
-        _, out = self.cli("audit")
-        [flag] = out["grader_mismatch"]
-        self.assertEqual((flag["packet"], flag["actual"]), ("base", both))
+        rows = ledger.read_text()
+        for models, flagged in (
+            (["a-helper", pinned], []),
+            (["a-helper"], [("base", ["a-helper"])]),
+        ):
+            with self.subTest(models=models):
+                ledger.write_text(
+                    json.dumps(dict(early, grader_models=models)) + "\n" + rows
+                )
+                code, out = self.cli("audit")
+                self.assertEqual(
+                    [(f["packet"], f["actual"]) for f in out["grader_mismatch"]],
+                    flagged,
+                )
+                self.assertEqual(out["grader_unrecorded"], [])
+                self.assertEqual(
+                    (code, out["clean"]), (int(bool(flagged)), not flagged)
+                )
 
     def test_a_graded_row_that_names_no_model_is_listed_as_unrecorded(self):
         self.clean_store()

@@ -256,8 +256,9 @@ class DriverCase(unittest.TestCase):
         )
 
         def diff(argv):
-            Path(argv[argv.index("--out") + 1]).write_text("REVIEWER DIFF\n")
-            return proc(0, {"kept": 1, "omitted": []})
+            tmp = argv[argv.index("--out") + 1]
+            Path(tmp).write_text("REVIEWER DIFF\n")
+            return proc(0, {"kept": 1, "omitted": [], "out": tmp})
 
         self.fx.handlers["snapshot:diff"] = diff
 
@@ -585,7 +586,7 @@ class CandidatesTests(DriverCase):
             {"eligible:codex": yes, "eligible:agy": yes, "gate:codex": gate}
         )
         self.resolve.side_effect = {"codex": CODEX_MODEL, "agy": AGY_BY_ID}.get
-        # SKILL.md still names a model; it is not read.
+        # A model after the `=` is not read.
         code, out = self.candidates("--reviewer", "codex=x", "--reviewer", "agy=y")
         self.assertEqual(code, 0)
         by = {c["reviewer"]: c for c in out["candidates"]}
@@ -652,7 +653,16 @@ class StartTests(DriverCase):
         )
         self.assertEqual(out["capture"], {"capture_id": CAPTURE, "digest": DIGEST})
         self.assertEqual(self.out.read_text(), "REVIEWER DIFF\n")
-        self.assertTrue(out["reviewer_diff"]["written"])
+        # The report's own `out` named the temporary file.
+        self.assertEqual(
+            out["reviewer_diff"],
+            {
+                "written": True,
+                "path": str(self.out),
+                "exit": 0,
+                "report": {"kept": 1, "omitted": []},
+            },
+        )
         # One capture for every candidate, then reserve before launch.
         keys = self.fx.keys()
         self.assertEqual(keys.count("snapshot:capture"), 1)
@@ -1041,9 +1051,9 @@ class WaitDiffTests(DriverCase):
                 self.fx.t = T0 + 300
                 _, out = self.wait("codex")
                 self.assertEqual(out["ready_at"], want)
-                # The stamp file and the wait it measures are the call's own.
+                self.assertEqual(out["duration_s"], want - int(T0))
+                # The closing stamp stays the call's own.
                 self.assertEqual(self.stamps("codex")[1], str(int(T0) + 300))
-                self.assertEqual(out["duration_s"], 300)
 
     def test_times_out_at_the_shared_deadline_plus_grace(self):
         code, out = self.wait("codex")
@@ -1053,6 +1063,7 @@ class WaitDiffTests(DriverCase):
         self.assertIsNone(out["output"])
         self.assertIsNone(out["classify"])
         self.assertEqual(out["ready_at"], int(T0) + SHARED + 60)
+        self.assertEqual(out["duration_s"], SHARED + 60)
         self.assertEqual(self.fx.t, T0 + SHARED + 60)
         self.assertNotIn("classify:codex", self.fx.keys())
 

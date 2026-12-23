@@ -1378,23 +1378,30 @@ def _reasons(counts: Any) -> str:
     return ", ".join(f"{why} {n}" for why, n in sorted(counts.items())) or "none"
 
 
-def noise_sources(proto: Dict[str, Any], inputs: List[Any]) -> str:
+def noise_sources(
+    proto: Dict[str, Any], inputs: List[Any], manifests: Dict[Any, Any]
+) -> str:
     """What live-versus-base disagreement measures over `inputs` (NoiseInputs),
     for the grader-noise label: harness difference plus noise, and model
     difference too when any base row's live reconciler is not the model that
-    graded it, or either is unknown. A row with no `reconciler_model` key
-    predates the field, and takes both models from the protocol."""
+    graded it, or either is unknown. The grader is the one the grading's
+    manifest planned, else the protocol's, when the row's models include it,
+    and unknown otherwise. A row with no `reconciler_model` key predates the
+    field, and takes both models from the protocol."""
     legacy = (proto.get("eligibility") or {}).get("reconciler_model")
     pinned = (proto.get("models") or {}).get("grader")
-    for row in (row for item in inputs for row in item.base):
-        live, grader = legacy, pinned
-        if "reconciler_model" in row:
-            live = row["reconciler_model"]
-            models = row.get("grader_models")
-            one = isinstance(models, list) and len(models) == 1
-            grader = models[0] if one else None
-        if live is None or live != grader:
-            return "model difference plus harness difference plus noise"
+    for item in inputs:
+        manifest = manifests.get(item.grading)
+        planned = (manifest.grader_model if manifest else None) or pinned
+        for row in item.base:
+            live, grader = legacy, pinned
+            if "reconciler_model" in row:
+                live = row["reconciler_model"]
+                models = row.get("grader_models")
+                ran = isinstance(models, list) and planned in models
+                grader = planned if ran else None
+            if live is None or live != grader:
+                return "model difference plus harness difference plus noise"
     return "harness difference plus noise"
 
 
@@ -1410,7 +1417,7 @@ def render_descriptive(
     td = trial_descriptive
     inputs, missed = td.noise_inputs(rec, manifests, local)
     noise = td.grader_noise(inputs)
-    sources = noise_sources(proto, inputs)
+    sources = noise_sources(proto, inputs, manifests)
     lines = [
         "",
         f"descriptive ({rec.reviewer}): grader noise and high-finding overlap; "

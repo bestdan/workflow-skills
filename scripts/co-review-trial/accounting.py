@@ -273,11 +273,13 @@ def _zero() -> Dict[str, int]:
 def grader_flags(
     folded: Folded, manifests: Dict[str, Dict[str, Any]], current: Optional[str]
 ) -> Dict[str, Any]:
-    """The runs with a row whose observed grader is not exactly the model its
-    grading's manifest records, and the graded ones whose rows do not say which
-    model graded them. A run that did not grade and names no model has no grade
-    to doubt. A grading with no recorded model (its manifest predates the
-    field, or is gone) is held to `current`, the protocol's grader now."""
+    """The runs with a row that names models but not the one its grading's
+    manifest records, and the graded ones whose rows do not say which model
+    graded them. Another model beside the planned one is no mismatch: the CLI
+    reports every model it called, its own background work included. A run that
+    did not grade and names no model has no grade to doubt. A grading with no
+    recorded model (its manifest predates the field, or is gone) is held to
+    `current`, the protocol's grader now."""
     mismatch: List[Dict[str, Any]] = []
     unrecorded: List[Dict[str, Any]] = []
     for (gid, packet, target, index), status, models in folded.observed:
@@ -293,7 +295,7 @@ def grader_flags(
                 unrecorded.append(line)
             continue
         planned = manifests.get(gid, {}).get("grader_model", current)
-        if models != (planned,):
+        if planned not in models:
             mismatch.append(dict(line, planned=planned, actual=list(models)))
     return {"grader_mismatch": mismatch, "grader_unrecorded": unrecorded}
 

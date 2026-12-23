@@ -234,8 +234,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" init --run-id
   bots and reviewers with zero findings. Each counted reviewer needs its own
   label before success can be published.
 - `timing --run-id <id> --prereqs-ready-at <epoch>` saves the time when
-  non-review inputs became ready. Use `timing --run-id <id> --reconciled-at
-  <epoch>` with the time the reconciler returned.
+  non-review inputs became ready. Take the stamp as soon as the last of them
+  is ready, even while reviewers still run. Use `timing --run-id <id>
+  --reconciled-at <epoch>` with the time the reconciler returned.
 
 ## The coordinator and the reconciler
 

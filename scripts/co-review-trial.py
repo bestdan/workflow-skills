@@ -161,7 +161,10 @@ caller.
   without the field predates it. It stays on this host: the sync drops it.
   The model asked for is the grading's, in its manifest's `grader_model`. A
   model the CLI refuses leaves its run `invalid`, with what the CLI said in
-  `reason`; no run is ever sent to another model instead.
+  `reason`. The grader, its correction and the matcher all run with the CLI's
+  switches to another model turned off, a `fallbackModel` chain in the user's
+  settings included, but not one in an organization's managed settings, which
+  outrank the command's.
   `reconciler_model` is the model that produced the live verdicts,
   grade.json's `reconciler.actual`, the same on every row of a grading and
   null when unknown. A row without the field predates it, is a recovery of a
@@ -353,7 +356,7 @@ caller.
   was graded deviated from the plan, and the grading is sound.
   `unreadable_runs` names run dirs whose submit.json or
   start.json could not be read. `grader_mismatch` lists each run with a row
-  whose `grader_models` is anything but its grading's `grader_model` alone,
+  whose `grader_models` names a model but not its grading's `grader_model`,
   a row a later recovery superseded included: `planned` is that model, from
   the grading's manifest, so a logged change of models.grader flags no
   grading started before it. A grading whose manifest has no `grader_model`
@@ -530,7 +533,8 @@ calling again resumes the wait.
   start.json keeps it as `planned_reconciler` for `submit`, and it is not
   checked against the cohort again.
   Prints {"run_id", "trial_dir", "capture": {"capture_id", "digest"}|null,
-  "reviewer_diff": {"written", "path", "exit"?, "report"?: diff's line},
+  "reviewer_diff": {"written", "path", "exit"?, "report"?: diff's line
+  without `out`, the temporary file it was written to},
   "reviewers": [{"reviewer", "status": "enrolled"|"fallback", "stage"?:
   "capture"|"diff"|"resolve"|"reserve"|"input"|"launch", "reason"?, "reserved",
   "outcome"?: reserve's outcome, "abandoned"?, "pair_key"?, "run_dir"?}]};
@@ -559,9 +563,9 @@ calling again resumes the wait.
   the child ran and classify said ran; `record` is the run record's
   disposition. `ready_at` is when the child finished (its `diff.done`'s
   `ended_at`), or the closing stamp when that is earlier or there is no such
-  time, as on a timed-out wait. `duration_s` is opening to closing stamp, so
-  it includes any time the caller took to look. Exit 0 when output is set, else 1. A repeat call returns the
-  saved result and never stamps again; one whose result failed to save
+  time, as on a timed-out wait. `duration_s` is the opening stamp to
+  `ready_at`, however late the caller looked. Exit 0 when output is set, else
+  1. A repeat call returns the saved result and never stamps again; one whose result failed to save
   reuses the closing stamp it wrote.
 - `submit` reads --sources, the reconciler's sources in label order as
   [{"label", "findings", "reviewer"?}] (`reviewer` tags an enrolled
@@ -3446,8 +3450,8 @@ def run_driver(fn: Any, *args: Any) -> int:
 
 
 def parse_reviewers(items: List[str]) -> List[str]:
-    """The selected names. co-review's SKILL.md still passes NAME=MODEL; the
-    trial resolves the model itself, so MODEL is dropped."""
+    """The selected names. NAME=MODEL is still accepted; the trial resolves the
+    model itself, so MODEL is dropped."""
     out: List[str] = []
     for item in items:
         name = item.partition("=")[0]

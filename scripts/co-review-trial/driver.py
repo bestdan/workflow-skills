@@ -572,6 +572,9 @@ def start(
         CAPTURE_TIMEOUT_S,
     )
     report = last_json(diff.stdout)
+    if report is not None:
+        # It names the temporary file, renamed below; `path` is the one to read.
+        report.pop("out", None)
     if diff.code not in (0, 3):
         try:
             tmp.unlink()
@@ -827,7 +830,7 @@ def wait_diff(
     opening stamp, close the stamp file and classify a `ran` output. The
     closing stamp is when this call saw the child done, which can be long
     after it finished when the caller was waiting on something else;
-    `ready_at` is when it finished. Exit 0
+    `ready_at` is when it finished, and `duration_s` ends there. Exit 0
     when the output may reach the reconciler, 1 when it may not, 3 when
     --max-wait ran out first (nothing stamped; call again)."""
     tdir = run_dir(env, run_id)
@@ -913,7 +916,7 @@ def wait_diff(
         "classify": classify,
         "record": record_as,
         "ready_at": ready_at,
-        "duration_s": closing - opening,
+        "duration_s": ready_at - opening,
         "output": output,
     }
     write_json(saved, result)
