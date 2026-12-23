@@ -655,6 +655,64 @@ def model_checks(
     return {"model_mismatch": mismatched, "model_unrecorded": unrecorded}
 
 
+def never_graded(
+    trial_version: str,
+    pairs_by_reviewer: Dict[str, List[Dict[str, Any]]],
+    folded: Folded,
+    manifests: Dict[str, Dict[str, Any]],
+    host: str,
+    runs: Path,
+    now: float,
+    terminal: Any,
+) -> Dict[str, Any]:
+    """This host's pairs whose children have ended, at least one with a result
+    (`ran`), that no grading names. Only this host's: the gradings and run
+    dirs of another are not here.
+
+    A grading names a pair in its manifest, or in its rows when it could not
+    save one. A no-input row with no manifest is `submit`'s skip: it accounts
+    for a pair whose diff child did not run, which is never graded, but not
+    for one whose diff child ran, whose findings nobody graded.
+
+    `submit` can come at any time after the children end, so a pair is listed
+    only once its run's `grade` has exited, or a day past its deadlines."""
+
+    def ident(pair_key: Any) -> str:
+        pk = pair_key if isinstance(pair_key, dict) else {}
+        return canonical([pk.get(k) for k in ("run_id", "reviewer")])
+
+    named = {
+        ident(e.get("pair_key"))
+        for m in manifests.values()
+        if m.get("trial_version") == trial_version
+        for e in m["enrolled"]
+    }
+    skipped: Set[str] = set()
+    for st in folded.states.values():
+        into = skipped if st.status == "no-input" else named
+        into.update(ident(pk) for pk in st.pair_keys.values())
+    listed: List[Dict[str, Any]] = []
+    for pairs in pairs_by_reviewer.values():
+        for pair in pairs:
+            pk = pair.get("pair_key") or {}
+            children = pair.get("children") or {}
+            states = [children.get(arm) or {} for arm in ARMS]
+            ended = [state.get("disposition") for state in states]
+            if (
+                pk.get("host") != host
+                or not all(d in terminal for d in ended)
+                or "ran" not in ended
+                or ident(pk) in named
+                or (ident(pk) in skipped and ended[0] != "ran")
+            ):
+                continue
+            due = max(_parse_iso(state.get("deadline")) or 0.0 for state in states)
+            exited = runs / str(pk.get("run_id")) / "grade" / "grade.exit"
+            if now >= due + DAY_S or exited.exists():
+                listed.append({"pair_key": pk})
+    return {"never_graded": listed}
+
+
 def reconciler_flags(runs: Path) -> Dict[str, Any]:
     """The runs under `runs` whose submit.json records a substituted
     reconciler, and those that record a changed one, with the pair keys

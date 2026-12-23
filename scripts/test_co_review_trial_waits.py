@@ -263,6 +263,14 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(s.changed_last, 0)
         self.assertEqual(s.reconcile_shift, [30, 30, 0])
 
+    def test_replay_subtracts_whole_second_finishes(self):
+        # diff ends 100.9 and is saved as 100; repo ends 101.1, second 101.
+        # Replayed at 100 + (101 - 100) = 101: one second later, not zero.
+        rows = {("h1", "r1"): run_row(80, reviewer("claude", 90),
+                                      reviewer("codex", 100))}  # fmt: skip
+        w = tw.pair_wait(pair(diff_end=100.9, repo_end=101.1), "codex", rows)
+        self.assertEqual((w.observed.reconcile_at, w.replayed.reconcile_at), (100, 101))
+
     def test_timeout_waits_are_kept_out_of_the_per_input_waits(self):
         rows = {("h1", "r1"): run_row(90, reviewer("claude", 100),
                                       reviewer("codex", 1000, "timed-out"))}  # fmt: skip

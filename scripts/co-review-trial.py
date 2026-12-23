@@ -322,6 +322,7 @@ caller.
   "reason"}], "counts": {reviewer: {"diff"|"repo": {"non_terminal",
   "aborted", "missing", "lost", "ungraded", "no_input"}}},
   "unattributed_ungraded", "bad_gradings", "skipped_lines",
+  "never_graded": [{"pair_key"}],
   "reconciler_substituted": [{"run_id", "planned", "actual", "reason"?,
   "pair_keys": {reviewer: pair_key}}], "reconciler_changed": [<the same>],
   "unreadable_runs": [run_id],
@@ -395,8 +396,15 @@ caller.
   swap against its target's repo arm, and an ungraded label against its
   reviewer's arm in that packet (a label of no enrolled reviewer counts
   only in unattributed_ungraded). `skipped_lines` counts lines of R that
-  are not a row (a torn last line). Exit 0 when nothing is non-terminal,
-  missing, lost or ungraded, every grading dir has a readable manifest,
+  are not a row (a torn last line). `never_graded` lists each of this host's
+  pairs whose children have ended, at least one `ran`, that no grading names:
+  the review stopped before `submit`, `submit` left out a reviewer whose diff
+  child ran, or `grade` exited before its manifest. A review can still be in
+  progress, so a pair is listed only once its run's `grade` has exited or a
+  day has passed since its children's deadlines. A pair `submit` skipped
+  because its diff child did not run is under `no_input` alone. Exit 0 when
+  nothing is non-terminal, missing, lost, ungraded or never graded, every
+  grading dir has a readable manifest,
   `grader_mismatch` is empty, and `unanticipated` and `amendment_log` are
   empty or absent; 1 otherwise, 2 on error, an unset or unreadable store included (the
   reservation store or the capture store).
@@ -3262,12 +3270,25 @@ def cmd_audit(args: argparse.Namespace) -> int:
         now_s(),
         store.TERMINAL,
     )
+    runs = state_root() / "runs"
     try:
-        result.update(accounting.reconciler_flags(state_root() / "runs"))
+        result.update(accounting.reconciler_flags(runs))
+        result.update(
+            accounting.never_graded(
+                proto["trial_version"],
+                pairs,
+                folded,
+                manifests,
+                resolve_host(),
+                runs,
+                now_s(),
+                store.TERMINAL,
+            )
+        )
     except OSError as exc:
         raise TrialError(f"run state: {exc}")
     result.update(accounting.model_checks(pairs))
-    failing = ["model_mismatch"]
+    failing = ["model_mismatch", "never_graded"]
     files = protocol_files(active_protocol_path())
     entries = [] if files["log"] is None else read_amendment_log(files["log"])[0]
     result.update(accounting.amendment_checks(proto, entries, pairs, store.TERMINAL))

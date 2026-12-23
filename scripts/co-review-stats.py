@@ -97,7 +97,8 @@ pair:
 
   accounting   pairs enrolled, analysed and missing (by arm and reason), and
                non-terminal children. A pair with a missing arm is left out
-               of the estimates, and its reviewer's decision is withheld.
+               of the estimates but the failure figures, and its reviewer's
+               decision is withheld.
   estimates    shown only once the reviewer's enrolled pairs reach the
                protocol's allocation.target_pairs: the design allows no
                interim efficacy look. Per arm: assignments, grades, wrong,
@@ -105,11 +106,14 @@ pair:
                rate, each pooled over the pairs; repo − diff with the pair
                bootstrap's 95% intervals (and Newcombe's paired score
                interval for failures); the failure table and reasons; and
-               the decision. The wrong-share contrast is the primary,
-               stratified by reviewer model and effort: the within-stratum
-               differences averaged by pair count, its interval resampled
-               within strata. When there are several strata, those under 15
-               pairs merge into a residual.
+               the decision. The failure figures cover every pair whose two
+               children have ended, with a count when that is not the
+               analysed pairs: a lost grade does not hide a known failure.
+               The outcomes are those the safety look reads. The
+               wrong-share contrast is the primary, stratified by reviewer
+               model and effort: the within-stratum differences averaged by
+               pair count, its interval resampled within strata. When there
+               are several strata, those under 15 pairs merge into a residual.
                Under the table: the residual's share of pairs and its counts
                per model, the strata left out, and the draws that dropped a
                stratum or were undefined. co-review-trial/analysis.py's
@@ -921,16 +925,32 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
     report = an.reviewer_report(rec.reviewer, pairs, strata=rec.strata)
     primary = report.stratified
     decision = report.decision
+    boot = report.bootstrap
+    # Failures need outcomes, not grades: a pair that lost a grade still counts.
+    known = [
+        an.pair_from_dict(p)
+        for p in rec.all_pairs
+        if all(p[arm]["terminal"] for arm in an.ARMS)
+    ]
+    failure_boot = boot if known == pairs else an.bootstrap_intervals(known)
+    failure_rate = an.failure_difference(known)
+    f = an.failure_table(known)
+    failed = {arm: an.arm_metrics(known, arm) for arm in an.ARMS}
     if rec.missing_pairs:
         decision = an.decide(
             primary.interval,
-            report.bootstrap.useful_yield,
-            report.point.failure_rate,
+            boot.useful_yield,
+            failure_rate,
             True,
         )
         lines.append(
             f"estimates cover the {len(pairs)} analysed pairs only; "
             f"{rec.missing_pairs} pair(s) with missing data are excluded."
+        )
+    if known != pairs:
+        lines.append(
+            f"failures and failure rates cover the {len(known)} pairs whose two "
+            "outcomes are known."
         )
     table = [
         ["arm", "assignments", "grades", "wrong", "high", "wrong share",
@@ -939,26 +959,25 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
     for m in (report.diff, report.repo):
         table.append([
             m.arm, str(m.assignments), str(m.grades), str(m.wrong), str(m.high),
-            share(m.primary), per(m.useful_yield), str(m.failures),
-            share(m.failure_rate),
+            share(m.primary), per(m.useful_yield), str(failed[m.arm].failures),
+            share(failed[m.arm].failure_rate),
         ])  # fmt: skip
     lines += [""] + table_lines(table)
-    boot = report.bootstrap
-    ci = report.failure_interval
+    ci = an.failure_difference_interval(f)
     contrast = [
         ["repo − diff", "point", "95% interval"],
         ["wrong share (pp)", pp(primary.point),
          interval(primary.interval.lower, primary.interval.upper, pp)],
         ["high/assignment", signed(report.point.useful_yield),
          interval(boot.useful_yield.lower, boot.useful_yield.upper, signed)],
-        ["failure rate (pp)", pp(report.point.failure_rate),
-         interval(boot.failure_rate.lower, boot.failure_rate.upper, pp)],
-        ["failure rate, Newcombe (pp)", pp(report.point.failure_rate),
+        ["failure rate (pp)", pp(failure_rate),
+         interval(failure_boot.failure_rate.lower,
+                  failure_boot.failure_rate.upper, pp)],
+        ["failure rate, Newcombe (pp)", pp(failure_rate),
          DASH if ci is None else interval(ci[0], ci[1], pp)],
     ]  # fmt: skip
     lines += [""] + table_lines(contrast) + render_strata(primary)
     lines += render_off_target(rec)
-    f = report.failures
     lines += [
         f"intervals: pair bootstrap, {boot.draws} draws, seed {boot.seed}, "
         "nearest-rank percentiles; the wrong share resamples pairs within "
@@ -968,7 +987,7 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
         f"failures by pair: neither {f.neither}, diff only {f.diff_only}, "
         f"repo only {f.repo_only}, both {f.both}",
     ]
-    for m in (report.diff, report.repo):
+    for m in failed.values():
         for (outcome, reason), n in sorted(m.failure_reasons.items()):
             lines.append(f"  {m.arm}  {outcome}  {reason}: {n}")
     verdict = decision.verdict

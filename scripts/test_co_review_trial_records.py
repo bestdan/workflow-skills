@@ -558,6 +558,51 @@ class ReportTests(Case):
             "  2 non-terminal child(ren) among them count as assignments", out
         )
 
+    def test_a_known_failure_counts_when_its_pair_lost_a_grade(self):
+        # Ten pairs; in the tenth the repo child timed out and the base run
+        # lost its grade, so nine are analysed and none of those failed.
+        for i in range(10):
+            two_reviewer_grading(self.fx, run_id=f"r{i}", gid=f"g{i}")
+        for event in self.fx.events["codex"]:
+            if (event["pair_key"]["run_id"], event.get("child")) == ("r9", "repo"):
+                if event["disposition"] == "ran":
+                    event.update(disposition="timed-out", data={"reason": "deadline"})
+        for row in self.fx.lines["h1"]:
+            if row["grading_id"] == "g9" and row.get("packet") == "base":
+                row.update(status="missing", verdict=None, sources=None)
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 10, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("analysed 9;", out)
+        self.assertIn(
+            "failures and failure rates cover the 10 pairs whose two outcomes "
+            "are known.",
+            out,
+        )
+        self.assertIn(
+            "failures by pair: neither 9, diff only 0, repo only 1, both 0", out
+        )
+        self.assertIn("  repo  timed_out  deadline: 1", out)
+        self.assertRegex(out, r"(?m)^repo\s+9\s.*\s1\s+10\.0%$")
+        # 1/10 repo, 0/10 diff. P(no failure in a draw) = 0.9^10 = 35%, so the
+        # bootstrap's lower bound is 0.
+        self.assertRegex(out, r"failure rate \(pp\)\s+\+10\.0\s+\[?\+?0\.0")
+        low, high = an.failure_difference_interval(an.FailureTable(9, 0, 1, 0))
+        self.assertIn(stats.interval(low, high, stats.pp), out)
+        # Lost data still withholds adoption.
+        self.assertIn("decision: undefined", out)
+
+    def test_a_non_terminal_pair_has_no_known_outcomes(self):
+        two_reviewer_grading(self.fx)
+        self.fx.enroll("h1", "r2", "codex", diff="launched", repo="launched")
+        code, out, _ = self.run_stats(
+            "--reviewer", "codex", targets={"codex": 2, "agy": 1}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("failures and failure rates cover the 1 pairs", out)
+        self.assertIn("failures by pair: neither 1,", out)
+
     def test_estimates_wait_for_the_target(self):
         two_reviewer_grading(self.fx)
         code, out, _ = self.run_stats(
