@@ -494,6 +494,49 @@ class Detach(LaunchCase):
         self.assertEqual(result["repo"]["disposition"], "ran")
 
 
+class JudgedOutput(LaunchCase):
+    def test_either_childs_output_is_judged_by_one_rule(self):
+        # The fake prints JSON, which is no review.
+        builders = {"diff": self.builder("fast"), "repo": self.builder("fast")}
+        for judge, disposition in ((launcher.judge_output, "failed"), (None, "ran")):
+            with self.subTest(disposition=disposition):
+                self.updates = []
+                for f in self.run_dir.iterdir():
+                    f.unlink()
+                self.run_pair(make_pair(), builders, judge=judge)
+                self.assertEqual(
+                    self.terminal_updates(), {"diff": disposition, "repo": disposition}
+                )
+                reason = "no REVIEW_COMPLETE line and no findings"
+                for child in ("diff", "repo"):
+                    done = self.done(child)
+                    self.assertEqual(done["disposition"], disposition)
+                    self.assertEqual(done["exit_code"], 0)
+                    if judge is None:
+                        self.assertNotIn("rejected", done)
+                        continue
+                    self.assertEqual(
+                        done["rejected"], {"class": "error", "reason": reason}
+                    )
+                    self.assertEqual(
+                        self.terminal_data(child)["reason"],
+                        f"output rejected: {reason}",
+                    )
+
+    def test_the_stored_kind_never_quotes_the_child(self):
+        for out, err, kind in (
+            (b"Please log in as me@example.com\n", b"", "auth"),
+            (b"panic: secret path\n", b"", "crashed"),
+            (b"NO INPUT\n", b"", "NO INPUT"),
+            (b"x.py:1 bug\n", b"error: failed to load skill: me\n", "startup failed"),
+            (b"", b"", "empty output"),
+            (None, b"", "no output"),
+        ):
+            with self.subTest(kind=kind):
+                rejected = launcher.judge_output(out, err)
+                self.assertEqual(launcher.rejection_kind(rejected), kind)
+
+
 class Deadline(LaunchCase):
     def test_child_past_its_deadline_is_killed_with_its_group(self):
         pair = make_pair(deadline_s=2)
@@ -1081,7 +1124,7 @@ class LaunchCli(LaunchCase):
             spec.loader.exec_module(mod)
             def build(ctx):
                 return mod.launcher.ChildSpec(
-                    argv=[sys.executable, {str(self.fake)!r}, "fast"],
+                    argv=[sys.executable, "-c", "print('REVIEW_COMPLETE: PASS')"],
                     store_data=ctx.pair["model"],
                 )
             mod.ARM_BUILDERS["codex"] = {{"diff": build, "repo": build}}

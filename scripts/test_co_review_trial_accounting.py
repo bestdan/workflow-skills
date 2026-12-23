@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -53,7 +54,9 @@ class Case(gt.GradeCase):
         super().setUp()
         # The capture store and the exports follow CO_REVIEW_TRIAL_HOME, so
         # the CLI's default store is the fixture's.
-        env = dict(GIT_ENV, CO_REVIEW_TRIAL_HOME=str(self.tmp))
+        env = dict(
+            GIT_ENV, CO_REVIEW_TRIAL_HOME=str(self.tmp), CO_REVIEW_HOST="testhost"
+        )
         patch = mock.patch.dict(os.environ, env)
         patch.start()
         self.addCleanup(patch.stop)
@@ -334,6 +337,89 @@ class Audit(Case):
         code, out = self.cli("audit")
         self.assertEqual(code, 0, out)
         self.assertEqual(out["aborted"], [])
+
+    def never_graded(self, later=2 * DAY):
+        code, out = self.cli("audit", now=time.time() + later)
+        self.assertEqual(out["clean"], code == 0, out)
+        self.left = {
+            e["pair_key"]["reviewer"]: e["children"] for e in out["never_graded"]
+        }
+        return code, list(self.left)
+
+    def test_a_finished_pair_no_grading_names_fails_the_audit(self):
+        # The review stopped before `submit`. One child's result is enough.
+        self.pair("codex")
+        self.pair("agy", diff="failed")
+        self.assertEqual(self.never_graded(), (1, ["codex", "agy"]))
+        # Until a day past the children's deadlines `submit` can still come.
+        self.assertEqual(self.never_graded(later=DAY), (0, []))
+        # Another host's gradings are not here to look at.
+        with mock.patch.dict(os.environ, CO_REVIEW_HOST="another-host"):
+            self.assertEqual(self.never_graded(), (0, []))
+
+    def test_a_grade_that_exited_with_no_manifest_is_listed_at_once(self):
+        pk = self.pair("codex")
+        self.assertEqual(self.never_graded(later=0), (0, []))
+        grade_dir = self.home.joinpath(
+            ".claude", "co-review-trial", "runs", pk["run_id"], "grade"
+        )
+        grade_dir.mkdir(parents=True)
+        (grade_dir / "grade.exit").write_text("2\n")
+        self.assertEqual(self.never_graded(later=0), (1, ["codex"]))
+
+    def test_a_graded_or_resultless_pair_is_not_listed_as_never_graded(self):
+        self.pair("codex", diff="timed-out", repo="abandoned")
+        self.assertEqual(self.never_graded(), (0, []))
+        self.pair("agy")
+        result, _ = self.grade_once()
+        self.assertEqual(self.never_graded(), (0, []))
+        # Its rows still name it when the manifest was never saved.
+        (self.gradings / result["grading_id"] / "manifest.json").unlink()
+        self.assertEqual(self.never_graded()[1], [])
+
+    def skip(self, pk):
+        """The row `submit` writes for a reviewer no grading will name."""
+        reviewer = pk["reviewer"]
+        row = {
+            "trial_version": pk["trial_version"], "grading_id": f"s-{reviewer}",
+            "packet": "swap", "target": reviewer, "dispatch_index": None,
+            "status": "no-input", "reason": "not graded: x",
+            "pair_keys": {reviewer: pk}, "submit_skip": True,
+        }  # fmt: skip
+        grade.append_rows(self.ledger(), [row])
+
+    def test_a_skipped_pair_is_listed_when_either_child_ran(self):
+        for skipped in (True, False):
+            with self.subTest(skipped=skipped):
+                self.setUp()
+                pairs = [
+                    self.pair("codex", diff="failed", repo="ran"),
+                    self.pair("agy", diff="ran", repo="failed"),
+                ]
+                for pk in pairs if skipped else ():
+                    self.skip(pk)
+                self.assertEqual(self.never_graded(), (1, ["codex", "agy"]))
+                self.assertEqual(self.left, {"codex": ["repo"], "agy": ["diff"]})
+                self.assertEqual(self.never_graded(later=DAY), (0, []))
+
+    def test_a_skipped_pair_with_no_child_that_ran_is_not_listed(self):
+        self.skip(self.pair("codex", diff="failed", repo="timed-out"))
+        self.skip(self.pair("agy", diff="abandoned", repo="failed"))
+        self.assertEqual(self.never_graded(), (0, []))
+
+    def test_a_child_that_ran_and_its_grading_left_out_is_listed(self):
+        """The store says both children ran, but the grading was given no output
+        of agy's repo child, and codex's live section was not its own."""
+        self.pair("codex")
+        self.pair("agy")
+        result, _ = self.grade_once(
+            codex=(None, "1. src/a.py:1 b\n"),
+            agy=("- a.py looks fine\n", None),
+            codex_live="1. src/a.py:1 prints b\n",
+        )
+        self.assertIn("grading_id", result)
+        self.assertEqual(self.never_graded(), (1, ["codex", "agy"]))
+        self.assertEqual(self.left, {"codex": ["diff"], "agy": ["repo"]})
 
     MODEL = {"model_id": "m-high", "model_family": "m", "effort": "high"}
 

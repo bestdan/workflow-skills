@@ -17,11 +17,19 @@ review and blinded grading"; the issue is #1761.
    findings rebuilt from that pair's `diff.out`; one swap packet per enrolled
    reviewer replaces just that label's findings with its `repo.out`. Both go
    through arm_section(), so an arm's raw text reaches the grader in one form.
-   A reviewer whose repo child never produced a `.out` (or never reached a
-   `.done`) gets no swap run, only a `no-input` row. A diff child with no
-   `.out` (or no `.done`) keeps that label's live findings in every packet,
-   so the base packet stays the live packet, and every row of the grading
-   names the label in `diff_no_output`.
+   A reviewer whose repo child did not end `ran` (its `.done`), or left no
+   `.out`, gets no swap run, only a `no-input` row.
+   A reviewer whose diff child failed gave the live review nothing, so the
+   live packet has no section for it (`"live": false` in grade.json). Its
+   label is the next one after the live packet's, and only its own swap
+   packet carries it, as the last section, holding its `repo.out`. No packet
+   says that a review is missing: there is no empty section, and the labels
+   run on without a gap. The base packet is left out when no enrolled label is
+   in it, since it would then grade nothing of the trial.
+   A label the live packet does carry, whose diff child did not end `ran` or
+   left no `.out`, keeps its live findings in every packet, so the base packet
+   stays the live packet. Every row of the grading names both kinds of label
+   in `diff_no_output`.
 4. The grading record: T/gradings/<grading_id>/manifest.json, then each
    dispatched packet's bytes under packets/, before any grader starts, so a
    grading that dies mid-dispatch can still be recovered. A failure to write
@@ -206,6 +214,8 @@ class Enrolled:
     label: str
     pair_key: Dict[str, str]
     launch_dir: Path
+    # Whether the live packet has a section under `label`.
+    live: bool = True
 
 
 @dataclass
@@ -261,8 +271,8 @@ def parse_input(
         raise GradeError("grade.json: live must be an object")
     diff = _text(live, "diff", "grade.json live")
     raw_sources = live.get("sources")
-    if not isinstance(raw_sources, list) or not raw_sources:
-        raise GradeError("grade.json: live.sources must be a non-empty list")
+    if not isinstance(raw_sources, list):
+        raise GradeError("grade.json: live.sources must be a list")
     sources: List[Dict[str, str]] = []
     for i, src in enumerate(raw_sources):
         if not isinstance(src, dict):
@@ -287,11 +297,19 @@ def parse_input(
         label = _text(ent, "label", where)
         if reviewer not in proto["reviewers"]:
             raise GradeError(f"{where}: reviewer {reviewer!r} is not enrolled")
-        if label not in labels:
+        # Absent from a grade.json written before a failed diff child's
+        # reviewer was graded: every label was a live one.
+        live_label = ent.get("live", True)
+        if type(live_label) is not bool:
+            raise GradeError(f"{where}: live must be a boolean")
+        if live_label and label not in labels:
             raise GradeError(f"{where}: label {label!r} is not a live label")
+        if not live_label and (label in labels or not _verdicts.LABEL.fullmatch(label)):
+            raise GradeError(f"{where}: label {label!r} is not a new neutral label")
         if any(e.reviewer == reviewer for e in enrolled):
             raise GradeError(f"{where}: duplicate reviewer {reviewer!r}")
-        if any(e.label == label for e in enrolled):
+        # Two labels outside the live packet may be one: no packet has both.
+        if live_label and any(e.label == label for e in enrolled):
             raise GradeError(f"{where}: duplicate label {label!r}")
         pk = ent.get("pair_key")
         fields = ("trial_version", "host", "run_id", "reviewer")
@@ -321,7 +339,7 @@ def parse_input(
             )
         if state.get("pair_key") != pk:
             raise GradeError(f"{where}: launch_dir {launch} is not this entry's pair")
-        enrolled.append(Enrolled(reviewer, label, dict(pk), launch_dir))
+        enrolled.append(Enrolled(reviewer, label, dict(pk), launch_dir, live_label))
     return GradeInput(
         trial_version=proto["trial_version"],
         run_id=run_id,
@@ -375,21 +393,28 @@ def _fence(text: str) -> str:
 
 def has_findings(findings: str) -> bool:
     """Whether the section reports anything a grade must name. It does not when
-    it is blank, when it is only its terminal REVIEW_COMPLETE line, or when
-    that line says PASS and no line above it reads as a finding by
-    coreview_classify.py's own test. render_packet never uses it: the grader
-    still reads a clean section's text."""
+    it is blank, when it is only its terminal REVIEW_COMPLETE line, or when its
+    last REVIEW_COMPLETE line says PASS: the reviewer's own word that it found
+    nothing, whatever files it cites above as checked. Text after that line
+    does not take it back, as coreview_classify.py reads it too, unless a line
+    of it cites a path:line. render_packet never uses this: the grader still
+    reads a clean section's text, and a verdict it credits there counts."""
     lines = [line for line in findings.splitlines() if line.strip()]
     if not lines:
         return False
     classify = _classify()
-    verdict = classify.VERDICT_RE.match(lines[-1])
-    if verdict is None:
+    said = [
+        (i, m.group(1))
+        for i, m in enumerate(map(classify.VERDICT_RE.match, lines))
+        if m
+    ]
+    if not said:
         return True
-    body = lines[:-1]
-    if verdict.group(1) == "PASS":
-        return any(classify._is_finding(line) for line in body)
-    return bool(body)
+    last, verdict = said[-1]
+    after = lines[last + 1 :]
+    if verdict == "PASS":
+        return any(classify._is_finding(line) for line in after)
+    return bool(lines[:last] or after)
 
 
 def render_packet(diff: str, sources: List[Dict[str, str]]) -> str:
@@ -414,9 +439,11 @@ def assemble_packets(
 ) -> List[Packet]:
     """The base packet, then one swap per enrolled reviewer with a repo
     section. `live` is {"diff", "sources": [{"label", "findings"}]};
-    each enrolled section is {"reviewer", "label", "diff": str, "repo":
-    str | None}. Labels and positions never change."""
-    by_label = {e["label"]: e for e in enrolled_sections}
+    each enrolled section is {"reviewer", "label", "live": bool, "diff": str,
+    "repo": str | None}. The live labels and their positions never change. A
+    section that is not `live` is in no packet but its own swap, last; with no
+    live one there is no base packet (module docstring, step 3)."""
+    by_label = {e["label"]: e for e in enrolled_sections if e["live"]}
     base_sources = [
         {
             "label": s["label"],
@@ -430,23 +457,26 @@ def assemble_packets(
     base_ctx: Dict[str, Optional[str]] = {
         lab: ("diff" if lab in by_label else None) for lab in labels
     }
-    packets = [
-        Packet(
-            "base",
-            None,
-            render_packet(live["diff"], base_sources),
-            labels,
-            base_ctx,
-            [s["label"] for s in base_sources if has_findings(s["findings"])],
+    packets = []
+    if by_label:
+        packets.append(
+            Packet(
+                "base",
+                None,
+                render_packet(live["diff"], base_sources),
+                labels,
+                base_ctx,
+                [s["label"] for s in base_sources if has_findings(s["findings"])],
+            )
         )
-    ]
     for ent in enrolled_sections:
         if ent.get("repo") is None:
             continue
-        swapped = [
-            dict(s, findings=ent["repo"]) if s["label"] == ent["label"] else s
-            for s in base_sources
-        ]
+        repo = {"label": ent["label"], "findings": ent["repo"]}
+        if ent["live"]:
+            swapped = [repo if s["label"] == ent["label"] else s for s in base_sources]
+        else:
+            swapped = [*base_sources, repo]
         ctx = dict(base_ctx)
         ctx[ent["label"]] = "repo"
         packets.append(
@@ -454,7 +484,7 @@ def assemble_packets(
                 "swap",
                 ent["reviewer"],
                 render_packet(live["diff"], swapped),
-                list(labels),
+                [s["label"] for s in swapped],
                 ctx,
                 [s["label"] for s in swapped if has_findings(s["findings"])],
             )
@@ -771,7 +801,8 @@ MatcherRecord = Callable[[str, Dict[str, Any], Optional[str], Optional[str]], No
 
 def read_live_findings(run_dir: Path) -> List[Dict[str, Any]]:
     """The live report the skill wrote: a JSON array of {"file", "line",
-    "issue", "severity"}. Raises AppendixSkip when absent or malformed."""
+    "issue", "severity"}, `file` null for a finding about no one file. Raises
+    AppendixSkip when absent or malformed."""
     path = run_dir / LIVE_FINDINGS
     try:
         text = path.read_text(encoding="utf-8")
@@ -789,7 +820,8 @@ def read_live_findings(run_dir: Path) -> List[Dict[str, Any]]:
         line = item.get("line") if isinstance(item, dict) else None
         if (
             not isinstance(item, dict)
-            or not isinstance(item.get("file"), str)
+            or "file" not in item
+            or not (item["file"] is None or isinstance(item["file"], str))
             or isinstance(line, bool)
             or not (line is None or isinstance(line, int))
             or not isinstance(item.get("issue"), str)
@@ -1571,14 +1603,16 @@ class Grading:
             repo_done = (e.launch_dir / "repo.done").is_file()
             diff = read_arm(e.launch_dir, "diff")
             if diff is None:
-                # The live findings stand in, so the base packet stays the
-                # live packet; every row names the label in diff_no_output.
+                # Every row names the label in diff_no_output. Under a live
+                # label the live findings stand in, so the base packet stays
+                # the live packet.
                 diff_no_output.append(e.label)
-                diff = live_by_label[e.label]
+                diff = live_by_label[e.label] if e.live else ""
             sections.append(
                 {
                     "reviewer": e.reviewer,
                     "label": e.label,
+                    "live": e.live,
                     "diff": diff,
                     "repo": read_arm(e.launch_dir, "repo"),
                     "repo_done": repo_done,
@@ -1586,13 +1620,14 @@ class Grading:
             )
         self.diff_no_output = [
             s["label"] for s in self.inp.sources if s["label"] in diff_no_output
-        ]
+        ] + sorted(set(diff_no_output) - set(live_by_label))
+        in_live = [s for s in sections if s["live"]]
         self.base_matches_live = all(
             comparable(s["diff"]) == comparable(live_by_label[s["label"]])
-            for s in sections
+            for s in in_live
         )
         differs = {
-            s["label"] for s in sections if s["diff"] != live_by_label[s["label"]]
+            s["label"] for s in in_live if s["diff"] != live_by_label[s["label"]]
         }
         self.live_text_differs = [
             s["label"] for s in self.inp.sources if s["label"] in differs
@@ -1725,6 +1760,9 @@ class Grading:
             deadline_hit = why == "grading deadline"
             for r in dispatched:
                 r.status, r.reason = "missing", _clip(why)
+        elif not dispatched:
+            # No enrolled child left anything to grade: no export, no grader.
+            deadline_hit = False
         else:
             export_id: Optional[str] = None
             workdir = Path(tempfile.mkdtemp(prefix="co-review-grade-"))

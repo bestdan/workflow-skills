@@ -80,7 +80,7 @@
     "any_other_change": "a core change: a new version and a new cohort"
   },
   "operations": {
-    "initial_ops_sha256": "91bd0cbb811ed30c7921d5353451d5d2dbaa1e4111184d6f3a29e82001ff5053"
+    "initial_ops_sha256": "c86d3f56f7e5e9f8a3ec96910edf406a54cac94782eb64bf8d24d558d3e2020a"
   },
   "models": {
     "matcher_prompt_sha256": "0706bcc40bb36edde1cd4769ec499a4c0980b48f78cbcee4bd8b0d4346e86e93"
@@ -363,21 +363,21 @@
     "agents/co-review-reconciler.md": "ece4c79fcf779f73f66c8b00f362096f9611f7aff382549225ade4c0f8e2d9b7",
     "scripts/co-review-record.py": "94066d2b118774ab1cc73068983e6d8b9529594fdd2936187c46068e9851b5e1",
     "scripts/co-review-snapshot-reader.py": "75c0fe082e1373dae3d0b75c25afb2a62692780daf299f89396928fddd3ad37e",
-    "scripts/co-review-snapshot.py": "305f1d78cbf41adef74443e74619e4ee36f3365d22382dccc6b61975de13ef57",
-    "scripts/co-review-stats.py": "6a28fc06fabe2e552c4513b31b275206aa895548c027c25588be11c60e516526",
-    "scripts/co-review-trial.py": "f7ddf2c98ef46cd447544180859a5fa461a447aff09eed5b91289a73dbaa31f3",
-    "scripts/co-review-trial/accounting.py": "5bbc5b8b39038d22a25410033ef11bb486f29d512353aa44448831ca6acceff7",
+    "scripts/co-review-snapshot.py": "b267854fe9e7bd5d9a3c5150b60af627cc4659bcfe3e77d158d070601dba7e9c",
+    "scripts/co-review-stats.py": "c1949845dd3bd619ab624c8ba9b25b2fa14adb6983e695418017e2144ce1fe81",
+    "scripts/co-review-trial.py": "1877b286ced3e9e0cec8ff7e407de35a090063741c751b1226d447ca4335ac1d",
+    "scripts/co-review-trial/accounting.py": "5d4c40389819a5f522a182e84276c74c777d20a7d7ff03808befeb0fc871511a",
     "scripts/co-review-trial/analysis.py": "84b901d0604bcf62474d86f88b5bfa57b2565b3c3e4ccf596d08afbfae85beb7",
     "scripts/co-review-trial/arms.py": "c7b65930a8aa324f2ff0ff5926a3b4d00c45a5a949ff6a8e7909971b1062e2ec",
     "scripts/co-review-trial/costs.py": "03fa7d1644ab00adbb1164efe13152f945987560eebf8bf1a2f83af1c5536f4e",
-    "scripts/co-review-trial/descriptive.py": "8c315a13bc411462c1cc5d60109208e76c8f71c08829c148a11c56275768e4fd",
-    "scripts/co-review-trial/grade.py": "e3947c75866f4baf0802a982d032387ba27dbac26901709364239197b674b25e",
-    "scripts/co-review-trial/launcher.py": "f83f1f0259e99349e1d96f453d3982ea111dd43b5b10a947969a238892bd55cf",
+    "scripts/co-review-trial/descriptive.py": "5cc52c7ce0bb46dbe8761f345e733f18dc419ebfecb1cbb6d46f629d20626ae3",
+    "scripts/co-review-trial/grade.py": "e464c73321406cb74c0e8941fd974dfcc9795aadc747a600e5c65d44d291cbdc",
+    "scripts/co-review-trial/launcher.py": "f2c2320534e3dfb8b7748152dc545fd890648999af78cdb1acb035d35e745d79",
     "scripts/co-review-trial/matcher-prompt.md": "0706bcc40bb36edde1cd4769ec499a4c0980b48f78cbcee4bd8b0d4346e86e93",
-    "scripts/co-review-trial/records.py": "81ac7ea4445c85a84a2b071dd21a1a8e1fcd7ca9f7c7eed825a01bec32c318b3",
+    "scripts/co-review-trial/records.py": "3b801cdc3b2214f07795e3045c8d6c9e16fae99db00afb438f7859657ccd43e3",
     "scripts/co-review-trial/sensitivity.py": "16af65b1f3b686d46d18752a62ab60cccfc058cdf5d11ec2b829358b16ca316a",
     "scripts/co-review-trial/store.py": "b6265f0bce16ddffa78fa005bb84037b493d2cbe75be3a136f0aa46cb74899e1",
-    "scripts/co-review-trial/waits.py": "188ea1b995fdd13a5825d1fd2079caa624e98c59131e5c828dda8a421198129f",
+    "scripts/co-review-trial/waits.py": "14b25327e2ef15e9f0c1e16403d04579f0c8594ca44d9f07559be55601d8b634",
     "scripts/co_review_verdicts.py": "ec8cfda662464f283a48eb9971f81a4e327ba662a6d1e5733459c4715ac88cc5",
     "scripts/coreview_classify.py": "3fcfb4b6fe21d4c46a6f87850fb8e473de6de18ff07ce65772f1201b7dafa67b",
     "scripts/coreview-conventions.sh": "5e295bf4da6e2b596d601c1b56013decf1867c50223caf514a7b70e5f2fbe5f5",

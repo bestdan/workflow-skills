@@ -209,7 +209,12 @@ class RegistryTests(RegistryCase):
             mock.patch.object(trial, "DEFAULT_PROTOCOL", SHIPPED),
             mock.patch.object(trial, "PROTOCOL_DIR", PROTOCOLS),
         ):
-            shipped = trial.registry()
+            shipped = dict(trial.registry())
+        # Retired, but their records are still read under these files.
+        for version in SHIPPED_AFTER:
+            shipped[f"{version}-rehearsal"] = (
+                PROTOCOLS / f"{version}-rehearsal.core.json"
+            )
         commitments = []
         for version, path in shipped.items():
             files = trial.protocol_files(path)
@@ -439,7 +444,9 @@ class ShippedTests(unittest.TestCase):
                 with self.subTest(path.name):
                     proto = trial.load_protocol(path)
                     self.assertEqual(proto["superseded_by"], version)
-                    # Kept for the store's rows: its key and its remote.
+                    # Kept for the store's rows: its key and its remote. A
+                    # rehearsal's pins name the files it ran on, so they no
+                    # longer hold.
                     self.assertRegex(
                         proto["launch_slots"]["key_commitment"], trial.SHA256_RE
                     )

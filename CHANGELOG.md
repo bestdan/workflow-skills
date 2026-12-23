@@ -4,6 +4,18 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.326.4] - 2026-12-23
+
+### Fixes
+
+- keep a trial pair when one reviewer fails [#2177] (#2181) (e754a186)
+
+## [2.326.3] - 2026-12-23
+
+### Fixes
+
+- close four gaps in the trial's audit, report and captures [#2178] (#2180) (d984164e)
+
 ## [2.326.2] - 2026-12-23
 
 ### Fixes

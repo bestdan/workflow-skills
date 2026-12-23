@@ -40,7 +40,8 @@ STORE. `--store <dir>`, else `$CO_REVIEW_TRIAL_HOME/captures`, else
 files 0600, built under `<store>/.tmp-*` and renamed into place only after the
 stability check passes, so a failed capture leaves no capture directory:
 
-  <capture_id>/capture.json   manifest: mode, repo, head, base, merge_base,
+  <capture_id>/capture.json   manifest: mode, repo (toplevel, git_dir and
+                              common_dir), head, base, merge_base,
                               digest, created_at, expires_at (created + 14
                               days, for the purge), entries, skipped,
                               untracked, raw_diff_sha256; local mode adds
@@ -132,7 +133,8 @@ trusts whole through `--add-dir` (refused, exit 2). Layout:
 
 The tree holds every regular file of the capture's final tree: PR mode from
 `files/`, local mode from `files/` for changed and untracked paths and from
-the repository's object store (`git cat-file`) for unchanged HEAD blobs.
+the repository's object store (`git cat-file`) for unchanged HEAD blobs,
+reached through the common git directory once the checkout is gone.
 Every byte is checked against the manifest's sha256. Symlinks, gitlinks and
 deletions are never exported. The executable bit is not kept.
 
@@ -291,6 +293,15 @@ class Repo:
             self.cwd = self.toplevel
         objects = self.run("rev-parse", "--git-path", "objects").strip().decode()
         self.objects = os.path.abspath(os.path.join(self.cwd, objects))
+        common = self.run("rev-parse", "--git-common-dir").strip().decode()
+        self.common_dir = os.path.abspath(os.path.join(self.cwd, common))
+
+    def record(self) -> dict:
+        """A manifest's `repo`. A linked worktree's git_dir goes when the
+        worktree is removed; the common dir, which has the objects, stays."""
+        return dict(
+            git_dir=self.git_dir, toplevel=self.toplevel, common_dir=self.common_dir
+        )
 
     def run(
         self, *args: str, stdin: bytes | None = None, env: dict | None = None
@@ -670,7 +681,7 @@ def capture_pr(args: argparse.Namespace, store: Path) -> int:
         manifest = dict(
             version=1,
             mode="pr",
-            repo=dict(git_dir=repo.git_dir, toplevel=repo.toplevel),
+            repo=repo.record(),
             head=head,
             digest=digest,
             raw_diff_sha256=raw_sha,
@@ -947,7 +958,7 @@ def capture_local(args: argparse.Namespace, store: Path) -> int:
         manifest = dict(
             version=1,
             mode="local",
-            repo=dict(git_dir=repo.git_dir, toplevel=repo.toplevel),
+            repo=repo.record(),
             head=head,
             base=base,
             merge_base=merge_base,
@@ -996,13 +1007,20 @@ def stored(cap: Path, rel: str, want: str) -> bytes:
     return data
 
 
+def captured_repo(m: dict) -> str:
+    """Where to read the captured repository: its checkout, else its git dir,
+    else the common git dir, which outlives a removed linked worktree. A
+    capture written before `common_dir` was recorded has only the first two."""
+    repo = m["repo"]
+    for key in ("toplevel", "git_dir", "common_dir"):
+        if repo.get(key) and os.path.isdir(repo[key]):
+            return repo[key]
+    return repo["git_dir"]
+
+
 def local_diff_text(cap: Path, m: dict, repo_arg: str | None) -> str:
     """The merge-base review diff, rebuilt from the capture (see LOCAL MODE)."""
-    where = repo_arg or (
-        m["repo"]["toplevel"]
-        if m["repo"].get("toplevel") and os.path.isdir(m["repo"]["toplevel"])
-        else m["repo"]["git_dir"]
-    )
+    where = repo_arg or captured_repo(m)
     with tempfile.TemporaryDirectory(prefix="co-review-snapshot-") as tmp:
         repo = Repo(where)
         objdir = os.path.join(tmp, "objects")
@@ -1295,11 +1313,6 @@ def build_tree(
         else:
             write_private(tmp, path, stored(cap, "files/" + path, r["sha256"]))
     if head:
-        where = repo_arg or (
-            m["repo"]["toplevel"]
-            if m["repo"].get("toplevel") and os.path.isdir(m["repo"]["toplevel"])
-            else m["repo"]["git_dir"]
-        )
 
         def put(oid: str, data: bytes) -> None:
             for r in head[oid]:
@@ -1307,7 +1320,7 @@ def build_tree(
                     raise CaptureError(f"HEAD blob for {r['path']} does not match")
                 write_private(tmp, r["path"], data)
 
-        Repo(where).cat_blobs(head, put)
+        Repo(repo_arg or captured_repo(m)).cat_blobs(head, put)
     for s in m["skipped"]:
         if _policy_omits(s["path"].split("/")):
             omitted.append(s["path"])

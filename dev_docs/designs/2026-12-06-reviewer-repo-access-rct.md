@@ -278,6 +278,13 @@ user's path, all with identical setup:
   reviewer's diff-only findings replaced by its repo-access sibling's. It
   supplies that reviewer's repo-access grades.
 
+A reviewer whose diff-only instance failed has no section in the live packet,
+so none in the base packet either. Its swap packet adds its repo-access
+findings as the last section, under the next neutral label. No packet marks a
+review as missing, so a grader cannot tell that one failed. When every enrolled
+diff-only instance failed, there is no base packet and the swaps are still
+graded ([issue #2177](https://github.com/bestdan/workflow-skills/issues/2177)).
+
 A review with codex and agy both enrolled therefore takes one live
 reconciliation and three grading reconciliations. Every grading run uses the
 same model, rubric, neutral source labels and source positions, and judges
@@ -311,6 +318,15 @@ live one. Count a deduplicated finding once for a child if its source label
 appears in that child’s grading packet. A known failure with
 no output contributes zero findings and one operational failure. Preserve
 the other child’s observed result.
+
+Whether a child failed is judged once, by one rule for both arms, when it
+finishes: a child that exits 0 with no usable review (a sign-in message, a
+crash trace, unfinished prose, nothing) failed. Grading never makes a child a
+failure. One that ran and was not graded is missing data, with the reason.
+Pairs recorded before this rule
+([PR #2181](https://github.com/bestdan/workflow-skills/pull/2181)) keep their
+stored `ran`, so a child of theirs with no usable output counts as missing data,
+not as a failure.
 
 - **Primary** — the reviewer’s `wrong` grades divided by all its grades in the
   arm. A run producing no findings adds zero to both counts. Report the

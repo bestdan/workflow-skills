@@ -363,11 +363,14 @@ def audit(
     for gid, m in sorted(manifests.items()):
         if m.get("trial_version") != proto["trial_version"]:
             continue
-        reviewers = [e["reviewer"] for e in m["enrolled"]]
         label_owner = {e["label"]: e["reviewer"] for e in m["enrolled"]}
         for r in m["runs"]:
             key = run_key(gid, r)
             seen.add(key)
+            # The base packet has no label for a failed diff child (grade.py).
+            reviewers = [
+                e["reviewer"] for e in m["enrolled"] if e["label"] in r["labels"]
+            ]
             status, reason = run_status(gid, r, folded)
             line = {
                 "grading_id": gid,
@@ -391,8 +394,8 @@ def audit(
                 for label in r["labels_with_findings"]:
                     if any(label in srcs for srcs in named):
                         continue
-                    owner = label_owner.get(label)
                     arm = r["contexts"].get(label)
+                    owner = r["target"] if arm == "repo" else label_owner.get(label)
                     entry = {k: v for k, v in line.items() if k != "status"}
                     ungraded.append(dict(entry, label=label, reviewer=owner, arm=arm))
                     if owner is None or arm is None:
@@ -650,6 +653,75 @@ def model_checks(
                     {"pair_key": pair.get("pair_key"), "reasons": reasons}
                 )
     return {"model_mismatch": mismatched, "model_unrecorded": unrecorded}
+
+
+def never_graded(
+    trial_version: str,
+    pairs_by_reviewer: Dict[str, List[Dict[str, Any]]],
+    folded: Folded,
+    manifests: Dict[str, Dict[str, Any]],
+    host: str,
+    runs: Path,
+    now: float,
+    terminal: Any,
+) -> Dict[str, Any]:
+    """This host's pairs whose children have ended, with each child that has a
+    result (`ran`) no grading took up. Only this host's: the gradings and run
+    dirs of another are not here.
+
+    Both arms are read alike, each on its own: a failed sibling excuses
+    neither. A manifest takes up a child when one of its packets carries that
+    child's output. A grading that could not save a manifest takes up both
+    children of each pair its rows name. A no-input row takes up nothing: it
+    says that no grader was sent anything, by `submit` or by `grade`.
+
+    `submit` can come at any time after the children end, so a pair is listed
+    only once its run's `grade` has exited, or a day past its deadlines."""
+
+    def ident(pair_key: Any) -> str:
+        pk = pair_key if isinstance(pair_key, dict) else {}
+        return canonical([pk.get(k) for k in ("run_id", "reviewer")])
+
+    taken: Set[Tuple[str, str]] = set()
+    for m in manifests.values():
+        if m.get("trial_version") != trial_version:
+            continue
+        # The live findings stood in for these, as records.py reads them.
+        stood_in = m.get("diff_no_output") or []
+        for e in m["enrolled"]:
+            label, pair_id = e["label"], ident(e.get("pair_key"))
+            for r in m["runs"]:
+                arm = r["contexts"].get(label)
+                if arm == "repo" and r["target"] == e["reviewer"]:
+                    taken.add((pair_id, "repo"))
+                elif arm == "diff" and label not in stood_in:
+                    taken.add((pair_id, "diff"))
+    for (gid, *_), st in folded.states.items():
+        if st.status != "no-input" and gid not in manifests:
+            taken.update((ident(pk), a) for pk in st.pair_keys.values() for a in ARMS)
+    listed: List[Dict[str, Any]] = []
+    for pairs in pairs_by_reviewer.values():
+        for pair in pairs:
+            pk = pair.get("pair_key") or {}
+            children = pair.get("children") or {}
+            states = [children.get(arm) or {} for arm in ARMS]
+            ended = [state.get("disposition") for state in states]
+            left = [
+                arm
+                for arm, disposition in zip(ARMS, ended)
+                if disposition == "ran" and (ident(pk), arm) not in taken
+            ]
+            if (
+                pk.get("host") != host
+                or not all(d in terminal for d in ended)
+                or not left
+            ):
+                continue
+            due = max(_parse_iso(state.get("deadline")) or 0.0 for state in states)
+            exited = runs / str(pk.get("run_id")) / "grade" / "grade.exit"
+            if now >= due + DAY_S or exited.exists():
+                listed.append({"pair_key": pk, "children": left})
+    return {"never_graded": listed}
 
 
 def reconciler_flags(runs: Path) -> Dict[str, Any]:
