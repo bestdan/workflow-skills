@@ -297,6 +297,9 @@ reconciler got, in label order, as `[{"label", "findings", "reviewer"?}]`:
 it, and `reviewer` names the enrolled reviewer whose `output` that source
 is; leave it out of every other source. Pass the full diff the reconciler
 got as `--diff`: without it, `submit` reads the stubbed `<REVIEWER-DIFF>`.
+`--findings` is the findings file the recorder wrote,
+`<record-dir>/<run_id>.findings.json`; `<record-dir>` is
+`$HOME/.claude/co-review-input/record` unless `--dir` moved it.
 Pass the model the run's `reconciler` decision recorded
 ([recording](recording.md#the-coordinator-and-the-reconciler)) as
 `--reconciler-model`, or `--reconciler-unknown` when it recorded none. When
@@ -307,7 +310,7 @@ one, is `substituted`: under v2 and astra-v1, that is every model but the
 exact one each names. The pair is still graded; `audit` lists both.
 
 ```bash
-<TRIAL> submit --run-id <run_id> --sources <sources.json> --findings <the recorded findings.json> --diff "<the diff file the reconciler got>" --reconciler-model <model>
+<TRIAL> submit --run-id <run_id> --sources <sources.json> --findings "<record-dir>/<run_id>.findings.json" --diff "<the diff file the reconciler got>" --reconciler-model <model>
 ```
 
 The detached grade asks a grader whose answer fails validation to correct it

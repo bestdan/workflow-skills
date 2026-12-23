@@ -353,7 +353,7 @@ caller.
   was graded deviated from the plan, and the grading is sound.
   `unreadable_runs` names run dirs whose submit.json or
   start.json could not be read. `grader_mismatch` lists each run with a row
-  whose `grader_models` is anything but its grading's `grader_model` alone,
+  whose `grader_models` names models and not its grading's `grader_model`,
   a row a later recovery superseded included: `planned` is that model, from
   the grading's manifest, so a logged change of models.grader flags no
   grading started before it. A grading whose manifest has no `grader_model`
@@ -530,7 +530,8 @@ calling again resumes the wait.
   start.json keeps it as `planned_reconciler` for `submit`, and it is not
   checked against the cohort again.
   Prints {"run_id", "trial_dir", "capture": {"capture_id", "digest"}|null,
-  "reviewer_diff": {"written", "path", "exit"?, "report"?: diff's line},
+  "reviewer_diff": {"written", "path", "exit"?, "report"?: diff's line
+  without `out`, the temporary file it was written to},
   "reviewers": [{"reviewer", "status": "enrolled"|"fallback", "stage"?:
   "capture"|"diff"|"resolve"|"reserve"|"input"|"launch", "reason"?, "reserved",
   "outcome"?: reserve's outcome, "abandoned"?, "pair_key"?, "run_dir"?}]};
@@ -559,9 +560,9 @@ calling again resumes the wait.
   the child ran and classify said ran; `record` is the run record's
   disposition. `ready_at` is when the child finished (its `diff.done`'s
   `ended_at`), or the closing stamp when that is earlier or there is no such
-  time, as on a timed-out wait. `duration_s` is opening to closing stamp, so
-  it includes any time the caller took to look. Exit 0 when output is set, else 1. A repeat call returns the
-  saved result and never stamps again; one whose result failed to save
+  time, as on a timed-out wait. `duration_s` is the opening stamp to
+  `ready_at`, however late the caller looked. Exit 0 when output is set, else
+  1. A repeat call returns the saved result and never stamps again; one whose result failed to save
   reuses the closing stamp it wrote.
 - `submit` reads --sources, the reconciler's sources in label order as
   [{"label", "findings", "reviewer"?}] (`reviewer` tags an enrolled

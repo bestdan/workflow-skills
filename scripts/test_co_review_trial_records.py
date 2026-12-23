@@ -1552,17 +1552,29 @@ class DescriptiveReportTests(Case):
         )
         self.assertNotIn("grader noise (harness difference plus noise)", out)
 
+    def plan_grader(self, model: str) -> None:
+        for line in self.fx.lines["h1"]:
+            if line["type"] == "manifest":
+                line["grader_model"] = model
+
     def test_grader_noise_label_follows_the_models_each_row_records(self):
         """A v2 cohort, whose protocol names one model for both: the rows'
-        own fields decide, never the protocol."""
+        own fields and the manifest's planned grader decide."""
         self.descriptive_fixture()
+        self.plan_grader("model-a")
         base = [r for r in self.fx.local if r["packet"] == "base"]
         harness = "grader noise (harness difference plus noise)"
         model = "grader noise (model difference plus harness difference plus noise)"
         for live, graders, want in (
             ("model-a", ["model-a"], harness),
             ("model-a", ["model-b"], model),
-            ("model-a", ["model-a", "model-b"], model),
+            # An extra model beside the planned grader changes nothing, and is
+            # never the one compared.
+            ("model-a", ["a-helper", "model-a"], harness),
+            ("model-b", ["model-a"], model),
+            ("model-b", ["model-a", "model-b"], model),
+            # The live reconciler ran, but not the planned grader.
+            ("model-b", ["model-b"], model),
             ("model-a", None, model),
             (None, ["model-a"], model),
         ):
@@ -1575,8 +1587,20 @@ class DescriptiveReportTests(Case):
                 self.assertEqual(code, 0, out)
                 self.assertIn(want, out)
 
+    def test_a_manifest_without_a_grader_takes_the_protocols(self):
+        self.descriptive_fixture()
+        pinned = json.loads((TRIAL / "repo-access-v2.json").read_text())["models"][
+            "grader"
+        ]
+        for r in self.fx.local:
+            r.update(reconciler_model=pinned, grader_models=["a-helper", pinned])
+        code, out, _ = self.run_stats("--reviewer", "codex", targets={"codex": 2})
+        self.assertEqual(code, 0, out)
+        self.assertIn("grader noise (harness difference plus noise)", out)
+
     def test_one_differing_row_is_enough_for_model_difference(self):
         self.descriptive_fixture()
+        self.plan_grader("model-a")
         for r in self.fx.local:
             r.update(reconciler_model="model-a", grader_models=["model-a"])
         last = [r for r in self.fx.local if r["packet"] == "base"][-1]
@@ -1984,9 +2008,11 @@ class CohortTests(Case):
         # A row from before `reconciler_model` takes the protocol's models,
         # whatever grader it records.
         old = [mock.Mock(base=[{"grader_models": ["another-model"]}])]
-        self.assertEqual(stats.noise_sources(v2, old), "harness difference plus noise")
         self.assertEqual(
-            stats.noise_sources(astra, old),
+            stats.noise_sources(v2, old, {}), "harness difference plus noise"
+        )
+        self.assertEqual(
+            stats.noise_sources(astra, old, {}),
             "model difference plus harness difference plus noise",
         )
 
