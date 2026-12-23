@@ -161,7 +161,10 @@ caller.
   without the field predates it. It stays on this host: the sync drops it.
   The model asked for is the grading's, in its manifest's `grader_model`. A
   model the CLI refuses leaves its run `invalid`, with what the CLI said in
-  `reason`; no run is ever sent to another model instead.
+  `reason`. The grader, its correction and the matcher all run with the CLI's
+  switches to another model turned off, a `fallbackModel` chain in the user's
+  settings included, but not one in an organization's managed settings, which
+  outrank the command's.
   `reconciler_model` is the model that produced the live verdicts,
   grade.json's `reconciler.actual`, the same on every row of a grading and
   null when unknown. A row without the field predates it, is a recovery of a
@@ -353,7 +356,7 @@ caller.
   was graded deviated from the plan, and the grading is sound.
   `unreadable_runs` names run dirs whose submit.json or
   start.json could not be read. `grader_mismatch` lists each run with a row
-  whose `grader_models` names models and not its grading's `grader_model`,
+  whose `grader_models` names a model but not its grading's `grader_model`,
   a row a later recovery superseded included: `planned` is that model, from
   the grading's manifest, so a logged change of models.grader flags no
   grading started before it. A grading whose manifest has no `grader_model`

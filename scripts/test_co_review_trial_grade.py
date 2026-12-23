@@ -117,6 +117,10 @@ FAKE = textwrap.dedent(
             time.sleep(60)
         if again and mode == "bad-crash":
             sys.exit(3)
+        if again and mode == "bad-refused":
+            print(json.dumps({"type": "result", "is_error": True,
+                              "result": "safeguards flagged this message"}))
+            sys.exit(1)
         if not again or mode == "bad-twice":
             verdicts[int(again)]["rationale"] = "no citation here"
         envelope["result"] = json.dumps(verdicts)
@@ -991,6 +995,7 @@ class Grading(GradeCase):
         for mode, reason, models in (
             ("bad-twice", self.NO_CITATION.format(1), ["model-a", "model-b"]),
             ("bad-crash", "exit 3", None),
+            ("bad-refused", "exit 1: safeguards flagged this message", None),
         ):
             with self.subTest(mode):
                 for path in (self.log, self.ledger()):
@@ -1015,6 +1020,47 @@ class Grading(GradeCase):
                 self.assertEqual(
                     bad["grader_input_tokens"], 40 if mode == "bad-twice" else None
                 )
+
+    def test_every_grader_call_runs_with_model_switching_off(self):
+        """The real command, its correction included, through a `claude` on
+        PATH that logs how it was called and hands over to the fake."""
+        calls, bin_dir = self.tmp / "calls", self.tmp / "bin"
+        bin_dir.mkdir()
+        fake = [sys.executable, str(self.fake), "bad-once"]
+        fake += [str(self.log), str(self.pids)]
+        cli = bin_dir / "claude"
+        cli.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "names = 'CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK', 'INHERITED'\n"
+            f"with open({str(calls)!r}, 'a') as fh:\n"
+            "    env = [os.environ.get(n) for n in names]\n"
+            "    fh.write(json.dumps([sys.argv, env]) + '\\n')\n"
+            f"os.execv({sys.executable!r}, {fake!r})\n"
+        )
+        cli.chmod(0o700)
+        self.write_input(codex=("1. src/a.py:1 prints b\n", "GARBAGE\n"))
+        path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        with mock.patch.dict(os.environ, {"PATH": path, "INHERITED": "yes"}):
+            result, code = grade.run_grading(
+                trial.load_grade_input(self.grade_dir, self.proto),
+                self.proto,
+                self.exporter(),
+                ROOT,
+                poll_s=0.02,
+                kill_grace=0.5,
+            )
+        self.assertEqual(code, 0, result)
+        packets = [s["packet"] for s in self.seen()]
+        self.assertEqual(sum("answer was rejected" in p for p in packets), 1)
+        logged = [json.loads(x) for x in calls.read_text().splitlines()]
+        self.assertEqual(len(logged), 4)  # three graders, one correction
+        for argv, env in logged:
+            self.assertEqual(
+                json.loads(argv[argv.index("--settings") + 1]),
+                {"switchModelsOnFlag": False, "fallbackModel": []},
+            )
+            self.assertEqual(env, ["1", "yes"])
 
     def test_a_correction_the_deadline_stops_is_invalid_not_missing(self):
         self.write_input(codex=("1. src/a.py:1 prints b\n", "GARBAGE\n"))
@@ -1273,6 +1319,8 @@ class Grader(unittest.TestCase):
                 "-p",
                 "--model",
                 "m-1",
+                "--settings",
+                '{"switchModelsOnFlag":false,"fallbackModel":[]}',
                 "--restricted",
                 "--strict-mcp-config",
                 "--tools",
@@ -1288,7 +1336,9 @@ class Grader(unittest.TestCase):
         )
         self.assertNotIn("--bare", spec.argv)
         self.assertEqual(spec.cwd, Path("/x/export"))
-        self.assertIsNone(spec.env)
+        self.assertEqual(
+            spec.env, {**os.environ, "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1"}
+        )
 
     def test_instructions_come_from_the_reconciler_body(self):
         text = grade.grader_instructions(ROOT)
@@ -2261,6 +2311,8 @@ class DefaultMatcher(unittest.TestCase):
                 "-p",
                 "--model",
                 "m-1",
+                "--settings",
+                '{"switchModelsOnFlag":false,"fallbackModel":[]}',
                 "--strict-mcp-config",
                 "--tools",
                 "",
@@ -2274,6 +2326,10 @@ class DefaultMatcher(unittest.TestCase):
             ],
         )
         self.assertEqual(json.loads(self.inputs[0]), {"a": [], "b": []})
+        self.assertEqual(
+            kw["env"],
+            {**os.environ, "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1"},
+        )
         self.assertTrue(kw["start_new_session"])
         self.assertEqual(self.now[0], 100.75)  # polled to exit, within 5s
         self.assertEqual(len(self.kills), 1)  # the group is swept anyway

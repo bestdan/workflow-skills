@@ -477,11 +477,25 @@ def grader_instructions(plugin_root: Path) -> str:
     return "\n\n".join(out) + "\n"
 
 
+# Claude Code can hand a call to another model on its own: when a safety
+# classifier flags it, down a `fallbackModel` chain when the model is
+# unavailable, or when the account cannot use the model. These settings turn
+# the first two off (an empty chain replaces one from the user's settings) and
+# no_switch_env() the third, so a refused call fails instead. Managed settings
+# outrank both keys.
+NO_SWITCH_SETTINGS = '{"switchModelsOnFlag":false,"fallbackModel":[]}'
+
+
+def no_switch_env() -> Dict[str, str]:
+    """This process's environment plus the third switch, off."""
+    return {**os.environ, "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1"}
+
+
 def default_grader_command(model: str, instructions: str, export_path: Path) -> Any:
-    """Headless Claude, read-only and confined to the grader export.
-    `--restricted` drops Bash and confines the file tools to the working
-    directory; the packet arrives on stdin, and the answer is held to
-    GRADER_SCHEMA."""
+    """Headless Claude, read-only and confined to the grader export, on
+    `model` or not at all (NO_SWITCH_SETTINGS). `--restricted` drops Bash and
+    confines the file tools to the working directory; the packet arrives on
+    stdin, and the answer is held to GRADER_SCHEMA."""
     from_launcher = _launcher()
     return from_launcher.ChildSpec(
         argv=[
@@ -489,6 +503,8 @@ def default_grader_command(model: str, instructions: str, export_path: Path) -> 
             "-p",
             "--model",
             model,
+            "--settings",
+            NO_SWITCH_SETTINGS,
             "--restricted",
             "--strict-mcp-config",
             "--tools",
@@ -502,6 +518,7 @@ def default_grader_command(model: str, instructions: str, export_path: Path) -> 
             instructions,
         ],
         cwd=export_path,
+        env=no_switch_env(),
     )
 
 
@@ -895,12 +912,15 @@ def match(
 
 def matcher_argv(model: str, prompt: str) -> List[str]:
     """Headless Claude with no tools: the matcher only reads its input, and
-    its answer is held to MATCHER_SCHEMA."""
+    its answer is held to MATCHER_SCHEMA. No switch to another model, as for
+    the grader (NO_SWITCH_SETTINGS)."""
     return [
         "claude",
         "-p",
         "--model",
         model,
+        "--settings",
+        NO_SWITCH_SETTINGS,
         "--strict-mcp-config",
         "--tools",
         "",
@@ -1043,6 +1063,7 @@ def default_matcher_backend(
                 proc = spawn(
                     argv,
                     cwd=str(cwd),
+                    env=no_switch_env(),
                     stdin=fin,
                     stdout=fout,
                     stderr=ferr,
