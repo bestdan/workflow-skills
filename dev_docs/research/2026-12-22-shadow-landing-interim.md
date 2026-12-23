@@ -9,7 +9,7 @@ question: "How close is each repo to the 30 clean would-land PRs that agent land
 repo has more than 4.** No would-land PR in any repo drew a later commit or a
 fix that the audit counts against it. Policy holds more PRs than review does,
 which qualifies the finding in
-[the 2026-12-13 record](2026-12-13-merge-policy-widening.md) that the policy is
+[the 2026-12-13 policy-widening record](2026-12-13-merge-policy-widening.md) that the policy is
 not what holds the count back.
 
 These counts were taken before
@@ -27,14 +27,14 @@ PRs merged since 2026-10-01 that carry a lander dry-run comment. The gate in the
 [design](../designs/2026-10-03-graduated-merge-autonomy.md) is per repo, so the
 total does not count toward it.
 
-| Repo                              | Shadowed | Clean would-land | Policy holds only | Other holds only | Both |
-| --------------------------------- | -------: | ---------------: | ----------------: | ---------------: | ---: |
-| workflow-skills                   |      174 |               20 |                36 |               17 |  101 |
-| dotfiles                          |       64 |                4 |                19 |                1 |   40 |
-| finplan                           |       63 |                1 |                11 |                3 |   48 |
-| A private app repo, 3 days old    |       16 |                0 |                 5 |                0 |   11 |
-| cladogen, which has no policy yet |        2 |                0 |                 1 |                0 |    1 |
-| All                               |      319 |               25 |                72 |               21 |  201 |
+| Repo                               | Shadowed | Clean would-land | Policy holds only | Other holds only | Both |
+| ---------------------------------- | -------: | ---------------: | ----------------: | ---------------: | ---: |
+| workflow-skills                    |      174 |               20 |                36 |               17 |  101 |
+| dotfiles                           |       64 |                4 |                19 |                1 |   40 |
+| finplan                            |       63 |                1 |                11 |                3 |   48 |
+| A private app repo, 3 days old     |       16 |                0 |                 5 |                0 |   11 |
+| cladogen, which had no policy then |        2 |                0 |                 1 |                0 |    1 |
+| All                                |      319 |               25 |                72 |               21 |  201 |
 
 "Other" is a review hold, a check that is not green, or no checks reported.
 
@@ -54,22 +54,26 @@ A PR counts once for each kind of hold it has, so the rows overlap.
 | Review | Open verification item                       |              17 |       43 |
 | Review | Call reserved for the owner                  |              25 |       42 |
 
-In workflow-skills, policy holds 137 of the 174 PRs and review holds 115.
+In workflow-skills, policy holds 137 of the 174 PRs and review holds 115. The
+"Other" and "Both" columns above add up to 118 because they also count 3 PRs
+held by checks and not by review.
 
 ## What this changes
 
-- **Review holds are not the main limit.** The 2026-12-13 record put 99 of 134
-  PRs under evidence or checks and 15 under an always-human path. It gave each
-  PR one reason. Counting every hold shows that most PRs with a review hold
+- **Review holds are not the main limit.** The policy-widening record put 99 of 134
+  PRs under evidence or checks and 15 under an always-human path. The other 20
+  were 14 that would land and 6 that some candidate policy might free. It gave
+  each PR one reason. Counting every hold shows that most PRs with a review hold
   have a policy hold too, so clearing the review hold alone would not land
   them.
 - **Clearing every review and check hold would free at most 17 more
   workflow-skills PRs.** Clearing every policy hold would free at most 36.
 - **PR #1988 frees less than the findings row suggests.** Unresolved findings
   are the only hold on 8 of the 319 PRs, 5 of them in workflow-skills. The
-  record does not say how many of those findings were optional.
+  co-review evidence record does not say how many of those findings were
+  optional.
 - **This is not a case for widening the policy.** Most policy holds are
-  `always_human` paths, which are human on purpose. The 2026-12-13 record
+  `always_human` paths, which are human on purpose. The policy-widening record
   re-judged wider policies, and none reached 30.
 - **The other repos will not reach 30 soon.** Their `auto` lists are narrow by
   design. finplan's covers tests, READMEs and user docs only.
@@ -88,7 +92,8 @@ AUDIT: shadow shadowed=174 clean=20 owner-call=0 unknown=0 would-land=20/30
 
 The hold tally came from a one-off script that read the last `land-pr` comment
 on each PR and sorted its hold lines by their wording. It left out the
-`AGENT_LAND` switch, draft and pending-check holds, as the audit does.
+`AGENT_LAND` switch, draft and pending-check holds, as the audit does. The same
+script counted the PRs whose only hold is unresolved findings.
 [PR #1987](https://github.com/bestdan/workflow-skills/pull/1987) adds a hold
 tally to `merge-audit.py`, which should replace the script for later counts.
 
