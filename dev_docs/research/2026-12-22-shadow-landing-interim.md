@@ -17,6 +17,10 @@ These counts were taken before
 same day. It stops optional review findings from holding a PR, so this is the
 baseline to compare later counts with.
 
+The 20 carry over: the owner decided on 2026-12-22 that PRs counted before that
+merge still count toward the 30
+([decision record](../decisions/2026-12-13-only-blocking-findings-hold-the-lander.md)).
+
 ## Counts per repo
 
 PRs merged since 2026-10-01 that carry a lander dry-run comment. The gate in the
