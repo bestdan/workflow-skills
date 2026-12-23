@@ -377,8 +377,8 @@ def has_findings(findings: str) -> bool:
     """Whether the section reports anything a grade must name. It does not when
     it is blank, when it is only its terminal REVIEW_COMPLETE line, or when
     that line says PASS and no line above it reads as a finding by
-    coreview_classify.py's own test. Packets never use it: the grader still
-    reads a clean section's text."""
+    coreview_classify.py's own test. render_packet never uses it: the grader
+    still reads a clean section's text."""
     lines = [line for line in findings.splitlines() if line.strip()]
     if not lines:
         return False
