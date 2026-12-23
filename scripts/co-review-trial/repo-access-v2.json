@@ -283,7 +283,7 @@
     "scripts/co-review-snapshot-reader.py": "75c0fe082e1373dae3d0b75c25afb2a62692780daf299f89396928fddd3ad37e",
     "scripts/co-review-snapshot.py": "305f1d78cbf41adef74443e74619e4ee36f3365d22382dccc6b61975de13ef57",
     "scripts/co-review-stats.py": "780e7612d700ed639221e0fb5eaa08d7079c81afd9e8683fb469d07233296d8a",
-    "scripts/co-review-trial.py": "f8e0708a727e0f661bdd4c8b8a17f2fa7cbc097de3c31e2a1b446c347f3c8ceb",
+    "scripts/co-review-trial.py": "bff089d7b39c83ccc8294437a92326011e6b0f40400f54ef7f77fd5901940a72",
     "scripts/co-review-trial/accounting.py": "5bbc5b8b39038d22a25410033ef11bb486f29d512353aa44448831ca6acceff7",
     "scripts/co-review-trial/analysis.py": "84b901d0604bcf62474d86f88b5bfa57b2565b3c3e4ccf596d08afbfae85beb7",
     "scripts/co-review-trial/arms.py": "c7b65930a8aa324f2ff0ff5926a3b4d00c45a5a949ff6a8e7909971b1062e2ec",

@@ -3447,8 +3447,8 @@ def run_driver(fn: Any, *args: Any) -> int:
 
 
 def parse_reviewers(items: List[str]) -> List[str]:
-    """The selected names. co-review's SKILL.md still passes NAME=MODEL; the
-    trial resolves the model itself, so MODEL is dropped."""
+    """The selected names. NAME=MODEL is still accepted; the trial resolves the
+    model itself, so MODEL is dropped."""
     out: List[str] = []
     for item in items:
         name = item.partition("=")[0]
