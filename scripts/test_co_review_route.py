@@ -707,15 +707,6 @@ class SelectTests(unittest.TestCase):
             argv += [a.replace("{tmp}", tmp) for a in extra]
             return run(argv, caps)
 
-    def assert_falls_through(self, codex_provider: dict, status: str) -> None:
-        caps = {"providers": [codex_provider, agy([AGY_PIN])]}
-        code, r = self.select(cheap(), caps)
-        self.assertEqual(code, 0)
-        self.assertEqual([s["reviewer"] for s in r["selected"]], ["agy"])
-        self.assertEqual(r["skipped"][0]["reviewer"], "codex")
-        self.assertEqual(r["skipped"][0]["status"], status)
-        self.assertIsNone(r["next"])
-
     def test_first_served_candidate_is_the_only_one_selected(self) -> None:
         caps = {"providers": [codex([PIN]), agy([AGY_PIN])]}
         code, r = self.select(cheap(), caps)
@@ -725,32 +716,97 @@ class SelectTests(unittest.TestCase):
         )
         self.assertEqual(r["skipped"], [])
 
-    def test_provider_unavailable_falls_through(self) -> None:
-        self.assert_falls_through(
-            codex([PIN], canRunChildTask=False), "provider_unavailable"
-        )
-
-    def test_unconfirmed_without_a_search_falls_through(self) -> None:
-        caps = {"providers": [codex([], omittedModels=2), agy([AGY_PIN])]}
-        code, r = self.select(cheap(), caps, "--searched", f"codex={PIN}")
-        self.assertEqual(code, 0)
-        self.assertEqual(r["skipped"][0]["status"], "model_unconfirmed")
-        self.assertEqual(r["selected"][0]["reviewer"], "agy")
-
-    def test_unapproved_missing_pin_falls_through(self) -> None:
-        self.assert_falls_through(codex([REPLACEMENT]), "model_unavailable")
-
-    def test_refused_pin_falls_through(self) -> None:
-        caps = {"providers": [codex(["gpt-5.6-sol"]), agy([AGY_PIN])]}
-        code, r = self.select(cheap(), caps, "--pin", "codex=gpt-5.6-sol")
-        self.assertEqual((code, r["skipped"][0]["status"]), (0, "model_refused"))
-        self.assertEqual(r["selected"][0]["reviewer"], "agy")
-
-    def test_refused_replacement_falls_through(self) -> None:
-        caps = {"providers": [codex(["gpt-5.6-sol"]), agy([AGY_PIN])]}
-        code, r = self.select(cheap(codex="gpt-5.6-sol"), caps)
-        self.assertEqual(r["skipped"][0]["status"], "replacement_refused")
-        self.assertEqual(r["selected"][0]["reviewer"], "agy")
+    def test_a_skipped_first_candidate_falls_through_to_the_next(self) -> None:
+        # (row, codex's listing, co-review-args output, extra flags,
+        #  codex's skip status, text its detail names). Every row ends with
+        # codex skipped and agy, the next candidate, selected.
+        sol = "gpt-5.6-sol"
+        rows = [
+            (
+                "provider_unavailable: codex cannot run tasks",
+                codex([PIN], canRunChildTask=False),
+                cheap(),
+                [],
+                "provider_unavailable",
+                None,
+            ),
+            (
+                "model_unconfirmed: the search came back partial",
+                codex([], omittedModels=2),
+                cheap(),
+                ["--searched", f"codex={PIN}"],
+                "model_unconfirmed",
+                None,
+            ),
+            (
+                "model_unavailable: pin missing, no approval",
+                codex([REPLACEMENT]),
+                cheap(),
+                [],
+                "model_unavailable",
+                None,
+            ),
+            (
+                "model_unavailable: approved replacement not served",
+                codex(["other"]),
+                cheap(codex=REPLACEMENT),
+                [],
+                "model_unavailable",
+                REPLACEMENT,
+            ),
+            (
+                "model_unavailable: pin rejected, no approval",
+                codex([PIN, REPLACEMENT]),
+                cheap(),
+                ["--rejected", f"codex={PIN}"],
+                "model_unavailable",
+                None,
+            ),
+            (
+                "model_refused: the pin is the excluded model",
+                codex([sol]),
+                cheap(),
+                ["--pin", f"codex={sol}"],
+                "model_refused",
+                None,
+            ),
+            (
+                "replacement_refused: the approval is the excluded model",
+                codex([sol]),
+                cheap(codex=sol),
+                [],
+                "replacement_refused",
+                None,
+            ),
+            (
+                "launch_rejected: the retry was rejected too",
+                codex([PIN, REPLACEMENT]),
+                cheap(codex=REPLACEMENT),
+                ["--rejected", f"codex={REPLACEMENT}"],
+                "launch_rejected",
+                REPLACEMENT,
+            ),
+            (
+                "provider_unavailable: pre-start launcher failure",
+                codex([PIN]),
+                cheap(),
+                ["--failed", "codex=provider_unavailable"],
+                "provider_unavailable",
+                "before start",
+            ),
+        ]
+        for row, provider, args, extra, status, detail in rows:
+            with self.subTest(row):
+                caps = {"providers": [provider, agy([AGY_PIN])]}
+                code, r = self.select(args, caps, *extra)
+                self.assertEqual((code, r["next"]), (0, None), r)
+                self.assertEqual(
+                    [(s["reviewer"], s["status"]) for s in r["skipped"]],
+                    [("codex", status)],
+                )
+                if detail is not None:
+                    self.assertIn(detail, r["skipped"][0]["detail"])
+                self.assertEqual([s["reviewer"] for s in r["selected"]], ["agy"])
 
     def test_approved_replacement_is_selected(self) -> None:
         caps = {"providers": [codex([REPLACEMENT]), agy([AGY_PIN])]}
@@ -760,13 +816,6 @@ class SelectTests(unittest.TestCase):
             [(s["reviewer"], s["status"], s["model"]) for s in r["selected"]],
             [("codex", "replaced", REPLACEMENT)],
         )
-
-    def test_unserved_approved_replacement_falls_through(self) -> None:
-        caps = {"providers": [codex(["other"]), agy([AGY_PIN])]}
-        code, r = self.select(cheap(codex=REPLACEMENT), caps)
-        self.assertEqual(r["skipped"][0]["status"], "model_unavailable")
-        self.assertIn(REPLACEMENT, r["skipped"][0]["detail"])
-        self.assertEqual(r["selected"][0]["reviewer"], "agy")
 
     def test_none_available_selects_nothing(self) -> None:
         code, r = self.select(cheap(), {"providers": []})
@@ -852,23 +901,6 @@ class SelectTests(unittest.TestCase):
             (code, r["selected"][0]["reviewer"], r["selected"][0]["model"]),
             (0, "codex", REPLACEMENT),
         )
-
-    def test_rejected_pin_without_approval_falls_through(self) -> None:
-        caps = {"providers": [codex([PIN, REPLACEMENT]), agy([AGY_PIN])]}
-        code, r = self.select(cheap(), caps, "--rejected", f"codex={PIN}")
-        self.assertEqual(r["skipped"][0]["reviewer"], "codex")
-        self.assertEqual(r["selected"][0]["reviewer"], "agy")
-
-    def test_pre_start_provider_failure_falls_through(self) -> None:
-        caps = {"providers": [codex([PIN]), agy([AGY_PIN])]}
-        code, r = self.select(cheap(), caps, "--failed", "codex=provider_unavailable")
-        self.assertEqual(code, 0, r)
-        self.assertIsNone(r["next"])
-        self.assertEqual(
-            [(s["reviewer"], s["status"]) for s in r["skipped"]],
-            [("codex", "provider_unavailable")],
-        )
-        self.assertEqual([s["reviewer"] for s in r["selected"]], ["agy"])
 
     def test_agy_full_and_filtered_catalogs_use_the_same_target(self) -> None:
         args = dict(cheap(), interactive=True, reviewers=[AGY_ONLY])
@@ -1031,14 +1063,6 @@ class SelectTests(unittest.TestCase):
             (code, r["selected"][0]["status"], r["selected"][0]["model"]),
             (0, "replaced", "gemini-4-helium"),
         )
-
-    def test_rejected_retry_falls_through(self) -> None:
-        caps = {"providers": [codex([PIN, REPLACEMENT]), agy([AGY_PIN])]}
-        code, r = self.select(
-            cheap(codex=REPLACEMENT), caps, "--rejected", f"codex={REPLACEMENT}"
-        )
-        self.assertEqual(r["skipped"][0]["status"], "launch_rejected")
-        self.assertEqual(r["selected"][0]["reviewer"], "agy")
 
     def test_host_without_catalog_uses_the_launchers_choices(self) -> None:
         snapshot = {"instance": "ws", "runnable": True, "models": [REPLACEMENT]}
