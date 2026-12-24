@@ -1,0 +1,389 @@
+{
+  "trial_version": "repo-access-astra-v2",
+  "frozen": true,
+  "design": [
+    "dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md",
+    "dev_docs/designs/2026-12-18-trial-reviewer-model-rule.md"
+  ],
+  "reviewers": [
+    "codex",
+    "agy"
+  ],
+  "model_requirements": [
+    "same_model_and_effort_per_pair",
+    "exact_models_recorded",
+    "one_grader_per_pair",
+    "isolation_verified_before_enrollment"
+  ],
+  "eligibility": {
+    "modes": [
+      "interactive",
+      "unattended"
+    ],
+    "excluded_modes": [
+      "post"
+    ],
+    "own_repo_required": true,
+    "reconciler_vendor": "^gpt-",
+    "consent": "per provider and repo, in $HOME/.claude/co-review-trial/consent.json, resolved outside the candidate checkout",
+    "unselected_reviewers_excluded": true,
+    "skips_known_before_enrollment_excluded": true,
+    "cohort_must_be_open": true
+  },
+  "allocation": {
+    "unit": "pair",
+    "children": [
+      "diff",
+      "repo"
+    ],
+    "target_pairs": {
+      "codex": 285,
+      "agy": 100
+    },
+    "order": "global enrollment order, assigned by the reservation store",
+    "pair_key": [
+      "trial_version",
+      "host",
+      "run_id",
+      "reviewer"
+    ],
+    "aborted_pair_consumes_slot": true,
+    "retries_reuse_child_record_and_deadline": true
+  },
+  "stopping": {
+    "safety_look": {
+      "first_enrolled_pairs": 50,
+      "metric": "operational_failure",
+      "wait_for_terminal_dispositions": true,
+      "pause_if_treatment_exceeds_control_by_pp": 10
+    },
+    "interim_efficacy_decision": false,
+    "core_change_closes_cohort": true,
+    "allowed_amendment_closes_cohort": false,
+    "after_last_pair": "return reviewer to diff-only dispatch until both cohorts close",
+    "cli_update": "verify the installed version with the model family co-review resolves; enrollment waits until it passes",
+    "new_model_family": "verify it on the installed CLI version; its pairs are skipped until it passes"
+  },
+  "amendment_rule": {
+    "fields": {
+      "models.grader": "reported_by:grader_model",
+      "models.matcher": "reported_by:matcher_model",
+      "reservation_store.remote": "recorded",
+      "pinned_files": "reported_by:plugin_version"
+    },
+    "allowed_when_all_hold": {
+      "equivalent_in_effect": "applies identically to both arms and cannot plausibly change one arm's behavior more than the other's",
+      "recorded": "each pair records the value it ran with; the operations file's sha256 on every launched child covers the rest",
+      "anticipated": "a field that can affect what is graded, or how, is one the analysis reports by; one with no route to outcomes need only be recorded",
+      "not_outcome_driven": "made without looking at graded outcomes; audit flags an amendment dated after the safety look"
+    },
+    "any_other_change": "a core change: a new version and a new cohort"
+  },
+  "operations": {
+    "initial_ops_sha256": "346ffe3c4beb1b2d95676653f4eccea7aa9c801c6e821c943cc7dc898c94f56d"
+  },
+  "models": {
+    "matcher_prompt_sha256": "0706bcc40bb36edde1cd4769ec499a4c0980b48f78cbcee4bd8b0d4346e86e93"
+  },
+  "cli": {
+    "codex": {
+      "version_policy": "verified",
+      "version_command": [
+        "codex",
+        "--version"
+      ],
+      "invocations": {
+        "diff": [
+          "codex",
+          "exec",
+          "--strict-config",
+          "--ephemeral",
+          "-c",
+          "model_reasoning_effort=\"{effort}\"",
+          "--skip-git-repo-check",
+          "--sandbox",
+          "read-only",
+          "-c",
+          "project_doc_max_bytes=0",
+          "--model",
+          "{model}",
+          "--json",
+          "-o",
+          "<WORKSPACE>/last-message.txt",
+          "Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only."
+        ],
+        "repo": [
+          "codex",
+          "exec",
+          "--strict-config",
+          "--ephemeral",
+          "-c",
+          "model_reasoning_effort=\"{effort}\"",
+          "--skip-git-repo-check",
+          "--sandbox",
+          "read-only",
+          "-c",
+          "project_doc_max_bytes=0",
+          "--model",
+          "{model}",
+          "--json",
+          "-o",
+          "<WORKSPACE>/last-message.txt",
+          "Review ONLY the rubric and diff on stdin, plus files of the reviewed repository read through the snapshot tools (list_files, read_file), and read those only to check a premise the diff relies on. Do NOT explore the filesystem any other way, run commands, or retrieve any prior conversation or memory. If stdin is empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only."
+        ]
+      }
+    },
+    "agy": {
+      "version_policy": "verified",
+      "version_command": [
+        "agy",
+        "--version"
+      ],
+      "invocations": {
+        "diff": [
+          "agy",
+          "--sandbox",
+          "--add-dir",
+          "<INPUT_DIR>",
+          "-p",
+          "Your entire input is the file at <INPUT> (a review rubric followed by a diff). Read that file and review ONLY it. Do NOT explore any other file, run commands, or retrieve any prior conversation or memory. If that file is missing or empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.",
+          "--model",
+          "{model}",
+          "--output-format",
+          "json"
+        ],
+        "repo": [
+          "agy",
+          "--sandbox",
+          "--add-dir",
+          "<INPUT_DIR>",
+          "--add-dir",
+          "<EXPORT>",
+          "-p",
+          "Your entire input is the file at <INPUT> (a review rubric followed by a diff). Review ONLY that file, plus files under <EXPORT>, a read-only snapshot of the reviewed repository, and read those only to check a premise the diff relies on. Do NOT explore any other file, run commands, or retrieve any prior conversation or memory. If that file is missing or empty, output exactly NO INPUT and stop. Output findings as file:line, the issue, and a suggested fix. Read only.",
+          "--model",
+          "{model}",
+          "--output-format",
+          "json"
+        ]
+      }
+    },
+    "claude": {
+      "role": "grader and matcher",
+      "version_policy": "recorded",
+      "version_command": [
+        "claude",
+        "--version"
+      ]
+    }
+  },
+  "rubrics_and_conventions": {
+    "rubric": "skills/co-review/review_prompt.md",
+    "conventions": "scripts/coreview-conventions.sh",
+    "playbooks": {
+      "codex": "skills/co-review/reviewers/codex.md",
+      "agy": "skills/co-review/reviewers/agy.md"
+    },
+    "rubric_sha256": {
+      "diff": "196f8fdf5b176c0b21f146c062792ed2f17615933a63a7e578d84c731b1f2032",
+      "repo": "f5275113b16ea49e693265f985285e546ceb8838ca96e4dcf2ed7e746012bef1"
+    },
+    "pointer_sha256": {
+      "codex": {
+        "diff": "eef0f386682353bb7e7c83fd219c377e7bf47f567d422fc6708fe51d4f9deed3",
+        "repo": "86e821c95e649c37da1889f001c62cbb900173e4b344c802a59cf3295fc2d0b0"
+      },
+      "agy": {
+        "diff": "142336e7555b47d2b477a2efa2373e2e0708367c8df6a707182a45cbf7c6702a",
+        "repo": "fdf4d4d54b1abf455f68bed987716d5658e4c6c4cca71ea384b4b74658380b12"
+      }
+    }
+  },
+  "diff_policy": {
+    "builder": "scripts/coreview-reviewer-diff.py",
+    "generated_files": "skills/co-review/references/generated-files.md",
+    "same_bytes_both_arms": true
+  },
+  "snapshot_policy": {
+    "builder": "scripts/co-review-snapshot.py",
+    "source": "committed blobs of the reviewed head, or the frozen --local capture",
+    "omitted_paths": [
+      ".git",
+      ".claude",
+      ".codex",
+      ".agents",
+      ".grok",
+      ".crush",
+      ".mcp.json",
+      "crush.json",
+      ".crush.json",
+      "crushrc",
+      ".crushrc",
+      ".antigravity",
+      ".antigravity-plugin",
+      "mcp_config.json",
+      ".gemini"
+    ],
+    "agy_marker_files": [
+      "GEMINI.md",
+      "AGENTS.md",
+      "CLAUDE.md"
+    ],
+    "export_lease_seconds": 1800,
+    "capture_recovery_window_days": 14,
+    "agy_extra_exclusions": [
+      "AGENTS.md",
+      "GEMINI.md"
+    ],
+    "agy_extra_exclusions_rule": "every file a passing verification record lists in extra_exclusions must be on this list, and the record may list none; the repo arm's export omits the whole list whatever the record lists"
+  },
+  "tool_permissions": {
+    "rules": "skills/co-review/references/permissions.md",
+    "treatment_rules": {
+      "codex": "Bash(python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py\":*)",
+      "agy": "Bash(python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py\":*)"
+    }
+  },
+  "deadlines": {
+    "shared_deadline_seconds": 900,
+    "shared_deadline_scope": "assignment through setup to reviewer result, both arms",
+    "grading_deadline_seconds": 1200,
+    "grading_deadline_scope": "from every child of the review being terminal to the last grading reconciler"
+  },
+  "reservation_store": {
+    "atomic_pair_reservation": true,
+    "refuses_past_target": true,
+    "branch": "main"
+  },
+  "launch_slots": {
+    "method": "hmac-sha256",
+    "message": [
+      "trial_version",
+      "host",
+      "run_id",
+      "reviewer"
+    ],
+    "key_commitment": "631ca61f4027bdcaba96f22761364b96e8332d1033b2aea64466c2200a078ddc",
+    "key_commitment_method": "sha256 hex of the key bytes",
+    "key_release": "after both cohorts close",
+    "persist_before_results_visible": true,
+    "assignment": "HMAC over the compact UTF-8 JSON array in message order. The low bit of the last digest byte selects the repo slot (0 first, 1 second)."
+  },
+  "grading_packets": {
+    "base": "the live packet unchanged: other reviewers' findings plus each enrolled reviewer's diff-only instance; a reviewer whose diff-only child failed has no section; no base packet when the live packet has no section from an enrolled reviewer, as when every enrolled diff-only child failed",
+    "swap": "one per enrolled reviewer: the base packet with that reviewer's diff-only findings replaced by its repo-access sibling's; when its diff-only child failed, the live packet's sections with its repo-access findings added last, under the next neutral label; none when its repo-access child gave no usable review, or when the live review mishandled its diff-only child (never waited on it, or did not pass its review to the reconciler)",
+    "dispatch": "concurrent, random order, identical setup, neutral labels and positions",
+    "judge_against": "the frozen reviewed tree",
+    "harness": "claude -p --restricted, tools Read/Glob/Grep, no Bash: the reconciler body's gh api check on Action pins cannot run, so live-versus-base disagreement is harness difference plus noise, and model difference too when any compared run's live reconciler is not the model that graded it, or either is unknown",
+    "section_builder": "one function for diff.out and repo.out"
+  },
+  "grade_mapping": {
+    "source": "scripts/co_review_verdicts.py VERDICTS",
+    "labels": [
+      "high",
+      "medium",
+      "wrong",
+      "not-applicable",
+      "out-of-scope"
+    ],
+    "primary_numerator": "wrong",
+    "useful_yield_numerator": "high"
+  },
+  "analysis": {
+    "unit_of_resampling": "pair",
+    "bootstrap_resamples": 10000,
+    "bootstrap_seed": 20261206,
+    "interval": "percentile",
+    "confidence_level": 0.95,
+    "operational_failure_interval": "newcombe-paired-score-method-10",
+    "comparisons_per_reviewer": "separate, nominal 5% each",
+    "primary": {
+      "metric": "wrong share (wrong / grades), repo minus diff",
+      "strata": [
+        "model_family",
+        "effort"
+      ],
+      "unknown_model_or_effort": "a stratum of its own",
+      "within_stratum": "each arm pooled",
+      "across_strata": "mean of the strata's differences, weighted by their pair counts",
+      "single_stratum": "used as it is, whatever its size",
+      "stratum_min_pairs": 15,
+      "smaller_strata": "merged into one residual stratum",
+      "left_out": "a stratum with no grades in an arm, and a residual under stratum_min_pairs",
+      "no_stratum_left": "the primary is unavailable",
+      "resampling": "pairs within each kept stratum",
+      "draw_with_an_empty_arm": "drops that stratum's term and renormalizes the weights; the number of such draws is reported",
+      "undefined_draw": "one with no stratum left; any makes the interval unavailable"
+    },
+    "yield_and_failure": "per assignment and not stratified: their bootstrap intervals resample pairs from the whole cohort, and failure also has operational_failure_interval",
+    "secondary": {
+      "estimate": "the primary's, with strata formed from the cell's own pairs",
+      "cells": [
+        "model_family",
+        "effort_within_model_family",
+        "reconciler_model",
+        "grader_model",
+        "matcher_model",
+        "plugin_version"
+      ],
+      "cell_min_pairs": 15,
+      "smaller_cells": "counted, not estimated",
+      "grader_and_matcher": "the models the grading asked for",
+      "role": "descriptive, unadjusted for their number, never read by the decision"
+    },
+    "cost_outcomes": "seconds and tokens within effort, with the pooled figure beside them",
+    "counts": {
+      "drift": [
+        "model_id",
+        "plugin_version",
+        "enrollment order"
+      ],
+      "reviewer_by_grader": "pairs per reviewer model and grader model"
+    },
+    "off_target_note": {
+      "compared_with": {
+        "codex": {
+          "model_family": "gpt-6.1-terra"
+        },
+        "agy": {
+          "model_family": "gemini-4-hydrogen",
+          "effort": "high"
+        }
+      },
+      "given_when_share_above": 0.2,
+      "unknown_model_or_effort": "in the denominator, not counted as off target"
+    }
+  },
+  "thresholds": {
+    "primary_wrong_share_diff_upper_bound_below": 0,
+    "high_per_assignment_diff_lower_bound_above": -0.1,
+    "observed_operational_failure_increase_max_pp": 5
+  },
+  "pinned_files": {
+    "agents/co-review-reconciler.md": "ece4c79fcf779f73f66c8b00f362096f9611f7aff382549225ade4c0f8e2d9b7",
+    "scripts/co-review-record.py": "94066d2b118774ab1cc73068983e6d8b9529594fdd2936187c46068e9851b5e1",
+    "scripts/co-review-snapshot-reader.py": "75c0fe082e1373dae3d0b75c25afb2a62692780daf299f89396928fddd3ad37e",
+    "scripts/co-review-snapshot.py": "b267854fe9e7bd5d9a3c5150b60af627cc4659bcfe3e77d158d070601dba7e9c",
+    "scripts/co-review-stats.py": "c1949845dd3bd619ab624c8ba9b25b2fa14adb6983e695418017e2144ce1fe81",
+    "scripts/co-review-trial.py": "1877b286ced3e9e0cec8ff7e407de35a090063741c751b1226d447ca4335ac1d",
+    "scripts/co-review-trial/accounting.py": "5d4c40389819a5f522a182e84276c74c777d20a7d7ff03808befeb0fc871511a",
+    "scripts/co-review-trial/analysis.py": "84b901d0604bcf62474d86f88b5bfa57b2565b3c3e4ccf596d08afbfae85beb7",
+    "scripts/co-review-trial/arms.py": "c7b65930a8aa324f2ff0ff5926a3b4d00c45a5a949ff6a8e7909971b1062e2ec",
+    "scripts/co-review-trial/costs.py": "03fa7d1644ab00adbb1164efe13152f945987560eebf8bf1a2f83af1c5536f4e",
+    "scripts/co-review-trial/descriptive.py": "5cc52c7ce0bb46dbe8761f345e733f18dc419ebfecb1cbb6d46f629d20626ae3",
+    "scripts/co-review-trial/grade.py": "e464c73321406cb74c0e8941fd974dfcc9795aadc747a600e5c65d44d291cbdc",
+    "scripts/co-review-trial/launcher.py": "f2c2320534e3dfb8b7748152dc545fd890648999af78cdb1acb035d35e745d79",
+    "scripts/co-review-trial/matcher-prompt.md": "0706bcc40bb36edde1cd4769ec499a4c0980b48f78cbcee4bd8b0d4346e86e93",
+    "scripts/co-review-trial/records.py": "3b801cdc3b2214f07795e3045c8d6c9e16fae99db00afb438f7859657ccd43e3",
+    "scripts/co-review-trial/sensitivity.py": "16af65b1f3b686d46d18752a62ab60cccfc058cdf5d11ec2b829358b16ca316a",
+    "scripts/co-review-trial/store.py": "b6265f0bce16ddffa78fa005bb84037b493d2cbe75be3a136f0aa46cb74899e1",
+    "scripts/co-review-trial/waits.py": "14b25327e2ef15e9f0c1e16403d04579f0c8594ca44d9f07559be55601d8b634",
+    "scripts/co_review_verdicts.py": "ec8cfda662464f283a48eb9971f81a4e327ba662a6d1e5733459c4715ac88cc5",
+    "scripts/coreview_classify.py": "3fcfb4b6fe21d4c46a6f87850fb8e473de6de18ff07ce65772f1201b7dafa67b",
+    "scripts/coreview-conventions.sh": "5e295bf4da6e2b596d601c1b56013decf1867c50223caf514a7b70e5f2fbe5f5",
+    "scripts/coreview-reviewer-diff.py": "fd4ba6e16117d4557f8a1f8236b6999f96bcad8a5fba9583f39c9701c41ca3e9",
+    "skills/co-review/references/generated-files.md": "977e171c122679b86bc4644ebb4ebc72aaf1bc4a19c0be03da0fa4cdc848bc76",
+    "skills/co-review/review_prompt.md": "196f8fdf5b176c0b21f146c062792ed2f17615933a63a7e578d84c731b1f2032",
+    "scripts/co-review-trial-verify.py": "5bfe221f608ea02ebc4b469e798e289891479e8132d8bc4432937bf286086f2e"
+  }
+}

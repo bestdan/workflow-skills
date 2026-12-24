@@ -1,6 +1,7 @@
 {
   "trial_version": "repo-access-astra-v1",
   "frozen": true,
+  "superseded_by": "repo-access-astra-v2",
   "design": "dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md",
   "reviewers": [
     "codex",
@@ -282,8 +283,8 @@
     "scripts/co-review-record.py": "94066d2b118774ab1cc73068983e6d8b9529594fdd2936187c46068e9851b5e1",
     "scripts/co-review-snapshot-reader.py": "75c0fe082e1373dae3d0b75c25afb2a62692780daf299f89396928fddd3ad37e",
     "scripts/co-review-snapshot.py": "b267854fe9e7bd5d9a3c5150b60af627cc4659bcfe3e77d158d070601dba7e9c",
-    "scripts/co-review-stats.py": "076102b91fda99dd34d81032b580b8f25f12059ebfa63fed85c1c10054a582b8",
-    "scripts/co-review-trial.py": "82eddde5065cd95514351987c04e754c5d268478eef5d50567b6edbb95ce4272",
+    "scripts/co-review-stats.py": "c1949845dd3bd619ab624c8ba9b25b2fa14adb6983e695418017e2144ce1fe81",
+    "scripts/co-review-trial.py": "1877b286ced3e9e0cec8ff7e407de35a090063741c751b1226d447ca4335ac1d",
     "scripts/co-review-trial/accounting.py": "5d4c40389819a5f522a182e84276c74c777d20a7d7ff03808befeb0fc871511a",
     "scripts/co-review-trial/analysis.py": "84b901d0604bcf62474d86f88b5bfa57b2565b3c3e4ccf596d08afbfae85beb7",
     "scripts/co-review-trial/arms.py": "c7b65930a8aa324f2ff0ff5926a3b4d00c45a5a949ff6a8e7909971b1062e2ec",

@@ -323,6 +323,10 @@ Whether a child failed is judged once, by one rule for both arms, when it
 finishes: a child that exits 0 with no usable review (a sign-in message, a
 crash trace, unfinished prose, nothing) failed. Grading never makes a child a
 failure. One that ran and was not graded is missing data, with the reason.
+Pairs recorded before this rule
+([PR #2181](https://github.com/bestdan/workflow-skills/pull/2181)) keep their
+stored `ran`, so a child of theirs with no usable output counts as missing data,
+not as a failure.
 
 - **Primary** — the reviewer’s `wrong` grades divided by all its grades in the
   arm. A run producing no findings adds zero to both counts. Report the

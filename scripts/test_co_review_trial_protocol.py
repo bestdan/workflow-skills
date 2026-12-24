@@ -470,7 +470,7 @@ class AmendTests(SplitTrialCase):
         self.refuses("broken: entry 0: seq is 1")
 
     def test_a_single_file_protocol_is_refused(self):
-        with mock.patch.object(trial, "DEFAULT_PROTOCOL", base.SHIPPED):
+        with mock.patch.object(trial, "DEFAULT_PROTOCOL", base.V2):
             code, out = self.run_main("amend", "--reason", "x")
         self.assertEqual(code, 2)
         self.assertIn("repo-access-v2 is a single file", out["error"])
@@ -619,7 +619,7 @@ class SplitAuditTests(SplitTrialCase):
         self.assertEqual(self.flagged(pairs, -60), [])
 
     def test_a_single_file_protocol_has_no_log(self):
-        self.protocol_path = base.SHIPPED
+        self.protocol_path = base.V2
         code, out = self.audit()
         self.assertEqual((code, out["amendments"]), (0, None))
         for key in ("unanticipated", "after_safety_look", "amendment_log"):
@@ -815,7 +815,7 @@ class IsolationBindingTests(unittest.TestCase):
 
     def test_it_ignores_the_grader_and_the_reviewer_model(self):
         self.proto["models"]["grader"] = "another-model"
-        self.proto["models"]["reviewers"]["codex"] = "another-model"
+        self.proto["models"]["reviewers"] = {"codex": "another-model"}
         pins = trial.arms._DISPATCH.PINS
         with mock.patch.dict(pins, {"codex": "another-model"}):
             self.assertEqual(self.hash(), self.before)

@@ -30,21 +30,19 @@ input opens, and `appendix` about 35 minutes after grading starts.
 ## Am I enrolling?
 
 Run step 4's `candidates` with the reconciler you plan. The planned
-reconciler's model picks the protocol (`protocol_for_reconciler`). A protocol
-with an `eligibility.reconciler_vendor` pattern takes any model of that
-vendor. One without takes only its exact `reconciler_model`: v2 takes
-`claude-opus-5-5` and astra-v1 takes `gpt-6.3-astra`. A model no protocol
-accepts gets the default, the file `co-review-trial.py`'s `DEFAULT_PROTOCOL`
-names. The line's `trial_version` names the one picked. A
+reconciler's model picks the protocol (`protocol_for_reconciler`), by each
+one's `eligibility.reconciler_vendor` pattern: v3, the default, takes any
+`claude-` model and astra-v2 any `gpt-` model. A model no protocol
+accepts gets the default. The line's `trial_version` names the one picked. A
 [rehearsal](#rehearsal) is never picked this way.
 The trial takes each reviewer's model from co-review's own resolver, so no
 command names one. The commands below are for a PR review; under `--local`, use
 `--mode local` and drop `--repo`.
 
 ```bash
-# Opus-reconciled: the default protocol's trial_version
+# Claude-reconciled: trial_version repo-access-v3
 <TRIAL> candidates --mode pr --repo <owner>/<name> --review-mode interactive --reconciler-model claude-opus-5-5 --reconciler-available yes --reviewer codex --reviewer agy --root "<checkout>"
-# Codex-reconciled: trial_version repo-access-astra-v1
+# GPT-reconciled: trial_version repo-access-astra-v2
 <TRIAL> candidates --mode pr --repo <owner>/<name> --review-mode interactive --reconciler-model gpt-6.3-astra --reconciler-available yes --reviewer codex --reviewer agy --root "<checkout>"
 ```
 
@@ -88,14 +86,14 @@ version's `verification/`, and the run adds how it ended.
 | `not selected`                             | no `--reviewer` named it                                                                                                                                                                                                              | none: the trial enrolls only selected reviewers                                                                                                                                                                      |
 | `no GitHub origin`                         | `--mode local` and `--root` has no GitHub `origin`                                                                                                                                                                                    | none: such a review never enrolls                                                                                                                                                                                    |
 | `planned reconciler <M> unavailable`       | `--reconciler-available no`; nothing else is checked                                                                                                                                                                                  | none this round                                                                                                                                                                                                      |
-| `not eligible: reconciler-vendor-mismatch` | no registered protocol's reconciler rule accepts `<M>`                                                                                                                                                                                | plan a reconciler one of them accepts, today `claude-opus-5-5` or `gpt-6.3-astra`, or accept the round unenrolled                                                                                                    |
+| `not eligible: reconciler-vendor-mismatch` | no registered protocol's reconciler rule accepts `<M>`                                                                                                                                                                                | plan a reconciler one of them accepts, today any `claude-` or `gpt-` model, or accept the round unenrolled                                                                                                           |
 | `not eligible: no-consent`                 | `T/consent.json`, shared by every version, absent, or its `<owner>/<name>` list lacks it. `gate closed: consent_missing` is the same file naming the reviewer under no repo; `eligible` runs first, so this row is the one you see    | owner adds the reviewer under the repo, e.g. `{"<owner>/<name>": ["codex", "agy"]}`                                                                                                                                  |
 | `not eligible: cohort-not-open`            | the version's `cohorts.json` is absent, lacks the reviewer, or its `status` is not `open`                                                                                                                                             | owner opens the cohort: `{"<reviewer>": {"status": "open", "enrolled": <n>}}`                                                                                                                                        |
 | `not eligible: cohort-full`                | `enrolled` is at or past the protocol's `allocation.target_pairs`, or is not an integer                                                                                                                                               | none: that cohort is done                                                                                                                                                                                            |
 | `not eligible: post-excluded`              | `--review-mode post`                                                                                                                                                                                                                  | none: `--post` reviews never enroll                                                                                                                                                                                  |
-| `model_unavailable: …`                     | co-review's resolver returned no model, or the version pins a different literal model                                                                                                                                                 | read `coreview-dispatch.py resolve <reviewer>`; a v2 agy pair waits for v3, an astra-v1 agy pair for astra-v2                                                                                                        |
+| `model_unavailable: …`                     | co-review's resolver returned no model                                                                                                                                                                                                | read `coreview-dispatch.py resolve <reviewer>`                                                                                                                                                                       |
 | `gate closed: store`                       | the version's `store.json` is absent, stale or unreachable                                                                                                                                                                            | owner runs `/doctor`, whose `store-check` rewrites it                                                                                                                                                                |
-| `gate closed: key_mismatch`                | the version's `hmac.key` is absent or its sha256 is not the protocol's `key_commitment`                                                                                                                                               | owner installs the committed key; `check-key` reports `match`. A fresh `keygen` never does                                                                                                                           |
+| `gate closed: key_mismatch`                | the version's `hmac.key` is absent or its sha256 is not the protocol's `key_commitment`                                                                                                                                               | owner installs the committed key; `check-key` reports `match`. A fresh `keygen` never does. A host that ran v2 [moves its state first](#moving-a-host-from-v2-to-v3)                                                 |
 | `gate closed: verification_pending`        | no passing, current record for the installed CLI version yet ([which records](#verification-records)), and nothing to act on: a run is in flight or was just started, none has run, or the last one crashed or hit an exhausted quota | wait: a later `detect` or `gate` starts the next run (see above)                                                                                                                                                     |
 | `gate closed: isolation_failed`            | one of three: the last run ended `failed`; the record passed but the protocol does not accept agy's derived exclusions; or it passed but codex's system layer now forces on a hook it does not allow                                  | owner acts, [by case](#isolation_failed)                                                                                                                                                                             |
 | `gate closed: model_unavailable`           | the resolver gave `gate` no model this version can run, or the last run ended because the model was not in the CLI's roster or catalog                                                                                                | as for `model_unavailable: …` above; the attempt's `error` names the model. It can stay up to 15 minutes after the model is back                                                                                     |
@@ -115,8 +113,7 @@ reports `gate closed: key_mismatch`: fix that, and the next one shows.
 
 ### Verification records
 
-Under v2 and astra-v1 the record is `verification/<reviewer>.json`. Under a
-version that leaves the model to co-review, `structural.json` and
+`structural.json` and
 `<model_family>.json` (the family co-review resolves) in
 `verification/<reviewer>/<cli_version>/` must both pass and be current for the
 reviewer's isolation binding. The owner can also run
@@ -135,13 +132,46 @@ still needs the owner.
 - **The protocol does not accept agy's exclusions:** the verifier found agy
   following an instruction file that is not on the protocol's
   `snapshot_policy.agy_extra_exclusions`. The gate starts no new run for it, and
-  adding a file to the list takes a new protocol version. A version that pins
-  agy's model needs the two lists to match, so there a listed file that agy did
-  not follow closes the gate too.
+  adding a file to the list takes a new protocol version.
 - **A new codex hook:** once the owner has checked that it only records
   activity, they run `co-review-trial-verify.py --reviewer codex` with
   `--allow-managed-hook '<command>'` for every system hook, and with
   `--trial-version` for any version but the default.
+
+### Moving a host from v2 to v3
+
+The default version keeps its state at `T` itself, so v3 looks where v2's files
+are. The owner does this on every host that has v2 state, **before v3's key goes
+there**. astra-v2 has a root of its own, `T/repo-access-astra-v2/`, and needs no
+move.
+
+1. Let every running v2 and astra-v1 review finish, its `appendix` included,
+   before updating the plugin: the new version registers neither, so it cannot
+   finish one. Then, still before updating, check that `T/outbox/` and
+   `T/repo-access-astra-v1/outbox/` are empty. If one is not, run the installed
+   `co-review-trial.py flush`, with `--trial-version repo-access-astra-v1` for
+   the second. Once v2 is retired, v3 sends what is left in the first, and
+   nothing sends the second.
+2. Rename v2's two files, once, before v3's key exists, and never again after:
+   on a host with no `hmac.key.repo-access-v2`, a repeat would move v3's own key
+   aside. **Never delete or overwrite the old key**: it is the key for v1's data
+   too.
+
+   ```bash
+   T="$HOME/.claude/co-review-trial"
+   mv -n "$T/hmac.key" "$T/hmac.key.repo-access-v2"
+   mv -n "$T/cohorts.json" "$T/cohorts.json.repo-access-v2"
+   ```
+
+3. Leave everything else. Verification, permission and store records name their
+   version, so v2's count as missing for v3, and `consent.json`, `gradings/` and
+   `captures/` are shared.
+
+Until step 2, v3 reads v2's `cohorts.json` as its own, because the file names no
+version: `eligible` can say yes. Nothing enrolls, because v2's key does not match
+v3's commitment: the reason is `gate closed: key_mismatch`, and `reserve` and
+`keygen` refuse too. The key is all that stops it. With v3's key installed and
+v2's `cohorts.json` still there, an open v2 cohort opens v3's.
 
 ### Rehearsal
 
@@ -150,8 +180,9 @@ real core is frozen
 ([why](../../../dev_docs/designs/2026-12-18-trial-reviewer-model-rule.md#rehearsal-before-the-freeze)).
 Its protocol has `"rehearsal": true`, so nothing uses it unless a command names
 its `trial_version`. **Pass `--trial-version <rehearsal>` only when the user
-asked for a rehearsal by that name.** One whose protocol has `superseded_by` is
-over and is not registered, so its `trial_version` is refused.
+asked for a rehearsal by that name.** One whose protocol has `superseded_by`, as
+the two that ran before v3 and astra-v2 do, is over and is not registered, so its
+`trial_version` is refused. The report below still reads its files.
 
 The protocol is a copy of its cohort's files that differs only in:
 
@@ -310,8 +341,7 @@ Pass the model the run's `reconciler` decision recorded
 the reconciler that ran is not the one planned at step 4, add
 `--reconciler-reason "<why the plan failed>"`. A model the cohort's rule
 accepts is then recorded as `changed`. One the rule rejects, or an unknown
-one, is `substituted`: under v2 and astra-v1, that is every model but the
-exact one each names. The pair is still graded; `audit` lists both.
+one, is `substituted`. The pair is still graded; `audit` lists both.
 
 ```bash
 <TRIAL> submit --run-id <run_id> --sources <sources.json> --findings "<record-dir>/<run_id>.findings.json" --diff "<the diff file the reconciler got>" --reconciler-model <model>

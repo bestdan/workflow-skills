@@ -2,8 +2,8 @@
 """Tests for co-review-trial.py's protocol registry and per-version state
 roots (#2052).
 
-A second protocol is registered beside a copy of the shipped one, in a temp
-protocol dir, and HOME is a temp dir, so T is a fixture. The cases show that
+A second protocol, shaped like the retired single-file ones, is registered
+beside a copy of the shipped default, in a temp protocol dir, and HOME is a temp dir, so T is a fixture. The cases show that
 the second version's verification, permissions, key, outbox and runs live
 under T/<trial_version>/, that the default's records at T are untouched,
 and that the shared consent file stays at T. No network: both protocols
@@ -13,7 +13,6 @@ have reservation_store.remote unset.
 from __future__ import annotations
 
 import contextlib
-import copy
 import importlib.util
 import io
 import json
@@ -28,17 +27,21 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "co-review-trial.py"
 VERIFY = ROOT / "scripts" / "co-review-trial-verify.py"
-SHIPPED = ROOT / "scripts" / "co-review-trial" / "repo-access-v2.json"
-SHIPPED_ASTRA = ROOT / "scripts" / "co-review-trial" / "repo-access-astra-v1.json"
+PROTOCOLS = ROOT / "scripts" / "co-review-trial"
 
-DEFAULT = "repo-access-v2"
-ASTRA = "repo-access-astra-v1"
+DEFAULT = "repo-access-v3"
+ASTRA = "repo-access-astra-v2"
+SHIPPED = PROTOCOLS / f"{DEFAULT}.core.json"
+SHIPPED_ASTRA = PROTOCOLS / f"{ASTRA}.core.json"
+# Retired, and kept: the store holds their rows. Both are single files.
+V2 = PROTOCOLS / "repo-access-v2.json"
+ASTRA_V1 = PROTOCOLS / "repo-access-astra-v1.json"
 ASTRA_RECONCILER = "gpt-6.3-astra"
 OTHER = "repo-access-other-v1"
 OTHER_RECONCILER = "other-reconciler-model"
 REHEARSAL = "repo-access-other-v1-rehearsal"
-V3_REHEARSAL = "repo-access-v3-rehearsal"
-ASTRA_REHEARSAL = "repo-access-astra-v2-rehearsal"
+# Each shipped version, and the retired one whose store it carries on in.
+SHIPPED_AFTER = {DEFAULT: V2, ASTRA: ASTRA_V1}
 
 
 def load(name, path):
@@ -60,9 +63,33 @@ def write_json(path, data):
     path.write_text(json.dumps(data))
 
 
+def single_file(version):
+    """v2 as it was while in force, under `version`: no remote and no key."""
+    proto = json.loads(V2.read_text())
+    del proto["superseded_by"]
+    proto["trial_version"] = version
+    proto["reservation_store"]["remote"] = None
+    proto["launch_slots"]["key_commitment"] = None
+    return proto
+
+
+def copy_shipped(core_path, protocols, commitment="0" * 64):
+    """A shipped pair in `protocols` with no store remote, and with
+    `commitment` whether or not the owner has added the real one; the path of
+    its core."""
+    files = trial.protocol_files(core_path)
+    core = json.loads(core_path.read_text())
+    core["launch_slots"]["key_commitment"] = commitment
+    write_json(protocols / core_path.name, core)
+    ops = json.loads(files["ops"].read_text())
+    ops["reservation_store"]["remote"] = None
+    write_json(protocols / files["ops"].name, ops)
+    return protocols / core_path.name
+
+
 def split_protocol(version):
-    """The shipped v2 as a (core, ops) pair under `version`."""
-    core = json.loads(SHIPPED.read_text())
+    """v2 as a (core, ops) pair under `version`."""
+    core = single_file(version)
     models = core["models"]
     del models["reviewers"]
     ops = {
@@ -72,7 +99,6 @@ def split_protocol(version):
         "pinned_files": {},
     }
     del core["reservation_store"]["remote"]
-    core["trial_version"] = version
     core["eligibility"]["reconciler_model"] = "split-reconciler-model"
     core["model_requirements"] = list(trial.MODEL_REQUIREMENTS)
     core["amendment_rule"] = {
@@ -95,14 +121,9 @@ class RegistryCase(unittest.TestCase):
         self.home.mkdir()
         self.t = self.home / ".claude" / "co-review-trial"
         self.protocols = self.tmp / "protocols"
-        shipped = json.loads(SHIPPED.read_text())
-        shipped["reservation_store"]["remote"] = None
-        self.default_path = self.protocols / "repo-access-v2.json"
-        write_json(self.default_path, shipped)
-        other = copy.deepcopy(shipped)
-        other["trial_version"] = OTHER
+        self.default_path = copy_shipped(SHIPPED, self.protocols)
+        other = single_file(OTHER)
         other["eligibility"]["reconciler_model"] = OTHER_RECONCILER
-        other["launch_slots"]["key_commitment"] = None
         self.other_path = self.protocols / "repo-access-other-v1.json"
         write_json(self.other_path, other)
         for mod in (trial, verify.trial):
@@ -157,26 +178,43 @@ class RegistryTests(RegistryCase):
         with self.assertRaisesRegex(trial.TrialError, "not registered"):
             trial.activate(OTHER)
 
-    def test_shipped_dir_registers_the_cohorts_and_no_rehearsal(self):
+    def test_shipped_dir_registers_exactly_the_two_cohorts(self):
         with (
             mock.patch.object(trial, "DEFAULT_PROTOCOL", SHIPPED),
-            mock.patch.object(trial, "PROTOCOL_DIR", SHIPPED.parent),
+            mock.patch.object(trial, "PROTOCOL_DIR", PROTOCOLS),
         ):
-            self.assertEqual(list(trial.registry()), [DEFAULT, ASTRA])
-            self.assertEqual(list(trial.live_registry()), [DEFAULT, ASTRA])
-            self.assertEqual(trial.protocol_for_reconciler(ASTRA_RECONCILER), ASTRA)
-            self.assertEqual(trial.protocol_for_reconciler("claude-opus-5-5"), DEFAULT)
-            self.assertIsNone(trial.protocol_for_reconciler("claude-opus-5-6"))
+            for listed in (trial.registry(), trial.live_registry()):
+                self.assertEqual(
+                    list(listed.items()), [(DEFAULT, SHIPPED), (ASTRA, SHIPPED_ASTRA)]
+                )
+            # An unknown model is None, and two claims would raise.
+            for model, want in (
+                ("claude-opus-5-5", DEFAULT),
+                ("claude-opus-5-6", DEFAULT),
+                ("claude-sonnet-5-5", DEFAULT),
+                ("gpt-6.3-astra", ASTRA),
+                ("gpt-6.4-astra", ASTRA),
+                ("gemini-4-hydrogen-high", None),
+            ):
+                with self.subTest(model):
+                    self.assertEqual(trial.protocol_for_reconciler(model), want)
+
+    def test_the_shipped_default_is_v3(self):
+        # setUp patches the module this file loads; a fresh one is as shipped.
+        fresh = load("co_review_trial_unpatched_under_test", SCRIPT)
+        self.assertEqual(fresh.DEFAULT_PROTOCOL.resolve(), SHIPPED.resolve())
 
     def test_every_shipped_split_protocol_has_its_key_and_its_log(self):
         with (
             mock.patch.object(trial, "DEFAULT_PROTOCOL", SHIPPED),
-            mock.patch.object(trial, "PROTOCOL_DIR", SHIPPED.parent),
+            mock.patch.object(trial, "PROTOCOL_DIR", PROTOCOLS),
         ):
             shipped = dict(trial.registry())
         # Retired, but their records are still read under these files.
-        for version in (V3_REHEARSAL, ASTRA_REHEARSAL):
-            shipped[version] = SHIPPED.parent / f"{version}.core.json"
+        for version in SHIPPED_AFTER:
+            shipped[f"{version}-rehearsal"] = (
+                PROTOCOLS / f"{version}-rehearsal.core.json"
+            )
         commitments = []
         for version, path in shipped.items():
             files = trial.protocol_files(path)
@@ -195,8 +233,8 @@ class RegistryTests(RegistryCase):
     def test_a_split_protocol_registers_once_by_its_core(self):
         with tempfile.TemporaryDirectory() as tmp:
             protocols = Path(tmp)
-            for shipped in (SHIPPED, SHIPPED_ASTRA):
-                (protocols / shipped.name).write_bytes(shipped.read_bytes())
+            copy_shipped(SHIPPED, protocols)
+            copy_shipped(SHIPPED_ASTRA, protocols)
             core, ops = split_protocol("repo-access-split-v1")
             write_json(protocols / "split.core.json", core)
             write_json(protocols / "split.ops.json", ops)
@@ -234,6 +272,7 @@ class RegistryTests(RegistryCase):
         data = json.loads(self.other_path.read_text())
         data["eligibility"]["reconciler_model"] = "claude-opus-5-5"
         write_json(self.other_path, data)
+        # The default claims it by its vendor pattern.
         with self.assertRaisesRegex(trial.TrialError, "claimed by"):
             trial.protocol_for_reconciler("claude-opus-5-5")
 
@@ -242,22 +281,21 @@ class RegistryTests(RegistryCase):
         pattern, in place of the exact-model `other`."""
         self.other_path.unlink(missing_ok=True)
         for name, pattern in patterns.items():
-            data = json.loads(self.default_path.read_text())
-            data["trial_version"] = f"repo-access-{name}-v1"
+            data = single_file(f"repo-access-{name}-v1")
             del data["eligibility"]["reconciler_model"]
             data["eligibility"]["reconciler_vendor"] = pattern
             write_json(self.protocols / f"{name}.json", data)
 
     def test_a_vendor_pattern_takes_any_model_of_that_vendor(self):
-        self.vendor_versions(claude="^claude-", gpt="^gpt-")
+        self.vendor_versions(gpt="^gpt-")
         for model, want in (
-            ("claude-opus-5-6", "repo-access-claude-v1"),
+            ("claude-opus-5-6", DEFAULT),
             ("gpt-6.4-astra", "repo-access-gpt-v1"),
             ("gemini-4-hydrogen-high", None),
         ):
             with self.subTest(model):
                 self.assertEqual(trial.protocol_for_reconciler(model), want)
-        # v2's exact model is the claude pattern's too.
+        self.vendor_versions(claude="^claude-")
         with self.assertRaisesRegex(trial.TrialError, "claimed by"):
             trial.protocol_for_reconciler("claude-opus-5-5")
 
@@ -302,52 +340,6 @@ class RegistryTests(RegistryCase):
         self.assertIn("not registered", out["error"])
 
 
-class ShippedAstraTests(RegistryCase):
-    def test_is_v2_with_its_own_reconciler_key_and_store(self):
-        v2 = json.loads(SHIPPED.read_text())
-        astra = json.loads(SHIPPED_ASTRA.read_text())
-        self.assertEqual(astra["trial_version"], ASTRA)
-        self.assertEqual(astra["eligibility"]["reconciler_model"], ASTRA_RECONCILER)
-        self.assertEqual(
-            astra["allocation"]["target_pairs"], {"codex": 285, "agy": 100}
-        )
-        # Frozen, with its own launch-slot key and its own reservation store.
-        self.assertIs(astra["frozen"], True)
-        commitment = astra["launch_slots"]["key_commitment"]
-        self.assertRegex(commitment, r"\A[0-9a-f]{64}\Z")
-        self.assertNotEqual(commitment, v2["launch_slots"]["key_commitment"])
-        remote = astra["reservation_store"]["remote"]
-        self.assertTrue(remote)
-        self.assertNotEqual(remote, v2["reservation_store"]["remote"])
-        self.assertNotIn("superseded_by", astra)
-        # Its live reconciler is not the grader's model, so its harness text
-        # names model difference as well; v2's does not.
-        self.assertIn("model difference", astra["grading_packets"]["harness"])
-        self.assertNotIn("model difference", v2["grading_packets"]["harness"])
-        for proto in (v2, astra):
-            del proto["grading_packets"]["harness"]
-            del proto["trial_version"], proto["frozen"]
-            del proto["eligibility"]["reconciler_model"]
-            del proto["launch_slots"]["key_commitment"]
-            del proto["reservation_store"]["remote"]
-        self.assertEqual(astra, v2)
-
-    def test_its_gate_is_closed(self):
-        with (
-            mock.patch.object(trial, "DEFAULT_PROTOCOL", SHIPPED),
-            mock.patch.object(trial, "PROTOCOL_DIR", SHIPPED.parent),
-            mock.patch.object(trial, "PLUGIN_ROOT", ROOT),
-        ):
-            for reviewer in ("codex", "agy"):
-                code, out = self.run_json("gate", reviewer, "--trial-version", ASTRA)
-                self.assertEqual(code, 1)
-                # The shipped pins hold, so only this host's records are
-                # missing: here, no key under the astra root.
-                self.assertNotIn("frozen", out["missing"])
-                self.assertIn("key_commitment", out["missing"])
-                self.assertIn("store", out["missing"])
-
-
 def set_leaves(proto):
     """Every leaf of `proto` by its key path."""
     out = {}
@@ -359,48 +351,116 @@ def set_leaves(proto):
     return out
 
 
-class ShippedRehearsalTests(unittest.TestCase):
+class ShippedTests(unittest.TestCase):
+    """The two cohorts as shipped and frozen."""
+
     @classmethod
     def setUpClass(cls):
-        cls.v2 = json.loads(SHIPPED.read_text())
-        cls.paths = {
-            version: SHIPPED.parent / f"{version}.core.json"
-            for version in (V3_REHEARSAL, ASTRA_REHEARSAL)
-        }
+        cls.paths = {v: PROTOCOLS / f"{v}.core.json" for v in SHIPPED_AFTER}
         cls.protos = {v: trial.load_protocol(p) for v, p in cls.paths.items()}
         cls.analysis = load(
             "co_review_trial_analysis_registry_under_test",
-            ROOT / "scripts" / "co-review-trial" / "analysis.py",
+            PROTOCOLS / "analysis.py",
         )
 
     def test_they_differ_only_in_what_separates_the_cohorts(self):
-        v3, astra = (
-            set_leaves(self.protos[v]) for v in (V3_REHEARSAL, ASTRA_REHEARSAL)
-        )
+        v3, astra = (set_leaves(p) for p in self.protos.values())
         differ = {k for k in set(v3) | set(astra) if v3.get(k) != astra.get(k)}
         self.assertEqual(
             differ,
             {
                 ("trial_version",),
-                ("superseded_by",),
                 ("eligibility", "reconciler_vendor"),
+                ("reservation_store", "remote"),
                 ("launch_slots", "key_commitment"),
                 ("operations", "initial_ops_sha256"),
             },
         )
 
-    def test_each_takes_its_own_vendor(self):
-        for version, takes, refuses in (
-            (V3_REHEARSAL, "claude-opus-5-6", "gpt-6.4-astra"),
-            (ASTRA_REHEARSAL, "gpt-6.4-astra", "claude-opus-5-6"),
-        ):
-            with self.subTest(version):
-                proto = self.protos[version]
-                self.assertTrue(trial.reconciler_matches(proto, takes))
-                self.assertFalse(trial.reconciler_matches(proto, refuses))
+    def test_each_differs_from_its_rehearsal_only_where_a_real_cohort_must(self):
+        allowed = {
+            "core": {
+                ("trial_version",),
+                ("rehearsal",),
+                ("superseded_by",),
+                ("allocation", "target_pairs", "codex"),
+                ("allocation", "target_pairs", "agy"),
+                ("grading_packets", "base"),
+                ("grading_packets", "swap"),
+                ("launch_slots", "key_commitment"),
+                ("operations", "initial_ops_sha256"),
+            },
+            "ops": {("trial_version",), ("reservation_store", "remote")},
+        }
+        for version, path in self.paths.items():
+            real = trial.protocol_files(path)
+            rehearsal = trial.protocol_files(
+                PROTOCOLS / f"{version}-rehearsal.core.json"
+            )
+            for side, may_differ in allowed.items():
+                with self.subTest(version, side=side):
+                    a, b = (
+                        json.loads(files[side].read_text())
+                        for files in (real, rehearsal)
+                    )
+                    # Pinned files move on after a rehearsal; which are pinned
+                    # must not.
+                    pins = [p.pop("pinned_files") for p in (a, b)]
+                    self.assertEqual(list(pins[0]), list(pins[1]))
+                    a, b = set_leaves(a), set_leaves(b)
+                    absent = object()
+                    differ = {
+                        k
+                        for k in set(a) | set(b)
+                        if a.get(k, absent) != b.get(k, absent)
+                    }
+                    self.assertLessEqual(differ, may_differ)
 
-    def test_only_the_rehearsals_accept_fewer_agy_exclusions(self):
-        pinned = {p.stem: trial.load_protocol(p) for p in (SHIPPED, SHIPPED_ASTRA)}
+    def test_what_differs_from_the_rehearsal_has_the_cohort_s_value(self):
+        for version, proto in self.protos.items():
+            with self.subTest(version):
+                retired = json.loads(SHIPPED_AFTER[version].read_text())
+                self.assertEqual(proto["trial_version"], version)
+                self.assertNotIn("rehearsal", proto)
+                self.assertNotIn("superseded_by", proto)
+                self.assertEqual(
+                    proto["allocation"]["target_pairs"], {"codex": 285, "agy": 100}
+                )
+                self.assertEqual(
+                    proto["reservation_store"]["remote"],
+                    retired["reservation_store"]["remote"],
+                )
+                # The rehearsal's rule, plus what happens when a child fails.
+                rehearsal = json.loads(
+                    (PROTOCOLS / f"{version}-rehearsal.core.json").read_text()
+                )
+                for kind in ("base", "swap"):
+                    text = proto["grading_packets"][kind]
+                    before = rehearsal["grading_packets"][kind]
+                    self.assertTrue(text.startswith(before + "; "))
+                    self.assertIn("child failed", text[len(before) :])
+                commitment = proto["launch_slots"]["key_commitment"]
+                self.assertRegex(commitment, trial.SHA256_RE)
+                self.assertNotEqual(
+                    commitment, retired["launch_slots"]["key_commitment"]
+                )
+
+    def test_each_retired_version_names_its_successor(self):
+        for version, retired in SHIPPED_AFTER.items():
+            for path in (retired, PROTOCOLS / f"{version}-rehearsal.core.json"):
+                with self.subTest(path.name):
+                    proto = trial.load_protocol(path)
+                    self.assertEqual(proto["superseded_by"], version)
+                    # Kept for the store's rows: its key and its remote. A
+                    # rehearsal's pins name the files it ran on, so they no
+                    # longer hold.
+                    self.assertRegex(
+                        proto["launch_slots"]["key_commitment"], trial.SHA256_RE
+                    )
+                    self.assertTrue(proto["reservation_store"]["remote"])
+
+    def test_only_a_shape_based_version_accepts_fewer_agy_exclusions(self):
+        pinned = {p.stem: trial.load_protocol(p) for p in (V2, ASTRA_V1)}
         record = {"reviewer": "agy", "passed": True, "cli_version": "1.6.1"}
         for version, proto in {**pinned, **self.protos}.items():
             listed = proto["snapshot_policy"]["agy_extra_exclusions"]
@@ -418,21 +478,27 @@ class ShippedRehearsalTests(unittest.TestCase):
                         listed if accepted else None,
                     )
 
-    def test_each_is_retired_for_the_protocol_it_rehearsed(self):
-        # Its pins name the files it ran on, so they no longer match.
-        self.assertEqual(
-            {v: p["superseded_by"] for v, p in self.protos.items()},
-            {V3_REHEARSAL: "repo-access-v3", ASTRA_REHEARSAL: "repo-access-astra-v2"},
-        )
-
-    def test_the_frozen_inputs_are_split_in_two(self):
+    def test_the_frozen_inputs_hold(self):
         for version, proto in self.protos.items():
             with self.subTest(version):
                 self.assertIs(proto["frozen"], True)
                 sides = (proto["pinned_files_core"], proto["pinned_files_ops"])
                 self.assertEqual([len(side) for side in sides], [25, 11])
+                for side in sides:
+                    self.assertEqual(
+                        {rel: trial.sha256_file(ROOT / rel) for rel in side}, side
+                    )
+                self.assertTrue(trial.input_hashes_hold(proto, ROOT))
+
+    def test_the_first_operations_file_is_the_one_its_core_names(self):
+        for version, path in self.paths.items():
+            with self.subTest(version):
+                files = trial.protocol_files(path)
+                # The log's entry 0 is the first file's record.
+                log, _ = trial.read_amendment_log(files["log"])
                 self.assertEqual(
-                    set(proto["pinned_files"]), set(self.v2["pinned_files"])
+                    self.protos[version]["operations"]["initial_ops_sha256"],
+                    log[0]["ops_sha256"],
                 )
 
     def test_the_core_describes_the_analysis_that_runs(self):
@@ -490,15 +556,127 @@ class ShippedRehearsalTests(unittest.TestCase):
                 )
 
 
+class ShippedGateTests(RegistryCase):
+    """The shipped pair, in place, on a host whose T is a fixture."""
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (
+            ("DEFAULT_PROTOCOL", SHIPPED),
+            ("PROTOCOL_DIR", PROTOCOLS),
+            ("PLUGIN_ROOT", ROOT),
+            # Nothing here may run a real reviewer CLI.
+            ("run_version", mock.Mock(return_value="9.9.9")),
+        ):
+            patch = mock.patch.object(trial, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        resolved = {"model_id": "m", "model_family": "f", "effort": "high"}
+        resolver = mock.patch.object(
+            trial.driver._DISPATCH, "resolve_reviewer", return_value=resolved
+        )
+        resolver.start()
+        self.addCleanup(resolver.stop)
+
+    def commit_to(self, commitment):
+        """Register copies of the shipped pair with this commitment, and no
+        store remote: no case here may reach a real store."""
+        protocols = self.tmp / "shipped"
+        default = copy_shipped(SHIPPED, protocols, commitment)
+        copy_shipped(SHIPPED_ASTRA, protocols, commitment)
+        for name, value in (
+            ("DEFAULT_PROTOCOL", default),
+            ("PROTOCOL_DIR", protocols),
+        ):
+            patch = mock.patch.object(trial, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def closed(self, reviewer, version):
+        code, out = self.run_json("gate", reviewer, "--trial-version", version)
+        self.assertEqual((code, out["gate"]), (1, "closed"))
+        self.assertEqual(out["trial_version"], version)
+        self.assertIsNone(out["reverify"])
+        return out
+
+    def test_each_gate_is_closed_on_a_new_host(self):
+        for version in SHIPPED_AFTER:
+            for reviewer in ("codex", "agy"):
+                with self.subTest(version, reviewer=reviewer):
+                    missing = self.closed(reviewer, version)["missing"]
+                    self.assertIn("key_commitment", missing)
+                    self.assertIn("store", missing)
+                    self.assertNotIn("frozen", missing)
+
+    def test_no_commitment_closes_both_gates_whatever_the_key(self):
+        self.commit_to(None)
+        write_json(self.t / "consent.json", {"owner/name": ["codex", "agy"]})
+        for version, root in ((DEFAULT, self.t), (ASTRA, self.t / ASTRA)):
+            root.mkdir(parents=True, exist_ok=True)
+            (root / "hmac.key").write_bytes(b"k" * 32)
+            for reviewer in ("codex", "agy"):
+                with self.subTest(version, reviewer=reviewer):
+                    out = self.closed(reviewer, version)
+                    self.assertEqual(out["cause"], "key_mismatch")
+
+    def test_a_host_still_holding_v2_s_state_enrolls_nothing_in_v3(self):
+        """T is v2's until the owner renames its key and cohort file. v3 reads
+        v2's open cohort as its own, so the key is what stops it."""
+        self.commit_to("0" * 64)
+        write_json(self.t / "consent.json", {"owner/name": ["codex", "agy"]})
+        (self.t / "hmac.key").write_bytes(b"v2" * 16)
+        write_json(
+            self.t / "cohorts.json",
+            {r: {"status": "open", "enrolled": 0} for r in ("codex", "agy")},
+        )
+        # `reserve` checks the key before it reaches for the store.
+        ops_path = self.tmp / "shipped" / f"{DEFAULT}.ops.json"
+        ops = json.loads(ops_path.read_text())
+        ops["reservation_store"]["remote"] = str(self.tmp / "no-store.git")
+        write_json(ops_path, ops)
+
+        def files():
+            return {p: p.read_bytes() for p in self.t.rglob("*") if p.is_file()}
+
+        before = files()
+        started = []
+        with mock.patch.object(
+            trial, "spawn_reverify", lambda *args: started.append(args)
+        ):
+            for reviewer in ("codex", "agy"):
+                with self.subTest(reviewer):
+                    argv = ["eligible", reviewer, "--repo", "owner/name"]
+                    argv += ["--mode", "unattended", "--own-repo", "--selected"]
+                    argv += ["--reconciler-model", "claude-opus-5-5"]
+                    code, out = self.run_json(*argv)
+                    self.assertEqual((code, out["reasons"]), (0, []))
+                    out = self.closed(reviewer, DEFAULT)
+                    self.assertEqual(out["cause"], "key_mismatch")
+                    argv = ["reserve", "--reviewer", reviewer, "--run-id", "r1"]
+                    argv += ["--capture-digest", "d" * 64, "--model-id", "m"]
+                    argv += ["--model-family", "f", "--effort", "high"]
+                    code, out = self.run_json(*argv)
+                    self.assertEqual(code, 2)
+                    self.assertIn("launch-slot key: mismatch", out["error"])
+            code, _ = self.run_main("detect", "--trial-version", DEFAULT)
+            self.assertEqual(code, 0)
+        self.assertEqual(started, [])
+        code, out = self.run_json("check-key")
+        self.assertEqual((code, out["key"]), (1, "mismatch"))
+        # The owner's keygen will not write over v2's key either.
+        code, out = self.run_json("keygen")
+        self.assertEqual(code, 2)
+        self.assertIn("refusing to replace it", out["error"])
+        self.assertEqual(files(), before)
+
+
 class CandidatesCase(RegistryCase):
     """`candidates` with astra registered too. `eligible` runs for real, in
     process; `gate` is a fixture that reports open."""
 
     def setUp(self):
         super().setUp()
-        astra = json.loads(SHIPPED_ASTRA.read_text())
-        astra["reservation_store"]["remote"] = None
-        write_json(self.protocols / "repo-access-astra-v1.json", astra)
+        copy_shipped(SHIPPED_ASTRA, self.protocols)
         write_json(self.t / "consent.json", {"owner/name": ["codex"]})
         self.calls = []
         real_env = trial.make_env
@@ -570,26 +748,19 @@ class CandidatesVersionTests(CandidatesCase):
         for argv in self.calls[1:]:
             self.assertEqual(argv[-2:], ["--trial-version", ASTRA])
 
-    def test_opus_reconciler_stays_on_the_default(self):
+    def test_any_claude_reconciler_stays_on_the_default(self):
         self.cohort(DEFAULT, "open")
         self.cohort(ASTRA, "closed")
-        code, out = self.candidates("claude-opus-5-5")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(out["trial_version"], DEFAULT)
-        self.assertTrue(out["candidates"][0]["candidate"])
-        for argv in self.calls:
-            self.assertNotIn("--trial-version", argv)
-
-    def test_a_vendor_cohort_takes_a_newer_model(self):
-        data = json.loads(self.other_path.read_text())
-        data["eligibility"]["reconciler_vendor"] = "^claude-"
-        write_json(self.other_path, data)
-        self.cohort(DEFAULT, "closed")
-        self.cohort(OTHER, "open")
-        code, out = self.candidates("claude-opus-5-6")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(out["trial_version"], OTHER)
-        self.assertEqual(out["candidates"][0]["eligible"]["reasons"], [])
+        for model in ("claude-opus-5-5", "claude-opus-5-6"):
+            with self.subTest(model):
+                self.calls.clear()
+                code, out = self.candidates(model)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(out["trial_version"], DEFAULT)
+                self.assertTrue(out["candidates"][0]["candidate"])
+                self.assertEqual(out["candidates"][0]["eligible"]["reasons"], [])
+                for argv in self.calls:
+                    self.assertNotIn("--trial-version", argv)
 
     def test_an_unclaimed_reconciler_is_a_mismatch(self):
         self.cohort(DEFAULT, "open")

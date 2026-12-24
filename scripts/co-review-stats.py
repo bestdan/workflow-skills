@@ -86,8 +86,8 @@ does) and every host's synced trial/<host>.jsonl, which
 co-review-ledger-sync.py --pull leaves in the shared clone; records.py's
 docstring says how a grade is credited to a reviewer and an arm.
 
-Each cohort, one protocol file in TRIAL_PROTOCOLS (repo-access-v2, then
-repo-access-astra-v1), is analysed on its own from its own records and
+Each cohort, one protocol file in TRIAL_PROTOCOLS (repo-access-v3, then
+repo-access-astra-v2), is analysed on its own from its own records and
 reported as its own section: no line pools two cohorts, and neither's result
 says anything about the other's. A cohort other than the first keeps its
 state under T/<trial_version> and is left out until it has enrolled a pair,
@@ -99,6 +99,11 @@ pair:
                non-terminal children. A pair with a missing arm is left out
                of the estimates but the failure figures, and its reviewer's
                decision is withheld.
+  amendments   for a protocol with an amendment log, before the estimates are
+               due too: each amendment dated after this reviewer's safety
+               look, with its reason, as co-review-trial.py `audit` finds
+               them (`after_safety_look`), or "none". A problem with the log,
+               which could hide one, is listed as well.
   estimates    shown only once the reviewer's enrolled pairs reach the
                protocol's allocation.target_pairs: the design allows no
                interim efficacy look. Per arm: assignments, grades, wrong,
@@ -276,7 +281,7 @@ def _trial_cli() -> Any:
 TRIAL_PROTOCOLS = {
     "repo-access": tuple(
         Path(__file__).resolve().parent / "co-review-trial" / name
-        for name in ("repo-access-v2.json", "repo-access-astra-v1.json")
+        for name in ("repo-access-v3.core.json", "repo-access-astra-v2.core.json")
     )
 }
 
@@ -690,6 +695,37 @@ def load_trial(
     return proto, records, files, pairs, usage
 
 
+def late_amendments(
+    protocol: Path, proto: Dict[str, Any], pairs: Dict[str, List[Dict[str, Any]]]
+) -> Optional[Tuple[List[Dict[str, Any]], List[str]]]:
+    """(`audit`'s after_safety_look entries, what is wrong with the amendment
+    log), computed by `audit`'s own functions; None for a single-file protocol,
+    which has no log."""
+    trial = _trial_cli()
+    files = trial.protocol_files(protocol)
+    if files["log"] is None:
+        return None
+    entries, _ = trial.read_amendment_log(files["log"])
+    checks = trial.accounting.amendment_checks(
+        proto, entries, pairs, trial_records.terminal_dispositions()
+    )
+    return checks["after_safety_look"], trial.amendment_log_problems(proto, files)
+
+
+def render_amendments(
+    late: Optional[Tuple[List[Dict[str, Any]], List[str]]], reviewer: str
+) -> List[str]:
+    """The amendments dated after `reviewer`'s safety look, as the design's
+    amendment rule asks, and any problem with the log that could hide one."""
+    if late is None:
+        return []
+    after = [e for e in late[0] if reviewer in e["reviewers"]]
+    lines = [f"amendments after the safety look: {len(after) or 'none'}"]
+    # A reason is free text: one line each, whatever it holds.
+    lines += [f"  {e['date']}  {' '.join(e['reason'].split())}" for e in after]
+    return lines + [f"  amendment log problem: {problem}" for problem in late[1]]
+
+
 def missing_line(rec: Any, nonterminal: int) -> str:
     if not rec.missing_pairs:
         if nonterminal:
@@ -903,7 +939,12 @@ def render_secondary(rec: Any, pairs: List[Any], primary: Any) -> List[str]:
     return lines + ["    " + line for line in table_lines(table)]
 
 
-def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
+def render_trial(
+    rec: Any,
+    target: Optional[int],
+    tv: str,
+    late: Optional[Tuple[List[Dict[str, Any]], List[str]]] = None,
+) -> List[str]:
     an = trial_analysis
     pairs = [an.pair_from_dict(p) for p in rec.analysed]
     nonterminal = sum(
@@ -914,6 +955,7 @@ def render_trial(rec: Any, target: Optional[int], tv: str) -> List[str]:
         f"enrolled {rec.enrolled} of {DASH if target is None else target} pairs; "
         f"analysed {len(pairs)}; non-terminal children {nonterminal}",
         missing_line(rec, nonterminal),
+        *render_amendments(late, rec.reviewer),
     ]
     if target is None or rec.enrolled < target:
         lines.append(
@@ -1549,6 +1591,7 @@ def cohort_report(
         )
         if not default and not any(store_pairs.values()):
             return None
+        late = late_amendments(protocol, proto, store_pairs)
         ledgers = args.ledger or [str(DEFAULT_LEDGER), str(SHARED_LEDGERS)]
         where = ", ".join(str(Path(v).expanduser()) for v in ledgers)
         targets = (proto.get("allocation") or {}).get("target_pairs") or {}
@@ -1597,7 +1640,7 @@ def cohort_report(
         else:
             target = targets.get(reviewer)
             target = target if type(target) is int else None
-            lines = render_trial(rec, target, tv)
+            lines = render_trial(rec, target, tv, late)
             # The replay is an outcome like the estimates, so it waits for the
             # target too: the protocol allows no interim look.
             if run_rows is not None and reviewer in due:

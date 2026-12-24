@@ -30,6 +30,9 @@ RUBRIC = ROOT / "skills" / "co-review" / "review_prompt.md"
 SKILL = ROOT / "skills" / "co-review" / "SKILL.md"
 AGY_DOC = ROOT / "skills" / "co-review" / "reviewers" / "agy.md"
 CODEX_DOC = ROOT / "skills" / "co-review" / "reviewers" / "codex.md"
+# The retired default: a single file whose commands name the model outright and
+# pass no effort.
+V2 = ROOT / "scripts" / "co-review-trial" / "repo-access-v2.json"
 
 
 def load(name, path):
@@ -98,8 +101,8 @@ def iso(moment):
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-# What co-review resolves for each reviewer, under v2's literal pins. The codex
-# effort is the operator's, not the catalog's default.
+# A pair's model for each reviewer. The codex effort is the operator's, not the
+# catalog's default.
 MODELS = {
     "codex": {
         "model_id": "gpt-6.1-terra",
@@ -119,7 +122,7 @@ def make_pair(reviewer):
     deadline = iso(now + timedelta(seconds=60))
     return {
         "pair_key": {
-            "trial_version": "repo-access-v2",
+            "trial_version": "repo-access-v3",
             "host": "testhost",
             "run_id": "run-1",
             "reviewer": reviewer,
@@ -129,14 +132,6 @@ def make_pair(reviewer):
         "slot_order": ["diff", "repo"],
         "children": {c: {"deadline": deadline} for c in ("diff", "repo")},
     }
-
-
-def take_model_and_effort(proto):
-    """Give `proto`'s codex invocations the placeholders v3's files have."""
-    for argv in proto["cli"]["codex"]["invocations"].values():
-        argv[argv.index("gpt-6.1-terra")] = "{model}"
-        at = argv.index("--ephemeral") + 1
-        argv[at:at] = ["-c", 'model_reasoning_effort="{effort}"']
 
 
 class FakeExporter:
@@ -221,13 +216,6 @@ class ArmCase(unittest.TestCase):
         ctxs = {c: self.ctx(c, reviewer) for c in ("diff", "repo")}
         specs = {c: self.builders[reviewer][c](ctxs[c]) for c in ctxs}
         return ctxs, specs
-
-    def write_protocol(self, edit):
-        """Run the builders under a copy of v2 that `edit` changed in place."""
-        proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
-        edit(proto)
-        self.protocol_path = self.tmp / "protocol.json"
-        self.protocol_path.write_text(json.dumps(proto))
 
     def assert_frozen_invocations(self, reviewer, ctxs, specs):
         invocations = trial.load_protocol(self.protocol_path)["cli"][reviewer][
@@ -333,6 +321,8 @@ class CodexSpecs(ArmCase):
                 "exec",
                 "--strict-config",
                 "--ephemeral",
+                "-c",
+                'model_reasoning_effort="medium"',
                 "--skip-git-repo-check",
                 "--sandbox",
                 "read-only",
@@ -381,6 +371,10 @@ class CodexSpecs(ArmCase):
         # trial's additions and what is left is the ordinary dispatch's argv.
         ctxs, specs = self.build_both("codex")
         dn = [self.normal(a, ctxs["diff"]) for a in specs["diff"].argv]
+        # The effort is the trial's own: an ordinary dispatch leaves it to codex.
+        at = dn.index('model_reasoning_effort="medium"')
+        self.assertEqual(dn[at - 1], "-c")
+        del dn[at - 1 : at + 1]
         trial_only = {
             "--strict-config",
             "--ephemeral",
@@ -427,7 +421,6 @@ class CodexSpecs(ArmCase):
             self.builders["codex"]["repo"](ctx)
 
     def test_the_effort_is_passed_when_the_invocation_has_its_placeholder(self):
-        self.write_protocol(take_model_and_effort)
         ctxs, specs = self.build_both("codex")
         self.assert_frozen_invocations("codex", ctxs, specs)
         for arm, spec in specs.items():
@@ -438,12 +431,14 @@ class CodexSpecs(ArmCase):
             self.assertEqual(spec.store_data, MODELS["codex"], arm)
 
     def test_an_effort_not_passed_is_recorded_as_the_catalog_default(self):
+        self.protocol_path = V2
         _, specs = self.build_both("codex")
         for arm, spec in specs.items():
             self.assertNotIn("model_reasoning_effort", " ".join(spec.argv), arm)
             self.assertEqual(spec.store_data, dict(MODELS["codex"], effort="low"), arm)
 
     def test_a_catalog_with_no_default_for_the_model_fails_setup(self):
+        self.protocol_path = V2
         for model_id, why in (
             ("gpt-6.2-sol", "no default_reasoning_level for gpt-6.2-sol"),
             ("gpt-9", "model_unavailable: gpt-9 is not in codex's catalog"),
@@ -456,7 +451,6 @@ class CodexSpecs(ArmCase):
                 shutil.rmtree(ctx.workspace)
 
     def test_a_model_not_in_the_catalog_fails_setup_with_the_effort_passed(self):
-        self.write_protocol(take_model_and_effort)
         reader = arms._load_reader()
         with mock.patch.object(reader, "build_codex_home") as build_home:
             builders = arms.arm_builders(
@@ -489,11 +483,11 @@ class CodexSpecs(ArmCase):
             mock.patch.dict(os.environ, {"PATH": path}),
             mock.patch.object(arms, "passes_effort", passes),
         ):
-            for arm, version in (("diff", None), ("repo", "repo-access-astra-v1")):
+            for arm, version in (("diff", None), ("repo", "repo-access-astra-v2")):
                 trial.activate(version)
                 trial.ARM_BUILDERS["codex"][arm](self.ctx(arm))
         self.assertEqual(
-            reads, [("repo-access-v2", "codex"), ("repo-access-astra-v1", "codex")]
+            reads, [("repo-access-v3", "codex"), ("repo-access-astra-v2", "codex")]
         )
 
 
@@ -595,17 +589,17 @@ class AgySpecs(ArmCase):
             self.builders["agy"]["diff"](ctx)
 
 
-class RehearsalArms(ArmCase):
+class ShippedArms(ArmCase):
     def test_each_frozen_invocation_is_the_command_built(self):
-        for version in ("repo-access-v3-rehearsal", "repo-access-astra-v2-rehearsal"):
-            self.protocol_path = trial.PROTOCOL_DIR / f"{version}.core.json"
+        for version, path in trial.registry().items():
+            self.protocol_path = path
             cli = trial.load_protocol(self.protocol_path)["cli"]
             for reviewer in ("codex", "agy"):
                 with self.subTest(version=version, reviewer=reviewer):
                     ctxs, specs = self.build_both(reviewer)
                     self.assert_frozen_invocations(reviewer, ctxs, specs)
                     for arm, spec in specs.items():
-                        # MODELS names the models v2 pins, so a literal left in
+                        # MODELS names what the reviewers run today, so a literal left in
                         # the file would match the command too.
                         self.assertIn("{model}", cli[reviewer]["invocations"][arm])
                         # The pair's effort, not the catalog's default.
@@ -614,22 +608,37 @@ class RehearsalArms(ArmCase):
 
 
 class CommandTemplate(unittest.TestCase):
-    def test_it_is_the_frozen_invocation_with_the_model_left_out(self):
-        proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
-        for reviewer in ("codex", "agy"):
-            model = proto["models"]["reviewers"][reviewer]
-            frozen = proto["cli"][reviewer]["invocations"]
-            swap = {reviewer: "<EXE>", model: "<MODEL>"}
-            self.assertEqual(
-                arms.command_template(reviewer, proto),
-                {arm: [swap.get(t, t) for t in argv] for arm, argv in frozen.items()},
-            )
+    def assert_template(self, proto, reviewer, model):
+        frozen = proto["cli"][reviewer]["invocations"]
+        self.assertEqual(
+            arms.command_template(reviewer, proto),
+            {
+                arm: [
+                    {reviewer: "<EXE>", model: "<MODEL>"}.get(
+                        t, t.replace("{effort}", "<EFFORT>")
+                    )
+                    for t in argv
+                ]
+                for arm, argv in frozen.items()
+            },
+        )
 
-    def test_it_has_an_effort_placeholder_where_the_protocol_does(self):
-        proto = trial.load_protocol(trial.DEFAULT_PROTOCOL)
-        take_model_and_effort(proto)
-        for argv in arms.command_template("codex", proto).values():
-            self.assertIn('model_reasoning_effort="<EFFORT>"', argv)
+    def test_it_is_the_frozen_invocation_with_its_placeholders(self):
+        for version, path in trial.registry().items():
+            proto = trial.load_protocol(path)
+            for reviewer in ("codex", "agy"):
+                with self.subTest(version, reviewer=reviewer):
+                    self.assert_template(proto, reviewer, "{model}")
+            for argv in arms.command_template("codex", proto).values():
+                self.assertIn('model_reasoning_effort="<EFFORT>"', argv)
+
+    def test_a_pinned_model_is_left_out_and_no_effort_is_added(self):
+        proto = trial.load_protocol(V2)
+        for reviewer in ("codex", "agy"):
+            with self.subTest(reviewer):
+                self.assert_template(
+                    proto, reviewer, proto["models"]["reviewers"][reviewer]
+                )
 
 
 class ResolveExe(unittest.TestCase):
@@ -756,7 +765,7 @@ class RunPair(ArmCase):
             self.assertEqual(terminal["cached_input_tokens"], 4)
             self.assertEqual(
                 {k: terminal[k] for k in arms.MODEL_FIELDS},
-                dict(MODELS["codex"], effort="low"),
+                MODELS["codex"],
             )
             trial.store.check_data(terminal)
         # The trial home's refreshed token reached the operator.

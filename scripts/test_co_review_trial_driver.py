@@ -22,6 +22,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Optional
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,14 +35,14 @@ _spec.loader.exec_module(trial)
 driver = trial.driver
 accounting = trial.accounting
 
-VERSION = "repo-access-v2"
-ASTRA = "repo-access-astra-v1"
+VERSION = "repo-access-v3"
+ASTRA = "repo-access-astra-v2"
 ASTRA_RECONCILER = "gpt-6.3-astra"
 HOST = "testhost"
 OPUS = "claude-opus-5-5"
-# A test-only cohort whose rule is a vendor pattern, with no exact model.
-VENDOR = "repo-access-vendor-v1"
-PLANNED = {VERSION: OPUS, ASTRA: ASTRA_RECONCILER, VENDOR: OPUS}
+# A test-only cohort whose rule is an exact model, as the retired ones' was.
+EXACT = "repo-access-exact-v1"
+PLANNED = {VERSION: OPUS, ASTRA: ASTRA_RECONCILER, EXACT: OPUS}
 RUN = "run-1"
 CAPTURE = "0123456789abcdef-20261209T000000Z-a1b2c3"
 DIGEST = "d" * 64
@@ -56,19 +57,19 @@ CODEX_MODEL = {
     "model_family": "gpt-6.1-terra",
     "effort": "high",
 }
-# What co-review resolves for agy, which v2 pins by its display label.
-AGY_BY_ID = {
+AGY_MODEL = {
     "model_id": "gemini-4-hydrogen-high",
     "model_family": "gemini-4-hydrogen",
     "effort": "high",
 }
+# How a protocol that names agy's model, as the retired ones do, names it.
 AGY_PIN = "Gemini 4 Hydrogen (High)"
 AGY_PIN_REASON = f"{VERSION} pins {AGY_PIN}, co-review resolves gemini-4-hydrogen-high"
 
 
 def fake_resolve(reviewer):
-    """co-review's resolver, giving each reviewer the model v2 pins."""
-    return {"codex": CODEX_MODEL, "agy": dict(AGY_BY_ID, model_id=AGY_PIN)}[reviewer]
+    """co-review's resolver."""
+    return {"codex": CODEX_MODEL, "agy": AGY_MODEL}[reviewer]
 
 
 def proc(code=0, out=None, err=""):
@@ -158,6 +159,8 @@ class Fakes:
 class DriverCase(unittest.TestCase):
     # The cohort `start` enrolls in; a subclass names another to run there.
     trial_version = VERSION
+    # The literal model the protocol names for agy; the shipped ones name none.
+    agy_pin: Optional[str] = None
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -220,8 +223,11 @@ class DriverCase(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def make_env(self):
+        env = trial.driver_env()
+        if self.agy_pin is not None:
+            env.proto["models"]["reviewers"] = {"agy": self.agy_pin}
         return dataclasses.replace(
-            trial.driver_env(),
+            env,
             run=self.fx.run,
             now=self.fx.now,
             sleep=self.fx.sleep,
@@ -585,7 +591,7 @@ class CandidatesTests(DriverCase):
         self.fx.handlers.update(
             {"eligible:codex": yes, "eligible:agy": yes, "gate:codex": gate}
         )
-        self.resolve.side_effect = {"codex": CODEX_MODEL, "agy": AGY_BY_ID}.get
+        self.agy_pin = AGY_PIN
         # A model after the `=` is not read.
         code, out = self.candidates("--reviewer", "codex=x", "--reviewer", "agy=y")
         self.assertEqual(code, 0)
@@ -732,9 +738,11 @@ class StartTests(DriverCase):
         self.assertNotIn("reserve:codex", self.fx.keys())
 
     def test_a_reviewer_without_a_usable_model_reserves_nothing(self):
+        # Only the first case reaches the pin; the resolver fails the others.
+        self.agy_pin = AGY_PIN
         dispatch = driver._DISPATCH
         for result, reason in (
-            (AGY_BY_ID, f"model_unavailable: {AGY_PIN_REASON}"),
+            (AGY_MODEL, f"model_unavailable: {AGY_PIN_REASON}"),
             (dispatch.Unresolvable("no roster"), "model_unavailable: no roster"),
             (dispatch.Refused("no"), "resolve error: no"),
         ):
@@ -1337,7 +1345,7 @@ class SubmitTests(SubmitCase):
         # The owner's audit now sees both ungraded repo halves.
         folded = accounting.fold_rows(rows, VERSION, 0)
         result, _ = accounting.audit(
-            json.loads(trial.DEFAULT_PROTOCOL.read_text()),
+            trial.load_protocol(trial.DEFAULT_PROTOCOL),
             {"codex": [], "agy": []},
             folded,
             {},
@@ -1843,7 +1851,7 @@ class CohortSubmitCase(SubmitCase):
 class AstraSubstitutionTests(CohortSubmitCase):
     """A reconciler change after reservation in the astra cohort (#2078).
     `submit` finds the run under the astra root, so the change is measured
-    against astra's planned reconciler, not v2's Opus."""
+    against astra's planned reconciler, not v3's Opus."""
 
     trial_version = ASTRA
 
@@ -1867,7 +1875,7 @@ class AstraSubstitutionTests(CohortSubmitCase):
             (RUN, ASTRA_RECONCILER, OPUS, "astra unavailable"),
         )
         self.assertEqual(flag["pair_keys"]["codex"]["trial_version"], ASTRA)
-        # v2's audit reads its own root and never sees an astra run.
+        # v3's audit reads its own root and never sees an astra run.
         self.assertEqual(self.audit()["reconciler_substituted"], [])
 
     def test_the_planned_astra_reconciler_is_not_flagged(self):
@@ -1886,42 +1894,10 @@ class AstraSubstitutionTests(CohortSubmitCase):
             (out["reconciler_substituted"], out["unreadable_runs"]), ([], [])
         )
 
-    def test_a_run_started_before_the_plan_was_recorded(self):
-        # The plan is then the version's exact model.
-        self.enroll("codex")
-        self.ran("codex")
-        self.forget_the_plan()
-        rec = self.resubmit("--reconciler-model", ASTRA_RECONCILER)
-        self.assertEqual(
-            (rec["planned"], rec["substituted"], rec["changed"]),
-            (ASTRA_RECONCILER, False, False),
-        )
-
 
 class VendorReconcilerTests(CohortSubmitCase):
-    """A cohort whose rule is `reconciler_vendor`: another model of the vendor
-    is a change, not a substitution."""
-
-    trial_version = VENDOR
-
-    def setUp(self):
-        super().setUp()
-        protocols = self.tmp / "protocols"
-        protocols.mkdir()
-        shipped = trial.DEFAULT_PROTOCOL
-        data = json.loads(shipped.read_text())
-        (protocols / shipped.name).write_text(json.dumps(data))
-        data["trial_version"] = VENDOR
-        del data["eligibility"]["reconciler_model"]
-        data["eligibility"]["reconciler_vendor"] = "^claude-"
-        (protocols / "vendor.json").write_text(json.dumps(data))
-        for name, value in (
-            ("DEFAULT_PROTOCOL", protocols / shipped.name),
-            ("PROTOCOL_DIR", protocols),
-        ):
-            patch = mock.patch.object(trial, name, value)
-            patch.start()
-            self.addCleanup(patch.stop)
+    """v3's rule is `reconciler_vendor`: another model of the vendor is a
+    change, not a substitution."""
 
     def test_another_model_of_the_vendor_is_changed(self):
         rec = self.submit_as("--reconciler-model", "claude-opus-5-6")
@@ -1934,13 +1910,13 @@ class VendorReconcilerTests(CohortSubmitCase):
                 "changed": True,
             },
         )
-        out = self.audit("--trial-version", VENDOR)
+        out = self.audit()
         [flag] = out["reconciler_changed"]
         self.assertEqual(
             (flag["run_id"], flag["planned"], flag["actual"]),
             (RUN, OPUS, "claude-opus-5-6"),
         )
-        self.assertEqual(flag["pair_keys"]["codex"]["trial_version"], VENDOR)
+        self.assertEqual(flag["pair_keys"]["codex"]["trial_version"], VERSION)
         self.assertEqual(out["reconciler_substituted"], [])
         self.assertIs(out["clean"], True)
 
@@ -1948,7 +1924,6 @@ class VendorReconcilerTests(CohortSubmitCase):
         self.enroll("codex")
         self.ran("codex")
         env = trial.make_env()
-        env.proto["eligibility"] = {"reconciler_vendor": "^claude-"}
         state = {"planned_reconciler": OPUS}
         for actual in (ASTRA_RECONCILER, None):
             with self.subTest(actual):
@@ -1963,6 +1938,34 @@ class VendorReconcilerTests(CohortSubmitCase):
         rec = self.resubmit("--reconciler-model", "claude-opus-5-6")
         self.assertEqual(
             (rec["planned"], rec["substituted"], rec["changed"]), (None, False, False)
+        )
+
+
+class ExactReconcilerTests(CohortSubmitCase):
+    """A cohort whose rule is one exact model, as the retired versions' is."""
+
+    trial_version = EXACT
+
+    def setUp(self):
+        super().setUp()
+        protocols = self.tmp / "protocols"
+        protocols.mkdir()
+        data = json.loads((trial.PROTOCOL_DIR / "repo-access-v2.json").read_text())
+        del data["superseded_by"]
+        data["trial_version"] = EXACT
+        (protocols / "exact.json").write_text(json.dumps(data))
+        patch = mock.patch.object(trial, "PROTOCOL_DIR", protocols)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_run_started_before_the_plan_was_recorded(self):
+        # The plan is then the version's exact model.
+        self.enroll("codex")
+        self.ran("codex")
+        self.forget_the_plan()
+        rec = self.resubmit("--reconciler-model", OPUS)
+        self.assertEqual(
+            (rec["planned"], rec["substituted"], rec["changed"]), (OPUS, False, False)
         )
 
 

@@ -639,7 +639,7 @@ calling again resumes the wait.
   each finding's Comment-style label is the literal `<label>`, for the skill
   to fill in.
 
-The protocol defaults to co-review-trial/repo-access-v2.json beside this
+The protocol defaults to co-review-trial/repo-access-v3.core.json beside this
 script. Its `pinned_files` are repo-relative paths under the plugin root, each
 pinned to a sha256 hex digest, or null until the protocol is frozen.
 
@@ -678,20 +678,20 @@ and an amendment log with nothing wrong with it.
 The registry (registry()) is every *.json in co-review-trial/ but the
 *.ops.json, keyed by its trial_version: the default first, then the others by
 file name. A protocol whose `superseded_by` names its successor is closed and
-is not registered: repo-access-v1.json is kept for the record, and
-repo-access-v2 took over its store, key and state root
-(dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md, "CLI versions"). The
-two rehearsals are closed the same way: they ran on files that have since
-changed, so their pins no longer hold. A
-second file with a registered version is an error, and so is a version that is not
-a safe path segment or that names one of T's own entries.
+is not registered: its file stays for the record and for the store's rows, and
+its pins may no longer hold, as the two rehearsals' do not. The default's state
+root is T itself, so a new default finds its predecessor's files there, and the
+owner moves them first ("Moving a host from v2 to v3" in
+skills/co-review/references/repo-access-trial.md). A second file with a
+registered version is an error, and so is a version that is not a safe path
+segment or that names one of T's own entries.
 protocol_for_reconciler() finds the version whose reconciler rule accepts a
 given model, and two versions claiming one model is an error. The rule is
 eligibility.reconciler_vendor, a pattern matched from the start of the model
 ID; a version without one takes only its exact eligibility.reconciler_model
-(driver.py's reconciler_matches). repo-access-astra-v1 is v2 for reviews gpt-6.3-astra
-reconciles, a cohort of its own, with its own key commitment and store
-remote.
+(driver.py's reconciler_matches). repo-access-v3 takes any Claude reconciler.
+repo-access-astra-v2 is the same protocol for reviews a GPT model reconciles, a
+cohort of its own, with its own key commitment and store remote.
 
 A protocol with `"rehearsal": true` is registered but acts only when
 --trial-version names it: protocol_for_reconciler(), and `detect` and
@@ -930,7 +930,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PROTOCOL = (
-    Path(__file__).resolve().parent / "co-review-trial" / "repo-access-v2.json"
+    Path(__file__).resolve().parent / "co-review-trial" / "repo-access-v3.core.json"
 )
 # The registry: every protocol file here, the default included (registry()).
 PROTOCOL_DIR = DEFAULT_PROTOCOL.parent

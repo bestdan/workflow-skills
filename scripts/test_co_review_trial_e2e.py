@@ -51,8 +51,8 @@ descriptive = _load(
     "co_review_trial_descriptive", SCRIPTS / "co-review-trial" / "descriptive.py"
 )
 
-PROTO = SCRIPTS / "co-review-trial" / "repo-access-v2.json"
-VERSION = json.loads(PROTO.read_text())["trial_version"]
+PROTO = SCRIPTS / "co-review-trial" / "repo-access-v3.core.json"
+VERSION = trial.load_protocol(PROTO)["trial_version"]
 CAPTURE = "f" * 16 + "-20261207T000000Z-abcdef"
 RUN = "run-0"
 HOST = "h1"
@@ -315,7 +315,7 @@ class ReviewCase(unittest.TestCase):
         gid = manifest["grading_id"]
         saved = {i: grade.packet_path(gradings, gid, i).read_bytes() for i in ids}
         result, code = grade.recover_grading(
-            manifest, saved, ids, json.loads(PROTO.read_text()), Export(home), ROOT,
+            manifest, saved, ids, trial.load_protocol(PROTO), Export(home), ROOT,
             builder=fake_grader, gradings=gradings, poll_s=0.01, kill_grace=0.05,
         )  # fmt: skip
         self.assertEqual(code, 0, result)
@@ -325,7 +325,7 @@ class ReviewCase(unittest.TestCase):
             raise OSError("no process")
         if grading == "dies first":
             return
-        proto = json.loads(PROTO.read_text())
+        proto = trial.load_protocol(PROTO)
         proto["models"].update(matcher="fake", matcher_prompt_sha256="0" * 64)
 
         class Died(BaseException):
@@ -362,7 +362,7 @@ class ReviewCase(unittest.TestCase):
         pairs = {r: store.list_pairs(ev) for r, ev in out.events.items()}
         folded = accounting.fold_rows(raw, VERSION, skipped)
         out.audit, _ = accounting.audit(
-            json.loads(PROTO.read_text()), pairs, folded, manifests, bad, gradings,
+            trial.load_protocol(PROTO), pairs, folded, manifests, bad, gradings,
             self.tmp / "captures", time.time(), store.TERMINAL,
         )  # fmt: skip
         never = accounting.never_graded(
@@ -608,7 +608,7 @@ class Decisions(ReviewCase):
             "".join(json.dumps(x) + "\n" for x in synced)
         )
         (root / "ledger").write_text("")
-        proto = json.loads(PROTO.read_text())
+        proto = trial.load_protocol(PROTO)
         proto["allocation"]["target_pairs"]["codex"] = len(reviews)
         (root / "protocol.json").write_text(json.dumps(proto))
         out = io.StringIO()
