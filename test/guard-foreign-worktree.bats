@@ -395,18 +395,84 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$repo" "echo K=v > $wt/.env"
 }
 
+# git acts on the whole checkout, wherever inside it the call runs.
+@test "a git write run from an ignored directory of the main checkout is denied" {
+  own_fixture
+  echo 'local/' >"$repo/.git/info/exclude"
+  mkdir "$repo/local"
+  bash_case allow "$wt" "cp /tmp/claude/x $repo/local/cfg.yml"
+  bash_case deny "$wt" "git -C $repo/local commit -am x"
+  bash_case deny "$wt" "git -C $repo/local reset --hard HEAD~1"
+  bash_case deny "$wt" "cd $repo/local && git commit -am x"
+}
+
+# git cannot restore an ignored file, so writing one is allowed, removing is not.
+@test "removing an ignored path from the main checkout is denied" {
+  own_fixture
+  printf '.env\nlocal/\n' >"$repo/.git/info/exclude"
+  mkdir "$repo/local"
+  bash_case deny "$wt" "rm $repo/.env"
+  bash_case deny "$wt" "rm -rf $repo/local"
+  bash_case deny "$wt" "mv $repo/.env /tmp/claude/x"
+  bash_case deny "$wt" "mv -t /tmp/claude $repo/.env"
+  bash_case deny "$wt" "rsync -a --delete /tmp/claude/x/ $repo/local/"
+  bash_case allow "$wt" "mv /tmp/claude/x $repo/.env"
+  bash_case allow "$wt" "rsync -a /tmp/claude/x/ $repo/local/"
+}
+
+@test "an ignored .claude or .git below the top of the main checkout is denied" {
+  own_fixture
+  printf '.claude/\nvendor/\n' >"$repo/.git/info/exclude"
+  bash_case deny "$wt" "echo x > $repo/sub/.claude/settings.json"
+  bash_case deny "$wt" "echo x > $repo/vendor/x/.git/config"
+  bash_case deny "$wt" "echo x > $repo/vendor/.CLAUDE/settings.json"
+  bash_case allow "$wt" "echo x > $repo/vendor/x/config"
+}
+
+@test "a write to an ignored directory holding a worktree or a tracked file is denied" {
+  own_fixture
+  printf 'trees/\nlocal/\nlink\n' >"$repo/.git/info/exclude"
+  git -C "$repo" worktree add -q -b nested "$repo/trees/nested"
+  bash_case deny "$wt" "chmod -R 700 $repo/trees"
+  mkdir "$repo/local"
+  echo x >"$repo/local/tracked.txt"
+  git -C "$repo" add -f local/tracked.txt
+  bash_case deny "$wt" "chmod -R 700 $repo/local"
+  ln -s file.txt "$repo/link"
+  bash_case deny "$wt" "echo x > $repo/link"
+}
+
 @test "a fast-forward of a clean main checkout on its default branch is allowed" {
   own_fixture
+  echo x >"$repo/untracked.txt"
   bash_case allow "$wt" "git -C $repo pull --ff-only"
-  bash_case allow "$wt" "git -C $repo pull --ff-only origin main"
+  bash_case allow "$wt" "git -C $repo pull -q --ff-only origin main"
   bash_case allow "$wt" "git -C $repo merge --ff-only origin/main"
   bash_case allow "$wt" "cd $repo && git pull --ff-only"
+}
+
+@test "an unnamed fast-forward follows only an origin upstream of the same branch" {
+  own_fixture
+  git -C "$repo" config branch.main.remote origin
+  git -C "$repo" config branch.main.merge refs/heads/main
+  bash_case allow "$wt" "git -C $repo pull --ff-only"
+  git -C "$repo" config branch.main.merge refs/heads/feature
+  bash_case deny "$wt" "git -C $repo pull --ff-only"
+  bash_case deny "$wt" "git -C $repo pull --ff-only origin"
+  bash_case allow "$wt" "git -C $repo pull --ff-only origin main"
+  git -C "$repo" config branch.main.merge refs/heads/main
+  git -C "$repo" config branch.main.remote upstream
+  bash_case deny "$wt" "git -C $repo pull --ff-only"
 }
 
 @test "any other pull or merge into the main checkout, or into a dirty or moved one, is denied" {
   own_fixture
   bash_case deny "$wt" "git -C $repo pull"
   bash_case deny "$wt" "git -C $repo pull --rebase --ff-only"
+  bash_case deny "$wt" "git -C $repo pull --ff-only --ff"
+  bash_case deny "$wt" "git -C $repo pull --ff-only --autostash"
+  bash_case deny "$wt" "git -C $repo merge --ff-only --ff origin/main"
+  bash_case deny "$wt" "git -C $repo merge --ff-only --no-f origin/main"
   bash_case deny "$wt" "git -C $repo pull --ff-only origin feature"
   bash_case deny "$wt" "git -C $repo pull --ff-only upstream main"
   bash_case deny "$wt" "git -C $repo merge --ff-only feature"

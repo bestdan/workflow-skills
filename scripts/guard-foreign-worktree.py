@@ -27,7 +27,10 @@ TWO DECISIONS, ONE HOOK.
 
   1. A write into a *different* linked worktree of the session's own repo is
      DENIED, with ``EnterWorktree`` named in the refusal: by ``name`` when
-     ``worktree-name-for.sh`` gives the worktree one, else by ``path``.
+     ``worktree-name-for.sh`` gives the worktree one, else by ``path``. So
+     is a write into the main checkout from a linked worktree, except writing
+     (not removing) an ignored, untracked file, or a fast-forward from
+     upstream (`_main_local`).
   2. The first write of a session standing in a MAIN checkout on its default
      branch emits a non-blocking warning: write-work belongs in a worktree.
      Non-blocking so a deliberate one-line fix still goes through.
@@ -229,6 +232,9 @@ _WRITERS = {
 # written. `mv` is not here, because it removes its source, and neither is
 # `ln`: its destination is the source, an alias later writes go through.
 _COPIERS = {"cp", "install", "rsync"}
+
+# Of the writers, those that remove every operand (`_deleted`).
+_DELETERS = {"rm", "rmdir", "unlink", "shred"}
 
 # Commands known only to read, so running one after a `cd` into a foreign
 # worktree is not a write. Anything not listed, run there, still counts as
@@ -578,6 +584,27 @@ def _writer_targets(head: str | None, tokens: list[str], head_at: int) -> list[s
     return operands[-1:]
 
 
+def _deleted(head: str | None, args: list[str], targets: list[str]) -> set[str]:
+    """Which of a writer's ``targets`` the command removes rather than writes.
+
+    `mv` removes its sources and writes its destination, so
+    `mv tmp <main>/.co-review.yml` is a write there.
+    """
+    if head in _DELETERS:
+        return set(targets)
+    if head == "rsync" and any(
+        a.startswith(("--del", "--remove-source-files")) for a in args
+    ):
+        return set(targets)
+    if head != "mv" or not targets:
+        return set()
+    into = targets[-1]
+    for k, arg in enumerate(args):
+        if arg in ("-t", "--target-directory") and k + 1 < len(args):
+            into = args[k + 1]
+    return set(targets) - {into}
+
+
 # A stdin redirect from a file. `<<`/`<<<` are heredocs, `<&` duplicates an fd,
 # and `<(` is process substitution.
 _STDIN_FILE = re.compile(
@@ -856,6 +883,19 @@ REACH = "reach"
 # write, but one that moves a branch only forward to where upstream already
 # is. `_main_local` lets it into a clean main checkout on its default branch.
 FAST_FORWARD = "fast-forward"
+# Any other mutating git call: a DEFINITE write whose target is the directory
+# git runs in, not a file it writes. It acts on the whole checkout, so
+# `_main_local` must never judge that directory as an ignored path.
+GIT = "git"
+
+# A path the command removes. git cannot restore an ignored file, so
+# `_main_local` lets a session write one but not remove it.
+DELETE = "delete"
+
+# The options a fast-forward may carry. An allowlist, because git takes the
+# last of `--ff-only`/`--ff`/`--no-ff` and any unambiguous abbreviation
+# (`--no-f`), so a list of refused spellings always misses one.
+_FAST_FORWARD_FLAGS = {"--ff-only", "-q", "--quiet", "-v", "--verbose"}
 
 
 def _fast_forward(target: str, sub: str, args: list[str]) -> bool:
@@ -863,14 +903,13 @@ def _fast_forward(target: str, sub: str, args: list[str]) -> bool:
 
     `pull --ff-only` naming nothing, `origin`, or `origin <branch>`, and
     `merge --ff-only origin/<branch>`, where a named branch is the one
-    ``target`` has checked out. Anything that could rebase, or bring in
-    another branch, is an ordinary write. `@{u}` is not read: the shared
+    ``target`` has checked out, and an unnamed one is taken from its
+    configured upstream, which must be the same branch. Any other option, or
+    another branch, makes it an ordinary write. `@{u}` is not read: the shared
     parser takes its braces for a brace group, so it stays refused.
     """
-    if "--ff-only" not in args or any(
-        a.startswith(("--rebase", "-r", "--no-ff", "--squash", "--commit"))
-        for a in args
-    ):
+    flags = {a for a in args if a.startswith("-")}
+    if "--ff-only" not in flags or not flags <= _FAST_FORWARD_FLAGS:
         return False
     operands = [a for a in args if not a.startswith("-")]
     branch = None
@@ -884,7 +923,14 @@ def _fast_forward(target: str, sub: str, args: list[str]) -> bool:
         branch = operands[0][len("origin/") :]
     else:
         return False
-    return branch is None or branch == _git(target, "branch", "--show-current")
+    current = _git(target, "branch", "--show-current")
+    if branch is not None:
+        return branch == current
+    # Nothing named, so git follows the branch's configured upstream. Unset is
+    # fine: git then refuses to guess, and nothing moves.
+    remote = _git(target, "config", "--get", f"branch.{current}.remote")
+    merge = _git(target, "config", "--get", f"branch.{current}.merge")
+    return remote in (None, "origin") and merge in (None, f"refs/heads/{current}")
 
 
 def _write_targets(cmd: str, cwd: str):
@@ -893,10 +939,11 @@ def _write_targets(cmd: str, cwd: str):
     The evidence, in the order it is looked for:
 
       - ``git -C <path> <mutating subcommand>``, and a mutating git call with
-        no ``-C``, which lands in the current directory (DEFINITE).
+        no ``-C``, which lands in the current directory (GIT, or FAST_FORWARD
+        for a call that only fast-forwards; `_fast_forward`).
       - a path a writer command writes, or an in-place editor's file
-        (DEFINITE). A copier's sources are read, so only its destination
-        counts (`_writer_targets`).
+        (DEFINITE, or DELETE for one it removes; `_deleted`). A copier's
+        sources are read, so only its destination counts (`_writer_targets`).
       - after a ``cd <path>``, the new directory, when the command run there
         is not known to only read (REACH; `_reads_only`). A `cd` that leaves
         the session's working directory does not persist to the next Bash
@@ -952,11 +999,13 @@ def _write_targets(cmd: str, cwd: str):
                 if not target:
                     continue
                 ff = _fast_forward(target, sub, git_args)
-                yield _real(target), FAST_FORWARD if ff else DEFINITE
-            for token in _writer_targets(head, tokens, head_at):
+                yield _real(target), FAST_FORWARD if ff else GIT
+            written = _writer_targets(head, tokens, head_at)
+            deleted = _deleted(head, args, written)
+            for token in written:
                 resolved = expand(token, cur)
                 if resolved:
-                    yield _real(resolved), DEFINITE
+                    yield _real(resolved), DELETE if token in deleted else DEFINITE
             if cur is not cwd and not _reads_only(head, tokens, head_at):
                 yield cur, REACH
         if moved_to:
@@ -1021,29 +1070,38 @@ def _is_main_checkout(holder: str) -> bool:
     return len(parts) == 2 and bool(parts[0]) and parts[0] == parts[1]
 
 
-def _main_local(target: str, grade: str, holder: str) -> bool:
+def _main_local(target: str, grade: str, holder: str, roots: list[str]) -> bool:
     """Whether a write into a foreign ``holder`` touches only main's local state.
 
-    Two writes into the MAIN checkout leave every tracked file, and so the
-    guard's reason for existing, alone:
+    Two writes into the MAIN checkout put no one's work at risk:
 
       - a definite write to a path git ignores and does not track, such as
-        co-review's `.co-review.yml` or a `.env`. `.claude/` and `.git/` are
-        excluded however they are ignored: they hold agent and repo config.
+        co-review's `.co-review.yml` or a `.env`, which changes no tracked
+        file. `.claude/` and `.git/` are excluded at any depth, however they
+        are ignored: they hold agent and repo config. So is a directory with
+        another of the repo's worktrees (``roots``) inside it.
       - a fast-forward from upstream (`FAST_FORWARD`), when nothing tracked
-        is modified and main is on its default branch.
+        is modified and main is on its default branch. It updates tracked
+        files, but only to commits upstream already has.
 
     A linked worktree gets neither: its ignored files are its own session's
-    state. A REACH grade gets neither: its target is a guess.
+    state. A REACH grade gets neither: its target is a guess. Nor does any
+    other git call (GIT): it acts on the checkout, not on its directory. Nor
+    does removing a file (DELETE). Overwriting one is allowed, so an ignored
+    file's old content can still be lost.
     """
-    if grade == REACH or not _is_main_checkout(holder):
+    if grade in (REACH, GIT, DELETE) or not _is_main_checkout(holder):
         return False
     if grade == FAST_FORWARD:
         dirty = _git(holder, "status", "--porcelain", "--untracked-files=no")
         branch = _git(holder, "branch", "--show-current")
         return dirty == "" and bool(branch) and branch == _default_branch(holder)
     rel = os.path.relpath(target, holder)
-    if rel == "." or rel.split(os.sep)[0] in (".claude", ".git"):
+    # Folded, because macOS opens `.CLAUDE/` as `.claude/`.
+    parts = {part.lower() for part in rel.split(os.sep)}
+    if rel == "." or parts & {".claude", ".git"}:
+        return False
+    if any(root != holder and _inside(root, target) for root in roots):
         return False
     ignored = _git(holder, "check-ignore", "-q", "--", rel) is not None
     tracked = _git(holder, "ls-files", "--error-unmatch", "--", rel) is not None
@@ -1214,7 +1272,7 @@ def main() -> None:
 
         for target, grade in targets:
             holder = _owning_foreign(target, own_top, foreign)
-            if holder and not _main_local(target, grade, holder):
+            if holder and not _main_local(target, grade, holder, roots):
                 _deny(target, holder, cwd)
                 return
 
