@@ -101,7 +101,7 @@ default, default-branch target or mismatched upstream blocks edits, staging
 and push. On a default-branch block, ask the attended user to move the fixes
 to a feature branch. Unattended runs log the block and stop.
 
-Save the JSON following the successful `PRCHECK:` prefix. It contains
+Save the JSON on the successful `PRCHECK:` line. It contains
 `remote`, `repo`, `ref` and the current `head`. Pass the saved remote to
 later `fix` and `push` checks. In local mode, run the same script with
 `--mode local`. On later calls pass the saved `--repo`, `--branch` (the
@@ -109,19 +109,14 @@ saved ref without `refs/heads/`), `--head` and `--remote`.
 
 Commit the approved fixes as a single commit directly on the saved SHA.
 The push guard checks the exact fix commit and its parent. In PR mode it
-also requires a clean checkout and rechecks live PR identity. Use the checked target
-and keep the normal approval for the push. In PR mode the explicit lease
-refuses a concurrent remote edit, including a rewind or deletion.
+also requires a clean checkout and rechecks live PR identity.
 
-```bash
-git push --no-follow-tags --force-with-lease='<ref>:<reviewed-sha>' -- '<remote>' '<fix-sha>:<ref>'
-```
-
-In local mode use a normal fast-forward push with the explicit target.
-
-```bash
-git push --no-follow-tags -- '<remote>' '<fix-sha>:<ref>'
-```
+A passing `push` check prints the push command on the line after `PRCHECK: ok`.
+Run the command the check printed, exactly as printed, and keep the normal
+approval for the push. Do not rebuild it with shell variables: zsh reads the
+`:r` in `"$sha:refs/heads/x"` as a modifier and corrupts the refspec. In PR mode
+its explicit lease refuses a concurrent remote edit, including a rewind or
+deletion. In local mode it is a normal fast-forward push with no lease.
 
 If the push guard reports `merged` for the verified local fix commit, go to
 follow-up recovery. After a successful push, run `base-target` before checking

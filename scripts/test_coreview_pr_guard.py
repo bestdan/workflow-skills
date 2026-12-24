@@ -127,7 +127,10 @@ class GuardTests(unittest.TestCase):
                 guard.main(args), int(reason is not None), output.getvalue()
             )
         if reason:
-            self.assertIn(f"reason={reason}\n", output.getvalue())
+            # The whole output: a blocked check never prints a push command.
+            self.assertEqual(
+                output.getvalue(), f"PRCHECK: blocked phase={phase} reason={reason}\n"
+            )
         return output.getvalue()
 
     def test_missing_upstream_uses_unique_matching_push_remote(self):
@@ -165,13 +168,17 @@ class GuardTests(unittest.TestCase):
         self.run_guard("fix", reason="unknown-default-branch")
 
     def test_local_push_rechecks_pinned_destination_and_commit(self):
-        self.assertIn('"remote": "origin"', self.run_guard("fix", mode="local"))
+        plan = self.run_guard("fix", mode="local")
+        self.assertIn('"remote": "origin"', plan)
+        self.assertNotIn("git push", plan)
         self.git("commit", "--allow-empty", "-m", "fix")
         fix = self.git("rev-parse", "HEAD")
         options = ("--remote", "origin", "--fix-commit", fix)
         Path("unrelated").write_text("keep local\n")
-        self.assertIn(
-            f'"head": "{fix}"', self.run_guard("push", *options, mode="local")
+        check, command = self.run_guard("push", *options, mode="local").splitlines()
+        self.assertIn(f'"head": "{fix}"', check)
+        self.assertEqual(
+            command, f"git push --no-follow-tags -- origin {fix}:refs/heads/topic"
         )
         self.defaults["bestdan/demo"] = "topic"
         self.run_guard("push", *options, mode="local", reason="default-branch")
@@ -188,22 +195,40 @@ class GuardTests(unittest.TestCase):
         self.git("push", str(bare), "HEAD:refs/heads/topic")
         self.git("commit", "--allow-empty", "-m", "review fix")
         fix = self.git("rev-parse", "HEAD")
-        output = self.run_guard("push", "--fix-commit", fix)
-        target = json.loads(output[output.index("{") :])
-        ref = target["ref"]
-        self.git("push", str(bare), f":{ref}")
-        command = (
-            "--no-follow-tags",
-            f"--force-with-lease={ref}:{self.head}",
-            str(bare),
-            f"{target['head']}:{ref}",
+        check, command = self.run_guard("push", "--fix-commit", fix).splitlines()
+        self.assertEqual(
+            check,
+            'PRCHECK: ok phase=push {"remote": "origin", "repo": "bestdan/demo", '
+            f'"ref": "refs/heads/topic", "head": "{fix}"}}',
         )
+        self.assertEqual(
+            command,
+            "git push --no-follow-tags "
+            f"--force-with-lease=refs/heads/topic:{self.head} "
+            f"-- origin {fix}:refs/heads/topic",
+        )
+        # Run the printed line as is, with the checked remote now a local fixture.
+        self.git("remote", "set-url", "--push", "origin", str(bare))
+        ref = "refs/heads/topic"
+        self.git("push", str(bare), f":{ref}")
         with self.assertRaises(subprocess.CalledProcessError) as raised:
-            self.git("push", *command)
+            guard.read("sh", "-c", command)
         self.assertIn("stale info", raised.exception.stderr)
         self.git("push", str(bare), f"{self.head}:{ref}")
-        self.git("push", *command[:2], "--", *command[2:])
+        guard.read("sh", "-c", command)
         self.assertEqual(self.git("--git-dir", str(bare), "rev-parse", ref), fix)
+
+    def test_printed_push_quotes_shell_characters_in_the_branch(self):
+        branch = "odd$HOME;'x"
+        self.git("switch", "-c", branch)
+        self.git("commit", "--allow-empty", "-m", "fix")
+        fix = self.git("rev-parse", "HEAD")
+        options = ("--branch", branch, "--remote", "origin", "--fix-commit", fix)
+        command = self.run_guard("push", *options, mode="local").splitlines()[1]
+        self.assertEqual(
+            guard.read("sh", "-c", f"printf '%s\\n' {command}").splitlines()[-1],
+            f"{fix}:refs/heads/{branch}",
+        )
 
     def test_clean_own_pr_and_owner_bot_pair(self):
         self.run_guard("prepare")
