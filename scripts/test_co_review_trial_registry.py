@@ -352,8 +352,7 @@ def set_leaves(proto):
 
 
 class ShippedTests(unittest.TestCase):
-    """The two cohorts as shipped. Every case holds both before and after the
-    owner adds the key commitments and the amendment logs."""
+    """The two cohorts as shipped and frozen."""
 
     @classmethod
     def setUpClass(cls):
@@ -367,14 +366,13 @@ class ShippedTests(unittest.TestCase):
     def test_they_differ_only_in_what_separates_the_cohorts(self):
         v3, astra = (set_leaves(p) for p in self.protos.values())
         differ = {k for k in set(v3) | set(astra) if v3.get(k) != astra.get(k)}
-        # The commitment differs only once the owner has added both.
-        differ.discard(("launch_slots", "key_commitment"))
         self.assertEqual(
             differ,
             {
                 ("trial_version",),
                 ("eligibility", "reconciler_vendor"),
                 ("reservation_store", "remote"),
+                ("launch_slots", "key_commitment"),
                 ("operations", "initial_ops_sha256"),
             },
         )
@@ -441,13 +439,11 @@ class ShippedTests(unittest.TestCase):
                     before = rehearsal["grading_packets"][kind]
                     self.assertTrue(text.startswith(before + "; "))
                     self.assertIn("child failed", text[len(before) :])
-                # Null until the owner's keygen, then this version's own.
                 commitment = proto["launch_slots"]["key_commitment"]
-                if commitment is not None:
-                    self.assertRegex(commitment, trial.SHA256_RE)
-                    self.assertNotEqual(
-                        commitment, retired["launch_slots"]["key_commitment"]
-                    )
+                self.assertRegex(commitment, trial.SHA256_RE)
+                self.assertNotEqual(
+                    commitment, retired["launch_slots"]["key_commitment"]
+                )
 
     def test_each_retired_version_names_its_successor(self):
         for version, retired in SHIPPED_AFTER.items():
@@ -498,11 +494,11 @@ class ShippedTests(unittest.TestCase):
         for version, path in self.paths.items():
             with self.subTest(version):
                 files = trial.protocol_files(path)
-                # Once there is a log, its entry 0 is the first file's record.
+                # The log's entry 0 is the first file's record.
                 log, _ = trial.read_amendment_log(files["log"])
                 self.assertEqual(
                     self.protos[version]["operations"]["initial_ops_sha256"],
-                    log[0]["ops_sha256"] if log else trial.sha256_file(files["ops"]),
+                    log[0]["ops_sha256"],
                 )
 
     def test_the_core_describes_the_analysis_that_runs(self):
@@ -610,6 +606,7 @@ class ShippedGateTests(RegistryCase):
                     missing = self.closed(reviewer, version)["missing"]
                     self.assertIn("key_commitment", missing)
                     self.assertIn("store", missing)
+                    self.assertNotIn("frozen", missing)
 
     def test_no_commitment_closes_both_gates_whatever_the_key(self):
         self.commit_to(None)

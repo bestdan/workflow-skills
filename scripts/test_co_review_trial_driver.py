@@ -1910,9 +1910,7 @@ class VendorReconcilerTests(CohortSubmitCase):
                 "changed": True,
             },
         )
-        # The shipped log is the owner's to write, and `clean` reads it too.
-        with mock.patch.object(trial, "amendment_log_problems", return_value=[]):
-            out = self.audit()
+        out = self.audit()
         [flag] = out["reconciler_changed"]
         self.assertEqual(
             (flag["run_id"], flag["planned"], flag["actual"]),

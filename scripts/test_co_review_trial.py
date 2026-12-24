@@ -1222,15 +1222,6 @@ class GateCauseTests(TrialCase):
         self.assertEqual(self.resolve.call_count, 1)
 
 
-def assert_only_frozen_may_hold(case, missing):
-    """The gate records missing on a host with no state. `frozen` holds once
-    the owner has written the amendment log."""
-    case.assertEqual(
-        [k for k in missing if k != "frozen"],
-        [k for k in trial.GATE_RECORDS if k != "frozen"],
-    )
-
-
 class ShippedProtocolTests(TrialCase):
     def test_fixed_values(self):
         p = trial.load_protocol(SHIPPED)
@@ -1292,11 +1283,10 @@ class ShippedProtocolTests(TrialCase):
         for rel in SHARED_TRIAL_PINS:
             self.assertIn(rel, p["pinned_files"])
         self.assertTrue(trial.input_hashes_hold(p, ROOT))
-        # Null until the owner's keygen; the registry tests say when it is set.
-        del p["launch_slots"]["key_commitment"]
         self.assertNotIn(": null", json.dumps(p))
         self.assertEqual(p["models"]["matcher"], "claude-opus-5-5")
         self.assertEqual(p["reservation_store"]["branch"], trial.store.BRANCH)
+        self.assertRegex(p["launch_slots"]["key_commitment"], trial.SHA256_RE)
 
     def test_shipped_gate_is_closed_with_no_state(self):
         shutil.rmtree(self.state)
@@ -1304,7 +1294,9 @@ class ShippedProtocolTests(TrialCase):
             with mock.patch.object(trial, "PLUGIN_ROOT", ROOT):
                 code, out = self.run_main("gate", reviewer)
             self.assertEqual(code, 1)
-            assert_only_frozen_may_hold(self, out["missing"])
+            self.assertEqual(
+                out["missing"], [k for k in trial.GATE_RECORDS if k != "frozen"]
+            )
             self.assertEqual((out["cause"], out["reverify"]), ("consent_missing", None))
 
 
@@ -2250,7 +2242,10 @@ class SubprocessTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(gate.returncode, 1, gate.stderr)
-            assert_only_frozen_may_hold(self, json.loads(gate.stdout)["missing"])
+            self.assertEqual(
+                json.loads(gate.stdout)["missing"],
+                [k for k in trial.GATE_RECORDS if k != "frozen"],
+            )
 
             state = Path(home) / ".claude" / "co-review-trial"
             write(state / "consent.json", {REPO: ["codex"]})
