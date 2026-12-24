@@ -263,7 +263,7 @@
       "run_id",
       "reviewer"
     ],
-    "key_commitment": null,
+    "key_commitment": "5352346661804f8cdd621305f03d966838a5f3ad0da50541b69d52b5eec1613b",
     "key_commitment_method": "sha256 hex of the key bytes",
     "key_release": "after both cohorts close",
     "persist_before_results_visible": true,

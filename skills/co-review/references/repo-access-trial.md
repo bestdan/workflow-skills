@@ -145,7 +145,9 @@ are. The owner does this on every host that has v2 state, **before v3's key goes
 there**. astra-v2 has a root of its own, `T/repo-access-astra-v2/`, and needs no
 move.
 
-1. Before updating the plugin, check that `T/outbox/` and
+1. Let every running v2 and astra-v1 review finish, its `appendix` included,
+   before updating the plugin: the new version registers neither, so it cannot
+   finish one. Then, still before updating, check that `T/outbox/` and
    `T/repo-access-astra-v1/outbox/` are empty. If one is not, run the installed
    `co-review-trial.py flush`, with `--trial-version repo-access-astra-v1` for
    the second. Once v2 is retired, v3 sends what is left in the first, and
