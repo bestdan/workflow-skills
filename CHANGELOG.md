@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.327.0] - 2026-12-24
+
+### Features
+
+- add the real v3 and astra-v2 trial protocols [#2176] (#2179) (c72d4474)
+
 ## [2.326.4] - 2026-12-23
 
 ### Fixes
