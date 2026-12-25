@@ -30,6 +30,7 @@ allowed-tools:
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-diff.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-dispatch.py":*)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-codex-access.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-snapshot.py":*)
   - Bash(GIT_NO_REPLACE_OBJECTS=1 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-snapshot.py":*)
@@ -144,7 +145,7 @@ classification and repair guidance; see `commands/doctor.md`.
 
 Run the gates before dispatch and use their live results.
 
-**Reviewer input and commands.** The reviewers get no repo context, so everything they read travels in one input file: `review_prompt.md`, the review conventions from the installed [`agent-guidance`](https://github.com/bestdan/agent-guidance) plugin (`writing_about_code.md`, then `reviewing.md`), any reviewer-specific requests, and the diff with generated files stubbed ([`references/generated-files.md`](references/generated-files.md)). `scripts/coreview-dispatch.py` builds it once per run and renders each reviewer's command, so neither is assembled by hand; its header is the full contract.
+**Reviewer input and commands.** A reviewer reads one input file (codex also reads a repo you [opted in](reviewers/codex.md#repo-access)): `review_prompt.md`, the review conventions from the installed [`agent-guidance`](https://github.com/bestdan/agent-guidance) plugin (`writing_about_code.md`, then `reviewing.md`), any reviewer-specific requests, and the diff with generated files stubbed ([`references/generated-files.md`](references/generated-files.md)). `scripts/coreview-dispatch.py` builds it once per run and renders each reviewer's command (contract: its header).
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-dispatch.py" input (--pr <n> --repo <owner>/<name> | --local [--base <base>]) --head <full sha> --run <run_id> [--raw "<RAW>"] [--config "<config>"] [--root "<checkout>"] [--requests <reviewer>=<file>]...

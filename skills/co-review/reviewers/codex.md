@@ -8,7 +8,7 @@ If `codex` errors or isn't runnable, note it and skip — a missing reviewer is 
 
 > **Judge codex output only after the dispatch's own task has finished.** While it is still running, output that stops short of the review means codex has not finished, not that it failed. On a machine whose codex config adds hooks or MCP servers, those print before the review — lines such as `hook: UserPromptSubmit Failed`, `hook: SessionStart Failed`, or an MCP `AuthRequired` error — so a partial read can look like a crash. Once the dispatch has finished, a missing `REVIEW_COMPLETE` line means the review is incomplete, as SKILL.md step 5 says. A stamp file another run wrote to is one way to read too early: [`../references/recording.md`](../references/recording.md#why-the-stamp-file-carries-the-run-id).
 
-> **A `PASS` on a prose-only diff is not evidence that codex cannot see the contradiction.** It passed three of them before [`../review_prompt.md`](../review_prompt.md) named contradictions as correctness — the old "obvious bugs / skip nitpicks" framing was screening prose out of scope, and codex recovered real contradictions from the same diff once it no longer was. Missing filesystem access is the wrong diagnosis, and so is a content predicate on the dispatch: a file-extension one is falsified by this file's own fenced allow-rule JSON, which codex passed over while catching the same JSON in a `.json` file. What the rubric does **not** buy is findings that need text outside the diff — those stay with the reviewers that read the tree, since `agy` reviews from the same rubric-plus-diff (its `--add-dir` trusts only `<INPUT-DIR>`, never the repo — see [`agy.md`](agy.md)). Audit and measurements: [`dev_docs/research/2026-08-21-codex-prose-review-audit.md`](../../../dev_docs/research/2026-08-21-codex-prose-review-audit.md).
+> **A `PASS` on a prose-only diff is not evidence that codex cannot see the contradiction.** It passed three of them before [`../review_prompt.md`](../review_prompt.md) named contradictions as correctness — the old "obvious bugs / skip nitpicks" framing was screening prose out of scope, and codex recovered real contradictions from the same diff once it no longer was. Missing filesystem access is the wrong diagnosis, and so is a content predicate on the dispatch: a file-extension one is falsified by this file's own fenced allow-rule JSON, which codex passed over while catching the same JSON in a `.json` file. What the rubric does **not** buy is findings that need text outside the diff — those need [repo access](#repo-access) or a reviewer that reads the tree, since `agy` reviews from the same rubric-plus-diff (its `--add-dir` trusts only `<INPUT-DIR>`, never the repo — see [`agy.md`](agy.md)). Audit and measurements: [`dev_docs/research/2026-08-21-codex-prose-review-audit.md`](../../../dev_docs/research/2026-08-21-codex-prose-review-audit.md).
 
 > **The invocation pins `--model "gpt-6.1-terra"`.** This matches `agy` and `grok`, which also ship pinned. Leaving it unpinned means codex reviews with whatever its resolved configuration selects as the default, often a Sol tier. METR measured **`gpt-5.6-sol`** gaming its own evaluations at **55.4% on the honesty suite vs 41.2% for GPT-5.5**, the highest rate it has recorded ([METR](https://metr.org/blog/2026-06-26-gpt-5-6-sol/)); it has not evaluated GPT-6.1 or 6.2 Sol, so for the newer Sol tiers the reason is missing honesty data rather than measured gaming. The coder matrix carves `gpt-5.6-sol` out of verification-sensitive work by name (see [`../../select-coder/matrix.md`](../../select-coder/matrix.md) → "Carve-out — `codex:gpt-5.6-sol` and verification"). Note the matrix's own scoping: "not a gate; a hard exclusion on one label" — codex the backend stays fully available, and only Sol is excluded. **Excluding Sol is what the pin is for, and any pinned tier does that** — which tier is the separate question below.
 >
@@ -68,6 +68,22 @@ Two mechanics to know if you do change the model:
 - Same file, line 70: "The codex playbook pins `gpt-5.6-terra`". Line 217 enrolls "codex `gpt-5.6-terra`".
 - [`2026-12-18-trial-reviewer-model-rule.md`](../../../dev_docs/designs/2026-12-18-trial-reviewer-model-rule.md), lines 242-243: "They were sized on the wrong-finding rates of `gpt-6.1-terra` and Gemini 4 Hydrogen High."
 
+## Repo access
+
+By default codex reads the diff alone. In a repo the owner opted in, `command codex` prints a line that runs [`scripts/coreview-codex-access.py`](../../../scripts/coreview-codex-access.py) instead: codex also gets a private copy of the reviewed commit, readable only through two tools (`list_files`, `read_file`) that refuse any path outside the copy. Its prompt tells it to open the code before it reports a claim about code outside the diff, and to mark the claim UNVERIFIED when it cannot. The other reviewers' input is unchanged.
+
+**Opting in is the owner's step, never the agent's.** The owner writes `~/.claude/co-review-repo-access.json`:
+
+```json
+{ "<owner>/<name>": ["codex"] }
+```
+
+Removing the entry turns access off. Opting in means files of that repo beyond the diff can go to codex's provider. The [repo-access trial](../references/repo-access-trial.md) kept a consent list of its own in the same shape; it is not read here, so a repo in it still has to be opted in.
+
+**Any doubt means the ordinary diff-only review.** That covers a `--post` review, a host-launched codex (T3 and other hosts, whose own codex cannot be confined), a codex config that names its own provider or base URL, and any failure to make the copy or confirm the confinement before codex starts. codex is never skipped for it. The reason goes to `codex-access.json` in the run's saved state, which `label` reads for the `context` it records, and in an opted-in repo to the `command` call's or the dispatch's stderr too (a `--post` review is silent there). The script's header has the full rules.
+
+If the harness refuses the `coreview-codex-access.py` line, render again with `command codex … --diff-only` and run that. Render that line only to run it: rendering records the review as diff-only. The line is approved by `SKILL.md`'s `allowed-tools`, not by the rules below ([when that grant applies](../references/permissions.md#plugin-scripts)).
+
 ## Why a neutral cwd
 
 **The sandbox does not cover hooks, and the cwd decides which hooks load.** `--sandbox read-only` binds the commands the model runs; it does not bind the lifecycle hooks codex runs around a session. Codex loads project hooks from a `.codex/hooks.json` in every directory from the cwd up to the git root, once that project is trusted ([config reference](https://developers.openai.com/codex/config-file/config-reference): "Untrusted projects skip project-scoped `.codex/` layers, including project-local config, hooks, and rules"; [advanced config](https://developers.openai.com/codex/config-file/config-advanced#hooks)). Dispatched from the reviewed checkout, the reviewed repo's hooks therefore run on the operator's machine with the operator's write access. One observed case: a repo `Stop` hook running `git status` under a 2-second timeout was killed mid-run and left a stale `.git/index.lock` in the operator's checkout.
@@ -90,6 +106,8 @@ Two flags come with the neutral cwd:
 There is **no flag that turns off project hooks alone**. `--disable hooks` turns off every hook, the operator's own `~/.codex/hooks.json` included, and `-c 'projects."<path>".trust_level=…'` is ignored as an unrecognized setting (measured), so project trust cannot be revoked per run. The cwd is the only lever.
 
 ## Invocation
+
+The diff-only line, which [repo access](#repo-access) replaces in an opted-in repo and falls back to:
 
 `mkdir -p "<NEUTRAL>" && cd "<NEUTRAL>" && cat "<input>" | codex exec --skip-git-repo-check --sandbox read-only -c project_doc_max_bytes=0 --model "gpt-6.1-terra" "<POINTER>"`, with `<POINTER>` the stdin pointer in the allow-rule below.
 

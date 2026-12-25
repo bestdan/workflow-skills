@@ -229,7 +229,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" init --run-id
   normalized by the recorder.
 - `label --run-id <id> --label "Reviewer A" --reviewer <name>` saves each
   blind label as you assign it. For a human use `--human` instead of a name.
-  Supply `--context diff|repo|null` when known. Keep the mapping private from
+  Supply `--context diff|repo|null` when known, but omit it for codex: its
+  dispatch saved what it could read, and `label` fills that in and refuses a
+  `--context` that disagrees. Keep the mapping private from
   the reconciler. Save an agent label for every reviewer that ran, including
   bots and reviewers with zero findings. Each counted reviewer needs its own
   label before success can be published.

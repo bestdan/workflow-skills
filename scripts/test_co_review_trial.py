@@ -1277,9 +1277,12 @@ class ShippedProtocolTests(TrialCase):
         labels = trial.load_protocol(SHIPPED)["grade_mapping"]["labels"]
         self.assertEqual(set(labels), record.VERDICTS)
 
-    def test_frozen_inputs_match_installed_files(self):
+    def test_the_ended_trials_pins_no_longer_hold(self):
+        # The trial ended (dev_docs/decisions/2026-12-25-end-repo-access-trial-
+        # and-give-codex-access.md) and everyday co-review has since changed
+        # files it pinned. Nothing is re-pinned, so its gate stays closed.
         p = trial.load_protocol(SHIPPED)
-        self.assertTrue(trial.pins_hold(p["pinned_files"], ROOT))
+        self.assertFalse(trial.pins_hold(p["pinned_files"], ROOT))
         for rel in SHARED_TRIAL_PINS:
             self.assertIn(rel, p["pinned_files"])
         self.assertTrue(trial.input_hashes_hold(p, ROOT))
@@ -1294,9 +1297,7 @@ class ShippedProtocolTests(TrialCase):
             with mock.patch.object(trial, "PLUGIN_ROOT", ROOT):
                 code, out = self.run_main("gate", reviewer)
             self.assertEqual(code, 1)
-            self.assertEqual(
-                out["missing"], [k for k in trial.GATE_RECORDS if k != "frozen"]
-            )
+            self.assertEqual(out["missing"], list(trial.GATE_RECORDS))
             self.assertEqual((out["cause"], out["reverify"]), ("consent_missing", None))
 
 
@@ -2128,9 +2129,15 @@ class OutboxTests(LocalRemoteCase):
         self.assertEqual(source.count(shipped_default), 1)
         script.write_text(source.replace(shipped_default, '"ours.json"'))
         shutil.copy(SCRIPT.parent / "co_review_verdicts.py", script.parent)
-        # arms.py takes the reviewer pointers from coreview-dispatch.py, and
-        # launcher.py judges an output by coreview_classify.py.
-        for name in ("coreview-dispatch.py", "agy_roster.py", "coreview_classify.py"):
+        # arms.py takes the reviewer pointers from coreview-dispatch.py and codex
+        # helpers from coreview-codex-access.py, and launcher.py judges an
+        # output by coreview_classify.py.
+        for name in (
+            "coreview-dispatch.py",
+            "coreview-codex-access.py",
+            "agy_roster.py",
+            "coreview_classify.py",
+        ):
             shutil.copy(SCRIPT.parent / name, script.parent)
         shutil.copy(self.protocol_path, script.parent / "co-review-trial" / "ours.json")
         env = dict(os.environ, HOME=str(self.home))
@@ -2243,8 +2250,7 @@ class SubprocessTests(unittest.TestCase):
             )
             self.assertEqual(gate.returncode, 1, gate.stderr)
             self.assertEqual(
-                json.loads(gate.stdout)["missing"],
-                [k for k in trial.GATE_RECORDS if k != "frozen"],
+                json.loads(gate.stdout)["missing"], list(trial.GATE_RECORDS)
             )
 
             state = Path(home) / ".claude" / "co-review-trial"

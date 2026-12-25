@@ -104,23 +104,19 @@ from typing import Any, Callable, Dict, Optional
 
 READER = Path(__file__).resolve().parents[1] / "co-review-snapshot-reader.py"
 
-SHIM_DIR_MARKER = "cmux-cli-shims"
-CHILD_ENV = {
-    "CMUX_COMPUTER_USE_MCP_DISABLED": "1",
-    "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
-}
-
-
-def resolve_exe(name: str, path: Optional[str] = None) -> str:
-    """The absolute path of `name` on PATH, skipping terminal shim
-    directories (Terminal wrappers, above). A name holding a slash is used
-    as given; a name found nowhere is returned unchanged, so the spawn
-    fails the way it would have."""
-    if os.sep in name:
-        return name
-    dirs = (os.environ.get("PATH", "") if path is None else path).split(os.pathsep)
-    kept = os.pathsep.join(d for d in dirs if d and SHIM_DIR_MARKER not in d)
-    return shutil.which(name, path=kept) or name
+# Everyday co-review owns these (coreview-codex-access.py); the trial borrows
+# them, so deleting the trial leaves nothing behind.
+_ACCESS_PATH = Path(__file__).resolve().parents[1] / "coreview-codex-access.py"
+_ACCESS_SPEC = importlib.util.spec_from_file_location(
+    "coreview_codex_access", _ACCESS_PATH
+)
+assert _ACCESS_SPEC is not None and _ACCESS_SPEC.loader is not None
+_ACCESS = importlib.util.module_from_spec(_ACCESS_SPEC)
+_ACCESS_SPEC.loader.exec_module(_ACCESS)
+resolve_exe = _ACCESS.resolve_exe
+catalog_entry = _ACCESS.catalog_entry
+CONTROL_CLAUSE: str = _ACCESS.DIFF_CLAUSE
+CHILD_ENV: Dict[str, str] = dict(_ACCESS.CHILD_ENV, AGY_CLI_DISABLE_AUTO_UPDATE="true")
 
 
 def child_env(**extra: str) -> Dict[str, str]:
@@ -129,10 +125,6 @@ def child_env(**extra: str) -> Dict[str, str]:
 
 RUBRIC = Path("skills") / "co-review" / "review_prompt.md"
 
-CONTROL_CLAUSE = (
-    "Review only what is below:\n"
-    "do not explore the filesystem or retrieve any prior conversation or memory."
-)
 TREATMENT_CLAUSE = (
     "Review what is below. You may\n"
     "also read files of the reviewed repository's snapshot, through the access your\n"
@@ -340,7 +332,7 @@ def codex_command(
             model,
             CODEX_REPO_POINTER if arm == "repo" else CODEX_POINTER,
             exe=exe,
-            trial=flags,
+            flags=flags,
             output=[("--json", False), ("-o", False), (last, False)],
         )
     )
@@ -406,15 +398,6 @@ def pair_model(pair: Dict[str, Any]) -> Dict[str, str]:
     ):
         raise ValueError("the pair names no model")
     return {key: model[key] for key in MODEL_FIELDS}
-
-
-def catalog_entry(model_id: str, catalog: Any) -> Optional[Dict[str, Any]]:
-    """`model_id`'s entry in codex's model `catalog`, or None."""
-    models = catalog.get("models") if isinstance(catalog, dict) else None
-    for entry in models if isinstance(models, list) else []:
-        if isinstance(entry, dict) and entry.get("slug") == model_id:
-            return entry
-    return None
 
 
 def applied_effort(model_id: str, catalog: Any, passed: Optional[str]) -> str:
