@@ -225,6 +225,12 @@ question below), and `host` names the file and the run.
 
 ### The trial's grading data — `trial/<host>.jsonl`
 
+> **Removed 2026-12-25** ([#2190](https://github.com/bestdan/workflow-skills/issues/2190)).
+> The trial ended, so the flush no longer writes `trial/<host>.jsonl`, `--pull`
+> no longer counts those files, and `--trial-dir` is gone. The files already in
+> the shared repo stay there unchanged, and a clone still holds them. The rest of
+> this section, and the "Trial data" test below, describe what wrote them.
+
 Added for [#1831](https://github.com/bestdan/workflow-skills/issues/1831). The
 repo-access trial (`scripts/co-review-trial.py`) grades on the host that ran
 the review, so its grades stay there: the rows file

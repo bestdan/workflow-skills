@@ -824,25 +824,21 @@ class ModelTests(InputsCase):
     CODEX = "gpt-6.3-astra"
     OPUS = "claude-opus-5-5"
 
-    def run_with(self, coordinator, plan, ran, available=True):
-        """Decide a whole run under `coordinator`, planning `plan` as the
-        reconciler and recording `ran` (None for --unknown) as the model that
-        produced the verdicts. Returns the plan and reconciler receipts."""
+    def run_with(self, coordinator, ran):
+        """Decide a whole run under `coordinator`, recording `ran` (None for
+        --unknown) as the model that produced the verdicts."""
         self.decide()  # the fixture run, coordinated and reconciled by Opus
-        meta = self.dir / f"{RUN}.inputs" / "meta.json"
-        saved = json.loads(meta.read_text())
-        saved["coordinator_model"] = coordinator
-        del saved["reconciler_model"]
-        meta.write_text(json.dumps(saved))
-        planned = self.ok(
-            "reconciler-plan",
-            "--model",
-            plan,
-            "--available" if available else "--unavailable",
-        )
+        self.edit_meta(coordinator_model=coordinator, reconciler_model=None)
         which = ["--unknown"] if ran is None else ["--model", ran]
-        recorded = self.ok("reconciler", *which)
-        return planned, recorded
+        self.ok("reconciler", *which)
+
+    def edit_meta(self, **changes):
+        """Change saved decisions behind the script's back; None removes one."""
+        meta = self.dir / f"{RUN}.inputs" / "meta.json"
+        saved = {**json.loads(meta.read_text()), **changes}
+        for key in [k for k, v in changes.items() if v is None]:
+            del saved[key]
+        meta.write_text(json.dumps(saved))
 
     def built_run(self):
         self.ok("build", "--head-sha", HEAD)
@@ -940,56 +936,38 @@ class ModelTests(InputsCase):
             self.assertIn("dispatch_options", err)
 
     def test_codex_coordinator_with_opus_reconciler(self):
-        planned, _ = self.run_with(self.CODEX, self.OPUS, self.OPUS)
-        self.assertIn(
-            f"--reconciler-model {self.OPUS} --reconciler-available yes", planned
-        )
+        self.run_with(self.CODEX, self.OPUS)
         run = self.built_run()
         self.assertEqual(
             (run["coordinator_model"], run["reconciler_model"]),
             (self.CODEX, self.OPUS),
         )
-        self.assertNotIn("reconciler_plan", run)
 
     def test_codex_coordinator_that_reconciles_itself(self):
-        self.run_with(self.CODEX, self.CODEX, self.CODEX)
+        self.run_with(self.CODEX, self.CODEX)
         run = self.built_run()
         self.assertEqual(
             (run["coordinator_model"], run["reconciler_model"]),
             (self.CODEX, self.CODEX),
         )
 
-    def test_fallback_records_the_model_that_ran_not_the_plan(self):
-        # Opus was planned, but the Codex coordinator fell back to reconciling
-        # itself: the record names Codex, never Opus.
-        _, recorded = self.run_with(self.CODEX, self.OPUS, self.CODEX)
-        self.assertIn(f"planned {self.OPUS}, recorded as the model that ran", recorded)
-        run = self.built_run()
-        self.assertEqual(run["reconciler_model"], self.CODEX)
-        # The fixture's main review ran on Opus; no run-level field may.
-        del run["reviewers"]
-        self.assertNotIn(self.OPUS, json.dumps(run))
-
-    def test_unreported_reconciler_model_is_null_not_the_plan(self):
-        self.run_with(self.CODEX, self.OPUS, None)
+    def test_unreported_reconciler_model_is_null(self):
+        self.run_with(self.CODEX, None)
         self.assertIsNone(self.built_run()["reconciler_model"])
 
-    def test_unavailable_plan_is_exposed_for_candidates(self):
-        planned, _ = self.run_with(self.CODEX, self.OPUS, self.CODEX, available=False)
-        self.assertIn(
-            f"--reconciler-model {self.OPUS} --reconciler-available no", planned
-        )
-
-    def test_a_plan_never_stands_in_for_the_reconciler(self):
+    def test_an_old_runs_saved_plan_is_ignored(self):
+        # A run started before `reconciler-plan` was removed may hold a plan.
+        # It neither fills the reconciler model nor reaches the record.
         self.decide()
-        meta = self.dir / f"{RUN}.inputs" / "meta.json"
-        saved = json.loads(meta.read_text())
-        del saved["reconciler_model"]
-        meta.write_text(json.dumps(saved))
-        self.ok("reconciler-plan", "--model", self.OPUS, "--available")
+        plan = {"model": self.CODEX, "available": True}
+        self.edit_meta(reconciler_plan=plan, reconciler_model=None)
         code, _, err = self.cli("build", "--head-sha", HEAD)
         self.assertEqual(code, 1)
         self.assertIn("no reconciler model saved", err)
+        self.ok("reconciler", "--model", self.OPUS)
+        run = self.built_run()
+        self.assertEqual(run["reconciler_model"], self.OPUS)
+        self.assertNotIn("reconciler_plan", run)
 
     def test_saved_decisions_need_replace_to_change(self):
         self.decide()
@@ -997,12 +975,6 @@ class ModelTests(InputsCase):
         self.assertEqual(code, 1)
         self.assertIn("--replace", err)
         self.ok("reconciler", "--model", self.CODEX, "--replace")
-        self.ok("reconciler-plan", "--model", self.OPUS, "--available")
-        code, _, err = self.cli(
-            "reconciler-plan", "--model", self.OPUS, "--unavailable"
-        )
-        self.assertEqual(code, 1)
-        self.assertIn("--replace", err)
 
     def test_coordinator_model_is_required_and_non_empty(self):
         with self.assertRaises(SystemExit):

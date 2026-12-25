@@ -44,7 +44,7 @@ Two mechanics to know if you do change the model:
 
 ## Effort and availability
 
-> **To the dispatching agent: background, not an instruction to you.** The diff-only dispatch command passes no effort. `scripts/coreview-dispatch.py resolve codex` prints the model and the effort codex would take.
+> **To the dispatching agent: background, not an instruction to you.** The diff-only dispatch command passes no effort, so codex picks it by the rule below. The confined home a review with repo access uses does not hold your setting, so `codex_effort()` in `scripts/coreview-dispatch.py` applies the same rule and `scripts/coreview-codex-access.py` writes the result there.
 
 **The effort rule.** A run takes `model_reasoning_effort` from the top level of `$CODEX_HOME/config.toml`. When that key is unset, it takes the `default_reasoning_level` that `codex debug models` gives the model under the same `CODEX_HOME`. Measured on codex-cli **0.179.0**, 2026-12-22, with `--model gpt-6.1-terra`:
 
@@ -56,8 +56,8 @@ Two mechanics to know if you do change the model:
 
 - **Read the applied effort from the rollout's `configuration_update` line** (`payload.reasoning.effort`). `turn_context.effort` holds only a configured value, so it is `null` when the catalog default applies.
 - **`codex exec --json` does not name the effort**, in a completed run or a failed one.
-- **A `profile = "x"` key stops codex from starting** (``legacy `profile = "x"` config is no longer supported``), so `resolve` refuses that config. A `[profiles.x]` table with no `profile` key changes nothing.
-- **`resolve` reads only that `config.toml`.** codex also takes settings from managed or system config, a trusted project's `.codex/config.toml`, a `--profile` file and `-c` flags, and `resolve` sees none of them.
+- **A `profile = "x"` key stops codex from starting** (``legacy `profile = "x"` config is no longer supported``), so `codex_effort()` refuses that config. A `[profiles.x]` table with no `profile` key changes nothing.
+- **`codex_effort()` reads only that `config.toml`.** codex also takes settings from managed or system config, a trusted project's `.codex/config.toml`, a `--profile` file and `-c` flags, and it sees none of them.
 
 **Availability.** `codex debug models` is a hint, not an answer. Signed in, it fetches a list from the server; signed out, or under a `CODEX_HOME` with its own catalog, it prints the bundled list, which still names `gpt-5.5`. A zero-token probe does exist: run `codex exec --json --ephemeral` with `-c 'model_reasoning_effort="bogus"'`. The server checks the model before the effort, so neither answer runs a turn: `gpt-5.5` returned `The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.`, and `gpt-6.1-terra` returned `Invalid value: 'bogus'`. That was one run of each, on 0.179.0 with a ChatGPT login, and the order of the checks is undocumented. Nothing in co-review uses it.
 

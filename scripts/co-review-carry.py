@@ -160,8 +160,8 @@ def compare(repo, base, head):
     return data
 
 
-# Inert prose is an allow-list: a prompt can live anywhere (a script's
-# matcher-prompt.md, a plugin's root writing_about_code.md), so a path counts
+# Inert prose is an allow-list: a prompt can live anywhere (a prompt file
+# beside a script, a plugin's root writing_about_code.md), so a path counts
 # only when it is known documentation. A miss costs one more round; a wrong
 # "inert" would carry an unreviewed prompt change.
 INERT_DIRS = frozenset({"dev_docs", "docs"})  # top-level only

@@ -63,6 +63,11 @@ Both cohorts were paused on December 25, after the last pair had finished, and
 then set to `closed`. That was checked on machine A. The owner reports running
 the same command on machine B, and nobody else has checked it there.
 
+The trial's code was then deleted
+([#2190](https://github.com/bestdan/workflow-skills/issues/2190)). The last commit
+on `main` that has all of it is
+[`26f81ea7278faae9a08c17e8cb32d5b4721ab488`](https://github.com/bestdan/workflow-skills/tree/26f81ea7278faae9a08c17e8cb32d5b4721ab488).
+
 ## Sources
 
 - **Pairs, tokens and run times:** the trial's reservation store, which both

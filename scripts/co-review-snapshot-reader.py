@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Confine a reviewer's file reads to one snapshot export, over MCP stdio.
 
-The repo-access trial gives codex exactly one way to read files: this
+A codex review with repo access has exactly one way to read files: this
 server, rooted at an export that co-review-snapshot.py built. Its two tools,
 `list_files` and `read_file`, reach ordinary files and directories beneath
 that root and nothing else. The boundary is enforced here, in code, not by
@@ -30,16 +30,15 @@ replaced) and says when it truncated.
 
 Every tool call appends one JSON line to the read log, refusals included:
 ts, tool, path, ok, and bytes (read_file) or reason (refused). The log is
-opened once at startup and must lie outside the export. It is the trial's
-record of what the child read; the launcher keeps it away from graders.
+opened once at startup and must lie outside the export. It is the record of
+what the child read.
 
-CODEX-HOME builds the trial-owned CODEX_HOME: a 0700 directory holding a
+CODEX-HOME builds a confined CODEX_HOME: a 0700 directory holding a
 config.toml that turns codex's shell, hooks, plugins, memories, web search
 and other file routes off, plus a 0600 copy of the operator's auth.json when
 one exists. With --export (and --read-log) it registers this server as the
-only MCP server: the repo-access trial's treatment home. Without, the home
-has no MCP server at all: the control home, identical otherwise, so both of a
-pair's codex arms share one launch configuration. It prints a JSON receipt:
+only MCP server. Without, the home has no MCP server at all, and is identical
+otherwise. It prints a JSON receipt:
 codex_home, config, mcp_server (null without --export), auth_copied,
 auth_digest, model_catalog (null without --catalog). `auth_copied: false`
 means the operator had no auth.json: the home has none either, auth_digest is
@@ -57,8 +56,8 @@ gets `model_catalog.json`, that catalog with `apply_patch_tool_type` removed
 from every model, and `model_catalog_json` pointing at it. Verified on
 0.174.0 under --strict-config on 2026-12-07: the pinned gpt-5.6-terra, asked
 to list its tools, named `tools.apply_patch` without the override and did
-not name it with the override (the model's own report; the co-review trial's
-verification harness, #1767, checks it on every pinned CLI).
+not name it with the override (the model's own report). Before every review
+coreview-codex-access.py checks that codex's catalog no longer names it.
 
 Why a copy of auth.json rather than a link: codex-cli 0.174.0 saves auth.json
 by writing a temp file and renaming it over $CODEX_HOME/auth.json
@@ -66,7 +65,7 @@ by writing a temp file and renaming it over $CODEX_HOME/auth.json
 FileAuthStorage::save), and ChatGPT refresh tokens rotate. A symlink would be
 replaced by a file, and the operator's copy would keep a dead refresh token.
 
-SYNC-AUTH writes a refreshed auth.json back. When the trial copy's digest no
+SYNC-AUTH writes a refreshed auth.json back. When the home's digest no
 longer matches the one copied, it replaces the operator's auth.json
 atomically, but only while the operator's file still has the original digest,
 checked and replaced under the operator's auth.lock (codex locks that file the
@@ -531,8 +530,8 @@ def toml_list(values: list[str]) -> str:
 def config_toml(
     command: str | None, args: list[str] | None, catalog_path: str | None = None
 ) -> str:
-    """The trial config.toml. `command`/`args` None leaves the MCP server
-    out (the control home); `catalog_path` sets model_catalog_json."""
+    """The confined home's config.toml. `command`/`args` None leaves the MCP
+    server out; `catalog_path` sets model_catalog_json."""
     lines = [
         "# Written by co-review-snapshot-reader.py codex-home. Keys verified",
         "# against codex-cli 0.174.0:",
@@ -677,9 +676,9 @@ def build_codex_home(
     python: str | None = None,
     catalog: dict | None = None,
 ) -> dict:
-    """Build the trial-owned CODEX_HOME at `dest`; return the receipt.
-    `export_root` None builds the control home, with no MCP server; then
-    `read_log` must be None too. `catalog` is codex's bundled catalog
+    """Build the confined CODEX_HOME at `dest`; return the receipt.
+    `export_root` None builds it with no MCP server; then `read_log` must be
+    None too. `catalog` is codex's bundled catalog
     (bundled_catalog()); the home gets it without apply_patch."""
     dest = os.path.abspath(dest)
     if (export_root is None) != (read_log is None):
@@ -759,13 +758,16 @@ def lock_exclusive(fd: int, wait: float) -> None:
 def sync_auth_back(
     dest: str, auth_digest: str, operator_home: str | None = None
 ) -> dict:
-    """Write a refreshed trial auth.json back to the operator's CODEX_HOME,
+    """Write the home's refreshed auth.json back to the operator's CODEX_HOME,
     compare-and-swap on the digest that was copied. Returns the verdict."""
     if len(auth_digest) != 64 or any(c not in "0123456789abcdef" for c in auth_digest):
         raise ReaderError("--auth-digest must be a lowercase sha256 hex digest")
     new = read_if_file(os.path.join(dest, AUTH_FILE))
     if new is None:
-        return {"verdict": "missing", "reason": "the trial CODEX_HOME has no auth.json"}
+        return {
+            "verdict": "missing",
+            "reason": "the confined CODEX_HOME has no auth.json",
+        }
     if sha256_of(new) == auth_digest:
         return {"verdict": "unchanged", "reason": "codex did not rewrite auth.json"}
     home = operator_codex_home(operator_home)
