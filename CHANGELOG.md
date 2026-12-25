@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.330.2] - 2026-12-25
+
+### Fixes
+
+- keep the session-end ledger sync alive after exit [N/A] (#2197) (d55c4dee)
+
 ## [2.330.1] - 2026-12-25
 
 ### Fixes
