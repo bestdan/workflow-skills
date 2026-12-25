@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.330.4] - 2026-12-25
+
+### Fixes
+
+- drop what shared scripts kept only for the trial [#2190] (#2200) (92d6a2f7)
+
 ## [2.330.3] - 2026-12-25
 
 ### Fixes
