@@ -36,8 +36,11 @@ the run needed 7 proven errors to justify a second stage, so the work stopped.
 | Main agent's own (60)            |            3 |            0 |       0 |
 | Other reviewers', not codex (60) |            8 |            3 |       2 |
 
-- With 0 of 60 proved wrong, the true share is below 5% (one-sided 95% bound).
-  Counting all 3 rejections as errors, it is below 12.4%.
+- With 0 of 60 proved wrong, the share this check would prove wrong is below 5%
+  (one-sided 95% bound). The share GPT would reject is below 12.4%. Neither
+  figure covers errors that Opus and GPT both miss.
+- GPT also marked one finding in each group `out-of-scope`. That is not counted
+  as a rejection, because it does not say the finding is false.
 - The rule's outcome does not depend on the Opus checks: 3 rejections are fewer
   than 7.
 - All 45 calls returned valid verdicts. They used 10.4 million input tokens, 83%
@@ -66,11 +69,12 @@ because main-agent findings start from a higher accept rate: 89% against 46% in
 the 301 past reviews that could be replayed.
 
 If each judge flips verdicts at random, the measure shows
-`2 × (0.89 − 0.46) × (other judges' flip rate − Opus's flip rate)` with no bias
-present. At 8% for Opus, that is 6 points when the others flip 15%, and 15 points
-when they flip 25%. The design's threshold is 10 points. The flip rates are
-assumed, not measured. Comparing only findings Opus accepted, as here, avoids
-this.
+`2 × G × (other judges' flip rate − Opus's flip rate)` with no bias present. `G`
+is the gap before any flips, `(0.89 − 0.46) / (1 − 2 × Opus's flip rate)`,
+because the observed rates already include Opus's own flips. At 8% for Opus, that
+is 7 points when the others flip 15%, and 17 points when they flip 25%. The
+design's threshold is 10 points. The flip rates are assumed, not measured.
+Comparing only findings Opus accepted, as here, avoids this.
 
 ## Limits
 
