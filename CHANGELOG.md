@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.330.0] - 2026-12-25
+
+### Features
+
+- give codex repo access in T3 reviews [#2194] (#2195) (73031fd8)
+
 ## [2.329.0] - 2026-12-25
 
 ### Features
