@@ -34,12 +34,12 @@ Keep human comments separate from the reviewer count.
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" plan --run-id <id> --reviewer claude [--reviewer <name>]...
 ```
 
-Keep each ordinary review task handle and join it through the launching harness.
+Keep each review task handle and join it through the launching harness.
 This includes the book subagent and host-managed children. Use SKILL.md's
-unattended deadlines and cancel unfinished ordinary dispatches at their
+unattended deadlines and cancel unfinished dispatches at their
 deadlines as supported.
 
-After an ordinary CLI or host-managed dispatch returns, run
+After a CLI or host-managed dispatch returns, run
 `coreview-reviewer-gate.py classify <name> --output <out> --stamps <time>`
 on its own output and stamps. Leave live tasks outstanding. Missing completion
 evidence after the host confirms termination is a failure even when the
