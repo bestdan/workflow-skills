@@ -588,20 +588,27 @@ def _deleted(head: str | None, args: list[str], targets: list[str]) -> set[str]:
     """Which of a writer's ``targets`` the command removes rather than writes.
 
     `mv` removes its sources and writes its destination, so
-    `mv tmp <main>/.co-review.yml` is a write there.
+    `mv tmp <main>/.co-review.yml` is a write there. Where an option may name
+    the destination in a spelling not read here (`-t<dir>`, `-vt <dir>`,
+    `--target=<dir>`), every operand counts as removed.
     """
     if head in _DELETERS:
         return set(targets)
     if head == "rsync" and any(
-        a.startswith(("--del", "--remove-source-files")) for a in args
+        a == "--del" or a.startswith(("--delete", "--remove-source-files"))
+        for a in args
     ):
         return set(targets)
     if head != "mv" or not targets:
         return set()
     into = targets[-1]
     for k, arg in enumerate(args):
+        if arg == "--":
+            break
         if arg in ("-t", "--target-directory") and k + 1 < len(args):
             into = args[k + 1]
+        elif arg.startswith("--t") or re.match(r"-[^-]*t", arg):
+            return set(targets)
     return set(targets) - {into}
 
 
@@ -879,7 +886,7 @@ def _bypassed(cmd: str) -> bool:
 # session's one warning on itself.
 DEFINITE = "definite"
 REACH = "reach"
-# A `git pull --ff-only` / `git merge --ff-only` from upstream: a DEFINITE
+# A `git merge --ff-only --no-overwrite-ignore origin/<branch>`: a DEFINITE
 # write, but one that moves a branch only forward to where upstream already
 # is. `_main_local` lets it into a clean main checkout on its default branch.
 FAST_FORWARD = "fast-forward"
@@ -895,42 +902,28 @@ DELETE = "delete"
 # The options a fast-forward may carry. An allowlist, because git takes the
 # last of `--ff-only`/`--ff`/`--no-ff` and any unambiguous abbreviation
 # (`--no-f`), so a list of refused spellings always misses one.
-_FAST_FORWARD_FLAGS = {"--ff-only", "-q", "--quiet", "-v", "--verbose"}
+_FAST_FORWARD_REQUIRED = {"--ff-only", "--no-overwrite-ignore"}
+_FAST_FORWARD_FLAGS = _FAST_FORWARD_REQUIRED | {"-q", "--quiet", "-v", "--verbose"}
 
 
 def _fast_forward(target: str, sub: str, args: list[str]) -> bool:
     """Whether a git call run in ``target`` only fast-forwards it from upstream.
 
-    `pull --ff-only` naming nothing, `origin`, or `origin <branch>`, and
-    `merge --ff-only origin/<branch>`, where a named branch is the one
-    ``target`` has checked out, and an unnamed one is taken from its
-    configured upstream, which must be the same branch. Any other option, or
-    another branch, makes it an ordinary write. `@{u}` is not read: the shared
-    parser takes its braces for a brace group, so it stays refused.
+    Only `merge --ff-only --no-overwrite-ignore origin/<branch>`, where
+    <branch> is the one ``target`` has checked out. Any other option, or
+    another branch, makes it an ordinary write.
+
+    `--no-overwrite-ignore` is required because git otherwise replaces an
+    ignored file, such as a `.env`, when an incoming commit adds that path,
+    and `git status` shows nothing beforehand. `git pull` rejects the option,
+    so no pull qualifies: fetch first, which this guard does not refuse.
     """
     flags = {a for a in args if a.startswith("-")}
-    if "--ff-only" not in flags or not flags <= _FAST_FORWARD_FLAGS:
-        return False
     operands = [a for a in args if not a.startswith("-")]
-    branch = None
-    if sub == "pull":
-        if operands[:1] not in ([], ["origin"]) or len(operands) > 2:
-            return False
-        branch = operands[1] if len(operands) == 2 else None
-    elif sub == "merge":
-        if len(operands) != 1 or not operands[0].startswith("origin/"):
-            return False
-        branch = operands[0][len("origin/") :]
-    else:
+    if sub != "merge" or not _FAST_FORWARD_REQUIRED <= flags <= _FAST_FORWARD_FLAGS:
         return False
     current = _git(target, "branch", "--show-current")
-    if branch is not None:
-        return branch == current
-    # Nothing named, so git follows the branch's configured upstream. Unset is
-    # fine: git then refuses to guess, and nothing moves.
-    remote = _git(target, "config", "--get", f"branch.{current}.remote")
-    merge = _git(target, "config", "--get", f"branch.{current}.merge")
-    return remote in (None, "origin") and merge in (None, f"refs/heads/{current}")
+    return bool(current) and operands == [f"origin/{current}"]
 
 
 def _write_targets(cmd: str, cwd: str):
@@ -1082,7 +1075,8 @@ def _main_local(target: str, grade: str, holder: str, roots: list[str]) -> bool:
         another of the repo's worktrees (``roots``) inside it.
       - a fast-forward from upstream (`FAST_FORWARD`), when nothing tracked
         is modified and main is on its default branch. It updates tracked
-        files, but only to commits upstream already has.
+        files, but only to commits upstream already has, and git refuses it
+        rather than replace an ignored file (`_fast_forward`).
 
     A linked worktree gets neither: its ignored files are its own session's
     state. A REACH grade gets neither: its target is a guess. Nor does any
@@ -1115,12 +1109,19 @@ def _route(holder: str, name: str | None, *, is_main: bool = False) -> str:
     if is_main:
         # EnterWorktree refuses the main working tree as "not a linked
         # worktree", so offering it sends the agent into a second refusal.
+        branch = _default_branch(holder) or "<default branch>"
+        git = f"git -C {shlex.quote(holder)}"
         return (
             f"  - {holder} is the main checkout, which `EnterWorktree` cannot enter. "
             "If this session is in a worktree, call `ExitWorktree` with `action: keep`: "
             "that returns the session to the main checkout, and the command can then "
             "run from there. For a worktree teardown, run "
             f"`{shlex.quote(WORKTREE_REMOVE)} <path>` from the main checkout instead.\n"
+            "  - To only bring it up to date with `origin`, run "
+            f"`{git} fetch origin`, then "
+            f"`{git} merge --ff-only --no-overwrite-ignore origin/{branch}`. That is "
+            "allowed from here while it has no modified tracked file and is on "
+            f"`{branch}`. `git pull` is refused, because it can replace an ignored file.\n"
         )
     if name:
         return (

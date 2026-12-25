@@ -415,8 +415,13 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$wt" "rm -rf $repo/local"
   bash_case deny "$wt" "mv $repo/.env /tmp/claude/x"
   bash_case deny "$wt" "mv -t /tmp/claude $repo/.env"
+  bash_case deny "$wt" "mv -t/tmp/claude $repo/.env"
+  bash_case deny "$wt" "mv -vt /tmp/claude $repo/.env"
+  bash_case deny "$wt" "mv --target-directory=/tmp/claude $repo/.env"
+  bash_case deny "$wt" "mv --target=/tmp/claude $repo/.env"
   bash_case deny "$wt" "rsync -a --delete /tmp/claude/x/ $repo/local/"
-  bash_case allow "$wt" "mv /tmp/claude/x $repo/.env"
+  bash_case allow "$wt" "mv -f /tmp/claude/x $repo/.env"
+  bash_case allow "$wt" "rsync -a --delay-updates /tmp/claude/x/ $repo/local/"
   bash_case allow "$wt" "rsync -a /tmp/claude/x/ $repo/local/"
 }
 
@@ -444,46 +449,52 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
 
 @test "a fast-forward of a clean main checkout on its default branch is allowed" {
   own_fixture
+  local ff="merge --ff-only --no-overwrite-ignore"
   echo x >"$repo/untracked.txt"
-  bash_case allow "$wt" "git -C $repo pull --ff-only"
-  bash_case allow "$wt" "git -C $repo pull -q --ff-only origin main"
-  bash_case allow "$wt" "git -C $repo merge --ff-only origin/main"
-  bash_case allow "$wt" "cd $repo && git pull --ff-only"
+  bash_case allow "$wt" "git -C $repo $ff origin/main"
+  bash_case allow "$wt" "git -C $repo merge -q --no-overwrite-ignore --ff-only origin/main"
+  bash_case allow "$wt" "git -C $repo fetch origin && git -C $repo $ff origin/main"
+  bash_case allow "$wt" "cd $repo && git $ff origin/main"
 }
 
-@test "an unnamed fast-forward follows only an origin upstream of the same branch" {
+# Without --no-overwrite-ignore git replaces an ignored file an incoming commit
+# adds, and `git pull` rejects the option.
+@test "a fast-forward that could replace an ignored file is denied" {
   own_fixture
-  git -C "$repo" config branch.main.remote origin
-  git -C "$repo" config branch.main.merge refs/heads/main
-  bash_case allow "$wt" "git -C $repo pull --ff-only"
-  git -C "$repo" config branch.main.merge refs/heads/feature
   bash_case deny "$wt" "git -C $repo pull --ff-only"
-  bash_case deny "$wt" "git -C $repo pull --ff-only origin"
-  bash_case allow "$wt" "git -C $repo pull --ff-only origin main"
-  git -C "$repo" config branch.main.merge refs/heads/main
-  git -C "$repo" config branch.main.remote upstream
-  bash_case deny "$wt" "git -C $repo pull --ff-only"
+  bash_case deny "$wt" "git -C $repo pull --ff-only origin main"
+  bash_case deny "$wt" "git -C $repo pull --ff-only --no-overwrite-ignore origin main"
+  bash_case deny "$wt" "git -C $repo merge --ff-only origin/main"
+  bash_case deny "$wt" "git -C $repo merge --ff-only --no-overwrite-ignore --overwrite-ignore origin/main"
 }
 
-@test "any other pull or merge into the main checkout, or into a dirty or moved one, is denied" {
+@test "refusing a pull into the main checkout names a command the guard allows" {
   own_fixture
-  bash_case deny "$wt" "git -C $repo pull"
-  bash_case deny "$wt" "git -C $repo pull --rebase --ff-only"
-  bash_case deny "$wt" "git -C $repo pull --ff-only --ff"
-  bash_case deny "$wt" "git -C $repo pull --ff-only --autostash"
-  bash_case deny "$wt" "git -C $repo merge --ff-only --ff origin/main"
-  bash_case deny "$wt" "git -C $repo merge --ff-only --no-f origin/main"
-  bash_case deny "$wt" "git -C $repo pull --ff-only origin feature"
-  bash_case deny "$wt" "git -C $repo pull --ff-only upstream main"
-  bash_case deny "$wt" "git -C $repo merge --ff-only feature"
-  bash_case deny "$wt" "git -C $repo merge --ff-only origin/feature"
-  bash_case deny "$wt" "git -C $repo pull --ff-only && git -C $repo commit -m x"
-  bash_case deny "$repo" "git -C $wt pull --ff-only"
+  local text cmd="git -C $repo merge --ff-only --no-overwrite-ignore origin/main"
+  text=$(reason "$HOOK" "$wt" "git -C $repo pull --ff-only")
+  [[ "$text" == *"\`$cmd\`"* ]]
+  bash_case allow "$wt" "$cmd"
+}
+
+@test "any other merge into the main checkout, or into a dirty or moved one, is denied" {
+  own_fixture
+  local ff="merge --ff-only --no-overwrite-ignore"
+  bash_case deny "$wt" "git -C $repo merge --no-overwrite-ignore origin/main"
+  bash_case deny "$wt" "git -C $repo $ff"
+  bash_case deny "$wt" "git -C $repo $ff --autostash origin/main"
+  bash_case deny "$wt" "git -C $repo $ff --ff origin/main"
+  bash_case deny "$wt" "git -C $repo $ff --no-f origin/main"
+  bash_case deny "$wt" "git -C $repo $ff feature"
+  bash_case deny "$wt" "git -C $repo $ff origin/feature"
+  bash_case deny "$wt" "git -C $repo $ff origin/main origin/feature"
+  bash_case deny "$wt" "git -C $repo $ff origin/main && git -C $repo commit -m x"
+  bash_case deny "$repo" "git -C $wt $ff origin/feature"
   echo dirty >>"$repo/file.txt"
-  bash_case deny "$wt" "git -C $repo pull --ff-only"
+  bash_case deny "$wt" "git -C $repo $ff origin/main"
   git -C "$repo" checkout -q file.txt
+  bash_case allow "$wt" "git -C $repo $ff origin/main"
   git -C "$repo" switch -q -c other
-  bash_case deny "$wt" "git -C $repo pull --ff-only"
+  bash_case deny "$wt" "git -C $repo $ff origin/other"
 }
 
 @test "a write or an unknown program after a cd into a foreign worktree is denied" {

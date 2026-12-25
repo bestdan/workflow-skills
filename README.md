@@ -163,9 +163,10 @@ script that lives in that tree run from this one, a heredoc body that is data
 (not fed to a shell or an interpreter) and mentions it, and `cd <path> && git log`.
 Two writes into the main checkout are allowed too. One is writing, but not
 removing, a file git ignores and does not track (outside `.claude/` and `.git/`),
-such as co-review's `.co-review.yml`. The other is a fast-forward from `origin`, by
-`git pull --ff-only` or `git merge --ff-only origin/<branch>`, while main is clean
-and on its default branch.
+such as co-review's `.co-review.yml`. The other is a fast-forward by
+`git merge --ff-only --no-overwrite-ignore origin/<branch>`, after a `git fetch`,
+while main has no modified tracked file and is on its default branch. `git pull` is
+refused, because it can replace an ignored file and has no option to prevent that.
 It also warns once when write-work starts in a main checkout on its default
 branch. The owner can bypass it for one Bash call with
 `env WORKFLOW_SKILLS_ALLOW_FOREIGN_WRITE=1 <command>`. The refusal does not name
