@@ -105,11 +105,13 @@ exists now: `co-review-trial.py launch` already starts those.
 
 **After a failure**, the agent reruns the same phase. A finished phase given
 the same inputs returns its saved result, except `fix-check` and `push`, which
-always run their live check again. `again` means a wait slice ended and
-the same command should run again. After a lost session, `next --pr <n>` finds
-the newest unfinished saved run for that PR, and the phase it names checks the
-live head. Hosted reviewers keep their IDs in the state file, so a new session
-can still collect them.
+always run their live check again. `again` means a wait slice ended and the same
+command should run again.
+
+**After a lost session**, `next --pr <n>` finds the newest unfinished saved run
+for that PR, and the phase it names checks the live head. The driver first learns a hosted reviewer's ID when `collect`
+runs, and saves it then. If the session is lost before that, the agent finds the
+child in its host's list or starts that reviewer again.
 
 ## 2. The state file
 
@@ -165,17 +167,23 @@ the count were that kind of write
 | T3 child thread              | `t3 thread show <id> --json`                      | Verified: returns full message text for my own thread, and only outside the sandbox. A finished child's review is untested                                     |
 | Codex sub-agent (Codex lead) | Codex's session files                             | Not checked. Codex-led rounds keep today's step for the reconciler until a test passes                                                                         |
 
-The copy must bind to the run: the ID was started by this round, the child has
-finished, and a reconciler reply passes `co_review_verdicts.py`. A partial
-reply is refused.
+The copy must bind to the run. The driver does not see the child start, so it
+checks the child's launch prompt: `launch` and `collect` print a prompt that
+names this round's input file, and a child whose launch prompt lacks that path
+is refused. The child must also have finished, and a reconciler reply must pass
+`co_review_verdicts.py`. A partial reply is refused.
 
 **Test before relying on it.** Nobody has checked that auto mode allows a
-plugin script to do this copy. PR 3 starts with that test, on a throwaway PR:
+plugin script to do this copy. In this PR's own review, auto mode allowed one
+hand-written script to copy the reconciler's reply by ID. That is a single case.
+PR 3 starts with that test, on a throwaway PR:
 
 1. `/co-review` typed by the owner;
 2. co-review started by the model;
 3. a delivery run in a T3 child thread;
 4. a Codex lead with its own approval reviewer.
+
+Each case also checks that the prompt binding works for that kind of child.
 
 The driver has no permission grant at that point, so PR 3 goes live only if auto
 mode allows the copy without one. Repeat the test when PR 7 adds the grant.
@@ -244,8 +252,9 @@ I expect 15 to 20 KB to go (inferred from section sizes). PR 7 lowers the limit
 to the new size, so it cannot grow back. The judgment text stays: how to
 review, how to grade, what to ask, and the output rules.
 
-Expected commands per round fall from a median of 17 to about 8: seven phase
-calls and the push, plus one per CLI reviewer (inferred).
+Expected commands per round fall from a median of 17 to about 9, plus one per
+CLI reviewer (inferred). That is seven phase calls, a second `fix-check` before
+staging, and the push. Each extra `collect` wait adds one.
 
 ## 7. The repo-access trial
 
@@ -319,8 +328,9 @@ PR 1 leaves one rough edge. `SKILL.md` still lists the separate commands, while
 
 - **PR 1:** refused commands that do `prepare`'s work fall from 86 a week to
   under 15. Adjust for the number of rounds in each week.
-- **PR 7:** co-review commands per round fall from a median of 17 to 9 or
-  fewer. Rounds with a refusal fall from 38% to under 10%.
+- **PR 7:** driver calls plus the push come to a median of 10 or fewer a round,
+  against 17 co-review commands today. Count CLI reviewer launches apart. Rounds
+  with a refusal fall from 38% to under 10%.
 
 If PR 1 misses its mark, stop and find out why before PR 4.
 
