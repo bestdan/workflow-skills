@@ -65,12 +65,12 @@ by writing a temp file and renaming it over $CODEX_HOME/auth.json
 FileAuthStorage::save), and ChatGPT refresh tokens rotate. A symlink would be
 replaced by a file, and the operator's copy would keep a dead refresh token.
 
-SYNC-AUTH writes a refreshed auth.json back. When the home's digest no
-longer matches the one copied, it replaces the operator's auth.json
-atomically, but only while the operator's file still has the original digest,
-checked and replaced under the operator's auth.lock (codex locks that file the
-same way). It prints {"verdict": unchanged | synced | operator-changed |
-missing}. It never prints token contents.
+SYNC-AUTH writes a refreshed auth.json back. When the digest of the home's
+auth.json no longer matches the one copied, it replaces the operator's
+auth.json atomically, but only while the operator's file still has the original
+digest, checked and replaced under the operator's auth.lock (codex locks that
+file the same way). It prints {"verdict": unchanged | synced |
+operator-changed | missing}. It never prints token contents.
 """
 
 from __future__ import annotations
