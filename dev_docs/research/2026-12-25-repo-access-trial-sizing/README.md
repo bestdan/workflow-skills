@@ -49,8 +49,13 @@ led by Claude (`repo-access-v3`) and by Codex (`repo-access-astra-v2`).
 
 `audit.py` and `decision.py` run anywhere. The others read this machine's
 ledger or trial state. The audited findings are left out because they quote
-private code. The grading tokens and lost grades come from an earlier count, and no
-script here reproduces them.
+private code. No script here reproduces these figures, which come from separate counts:
+
+- the grading tokens and lost grades;
+- the replay section's counts of reviews, commits, saved inputs and matching
+  diffs;
+- the reviews that repeat an identical diff;
+- the two repos' 85% share of the audited findings.
 
 ## Could access help? Yes, for most wrong findings
 
@@ -142,6 +147,9 @@ cached tokens.
 | agy, diff only       |     74,000 |       36,000 |            96 s |
 | agy, with access     |    711,000 |      271,000 |           126 s |
 | Grading and matching |    386,000 | not measured |    not measured |
+
+Increases quoted in this record and in the decision are computed before rounding:
+for codex, about 1,500 at the median and 14,000 at the mean.
 
 "Grading and matching" is per enrolled review, for all of its grading runs. All
 40 reviewer runs finished, so there is no sign yet that access causes failures.
@@ -260,7 +268,9 @@ It has weaknesses to design around:
 
 - **codex:** access costs almost nothing, so the bar is that it does no harm.
   The evidence favours a replay to find a prompt that makes it look, then a
-  coin-flip rollout that watches failures and `high` findings.
+  coin-flip rollout that watches failures and `high` findings. The owner chose to
+  switch access on without either
+  ([decision](../../decisions/2026-12-25-end-repo-access-trial-and-give-codex-access.md)).
 - **agy:** cost decides. If about half a skipped item per review is not worth
   roughly 235,000 to 640,000 more input tokens, choose A. If it might be, a
   replay comes before anything larger.
@@ -268,10 +278,8 @@ It has weaknesses to design around:
 ## Independent reviews
 
 **This record.** A fresh Claude Fable model checked it against the scripts and
-the code. It reproduced every figure that a script produces, and found that an
-earlier version sized the coin flip for a 10-point fall, above codex's ceiling.
-It also proposed the replay and the option of not testing. Those points were
-checked and are included above. Its own answers:
+the code. It reproduced every figure that a script produced at the time, and
+proposed the replay and the option of not testing. Its own answers:
 
 | Question             | Answer                                                         | Confidence |
 | -------------------- | -------------------------------------------------------------- | ---------: |

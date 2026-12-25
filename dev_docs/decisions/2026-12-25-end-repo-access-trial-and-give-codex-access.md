@@ -66,15 +66,17 @@ CLI loads.
 
 ## Revisit when
 
-- About 200 codex reviews with access are recorded. Turn access off if more runs
-  fail, or if `high` findings per review fall clearly below the diff-only rate.
-- The agy check reports. If better settings bring its cost down to a level the
+- About 200 codex reviews with access are recorded.
+  [Issue #2188](https://github.com/bestdan/workflow-skills/issues/2188) then compares failed runs and `high`, `wrong` and
+  `out-of-scope` findings per review with the diff-only rate. Turn access off if
+  more runs fail, or if `high` findings per review fall clearly below that rate.
+- The agy check ([issue #2189](https://github.com/bestdan/workflow-skills/issues/2189)) reports. If better settings bring its cost down to a level the
   owner accepts, give it access on the same terms as codex.
 - codex or agy changes how it confines file reads.
 
 ## Confirmation
 
-Nothing tests this yet. The follow-up tasks add it: codex reads only through the
+Nothing tests this yet. [Issue #2187](https://github.com/bestdan/workflow-skills/issues/2187) adds it: codex reads only through the
 confined reader, a repo that has not opted in stays diff-only, and the ledger
 records which reviews had access.
 

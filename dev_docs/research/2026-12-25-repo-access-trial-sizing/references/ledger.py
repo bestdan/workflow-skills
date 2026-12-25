@@ -1,4 +1,4 @@
-"""Reviews outside the trial, from the reviewer ledger. Shared by audit.py and
+"""Reviews outside the trial, from the reviewer ledger. Used by
 coin_flip.py.
 
 Of the trial's own state this reads only run ids, to leave those reviews out,
