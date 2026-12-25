@@ -60,7 +60,6 @@ always_human:
 # them. A file listed here must not also be in always_human, which would win.
 additive_only:
   - scripts/typecheck.sh
-  - scripts/test-co-review-trial.sh
 
 size_cap: 300
 
