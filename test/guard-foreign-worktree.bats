@@ -468,6 +468,19 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$wt" "git -C $repo merge --ff-only --no-overwrite-ignore --overwrite-ignore origin/main"
 }
 
+# Redirected, git would write another repo's files into the main checkout.
+@test "a fast-forward that can point git at another repo is denied" {
+  own_fixture
+  local ff="merge --ff-only --no-overwrite-ignore origin/main" other=/tmp/claude/other/.git
+  bash_case deny "$wt" "git --git-dir=$other --work-tree=$repo $ff"
+  bash_case deny "$wt" "git --git-dir $other --work-tree $repo $ff"
+  bash_case deny "$wt" "git -C $repo --git-dir=$other $ff"
+  bash_case deny "$wt" "git -C $repo -c core.worktree=/tmp/claude/x $ff"
+  bash_case deny "$wt" "GIT_DIR=$other git -C $repo $ff"
+  bash_case deny "$wt" "env GIT_DIR=$other GIT_WORK_TREE=$repo git $ff"
+  bash_case deny "$wt" "export GIT_DIR=$other; git -C $repo $ff"
+}
+
 @test "refusing a pull into the main checkout names a command the guard allows" {
   own_fixture
   local text cmd="git -C $repo merge --ff-only --no-overwrite-ignore origin/main"

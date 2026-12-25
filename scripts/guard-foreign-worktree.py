@@ -926,6 +926,19 @@ def _fast_forward(target: str, sub: str, args: list[str]) -> bool:
     return bool(current) and operands == [f"origin/{current}"]
 
 
+def _plain_git(cmd: str, tokens: list[str], git_args: list[str]) -> bool:
+    """Whether a git call in ``cmd`` is spelled `git [-C <dir>] <subcommand>`.
+
+    Only then does it act on the repo `_fast_forward` judges. `--git-dir`,
+    `-c`, a wrapper, or a `GIT_*` variable set anywhere in the command (an
+    earlier `export` included) can point git at another repo, whose files
+    would then land in this checkout. An allowlist, as for the flags.
+    """
+    before = tokens[: len(tokens) - len(git_args) - 1]
+    plain = before == ["git"] or (len(before) == 3 and before[:2] == ["git", "-C"])
+    return plain and not re.search(r"\bGIT_\w+=", cmd)
+
+
 def _write_targets(cmd: str, cwd: str):
     """Yield ``(resolved path, grade)`` per path this command writes or reaches.
 
@@ -991,7 +1004,9 @@ def _write_targets(cmd: str, cwd: str):
                 target = expand(dir_override, cur) if dir_override else cur
                 if not target:
                     continue
-                ff = _fast_forward(target, sub, git_args)
+                ff = _plain_git(cmd, tokens, git_args) and _fast_forward(
+                    target, sub, git_args
+                )
                 yield _real(target), FAST_FORWARD if ff else GIT
             written = _writer_targets(head, tokens, head_at)
             deleted = _deleted(head, args, written)
