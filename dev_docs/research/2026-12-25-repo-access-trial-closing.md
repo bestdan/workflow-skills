@@ -5,9 +5,10 @@ question: "How far had the paired repo-access trial got when it was ended, and w
 
 # The repo-access trial ended unfinished (2026-12-25)
 
-**The trial stopped at 13 of 285 codex pairs and 10 of 100 agy pairs, and it
-decides nothing about adoption.** The owner ended it early, for the reasons in
-the [decision](../decisions/2026-12-25-end-repo-access-trial-and-give-codex-access.md).
+**The trial stopped at 13 of 285 codex pairs and 10 of 100 agy pairs in its
+Claude-led cohort, and at none in its Codex-led cohort. It decides nothing about
+adoption.** The owner ended it early, for the reasons in the
+[decision](../decisions/2026-12-25-end-repo-access-trial-and-give-codex-access.md).
 No safety look or outcome analysis was run, and this record gives no result.
 
 The [trial](../designs/2026-12-06-reviewer-repo-access-rct.md) ran each reviewer
@@ -29,11 +30,13 @@ by Claude, and `repo-access-astra-v2` for reviews led by Codex.
 - **3 of 36 grading runs were lost,** all for one reason: a verdict lacked the
   `file:line` citation that static evidence needs. They fall in 2 reviews that
   each enrolled both reviewers, so 2 codex and 2 agy pairs lack a grade. They
-  were not rerun, because the trial decides nothing.
+  were not rerun, because the trial decides nothing. A review takes one grading
+  run for all its diff-only findings, and one more per enrolled reviewer for the
+  findings made with access.
 - **No Codex-led review reserved a pair.** The cause was not looked into.
 - The pairs come from 13 reviews on two machines, reserved between 22:22 UTC on
-  December 24 and 09:40 UTC on December 25. One machine supplied 3 of the codex
-  pairs and the other supplied the rest.
+  December 24 and 09:40 UTC on December 25. Machine A ran 10 reviews with both
+  reviewers. Machine B ran 3 with codex alone.
 
 ## Tokens and run times
 
@@ -57,8 +60,8 @@ differ because it was written with fewer pairs in hand.
 ## Closing
 
 Both cohorts were paused on December 25, after the last pair had finished, and
-then set to `closed`. That was checked on one machine. The owner reports running
-the same command on the other, and nobody else has checked it.
+then set to `closed`. That was checked on machine A. The owner reports running
+the same command on machine B, and nobody else has checked it there.
 
 ## Sources
 
@@ -67,7 +70,7 @@ the same command on the other, and nobody else has checked it.
 - **Grading runs:** each machine's grading records in the synced reviewer
   ledger, read for status and token counts only.
 - **Reasons for loss:** `co-review-trial.py audit --trial-version <version>`,
-  run for each cohort on the machine that holds the 3 lost runs. The other
-  machine's 6 grading runs all have grades.
+  run for each cohort on machine A, which holds the 3 lost runs. All 6 of
+  machine B's grading runs have grades.
 
 No verdict was tallied or compared between the two conditions.
