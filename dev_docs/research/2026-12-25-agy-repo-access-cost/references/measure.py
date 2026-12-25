@@ -29,6 +29,7 @@ import time
 H = os.path.expanduser("~/.claude/")
 WORK = os.environ.get("AGY_COST_WORK") or os.path.expanduser("~/.cache/agy-access-cost")
 FLOOR = float(os.environ.get("AGY_COST_FLOOR", "0.35"))  # of the 5-hour quota
+SETTLE = 45  # seconds; 10 in the first two windows
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "../../../../scripts")
 ENV = dict(os.environ, AGY_CLI_DISABLE_AUTO_UPDATE="true")
@@ -315,7 +316,7 @@ def batch(setting, *keys):
         raise SystemExit(f"only {left:.0%} of the 5-hour quota left; not starting")
     with concurrent.futures.ThreadPoolExecutor(5) as pool:
         rows = list(pool.map(lambda k: run(setting, k), keys))
-    time.sleep(10)
+    time.sleep(SETTLE)  # charges can arrive late
     after = settled()
     own = {row.pop("conversation") for row in rows}
     for row in rows:
