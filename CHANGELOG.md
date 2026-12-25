@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.329.0] - 2026-12-25
+
+### Features
+
+- let codex read opted-in repos in everyday reviews [#2187] (#2193) (bc1d199f)
+
 ## [2.328.0] - 2026-12-25
 
 ### Features
