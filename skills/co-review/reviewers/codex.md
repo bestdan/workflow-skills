@@ -80,9 +80,9 @@ By default codex reads the diff alone. In a repo the owner opted in, `command co
 
 Removing the entry turns access off. Opting in means files of that repo beyond the diff can go to codex's provider. The [repo-access trial](../references/repo-access-trial.md) kept a consent list of its own in the same shape; it is not read here, so a repo in it still has to be opted in.
 
-**Any doubt means the ordinary diff-only review.** That covers a `--post` review, a host-launched codex (T3 and other hosts, whose own codex cannot be confined), a codex config that names its own provider or base URL, and any failure to make the copy or confirm the confinement before codex starts. codex is never skipped for it. The reason goes to the `command` call's or the dispatch's stderr, and to `codex-access.json` in the run's saved state, which `label` reads for the `context` it records. The script's header has the full rules.
+**Any doubt means the ordinary diff-only review.** That covers a `--post` review, a host-launched codex (T3 and other hosts, whose own codex cannot be confined), a codex config that names its own provider or base URL, and any failure to make the copy or confirm the confinement before codex starts. codex is never skipped for it. The reason goes to `codex-access.json` in the run's saved state, which `label` reads for the `context` it records, and in an opted-in repo to the `command` call's or the dispatch's stderr too (a `--post` review is silent there). The script's header has the full rules.
 
-If the harness refuses the `coreview-codex-access.py` line, render again with `command codex … --diff-only` and run that. The line is approved by `SKILL.md`'s `allowed-tools`, not by the rules below ([when that grant applies](../references/permissions.md#plugin-scripts)).
+If the harness refuses the `coreview-codex-access.py` line, render again with `command codex … --diff-only` and run that. Render that line only to run it: rendering records the review as diff-only. The line is approved by `SKILL.md`'s `allowed-tools`, not by the rules below ([when that grant applies](../references/permissions.md#plugin-scripts)).
 
 ## Why a neutral cwd
 

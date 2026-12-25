@@ -48,8 +48,8 @@ sides of the sandbox boundary.
 
 Prints one JSON object: {run, head, input, inputs, raw, reviewer_diff, kept,
 omitted, conventions}. `inputs` maps each requested reviewer to its own input.
-The same report, with `checkout`, `local`, `base` and `repo` added, is saved as
-<dir>/co-review-input.<run>.json for `command codex`.
+The same report, with `checkout`, `untracked`, `local`, `base` and `repo` added,
+is saved as <dir>/co-review-input.<run>.json for `command codex`.
 `omitted` is coreview-reviewer-diff.py's list, the evidence record's
 `generated_omitted`. `conventions.status` is `attached`, `absent` (none
 installed) or `misconfigured` (AGENT_GUIDANCE_DIR names no plugin root);
@@ -134,6 +134,7 @@ holding `"`, a backtick, a backslash, a newline or a `$` (other than a leading
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -350,16 +351,7 @@ def fetch_raw(args: argparse.Namespace) -> Tuple[bytes, List[str], Optional[str]
         )
         if p.returncode != 0:
             raise OSError(f"git diff: {p.stderr.decode(errors='replace').strip()}")
-        ls = run_cmd(
-            ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=top
-        )
-        if ls.returncode != 0:
-            raise OSError(f"git ls-files: {ls.stderr.decode(errors='replace').strip()}")
-        # Paths as bytes, decoded the way the OS encodes them back, so a name
-        # that is not UTF-8 reaches the renderer intact. The renderer never
-        # follows a symlink (coreview-reviewer-diff.py untracked_section).
-        untracked = [os.fsdecode(u) for u in ls.stdout.split(b"\0") if u]
-        return p.stdout, untracked, top
+        return p.stdout, untracked_files(top), top
     before = pr_head(args.pr, args.repo)
     if before != args.head:
         raise OSError(f"PR #{args.pr}'s head is {before}, not --head {args.head}")
@@ -372,6 +364,34 @@ def fetch_raw(args: argparse.Namespace) -> Tuple[bytes, List[str], Optional[str]
     if after != args.head:
         raise OSError(f"PR #{args.pr}'s head moved to {after} during the fetch")
     return p.stdout, [], None
+
+
+def untracked_files(top: str) -> List[str]:
+    ls = run_cmd(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=top)
+    if ls.returncode != 0:
+        raise OSError(f"git ls-files: {ls.stderr.decode(errors='replace').strip()}")
+    # Paths as bytes, decoded the way the OS encodes them back, so a name
+    # that is not UTF-8 reaches the renderer intact. The renderer never
+    # follows a symlink (coreview-reviewer-diff.py untracked_section).
+    return [os.fsdecode(u) for u in ls.stdout.split(b"\0") if u]
+
+
+def untracked_digest(top: str) -> str:
+    """One hash over the checkout's untracked files: names, kinds and contents,
+    a symlink's being its target. coreview-codex-access.py compares it later,
+    since `git diff` shows none of them."""
+    total = hashlib.sha256()
+    for name in untracked_files(top):
+        path = os.path.join(top, name)
+        mode = os.lstat(path).st_mode
+        data = b""
+        if stat.S_ISLNK(mode):
+            data = os.fsencode(os.readlink(path))
+        elif stat.S_ISREG(mode):
+            data = Path(path).read_bytes()
+        for part in (os.fsencode(name), b"%o" % stat.S_IFMT(mode), data):
+            total.update(hashlib.sha256(part).digest())
+    return total.hexdigest()
 
 
 def conventions() -> Tuple[Dict[str, Any], List[bytes]]:
@@ -574,13 +594,16 @@ def build_input(
         rdiff = args.reviewer_diff
         if os.path.getsize(rdiff) == 0:
             return EXIT_EMPTY
-        return write_inputs(args, base_in, requests, rdiff, None, {}, None, written)
+        return write_inputs(args, base_in, requests, rdiff, None, {}, {}, written)
 
     raw_path = os.path.join(out_dir, f"co-review-diff.{args.run}.raw")
     rdiff = os.path.join(out_dir, f"co-review-diff.{args.run}.reviewer")
     raw, untracked, top = fetch_raw(args)
     if not args.raw:
         write_whole(raw_path, raw)
+    # Before the renderer reads them, so an edit in between shows up later as a
+    # difference rather than as a match.
+    untracked_state = untracked_digest(top) if top else None
 
     argv = [
         sys.executable,
@@ -610,8 +633,9 @@ def build_input(
     # A --raw diff was not taken from this working tree just now, so under
     # --local nothing ties the two together.
     checkout = None if args.local and args.raw else checkout_top(root)
+    source = {"checkout": checkout, "untracked": untracked_state}
     return write_inputs(
-        args, base_in, requests, rdiff, args.raw or raw_path, report, checkout, written
+        args, base_in, requests, rdiff, args.raw or raw_path, report, source, written
     )
 
 
@@ -629,7 +653,7 @@ def write_inputs(
     rdiff: str,
     raw: Optional[str],
     report: Dict[str, Any],
-    checkout: Optional[str],
+    source: Dict[str, Optional[str]],
     written: List[str],
 ) -> int:
     conv, conv_bytes = conventions()
@@ -657,7 +681,8 @@ def write_inputs(
     saved = dict(
         printed,
         raw=os.path.abspath(raw) if raw else None,
-        checkout=checkout,
+        checkout=source.get("checkout"),
+        untracked=source.get("untracked"),
         local=args.local,
         base=args.base,
         repo=args.repo,
@@ -984,7 +1009,9 @@ def chain(
         n = resolve_neutral("codex", args, matches)
         run_dir = os.path.abspath(expand(args.dir or default_dir()))
         real_input = os.path.abspath(expand(args.input))
-        if codex_access().plan(args.run, real_input, run_dir, args.diff_only):
+        if codex_access().plan(
+            args.run, real_input, run_dir, "--diff-only" if args.diff_only else ""
+        ):
             where = f" --dir {q(spell(run_dir, '--dir'))}" if args.dir else ""
             return (
                 f"python3 {q(str(CODEX_ACCESS))} run --run {args.run} --input {q(inp)} "
@@ -1252,8 +1279,8 @@ def cmd_command(args: argparse.Namespace) -> int:
     }
     if args.route != "cli":
         if reviewer == "codex":
-            # A host launches its own codex, which cannot be confined.
-            codex_access().plan(args.run, obj["input"], out_dir, diff_only=True)
+            why = "a host launches its own codex, which cannot be confined"
+            codex_access().plan(args.run, obj["input"], out_dir, diff_only=why)
         if reviewer == "grok":
             warn(
                 "host-managed grok is skipped: its telemetry and upload checks cover only the CLI"

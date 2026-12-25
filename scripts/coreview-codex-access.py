@@ -48,7 +48,7 @@ and command tool off and the reader as its one MCP server, and check that
 codex agrees: the features are off, the reader is the only server, the model
 has no apply_patch, and the reader refuses a path outside the copy. Only then
 does codex start. If its events later show any tool but the reader's, the
-review is thrown away.
+review is thrown away. An item type this script does not know counts as a tool.
 
 Any failure before codex's first turn, and a review thrown away, falls back to
 the ordinary diff-only command, so codex is never dropped for this. An
@@ -141,7 +141,13 @@ FORCED_ON = frozenset({"unified_exec"})
 # The two features that read local files. A codex that stops listing one may
 # have renamed it, so absence fails the check.
 MUST_LIST = ("shell_tool", "view_image")
-FOREIGN_ITEMS = frozenset({"command_execution", "file_change", "web_search"})
+# `codex exec --json` item types that are not a tool. Any other, known or not,
+# is a tool codex should not have had; the reader's own calls are checked apart.
+OWN_ITEMS = frozenset({"agent_message", "reasoning", "todo_list", "error"})
+# codex's JavaScript wrapper around tool calls, a `tool_call` item: "no Node, no
+# file system, no network access", per its own description. What a script calls
+# is reported as an item of its own, and checked like any other.
+WRAPPER_TOOLS = ("exec", "wait")
 
 SHIM_DIR_MARKER = "cmux-cli-shims"
 # cmux's documented opt-out, for a wrapper resolve_exe() does not skip.
@@ -171,6 +177,7 @@ class Plan(NamedTuple):
     checkout: str
     raw: str
     base: Optional[str]  # set for a --local review
+    untracked: Optional[str]  # the same; dispatch's untracked_digest()
 
 
 def warn(msg: str) -> None:
@@ -345,12 +352,37 @@ def decide(run: str, inp: str, directory: str) -> Plan:
         check_checkout(checkout, repo)
         check_provider()
         return Plan(
-            repo, report["head"], checkout, raw, report["base"] if local else None
+            repo,
+            report["head"],
+            checkout,
+            raw,
+            report["base"] if local else None,
+            report["untracked"] if local else None,
         )
     except DiffOnly:
         raise
     except Exception as exc:  # whatever went wrong, codex still reviews the diff
         raise DiffOnly(f"{type(exc).__name__}: {exc}", opted_in) from exc
+
+
+def asked_diff_only(run: str, why: str) -> DiffOnly:
+    """The caller wants the diff-only line; still say whether the repo is
+    opted in."""
+    try:
+        meta = read_object(os.path.join(state_dir(run), "meta.json")) or {}
+        opted_in = is_opted_in(str(meta.get("repo")))
+    except Exception:
+        opted_in = False
+    return DiffOnly(why, opted_in)
+
+
+def has_finished(run: str) -> bool:
+    """Whether the run already holds a finished review with the repo."""
+    try:
+        saved = read_object(os.path.join(state_dir(run), SIDECAR)) or {}
+    except (OSError, ValueError):
+        return False
+    return saved.get("context") == "repo" and "files_opened" in saved
 
 
 def record(run: str, context: str, opted_in: bool, reason: str, **extra: Any) -> None:
@@ -366,21 +398,25 @@ def record(run: str, context: str, opted_in: bool, reason: str, **extra: Any) ->
         warn(f"could not record codex's context: {exc}")
 
 
-def plan(run: str, inp: str, directory: str, diff_only: bool = False) -> bool:
+def plan(run: str, inp: str, directory: str, diff_only: str = "") -> bool:
     """`command codex`'s question: does this run's codex get the repo? Never
-    raises for it: any doubt is a no."""
+    raises for it: any doubt is a no. `diff_only` says why the caller wants
+    the diff-only line."""
     sweep()
     try:
         if diff_only:
-            raise DiffOnly("--diff-only", opted_in=False)
+            raise asked_diff_only(run, diff_only)
         decide(run, inp, directory)
     except DiffOnly as exc:
         if exc.opted_in:
             warn(f"codex reviews the diff only: {exc}")
+        # The diff-only line cannot record itself, so printing it does.
         record(run, "diff", exc.opted_in, str(exc))
         return False
-    # `run` overwrites this once codex has the repo.
-    record(run, "diff", True, "not started")
+    # `run` overwrites this once codex has the repo. Printing the line again
+    # after that review changes nothing about it.
+    if not has_finished(run):
+        record(run, "diff", True, "not started")
     return True
 
 
@@ -490,8 +526,10 @@ def discard(ws: str) -> None:
             warn(f"codex's login was not copied back yet: {exc}")
             for name in os.listdir(ws):
                 if name not in ("codex-home", "login.json", "lock"):
+                    path = os.path.join(ws, name)
+                    shutil.rmtree(path, ignore_errors=True)
                     with contextlib.suppress(OSError):
-                        os.unlink(os.path.join(ws, name))
+                        os.unlink(path)
             return
     shutil.rmtree(ws, ignore_errors=True)
 
@@ -586,7 +624,9 @@ def check_local_diff(plan: Plan, ws: Path, watch: Watch) -> None:
     with open(ws / "local.diff", "wb") as out:
         argv = ["git", "-C", plan.checkout, *dispatch().LOCAL_DIFF, base]
         rc = run_child(argv, watch, SETUP_TIMEOUT, stdout=out)
-    if rc != 0 or (ws / "local.diff").read_bytes() != Path(plan.raw).read_bytes():
+    same = rc == 0 and (ws / "local.diff").read_bytes() == Path(plan.raw).read_bytes()
+    # `git diff` does not show untracked files; the input and the copy hold them.
+    if not same or dispatch().untracked_digest(plan.checkout) != plan.untracked:
         raise DiffOnly("the working tree changed since the diff was taken")
 
 
@@ -730,18 +770,29 @@ def read_events(path: Path) -> Events:
             errors.append(str((event.get("error") or {}).get("message")))
         if isinstance(item, dict):
             what = item.get("type")
-            other = item.get("server") != reader().MCP_SERVER_KEY
-            if what in FOREIGN_ITEMS or (what == "mcp_tool_call" and other):
-                foreign.append(str(what))
+            if what == "mcp_tool_call":
+                ours = item.get("server") == reader().MCP_SERVER_KEY
+            elif what == "tool_call":
+                ours = item.get("tool") in WRAPPER_TOOLS
+            else:
+                ours = what in OWN_ITEMS
+            if not ours:
+                foreign.append(str(item.get("tool") or what))
     return Events(started, foreign, list(dict.fromkeys(errors)))
 
 
 def read_counts(log: Path) -> Dict[str, int]:
-    rows = []
-    if log.is_file():
-        rows = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
-    opened = {r["path"] for r in rows if r["tool"] == "read_file" and r["ok"]}
-    return {"files_opened": len(opened), "tool_calls": len(rows)}
+    """What codex read. A row that does not parse still counts as a call: a
+    count is never worth the finished review."""
+    calls, opened = 0, set()
+    with contextlib.suppress(OSError):
+        for line in log.read_text("utf-8", "replace").splitlines():
+            calls += 1
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                row = json.loads(line)
+                if row["tool"] == "read_file" and row["ok"]:
+                    opened.add(row["path"])
+    return {"files_opened": len(opened), "tool_calls": calls}
 
 
 def review_with_repo(args: argparse.Namespace, watch: Watch) -> int:
@@ -779,10 +830,10 @@ def review_with_repo(args: argparse.Namespace, watch: Watch) -> int:
         seen = read_events(events)
         if seen.foreign:
             raise DiffOnly(
-                f"codex used a tool outside the reader ({', '.join(seen.foreign)}); "
+                f"codex used something other than the reader ({', '.join(sorted(set(seen.foreign)))}); "
                 "that review was thrown away"
             )
-        if rc != 0 and not seen.started:
+        if not seen.started and (rc != 0 or not last.is_file()):
             raise DiffOnly(f"codex did not start (exit {rc}) {' '.join(seen.errors)}")
         # The shape codex prints without --json, which coreview_classify.py reads.
         for error in seen.errors if rc != 0 else []:

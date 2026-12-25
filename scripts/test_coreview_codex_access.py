@@ -78,8 +78,8 @@ FAKE_CODEX = textwrap.dedent(
         if "--json" not in args:
             print("DIFF-ONLY REVIEW")
             sys.exit(0)
-        if mode == "no-start":
-            sys.exit(1)
+        if mode in ("no-start", "no-start-exit-0"):
+            sys.exit(mode == "no-start")
 
         def event(**fields):
             print(json.dumps(fields), flush=True)
@@ -102,9 +102,17 @@ FAKE_CODEX = textwrap.dedent(
                              capture_output=True, text=True, check=True).stdout
         with open(os.path.join(home, "answers.json"), "w") as fh:
             json.dump([json.loads(x)["result"] for x in got.splitlines()], fh)
+        event(type="item.completed", item=dict(type="tool_call", tool="exec"))
         event(type="item.completed", item=dict(type="mcp_tool_call", server="snapshot"))
+        if mode == "other-tool":
+            event(type="item.completed", item=dict(type="tool_call", tool="open_page"))
         if mode == "ran-a-command":
             event(type="item.completed", item=dict(type="command_execution"))
+        if mode == "new-item-type":
+            event(type="item.completed", item=dict(type="some_new_tool"))
+        if mode == "torn-log":
+            with open(argv[argv.index("--read-log") + 1], "a") as fh:
+                fh.write('{"tool": "read_f')
         if mode == "refreshed-login":
             open(os.path.join(codex_home, "auth.json"), "w").write("NEW LOGIN")
         with open(args[args.index("-o") + 1], "w") as fh:
@@ -299,6 +307,15 @@ class RepoAccess(AccessCase):
         mapping = self.runs / "record" / f"{RUN}.inputs" / "mapping.json"
         saved = json.loads(mapping.read_text())["Reviewer B"]
         self.assertEqual(saved["context"], "repo")
+        # Printing the line again, unrun, says nothing about that review.
+        self.command()
+        self.assertEqual(self.recorded()["context"], "repo")
+
+    def test_a_torn_read_log_does_not_cost_the_review(self):
+        self.shell(self.ready(), "torn-log")
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.out(), "REPO REVIEW\nREVIEW_COMPLETE: PASS\n")
+        self.assertEqual(self.recorded()["files_opened"], 1)
 
     def test_a_local_review_reads_the_working_tree_the_diff_came_from(self):
         (self.repo / "new.py").write_text("UNTRACKED\n")
@@ -307,10 +324,14 @@ class RepoAccess(AccessCase):
         self.shell(line)
         self.assertIn("UNTRACKED", (self.home / "answers.json").read_text())
 
-        (self.repo / "a.py").write_text("one\nthree\n")
-        self.shell(line)
-        self.assertEqual(self.out(), "DIFF-ONLY REVIEW\n")
-        self.assertIn("working tree changed", self.recorded()["reason"])
+        for name in ("a.py", "new.py"):  # tracked, untracked
+            with self.subTest(edited=name):
+                before = (self.repo / name).read_text()
+                (self.repo / name).write_text("EDITED SINCE\n")
+                self.shell(line)
+                self.assertEqual(self.out(), "DIFF-ONLY REVIEW\n")
+                self.assertIn("working tree changed", self.recorded()["reason"])
+                (self.repo / name).write_text(before)
 
     def test_a_refreshed_login_reaches_the_operator(self):
         self.shell(self.ready(), "refreshed-login")
@@ -388,7 +409,9 @@ class DiffOnly(AccessCase):
     def test_a_host_launched_codex_is_recorded_as_diff(self):
         self.ready()
         self.command("--route", "t3-code")
-        self.assertEqual(self.recorded()["context"], "diff")
+        saved = self.recorded()
+        self.assertEqual((saved["context"], saved["opted_in"]), ("diff", True))
+        self.assertIn("cannot be confined", saved["reason"])
 
     def test_every_failed_setup_runs_the_ordinary_command(self):
         line = self.ready()
@@ -411,11 +434,14 @@ class DiffOnly(AccessCase):
                 self.assertEqual(self.leftovers(), [])
 
         fall_back("codex exits before a turn", "did not start", "no-start")
+        fall_back("codex does nothing", "did not start", "no-start-exit-0")
         fall_back("a command tool is on", "shell_tool", "shell-on")
         fall_back("a second MCP server", "other than the reader", "second-server")
         fall_back("apply_patch is still there", "apply_patch", "apply-patch")
         fall_back("the model is not listed", "does not list", "unlisted-model")
         fall_back("codex ran a command", "thrown away", "ran-a-command")
+        fall_back("another tool", "open_page", "other-tool")
+        fall_back("an item type not known", "some_new_tool", "new-item-type")
         self.config.write_text('model_provider = "mine"\n')
         fall_back("a provider of the operator's", "model_provider")
         self.config.write_text("")
@@ -464,10 +490,18 @@ class Cleanup(AccessCase):
                 home=str(self.home / ".codex"),
             )
             (self.work / name / "login.json").write_text(json.dumps(login))
+        stuck = self.work / "stuck"  # its login cannot be copied back
+        for name in ("codex-home", "cwd", "exports"):
+            (stuck / name).mkdir(parents=True)
+        (stuck / "login.json").write_text("{}")
         with open(self.work / "live" / "lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.command()
-            self.assertEqual(self.leftovers(), ["live"])
+            self.assertEqual(sorted(self.leftovers()), ["live", "stuck"])
+        self.assertEqual(
+            sorted(p.name for p in stuck.iterdir()),
+            ["codex-home", "lock", "login.json"],
+        )
         auth = self.home / ".codex" / "auth.json"
         self.assertEqual(auth.read_text(), "NEW LOGIN")
 
