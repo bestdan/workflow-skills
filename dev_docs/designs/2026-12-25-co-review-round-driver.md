@@ -48,7 +48,7 @@ There were 129 refusals, in 83 rounds:
   both `gh` text and a `$` expansion.
 - 24 came from `scripts/guard-foreign-worktree.py`. It refuses inline code
   beside a path in the main checkout, which is where the config file lives
-  ([#2017](https://github.com/bestdan/workflow-skills/issues/2017)).
+  ([issue #2017](https://github.com/bestdan/workflow-skills/issues/2017)).
 - 5 came from Claude Code's auto-mode check, and 5 from other hooks.
 
 Most refusals come early. Of the 129 refused commands, 86 did work that
@@ -58,9 +58,9 @@ One command can count under several phases. Another 95 co-review commands failed
 for other reasons.
 
 The steps are separate because each was moved out of prose on its own.
-[#1951](https://github.com/bestdan/workflow-skills/issues/1951) joined the last
+[Issue #1951](https://github.com/bestdan/workflow-skills/issues/1951) joined the last
 stretch into one `finish`.
-[#2184](https://github.com/bestdan/workflow-skills/pull/2184) made the push
+[PR #2184](https://github.com/bestdan/workflow-skills/pull/2184) made the push
 check print its exact command. This design extends both ideas.
 
 ## Options
@@ -104,7 +104,8 @@ itself, no approval rule would see them. Trial pairs are the exception that
 exists now: `co-review-trial.py launch` already starts those.
 
 **After a failure**, the agent reruns the same phase. A finished phase given
-the same inputs returns its saved result. `again` means a wait slice ended and
+the same inputs returns its saved result, except `fix-check` and `push`, which
+always run their live check again. `again` means a wait slice ended and
 the same command should run again. After a lost session, `next --pr <n>` finds
 the newest unfinished saved run for that PR, and the phase it names checks the
 live head. Hosted reviewers keep their IDs in the state file, so a new session
@@ -132,10 +133,16 @@ recorder's lock itself.
 A phase refuses to run when:
 
 - an earlier phase has not finished; it names that phase;
-- its inputs differ from the ones it finished with;
+- its inputs differ from the ones it finished with. `fix-check` and `push` are
+  exempt, because a round calls them more than once;
 - the PR's live head or base no longer matches the saved one. The existing PR
   guard decides this, and the driver calls it where `SKILL.md` calls it now;
 - it runs from a different checkout than `prepare` did.
+
+`fix-check` and `push` are required only when the round has a fix commit.
+Without one, `close` skips them and the landed check, and records that nothing
+was applied. A read-only round ends after `record`, which then skips the stamp
+and status. A GitHub Actions round always closes without a fix commit.
 
 **Why the guards stop firing.** A driver command has no `gh`, no `$`, no
 heredoc and no main-checkout path. The script reads the config itself, so the
@@ -147,7 +154,8 @@ into a file the agent writes with its file tool.
 
 A hosted reviewer's or the reconciler's reply lives in a transcript the agent
 does not own. Today the agent writes it out again. All 5 auto-mode refusals in
-the count were that kind of write (dotfiles#1729).
+the count were that kind of write
+([bestdan/dotfiles issue #1729](https://github.com/bestdan/dotfiles/issues/1729)).
 
 **Proposal:** `collect` and `record` take the child's ID and copy its reply.
 
@@ -164,10 +172,13 @@ reply is refused.
 **Test before relying on it.** Nobody has checked that auto mode allows a
 plugin script to do this copy. PR 3 starts with that test, on a throwaway PR:
 
-1. `/co-review` typed by the owner, so the skill's permission grant applies;
-2. co-review started by the model, with no grant and no settings rule;
+1. `/co-review` typed by the owner;
+2. co-review started by the model;
 3. a delivery run in a T3 child thread;
 4. a Codex lead with its own approval reviewer.
+
+The driver has no permission grant at that point, so PR 3 goes live only if auto
+mode allows the copy without one. Repeat the test when PR 7 adds the grant.
 
 If auto mode refuses, that is the answer: the agent reports it and does not try
 another route. The fallback to put to the owner is a plugin hook. Claude Code's
@@ -188,29 +199,31 @@ T3 and Codex would each still need their own reader.
   settings rule does approve both at once.
 - **Unchanged:** the push, posting a PR review, landing, custom reviewers, and
   the exact CLI reviewer lines all keep their own approvals.
-- **Removed later:** rules for scripts only the driver calls, once no written
-  step uses them.
+- **Removed last:** rules for scripts only the driver calls. They sit in
+  `SKILL.md` and `permissions.md`, so removing them waits until the trial
+  closes.
 - **Sandbox:** in PR modes every phase runs outside the sandbox, because each
   one reads GitHub, T3 or the shared trial store. In `--local` mode the driver
   can run sandboxed, except to start a trial pair or read a T3 reply. `next`
   always can.
 
-Until PR 7 adds the grant, `prepare` runs without one. In auto mode the check
-decides, and it refused 5 of 4,125 co-review commands in the count. A session
-that prompts asks once.
+Until PR 7 adds the grant, every phase runs without one: `prepare`,
+`save-reply` and the opt-in phases. PRs 1 to 6 do not edit `SKILL.md`. In auto
+mode the check decides, and it refused 5 of 4,125 co-review commands in the
+count. A session that prompts asks once per phase.
 
 ## 5. Modes
 
-| Mode                      | Moves in     | Notes                                                                                                    |
-| ------------------------- | ------------ | -------------------------------------------------------------------------------------------------------- |
-| Default PR                | PR 1, then 7 |                                                                                                          |
-| `--non-interactive`       | PR 1, then 7 | `ask` becomes `stop`, with today's hard-error text. `/deliver-task` still gets a run ID and reviewed SHA |
-| `--local`                 | PR 8         | Different input: the working tree and untracked files; no stamp or status                                |
-| Read-only, GitHub Actions | PR 9         | Read-only is one result of the pre-flight, so before PR 9 `prepare` returns the pinned details and stops |
-| `--post`                  | PR 10        | Different ending: vetting, line anchors, one posted review                                               |
-| Claude Code lead          | All PRs      |                                                                                                          |
-| Codex lead                | All PRs      | Same script and state. The reconciler reply waits on the test in section 3                               |
-| claude.ai zip             | Stays        | It has no plugin scripts to drive. `CLAUDE-AI-NOTE.md` covers it                                         |
+| Mode                      | Moves in     | Notes                                                                                                                                                                                                                                                                                                       |
+| ------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Default PR                | PR 1, then 7 |                                                                                                                                                                                                                                                                                                             |
+| `--non-interactive`       | PR 1, then 7 | No phase returns `ask`. Each question takes the default `SKILL.md` gives it: no config means the built-in reviewers, a stale branch is logged and passed, an unapproved replacement model skips that reviewer. Only today's hard errors become `stop`. `/deliver-task` still gets a run ID and reviewed SHA |
+| `--local`                 | PR 8         | Different input: the working tree and untracked files; no stamp or status                                                                                                                                                                                                                                   |
+| Read-only, GitHub Actions | PR 9         | Read-only is one result of the pre-flight, so before PR 9 `prepare` returns the pinned details and stops                                                                                                                                                                                                    |
+| `--post`                  | PR 10        | Different ending: vetting, line anchors, one posted review                                                                                                                                                                                                                                                  |
+| Claude Code lead          | All PRs      |                                                                                                                                                                                                                                                                                                             |
+| Codex lead                | All PRs      | Same script and state. The reconciler reply waits on the test in section 3                                                                                                                                                                                                                                  |
+| claude.ai zip             | Stays        | It has no plugin scripts to drive. `CLAUDE-AI-NOTE.md` covers it                                                                                                                                                                                                                                            |
 
 Until its PR lands, each mode stays on the written steps.
 
@@ -224,8 +237,8 @@ Until its PR lands, each mode stays on the written steps.
 - the pre-flight section and most of the CLI detection text go, because the
   driver acts on those results;
 - the four trial paragraphs go, because the driver makes those calls;
-- text that only `--post`, `--local` or read-only needs moves to reference
-  files, read only in those modes.
+- each mode that has not moved yet keeps its full written steps, the shared
+  ones included, in its own reference file. PRs 8 to 10 delete them there.
 
 I expect 15 to 20 KB to go (inferred from section sizes). PR 7 lowers the limit
 to the new size, so it cannot grow back. The judgment text stays: how to
@@ -249,7 +262,8 @@ protocols, committed in that PR. CI fails without them
 (`scripts/test_co_review_trial_registry.py`). PR 7 also updates
 `scripts/test_co_review_trial_wiring.py`, which today requires the trial
 paragraphs in `SKILL.md` and is not pinned. PRs 8 to 10 avoid a second batch
-because PR 7 first moves their text into reference files that are not pinned.
+because PR 7 first moves their text into reference files that are not pinned,
+and because removing the old permission rules waits until the trial closes.
 
 **Could a mid-trial switch bias the comparison?** I see no direct route.
 Verified: both arms start from the same `start` call with the same input bytes
@@ -280,18 +294,18 @@ output through, and passes reviewer names as plain text.
 
 ## 8. Delivery
 
-| PR | Points | What                                                                                | Useful alone because                        | Live when                                  | Rollback                                      |
-| -- | ------ | ----------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------ | --------------------------------------------- |
-| 1  | 3      | `prepare` and `next` for default PR rounds, called from `pr-guards.md`              | Replaces the stretch with the most refusals | On release                                 | Remove the paragraph in `pr-guards.md`        |
-| 2  | 1      | The transcript counter as a script, with the baseline above                         | Makes every later claim checkable           | On release                                 | Revert                                        |
-| 3  | 2      | The auto-mode test, then `save-reply`, called from `routes.md` for hosted reviewers | Ends hand-copied reviews                    | On release, if the test passes             | Remove the call from `routes.md`              |
-| 4  | 3      | `launch`                                                                            | Usable in opted-in rounds                   | Opt-in                                     | Revert                                        |
-| 5  | 3      | `collect`                                                                           | Usable in opted-in rounds                   | Opt-in                                     | Revert                                        |
-| 6  | 3      | `record`, `fix-check`, `push`, `close`                                              | Usable in opted-in rounds                   | Opt-in                                     | Revert                                        |
-| 7  | 3      | Switch and shrink `SKILL.md`, `permissions.md`, `recording.md`. **Owner amendment** | Every default PR round uses the driver      | On release, after the owner's answer below | Revert, plus a second amendment if trial open |
-| 8  | 2      | `--local`                                                                           | Local rounds drop the written steps         | On release                                 | Point the reference file back at the steps    |
-| 9  | 2      | Read-only and GitHub Actions                                                        | Same, for those modes                       | On release                                 | Same                                          |
-| 10 | 3      | `--post`; remove rules and text nothing uses                                        | One path for every mode                     | On release                                 | Same                                          |
+| PR | Points | What                                                                                   | Useful alone because                        | Live when                                  | Rollback                                                     |
+| -- | ------ | -------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------ | ------------------------------------------------------------ |
+| 1  | 3      | `prepare` and `next` for default PR rounds, called from `pr-guards.md`                 | Replaces the stretch with the most refusals | On release                                 | Remove the paragraph in `pr-guards.md`                       |
+| 2  | 1      | The transcript counter as a script, with the baseline above                            | Makes every later claim checkable           | On release                                 | Revert                                                       |
+| 3  | 2      | The auto-mode test, then `save-reply`, called from `routes.md` for hosted reviewers    | Ends hand-copied reviews                    | On release, if the test passes             | Remove the call from `routes.md`                             |
+| 4  | 3      | `launch`                                                                               | Usable in opted-in rounds                   | Opt-in                                     | Revert                                                       |
+| 5  | 3      | `collect`                                                                              | Usable in opted-in rounds                   | Opt-in                                     | Revert                                                       |
+| 6  | 3      | `record`, `fix-check`, `push`, `close`                                                 | Usable in opted-in rounds                   | Opt-in                                     | Revert                                                       |
+| 7  | 3      | Switch and shrink `SKILL.md`, `permissions.md`, `recording.md`. **Owner amendment**    | Every default PR round uses the driver      | On release, after the owner's answer below | Revert, plus a second amendment if trial open                |
+| 8  | 2      | `--local`                                                                              | Local rounds drop the written steps         | On release                                 | Revert, which restores the written steps in that mode's file |
+| 9  | 2      | Read-only and GitHub Actions                                                           | Same, for those modes                       | On release                                 | Same                                                         |
+| 10 | 3      | `--post`; remove text nothing uses, and old permission rules once the trial has closed | One path for every mode                     | On release                                 | Same                                                         |
 
 Opt-in means `prepare --driver`: from then on the printed next step is a driver
 phase. Without the flag, `prepare` ends by naming the written step to continue
@@ -321,5 +335,6 @@ If PR 1 misses its mark, stop and find out why before PR 4.
    away, switching right after a clean rehearsal is the better choice.
 2. **May one permission rule cover the driver's stamp and status posts?**
    **I recommend yes.** It is the same power the skill grants now, and pushes
-   and PR reviews keep their own approvals. If no, `record` and `close` print
-   those commands instead, which adds about four commands to a round.
+   and PR reviews keep their own approvals. If no, `prepare`, `record` and
+   `close` print those commands instead, which adds about five commands to a
+   round. PR 1 needs this answer, because `prepare` posts the pending status.
