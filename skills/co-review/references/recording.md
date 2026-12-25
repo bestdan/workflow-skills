@@ -37,10 +37,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" plan --run-id
 Keep each ordinary review task handle and join it through the launching harness.
 This includes the book subagent and host-managed children. Use SKILL.md's
 unattended deadlines and cancel unfinished ordinary dispatches at their
-deadlines as supported. Enrolled trials follow
-[their own wait and closing window](repo-access-trial.md#step-5-start-then-wait-diff)
-and supply readiness from the terminal `wait-diff` JSON. The repo arm stays
-off the live completion gate.
+deadlines as supported.
 
 After an ordinary CLI or host-managed dispatch returns, run
 `coreview-reviewer-gate.py classify <name> --output <out> --stamps <time>`
@@ -247,23 +244,6 @@ review. `reconciler_model` is the model that produced the verdicts. They differ
 when the coordinator hands reconciliation to a child on another model, such as
 a Codex session that dispatches an Opus reconciler.
 
-**Plan the reconciler before step 4.** Decide which model will reconcile, and
-whether its path can run now. A `co-review-reconciler` subagent inherits this
-session's model and is always available. A child on another model or harness
-is available only when the host confirms it can dispatch that model now, such
-as a provider listed by the host's capability check. When you cannot confirm
-it, plan it as unavailable. If no run is initialized yet (the `--local`
-flow), `mint` and `init` it first per
-[Save the run decisions](#save-the-run-decisions). Save the plan:
-
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" reconciler-plan --run-id <id> --model <planned model> --available|--unavailable
-```
-
-Its receipt prints the `--reconciler-model` and `--reconciler-available` flags
-that step 4's `co-review-trial.py candidates` takes. Pass those: the planned
-reconciler's model, even when it is also the coordinator's. An unavailable plan enrolls no reviewer.
-
 **Record the reconciler that ran.** Once the reconciler returns, save the model
 that produced the verdicts:
 
@@ -274,10 +254,10 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py" reconciler --
 - For a dispatched child, take the model from the child's execution metadata,
   never from the model you requested. A subagent that inherits this session's
   model ran on this session's model.
-- If the planned path failed and another reconciler ran, record the model that
-  ran. The receipt notes that it differs from the plan.
+- If the path you meant to use failed and another reconciler ran, record the
+  model that ran.
 - If the metadata names no model, pass `--unknown` instead of `--model`. The
-  run then records `null`, never the planned or requested model.
+  run then records `null`, never the requested model.
 
 `build` and `finish` refuse a run with no `reconciler` decision. Runs recorded
 before `coordinator_model` existed have no such field, and the stats still read

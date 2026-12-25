@@ -98,10 +98,9 @@ STRICT_FILES=(scripts/research-spike.py)
 # the same file, co-review-route.py the same way by
 # skills/co-review/references/routes.md, co-review-args.py the same way by
 # skills/co-review/SKILL.md steps 1 and 4, co-review-trial.py, the
-# repo-access trial's entry point, the same way by
-# skills/co-review/SKILL.md and its references/repo-access-trial.md (with the
-# launcher, grade.py, arms.py, accounting.py, driver.py and operations.py it
-# loads),
+# ended repo-access trial's entry point, which no skill calls any more and
+# #2190 deletes (with the launcher, grade.py, arms.py, accounting.py, driver.py
+# and operations.py it loads),
 # co-review-stats.py loads co-review-trial/analysis.py, the trial's
 # statistics, co-review-trial/records.py, its per-pair records, and
 # co-review-trial/waits.py, its wait replay, co-review-trial/costs.py, its

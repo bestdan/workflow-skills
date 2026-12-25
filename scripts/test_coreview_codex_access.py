@@ -10,6 +10,7 @@ talks to the real confined reader named there. No network, no model call.
 
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -659,6 +660,27 @@ class Cleanup(AccessCase):
         )
         auth = self.home / ".codex" / "auth.json"
         self.assertEqual(auth.read_text(), "NEW LOGIN")
+
+
+class ResolveExe(unittest.TestCase):
+    def test_skips_a_terminal_shim_directory(self):
+        spec = importlib.util.spec_from_file_location("coreview_codex_access", ACCESS)
+        assert spec is not None and spec.loader is not None
+        access = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(access)
+        with tempfile.TemporaryDirectory() as tmp:
+            shim = Path(tmp) / "cmux-cli-shims" / "ID"
+            real = Path(tmp) / "bin"
+            for d in (shim, real):
+                d.mkdir(parents=True)
+                exe = d / "codex"
+                exe.write_text("#!/bin/sh\n")
+                exe.chmod(0o755)
+            path = os.pathsep.join([str(shim), str(real)])
+            self.assertEqual(access.resolve_exe("codex", path), str(real / "codex"))
+            # Only the shim on PATH: the name comes back unchanged.
+            self.assertEqual(access.resolve_exe("codex", str(shim)), "codex")
+            self.assertEqual(access.resolve_exe("/x/codex", path), "/x/codex")
 
 
 if __name__ == "__main__":

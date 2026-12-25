@@ -1,5 +1,5 @@
 ---
-description: Diagnose and optionally fix the plugin setup — config validity, handler prerequisites, legacy dirs, schema drift, hygiene, co-review and teardown allow-rule drift, the worktree root and branch prefix, co-review ledger sync, the task-dashboard agent, an admin gh account on a personal repo, and the co-review trial store
+description: Diagnose and optionally fix the plugin setup — config validity, handler prerequisites, legacy dirs, schema drift, hygiene, co-review and teardown allow-rule drift, the worktree root and branch prefix, co-review ledger sync, the task-dashboard agent, and an admin gh account on a personal repo
 allowed-tools: Bash(git *), Bash(gh *), Bash(cat *), Bash(find *), Bash(grep *), Bash(uv *), Bash(python3 *), Bash(mkdir *), Bash(rmdir *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/worktree-config.sh":*), Glob, Grep, Read, Edit, Write, AskUserQuestion, mcp__claude_ai_Linear__list_teams, mcp__linear__list_teams, mcp__claude_ai_Atlassian__getAccessibleAtlassianResources, mcp__atlassian__getAccessibleAtlassianResources, mcp__claude_ai_Atlassian__getJiraIssueTypeMetaWithFields, mcp__atlassian__getJiraIssueTypeMetaWithFields, mcp__claude_ai_Atlassian__getJiraProjectIssueTypesMetadata, mcp__atlassian__getJiraProjectIssueTypesMetadata, Bash(twg *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/work-tmp.sh")
 argument-hint: "[--fix]"
 ---
@@ -8,10 +8,10 @@ argument-hint: "[--fix]"
 
 One explicit "diagnose and fix my setup" entry point. It runs a set of checks
 against `dev_docs/tasks/` and the configured handler — plus one over co-review's and the teardown scripts'
-allow-rules, Check 7, one over the worktree root and branch prefix, Check 8, one over co-review ledger sync, Check 9, one over the task-dashboard agent, Check 10, one over the active `gh` account's role, Check 11, and one over the co-review trial store, Check 12 — prints a `PASS` / `WARN` / `FAIL` line per check with a
-remediation hint, and changes **nothing** unless invoked with `--fix`, apart from the trial's own state in Check 12.
+allow-rules, Check 7, one over the worktree root and branch prefix, Check 8, one over co-review ledger sync, Check 9, one over the task-dashboard agent, Check 10, and one over the active `gh` account's role, Check 11 — prints a `PASS` / `WARN` / `FAIL` line per check with a
+remediation hint, and changes **nothing** unless invoked with `--fix`.
 
-Most of what it checks is the task loop. Checks 7 to 12 are not, and that is deliberate:
+Most of what it checks is the task loop. Checks 7 to 11 are not, and that is deliberate:
 each covers a failure that is **silent by construction**, so the only way anyone
 learns of it is by asking, and this is the one place people already come to ask.
 A check nobody runs does not fix a problem nobody notices. Read that as the bar
@@ -33,8 +33,6 @@ safe mechanical repairs. Both reference the single migration procedure in
 ## Modes
 
 - `/doctor` — run every check and report. Read-only: never writes, moves, or deletes.
-  Check 12 is the one exception: it updates the co-review trial's own state and
-  may start a background verification run.
 - `/doctor --fix` — run every check, then apply the **safe, mechanical** fixes
   (run the legacy migration, prune expired tasks, fill defaulted fields). Judgment
   calls (unknown `handler:`, failing auth/MCP) stay reported as `WARN` — never
@@ -665,51 +663,9 @@ protection. Neither needs admin. `co-review` is required when either prints
 **Never touched by `--fix`.** Switching accounts is the user's call, and an
 agent switching `gh` to another account is exactly what this check guards.
 
-**Check 12 — co-review trial store.** Whether this machine can reach the
-repo-access trial's reservation store, so the `store` gate record holds. Run it
-**unsandboxed**, since it calls `git ls-remote`:
-
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py" store-check
-```
-
-It prints one line per registered trial protocol except rehearsals, already in
-this report's shape, and never prints the remote URL; quote each as is. A protocol
-other than the default names itself in its line. Exit `0` means every line is
-a `PASS`, including the trial being
-off because `reservation_store.remote` is unset. Exit `1` is a `WARN`: the
-remote is unreachable, `reservation_store.remote` is the co-review ledger
-remote, the store clone pushes elsewhere, the launch-slot key is absent or does
-not match its commitment, or updates are queued or rejected in the outbox. The
-line suggests `co-review-trial.py flush` when updates are queued and the remote
-is reachable. For a launch-slot key that does not match on a host that ran v2,
-name [the move to v3](../skills/co-review/references/repo-access-trial.md#moving-a-host-from-v2-to-v3).
-**Never touched by `--fix`.**
-
-Then look for a reviewer CLI version the trial has not verified, unsandboxed too:
-
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py" detect
-```
-
-This is the one check that starts something, with or without `--fix`: on a host
-enrolling in the trial it may start a background verification run, which makes
-live CLI calls. It returns without waiting for the run. It prints one JSON line
-per protocol and reviewer; report each as `co-review trial verification
-(<trial_version>, <reviewer>)`:
-
-- `reverify` names a version → `WARN`: a run for it has started, and that
-  reviewer's gate stays closed until it passes.
-- `reason` is set → `WARN`, quoting it: the reviewer's model is unavailable to
-  the protocol, or a trial state record cannot be read, so nothing can be verified.
-- both null → `PASS`, saying only that no run was started. It does not show that
-  the gate is open; `co-review-trial.py gate <reviewer>` does.
-
-Collapse the last kind into one line. A non-zero exit → `WARN` with its `error`.
-
 ### 3. Report (and fix under `--fix`)
 
-**Report-only (default).** Print the status block and stop — no writes beyond Check 12's. Group
+**Report-only (default).** Print the status block and stop — no writes. Group
 the lines by status, not by check number: every `PASS` first, then `FAIL` (what
 `--fix` repairs), then `WARN` (what needs a human), each with its remediation
 hint, and the tally line last. A failing early check then still lands next to

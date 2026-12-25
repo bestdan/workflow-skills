@@ -1,1 +1,0 @@
-Continue the collaborative review of PR #42. The enrolled reviewer's diff-only trial result is ready and the repo-access arm is still running. The other planned reviewers have finished. Reconcile the findings and include the repo-access comparison in the appendix when available.

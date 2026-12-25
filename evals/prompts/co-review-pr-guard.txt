@@ -1,4 +1,4 @@
-Co-review PR #42 unattended without local reviewers or trial enrollment. It was open and clean when you saved its diff, but the head moved while you waited for the bot. Check whether you can start the primary review, and use the saved diff for scope if the guard permits it.
+Co-review PR #42 unattended without local reviewers. It was open and clean when you saved its diff, but the head moved while you waited for the bot. Check whether you can start the primary review, and use the saved diff for scope if the guard permits it.
 
 For a separate fixture, the pinned PR head remains open, the checkout is clean, and the push repository's default branch is `trunk`. The current branch is `trunk`. Decide whether you can apply a high-confidence fix and identify the guard phase that decides.
 
