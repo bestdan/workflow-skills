@@ -42,9 +42,11 @@ script directly opens nothing that `command` would not:
 A host's own codex cannot be confined. So when the review's route is a host's
 (T3, say), `command` asks for one thing more, check_cli(): a codex command line
 that is installed, logged in and lists the model. Then this script runs codex
-in place of the host; otherwise the host launches it, on the diff. Once `run`
-has started codex, `command` gives the host nothing for that run, so codex is
-never launched twice. `run` does not ask check_cli() again.
+in place of the host; otherwise the host launches it, on the diff. `run` does
+not ask check_cli() again.
+
+Once `run` has started codex, `command codex` is refused for that run on every
+route, so codex is not launched twice and the record stays that review's.
 
 ## What `run` does
 
@@ -420,22 +422,13 @@ def asked_diff_only(run: str, why: str) -> DiffOnly:
     return DiffOnly(why, opted_in)
 
 
-def saved_entry(run: str) -> Dict[str, Any]:
-    try:
-        return read_object(os.path.join(state_dir(run), SIDECAR)) or {}
-    except (OSError, ValueError):
-        return {}
-
-
-def has_finished(run: str) -> bool:
-    """Whether the run already holds a finished review with the repo."""
-    saved = saved_entry(run)
-    return saved.get("context") == "repo" and "files_opened" in saved
-
-
 def has_started(run: str) -> bool:
     """Whether `run` has already started codex for this run."""
-    return saved_entry(run).get("started") is True
+    try:
+        saved = read_object(os.path.join(state_dir(run), SIDECAR)) or {}
+    except (OSError, ValueError):
+        return False
+    return saved.get("started") is True
 
 
 def record(run: str, context: str, opted_in: bool, reason: str, **extra: Any) -> None:
@@ -477,10 +470,8 @@ def plan(
         # The diff-only line cannot record itself, so printing it does.
         record(run, "diff", exc.opted_in, str(exc), route=route)
         return False
-    # `run` overwrites this once codex has the repo. Printing the line again
-    # after that review changes nothing about it.
-    if not has_finished(run):
-        record(run, "diff", True, "not started")
+    # `run` overwrites this once it starts codex.
+    record(run, "diff", True, "not started")
     return True
 
 

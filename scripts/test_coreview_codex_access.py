@@ -312,9 +312,6 @@ class RepoAccess(AccessCase):
         mapping = self.runs / "record" / f"{RUN}.inputs" / "mapping.json"
         saved = json.loads(mapping.read_text())["Reviewer B"]
         self.assertEqual(saved["context"], "repo")
-        # Printing the line again, unrun, says nothing about that review.
-        self.command()
-        self.assertEqual(self.recorded()["context"], "repo")
 
     def test_a_torn_read_log_does_not_cost_the_review(self):
         self.shell(self.ready(), "torn-log")
@@ -470,10 +467,11 @@ class HostRoute(AccessCase):
         saved = self.recorded()
         self.assertEqual((saved["route"], saved["context"]), ("cli", context))
         self.assertRegex(self.out("time"), r"^\d+\n\d+ exit=0\n$")
-        # The host is given nothing to launch once codex has run.
-        for flags in ([], ["--diff-only"]):
+        # Nothing is given out to launch once codex has run, on either route.
+        for flags in (["--route", "t3"], ["--route", "t3", "--diff-only"],
+                      [], ["--diff-only"]):  # fmt: skip
             again = subprocess.run(
-                [sys.executable, str(DISPATCH), "command", "codex", "--route", "t3"]
+                [sys.executable, str(DISPATCH), "command", "codex"]
                 + ["--input", self.input, "--run", RUN, *flags],
                 env=self.env,
                 capture_output=True,

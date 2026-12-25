@@ -100,8 +100,9 @@ for hosted agy. Host-managed grok is skipped (exit 3), because its telemetry and
 checks cover only the CLI. --json prints the same object on the cli route, with `command` added.
 Codex in an opted-in repo is the exception: where the codex command line can run
 the review, the object is the cli one (route and dispatch `cli`, with `command`)
-and the host launches no codex. `route` is always the one codex uses. Once that
-command has started codex, asking again on a host route is refused (exit 2).
+and the host launches no codex. `route` is always the one codex uses. Once
+coreview-codex-access.py has started codex for a run, `command codex` is refused
+for it on every route (exit 2).
 
 Exit: 0 printed; 2 usage (an unknown or custom reviewer, an unsafe value, a
 missing input, conflicting rules, a path inside a git checkout, a second
@@ -1028,11 +1029,6 @@ def hosted_codex_line(
 ) -> Optional[str]:
     """On a host route, the line that runs codex with the repo instead of the
     host; None when the host launches it."""
-    if codex_access().has_started(args.run):
-        raise Refused(
-            f"codex already ran from the command line for run {args.run}; "
-            "classify that review, and do not launch another"
-        )
     if not codex_gets_repo(args, model):
         return None
     try:
@@ -1326,6 +1322,11 @@ def cmd_command(args: argparse.Namespace) -> int:
         "output": output,
         "stamps": stamps,
     }
+    if reviewer == "codex" and codex_access().has_started(args.run):
+        raise Refused(
+            f"codex already ran from the command line for run {args.run}; "
+            "classify that review, and do not launch another"
+        )
     if args.route != "cli":
         if reviewer == "codex":
             line = hosted_codex_line(args, output, stamps, model or "")

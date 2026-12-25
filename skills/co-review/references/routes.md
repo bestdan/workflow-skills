@@ -59,8 +59,12 @@ After calling again, dispatch only what was not already dispatched.
 
 ## Codex with repo access
 
-Before launching codex, run `coreview-dispatch.py command codex --route <route> --model <requested_model>`
-and follow its `dispatch`:
+Before launching codex, run this and follow the `dispatch` it prints. Pass the
+`requested_model`, not a replacement: the command line may serve what the host does not.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-dispatch.py" command codex --input "<input>" --run <run_id> --route <route> --model <requested_model>
+```
 
 - `host`: launch codex as above.
 - `cli`: the repo is opted in to [repo access](../reviewers/codex.md#repo-access), which a
