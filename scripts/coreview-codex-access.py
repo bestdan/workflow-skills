@@ -221,7 +221,7 @@ def reader() -> Any:
     return load("co-review-snapshot-reader.py")
 
 
-# --- shared with the repo-access trial (co-review-trial/arms.py) --------------
+# --- the codex executable and its catalog -------------------------------------
 
 
 def resolve_exe(name: str, path: Optional[str] = None) -> str:

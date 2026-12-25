@@ -126,6 +126,34 @@ class Base(unittest.TestCase):
             cwd=cwd,
         )
 
+    def git(self, repo, *args):
+        subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=True,
+            capture_output=True,
+            env=self.env,
+        )
+
+    def make_repo(self):
+        repo = Path(self.tmp.name) / "repo"
+        repo.mkdir()
+        self.git(repo, "init", "-q", "-b", "main")
+        self.git(repo, "config", "user.email", "t@example.com")
+        self.git(repo, "config", "user.name", "t")
+        (repo / "a.txt").write_text("one\n")
+        self.git(repo, "add", "a.txt")
+        self.git(repo, "commit", "-q", "-m", "base")
+        self.git(repo, "switch", "-q", "-c", "work")
+        (repo / "a.txt").write_text("one\ntwo-TRACKED\n")
+        self.git(repo, "commit", "-q", "-am", "work")
+        (repo / "new.txt").write_text("UNTRACKED-FILE\n")
+        head = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        return repo, head
+
     def write_input(self, text="RUBRIC\nDIFF-BYTES\n"):
         path = self.dir / "co-review-input.R1"
         path.write_text(text)
@@ -883,19 +911,10 @@ class CommandRuns(Base):
         self.assertEqual(stat.S_IMODE(self.home.stat().st_mode) & 0o700, 0o700)
 
     def test_both_verbs_refuse_unsafe_run_directories_without_touching_them(self):
-        rd = Path(self.tmp.name) / "trial.reviewer"
-        rd.write_text("diff --git a/x b/x\n+X\n")
+        repo, head = self.make_repo()
         inp = self.write_input()
         verbs = {
-            "input": [
-                "input",
-                "--reviewer-diff",
-                str(rd),
-                "--head",
-                "a" * 40,
-                "--run",
-                "R1",
-            ],
+            "input": ["input", "--local", "--head", head, "--run", "R1"],
             "command": ["command", "codex", "--input", str(inp), "--run", "R1"],
         }
         base = Path(self.tmp.name) / "dirs"
@@ -925,7 +944,7 @@ class CommandRuns(Base):
             for path, mode, says in cases:
                 with self.subTest(verb=verb, path=path.name):
                     before = sorted(x.name for x in base.rglob("*"))
-                    p = self.run_script(*argv, "--dir", str(path))
+                    p = self.run_script(*argv, "--dir", str(path), cwd=repo)
                     self.assertEqual(p.returncode, 2, p.stdout)
                     self.assertIn(says, p.stderr)
                     self.assertNotIn("Traceback", p.stderr)
@@ -936,11 +955,11 @@ class CommandRuns(Base):
                     self.assertEqual((shared / "theirs.txt").read_text(), "THEIRS\n")
                     self.assertEqual(a_file.read_text(), "FILE\n")
             with self.subTest(verb=verb, path="private"):
-                p = self.run_script(*argv, "--dir", str(private))
+                p = self.run_script(*argv, "--dir", str(private), cwd=repo)
                 self.assertEqual(p.returncode, 0, p.stderr)
             with self.subTest(verb=verb, path="fresh"):
                 fresh = base / f"fresh-{verb}" / "runs"
-                p = self.run_script(*argv, "--dir", str(fresh))
+                p = self.run_script(*argv, "--dir", str(fresh), cwd=repo)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 for d in (fresh.parent, fresh):
                     self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700)
@@ -995,34 +1014,6 @@ class CommandRuns(Base):
 
 
 class Input(Base):
-    def git(self, repo, *args):
-        subprocess.run(
-            ["git", "-C", str(repo), *args],
-            check=True,
-            capture_output=True,
-            env=self.env,
-        )
-
-    def make_repo(self):
-        repo = Path(self.tmp.name) / "repo"
-        repo.mkdir()
-        self.git(repo, "init", "-q", "-b", "main")
-        self.git(repo, "config", "user.email", "t@example.com")
-        self.git(repo, "config", "user.name", "t")
-        (repo / "a.txt").write_text("one\n")
-        self.git(repo, "add", "a.txt")
-        self.git(repo, "commit", "-q", "-m", "base")
-        self.git(repo, "switch", "-q", "-c", "work")
-        (repo / "a.txt").write_text("one\ntwo-TRACKED\n")
-        self.git(repo, "commit", "-q", "-am", "work")
-        (repo / "new.txt").write_text("UNTRACKED-FILE\n")
-        head = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        return repo, head
-
     def test_an_untracked_symlink_is_never_followed(self):
         # A link to a file outside the repository must not put that file's
         # bytes in the input: it is shown as git shows a link, by its target.
@@ -1255,24 +1246,6 @@ class Input(Base):
         self.assertEqual(p.returncode, 4, p.stderr)
         self.assertNotIn("Traceback", p.stderr)
 
-    def test_input_rebuilds_from_a_written_reviewer_diff(self):
-        # The repo-access trial's one capture: no second fetch, same bytes.
-        rd = self.dir / "trial.reviewer"
-        rd.write_text("diff --git a/x b/x\n+FROM-THE-CAPTURE\n")
-        p = self.run_script(
-            "input", "--reviewer-diff", str(rd), "--head", "a" * 40, "--run", "R1"
-        )
-        self.assertEqual(p.returncode, 0, p.stderr)
-        obj = json.loads(p.stdout)
-        self.assertEqual(obj["reviewer_diff"], str(rd))
-        self.assertTrue(Path(obj["input"]).read_text().endswith(rd.read_text()))
-        self.assertIsNone(obj["raw"])
-        rd.write_text("")
-        p = self.run_script(
-            "input", "--reviewer-diff", str(rd), "--head", "a" * 40, "--run", "R1"
-        )
-        self.assertEqual(p.returncode, 3)
-
     def test_short_sha_is_refused(self):
         repo, head = self.make_repo()
         p = self.run_script(
@@ -1403,8 +1376,8 @@ class Input(Base):
         self.assertFalse((self.dir / "co-review-input.R1").exists())
 
 
-class Resolve(Base):
-    """`resolve` and resolve_reviewer(): the model and effort a reviewer runs at."""
+class CodexEffort(Base):
+    """codex_effort(): the effort codex runs the pinned model at."""
 
     CATALOG = {"models": [{"slug": "gpt-6.1-terra", "default_reasoning_level": "cat"}]}
 
@@ -1433,7 +1406,7 @@ class Resolve(Base):
         if codex_home == "default":
             codex_home = str(self.codex_home)
         with mock.patch.dict(os.environ, dict(self.env, **env), clear=True):
-            return DISPATCH.resolve_reviewer("codex", codex_home)["effort"]
+            return DISPATCH.codex_effort("gpt-6.1-terra", codex_home)
 
     def test_codex_effort_from_the_config_without_asking_codex(self):
         self.config('model_reasoning_effort = "xhigh"\n')
@@ -1586,65 +1559,17 @@ class Resolve(Base):
             self.assertEqual(self.effort(None, CODEX_HOME=str(theirs)), "cat")
             self.assertTrue(self.calls.read_text().startswith(f"{theirs}|"))
 
-    def test_resolve_codex_prints_the_pin_and_effort(self):
-        self.config('model_reasoning_effort = "high"\n')
+    def test_codex_home_may_be_spelled_with_home(self):
         (self.home / "ch").mkdir()
         self.config('model_reasoning_effort = "low"\n', self.home / "ch")
-        p = self.run_script("resolve", "codex", "--codex-home", "$HOME/ch")
-        self.assertEqual(json.loads(p.stdout)["effort"], "low", p.stderr)
-        p = self.run_script("resolve", "codex", "--codex-home", str(self.codex_home))
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(
-            json.loads(p.stdout),
-            {
-                "model_id": "gpt-6.1-terra",
-                "model_family": "gpt-6.1-terra",
-                "effort": "high",
-            },
-        )
-        self.assertEqual(p.stdout.count("\n"), 1)
-
-    def test_resolve_agy_splits_the_resolved_id(self):
-        p = self.run_script("resolve", "agy")
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(
-            json.loads(p.stdout),
-            {
-                "model_id": "gemini-4-hydrogen-high",
-                "model_family": "gemini-4-hydrogen",
-                "effort": "high",
-            },
-        )
-
-    def test_resolve_agy_exits_3_when_the_roster_lacks_the_pin(self):
-        self.env["AGY_TEST_ROSTER"] = "gemini-4-neon-high\tGemini Neon (High)"
-        p = self.run_script("resolve", "agy")
-        self.assertEqual((p.returncode, p.stdout), (3, ""))
-        self.assertIn("unavailable", p.stderr)
-
-    def test_resolve_refuses_what_has_nothing_to_resolve(self):
-        for reviewer in ("copilot", "crush", "grok", "book", "my-agent"):
-            with self.subTest(reviewer):
-                p = self.run_script("resolve", reviewer)
-                self.assertEqual((p.returncode, p.stdout), (2, ""))
-                self.assertIn(reviewer, p.stderr)
-        p = self.run_script("resolve", "agy", "--codex-home", str(self.codex_home))
-        self.assertEqual((p.returncode, p.stdout), (2, ""))
-        self.assertIn("codex only", p.stderr)
-
-    def test_resolve_refuses_an_empty_codex_home(self):
-        p = self.run_script("resolve", "codex", "--codex-home", "")
-        self.assertEqual((p.returncode, p.stdout), (2, ""))
-        self.assertIn("empty", p.stderr)
-        with self.assertRaises(DISPATCH.Refused):
-            self.effort("")
+        self.assertEqual(self.effort("$HOME/ch"), "low")
 
 
 class CommandUnchanged(Base):
     # A deliberate change to `command`'s output, a pin bump included, means
     # re-capturing the fixture and updating its `commit`. Don't derive the model
     # names from PINS: users' exact-match allow rules match these literals.
-    def test_output_matches_the_capture_from_before_resolve(self):
+    def test_output_matches_the_golden_capture(self):
         golden = json.loads(
             (ROOT / "scripts" / "fixtures" / "coreview-command-golden.json").read_text()
         )

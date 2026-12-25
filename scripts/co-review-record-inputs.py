@@ -23,8 +23,6 @@ Usage:
   co-review-record-inputs.py findings --run-id <id> --findings <reconciler.json> [--replace]
   co-review-record-inputs.py timing --run-id <id> [--prereqs-ready-at <epoch>] \
       [--reconciled-at <epoch>] [--replace]
-  co-review-record-inputs.py reconciler-plan --run-id <id> --model <m> \
-      (--available | --unavailable) [--replace]
   co-review-record-inputs.py reconciler --run-id <id> (--model <m> | --unknown) [--replace]
   co-review-record-inputs.py build --run-id <id> --head-sha <sha>
   co-review-record-inputs.py handoff --run-id <id> --repo <owner/name> --pr <n> --head-sha <sha>
@@ -47,12 +45,9 @@ Two models, kept apart. `coordinator_model` is pinned by `init`: the model of
 the session running the review. `reconciler_model` is the model that produced
 the verdicts, saved by `reconciler` once the reconciler has returned, and
 `build` refuses a run without that decision. The two differ when the
-coordinator hands reconciliation to a child on another model. The plan saved
-by `reconciler-plan` (the reconciler the coordinator intends to run, and
-whether its path is available) never fills `reconciler_model`: a reconciler
+coordinator hands reconciliation to a child on another model. A reconciler
 that fell back to another model is recorded as the model that ran, and an
-unreported one as `--unknown` (null), never as the planned or requested model.
-The plan stays out of the run record.
+unreported one as `--unknown` (null), never as the requested model.
 
 Blinding. The reconciler sees only neutral labels. The label -> identity
 mapping is saved apart from the reconciler's array, and `findings` refuses an
@@ -771,30 +766,6 @@ def cmd_timing(args: argparse.Namespace) -> str:
         return "INPUTS: timing unchanged"
 
 
-def cmd_reconciler_plan(args: argparse.Namespace) -> str:
-    plan = {
-        "model": model_name(args.model, "--model"),
-        "available": bool(args.available),
-    }
-    with locked(args.dir, args.run_id) as sdir:
-        meta = load_meta(sdir, args.run_id)
-        saved = meta.get("reconciler_plan")
-        if saved is not None and saved != plan and not args.replace:
-            raise InputError(
-                f"reconciler plan is already saved as {saved!r}, not {plan!r}; "
-                "pass --replace to change a saved decision"
-            )
-        verb = "unchanged" if saved == plan else "saved"
-        if saved != plan:
-            meta["reconciler_plan"] = plan
-            write_json(sdir / "meta.json", meta)
-    available = "yes" if plan["available"] else "no"
-    return (
-        f"INPUTS: reconciler plan {verb}; candidates takes "
-        f"--reconciler-model {plan['model']} --reconciler-available {available}"
-    )
-
-
 def cmd_reconciler(args: argparse.Namespace) -> str:
     model = None if args.unknown else model_name(args.model, "--model")
     with locked(args.dir, args.run_id) as sdir:
@@ -802,14 +773,8 @@ def cmd_reconciler(args: argparse.Namespace) -> str:
         changed = merge(meta, {"reconciler_model": model}, "reconciler", args.replace)
         if changed:
             write_json(sdir / "meta.json", meta)
-        plan = (meta.get("reconciler_plan") or {}).get("model")
     shown = model if model is not None else "unknown (null)"
-    note = (
-        f"; planned {plan}, recorded as the model that ran"
-        if plan is not None and plan != model
-        else ""
-    )
-    return f"INPUTS: reconciler {shown} {'saved' if changed else 'unchanged'}{note}"
+    return f"INPUTS: reconciler {shown} {'saved' if changed else 'unchanged'}"
 
 
 def assemble(meta: dict, mapping: dict, findings: list) -> dict:
@@ -839,6 +804,8 @@ def assemble(meta: dict, mapping: dict, findings: list) -> dict:
         )
     if problems:
         raise InputError("incomplete: " + "; ".join(problems))
+    # Nothing writes `reconciler_plan` now; a run saved by an earlier release may
+    # still hold one.
     run = {
         k: v
         for k, v in meta.items()
@@ -1125,13 +1092,6 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument(f"--{field.replace('_', '-')}", type=epoch)
     p.add_argument("--replace", action="store_true")
 
-    p = add("reconciler-plan", "fix the planned reconciler and its availability")
-    p.add_argument("--model", required=True, help="the model planned to reconcile")
-    path = p.add_mutually_exclusive_group(required=True)
-    path.add_argument("--available", action="store_true")
-    path.add_argument("--unavailable", action="store_true")
-    p.add_argument("--replace", action="store_true")
-
     p = add("reconciler", "save the model that produced the verdicts")
     which = p.add_mutually_exclusive_group(required=True)
     which.add_argument("--model", help="from the reconciler's execution metadata")
@@ -1163,7 +1123,6 @@ COMMANDS = {
     "label": cmd_label,
     "findings": cmd_findings,
     "timing": cmd_timing,
-    "reconciler-plan": cmd_reconciler_plan,
     "reconciler": cmd_reconciler,
     "build": cmd_build,
     "finish": cmd_finish,

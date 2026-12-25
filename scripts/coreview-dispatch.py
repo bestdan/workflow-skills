@@ -8,11 +8,10 @@ than in prose (#1908).
 
   input    build one run's reviewer input and print where it is
   command  print the exact dispatch for one built-in reviewer
-  resolve  print the model and effort a reviewer will run at
 
 ## input
 
-  input (--pr N --repo OWNER/NAME | --local [--base REF] | --reviewer-diff PATH)
+  input (--pr N --repo OWNER/NAME | --local [--base REF])
         --head SHA --run ID [--raw PATH] [--config YML] [--root DIR]
         [--requests REVIEWER=PATH]... [--dir DIR]
 
@@ -26,9 +25,6 @@ main), untracked files included, and --head must be the checkout's HEAD. It
 lists and renders from the checkout's top level, so a run from a subdirectory
 still reviews the whole checkout with root-relative names; --config, --dir and
 --raw stay relative to the caller.
---reviewer-diff names a reviewer diff already written (the repo-access trial's
-one capture) and builds the input from it with no fetch, so ordinary and trial
-reviewers read the same bytes; `raw`, `kept` and `omitted` are then null.
 
 The diff goes through coreview-reviewer-diff.py (generated files stubbed, with
 --config and --root passed through), and the conventions come from
@@ -109,27 +105,8 @@ missing input, conflicting rules, a path inside a git checkout, a second
 launch of codex); 3 skip this
 reviewer on this route.
 
-## resolve
-
-  resolve REVIEWER [--codex-home DIR]
-
-Prints one JSON line, {"model_id", "model_family", "effort"}, for codex or agy,
-the two reviewers the repo-access trial enrolls (resolve_reviewer() is the
-same call for an in-process caller). agy resolves its pin against `agy models`
-and splits the ID (`gemini-4-hydrogen-high` is `gemini-4-hydrogen` at `high`);
-codex's effort is read as codex_effort()'s docstring says. --codex-home names
-the CODEX_HOME to read (codex only).
-
-Exit: 0 printed; 2 usage (copilot, crush, grok, book and unknown names, which
-have no model and effort to resolve here; --codex-home empty or with another
-reviewer);
-3 unresolvable (the agy roster lacks the pin or its ID names no effort, or the
-codex effort is set in a form this cannot read, the config names a `profile`,
-or the catalog gives no default). The reason goes to stderr; stdout is empty unless exit 0.
-
-codex_argv() and agy_argv() hold each command's tokens; coreview-codex-access.py
-and the repo-access trial's arm builders (co-review-trial/arms.py) run the same
-tokens with their own flags added.
+codex_argv() holds codex's command as tokens; coreview-codex-access.py runs the
+same ones with its own flags added.
 
 Every value spliced into the command sits inside double quotes, so a value
 holding `"`, a backtick, a backslash, a newline or a `$` (other than a leading
@@ -161,8 +138,7 @@ CRUSH_CONFIG = REVIEWERS_DIR / "assets" / "crush-readonly.json"
 LOCK = SCRIPTS / "coreview-input-lock.py"
 CODEX_ACCESS = SCRIPTS / "coreview-codex-access.py"
 
-# The stdin reviewers' pointer. arms.py (the repo-access trial) imports it, so
-# the trial's control arm and ordinary dispatch send the same words.
+# The stdin reviewers' pointer.
 POINTER = (
     "Review ONLY the rubric and diff on stdin. Do NOT explore the filesystem, "
     "run commands, or retrieve any prior conversation or memory. If stdin is "
@@ -178,7 +154,8 @@ AGY_POINTER = (
     "file:line, the issue, and a suggested fix. Read only."
 )
 
-# Trial code loads this script by path, including outside scripts/ on sys.path.
+# Loaded by path, since this script is itself loaded that way by callers whose
+# sys.path may lack scripts/.
 _ROSTER_SPEC = importlib.util.spec_from_file_location(
     "agy_roster", Path(__file__).resolve().with_name("agy_roster.py")
 )
@@ -419,8 +396,7 @@ def ends_line(part: bytes) -> bytes:
 
 def assemble(rubric: bytes, parts: Sequence[bytes], diff: bytes) -> bytes:
     """A review input: the rubric, then each part (conventions, then any
-    requests), each ending a line, then the diff. The repo-access trial
-    assembles its inputs here too, so both cut the parts at the same place."""
+    requests), each ending a line, then the diff."""
     return b"".join(ends_line(b) for b in [rubric, *parts]) + diff
 
 
@@ -553,10 +529,8 @@ def cmd_input(args: argparse.Namespace) -> int:
     if not HEX_SHA.fullmatch(args.head):
         raise Refused(f"--head must be a full commit id, not {args.head!r}")
     check_run(args.run)
-    if [bool(args.pr), args.local, bool(args.reviewer_diff)].count(True) != 1:
-        raise Refused("give exactly one of --pr, --local or --reviewer-diff")
-    if args.reviewer_diff and args.raw:
-        raise Refused("--reviewer-diff is already stubbed; it takes no --raw")
+    if bool(args.pr) == args.local:
+        raise Refused("give exactly one of --pr or --local")
     if args.pr and not (args.pr.isdigit() and args.repo and REPO.fullmatch(args.repo)):
         raise Refused("--pr takes a number, with --repo OWNER/NAME")
     requests = parse_requests(args.requests)
@@ -594,14 +568,6 @@ def build_input(
     requests: Dict[str, bytes],
     written: List[str],
 ) -> int:
-    if args.reviewer_diff:
-        # A reviewer diff already written (the repo-access trial's one
-        # capture): rebuild the input from it, with no second fetch.
-        rdiff = args.reviewer_diff
-        if os.path.getsize(rdiff) == 0:
-            return EXIT_EMPTY
-        return write_inputs(args, base_in, requests, rdiff, None, {}, {}, written)
-
     raw_path = os.path.join(out_dir, f"co-review-diff.{args.run}.raw")
     rdiff = os.path.join(out_dir, f"co-review-diff.{args.run}.reviewer")
     raw, untracked, top = fetch_raw(args)
@@ -657,7 +623,7 @@ def write_inputs(
     base_in: str,
     requests: Dict[str, bytes],
     rdiff: str,
-    raw: Optional[str],
+    raw: str,
     report: Dict[str, Any],
     source: Dict[str, Optional[str]],
     written: List[str],
@@ -686,7 +652,7 @@ def write_inputs(
     }
     saved = dict(
         printed,
-        raw=os.path.abspath(raw) if raw else None,
+        raw=os.path.abspath(raw),
         checkout=source.get("checkout"),
         untracked=source.get("untracked"),
         local=args.local,
@@ -963,9 +929,8 @@ def codex_argv(
     model: str, pointer: str, exe: str = "codex", flags: Extra = (), output: Extra = ()
 ) -> Argv:
     """codex's command as (token, quoted) pairs. Ordinary dispatch renders it
-    as a shell line; coreview-codex-access.py and the repo-access trial
-    (arms.py) run the tokens, adding their own `flags` and `output` capture
-    around the shared ones."""
+    as a shell line; coreview-codex-access.py runs the tokens, adding its own
+    `flags` and `output` capture around the shared ones."""
     return [
         (exe, False),
         ("exec", False),
@@ -982,20 +947,17 @@ def codex_argv(
     ]
 
 
-def agy_argv(
-    dirs: List[str], pointer: str, model: str, exe: str = "agy", output: Extra = ()
-) -> Argv:
-    """agy's command as (token, quoted) pairs; the trial adds a second
-    directory for its repo arm and `--output-format json` as `output`."""
-    argv: Argv = [(exe, False), ("--sandbox", False)]
-    for d in dirs:
-        argv += [("--add-dir", False), (d, True)]
-    return argv + [
+def agy_argv(directory: str, pointer: str, model: str) -> Argv:
+    """agy's command as (token, quoted) pairs."""
+    return [
+        ("agy", False),
+        ("--sandbox", False),
+        ("--add-dir", False),
+        (directory, True),
         ("-p", False),
         (pointer, True),
         ("--model", False),
         (model, True),
-        *output,
     ]
 
 
@@ -1072,7 +1034,7 @@ def chain(
         d, fixed = resolve_pair("agy", args, matches)
         lock = f"{lock_head} --input {q(fixed)}"
         pointer = AGY_POINTER.replace("<INPUT>", fixed)
-        fallback = render(agy_argv([d], pointer, agy_roster.HYDROGEN))
+        fallback = render(agy_argv(d, pointer, agy_roster.HYDROGEN))
         assert model is not None
         operator_rules = user_rules(None) if args.settings else rules
         actual = agy_roster.resolve(
@@ -1082,7 +1044,7 @@ def chain(
         )
         return (
             f"{lock} && cat {q(inp)} > {q(fixed)} && "
-            f"{render(agy_argv([d], pointer, actual))} > {q(out)} 2>&1",
+            f"{render(agy_argv(d, pointer, actual))} > {q(out)} 2>&1",
             actual,
         )
     if reviewer == "copilot":
@@ -1244,51 +1206,6 @@ def codex_effort(model: str, codex_home: Optional[str]) -> str:
     raise Unresolvable(f"codex catalog does not list {model}")
 
 
-def resolve_reviewer(reviewer: str, codex_home: Optional[str] = None) -> Dict[str, str]:
-    """The model ID, family and effort a trial reviewer runs at.
-
-    Raises Refused for a reviewer with nothing to resolve, Unresolvable when
-    the model or effort cannot be determined.
-    """
-    if codex_home is not None and reviewer != "codex":
-        raise Refused("--codex-home applies to codex only")
-    if codex_home == "":
-        raise Refused("--codex-home must not be empty")
-    if reviewer == "codex":
-        model = pinned_model("codex")
-        assert model is not None
-        return {
-            "model_id": model,
-            "model_family": model,
-            "effort": codex_effort(model, codex_home),
-        }
-    if reviewer == "agy":
-        pinned = pinned_model("agy")
-        assert pinned is not None
-        try:
-            model = agy_roster.resolve(pinned, agy_roster.roster())
-            family, effort = agy_roster.split_effort(model)
-        except agy_roster.RosterError as exc:
-            raise Unresolvable(str(exc)) from exc
-        return {"model_id": model, "model_family": family, "effort": effort}
-    why = {
-        "copilot": "copilot pins no model",
-        "crush": "the trial does not enroll crush, and it has no effort to resolve",
-        "grok": "the trial does not enroll grok, and it has no effort to resolve",
-        "book": "book is a subagent, not a CLI with a pinned model",
-    }.get(reviewer, f"{reviewer!r} is not a built-in reviewer")
-    raise Refused(f"cannot resolve {reviewer}: {why}")
-
-
-def cmd_resolve(args: argparse.Namespace) -> int:
-    try:
-        print(json.dumps(resolve_reviewer(args.reviewer, args.codex_home)))
-    except Unresolvable as exc:
-        warn(str(exc))
-        return EXIT_SKIP
-    return 0
-
-
 def cmd_command(args: argparse.Namespace) -> int:
     reviewer = args.reviewer
     if reviewer == "book":
@@ -1391,7 +1308,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     pi.add_argument("--head", required=True)
     pi.add_argument("--run", required=True)
     pi.add_argument("--raw")
-    pi.add_argument("--reviewer-diff")
     pi.add_argument("--config")
     pi.add_argument("--root")
     pi.add_argument("--requests", action="append", default=[])
@@ -1411,14 +1327,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     pc.add_argument("--json", action="store_true")
     pc.add_argument("--diff-only", action="store_true")
 
-    pr = sub.add_parser("resolve", help="print a reviewer's model and effort")
-    pr.add_argument("reviewer")
-    pr.add_argument("--codex-home")
-
     args = parser.parse_args(argv)
     try:
-        if args.verb == "resolve":
-            return cmd_resolve(args)
         return cmd_input(args) if args.verb == "input" else cmd_command(args)
     except Refused as exc:
         warn(str(exc))

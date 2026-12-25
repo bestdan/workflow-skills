@@ -33,10 +33,10 @@ class RosterError(Exception):
     """The roster was unavailable or did not serve the requested model."""
 
 
-def roster(executable: str = "agy") -> set[str]:
+def roster() -> set[str]:
     try:
         probe = subprocess.run(
-            [executable, "models"],
+            ["agy", "models"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -112,20 +112,6 @@ def resolve(
     if model is None:
         raise RosterError(f"agy model unavailable: {requested}")
     return model
-
-
-def split_effort(model_id: str) -> tuple[str, str]:
-    """A model ID as (family, effort): `gemini-4-hydrogen-high` is (`gemini-4-hydrogen`, `high`)."""
-    family, _, effort = model_id.rpartition("-")
-    effort = effort.lower()
-    if not family or effort not in {level.lower() for level in LEVELS}:
-        raise RosterError(f"agy model ID names no effort level: {model_id}")
-    return family, effort
-
-
-def lists_exactly(requested: str, available: set[str]) -> bool:
-    """Whether agy accepts this very string, for a caller that dispatches it."""
-    return requested in available
 
 
 def change_note(requested: str, model: str) -> str:

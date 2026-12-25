@@ -183,6 +183,15 @@ paired_fixture() {
   assert_output --partial '2 reconciled runs'
 }
 
+@test "a run whose records carry context and source_contexts counts like any other" {
+  rec_run h c1 $TS org/a 1 '[{"name": "claude", "disposition": "ran", "duration_s": 5}, {"name": "codex", "disposition": "ran", "duration_s": 8, "context": "repo"}]'
+  printf '{"type": "finding", "run_id": "c1", "host": "h", "sources": ["codex"], "source_contexts": {"codex": "repo"}, "human_corroborated": false, "verdict": "high"}\n' >>"$LEDGER"
+  stats
+  assert_success
+  assert_line --regexp '^codex +1 +1 +0\.0 '
+  assert_output --partial "1 reconciled run"
+}
+
 @test "a torn line is skipped and counted, not fatal" {
   rec_run h r1 $TS org/a 1 "[$(rev claude ran 1)]"
   printf '{"type": "finding", "run_id": "r1", "ho\n' >>"$LEDGER"

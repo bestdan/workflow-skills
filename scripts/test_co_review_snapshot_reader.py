@@ -515,7 +515,7 @@ class CodexHomeTests(Fixture):
         self.operator = self.base / "operator"
         self.operator.mkdir()
         (self.operator / "auth.json").write_bytes(b'{"tokens": "v1"}')
-        self.dest = self.base / "trial" / "codex-home"
+        self.dest = self.base / "work" / "codex-home"
 
     def build(self, **kw: Any) -> dict:
         kw.setdefault("operator_home", str(self.operator))
@@ -599,7 +599,7 @@ class CodexHomeTests(Fixture):
             cfg["memories"], {"use_memories": False, "generate_memories": False}
         )
 
-    def test_control_home_has_no_reader(self) -> None:
+    def test_a_home_without_an_export_has_no_reader(self) -> None:
         receipt = R.build_codex_home(
             str(self.dest), None, None, operator_home=str(self.operator)
         )

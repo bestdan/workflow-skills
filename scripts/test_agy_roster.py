@@ -10,19 +10,6 @@ from unittest import mock
 import agy_roster
 
 
-class SplitEffort(unittest.TestCase):
-    def test_the_last_segment_is_the_effort(self):
-        for model_id, want in (
-            ("gemini-4-hydrogen-high", ("gemini-4-hydrogen", "high")),
-            ("Gemini-4-Neon-XHigh", ("Gemini-4-Neon", "xhigh")),
-        ):
-            with self.subTest(model_id):
-                self.assertEqual(agy_roster.split_effort(model_id), want)
-        for model_id in ("gemini-4-hydrogen", "gemini-4-neon-max", "high", ""):
-            with self.subTest(model_id), self.assertRaises(agy_roster.RosterError):
-                agy_roster.split_effort(model_id)
-
-
 class Roster(unittest.TestCase):
     def test_only_exact_entries_in_the_roster_count(self):
         output = """Default model: Gemini 4 Neon (High)  gemini-4-neon-high
@@ -86,13 +73,6 @@ Default model: Gemini 4 Neon (High)  gemini-4-neon-high
         available = {"gemini-5-hydrogen-high", "Gemini Hydrogen (High)"}
         with self.assertRaises(agy_roster.RosterError):
             agy_roster.resolve(agy_roster.HYDROGEN, available, fallback_approved=True)
-
-    def test_only_the_exact_string_counts_for_a_strict_caller(self):
-        available = {"gemini-4-hydrogen-high", "Gemini Hydrogen (High)"}
-        self.assertTrue(agy_roster.lists_exactly("gemini-4-hydrogen-high", available))
-        self.assertFalse(
-            agy_roster.lists_exactly("Gemini 4 Hydrogen (High)", available)
-        )
 
     def test_main_prints_the_id_and_says_what_changed(self):
         output = "gemini-4-hydrogen-high\tGemini Hydrogen (High)\n"
