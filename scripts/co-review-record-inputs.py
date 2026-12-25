@@ -59,7 +59,8 @@ mapping is saved apart from the reconciler's array, and `findings` refuses an
 array whose sources are anything but "Reviewer <letters>" labels, since a
 reviewer's name there means the grade was not blind. `label` refuses to point
 one label at two identities. codex's `context` comes from what
-coreview-codex-access.py saved for the run, when it saved anything.
+coreview-codex-access.py saved for the run, when it saved anything. So does its
+`route` once it ran, and a --route that disagrees is refused.
 
 Saved state lives in <dir>/<run_id>.inputs/ and is written under a per-run
 lock, by atomic replace. Re-running a subcommand with the same values is a
@@ -461,6 +462,17 @@ def cmd_reviewer(args: argparse.Namespace) -> str:
         if "reviewer_plan" in meta and name not in meta["reviewer_plan"]:
             raise InputError(f"reviewer {name}: outside the saved plan")
         entry = next((r for r in meta["reviewers"] if r["name"] == name), None)
+        given = codex_dispatch(sdir).get("route") if name == "codex" else None
+        if given is not None:
+            if updates.get("route", given) != given:
+                raise InputError(
+                    f"--route {args.route} contradicts codex's dispatch, "
+                    f"which was {given!r}"
+                )
+            # Only a review that ran: with a route the ledger refuses a model
+            # on any other row, and an agent may well have named one.
+            if args.disposition == "ran":
+                updates["route"] = given
         fresh = entry is None
         candidate = copy.deepcopy(entry) if entry else {"name": name}
         if (
@@ -675,13 +687,20 @@ def cmd_label(args: argparse.Namespace) -> str:
 def dispatched_context(sdir: Path) -> str | None:
     """What codex was given to read, as coreview-codex-access.py saved it for
     the run; None when nothing was saved."""
-    saved = read_json(sdir / "codex-access.json")
-    if saved is None:
+    saved = codex_dispatch(sdir)
+    if not saved:
         return None
-    context = saved.get("context") if isinstance(saved, dict) else None
+    context = saved.get("context")
     if context not in ("diff", "repo"):
         raise InputError(f"{sdir / 'codex-access.json'} names no context")
     return context
+
+
+def codex_dispatch(sdir: Path) -> dict:
+    saved = read_json(sdir / "codex-access.json", {})
+    if not isinstance(saved, dict):
+        raise InputError(f"{sdir / 'codex-access.json'} is not a JSON object")
+    return saved
 
 
 def describe(identity: dict) -> str:

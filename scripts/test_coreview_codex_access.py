@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -58,6 +59,8 @@ FAKE_CODEX = textwrap.dedent(
         models(apply_patch_tool_type="freeform")
     elif args[:2] == ["debug", "models"]:
         models(**({"apply_patch_tool_type": "x"} if mode == "apply-patch" else {}))
+    elif args == ["login", "status"]:
+        sys.exit(mode == "logged-out")
     elif args[:2] == ["features", "list"]:
         print("shell_tool stable", "true" if mode == "shell-on" else "false")
         print("view_image stable false\\nunified_exec stable true\\nshiny new true")
@@ -297,6 +300,8 @@ class RepoAccess(AccessCase):
                 context="repo",
                 opted_in=True,
                 reason="exit 0",
+                route="cli",
+                started=True,
                 files_opened=1,
                 tool_calls=4,
             ),
@@ -406,13 +411,6 @@ class DiffOnly(AccessCase):
             self.git("remote", "set-url", "origin", "https://github.com/octo/x.git")
             self.assert_ordinary("no GitHub remote")
 
-    def test_a_host_launched_codex_is_recorded_as_diff(self):
-        self.ready()
-        self.command("--route", "t3-code")
-        saved = self.recorded()
-        self.assertEqual((saved["context"], saved["opted_in"]), ("diff", True))
-        self.assertIn("cannot be confined", saved["reason"])
-
     def test_every_failed_setup_runs_the_ordinary_command(self):
         line = self.ready()
         self.shell(self.command("--diff-only"))
@@ -450,6 +448,128 @@ class DiffOnly(AccessCase):
         (self.home / ".codex" / "auth.json").write_text("LOGIN")
         self.opt_in_file.unlink()
         fall_back("opted out since the line was printed", "not opted in")
+
+
+class HostRoute(AccessCase):
+    """A review whose reviewers a host (T3) launches."""
+
+    def hosted(self, *flags):
+        return json.loads(self.command("--route", "t3", *flags))
+
+    def record_reviewer(self, *flags):
+        base = ["reviewer", "--run-id", RUN, "--name", "codex", "--replace"]
+        base += ["--disposition", "ran", "--model", MODEL]
+        return subprocess.run(
+            [sys.executable, str(INPUTS), *base, *flags],
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+
+    def assert_ran_once_from_the_command_line(self, context):
+        saved = self.recorded()
+        self.assertEqual((saved["route"], saved["context"]), ("cli", context))
+        self.assertRegex(self.out("time"), r"^\d+\n\d+ exit=0\n$")
+        # The host is given nothing to launch once codex has run.
+        for flags in ([], ["--diff-only"]):
+            again = subprocess.run(
+                [sys.executable, str(DISPATCH), "command", "codex", "--route", "t3"]
+                + ["--input", self.input, "--run", RUN, *flags],
+                env=self.env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual((again.returncode, again.stdout), (2, ""))
+            self.assertIn("already ran", again.stderr)
+        self.assertEqual(self.recorded(), saved)
+
+        # The ledger row takes the route codex used, whatever the review's was.
+        wrong = self.record_reviewer("--route", "t3")
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn("contradicts codex's dispatch", wrong.stderr)
+        self.assertEqual(self.record_reviewer().returncode, 0)
+        state = self.runs / "record" / f"{RUN}.inputs"
+        (row,) = json.loads((state / "meta.json").read_text())["reviewers"]
+        self.assertEqual(row["route"], "cli")
+        self.script(
+            INPUTS,
+            *["label", "--run-id", RUN, "--label", "Reviewer B"],
+            *["--reviewer", "codex"],
+        )
+        label = json.loads((state / "mapping.json").read_text())["Reviewer B"]
+        self.assertEqual(label["context"], context)
+
+    def test_an_opted_in_review_runs_codex_from_the_command_line(self):
+        line = self.ready()
+        got = self.hosted()
+        self.assertEqual((got["route"], got["dispatch"]), ("cli", "cli"))
+        self.assertEqual(got["command"], line)  # the ordinary confined dispatch
+        self.assertEqual(self.calls(), [])  # asking launches nothing
+        self.shell(got["command"])
+        self.assertEqual(self.out(), "REPO REVIEW\nREVIEW_COMPLETE: PASS\n")
+        self.assertEqual(len(self.calls()), 1)
+        self.assert_ran_once_from_the_command_line("repo")
+
+    def test_access_that_fails_after_the_move_stays_on_the_command_line(self):
+        self.ready()
+        self.shell(self.hosted()["command"], "shell-on")
+        self.assertEqual(self.out(), "DIFF-ONLY REVIEW\n")
+        self.assertEqual(len(self.calls()), 1)
+        self.assert_ran_once_from_the_command_line("diff")
+
+    def assert_host(self, reason, *flags):
+        got = self.hosted(*flags)
+        self.assertEqual((got["route"], got["dispatch"]), ("t3", "host"))
+        self.assertNotIn("command", got)
+        self.assertEqual(self.calls(), [])
+        saved = self.recorded()
+        self.assertEqual((saved["route"], saved["context"]), ("t3", "diff"))
+        self.assertIn(reason, saved["reason"])
+
+    def test_a_repo_not_opted_in_stays_with_the_host(self):
+        self.init()
+        self.build_input()
+        self.assert_host("not opted in")
+
+    def test_a_post_review_stays_with_the_host(self):
+        self.opt_in()
+        self.init("--post")
+        self.build_input()
+        self.assert_host("--post")
+
+    def test_a_command_line_that_cannot_take_over_leaves_the_host(self):
+        self.ready()
+        self.assert_host("--diff-only", "--diff-only")
+        for mode, reason in (
+            ("logged-out", "not logged in"),
+            ("unlisted-model", "does not list"),
+        ):
+            with self.subTest(mode):
+                self.env["MODE"] = mode
+                self.assert_host(reason)
+        self.env["MODE"] = ""
+        with self.subTest("the model this review needs"):
+            self.assert_host("does not list gpt-9", "--model", "gpt-9")
+        with self.subTest("no path to run it from"):
+            rules = [f"Bash({verb} \"{self.home}/{d}\")" for d in "ab" for verb in
+                     ("mkdir -p", "cd")]  # fmt: skip
+            settings = self.claude / "settings.json"
+            settings.write_text(json.dumps({"permissions": {"allow": rules}}))
+            self.assert_host("conflicting paths")
+            settings.unlink()
+        with self.subTest("no login file"):
+            auth = self.home / ".codex" / "auth.json"
+            auth.unlink()
+            self.assert_host("auth.json")
+            auth.write_text("LOGIN")
+        with self.subTest("not installed"):
+            only_git = self.tmp / "only-git"
+            only_git.mkdir()
+            git = shutil.which("git")
+            assert git is not None
+            (only_git / "git").symlink_to(git)
+            self.env["PATH"] = str(only_git)
+            self.assert_host("not installed")
 
 
 class Cleanup(AccessCase):

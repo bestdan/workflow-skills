@@ -77,7 +77,7 @@ exact-match allow-rule its playbook documents (a test holds them together).
 In a repo the owner opted in, codex's line runs coreview-codex-access.py
 instead, which lets codex read a confined copy of the commit and falls back to
 the ordinary command itself; that script's header has the rules. --diff-only
-prints codex's ordinary line regardless.
+prints codex's ordinary dispatch regardless.
 agy and grok copy the input to their fixed path under coreview-input-lock.py,
 whose exit 3 skips the reviewer. The lock is given that path (--input) and,
 once held, makes it a regular file outside any checkout before the line's `>`
@@ -98,9 +98,14 @@ On any other route the host launches the reviewer, so it prints JSON instead,
 {route, reviewer, dispatch: "host", model, input, output, stamps}, plus file_instructions
 for hosted agy. Host-managed grok is skipped (exit 3), because its telemetry and upload
 checks cover only the CLI. --json prints the same object on the cli route, with `command` added.
+Codex in an opted-in repo is the exception: where the codex command line can run
+the review, the object is the cli one (route and dispatch `cli`, with `command`)
+and the host launches no codex. `route` is always the one codex uses. Once that
+command has started codex, asking again on a host route is refused (exit 2).
 
 Exit: 0 printed; 2 usage (an unknown or custom reviewer, an unsafe value, a
-missing input, conflicting rules, a path inside a git checkout); 3 skip this
+missing input, conflicting rules, a path inside a git checkout, a second
+launch of codex); 3 skip this
 reviewer on this route.
 
 ## resolve
@@ -997,6 +1002,59 @@ def render(argv: Argv) -> str:
     return " ".join(q(t) if quoted else t for t, quoted in argv)
 
 
+def codex_gets_repo(args: argparse.Namespace, model: str, diff_only: str = "") -> bool:
+    if args.diff_only:
+        diff_only = "--diff-only"
+    run_dir = os.path.abspath(expand(args.dir or default_dir()))
+    real_input = os.path.abspath(expand(args.input))
+    return codex_access().plan(
+        args.run, real_input, run_dir, model, args.route, diff_only
+    )
+
+
+def codex_repo_line(
+    args: argparse.Namespace, neutral: str, inp: str, out: str, model: str
+) -> str:
+    run_dir = os.path.abspath(expand(args.dir or default_dir()))
+    where = f" --dir {q(spell(run_dir, '--dir'))}" if args.dir else ""
+    return (
+        f"python3 {q(str(CODEX_ACCESS))} run --run {args.run} --input {q(inp)} "
+        f"--neutral {q(neutral)} --model {q(model)}{where} > {q(out)}"
+    )
+
+
+def hosted_codex_line(
+    args: argparse.Namespace, output: str, stamps: str, model: str
+) -> Optional[str]:
+    """On a host route, the line that runs codex with the repo instead of the
+    host; None when the host launches it."""
+    if codex_access().has_started(args.run):
+        raise Refused(
+            f"codex already ran from the command line for run {args.run}; "
+            "classify that review, and do not launch another"
+        )
+    if not codex_gets_repo(args, model):
+        return None
+    try:
+        rules = rule_matches("codex", user_rules(args.settings))
+        neutral = resolve_neutral("codex", args, rules)
+        inp, out = spell(args.input, "--input"), spell(output, "output")
+        return stamped(
+            "codex", codex_repo_line(args, neutral, inp, out, model), output, stamps
+        )
+    except Refused as exc:
+        # A path only the command line needs must not cost the host's review.
+        codex_gets_repo(args, model, diff_only=str(exc))
+        return None
+
+
+def stamped(reviewer: str, run: str, output: str, stamps: str) -> str:
+    t = q(spell(stamps, "stamps"))
+    if reviewer == "codex":
+        run += f" 2> {q(spell(os.path.splitext(output)[0] + '.err', 'stderr'))}"
+    return f'date +%s > {t}; {run}; date "+%s exit=$?" >> {t}'
+
+
 def chain(
     reviewer: str, args: argparse.Namespace, inp: str, out: str, model: Optional[str]
 ) -> Tuple[str, Optional[str]]:
@@ -1007,17 +1065,8 @@ def chain(
 
     if reviewer == "codex":
         n = resolve_neutral("codex", args, matches)
-        run_dir = os.path.abspath(expand(args.dir or default_dir()))
-        real_input = os.path.abspath(expand(args.input))
-        if codex_access().plan(
-            args.run, real_input, run_dir, "--diff-only" if args.diff_only else ""
-        ):
-            where = f" --dir {q(spell(run_dir, '--dir'))}" if args.dir else ""
-            return (
-                f"python3 {q(str(CODEX_ACCESS))} run --run {args.run} --input {q(inp)} "
-                f"--neutral {q(n)} --model {q(model or '')}{where} > {q(out)}",
-                model,
-            )
+        if codex_gets_repo(args, model or ""):
+            return codex_repo_line(args, n, inp, out, model or ""), model
         return (
             f"mkdir -p {q(n)} && cd {q(n)} && cat {q(inp)} | "
             f"{render(codex_argv(model or '', POINTER))} > {q(out)}",
@@ -1279,8 +1328,11 @@ def cmd_command(args: argparse.Namespace) -> int:
     }
     if args.route != "cli":
         if reviewer == "codex":
-            why = "a host launches its own codex, which cannot be confined"
-            codex_access().plan(args.run, obj["input"], out_dir, diff_only=why)
+            line = hosted_codex_line(args, output, stamps, model or "")
+            if line is not None:
+                obj.update(route="cli", dispatch="cli", command=line)
+                print(json.dumps(obj, indent=2))
+                return 0
         if reviewer == "grok":
             warn(
                 "host-managed grok is skipped: its telemetry and upload checks cover only the CLI"
@@ -1298,7 +1350,6 @@ def cmd_command(args: argparse.Namespace) -> int:
         print(json.dumps(obj, indent=2))
         return 0
     inp = spell(args.input, "--input")
-    t = q(spell(stamps, "stamps"))
     try:
         run, actual = chain(reviewer, args, inp, spell(output, "output"), model)
     except agy_roster.RosterError as exc:
@@ -1308,10 +1359,7 @@ def cmd_command(args: argparse.Namespace) -> int:
         warn(agy_roster.change_note(str(model), str(actual)))
         obj["requested_model"] = model
         obj["model"] = actual
-    if reviewer == "codex":
-        err = q(spell(os.path.splitext(output)[0] + ".err", "stderr"))
-        run += f" 2> {err}"
-    line = f'date +%s > {t}; {run}; date "+%s exit=$?" >> {t}'
+    line = stamped(reviewer, run, output, stamps)
     if args.json:
         obj["dispatch"] = "cli"
         obj["command"] = line
