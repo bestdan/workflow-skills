@@ -42,9 +42,9 @@ Two mechanics to know if you do change the model:
 
 > **Verify the flag — and the model — before you add the rule.** `codex exec --help` on codex-cli **0.146.0** lists `-m, --model <MODEL>` and `-s, --sandbox <SANDBOX_MODE>` with `read-only` among its values, and a `--model "gpt-5.6-terra"` dispatch was confirmed end-to-end; on **0.174.0** it also lists `--skip-git-repo-check` and `-c, --config <key=value>`, and the neutral-cwd dispatch was confirmed end-to-end; on **0.177.4** the neutral-cwd dispatch with `--model "gpt-6.1-terra"` was confirmed end-to-end too — but versions drift, so check your own before adding the rule. If the flag is wrong the command fails; per the dispatch contract co-review then **notes the reviewer as skipped in the run summary** and continues (never fatal). So the failure is reported, not silent — but it is easy to miss, because losing a reviewer doesn't stop the run. Check the summary rather than assuming codex ran. The same goes for the model: codex is the one reviewer co-review dispatches with **no pre-flight probe** (`agy` gates on `agy models`), so a model your account cannot serve gives no early signal at all — just a reviewer that drops out of every run. To read what your config _would_ have selected unpinned, run **`codex doctor`**, which prints the effective model under `Configuration` (e.g. `model  gpt-6.1-terra · openai`); it reports the _resolved_ value across config layers, whereas reading `~/.codex/config.toml` directly, as [`scripts/probe-coders.sh`](../../../scripts/probe-coders.sh) does, sees only the user layer. There is **no `codex config` subcommand** (verified against codex-cli 0.146.0); an earlier revision of this file recommended `codex config get model`, which exits with `error: unexpected argument 'get' found`.
 
-## Effort, availability and sizing
+## Effort and availability
 
-> **To the dispatching agent: background, not an instruction to you.** `scripts/coreview-dispatch.py resolve codex` prints the model and effort for the repo-access trial. The dispatch command passes no effort.
+> **To the dispatching agent: background, not an instruction to you.** The diff-only dispatch command passes no effort. `scripts/coreview-dispatch.py resolve codex` prints the model and the effort codex would take.
 
 **The effort rule.** A run takes `model_reasoning_effort` from the top level of `$CODEX_HOME/config.toml`. When that key is unset, it takes the `default_reasoning_level` that `codex debug models` gives the model under the same `CODEX_HOME`. Measured on codex-cli **0.179.0**, 2026-12-22, with `--model gpt-6.1-terra`:
 
@@ -59,14 +59,7 @@ Two mechanics to know if you do change the model:
 - **A `profile = "x"` key stops codex from starting** (``legacy `profile = "x"` config is no longer supported``), so `resolve` refuses that config. A `[profiles.x]` table with no `profile` key changes nothing.
 - **`resolve` reads only that `config.toml`.** codex also takes settings from managed or system config, a trusted project's `.codex/config.toml`, a `--profile` file and `-c` flags, and `resolve` sees none of them.
 
-**Availability.** `codex debug models` is a hint, not an answer. Signed in, it fetches a list from the server; signed out, or under a trial home's own catalog, it prints the bundled list, which still names `gpt-5.5`. A zero-token probe does exist: run `codex exec --json --ephemeral` with `-c 'model_reasoning_effort="bogus"'`. The server checks the model before the effort, so neither answer runs a turn: `gpt-5.5` returned `The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.`, and `gpt-6.1-terra` returned `Invalid value: 'bogus'`. That was one run of each, on 0.179.0 with a ChatGPT login, and the order of the checks is undocumented. Nothing in co-review or the trial uses it.
-
-**What the trial's 285-pair target was sized on.** The sizing record names no effort, and the two designs name different models:
-
-- [`2026-12-06-reviewer-repo-access-rct.md`](../../../dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md), line 38: ``| claude-opus-5-5             | `codex`         |  732 |   23% |  28% |``. This row covers every codex model.
-- Same file, lines 387-391: "In the dated ledger cut above, 171 of 732 codex findings under Opus were `wrong` (23.4%). For planning, restrict further to the specified codex model and count all dispatched attempts, including failures. From October 18 to the cutoff, 693 attempts produced 720 graded findings, 171 wrong." Line 398 sizes on "23% versus 13%".
-- Same file, line 70: "The codex playbook pins `gpt-5.6-terra`". Line 217 enrolls "codex `gpt-5.6-terra`".
-- [`2026-12-18-trial-reviewer-model-rule.md`](../../../dev_docs/designs/2026-12-18-trial-reviewer-model-rule.md), lines 242-243: "They were sized on the wrong-finding rates of `gpt-6.1-terra` and Gemini 4 Hydrogen High."
+**Availability.** `codex debug models` is a hint, not an answer. Signed in, it fetches a list from the server; signed out, or under a `CODEX_HOME` with its own catalog, it prints the bundled list, which still names `gpt-5.5`. A zero-token probe does exist: run `codex exec --json --ephemeral` with `-c 'model_reasoning_effort="bogus"'`. The server checks the model before the effort, so neither answer runs a turn: `gpt-5.5` returned `The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.`, and `gpt-6.1-terra` returned `Invalid value: 'bogus'`. That was one run of each, on 0.179.0 with a ChatGPT login, and the order of the checks is undocumented. Nothing in co-review uses it.
 
 ## Repo access
 
@@ -78,7 +71,7 @@ By default codex reads the diff alone. In a repo the owner opted in, `command co
 { "<owner>/<name>": ["codex"] }
 ```
 
-Removing the entry turns access off. Opting in means files of that repo beyond the diff can go to codex's provider. The [repo-access trial](../references/repo-access-trial.md) kept a consent list of its own in the same shape; it is not read here, so a repo in it still has to be opted in.
+Removing the entry turns access off. Opting in means files of that repo beyond the diff can go to codex's provider.
 
 **Any doubt means the ordinary diff-only review.** That covers a `--post` review, a codex config that names its own provider or base URL, and any failure to make the copy or confirm the confinement before codex starts. codex is never skipped for it. The reason goes to `codex-access.json` in the run's saved state, which `label` reads for the `context` it records, and in an opted-in repo to the `command` call's or the dispatch's stderr too (a `--post` review is silent there). The script's header has the full rules.
 
@@ -103,7 +96,7 @@ The reviewer gains nothing from the repo cwd: it reads only the rubric and diff 
 Two flags come with the neutral cwd:
 
 - **`--skip-git-repo-check`** — codex refuses to run outside a git repository unless the directory is trusted, and `<NEUTRAL>` is neither ([non-interactive mode](https://developers.openai.com/codex/non-interactive-mode)).
-- **`-c project_doc_max_bytes=0`** — turns off project `AGENTS.md` discovery: on the repo cwd above, it stopped a planted `AGENTS.md` from steering the reply. From an empty `<NEUTRAL>` there is nothing to discover, so this is the backstop for a `<NEUTRAL>` that is not empty, and it keeps this command equal to the control arm of the [reviewer repo-access trial](../../../dev_docs/designs/2026-12-06-reviewer-repo-access-rct.md), which requires instruction discovery off wherever the CLI can turn it off.
+- **`-c project_doc_max_bytes=0`** — turns off project `AGENTS.md` discovery: on the repo cwd above, it stopped a planted `AGENTS.md` from steering the reply. From an empty `<NEUTRAL>` there is nothing to discover, so this is the backstop for a `<NEUTRAL>` that is not empty.
 
 There is **no flag that turns off project hooks alone**. `--disable hooks` turns off every hook, the operator's own `~/.codex/hooks.json` included, and `-c 'projects."<path>".trust_level=…'` is ignored as an unrecognized setting (measured), so project trust cannot be revoked per run. The cwd is the only lever.
 

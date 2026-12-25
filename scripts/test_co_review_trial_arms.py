@@ -641,23 +641,6 @@ class CommandTemplate(unittest.TestCase):
                 )
 
 
-class ResolveExe(unittest.TestCase):
-    def test_skips_a_terminal_shim_directory(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            shim = Path(tmp) / "cmux-cli-shims" / "ID"
-            real = Path(tmp) / "bin"
-            for d in (shim, real):
-                d.mkdir(parents=True)
-                exe = d / "codex"
-                exe.write_text("#!/bin/sh\n")
-                exe.chmod(0o755)
-            path = os.pathsep.join([str(shim), str(real)])
-            self.assertEqual(arms.resolve_exe("codex", path), str(real / "codex"))
-            # Only the shim on PATH: the name comes back unchanged.
-            self.assertEqual(arms.resolve_exe("codex", str(shim)), "codex")
-            self.assertEqual(arms.resolve_exe("/x/codex", path), "/x/codex")
-
-
 class Usage(unittest.TestCase):
     def codex(self, name, rc=0):
         return arms.codex_usage((FIXTURES / name).read_bytes(), rc, launcher)

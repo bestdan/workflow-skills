@@ -393,7 +393,7 @@ class CarryTests(unittest.TestCase):
             "dev_docs/research/check.py",
             "dev_docs/AGENTS.md",
             "scripts/agent-host-t3.md",
-            "scripts/co-review-trial/matcher-prompt.md",
+            "scripts/widgets/matcher-prompt.md",
             "writing_about_code.md",
             "sub/README.md",
             "docs/skills/x.md",
