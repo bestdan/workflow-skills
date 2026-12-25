@@ -32,6 +32,10 @@ writes from it. The holds:
 - Validity not settled (`unsure`, or a closure verdict below `high`) holds the
   `status`, `kind` and `importance` writes: a ticket that may already be fixed
   gets no priority either (#1576). The record still shows the verdicts.
+- Importance writes are dropped unless the repo opted in
+  (`garden.importance_writes`, passed as `--importance-writes`): importance
+  lands in the priority field, so writing it is the repo's call, not the
+  judge's. The record still shows the level.
 - A judge that failed `has_acceptance_criteria` where the check passed did not
   rule on the conditions after it, so its quality verdict is unknown: the
   status write is held and the ticket queued for a human.
@@ -228,11 +232,18 @@ def add_reason(record: Dict[str, Any], reason: str) -> None:
         queue.append(reason)
 
 
-def finalize_one(record: Dict[str, Any], row: Optional[Dict[str, Any]]) -> None:
+def finalize_one(
+    record: Dict[str, Any],
+    row: Optional[Dict[str, Any]],
+    importance_writes: bool = False,
+) -> None:
     if row is None:
         add_reason(record, "no listing row for this record")
+        dropped = {"status"} if importance_writes else {"status", "importance"}
         record["proposed_writes"] = [
-            w for w in record.get("proposed_writes") or [] if w.get("group") != "status"
+            w
+            for w in record.get("proposed_writes") or []
+            if w.get("group") not in dropped
         ]
         rebuild_queue_writes(record, held=True)
         return
@@ -285,6 +296,8 @@ def finalize_one(record: Dict[str, Any], row: Optional[Dict[str, Any]]) -> None:
     settled = validity_settled(record)
     if not settled:
         writes = [w for w in writes if w.get("group") not in ("kind", "importance")]
+    if not importance_writes:
+        writes = [w for w in writes if w.get("group") != "importance"]
     if target in ("ready", "refinement") and target != current:
         if settled and not quality_unknown:
             writes.append({"group": "status", "field": "status", "value": target})
@@ -308,7 +321,9 @@ def rebuild_queue_writes(record: Dict[str, Any], held: bool) -> None:
 
 
 def finalize(
-    rows: List[Dict[str, Any]], records: List[Dict[str, Any]]
+    rows: List[Dict[str, Any]],
+    records: List[Dict[str, Any]],
+    importance_writes: bool = False,
 ) -> List[Dict[str, Any]]:
     by_key = {r.get("key"): r for r in rows if isinstance(r, dict)}
     out = []
@@ -319,7 +334,7 @@ def finalize(
         if rec.get("early_exit") or closure_stop(rec):
             out.append(rec)
             continue
-        finalize_one(rec, by_key.get(rec["key"]))
+        finalize_one(rec, by_key.get(rec["key"]), importance_writes)
         out.append(rec)
     return out
 
@@ -481,6 +496,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     s = sub.add_parser("finalize")
     s.add_argument("--rows", required=True)
     s.add_argument("--records", required=True)
+    s.add_argument(
+        "--importance-writes",
+        action="store_true",
+        help="keep importance writes (the repo set garden.importance_writes)",
+    )
 
     s = sub.add_parser("key-search")
     s.add_argument("--key", required=True)
@@ -496,7 +516,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             records = load_json(args.records)
             if not isinstance(records, list):
                 raise InputError("--records must be a JSON array")
-            result = finalize(load_rows(args.rows), records)
+            result = finalize(load_rows(args.rows), records, args.importance_writes)
         else:
             if not args.repo and not args.checkout:
                 raise InputError("key-search needs at least one --repo or --checkout")
