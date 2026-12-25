@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.330.1] - 2026-12-25
+
+### Fixes
+
+- stop running the ended trial's steps [#2190] (#2196) (b95c249f)
+
 ## [2.330.0] - 2026-12-25
 
 ### Features
