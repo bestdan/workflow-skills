@@ -57,29 +57,23 @@ class Flags(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIsNone(result["mode"])
 
-    def test_local_and_remote_ask_when_interactive(self) -> None:
-        rc, r = run(["--local", "--remote"])
-        self.assertEqual(rc, 0)
-        self.assertTrue(r["action"].startswith("ask-user "))
-        self.assertIn("--remote", r["action"])
-        self.assertIsNone(r["mode"])
-
-    def test_local_and_post_ask_when_interactive(self) -> None:
-        rc, r = run(["--local", "--post", "12"])
-        self.assertEqual(rc, 0)
-        self.assertTrue(r["action"].startswith("ask-user "))
-        self.assertIn("--post", r["action"])
-
-    def test_conflicts_are_errors_under_non_interactive(self) -> None:
-        for argv in (["--local", "--remote"], ["--local", "--post"]):
-            rc, r = run(argv + ["--non-interactive"])
-            self.assertEqual(rc, 1, argv)
-            self.assertTrue(r["action"].startswith("error "), argv)
-
-    def test_caller_non_interactive_also_turns_ask_into_error(self) -> None:
-        rc, r = run(["--local", "--remote"], non_interactive=True)
-        self.assertEqual(rc, 1)
-        self.assertFalse(r["interactive"])
+    def test_mode_conflicts_ask_when_interactive_else_error(self) -> None:
+        # Either --non-interactive, the invocation's or the caller's, turns the
+        # question into an error; the question names the clashing flag.
+        for expect, argv, caller in (
+            ("ask-user", ["--local", "--remote"], False),
+            ("ask-user", ["--local", "--post", "12"], False),
+            ("error", ["--local", "--remote", "--non-interactive"], False),
+            ("error", ["--local", "--post", "--non-interactive"], False),
+            ("error", ["--local", "--remote"], True),
+        ):
+            with self.subTest(expect=expect, argv=argv, caller_non_interactive=caller):
+                rc, r = run(argv, non_interactive=caller)
+                self.assertEqual(rc, 0 if expect == "ask-user" else 1)
+                self.assertTrue(r["action"].startswith(expect + " "))
+                self.assertIn(argv[1], r["action"])
+                self.assertEqual(r["interactive"], expect == "ask-user")
+                self.assertIsNone(r["mode"])
 
     def test_post_without_a_pr_leaves_the_lookup_to_step_2(self) -> None:
         # Step 2 finds the PR from the branch, or stops; a missing argument is
@@ -211,24 +205,21 @@ class Config(unittest.TestCase):
         _, r = run([], config="local_reviewers:\n- codex\n- book\nother: 1\n")
         self.assertEqual(names(r), ["codex", "book"])
 
-    def test_retired_gemini_is_ignored(self) -> None:
-        for ni in (False, True):
-            _, r = run(
-                [], config="local_reviewers: [gemini, codex]\n", non_interactive=ni
-            )
-            self.assertEqual(names(r), ["codex"])
-            self.assertEqual(r["ignored"][0]["name"], "gemini")
-            self.assertIn("retired", r["ignored"][0]["reason"])
-
-    def test_retired_devin_is_ignored(self) -> None:
-        for config in (
-            "local_reviewers: [devin, codex]\n",
-            "local_reviewers:\n  - {name: devin, model: swe-2-max}\n  - codex\n",
+    def test_retired_reviewers_are_ignored(self) -> None:
+        devin_entry = (
+            "local_reviewers:\n  - {name: devin, model: swe-2-max}\n  - codex\n"
+        )
+        for retired, config, ni in (
+            ("gemini", "local_reviewers: [gemini, codex]\n", False),
+            ("gemini", "local_reviewers: [gemini, codex]\n", True),
+            ("devin", "local_reviewers: [devin, codex]\n", False),
+            ("devin", devin_entry, False),
         ):
-            _, r = run([], config=config)
-            self.assertEqual(names(r), ["codex"], config)
-            self.assertEqual(r["ignored"][0]["name"], "devin", config)
-            self.assertIn("retired", r["ignored"][0]["reason"], config)
+            with self.subTest(retired=retired, config=config, non_interactive=ni):
+                _, r = run([], config=config, non_interactive=ni)
+                self.assertEqual(names(r), ["codex"])
+                self.assertEqual(r["ignored"][0]["name"], retired)
+                self.assertIn("retired", r["ignored"][0]["reason"])
 
     def test_unknown_reviewer_without_command_is_ignored(self) -> None:
         for ni in (False, True):
@@ -324,19 +315,20 @@ class Config(unittest.TestCase):
             self.assertEqual(rc, 1, config)
             self.assertTrue(r["action"].startswith("error cannot read"), config)
 
-    def test_bare_dash_item_takes_the_indented_keys(self) -> None:
-        _, r = run([], config="local_reviewers:\n  -\n    name: grok\n    model: m\n")
-        self.assertEqual(
-            r["reviewers"], [{"name": "grok", "kind": "builtin", "model": "m"}]
-        )
-
-    def test_bare_dash_item_at_the_keys_own_indent(self) -> None:
-        for config in (
-            "local_reviewers:\n-\n  name: grok\n",
-            "local_reviewers:\n- codex\n-\n  name: grok\n",
+    def test_bare_dash_item_takes_the_keys_indented_under_it(self) -> None:
+        grok = {"name": "grok", "kind": "builtin"}
+        codex = {"name": "codex", "kind": "builtin"}
+        for config, expected in (
+            (
+                "local_reviewers:\n  -\n    name: grok\n    model: m\n",
+                [dict(grok, model="m")],
+            ),
+            ("local_reviewers:\n-\n  name: grok\n", [grok]),
+            ("local_reviewers:\n- codex\n-\n  name: grok\n", [codex, grok]),
         ):
-            _, r = run([], config=config)
-            self.assertEqual(names(r)[-1], "grok", config)
+            with self.subTest(config=config):
+                _, r = run([], config=config)
+                self.assertEqual(r["reviewers"], expected)
 
     def test_quotes_open_only_at_the_start_of_a_value(self) -> None:
         config = "local_reviewers:\n  - codex # it's fast\n  - it's\n  - it-'s # x\n"
