@@ -4,6 +4,7 @@
 
 | Date       | Decision                                                                                                                                                           |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-25 | [End the paired repo-access trial, give codex repo access, and check agy's cost first](2026-12-25-end-repo-access-trial-and-give-codex-access.md)                  |
 | 2026-12-13 | [Only a `(blocking)` finding left unfixed holds the lander](2026-12-13-only-blocking-findings-hold-the-lander.md)                                                  |
 | 2026-12-01 | [A raw key in the local config is the last rung, read by the helper and warned about, not refused](2026-12-01-auth-key-raw-local-key-is-warned-not-refused.md)     |
 | 2026-12-01 | [A key file outside the checkout is named by a `file://` pointer, not read as a rung of its own](2026-12-01-auth-key-key-file-is-a-file-pointer.md)                |
