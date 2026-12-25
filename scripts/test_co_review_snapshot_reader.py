@@ -410,20 +410,30 @@ class ServeTests(Fixture):
         self.assertEqual(c.request("ping")["result"], {})
         self.assertEqual(c.close()[0], 0)
 
-    def run_serve(self, *argv: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [sys.executable, "-I", str(READER), *argv],
-            input=b"",
-            capture_output=True,
-            timeout=30,
-        )
+    def run_serve(self, *argv: str) -> tuple[int, str, bytes]:
+        """Run main() in-process with empty stdin; return (rc, stderr, stdout).
+
+        The refusals below happen before the server starts, so a process per
+        case buys nothing the exit-code tests above do not already cover.
+        """
+        stdin = io.TextIOWrapper(io.BytesIO(b""))
+        stdout = io.TextIOWrapper(io.BytesIO())
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(R.sys, "stdin", stdin),
+            mock.patch.object(R.sys, "stdout", stdout),
+            mock.patch.object(R.sys, "stderr", stderr),
+        ):
+            rc = R.main(list(argv))
+        stdout.flush()
+        return rc, stderr.getvalue(), stdout.buffer.getvalue()
 
     def test_refuses_read_log_inside_export(self) -> None:
-        out = self.run_serve(*self.serve_argv(log=self.export / "read.jsonl"))
-        self.assertEqual(out.returncode, 1)
-        self.assertIn(b"inside the export", out.stderr)
+        rc, err, out = self.run_serve(*self.serve_argv(log=self.export / "read.jsonl"))
+        self.assertEqual(rc, 1)
+        self.assertIn("inside the export", err)
         self.assertFalse((self.export / "read.jsonl").exists())
-        self.assertEqual(out.stdout, b"")
+        self.assertEqual(out, b"")
 
     def test_refuses_symlinked_root(self) -> None:
         link = self.base / "export-link"
@@ -431,17 +441,19 @@ class ServeTests(Fixture):
         # Literal strings: a Path would normalise the trailing parts away.
         for root in (str(link), f"{link}/", f"{link}//", f"{link}/."):
             with self.subTest(root=root):
-                out = self.run_serve(
+                rc, err, out = self.run_serve(
                     "serve", "--root", root, "--read-log", str(self.read_log)
                 )
-                self.assertEqual(out.returncode, 1, out.stderr)
-                self.assertIn(b"is a symlink", out.stderr)
-                self.assertEqual(out.stdout, b"")
+                self.assertEqual(rc, 1, err)
+                self.assertIn("is a symlink", err)
+                self.assertEqual(out, b"")
 
     def test_refuses_empty_root(self) -> None:
-        out = self.run_serve("serve", "--root", "", "--read-log", str(self.read_log))
-        self.assertEqual(out.returncode, 1)
-        self.assertIn(b"export root is empty", out.stderr)
+        rc, err, _ = self.run_serve(
+            "serve", "--root", "", "--read-log", str(self.read_log)
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("export root is empty", err)
 
     def test_read_log_mode(self) -> None:
         c = self.start()
@@ -716,26 +728,22 @@ class CodexHomeTests(Fixture):
             self.build()
 
     def test_toml_escaping(self) -> None:
-        self.assertEqual(R.toml_str('a"b\\c'), '"a\\"b\\\\c"')
-        self.assertEqual(R.toml_str("t\tn\nx\x01\x7f"), '"t\\tn\\nx\\u0001\\u007F"')
         weird = self.base / 'we"ird\\ex port'
         os.rename(self.export, weird)
         self.export = weird
         self.build()
         text = (self.dest / "config.toml").read_text()
-        self.assertIn(R.toml_str(str(weird)), text)
-
-    @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+")
-    def test_toml_escaping_round_trips(self) -> None:
-        weird = self.base / 'we"ird\\ex port'
-        os.rename(self.export, weird)
-        self.export = weird
-        self.build()
-        for value in ('a"b\\c', "t\tn\nx\x01\x7f", "ünï"):
-            self.assertEqual(tomllib.loads("k = " + R.toml_str(value))["k"], value)
-        cfg = tomllib.loads((self.dest / "config.toml").read_text())
-        args = cfg["mcp_servers"]["snapshot"]["args"]
-        self.assertEqual(args[args.index("--root") + 1], str(weird))
+        with self.subTest("round-trips through tomllib"):
+            if tomllib is None:
+                self.skipTest("tomllib needs Python 3.11+")
+            for value in ('a"b\\c', "t\tn\nx\x01\x7f", "ünï"):
+                self.assertEqual(tomllib.loads("k = " + R.toml_str(value))["k"], value)
+            args = tomllib.loads(text)["mcp_servers"]["snapshot"]["args"]
+            self.assertEqual(args[args.index("--root") + 1], str(weird))
+        with self.subTest("exact escapes"):
+            self.assertEqual(R.toml_str('a"b\\c'), '"a\\"b\\\\c"')
+            self.assertEqual(R.toml_str("t\tn\nx\x01\x7f"), '"t\\tn\\nx\\u0001\\u007F"')
+            self.assertIn(R.toml_str(str(weird)), text)
 
     def test_generated_server_serves_the_export(self) -> None:
         receipt = self.build(python=sys.executable)
@@ -852,9 +860,22 @@ class SyncAuthTests(Fixture):
     def test_auth_lock_timeout_refuses(self) -> None:
         (self.dest / "auth.json").write_bytes(b'{"tokens": "v2"}')
         self.hold_lock()
-        with mock.patch.object(R, "LOCK_WAIT_SECONDS", 0.3):
+        # A fake clock that each sleep advances: the real 10 s budget runs out
+        # at once instead of the test waiting on a real one.
+        now = [1000.0]
+        slept = []
+
+        def fake_sleep(seconds: float) -> None:
+            slept.append(seconds)
+            now[0] += seconds
+
+        with (
+            mock.patch.object(R.time, "monotonic", lambda: now[0]),
+            mock.patch.object(R.time, "sleep", fake_sleep),
+        ):
             with self.assertRaises(R.ReaderError) as cm:
                 self.sync()
+        self.assertGreaterEqual(sum(slept), R.LOCK_WAIT_SECONDS)
         self.assertIn("auth.lock still held", str(cm.exception))
         self.assertEqual((self.operator / "auth.json").read_bytes(), self.ORIGINAL)
 
