@@ -5,6 +5,13 @@ status: proposed
 
 # Reconciler panel: measuring grader bias in co-review
 
+**Status: rejected on 2026-12-25, not built.** A
+[small replay](../research/2026-12-25-reconciler-bias-check/README.md) found no
+sign that Opus accepts its own findings when they are wrong, so the owner kept it
+as the reconciler. The replay's record also shows that the self-preference
+measure below can report bias when the other judges are only less consistent. The
+rest of this file is the design as it stood.
+
 co-review's reconciler is whichever model runs the session, almost always
 Claude Opus, and it grades findings that include the main agent's own. This
 design measures whether that choice moves the grades: on every run, judges
