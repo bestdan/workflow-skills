@@ -22,9 +22,10 @@ hand, and before `/co-review-stats`.
 > **Built.** The `SessionEnd` hook came last (#1068): it runs
 > `co-review-ledger-sync.py --push --detach`, which forks the flush into its
 > own session and leaves the receipt in `~/.claude/co-review/last-push.log`.
-> Whether the flush survives the session's exit on macOS and Linux is the
-> manual check under "Tests"; until it passes, a flush can be lost at exit and
-> lands with the next one.
+> On Linux the flush also moves into a systemd scope of its own, because a host
+> that runs each session in a scope kills everything in it at exit (see "When
+> the flush runs"). Whether it survives the exit on macOS is still the manual
+> check under "Tests"; a flush lost at exit lands with the next one.
 
 The ledger's format and the firewall it serves are in
 [`2026-07-14-reviewer-quality-score.md`](2026-07-14-reviewer-quality-score.md);
@@ -90,19 +91,24 @@ machine's ledger, and rebuilding is simpler and safer than any repair:
   push it again. The flush moves its branch only with `git reset --hard` onto
   the fetched upstream, or starts over.
 - **Start over when the clone is broken.** Under the lock, before anything
-  else, the flush deletes the clone and clones afresh when the directory is not
-  a valid repo (a clone killed partway) or a rebase or merge is in progress.
+  else, the flush clones afresh when the directory is not a valid repo, a
+  rebase or merge is in progress, or the last flush failed and marked the clone
+  for rebuilding.
   A dirty working tree is reset (`git reset --hard`, no network). Unpushed
   commits are left for step 7 to reset away.
 - **Start over when the remote was rewritten.** After every fetch (step 8 and
-  `--pull`), if the fetched upstream is not an ancestor of the local branch,
-  the flush deletes the clone. The check needs a fetch, so the no-network path
+  `--pull`), if the last upstream seen is not an ancestor of the fetched one,
+  the flush clones afresh. The check needs a fetch, so the no-network path
   cannot see a rewrite; the next fetch does, and the rewrite changes no keys,
   so a stale watermark meanwhile does no harm.
-- **Clone atomically.** A clone goes to `shared.tmp/` with `-b main` and is
-  renamed to `shared/` only once it succeeds, so a killed clone never looks
-  like a clone, and a remote whose default branch is missing cannot leave a
-  clone with no `HEAD`.
+- **Clone atomically, and keep the old copy until then.** A clone is
+  built in `shared.tmp/` with `git init -b main` and a fetch, and is renamed to
+  `shared/` only once it succeeds, so a killed clone never looks like a clone.
+  `HEAD` always names `main`: a remote that has branches but no `main` fails the
+  clone, and an empty remote is accepted. The old clone
+  is moved to `shared.old/` just before that rename and deleted just after, and
+  the next flush moves it back if a kill lands between the two. So a flush that
+  fails or is killed never costs the stats their last good copy.
 
 Deleting is always safe, because unpushed rows are rebuilt from the local
 ledger. The same property means **rows cannot be deleted from the shared repo
@@ -140,7 +146,7 @@ to `main` throughout.
    That pushed file is the watermark. When `git cat-file -e` says the file is
    absent from `@{u}`, the remote has no file for this host yet and the
    watermark is empty; with no upstream at all, it is empty too (above). Any
-   other failure deletes the clone and ends the flush. Reading the pushed copy rather than the working tree
+   other failure marks the clone for rebuilding and ends the flush. Reading the pushed copy rather than the working tree
    means rows that were appended or committed but never pushed are selected
    again, so a kill at any step loses nothing.
 5. Read the local ledger, opened read-only, holding a **shared `flock` on
@@ -163,8 +169,8 @@ to `main` throughout.
    branch onto the other machine's commit; the local commit is discarded and
    its rows re-appended from the fresh watermark. This works whether the other
    machine wrote a different file or, with a shared hostname, the same one. A
-   second rejection, or any other failure, deletes the clone; the next flush
-   starts over.
+   second rejection, or any other failure, marks the clone for rebuilding; the
+   next flush starts over.
 9. Print one receipt line and exit 0: `ledger sync: pushed <n> runs`, or
    `ledger sync: ❌ <reason>` where `<reason>` is a fixed word or phrase
    (`unreachable`, `clone failed`, `push rejected twice`, `another flush is
@@ -346,6 +352,14 @@ not say, so this is unverified, and the Tests section carries a manual check
 that must pass before the hook ships. If it fails, the fallback is Claude
 Code's documented `async: true` hook (see "Decisions").
 
+**A new session is not enough where the host uses systemd scopes.** Such a host
+ends a session by killing every process in the scope's cgroup, and `setsid` does
+not change a process's cgroup. So the detached flush first asks the systemd user
+manager to move it into a transient scope of its own, which ends with the flush
+and is killed after 10 minutes at most. The hook waits up to 1 second for the
+move, because returning is what lets the host end the session. Where no user
+manager answers (macOS, a container), the flush carries on as before.
+
 The hook always exits 0. Its output goes to the debug log, not to any model's
 context: Claude Code keeps `SessionEnd` output out of the conversation, shows
 stderr to the user only on a non-zero exit, and has no way for this event to
@@ -414,7 +428,7 @@ does not exist clones with no `HEAD` at all), with
 - An empty remote: the first `--push` runs steps 3 to 7 with no upstream and
   creates `main` without recloning in a loop; a remote that has `main` but no
   file for this host gives an empty watermark.
-- `--pull` right after a `--push` that deleted the clone: the stats still run,
+- `--pull` right after a `--push` that failed with no clone: the stats still run,
   on the local ledger alone.
 - `--pull` on a dirty clone and on a clone whose remote was rewritten: both end
   on the fetched upstream, the rewritten one by recloning.

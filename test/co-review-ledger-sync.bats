@@ -165,6 +165,57 @@ print(sorted(recs[1]))
   assert_equal "$(remote_file ha)" "$(reference "$A" ha)"
 }
 
+@test "a flush killed while it reclones leaves the last good copy" {
+  add_run "$A" ha r1
+  sync "$A" ha push
+  before="$(cat "$A/shared/ledgers/ha.jsonl")"
+  # A changed remote makes the clone unusable, and this one hangs the reclone.
+  printf '#!/bin/sh\ntouch "%s/fetching"\nexec sleep 30\n' "$TEST_TMPDIR" >"$TEST_TMPDIR/fake-ssh"
+  chmod +x "$TEST_TMPDIR/fake-ssh"
+  run python3 -c '
+import os, pathlib, signal, subprocess, sys, time
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+for _ in range(150):
+    if pathlib.Path(sys.argv[1]).exists():
+        break
+    time.sleep(0.1)
+os.killpg(p.pid, signal.SIGKILL)
+sys.exit(p.wait() != -signal.SIGKILL)
+' "$TEST_TMPDIR/fetching" env GIT_SSH_COMMAND="$TEST_TMPDIR/fake-ssh" CO_REVIEW_HOST=ha \
+    CO_REVIEW_LEDGER_REMOTE="ssh://hang.invalid/ledgers.git" \
+    python3 "$REPO_ROOT/$SCRIPT_REL" --dir "$A" --push
+  assert_success
+  assert_file_exists "$TEST_TMPDIR/fetching"
+  assert_equal "$(cat "$A/shared/ledgers/ha.jsonl")" "$before"
+}
+
+@test "a flush killed between the two renames gets its copy back with no network" {
+  add_run "$A" ha r1
+  sync "$A" ha push
+  mv "$A/shared" "$A/shared.old"
+  mv "$REMOTE" "$REMOTE.away"
+  sync "$A" ha push
+  assert_output "ledger sync: up to date"
+  assert_file_exists "$A/shared/ledgers/ha.jsonl"
+  assert_file_not_exists "$A/shared.old"
+}
+
+@test "a failed push or pull keeps the last good copy, and the next flush reclones" {
+  add_run "$A" ha r1
+  sync "$A" ha push
+  touch "$A/shared/.git/old-clone"
+  add_run "$A" ha r2
+  mv "$REMOTE" "$REMOTE.away"
+  sync "$A" ha pull
+  assert_output "$(printf 'ledger sync: ❌ unreachable\nledger sync: ❌ unreachable')"
+  assert_file_exists "$A/shared/ledgers/ha.jsonl"
+  mv "$REMOTE.away" "$REMOTE"
+  sync "$A" ha push
+  assert_output "ledger sync: pushed 1 runs"
+  assert_file_not_exists "$A/shared/.git/old-clone"
+  assert_file_not_exists "$A/shared.old"
+}
+
 @test "a clone mid-rebase is discarded and recloned" {
   add_run "$A" ha r1
   sync "$A" ha push
@@ -490,6 +541,22 @@ wait_for() {
   run cat "$A/last-push.log"
   assert_regex "${lines[0]}" '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$'
   assert_equal "${lines[1]}" "ledger sync: pushed 1 runs"
+}
+
+@test "--detach outlives a host that kills the session's systemd scope" {
+  systemd-run --user --scope --quiet --collect true 2>/dev/null || skip "needs a systemd user manager"
+  # A remote slow enough that the flush is still running when the scope stops.
+  printf '#!/bin/sh\nsleep 1\nfor c; do :; done\neval "$c"\n' >"$TEST_TMPDIR/slow-ssh"
+  chmod +x "$TEST_TMPDIR/slow-ssh"
+  add_run "$A" ha r1
+  unit="ledger-sync-test-$$-$RANDOM.scope"
+  run env CO_REVIEW_HOST=ha GIT_SSH_COMMAND="$TEST_TMPDIR/slow-ssh" GIT_SSH_VARIANT=simple \
+    CO_REVIEW_LEDGER_REMOTE="ssh://slow.invalid$REMOTE" \
+    systemd-run --user --scope --quiet --collect --unit="$unit" \
+    sh -c 'python3 "$1" --dir "$2" --push --detach; systemctl --user kill -s KILL "$3"; sleep 30' \
+    sh "$REPO_ROOT/$SCRIPT_REL" "$A" "$unit"
+  assert_failure 137
+  wait_for "$A/last-push.log" "ledger sync: pushed 1 runs"
 }
 
 @test "--detach with sync off prints nothing, starts nothing, and writes no log" {

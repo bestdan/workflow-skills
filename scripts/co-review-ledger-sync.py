@@ -51,6 +51,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from select import select as wait_readable
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 DEFAULT_DIR = Path.home() / ".claude" / "co-review"
@@ -58,6 +59,11 @@ BRANCH = "main"
 UPSTREAM = f"refs/remotes/origin/{BRANCH}"
 NETWORK_TIMEOUT_S = 120
 LAST_PUSH_LOG = "last-push.log"
+REBUILD = "co-review-rebuild"
+# How long the SessionEnd hook, whose budget is 1.5 s, waits for the flush to
+# leave the session's cgroup, and the longest a flush may then live.
+LEAVE_WAIT_S = 1.0
+SCOPE_MAX_S = 600
 Key = Tuple[str, str]
 
 # The allowlist. A field reaches the shared repo only by being named here, so a
@@ -205,7 +211,7 @@ def usable(clone: Path, remote: str) -> bool:
     if top.returncode != 0 or Path(top.stdout.strip()).resolve() != clone.resolve():
         return False
     gitdir = clone / ".git"
-    for marker in ("rebase-merge", "rebase-apply", "MERGE_HEAD"):
+    for marker in ("rebase-merge", "rebase-apply", "MERGE_HEAD", REBUILD):
         if (gitdir / marker).exists():
             return False
     # A clone of some other remote is treated as unusable and recloned rather
@@ -230,14 +236,29 @@ def discard(path: Path) -> None:
         shutil.rmtree(path)
 
 
+def mark_for_rebuild(clone: Path) -> None:
+    """Have the next flush reclone, leaving this copy readable until it has."""
+    try:
+        (clone / ".git" / REBUILD).touch()
+    except OSError:
+        pass  # No .git directory, so usable() already refuses it.
+
+
+def retired(clone: Path) -> Path:
+    """Where the old clone sits while its replacement is renamed into place."""
+    return clone.with_name(clone.name + ".old")
+
+
 def fresh_clone(clone: Path, tmp: Path, remote: str) -> None:
-    """Clone into tmp and rename it into place only once it succeeded.
+    """Clone into tmp and swap it into place only once it succeeded.
+
+    The old clone stays until then, so a flush killed or failing partway leaves
+    the last good copy. ensure_clone() undoes a kill between the two renames.
 
     init + fetch rather than `git clone -b main`: git before 2.45 refuses
     `clone -b main` of an empty remote, and an empty remote is a supported
     first state. The result is the same pinned-to-main clone either way.
     """
-    discard(clone)
     discard(tmp)
     tmp.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
@@ -260,13 +281,20 @@ def fresh_clone(clone: Path, tmp: Path, remote: str) -> None:
             raise SyncError("clone failed")
         must(tmp, "config", f"branch.{BRANCH}.remote", "origin")
         must(tmp, "config", f"branch.{BRANCH}.merge", f"refs/heads/{BRANCH}")
-        tmp.rename(clone)
     except SyncError:
         discard(tmp)
         raise
+    old = retired(clone)
+    discard(old)
+    if clone.exists():
+        clone.rename(old)
+    tmp.rename(clone)
+    discard(old)
 
 
 def ensure_clone(clone: Path, tmp: Path, remote: str) -> None:
+    if retired(clone).exists() and not clone.exists():
+        retired(clone).rename(clone)
     if not usable(clone, remote):
         fresh_clone(clone, tmp, remote)
         return
@@ -640,7 +668,7 @@ def push(
             if outcome == "rejected":
                 raise SyncError("push rejected twice")
     except SyncError:
-        discard(clone)
+        mark_for_rebuild(clone)
         raise
     return (
         "up to date" if outcome == "up to date" else f"pushed {receipt_counts(counts)}"
@@ -656,7 +684,7 @@ def pull(base: Path, remote: str) -> str:
             must(clone, "reset", "-q", "--hard", "@{u}")
         must(clone, "clean", "-q", "-fdx")
     except SyncError:
-        discard(clone)
+        mark_for_rebuild(clone)
         raise
     hosts = sorted((clone / "ledgers").glob("*.jsonl"))
     trial = sorted((clone / "trial").glob("*.jsonl"))
@@ -727,23 +755,70 @@ def check(base: Path, remote: Optional[str]) -> int:
     return 0
 
 
+def own_cgroup() -> str:
+    try:
+        return Path("/proc/self/cgroup").read_text()
+    except OSError:
+        return ""
+
+
+def leave_session_cgroup() -> None:
+    """Move this process into a systemd scope of its own, where there is one.
+
+    A host that runs each session in a systemd scope ends it by killing every
+    process in the scope's cgroup, and setsid does not change a process's cgroup.
+    Where no user manager answers (macOS, a container) this does nothing.
+    """
+    before = own_cgroup()
+    if not before:
+        return
+    pid = str(os.getpid())
+    cmd = [
+        "busctl", "--user", "call", "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+        "StartTransientUnit", "ssa(sv)a(sa(sv))",
+        f"co-review-ledger-sync-{pid}.scope", "fail", "3",
+        "PIDs", "au", "1", pid,
+        "RuntimeMaxUSec", "t", str(SCOPE_MAX_S * 1_000_000),
+        "CollectMode", "s", "inactive-or-failed", "0",
+    ]  # fmt: skip
+    deadline = time.monotonic() + LEAVE_WAIT_S
+    try:
+        proc = subprocess.run(
+            cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=LEAVE_WAIT_S
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    # The call only queues the move.
+    while proc.returncode == 0 and own_cgroup() == before:
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(0.005)
+
+
 def detach(base: Path) -> bool:
     """Fork the flush into its own session. True in the flush, False in the caller.
 
     The SessionEnd hook gets 1.5 s and a flush can take longer, so the hook
     returns at once and the flush finishes after the session has gone. A new
-    session keeps a kill of the hook's process group from reaching it, and the
-    flush keeps none of the hook's descriptors open, which Claude Code would
-    otherwise wait on. The receipt lands in LAST_PUSH_LOG, overwritten each time.
+    session keeps a kill of the hook's process group from reaching it, a scope of
+    its own keeps a kill of the session's cgroup from reaching it, and the flush
+    keeps none of the hook's descriptors open, which Claude Code would otherwise
+    wait on. The receipt lands in LAST_PUSH_LOG, overwritten each time.
     """
     sys.stdout.flush()
     try:
+        left_r, left_w = os.pipe()
         pid = os.fork()
         if pid:
             # The first child only calls setsid and forks again, so this wait is
             # brief; returning before it would leave a window in which the flush
             # is still in the hook's process group.
             os.waitpid(pid, 0)
+            # Returning lets the host end the session, so first wait for the
+            # flush to close its end of the pipe, out of the session's cgroup.
+            os.close(left_w)
+            wait_readable([left_r], [], [], LEAVE_WAIT_S)
             return False
     except OSError:
         return False
@@ -762,6 +837,8 @@ def detach(base: Path) -> bool:
         os.dup2(null, 0)
         os.dup2(out, 1)
         os.dup2(out, 2)
+        leave_session_cgroup()
+        os.close(left_w)
         print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), flush=True)
         return True
     except Exception:
