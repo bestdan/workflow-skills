@@ -1,0 +1,17 @@
+{"setting": "repo", "reviews": ["R02", "R04", "R06", "R09"], "others": 1, "gemini-weekly": 0.0290099, "gemini-5h": 0.100073}
+{"setting": "diff", "reviews": ["R02", "R04", "R06", "R09"], "others": 0, "gemini-weekly": 0.0020124, "gemini-5h": 0.0240166}
+{"setting": "reader", "reviews": ["R02", "R04", "R06", "R09"], "others": 2, "gemini-weekly": 0.0318567, "gemini-5h": 0.0874269}
+{"setting": "repo-medium", "reviews": ["R02", "R04", "R06", "R09"], "others": 0, "gemini-weekly": 0.0, "gemini-5h": 0.0401334}
+{"setting": "repo-focus", "reviews": ["R02", "R04", "R06", "R09"], "others": 0, "gemini-weekly": 0.00721, "gemini-5h": 0.0400667}
+{"setting": "diff", "reviews": ["R01", "R03", "R05", "R07", "R08"], "others": 1, "gemini-weekly": 0.0169075, "gemini-5h": 0.0540854}
+{"setting": "repo-medium-focus", "reviews": ["R02", "R04", "R06", "R09"], "others": 0, "gemini-weekly": 0.0033486, "gemini-5h": 0.0099097}
+{"setting": "reader-medium-focus", "reviews": ["R02", "R04", "R06", "R09"], "others": 0, "gemini-weekly": 0.0006542, "gemini-5h": 0.0261016}
+{"setting": "diff-medium", "reviews": ["R02", "R04", "R06", "R09"], "others": 1, "gemini-weekly": 0.0080055, "gemini-5h": 0.0371867}
+{"setting": "repo-medium-focus", "reviews": ["R01", "R03", "R05", "R07", "R08", "R10"], "others": 1, "gemini-weekly": 0.0168872, "gemini-5h": 0.0603687}
+{"setting": "repo", "reviews": ["R01", "R03", "R05", "R07", "R08", "R10"], "others": 0, "gemini-weekly": 0.0400493, "gemini-5h": 0.1294436}
+{"setting": "repo-medium", "reviews": ["R01", "R03", "R05", "R07", "R08", "R10"], "others": 0, "gemini-weekly": 0.0079108, "gemini-5h": 0.0516434}
+{"setting": "repo-focus", "reviews": ["R01", "R03", "R05", "R07", "R08", "R10"], "others": 1, "gemini-weekly": 0.0165464, "gemini-5h": 0.0896302}
+{"setting": "reader", "reviews": ["R01", "R03", "R05", "R07", "R08", "R10"], "others": 2, "gemini-weekly": 0.0477824, "gemini-5h": 0.1811297}
+{"setting": "reader-medium-focus", "reviews": ["R01", "R03", "R05", "R07", "R08", "R10"], "others": 1, "gemini-weekly": 0.0089147, "gemini-5h": 0.0556588}
+{"setting": "diff-medium", "reviews": ["R01", "R03", "R05", "R07", "R08", "R10"], "others": 2, "gemini-weekly": 0.0199407, "gemini-5h": 0.0788177}
+{"setting": "diff", "reviews": ["R10"], "others": 1, "gemini-weekly": 0.0032738, "gemini-5h": 0.0330953}

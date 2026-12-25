@@ -314,7 +314,7 @@ def batch(setting, *keys):
     left = before["gemini-5h"][0]
     if left < FLOOR:
         raise SystemExit(f"only {left:.0%} of the 5-hour quota left; not starting")
-    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
         rows = list(pool.map(lambda k: run(setting, k), keys))
     time.sleep(SETTLE)  # charges can arrive late
     after = settled()
@@ -338,7 +338,7 @@ def reparse():
         with open(d + "/stream", errors="replace") as f:
             events = [json.loads(x) for x in f if x.startswith("{")]
         access = SETTINGS[row["setting"]][0]
-        row.pop("tool_bytes", None)
+        row.pop("response_bytes", None)
         row.update(parse(events, d + "/input", export if access != "diff" else None))
     with open(os.path.join(WORK, "rows.jsonl"), "w") as f:
         f.writelines(json.dumps(r) + "\n" for r in rows)
@@ -362,6 +362,7 @@ def parse(events, inp, export):
     done = [s for s in steps if s.get("state") == "DONE"]
     result = [e["result"] for e in events if e["event"] == "result"]
     usage = result[-1]["usage"] if result else {}
+    said = (result[-1].get("response") or "") if result else ""
     tools, files, outside = collections.Counter(), set(), set()
     reads = repo_bytes = 0
     for s in done:
@@ -396,7 +397,7 @@ def parse(events, inp, export):
         outside=len(outside),
         repo_reads=reads,
         repo_bytes=repo_bytes,
-        response_bytes=len(result[-1].get("response") or "") if result else 0,
+        verdict=(re.findall(r"REVIEW_COMPLETE:\s*(\w+)", said) or [None])[-1],
     )
 
 
