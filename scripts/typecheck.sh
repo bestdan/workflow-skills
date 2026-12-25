@@ -85,6 +85,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # coreview-reviewer-gate.py the same way by skills/co-review/SKILL.md step 5,
 # with coreview_classify.py, its output classifier, which grade.py also loads,
 # and grok-telemetry-gate.py, which that script runs for the grok gate,
+# coreview-codex-access.py, which runs codex in a repo opted in to repo access,
+# from the command line coreview-dispatch.py prints,
 # co-review-record.py is the reviewer-ledger write /co-review invokes the
 # same way, co-review-record-inputs.py, which builds that write's inputs and
 # loads it, the same way, coreview-input-lock.py the same way by
@@ -181,6 +183,7 @@ CONSUMER_FILES=(
   scripts/tier-forecast.py
   scripts/coreview-input-lock.py
   scripts/coreview-dispatch.py
+  scripts/coreview-codex-access.py
   scripts/co-review-stats.py
   scripts/co-review-ledger-sync.py
   scripts/worktree-teardown-reminder.py

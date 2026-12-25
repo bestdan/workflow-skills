@@ -1134,6 +1134,17 @@ class RefusalTests(InputsCase):
         mapping = json.loads((self.dir / f"{RUN}.inputs" / "mapping.json").read_text())
         self.assertEqual(mapping, {"Reviewer A": {"name": "claude", "kind": "agent"}})
 
+    def test_a_codex_context_that_disagrees_with_its_dispatch_is_refused(self):
+        self.init()
+        saved = self.dir / f"{RUN}.inputs" / "codex-access.json"
+        saved.write_text(json.dumps({"context": "repo"}))
+        codex = ("label", "--label", "Reviewer A", "--reviewer", "codex")
+        self.assert_refused("contradicts codex's dispatch", *codex, "--context", "diff")
+        # Another reviewer never had it.
+        self.ok("label", "--label", "Reviewer B", "--reviewer", "agy")
+        mapping = json.loads((self.dir / f"{RUN}.inputs" / "mapping.json").read_text())
+        self.assertEqual(mapping, {"Reviewer B": {"name": "agy", "kind": "agent"}})
+
     def test_conflicting_contexts_for_one_agent_fail_in_the_recorder_check(self):
         self.decide()
         self.ok(

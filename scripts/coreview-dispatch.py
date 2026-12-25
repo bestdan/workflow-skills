@@ -48,6 +48,8 @@ sides of the sandbox boundary.
 
 Prints one JSON object: {run, head, input, inputs, raw, reviewer_diff, kept,
 omitted, conventions}. `inputs` maps each requested reviewer to its own input.
+The same report, with `checkout`, `local`, `base` and `repo` added, is saved as
+<dir>/co-review-input.<run>.json for `command codex`.
 `omitted` is coreview-reviewer-diff.py's list, the evidence record's
 `generated_omitted`. `conventions.status` is `attached`, `absent` (none
 installed) or `misconfigured` (AGENT_GUIDANCE_DIR names no plugin root);
@@ -62,7 +64,7 @@ the input path unless it exits 0.
 
   command REVIEWER --input PATH --run ID [--route ROUTE] [--model M]
           [--neutral DIR] [--fixed-input PATH] [--lock-wait S]
-          [--settings FILE]... [--dir DIR] [--json]
+          [--settings FILE]... [--dir DIR] [--json] [--diff-only]
 
 Built-in reviewers only (codex, agy, copilot, crush, grok). A custom agent
 keeps the approval gate in SKILL.md and `book` is a subagent, so both are
@@ -72,6 +74,10 @@ stamp with the chain's exit status. The stamps are at
 <dir>/<reviewer>.<run>.time and the output at <dir>/<reviewer>.<run>.out.
 Codex stderr goes to a sibling .err file. Each reviewer's tail is byte-for-byte the
 exact-match allow-rule its playbook documents (a test holds them together).
+In a repo the owner opted in, codex's line runs coreview-codex-access.py
+instead, which lets codex read a confined copy of the commit and falls back to
+the ordinary command itself; that script's header has the rules. --diff-only
+prints codex's ordinary line regardless.
 agy and grok copy the input to their fixed path under coreview-input-lock.py,
 whose exit 3 skips the reviewer. The lock is given that path (--input) and,
 once held, makes it a regular file outside any checkout before the line's `>`
@@ -115,9 +121,9 @@ reviewer);
 codex effort is set in a form this cannot read, the config names a `profile`,
 or the catalog gives no default). The reason goes to stderr; stdout is empty unless exit 0.
 
-codex_argv() and agy_argv() hold each command's tokens; the repo-access
-trial's arm builders (co-review-trial/arms.py) run the same tokens with their
-trial-only flags added.
+codex_argv() and agy_argv() hold each command's tokens; coreview-codex-access.py
+and the repo-access trial's arm builders (co-review-trial/arms.py) run the same
+tokens with their own flags added.
 
 Every value spliced into the command sits inside double quotes, so a value
 holding `"`, a backtick, a backslash, a newline or a `$` (other than a leading
@@ -146,6 +152,7 @@ RUBRIC = SKILL_DIR / "review_prompt.md"
 REVIEWERS_DIR = SKILL_DIR / "reviewers"
 CRUSH_CONFIG = REVIEWERS_DIR / "assets" / "crush-readonly.json"
 LOCK = SCRIPTS / "coreview-input-lock.py"
+CODEX_ACCESS = SCRIPTS / "coreview-codex-access.py"
 
 # The stdin reviewers' pointer. arms.py (the repo-access trial) imports it, so
 # the trial's control arm and ordinary dispatch send the same words.
@@ -200,6 +207,17 @@ HEX_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 UNSAFE = re.compile(r'["`\\\n\r$]')
+
+# The --local diff, from the checkout's top level; the merge base follows.
+LOCAL_DIFF = (
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-relative",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
 
 EXIT_USAGE = 2
 EXIT_EMPTY = 3
@@ -327,17 +345,7 @@ def fetch_raw(args: argparse.Namespace) -> Tuple[bytes, List[str], Optional[str]
         top = git("rev-parse", "--show-toplevel").rstrip("\n")
         base = git("merge-base", args.base, "HEAD").strip()
         p = run_cmd(
-            [
-                "git",
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-relative",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                base,
-            ],
+            ["git", *LOCAL_DIFF, base],
             cwd=top,
         )
         if p.returncode != 0:
@@ -533,7 +541,9 @@ def cmd_input(args: argparse.Namespace) -> int:
     base_in = os.path.join(out_dir, f"co-review-input.{args.run}")
     written: List[str] = []
     try:
-        for stale in [base_in] + [f"{base_in}.{r}" for r in requests]:
+        for stale in [base_in, f"{base_in}.json"] + [
+            f"{base_in}.{r}" for r in requests
+        ]:
             if os.path.lexists(stale):
                 os.remove(stale)
         return build_input(args, out_dir, base_in, requests, written)
@@ -564,7 +574,7 @@ def build_input(
         rdiff = args.reviewer_diff
         if os.path.getsize(rdiff) == 0:
             return EXIT_EMPTY
-        return write_inputs(args, base_in, requests, rdiff, None, {}, written)
+        return write_inputs(args, base_in, requests, rdiff, None, {}, None, written)
 
     raw_path = os.path.join(out_dir, f"co-review-diff.{args.run}.raw")
     rdiff = os.path.join(out_dir, f"co-review-diff.{args.run}.reviewer")
@@ -597,9 +607,19 @@ def build_input(
     report = json.loads(p.stdout.decode())
     if not isinstance(report, dict):
         raise ValueError("coreview-reviewer-diff.py printed no report object")
+    # A --raw diff was not taken from this working tree just now, so under
+    # --local nothing ties the two together.
+    checkout = None if args.local and args.raw else checkout_top(root)
     return write_inputs(
-        args, base_in, requests, rdiff, args.raw or raw_path, report, written
+        args, base_in, requests, rdiff, args.raw or raw_path, report, checkout, written
     )
+
+
+def checkout_top(root: Optional[str]) -> Optional[str]:
+    """The top level of the checkout under review: `root`'s, else the
+    caller's. None outside one."""
+    p = run_cmd(["git", "rev-parse", "--show-toplevel"], cwd=root or None)
+    return os.fsdecode(p.stdout).rstrip("\n") if p.returncode == 0 else None
 
 
 def write_inputs(
@@ -609,6 +629,7 @@ def write_inputs(
     rdiff: str,
     raw: Optional[str],
     report: Dict[str, Any],
+    checkout: Optional[str],
     written: List[str],
 ) -> int:
     conv, conv_bytes = conventions()
@@ -622,36 +643,48 @@ def write_inputs(
         write_whole(inputs[name], assemble(rubric, [*conv_bytes, text], diff))
         written.append(inputs[name])
 
-    print(
-        json.dumps(
-            {
-                "run": args.run,
-                "head": args.head,
-                "input": base_in,
-                "inputs": inputs,
-                "raw": raw,
-                "reviewer_diff": rdiff,
-                "kept": report.get("kept"),
-                "omitted": report.get("omitted", []),
-                "conventions": conv,
-            },
-            indent=2,
-        )
+    printed = {
+        "run": args.run,
+        "head": args.head,
+        "input": base_in,
+        "inputs": inputs,
+        "raw": raw,
+        "reviewer_diff": rdiff,
+        "kept": report.get("kept"),
+        "omitted": report.get("omitted", []),
+        "conventions": conv,
+    }
+    saved = dict(
+        printed,
+        raw=os.path.abspath(raw) if raw else None,
+        checkout=checkout,
+        local=args.local,
+        base=args.base,
+        repo=args.repo,
     )
+    write_whole(f"{base_in}.json", json.dumps(saved, indent=2).encode("utf-8"))
+    written.append(f"{base_in}.json")
+    print(json.dumps(printed, indent=2))
     return 0
 
 
 # --- the operator's paths ----------------------------------------------------------
 
 
-def _drift() -> Any:
-    spec = importlib.util.spec_from_file_location(
-        "coreview_rule_drift", SCRIPTS / "coreview-rule-drift.py"
-    )
+def _load(path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(path.stem.replace("-", "_"), path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _drift() -> Any:
+    return _load(SCRIPTS / "coreview-rule-drift.py")
+
+
+def codex_access() -> Any:
+    return _load(CODEX_ACCESS)
 
 
 def user_rules(paths: Optional[List[str]]) -> List[str]:
@@ -896,15 +929,16 @@ Extra = Sequence[Tuple[str, bool]]
 
 
 def codex_argv(
-    model: str, pointer: str, exe: str = "codex", trial: Extra = (), output: Extra = ()
+    model: str, pointer: str, exe: str = "codex", flags: Extra = (), output: Extra = ()
 ) -> Argv:
     """codex's command as (token, quoted) pairs. Ordinary dispatch renders it
-    as a shell line; the repo-access trial (arms.py) runs the tokens, adding
-    its own `trial` flags and `output` capture around the shared ones."""
+    as a shell line; coreview-codex-access.py and the repo-access trial
+    (arms.py) run the tokens, adding their own `flags` and `output` capture
+    around the shared ones."""
     return [
         (exe, False),
         ("exec", False),
-        *trial,
+        *flags,
         ("--skip-git-repo-check", False),
         ("--sandbox", False),
         ("read-only", False),
@@ -948,6 +982,15 @@ def chain(
 
     if reviewer == "codex":
         n = resolve_neutral("codex", args, matches)
+        run_dir = os.path.abspath(expand(args.dir or default_dir()))
+        real_input = os.path.abspath(expand(args.input))
+        if codex_access().plan(args.run, real_input, run_dir, args.diff_only):
+            where = f" --dir {q(spell(run_dir, '--dir'))}" if args.dir else ""
+            return (
+                f"python3 {q(str(CODEX_ACCESS))} run --run {args.run} --input {q(inp)} "
+                f"--neutral {q(n)} --model {q(model or '')}{where} > {q(out)}",
+                model,
+            )
         return (
             f"mkdir -p {q(n)} && cd {q(n)} && cat {q(inp)} | "
             f"{render(codex_argv(model or '', POINTER))} > {q(out)}",
@@ -1208,6 +1251,9 @@ def cmd_command(args: argparse.Namespace) -> int:
         "stamps": stamps,
     }
     if args.route != "cli":
+        if reviewer == "codex":
+            # A host launches its own codex, which cannot be confined.
+            codex_access().plan(args.run, obj["input"], out_dir, diff_only=True)
         if reviewer == "grok":
             warn(
                 "host-managed grok is skipped: its telemetry and upload checks cover only the CLI"
@@ -1280,6 +1326,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     pc.add_argument("--settings", action="append")
     pc.add_argument("--dir")
     pc.add_argument("--json", action="store_true")
+    pc.add_argument("--diff-only", action="store_true")
 
     pr = sub.add_parser("resolve", help="print a reviewer's model and effort")
     pr.add_argument("reviewer")

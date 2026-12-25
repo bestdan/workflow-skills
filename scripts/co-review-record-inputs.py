@@ -58,7 +58,8 @@ Blinding. The reconciler sees only neutral labels. The label -> identity
 mapping is saved apart from the reconciler's array, and `findings` refuses an
 array whose sources are anything but "Reviewer <letters>" labels, since a
 reviewer's name there means the grade was not blind. `label` refuses to point
-one label at two identities.
+one label at two identities. codex's `context` comes from what
+coreview-codex-access.py saved for the run, when it saved anything.
 
 Saved state lives in <dir>/<run_id>.inputs/ and is written under a per-run
 lock, by atomic replace. Re-running a subcommand with the same values is a
@@ -650,6 +651,13 @@ def cmd_label(args: argparse.Namespace) -> str:
         identity["context"] = None if args.context == "null" else args.context
     with locked(args.dir, args.run_id) as sdir:
         load_meta(sdir, args.run_id)
+        given = dispatched_context(sdir) if identity.get("name") == "codex" else None
+        if given is not None:
+            if identity.setdefault("context", given) != given:
+                raise InputError(
+                    f"--context {args.context} contradicts codex's dispatch, "
+                    f"which gave it {given!r}; omit --context for codex"
+                )
         mapping = read_json(sdir / "mapping.json", {})
         saved = mapping.get(args.label)
         if saved is not None and saved != identity:
@@ -662,6 +670,18 @@ def cmd_label(args: argparse.Namespace) -> str:
             write_json(sdir / "mapping.json", mapping)
             return f"INPUTS: {args.label} saved"
         return f"INPUTS: {args.label} unchanged"
+
+
+def dispatched_context(sdir: Path) -> str | None:
+    """What codex was given to read, as coreview-codex-access.py saved it for
+    the run; None when nothing was saved."""
+    saved = read_json(sdir / "codex-access.json")
+    if saved is None:
+        return None
+    context = saved.get("context") if isinstance(saved, dict) else None
+    if context not in ("diff", "repo"):
+        raise InputError(f"{sdir / 'codex-access.json'} names no context")
+    return context
 
 
 def describe(identity: dict) -> str:
