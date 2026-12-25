@@ -862,11 +862,10 @@ class SyncAuthTests(Fixture):
         self.hold_lock()
         # A fake clock that each sleep advances: the real 10 s budget runs out
         # at once instead of the test waiting on a real one.
-        now = [1000.0]
-        slept = []
+        start = 1000.0
+        now = [start]
 
         def fake_sleep(seconds: float) -> None:
-            slept.append(seconds)
             now[0] += seconds
 
         with (
@@ -875,7 +874,9 @@ class SyncAuthTests(Fixture):
         ):
             with self.assertRaises(R.ReaderError) as cm:
                 self.sync()
-        self.assertGreaterEqual(sum(slept), R.LOCK_WAIT_SECONDS)
+        # The loop's own exit test, on the fake clock: a float sum of the sleeps
+        # reaches 10.0 only under Python 3.12's compensated sum().
+        self.assertGreaterEqual(now[0] - start, R.LOCK_WAIT_SECONDS)
         self.assertIn("auth.lock still held", str(cm.exception))
         self.assertEqual((self.operator / "auth.json").read_bytes(), self.ORIGINAL)
 
