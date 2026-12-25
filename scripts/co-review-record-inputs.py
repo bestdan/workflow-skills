@@ -498,6 +498,9 @@ def cmd_reviewer(args: argparse.Namespace) -> str:
                 changed = candidate.pop("failure_class", None) is not None or changed
             if args.disposition == "ran" and args.reason is None:
                 changed = candidate.pop("reason", None) is not None or changed
+            # With a route the ledger refuses a model on a row that did not run.
+            if args.disposition != "ran" and args.model is None and "route" in candidate:
+                changed = candidate.pop("model", None) is not None or changed
         check_reviewer(candidate, name)
         if fresh:
             meta["reviewers"].append(candidate)

@@ -46,7 +46,10 @@ in place of the host; otherwise the host launches it, on the diff. `run` does
 not ask check_cli() again.
 
 Once `run` has started codex, `command codex` is refused for that run on every
-route, so codex is not launched twice and the record stays that review's.
+route, so codex is not launched twice and the record stays that review's. A
+host's launch cannot be seen from here, so once `command` has answered `host`
+that stands for the run: asked again it answers the same, and any other route
+is refused.
 
 ## What `run` does
 
@@ -422,13 +425,12 @@ def asked_diff_only(run: str, why: str) -> DiffOnly:
     return DiffOnly(why, opted_in)
 
 
-def has_started(run: str) -> bool:
-    """Whether `run` has already started codex for this run."""
+def dispatched(run: str) -> Dict[str, Any]:
+    """What `command codex` or `run` last recorded for this run, or nothing."""
     try:
-        saved = read_object(os.path.join(state_dir(run), SIDECAR)) or {}
+        return read_object(os.path.join(state_dir(run), SIDECAR)) or {}
     except (OSError, ValueError):
-        return False
-    return saved.get("started") is True
+        return {}
 
 
 def record(run: str, context: str, opted_in: bool, reason: str, **extra: Any) -> None:
