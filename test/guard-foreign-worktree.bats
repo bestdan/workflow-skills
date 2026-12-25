@@ -420,6 +420,8 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$wt" "mv --target-directory=/tmp/claude $repo/.env"
   bash_case deny "$wt" "mv --target=/tmp/claude $repo/.env"
   bash_case deny "$wt" "rsync -a --delete /tmp/claude/x/ $repo/local/"
+  bash_case deny "$wt" "tar -cf /tmp/claude/x.tar --remove-files $repo/.env"
+  bash_case allow "$wt" "tar -cf $repo/local/x.tar /tmp/claude/x"
   bash_case allow "$wt" "mv -f /tmp/claude/x $repo/.env"
   bash_case allow "$wt" "rsync -a --delay-updates /tmp/claude/x/ $repo/local/"
   bash_case allow "$wt" "rsync -a /tmp/claude/x/ $repo/local/"
@@ -432,17 +434,22 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   bash_case deny "$wt" "echo x > $repo/vendor/x/.git/config"
   bash_case deny "$wt" "echo x > $repo/vendor/.CLAUDE/settings.json"
   bash_case allow "$wt" "echo x > $repo/vendor/x/config"
+  # A recursive mode or owner change would reach the nested ones.
+  mkdir "$repo/vendor"
+  bash_case deny "$wt" "chmod -R 700 $repo/vendor"
+  bash_case deny "$wt" "chown --recursive me $repo/vendor"
+  bash_case allow "$wt" "chmod 700 $repo/vendor"
 }
 
 @test "a write to an ignored directory holding a worktree or a tracked file is denied" {
   own_fixture
   printf 'trees/\nlocal/\nlink\n' >"$repo/.git/info/exclude"
   git -C "$repo" worktree add -q -b nested "$repo/trees/nested"
-  bash_case deny "$wt" "chmod -R 700 $repo/trees"
+  bash_case deny "$wt" "chmod 700 $repo/trees"
   mkdir "$repo/local"
   echo x >"$repo/local/tracked.txt"
   git -C "$repo" add -f local/tracked.txt
-  bash_case deny "$wt" "chmod -R 700 $repo/local"
+  bash_case deny "$wt" "chmod 700 $repo/local"
   ln -s file.txt "$repo/link"
   bash_case deny "$wt" "echo x > $repo/link"
 }
@@ -487,6 +494,10 @@ bash_case() { expect "$1" Bash "$2" command "$3"; }
   text=$(reason "$HOOK" "$wt" "git -C $repo pull --ff-only")
   [[ "$text" == *"\`$cmd\`"* ]]
   bash_case allow "$wt" "$cmd"
+  # No origin/HEAD, main or master: no fast-forward passes, so none is offered.
+  git -C "$repo" branch -q -m main trunk
+  text=$(reason "$HOOK" "$wt" "git -C $repo pull --ff-only")
+  [[ "$text" != *"--no-overwrite-ignore"* ]]
 }
 
 @test "any other merge into the main checkout, or into a dirty or moved one, is denied" {

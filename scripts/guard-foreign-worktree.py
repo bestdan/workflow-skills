@@ -591,8 +591,18 @@ def _deleted(head: str | None, args: list[str], targets: list[str]) -> set[str]:
     `mv tmp <main>/.co-review.yml` is a write there. Where an option may name
     the destination in a spelling not read here (`-t<dir>`, `-vt <dir>`,
     `--target=<dir>`), every operand counts as removed.
+
+    A recursive `chmod` or `chown` is graded the same. It removes nothing, but
+    it reaches files the target's own path does not show, such as a nested
+    `.claude/`.
     """
     if head in _DELETERS:
+        return set(targets)
+    if head == "tar" and any(a.startswith("--rem") for a in args):  # --remove-files
+        return set(targets)
+    if head in {"chmod", "chown"} and any(
+        a.startswith("--rec") or re.match(r"-[^-]*R", a) for a in args
+    ):
         return set(targets)
     if head == "rsync" and any(
         a == "--del" or a.startswith(("--delete", "--remove-source-files"))
@@ -895,8 +905,9 @@ FAST_FORWARD = "fast-forward"
 # `_main_local` must never judge that directory as an ignored path.
 GIT = "git"
 
-# A path the command removes. git cannot restore an ignored file, so
-# `_main_local` lets a session write one but not remove it.
+# A path the command removes, or changes recursively (`_deleted`). git cannot
+# restore an ignored file, so `_main_local` lets a session write one but not
+# remove it.
 DELETE = "delete"
 
 # The options a fast-forward may carry. An allowlist, because git takes the
@@ -1102,6 +1113,8 @@ def _main_local(target: str, grade: str, holder: str, roots: list[str]) -> bool:
     if grade in (REACH, GIT, DELETE) or not _is_main_checkout(holder):
         return False
     if grade == FAST_FORWARD:
+        # Untracked files are not checked: git refuses a merge that would
+        # overwrite one.
         dirty = _git(holder, "status", "--porcelain", "--untracked-files=no")
         branch = _git(holder, "branch", "--show-current")
         return dirty == "" and bool(branch) and branch == _default_branch(holder)
@@ -1124,20 +1137,26 @@ def _route(holder: str, name: str | None, *, is_main: bool = False) -> str:
     if is_main:
         # EnterWorktree refuses the main working tree as "not a linked
         # worktree", so offering it sends the agent into a second refusal.
-        branch = _default_branch(holder) or "<default branch>"
-        git = f"git -C {shlex.quote(holder)}"
-        return (
+        route = (
             f"  - {holder} is the main checkout, which `EnterWorktree` cannot enter. "
             "If this session is in a worktree, call `ExitWorktree` with `action: keep`: "
             "that returns the session to the main checkout, and the command can then "
             "run from there. For a worktree teardown, run "
             f"`{shlex.quote(WORKTREE_REMOVE)} <path>` from the main checkout instead.\n"
-            "  - To only bring it up to date with `origin`, run "
-            f"`{git} fetch origin`, then "
-            f"`{git} merge --ff-only --no-overwrite-ignore origin/{branch}`. That is "
-            "allowed from here while it has no modified tracked file and is on "
-            f"`{branch}`. `git pull` is refused, because it can replace an ignored file.\n"
         )
+        # With no known default branch `_main_local` refuses every fast-forward.
+        branch = _default_branch(holder)
+        if branch:
+            git = f"git -C {shlex.quote(holder)}"
+            route += (
+                "  - To only bring it up to date with `origin`, run "
+                f"`{git} fetch origin`, then "
+                f"`{git} merge --ff-only --no-overwrite-ignore origin/{branch}`. That "
+                "is allowed from here while it has no modified tracked file and is on "
+                f"`{branch}`. `git pull` is refused, because it can replace an ignored "
+                "file.\n"
+            )
+        return route
     if name:
         return (
             f"  - Enter it instead: `EnterWorktree` with `name: {name}` hands it back "
