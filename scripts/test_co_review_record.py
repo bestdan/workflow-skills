@@ -210,13 +210,9 @@ class Rejections(RecorderCase):
         self.assertIn(needle, err)
         self.assertFalse(self.ledger.exists(), "an invalid run must write nothing")
 
-    def test_context_both_is_invalid(self):
-        mapping = fixture("mapping.json")
-        mapping["Reviewer B"]["context"] = "both"
-        self.assert_rejected(fixture("run.json"), mapping, "context must be")
-
-    def test_unhashable_context_is_invalid_not_a_crash(self):
-        for bad in (["diff"], {"diff": 1}):
+    def test_bad_context_is_invalid_not_a_crash(self):
+        # An unhashable value must be rejected, not raise TypeError.
+        for bad in ("both", ["diff"], {"diff": 1}):
             with self.subTest(bad=bad):
                 mapping = fixture("mapping.json")
                 mapping["Reviewer B"]["context"] = bad
@@ -241,23 +237,24 @@ class Rejections(RecorderCase):
                 self.assert_rejected(run, fixture("mapping.json"), "ready_at")
 
     def test_bad_ready_disposition(self):
-        run = fixture("run.json")
-        run["reviewers"][1]["ready_disposition"] = "skipped"
-        self.assert_rejected(run, fixture("mapping.json"), "ready_disposition")
+        # An unhashable value must be rejected, not raise TypeError.
+        for bad in ("skipped", ["ran"]):
+            with self.subTest(bad=bad):
+                run = fixture("run.json")
+                run["reviewers"][1]["ready_disposition"] = bad
+                self.assert_rejected(run, fixture("mapping.json"), "ready_disposition")
 
-    def test_unhashable_ready_disposition(self):
-        run = fixture("run.json")
-        run["reviewers"][1]["ready_disposition"] = ["ran"]
-        self.assert_rejected(run, fixture("mapping.json"), "ready_disposition")
-
-    def test_bad_prereqs_ready_at(self):
-        run = fixture("run.json")
-        run["prereqs_ready_at"] = "soon"
-        self.assert_rejected(run, fixture("mapping.json"), "prereqs_ready_at")
-
-    def test_bad_run_timing(self):
-        for key in ("invoked_at", "reconciled_at"):
+    def test_bad_run_timestamps(self):
+        for key in ("prereqs_ready_at", "invoked_at", "reconciled_at"):
             for bad in (-1, "1796558400", True, float("nan")):
+                with self.subTest(key=key, bad=bad):
+                    run = fixture("run.json")
+                    run[key] = bad
+                    self.assert_rejected(run, fixture("mapping.json"), key)
+
+    def test_bad_model_values_are_refused(self):
+        for key in ("coordinator_model", "reconciler_model"):
+            for bad in ("", " ", 5, ["m"]):
                 with self.subTest(key=key, bad=bad):
                     run = fixture("run.json")
                     run[key] = bad
@@ -275,17 +272,6 @@ class Models(RecorderCase):
             (row["coordinator_model"], row["reconciler_model"]),
             ("gpt-6.3-astra", None),
         )
-
-    def test_bad_model_values_are_refused(self):
-        for key in ("coordinator_model", "reconciler_model"):
-            for bad in ("", " ", 5, ["m"]):
-                with self.subTest(key=key, bad=bad):
-                    run = fixture("run.json")
-                    run[key] = bad
-                    code, _, err = self.run_recorder(run, fixture("mapping.json"))
-                    self.assertEqual(code, 1)
-                    self.assertIn(key, err)
-                    self.assertFalse(self.ledger.exists())
 
 
 class StatsOnMixedLedger(RecorderCase):
@@ -305,35 +291,32 @@ class StatsOnMixedLedger(RecorderCase):
         return self.ledger
 
     def test_new_fields_leave_the_table_unchanged(self):
-        old = fixture("run.json")
-        old["run_id"] = self.SECOND_RUN
-        baseline = self.render(self.two_runs(old, fixture("mapping.json")))
-
-        new = copy.deepcopy(old)
-        new["prereqs_ready_at"] = 1796562000
-        new["reviewers"][0].update(ready_at=1796562060, ready_disposition="ran")
-        new["reviewers"][1].update(ready_at=1796562100, ready_disposition="ran")
-        mapping = fixture("mapping.json")
-        mapping["Reviewer A"]["context"] = "diff"
-        mapping["Reviewer B"]["context"] = "diff"
-        mixed = self.render(self.two_runs(new, mapping))
-
-        self.assertIn("codex", baseline)
-        self.assertEqual(mixed, baseline)
-
-    def test_runs_without_coordinator_model_still_load(self):
-        # The fixture run predates coordinator_model; a ledger mixing it with
-        # a run that records both models reads as two runs, like before.
+        # The fixture run predates readiness, context and the model fields; a
+        # ledger mixing it with a run that records them reads as two old runs.
         old = fixture("run.json")
         old["run_id"] = self.SECOND_RUN
         self.assertNotIn("coordinator_model", old)
         baseline = self.render(self.two_runs(old, fixture("mapping.json")))
+        self.assertIn("codex", baseline)
 
-        new = copy.deepcopy(old)
-        new.update(coordinator_model="gpt-6.3-astra", reconciler_model="gpt-6.3-astra")
-        mixed = self.render(self.two_runs(new, fixture("mapping.json")))
-        self.assertIn("codex", mixed)
-        self.assertEqual(mixed, baseline)
+        readiness = copy.deepcopy(old)
+        readiness["prereqs_ready_at"] = 1796562000
+        readiness["reviewers"][0].update(ready_at=1796562060, ready_disposition="ran")
+        readiness["reviewers"][1].update(ready_at=1796562100, ready_disposition="ran")
+        context = fixture("mapping.json")
+        context["Reviewer A"]["context"] = "diff"
+        context["Reviewer B"]["context"] = "diff"
+        models = copy.deepcopy(old)
+        models.update(
+            coordinator_model="gpt-6.3-astra", reconciler_model="gpt-6.3-astra"
+        )
+        for label, new, mapping in (
+            ("readiness and context", readiness, context),
+            ("coordinator and reconciler models", models, fixture("mapping.json")),
+        ):
+            with self.subTest(new_fields=label):
+                mixed = self.render(self.two_runs(new, mapping))
+                self.assertEqual(mixed, baseline)
 
 
 if __name__ == "__main__":
