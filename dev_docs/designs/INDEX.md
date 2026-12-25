@@ -4,6 +4,7 @@
 
 | Date       | Design                                                                                                              | Tracks                                                    |
 | ---------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| 2026-12-25 | [One driver for a co-review round](2026-12-25-co-review-round-driver.md)                                            | <https://github.com/bestdan/dotfiles/issues/1711>         |
 | 2026-12-18 | [Trial reviewer models, CLI updates and an amendable protocol](2026-12-18-trial-reviewer-model-rule.md)             |                                                           |
 | 2026-12-16 | [A query language in the dashboard's filter box](2026-12-16-filter-query-language.md)                               |                                                           |
 | 2026-12-15 | [Recommended reviewers from co-review stats](2026-12-15-co-review-recommended-reviewers.md)                         |                                                           |
