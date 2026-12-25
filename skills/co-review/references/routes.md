@@ -57,6 +57,24 @@ the listing that authorized that launch (filtered if searched) as
 It retries once with an approved served replacement, else skips that reviewer.
 After calling again, dispatch only what was not already dispatched.
 
+## Codex with repo access
+
+Before launching codex, run this and follow the `dispatch` it prints. Pass the
+`requested_model`, not a replacement: the command line may serve what the host does not.
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-dispatch.py" command codex --input "<input>" --run <run_id> --route <route> --model <requested_model>
+```
+
+- `host`: launch codex as above.
+- `cli`: the repo is opted in to [repo access](../reviewers/codex.md#repo-access), which a
+  host's codex cannot have. Run its `command` as SKILL.md says for a CLI reviewer, with
+  the CLI deadline, and launch no codex through the host. If the harness refuses the
+  line, render again with `--diff-only` and launch through the host.
+
+A codex review that ran and failed is a failed review. Never launch codex again on the
+other route. The other reviewers stay on the host.
+
 ## Hosted agy input
 
 For every model, give the child the assigned `input` path and `file_instructions`.
@@ -87,7 +105,8 @@ output, and record `timed-out` with a reason.
 
 ## Recording the outcome
 
-Record the route and original pin as `--route` and `--requested-model`.
+Record the route and original pin as `--route` and `--requested-model`. Codex's
+route is the `route` its `command` JSON named.
 For T3 pass the target ID as `--dispatch-model` and any target options as
 a JSON object with `--dispatch-options` (for example `'{"thought_level":"high"}'`).
 Use the completed child's `executedModel` for `--model` when it returned a review.

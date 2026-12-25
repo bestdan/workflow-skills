@@ -39,6 +39,18 @@ script directly opens nothing that `command` would not:
 - an operator codex config that names no provider or base URL of its own,
   since the confined home would send the code somewhere else.
 
+A host's own codex cannot be confined. So when the review's route is a host's
+(T3, say), `command` asks for one thing more, check_cli(): a codex command line
+that is installed, logged in and lists the model. Then this script runs codex
+in place of the host; otherwise the host launches it, on the diff. `run` does
+not ask check_cli() again.
+
+Once `run` has started codex, `command codex` is refused for that run on every
+route, so codex is not launched twice and the record stays that review's. A
+host's launch cannot be seen from here, so once `command` has answered `host`
+that stands for the run: asked again it answers the same, and any other route
+is refused.
+
 ## What `run` does
 
 It works in a 0700 directory of its own under ~/.claude/co-review-snapshots/:
@@ -61,9 +73,10 @@ later `command codex` and `run` removes those no live process holds.
 ## What it records
 
 <record dir>/<run id>.inputs/codex-access.json: `context` (`repo` when codex
-had access, else `diff`), `opted_in`, `reason`, and for a repo run
-`files_opened` and `tool_calls`. co-review-record-inputs.py `label` reads
-`context` from it.
+had access, else `diff`), `opted_in`, `reason`, `route` (who launches codex:
+`cli`, or the host's route), `started` once `run` has started codex, and for a
+repo run `files_opened` and `tool_calls`. co-review-record-inputs.py reads
+`context` (`label`) and `route` (`reviewer`) from it.
 """
 
 from __future__ import annotations
@@ -88,6 +101,7 @@ from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Tuple
 SCRIPTS = Path(__file__).resolve().parent
 SNAPSHOT = SCRIPTS / "co-review-snapshot.py"
 REVIEWER = "codex"
+CLI = "cli"
 SIDECAR = "codex-access.json"
 
 # Seconds. The setup limits only bound a hang: a capture of a large repo takes
@@ -319,6 +333,41 @@ def check_provider() -> None:
         raise DiffOnly(f"your codex config sets {', '.join(sorted(keys))}")
 
 
+def check_cli(model: str) -> None:
+    """The codex command line can take the review over from a host. Its model
+    list is the account's own when logged in; logged out it is a bundled one
+    that names retired models, so the login is asked first."""
+    exe = resolve_exe(REVIEWER)
+    if shutil.which(exe) is None:
+        raise DiffOnly("the codex command line is not installed")
+    home = os.path.abspath(reader().operator_codex_home(None))
+    # The confined home needs the file, wherever else a login may be kept.
+    if not os.path.isfile(os.path.join(home, "auth.json")):
+        raise DiffOnly("the codex command line has no auth.json to copy")
+
+    def ask(*args: str) -> "subprocess.CompletedProcess[bytes]":
+        # From codex's own directory, so no project config is read.
+        return subprocess.run(
+            [exe, *args],
+            env=dict(os.environ, **CHILD_ENV),
+            cwd=home,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=CHECK_TIMEOUT,
+        )
+
+    try:
+        if ask("login", "status").returncode != 0:
+            raise DiffOnly("the codex command line is not logged in")
+        listed = ask("debug", "models")
+        if listed.returncode != 0 or not catalog_entry(
+            model, json.loads(listed.stdout)
+        ):
+            raise DiffOnly(f"the codex command line does not list {model}")
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise DiffOnly(f"the codex command line could not be checked: {exc}") from exc
+
+
 def decide(run: str, inp: str, directory: str) -> Plan:
     """What codex may read for this run; DiffOnly, with the reason, unless
     every condition in the module docstring holds."""
@@ -376,13 +425,12 @@ def asked_diff_only(run: str, why: str) -> DiffOnly:
     return DiffOnly(why, opted_in)
 
 
-def has_finished(run: str) -> bool:
-    """Whether the run already holds a finished review with the repo."""
+def dispatched(run: str) -> Dict[str, Any]:
+    """What `command codex` or `run` last recorded for this run, or nothing."""
     try:
-        saved = read_object(os.path.join(state_dir(run), SIDECAR)) or {}
+        return read_object(os.path.join(state_dir(run), SIDECAR)) or {}
     except (OSError, ValueError):
-        return False
-    return saved.get("context") == "repo" and "files_opened" in saved
+        return {}
 
 
 def record(run: str, context: str, opted_in: bool, reason: str, **extra: Any) -> None:
@@ -390,7 +438,8 @@ def record(run: str, context: str, opted_in: bool, reason: str, **extra: Any) ->
     where = state_dir(run)
     if not os.path.isdir(where):
         return
-    entry = dict(context=context, opted_in=opted_in, reason=reason, **extra)
+    entry = dict(context=context, opted_in=opted_in, reason=reason, route=CLI)
+    entry.update(extra)
     data = json.dumps(entry, indent=2, sort_keys=True) + "\n"
     try:
         dispatch().write_whole(os.path.join(where, SIDECAR), data.encode("utf-8"))
@@ -398,25 +447,33 @@ def record(run: str, context: str, opted_in: bool, reason: str, **extra: Any) ->
         warn(f"could not record codex's context: {exc}")
 
 
-def plan(run: str, inp: str, directory: str, diff_only: str = "") -> bool:
+def plan(
+    run: str,
+    inp: str,
+    directory: str,
+    model: str,
+    route: str = CLI,
+    diff_only: str = "",
+) -> bool:
     """`command codex`'s question: does this run's codex get the repo? Never
-    raises for it: any doubt is a no. `diff_only` says why the caller wants
-    the diff-only line."""
+    raises for it: any doubt is a no. On a host's `route` a yes also means the
+    command line runs codex, and a no that the host does. `diff_only` says why
+    the caller wants the ordinary dispatch."""
     sweep()
     try:
         if diff_only:
             raise asked_diff_only(run, diff_only)
         decide(run, inp, directory)
+        if route != CLI:
+            check_cli(model)
     except DiffOnly as exc:
         if exc.opted_in:
             warn(f"codex reviews the diff only: {exc}")
         # The diff-only line cannot record itself, so printing it does.
-        record(run, "diff", exc.opted_in, str(exc))
+        record(run, "diff", exc.opted_in, str(exc), route=route)
         return False
-    # `run` overwrites this once codex has the repo. Printing the line again
-    # after that review changes nothing about it.
-    if not has_finished(run):
-        record(run, "diff", True, "not started")
+    # `run` overwrites this once it starts codex.
+    record(run, "diff", True, "not started")
     return True
 
 
@@ -816,7 +873,7 @@ def review_with_repo(args: argparse.Namespace, watch: Watch) -> int:
             flags=REPO_FLAGS,
             output=[("--json", False), ("-o", False), (str(last), False)],
         )
-        record(args.run, "repo", True, "running")
+        record(args.run, "repo", True, "running", started=True)
         with open(ws / "input", "rb") as stdin, open(events, "wb") as stdout:
             rc = run_child(
                 [token for token, _ in argv],
@@ -838,7 +895,8 @@ def review_with_repo(args: argparse.Namespace, watch: Watch) -> int:
         # The shape codex prints without --json, which coreview_classify.py reads.
         for error in seen.errors if rc != 0 else []:
             print(f"ERROR: {error}", file=sys.stderr)
-        record(args.run, "repo", True, f"exit {rc}", **read_counts(ws / "reads.jsonl"))
+        counts = read_counts(ws / "reads.jsonl")
+        record(args.run, "repo", True, f"exit {rc}", started=True, **counts)
         if last.is_file():
             sys.stdout.buffer.write(last.read_bytes().rstrip(b"\n") + b"\n")
             sys.stdout.flush()
@@ -877,7 +935,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             opted_in = exc.opted_in if isinstance(exc, DiffOnly) else True
             reason = str(exc) if isinstance(exc, DiffOnly) else repr(exc)
             warn(f"codex reviews the diff only: {reason}")
-            record(args.run, "diff", opted_in, reason)
+            record(args.run, "diff", opted_in, reason, started=True)
             return review_diff_only(args, watch)
     except Interrupted as exc:
         warn(f"stopped by signal {exc.signum}")
