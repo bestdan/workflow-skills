@@ -45,13 +45,13 @@ import fcntl
 import json
 import os
 import re
-import select
 import shutil
 import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
+from select import select as wait_readable
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 DEFAULT_DIR = Path.home() / ".claude" / "co-review"
@@ -818,7 +818,7 @@ def detach(base: Path) -> bool:
             # Returning lets the host end the session, so first wait for the
             # flush to close its end of the pipe, out of the session's cgroup.
             os.close(left_w)
-            select.select([left_r], [], [], LEAVE_WAIT_S)
+            wait_readable([left_r], [], [], LEAVE_WAIT_S)
             return False
     except OSError:
         return False
