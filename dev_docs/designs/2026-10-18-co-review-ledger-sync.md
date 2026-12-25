@@ -101,10 +101,11 @@ machine's ledger, and rebuilding is simpler and safer than any repair:
   the flush clones afresh. The check needs a fetch, so the no-network path
   cannot see a rewrite; the next fetch does, and the rewrite changes no keys,
   so a stale watermark meanwhile does no harm.
-- **Clone atomically, and keep the old copy until then.** A clone goes to
-  `shared.tmp/` with `-b main` and is renamed to `shared/` only once it
-  succeeds, so a killed clone never looks like a clone, and a remote whose
-  default branch is missing cannot leave a clone with no `HEAD`. The old clone
+- **Clone atomically, and keep the old copy until then.** A clone is
+  built in `shared.tmp/` with `git init -b main` and a fetch, and is renamed to
+  `shared/` only once it succeeds, so a killed clone never looks like a clone.
+  `HEAD` always names `main`: a remote that has branches but no `main` fails the
+  clone, and an empty remote is accepted. The old clone
   is moved to `shared.old/` just before that rename and deleted just after, and
   the next flush moves it back if a kill lands between the two. So a flush that
   fails or is killed never costs the stats their last good copy.
