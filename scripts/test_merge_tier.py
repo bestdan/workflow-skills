@@ -1137,16 +1137,6 @@ class RepoPolicyTests(unittest.TestCase):
         facts["files"] = [registry_file(TYPECHECK, TYPECHECK_1888, TYPECHECK_BASE)]
         self.assertEqual(tier_mod.classify(facts, self.policy, "on")[0], "human")
 
-    def test_the_test_runner_registers_additively(self):
-        runner = "scripts/test-co-review-trial.sh"  # listed in the real policy
-        facts = pr([], title="feat(scripts): add a test")
-        facts["files"] = [registry_file(runner, RUNNER_BASE, RUNNER_1888)]
-        tier, reasons, notes = tier_mod.classify(facts, self.policy, "on")
-        self.assertEqual(tier, "auto", reasons)
-        self.assertEqual(len(notes), 1)
-        facts["files"] = [registry_file(runner, RUNNER_1888, RUNNER_BASE)]
-        self.assertEqual(tier_mod.classify(facts, self.policy, "on")[0], "human")
-
     def test_dated_records_are_auto_and_live_docs_human(self):
         for path, want in (
             ("dev_docs/research/2026-12-01-x.md", "auto"),

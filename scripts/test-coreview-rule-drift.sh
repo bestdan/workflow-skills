@@ -297,6 +297,28 @@ else
   fail "\$HOME-form rule misclassified (rc=$RC, dead=$(count agy dead), missing=$(count agy missing), offmachine=$(count agy offmachine))"
 fi
 
+# --- 4d-bis. with no --settings, every default file is read ----------------
+# How /doctor runs it. Each file holds a rule the others lack, so skipping any
+# one of them reports a rule the user already has as missing.
+
+DEFAULTS_REPO="$BASE/defaults-repo"
+DEFAULTS_HOME="$BASE/defaults-home"
+mkdir -p "$DEFAULTS_REPO/.claude" "$DEFAULTS_HOME/.claude"
+make_settings "$DEFAULTS_HOME/.claude/settings.json" \
+  "Bash(agy --sandbox --add-dir \"$REAL_DIR\" -p \"read $REAL_DIR/in.agy\" --model \"M1\")" \
+  "Bash(agy models)"
+make_settings "$DEFAULTS_REPO/.claude/settings.json" \
+  "Bash(mkdir -p \"$REAL_DIR/neutral\")"
+make_settings "$DEFAULTS_REPO/.claude/settings.local.json" \
+  "Bash(devin -p --prompt-file \"$REAL_DIR/in.devin\" --permission-mode auto)"
+OUT="$(cd "$DEFAULTS_REPO" && HOME="$DEFAULTS_HOME" "$SCRIPT" --plugin-root "$PLUGIN" --json 2>&1)"
+RC=$?
+if [ "$RC" -eq 0 ] && [ "$(count agy missing)" = "0" ] && [ "$(count devin missing)" = "0" ]; then
+  pass "with no --settings, the user, repo and local files are all read"
+else
+  fail "a default settings file was skipped (rc=$RC): $OUT"
+fi
+
 # --- 4e. a `$HOME`-form rule pointing nowhere is still off-machine ---------
 # Expanding narrows the check; it must not disable it. Under the same HOME, a
 # path two-plus levels from anything on disk cannot be written or read here, so

@@ -31,7 +31,6 @@ allowed-tools:
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-diff.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-dispatch.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-codex-access.py":*)
-  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-trial.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-snapshot.py":*)
   - Bash(GIT_NO_REPLACE_OBJECTS=1 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-snapshot.py":*)
 ---

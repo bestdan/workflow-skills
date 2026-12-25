@@ -108,7 +108,7 @@ Passing would justify considering assistance. Grouping stays with the reviewer.
 
 ## Co-review — would a distinct high-severity finding disappear?
 
-The [matcher](../../../scripts/co-review-trial/matcher-prompt.md) requires
+The [matcher](https://github.com/bestdan/workflow-skills/blob/916068cddfde2184d08f58b68938621b83a9eba7/scripts/co-review-trial/matcher-prompt.md) requires
 the same claim at the same code location. We compared same-file pairs at
 a fixed Snap threshold of 0.90. No recorded matcher calls were available,
 so Sonnet 5.5 served as a proxy using the frozen prompt and schema. Sonnet
