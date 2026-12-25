@@ -3,11 +3,13 @@
 This command only reads. Exit 0 permits the requested phase, 1 blocks it
 with a reason, and 2 indicates invalid arguments. The caller handles consent
 and recovery. Explicit read-only reviews can inspect a closed or merged PR.
+A passing push check also prints the push command for the caller to run.
 """
 
 import argparse
 import json
 import re
+import shlex
 import subprocess
 from typing import Optional, Sequence
 
@@ -172,7 +174,24 @@ def plan_target(
         raise Blocked("merged")
     if args.phase in ("fix", "push"):
         refuse_default_branch(repo, ref)
-    return " " + json.dumps({"remote": remote, "repo": repo, "ref": ref, "head": head})
+    detail = " " + json.dumps(
+        {"remote": remote, "repo": repo, "ref": ref, "head": head}
+    )
+    if args.phase == "push":
+        detail += "\n" + push_command(args, remote, ref)
+    return detail
+
+
+def push_command(args: argparse.Namespace, remote: str, ref: str) -> str:
+    """Spell out every value, so the caller has no refspec to build.
+
+    zsh reads the ":r" in "$sha:refs/heads/x" as a modifier and drops it.
+    """
+    lease = [] if args.mode == "local" else [f"--force-with-lease={ref}:{args.head}"]
+    return shlex.join(
+        ["git", "push", "--no-follow-tags", *lease]
+        + ["--", remote, f"{args.fix_commit}:{ref}"]
+    )
 
 
 def require_checkout(args: argparse.Namespace) -> str:
