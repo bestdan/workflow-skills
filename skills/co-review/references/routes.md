@@ -46,7 +46,7 @@ Exit 3: take the one `next` action and call again with the new fact.
   replacement for this run, or `--decline <reviewer>` to skip it and go on.
 
 Request a read-only review of the file named by `coreview-dispatch.py command --route <route>`
-as `input`. For agy follow [Hosted agy input](#hosted-agy-input). Apply the completion rule in SKILL.md step 5. For pre-start
+as `input`, with [its marker](#saving-a-hosted-reply) in the task. For agy follow [Hosted agy input](#hosted-agy-input). Apply the completion rule in SKILL.md step 5. For pre-start
 provider rejections other than `model_unavailable`, call again with
 `--failed <reviewer>=<status>` to skip that reviewer and continue the walk.
 For `model_unavailable`, call again adding `--rejected <reviewer>=<model>` and the
@@ -102,6 +102,30 @@ outstanding. Keep the same child handle and deadline and continue joining it.
 Classify only a terminal result. If the deadline expires with the child still
 live, stop waiting, request cancellation if supported, discard partial or late
 output, and record `timed-out` with a reason.
+
+## Saving a hosted reply
+
+Put this alone on a line in every hosted reviewer's launch prompt. `<name>` is its
+config name, and `attempt` goes up by one each time you launch that reviewer again:
+
+```
+co-review-child: run=<run_id> reviewer=<name> attempt=1
+```
+
+Once the host says the child has finished, copy its reply with this, not by hand:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" save-reply --run <run_id> --child <child id> --reviewer <name> [--attempt <n>]
+```
+
+- `--child` is a T3 child's thread ID, or the agent ID of a Claude sub-agent such as
+  `book`. Run it unsandboxed for a T3 child.
+- `ok` wrote `<name>.<run_id>.out` in `~/.claude/co-review-input`. Classify that.
+- `again` saved nothing. Do what `next` says.
+- If a permission check refuses the command, report that. Never copy the reply another way:
+  record the reviewer as failed with that reason.
+- **Codex leads** still save the completed text to that file themselves, and so does anyone
+  whose child is neither a T3 thread nor a Claude sub-agent.
 
 ## Recording the outcome
 

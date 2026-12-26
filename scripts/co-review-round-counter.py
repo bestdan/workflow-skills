@@ -99,7 +99,7 @@ FINISH_RE = re.compile(r"\bfinish\s+(?:\\\n\s*)?--")
 DRIVER = "co-review-round.py"
 DRIVER_RE = re.compile(
     r"(?:co-review-round\.py|\$\{?\w+\}?)[\"']?\s+(?:\\\n\s*)?"
-    r"(prepare|launch|collect|record|fix-check|push|close|abort|next)\b"
+    r"(prepare|launch|collect|record|fix-check|push|close|abort|next|save-reply)\b"
 )
 DRIVER_CLOSING = {"record", "fix-check", "push", "close", "abort"}
 

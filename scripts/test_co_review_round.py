@@ -542,6 +542,214 @@ class NextTests(RoundCase):
             self.assertEqual(self.drive(*argv).returncode, 2)
 
 
+class SaveReplyTests(RoundCase):
+    """A child's reply is copied only when it is this run's, finished and whole."""
+
+    AGENT = "a0123456789abcdef"
+    THREAD = "thread:delegated-task:command%3A1"
+    VERDICTS = json.dumps(
+        [
+            {
+                "verdict": "wrong",
+                "sources": ["Reviewer A"],
+                "file": None,
+                "line": None,
+                "issue": "i",
+                "recommended_fix": "",
+                "rationale": "no",
+                "evidence": "contradicted",
+            }
+        ]
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.folder = self.home / ".claude" / "co-review-input"
+        inputs = self.folder / "record" / f"{RUN}.inputs"
+        inputs.mkdir(parents=True)
+        self.meta = inputs / "meta.json"
+        self.meta.write_text(json.dumps({"reviewer_plan": ["claude", "book", "agy"]}))
+        self.mapping = inputs / "mapping.json"
+        self.mapping.write_text(json.dumps({"Reviewer A": {"kind": "human"}}))
+        self.executable(
+            self.home.parent / "bin" / "t3",
+            '#!/bin/sh\n[ "$3" = "$(cat "$HOME/thread.id")" ] || exit 1\n'
+            'cat "$HOME/thread.json"\n',
+        )
+
+    def prompt(self, who="reviewer=book", run=RUN, attempt=1):
+        return f"Do it.\n\nco-review-child: run={run} {who} attempt={attempt}\nGo."
+
+    def row(self, kind, content, **message):
+        body = {"role": kind, "content": content, "id": "m1", **message}
+        return {"type": kind, "message": body}
+
+    def says(self, reply):
+        """How a child that ends in plain text ends: a line for each block."""
+        return [
+            self.row("assistant", [{"type": "thinking"}], stop_reason="end_turn"),
+            self.row(
+                "assistant", [{"type": "text", "text": reply}], stop_reason="end_turn"
+            ),
+        ]
+
+    def hands_back(self, reply, error=False):
+        call = {
+            "type": "tool_use",
+            "id": "t1",
+            "name": "SubagentHandback",
+            "input": {"message": reply},
+        }
+        result = {"type": "tool_result", "tool_use_id": "t1", "is_error": error}
+        return [
+            self.row("assistant", [call], stop_reason="tool_use"),
+            self.row("user", [result]),
+        ]
+
+    def transcript(self, prompt, *rows):
+        path = self.home / f".claude/projects/p/s/subagents/agent-{self.AGENT}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        every = [{"type": "attachment"}, self.row("user", prompt), *rows]
+        path.write_text("".join(json.dumps(row) + "\n" for row in every))
+
+    def thread(self, prompt, *replies, **changes):
+        (self.home / "thread.id").write_text(self.THREAD)
+        thread = {"status": "completed", "activeRunId": None, "latestRunId": "r1"}
+        messages = [{"role": "user", "runId": "r1", "text": prompt}]
+        messages += [{"role": "assistant", "runId": "r1", "text": t} for t in replies]
+        shown = {"thread": {**thread, **changes}, "messages": messages, "error": None}
+        (self.home / "thread.json").write_text(json.dumps(shown))
+
+    def save(self, result, *argv, child=None):
+        argv = argv or ("--reviewer", "book")
+        child = child or self.AGENT
+        reply = self.answer(
+            self.drive("save-reply", "--run", RUN, "--child", child, *argv), result
+        )
+        if result == "ok":
+            path = Path(reply["saved"])
+            self.assertEqual(os.stat(path).st_mode & 0o077, 0)
+            return path.name, path.read_text()
+        self.assertEqual([p.name for p in self.folder.iterdir()], ["record"])
+        return reply["reason"]
+
+    def test_both_ways_a_claude_child_ends_are_read(self):
+        early = self.row("assistant", [{"type": "text", "text": "Reading."}], id="m0")
+        for rows in (self.says("Found\nit."), self.hands_back("Found\nit.")):
+            self.transcript(self.prompt(), early, *rows)
+            self.assertEqual(self.save("ok"), (f"book.{RUN}.out", "Found\nit.\n"))
+
+    def test_a_t3_child_is_read_from_its_last_message(self):
+        # T3 puts its own line above the task.
+        self.thread(self.prompt("reviewer=agy"), "Reading.", "Found it.")
+        self.assertEqual(
+            self.save("ok", "--reviewer", "agy", child=self.THREAD),
+            (f"agy.{RUN}.out", "Found it.\n"),
+        )
+        (self.folder / f"agy.{RUN}.out").unlink()
+        reason = self.save("again", "--reviewer", "agy", child="thread:other")
+        self.assertIn("could not read", reason)
+
+    def test_a_child_that_is_not_the_expected_one_is_refused(self):
+        other = "2001-01-01T00-00-00Z-0002"
+        for prompt in (
+            "Review the diff.",
+            self.prompt("reviewer=agy"),
+            self.prompt("role=reconciler"),
+            self.prompt(run=other),
+            self.prompt(attempt=2),
+            self.prompt() + "\n" + self.prompt("reviewer=agy"),
+        ):
+            with self.subTest(prompt=prompt):
+                self.transcript(prompt, *self.hands_back("Found it."))
+                self.assertIn("launch prompt", self.save("again"))
+        # A marker quoted in the reply does not count.
+        self.transcript("Review.", *self.says(self.prompt()))
+        self.assertIn("launch prompt", self.save("again"))
+        self.transcript(self.prompt(attempt=2), *self.says("Found it."))
+        self.save("ok", "--reviewer", "book", "--attempt", "2")
+
+    def test_an_unfinished_child_is_refused(self):
+        tool = [{"type": "tool_use", "id": "t0", "name": "Bash", "input": {}}]
+        result = [{"type": "tool_result", "tool_use_id": "t0"}]
+        failed = self.says("API Error")
+        failed[-1]["isApiErrorMessage"] = True
+        for name, rows in {
+            "just launched": [],
+            "calling a tool": [self.row("assistant", tool, stop_reason="tool_use")],
+            "a tool answered": [
+                self.row("assistant", tool, stop_reason="tool_use"),
+                self.row("user", result),
+            ],
+            "hand-back not accepted": self.hands_back("Found it.", error=True),
+            "hand-back not answered": self.hands_back("Found it.")[:1],
+            "asked again after a reply": [
+                *self.hands_back("Found it."),
+                self.row("user", "Correct that."),
+            ],
+            "cut off": [
+                self.row(
+                    "assistant",
+                    [{"type": "text", "text": "Fou"}],
+                    stop_reason="max_tokens",
+                )
+            ],
+            "ended on an API error": failed,
+        }.items():
+            with self.subTest(name):
+                self.transcript(self.prompt(), *rows)
+                self.assertIn("not finished", self.save("again"))
+
+    def test_an_unfinished_t3_child_is_refused(self):
+        argv = ("--reviewer", "agy")
+        for changes in (
+            {"status": "running", "activeRunId": "r1"},
+            {"status": "failed"},
+            {"latestRunId": "r2"},
+        ):
+            with self.subTest(changes):
+                self.thread(self.prompt("reviewer=agy"), "Found it.", **changes)
+                reason = self.save("again", *argv, child=self.THREAD)
+                self.assertIn("not finished", reason)
+        self.thread(self.prompt("reviewer=agy"), "It.", "REVIEW_COMPLETE: FINDINGS")
+        self.assertIn("no findings", self.save("again", *argv, child=self.THREAD))
+
+    def test_a_reconciler_reply_must_be_a_whole_valid_array(self):
+        prompt = self.prompt("role=reconciler")
+        for reply in (
+            self.VERDICTS[:-1],
+            f"Here it is:\n{self.VERDICTS}",
+            self.VERDICTS.replace("Reviewer A", "Reviewer B"),
+            self.VERDICTS.replace("contradicted", "sure"),
+        ):
+            with self.subTest(reply=reply):
+                self.transcript(prompt, *self.hands_back(reply))
+                self.assertIn("not valid", self.save("again", "--reconciler"))
+        for reply in (self.VERDICTS, f"```json\n{self.VERDICTS}\n```"):
+            self.transcript(prompt, *self.hands_back(reply))
+            self.assertEqual(
+                self.save("ok", "--reconciler"),
+                (f"reconciler.{RUN}.json", self.VERDICTS + "\n"),
+            )
+            (self.folder / f"reconciler.{RUN}.json").unlink()
+        self.mapping.unlink()
+        self.assertIn("no saved labels", self.save("again", "--reconciler"))
+
+    def test_an_unknown_run_reviewer_or_child_is_refused(self):
+        self.assertIn("plan", self.save("again", "--reviewer", "codex"))
+        self.assertIn("0 transcripts", self.save("again"))
+        self.meta.unlink()
+        self.assertIn("no saved identity", self.save("stop"))
+        run = ("save-reply", "--run", RUN, "--child")
+        for argv in (
+            (*run, "../x", "--reviewer", "book"),
+            (*run, self.AGENT, "--reviewer", "../x"),
+            (*run, self.AGENT, "--reviewer", "book", "--reconciler"),
+            (*run, self.AGENT),
+        ):
+            self.assertEqual(self.drive(*argv).returncode, 2)
+
+
 class CounterTests(RoundCase):
     """The baseline's counter must read this driver's real commands and output."""
 
