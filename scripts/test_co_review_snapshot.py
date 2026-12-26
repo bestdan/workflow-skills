@@ -903,8 +903,8 @@ class Exports(Fixture):
         return self.snap("--exports", str(self.exports), *args, spawn=spawn)
 
     def export(self, *args: str, spawn: bool = False) -> dict:
-        """`spawn` when the test reclaims the export: reclaim keeps one whose
-        builder still runs, and in-process the builder is this test."""
+        """`spawn` when the test runs reclaim over the export: reclaim keeps one
+        whose builder still runs, and in-process the builder is this test."""
         p = self.ex("export", *args, spawn=spawn)
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout)
@@ -968,6 +968,8 @@ class Exports(Fixture):
             files[f"{name}/inner"] = b"x\n"  # depth 0, as a directory
             files[f"a/b/c/{name}"] = b"y\n"  # depth 3, as a file
             files[f"p/q/r/{name}/inner"] = b"z\n"  # depth 3, as a directory
+        files[".Claude/settings.json"] = b"{}"  # names match in any case
+        files["src/.GIT"] = b"x"
         receipt = self.export(
             "--capture", self.fake_capture(files), "--purpose", "grader"
         )
@@ -1170,7 +1172,7 @@ class Exports(Fixture):
         held = self.export(
             *common, "--reader-pid", str(alive.pid), "--lease-seconds", "0", spawn=True
         )
-        fresh = self.export(*common, "--reader-pid", dead)
+        fresh = self.export(*common, "--reader-pid", dead, spawn=True)
         foreign = self.exports / "not-ours"
         foreign.mkdir()
         (foreign / "f").write_text("x")
