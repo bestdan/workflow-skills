@@ -27,6 +27,10 @@ prompt holds only:
 
 - the absolute path of `<REVIEWER-DIFF>`;
 - the base ref and, in a PR mode, the PR number and its repo;
+- its marker, alone on a line: `co-review-child: run=<run_id> reviewer=book attempt=<n>`, where
+  `<n>` is 1, and one more on each relaunch;
+- that every finding, the `Rules read:` line and the verdict go in one final message, because
+  only that message is copied;
 - under `--post`, that its findings go to someone else's PR as suggestions.
 
 No rubric file and no conventions are attached: the agent file carries its own output contract.
@@ -37,11 +41,13 @@ Time it as a host-managed child per
 [recording.md](../references/recording.md#timing-every-reviewer): write
 `date +%s > "$HOME/.claude/co-review-input/book.<run_id>.time"` before the launch and append a
 second stamp when it returns. Under `--non-interactive`, stop waiting at the 15-minute bound,
-stop the background agent task if the harness allows it, and record `book` as timed-out. Save its
-final message to
-`$HOME/.claude/co-review-input/book.<run_id>.out` with the Write tool, then classify:
+stop the background agent task if the harness allows it, and record `book` as timed-out. Copy its
+reply to `$HOME/.claude/co-review-input/book.<run_id>.out` with `save-reply`, giving the
+agent ID the Agent tool returned ([the rules](../references/routes.md#saving-a-hosted-reply)),
+then classify:
 
 ```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" save-reply --run <run_id> --child <agent id> --reviewer book [--attempt <n>]
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-reviewer-gate.py" classify book --output "$HOME/.claude/co-review-input/book.<run_id>.out" --stamps "$HOME/.claude/co-review-input/book.<run_id>.time"
 ```
 

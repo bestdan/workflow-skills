@@ -113,7 +113,7 @@ dispatch and at the terminal result or [actual reviewer deadline](routes.md#join
 appending each as `date +%s >> "$HOME/.claude/co-review-input/<reviewer>.<run_id>.time"`
 (the first with `>`) so step 5's `classify` can read it as `--stamps`. For `duration_s` use that interval, or the host's request-to-terminal
 timestamps from one clock. If the interval is unavailable, record null. Save
-the completed review text to the reviewer's own output file and run step 5's
+the completed review [with `save-reply`](routes.md#saving-a-hosted-reply) and run step 5's
 `classify` on it. A launch rejected before child creation is a skip. A child
 that fails records `failed`. At the unattended deadline, stop waiting, request
 cancellation if supported and record `timed-out`. Both carry a null actual model.

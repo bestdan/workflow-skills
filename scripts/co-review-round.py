@@ -12,9 +12,12 @@ Usage:
       -- <the /co-review arguments>
   co-review-round.py abort --run <id> --reason <text>
   co-review-round.py next --run <id>
+  co-review-round.py save-reply --run <id> --child <child id>
+      (--reviewer <name> | --reconciler) [--attempt <n>]
 
 Run every phase from the session's own checkout. `prepare` and `abort` need the
-network, so run them outside the sandbox; `next` only reads.
+network, so run them outside the sandbox; `next` only reads. `save-reply` needs
+to be outside it only for a T3 child.
 
 The last output line is one JSON object:
 
@@ -49,6 +52,21 @@ abort
 
 next
   Says where a round stands. Reads the state file only.
+
+save-reply
+  Copies a finished child's reply to the file the later steps read, so nobody
+  types it out again: <reviewer>.<run id>.out for a hosted reviewer, and
+  reconciler.<run id>.json for the reconciler, both in ~/.claude/co-review-input.
+  Works for any run the recorder knows, whether or not `prepare` started it.
+  --child    the ID the host gave the child: a Claude sub-agent's agent ID, or a
+             T3 child thread's ID.
+  --attempt  which launch of that child this is, from 1.
+  The child's launch prompt must hold its marker, alone on a line:
+      co-review-child: run=<run id> reviewer=<name> attempt=<n>
+      co-review-child: run=<run id> role=reconciler attempt=<n>
+  It is how a swapped or stale child ID is caught. `again` means nothing was
+  saved: the marker is missing, the child has not finished, or the reconciler's
+  reply fails co_review_verdicts.py against the run's saved labels.
 
 State is <record dir>/<run id>.inputs/round.json, beside the recorder's own
 files, and holds only what they do not. The PR details, the diff and the resolved
@@ -110,6 +128,7 @@ args_script = load("co-review-args")
 guard_script = load("coreview-pr-guard")
 record = load("co-review-record-inputs")
 status_script = load("co-review-status")
+verdicts_script = load("co_review_verdicts")
 
 
 class Done(Exception):
@@ -224,6 +243,14 @@ def save_private(name: str, data: bytes) -> str:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as handle:
         handle.write(data)
+    return str(path)
+
+
+def replace_private(name: str, data: bytes) -> str:
+    """Like `save_private`, but over an earlier copy, and never half written."""
+    temporary = save_private(f".{name}.{os.getpid()}", data)
+    path = record.DEFAULT_DIR.parent / name
+    os.replace(temporary, path)
     return str(path)
 
 
@@ -709,6 +736,202 @@ def next_step(args: argparse.Namespace) -> NoReturn:
     )
 
 
+# --- save-reply -------------------------------------------------------------
+
+MARKER = "co-review-child:"
+
+
+def refuse(reason: str, step: str) -> NoReturn:
+    """Save nothing. Every refusal here is one the agent can act on."""
+    raise Done("again", reason=reason, next=f"Nothing was saved. {step}")
+
+
+def blocks(message: Dict[str, Any]) -> List[Dict[str, Any]]:
+    content = message.get("content")
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return [b for b in content or [] if isinstance(b, dict)]
+
+
+def joined_text(message: Dict[str, Any]) -> str:
+    return "\n".join(b["text"] for b in blocks(message) if b.get("type") == "text")
+
+
+def claude_reply(child: str) -> Tuple[Optional[str], Optional[str]]:
+    """A Claude sub-agent's launch prompt, and its reply once it has finished."""
+    found = list(
+        (Path.home() / ".claude" / "projects").glob(
+            f"*/*/subagents/**/agent-{child}.jsonl"
+        )
+    )
+    if len(found) != 1:
+        refuse(
+            f"{len(found)} transcripts for Claude sub-agent {child}",
+            "Check the ID the Agent tool gave for this child.",
+        )
+    turns = []
+    for line in found[0].read_text(errors="replace").splitlines():
+        # The last line can be half written while the child still runs.
+        with contextlib.suppress(ValueError):
+            row = json.loads(line)
+            if row.get("type") in ("user", "assistant"):
+                turns.append(row)
+    if not turns:
+        return None, None
+    prompt = joined_text(turns[0]["message"])
+    last = turns[-1]
+    if last["type"] == "user":
+        # A hand-back is the last act of a finished child, and its result follows it.
+        results = {
+            b.get("tool_use_id"): b.get("is_error")
+            for b in blocks(last["message"])
+            if b.get("type") == "tool_result"
+        }
+        for row in reversed(turns[:-1]):
+            if row["type"] != "assistant":
+                break
+            for block in blocks(row["message"]):
+                if (
+                    block.get("name") == "SubagentHandback"
+                    and block.get("id") in results
+                    and not results[block["id"]]
+                ):
+                    return prompt, block["input"].get("message")
+        return prompt, None
+    if (
+        last.get("isApiErrorMessage")
+        or last["message"].get("stop_reason") != "end_turn"
+    ):
+        return prompt, None
+    # One message is written as a line per block, all with the message's ID.
+    parts = [
+        joined_text(row["message"])
+        for row in turns
+        if row["type"] == "assistant"
+        and row["message"].get("id") == last["message"].get("id")
+    ]
+    return prompt, "\n".join(part for part in parts if part)
+
+
+def t3_reply(child: str) -> Tuple[Optional[str], Optional[str]]:
+    """A T3 child thread's launch prompt, and its reply once it has finished."""
+    code, out, err = text(
+        ["t3", "thread", "show", child, "--json", "--messages", "1000"]
+    )
+    if code != 0:
+        refuse(
+            f"could not read T3 thread {child}: {last_line(err) or f'exit {code}'}",
+            "Check the thread ID, and run this outside the sandbox.",
+        )
+    try:
+        shown = json.loads(out)
+        thread, messages = shown["thread"], shown["messages"]
+        if not messages:
+            return None, None
+        if messages[0]["role"] != "user":
+            return "", None
+        last = messages[-1]
+        done = (
+            thread["status"] == "completed"
+            and not thread["activeRunId"]
+            and not shown.get("error")
+            and last["role"] == "assistant"
+            and last["runId"] == thread["latestRunId"]
+        )
+        return messages[0]["text"] or "", last["text"] if done else None
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        refuse(
+            f"cannot read what `t3 thread show {child}` returned: {exc!r}",
+            "Run this once more. If it repeats, the child failed: report the reason.",
+        )
+
+
+def checked_verdicts(run_id: str, reply: str) -> str:
+    """The reconciler's array, once co_review_verdicts.py accepts it."""
+    # Some models fence the array. Nothing else around it is dropped.
+    fenced = re.fullmatch(r"```(?:json)?\n(.*)\n```", reply.strip(), re.DOTALL)
+    array = fenced[1] if fenced else reply
+    folder = record.state_dir(record.DEFAULT_DIR, run_id)
+    labels = record.read_json(folder / "mapping.json", {})
+    if not labels:
+        refuse(
+            f"run {run_id} has no saved labels to check the verdicts against",
+            "Save each label with co-review-record-inputs.py, then run this again.",
+        )
+    try:
+        verdicts_script.validate_verdicts(json.loads(array), labels)
+    except ValueError as exc:
+        refuse(
+            f"the reconciler's reply is not valid: {exc}",
+            "Ask the same child to correct its output and return the whole array, "
+            "then run this again. If that fails too, the review is incomplete: end "
+            "the round as step 8 of SKILL.md says.",
+        )
+    return array
+
+
+def save_reply(args: argparse.Namespace) -> NoReturn:
+    folder = record.state_dir(record.DEFAULT_DIR, args.run)
+    try:
+        meta = record.load_meta(folder, args.run)
+        plan = meta.get("reviewer_plan")
+        if args.reviewer and plan is not None and args.reviewer not in plan:
+            refuse(
+                f"{args.reviewer} is not in the run's saved reviewer plan",
+                "Check the reviewer's name.",
+            )
+        who = f"reviewer={args.reviewer}" if args.reviewer else "role=reconciler"
+        marker = f"{MARKER} run={args.run} {who} attempt={args.attempt}"
+        # T3's thread IDs hold a colon or are UUIDs. A sub-agent's ID is neither.
+        on_t3 = ":" in args.child or args.child.count("-") == 4
+        prompt, reply = (t3_reply if on_t3 else claude_reply)(args.child)
+        lines = [line.strip() for line in (prompt or "").splitlines()]
+        found = [line for line in lines if line.startswith(MARKER)]
+        # No prompt at all is a child that has barely started, refused below.
+        if prompt is not None and found != [marker]:
+            refuse(
+                f"the child's launch prompt does not hold the line `{marker}`"
+                + (f"; it holds {found}" if found else ""),
+                "Check the child ID, name and attempt. A child launched without "
+                "its marker has to be launched again with it.",
+            )
+        if not reply or not reply.strip():
+            refuse(
+                "the child has not finished, or it ended without a reply",
+                "Join the child through its host, then run this again. If the host "
+                "says it has ended, it failed.",
+            )
+        if args.reviewer:
+            # `book` prints a `Rules read:` line beside its verdict.
+            findings = [
+                line
+                for line in map(str.strip, reply.splitlines())
+                if line and not line.startswith(("Rules read:", "REVIEW_COMPLETE:"))
+            ]
+            if not findings and "REVIEW_COMPLETE: FINDINGS" in reply:
+                refuse(
+                    "the child's last message holds a verdict and no findings",
+                    "Ask the same child to return every finding and the verdict in "
+                    "one final message, then run this again. If that fails too, it "
+                    "failed.",
+                )
+            name = f"{args.reviewer}.{args.run}.out"
+        else:
+            reply = checked_verdicts(args.run, reply)
+            name = f"reconciler.{args.run}.json"
+    except record.InputError as exc:
+        stop(str(exc), "Check the run ID, or the file it names.")
+    path = replace_private(name, (reply.rstrip("\n") + "\n").encode())
+    raise Done(
+        "ok",
+        run_id=args.run,
+        saved=path,
+        next="Append the closing stamp if it is not there yet, then classify the file."
+        if args.reviewer
+        else "Continue step 8 of SKILL.md with this file as the reconciler's array.",
+    )
+
+
 # --- command line -----------------------------------------------------------
 
 
@@ -745,11 +968,26 @@ def parse(argv: List[str]) -> argparse.Namespace:
     p.add_argument("--reason", required=True)
     p = phases.add_parser("next", allow_abbrev=False)
     p.add_argument("--run", required=True)
+    p = phases.add_parser("save-reply", allow_abbrev=False)
+    p.add_argument("--run", required=True)
+    p.add_argument("--child", required=True, help="the ID the host gave the child")
+    who = p.add_mutually_exclusive_group(required=True)
+    who.add_argument("--reviewer", help="the hosted reviewer's config name")
+    who.add_argument("--reconciler", action="store_true")
+    p.add_argument("--attempt", type=int, default=1)
     args = parser.parse_args(own)
     if rest and args.phase != "prepare":
         parser.error(f"{args.phase} takes no /co-review arguments")
     if args.phase != "prepare" and not record.RUN_ID_RE.match(args.run):
         parser.error(f"--run {args.run!r} is not a run ID")
+    if args.phase == "save-reply":
+        if args.attempt < 1:
+            parser.error("--attempt counts from 1")
+        # Both go into a path.
+        if not re.fullmatch(r"\w[\w:%.-]*", args.child):
+            parser.error(f"--child {args.child!r} is not a child ID")
+        if args.reviewer and not re.fullmatch(r"\w[\w.-]*", args.reviewer):
+            parser.error(f"--reviewer {args.reviewer!r} is not a reviewer name")
     if args.phase == "abort" and not args.reason.strip():
         parser.error("--reason must say why")
     if args.phase == "prepare" and args.reviewers is not None:
@@ -763,7 +1001,12 @@ def parse(argv: List[str]) -> argparse.Namespace:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
-    phase = {"prepare": prepare, "abort": abort, "next": next_step}[args.phase]
+    phase = {
+        "prepare": prepare,
+        "abort": abort,
+        "next": next_step,
+        "save-reply": save_reply,
+    }[args.phase]
     try:
         try:
             phase(args)
