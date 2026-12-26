@@ -4,6 +4,12 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.332.0] - 2026-12-26
+
+### Features
+
+- copy a finished child's reply by its ID [#2206] (#2221) (18dba9ef)
+
 ## [2.331.0] - 2026-12-26
 
 ### Features
