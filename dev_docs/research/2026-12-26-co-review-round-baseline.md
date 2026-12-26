@@ -46,6 +46,10 @@ Dates are UTC days and both are included. The script's header defines every
 count. Transcripts are pruned over time, so a later run over these dates can
 find fewer rounds.
 
+A run on this machine now reports 323 started and 14 abandoned. The extra one is
+a made-up run ID from the counter's own tests, typed into a command while this
+PR was reviewed. The figures above leave it out.
+
 ## Why the design's first figures were lower
 
 The design's provisional count covered 2026-12-18 to 2026-12-25 and found 221

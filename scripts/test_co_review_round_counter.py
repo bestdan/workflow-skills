@@ -9,6 +9,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -20,10 +21,13 @@ counter = importlib.util.module_from_spec(_spec)
 sys.modules["co_review_round_counter"] = counter
 _spec.loader.exec_module(counter)
 
-ONE = "2026-12-20T10-00-00Z-aaaa"
-TWO = "2026-12-20T12-00-00Z-bbbb"
+# Dated long before co-review. The counter reads any run ID an agent types, so one
+# copied from here into a probe must not fall inside a week that is measured.
+ONE = "2001-12-20T10-00-00Z-aaaa"
+TWO = "2001-12-20T12-00-00Z-bbbb"
 REC = "python3 /p/scripts/co-review-record-inputs.py"
 HOOK = "PreToolUse:Bash hook error: [guard]: refused"
+NO_RESULT = "<the transcript holds no result for this call>"
 
 Step = tuple[str, str, bool]
 
@@ -72,6 +76,8 @@ class CounterTest(unittest.TestCase):
                     "is_error": is_error,
                 },
             ]
+            if text == NO_RESULT:
+                blocks.pop()
             lines += [json.dumps({"message": {"content": [b]}}) for b in blocks]
         path = self.projects / "project" / f"{name}.jsonl"
         path.parent.mkdir(exist_ok=True)
@@ -81,7 +87,7 @@ class CounterTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = counter.main(
-                ["--since", "2026-12-20", "--until", "2026-12-20", "--jobs", "1"]
+                ["--since", "2001-12-20", "--until", "2001-12-20", "--jobs", "1"]
                 + ["--projects", str(self.projects), *extra]
             )
         return code, out.getvalue(), err.getvalue()
@@ -110,7 +116,7 @@ class CounterTest(unittest.TestCase):
                 ok(command.format(ONE)),
                 refused(command.format(TWO)),
                 ok(
-                    command.format("2026-12-20T13-00-00Z-cccc") + " || true",
+                    command.format("2001-12-20T13-00-00Z-cccc") + " || true",
                     "co-review-record-inputs: --head-sha must be full",
                 ),
             ],
@@ -150,6 +156,50 @@ class CounterTest(unittest.TestCase):
         self.assertEqual(
             self.summary()["rounds"], {"started": 1, "completed": 1, "abandoned": 0}
         )
+
+    def test_a_driver_phase_may_follow_a_line_continuation(self) -> None:
+        reply = f'{{"result": "ok", "run": "{ONE}"}}'
+        driver = "python3 /p/scripts/co-review-round.py \\\n  "
+        self.write(
+            "a",
+            [
+                ok(f"{driver}prepare 7", reply),
+                ok(f"{driver}record --run {ONE}", reply),
+            ],
+        )
+        self.assertEqual(
+            self.summary()["rounds"], {"started": 1, "completed": 1, "abandoned": 0}
+        )
+
+    def test_a_call_with_no_result_did_not_succeed(self) -> None:
+        self.write(
+            "a",
+            [
+                init(ONE),
+                ok("git push", NO_RESULT),
+                ok("git push"),
+                finish(ONE),
+                ok(f"{REC} init --run-id {TWO} --repo o/r", NO_RESULT),
+            ],
+        )
+        summary = self.summary()
+        self.assertEqual(summary["rounds"]["started"], 1)
+        # init, both pushes and finish: the unanswered push is not the last.
+        self.assertEqual(summary["commands_per_round"]["median"], 4)
+
+    def test_a_resumed_round_keeps_its_own_commands(self) -> None:
+        resumed = ok(f"{REC} init --run-id {ONE}", f"INPUTS: resumed {ONE}")
+        self.write("a", [init(ONE)])
+        self.write("b", [resumed, finish(ONE)])
+        summary = self.summary()
+        self.assertEqual(
+            summary["rounds"], {"started": 1, "completed": 1, "abandoned": 0}
+        )
+        self.assertEqual(summary["commands_per_round"]["median"], 3)
+
+    def test_a_resumed_init_alone_starts_no_round(self) -> None:
+        self.write("a", [ok(f"{REC} init --run-id {ONE}", f"INPUTS: resumed {ONE}")])
+        self.assertEqual(self.run_main()[0], 1)
 
     def test_a_driver_question_that_names_a_run_starts_nothing(self) -> None:
         asked = f'{{"result": "ask", "next": "resume {TWO}?"}}'
@@ -191,6 +241,13 @@ class CounterTest(unittest.TestCase):
             "git commit -m x && git push",
         ):
             self.assertIsNotNone(counter.PUSH_RE.search(command), command)
+
+    def test_a_long_option_list_is_searched_quickly(self) -> None:
+        # Both take over a second each if an option can match in two ways.
+        for options in ("--ab " * 22, "-C -C " * 16):
+            began = time.perf_counter()
+            self.assertIsNone(counter.PUSH_RE.search(f"git {options}log"))
+            self.assertLess(time.perf_counter() - began, 0.5)
 
     def test_commands_push_and_launches(self) -> None:
         launch = (
@@ -311,7 +368,7 @@ class CounterTest(unittest.TestCase):
         self.assertEqual(summary["commands_per_round_without_trial"]["median"], 3)
 
     def test_rounds_outside_the_range_are_left_out(self) -> None:
-        self.write("a", [init("2026-12-19T23-59-59Z-aaaa"), init(ONE)])
+        self.write("a", [init("2001-12-19T23-59-59Z-aaaa"), init(ONE)])
         self.assertEqual(self.summary()["rounds"]["started"], 1)
 
     def test_the_report_holds_counts_only(self) -> None:

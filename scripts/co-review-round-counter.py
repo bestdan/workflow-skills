@@ -96,7 +96,7 @@ MINT_RE = re.compile(r"\bmint\b")
 FINISH_RE = re.compile(r"\bfinish\s+(?:\\\n\s*)?--")
 DRIVER = "co-review-round.py"
 DRIVER_RE = re.compile(
-    r"(?:co-review-round\.py|\$\{?\w+\}?)[\"']?\s+"
+    r"(?:co-review-round\.py|\$\{?\w+\}?)[\"']?\s+(?:\\\n\s*)?"
     r"(prepare|launch|collect|record|fix-check|push|close|abort|next)\b"
 )
 DRIVER_CLOSING = {"record", "fix-check", "push", "close", "abort"}
@@ -109,10 +109,11 @@ GUARD_PREPARE_RE = re.compile(r"--phase[ =]prepare\b|\bprepare\b")
 GH_PREPARE_RE = re.compile(r"\bgh pr diff\b|\bgh pr view\b[^\n]*headRefOid")
 CLOSING_RE = re.compile(r"co-review-(?:stamp|carry|evidence)\.py|land-pr-shadow\.sh")
 # `push` as git's own subcommand, after its global options: not `git stash push`,
-# and not the word in a commit message.
+# and not the word in a commit message. Each option must match in one way only, or
+# a long option list takes exponential time.
 PUSH_RE = re.compile(
-    r"\bgit(?:\s+(?:-[Cc]\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)|--?[\w-]+(?:=\S+)?))*"
-    r"\s+push\b"
+    r"\bgit(?:\s+(?:-[Cc]\s+(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"'])+"
+    r"|-(?![Cc]\s)[\w-]+(?:=\S+)?))*\s+push\b"
 )
 # coreview-dispatch.py's rendered line stamps <reviewer>.<run>.time and captures
 # to .out beside it; codex with repo access runs through its own script.
@@ -232,7 +233,8 @@ def read_calls(path: Path) -> tuple[list[Call], int]:
                     )
     calls = []
     for tool_id, command in commands.items():
-        text, is_error, refusal = results.get(tool_id, ("", False, ""))
+        # With no result, nothing shows that the call ran, so it is no success.
+        text, is_error, refusal = results.get(tool_id, ("", True, ""))
         calls.append(
             Call(
                 tool_id=tool_id,
