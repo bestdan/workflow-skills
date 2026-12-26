@@ -182,6 +182,7 @@ DEV_FILES=(
   scripts/check-prose-refs.py
   scripts/check-select.py
   scripts/check-timings.py
+  scripts/co-review-round-counter.py
   scripts/eval-triage.py
   scripts/plan-graph.py
   scripts/task-scan.py
