@@ -197,6 +197,30 @@ class CounterTest(unittest.TestCase):
         )
         self.assertEqual(summary["commands_per_round"]["median"], 3)
 
+    def test_a_driver_round_resumed_elsewhere_keeps_its_commands(self) -> None:
+        reply = f'{{"result": "ok", "run": "{ONE}"}}'
+        driver = "python3 /p/scripts/co-review-round.py"
+        self.write("a", [ok(f"{driver} prepare 7", reply)])
+        self.write(
+            "b",
+            [
+                refused(f"{driver} next --run {ONE}"),
+                ok(f"{driver} collect --run {ONE}", reply),
+                ok(f"{driver} record --run {ONE}", reply),
+            ],
+        )
+        summary = self.summary()
+        self.assertEqual(
+            summary["rounds"], {"started": 1, "completed": 1, "abandoned": 0}
+        )
+        self.assertEqual(summary["commands_per_round"]["median"], 4)
+        self.assertEqual(summary["refused"]["commands"], 1)
+
+    def test_a_driver_phase_that_names_a_run_starts_no_round(self) -> None:
+        driver = "python3 /p/scripts/co-review-round.py"
+        self.write("a", [ok(f"{driver} next --run {ONE}", '{"result": "ok"}')])
+        self.assertEqual(self.run_main()[0], 1)
+
     def test_a_resumed_init_alone_starts_no_round(self) -> None:
         self.write("a", [ok(f"{REC} init --run-id {ONE}", f"INPUTS: resumed {ONE}")])
         self.assertEqual(self.run_main()[0], 1)

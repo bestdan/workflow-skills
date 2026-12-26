@@ -6,8 +6,8 @@ question: "What does a co-review round cost in shell commands and refusals befor
 # Co-review rounds before the driver: 20 commands, 59% with a refusal (2026-12-26)
 
 **In the seven days from 2026-12-19 to 2026-12-25, the median round took 20
-co-review commands plus the push, and 189 of 322 rounds had at least one of
-them refused.** This is the "before" measure for the
+co-review commands plus the push. In 189 of 322 rounds at least one of these, or
+another command doing `prepare`'s work, was refused.** This is the "before" measure for the
 [round driver design](../designs/2026-12-25-co-review-round-driver.md#7-delivery).
 
 | Measure                                             | Count                               |
@@ -46,9 +46,9 @@ Dates are UTC days and both are included. The script's header defines every
 count. Transcripts are pruned over time, so a later run over these dates can
 find fewer rounds.
 
-A run on this machine now reports 323 started and 14 abandoned. The extra one is
-a made-up run ID from the counter's own tests, typed into a command while this
-PR was reviewed. The figures above leave it out.
+A later run on this machine reports 323 started and 14 abandoned. The extra one
+is a made-up run ID typed into a command, which the counter cannot tell from a
+real round. The figures above leave it out.
 
 ## Why the design's first figures were lower
 

@@ -12,7 +12,7 @@ A co-review round is a long chain of small scripts, and the agent retypes the
 chain by hand every time. In one week of rounds on one machine, the median
 round took 20 shell commands, counting those that name a co-review script or
 file ("co-review commands" below) and the push. In 189 of 322 rounds at least
-one of them was refused
+one of these, or another command doing `prepare`'s work, was refused
 ([baseline](../research/2026-12-26-co-review-round-baseline.md)).
 
 I recommend one script, `scripts/co-review-round.py`, that runs the chain in

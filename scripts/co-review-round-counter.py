@@ -36,7 +36,9 @@ window      The transcript has no marker for where a round begins, so it is
             that comes after the previous round's end and is not cut off by more
             than OPENING_GAP unrelated Bash calls. It ends at the round's own
             last closing step, or the last call whose command or output names
-            its run ID.
+            its run ID. In a transcript that picks up a round begun elsewhere,
+            the start is the resumed `init` or the first driver phase that
+            names the run.
 co-review   A Bash call in the window that names one of the plugin's co-review
             scripts, a saved input or config file, or a co-review skill file.
             Several scripts in one call are one command. Refused and failed
@@ -395,7 +397,10 @@ def count_file(path: Path) -> FileResult:
     for index, call in enumerate(calls):
         begun = started_runs(call)
         started.update(begun)
-        for run in [*begun, *RESUMED_LINE.findall(call.text)]:
+        # A session that picks a round up names it in a driver phase, and that call
+        # opens the round here even if it was refused.
+        named = RUN_ID_RE.findall(call.command) if driver_phases(call) else []
+        for run in [*begun, *RESUMED_LINE.findall(call.text), *named]:
             if run not in seen:
                 seen.add(run)
                 starts.append((index, run))
