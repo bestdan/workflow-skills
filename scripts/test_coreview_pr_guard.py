@@ -536,9 +536,9 @@ class GuardTests(unittest.TestCase):
 
 class SkillGuardTests(unittest.TestCase):
     def test_step_three_saves_only_successful_nonempty_pr_diff(self):
-        skill = (SKILL_DIR / "SKILL.md").read_text()
+        steps = (SKILL_DIR / "references" / "written-steps.md").read_text()
         self.assertRegex(
-            skill,
+            steps,
             r"Save `gh pr diff <n> --repo <owner>/<name>` to an absolute file in a "
             r"fresh private temp directory for this run\. On failure or empty output, "
             r"discard the file and stop\.",

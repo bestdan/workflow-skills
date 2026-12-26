@@ -7,9 +7,9 @@ split judgment, never a replacement for it.
 ## Run it
 
 Feed it the diff the mode already reviews, in one Bash call. `<config>` is the
-absolute path of `$CO_REVIEW_DIR/.co-review.yml`, resolved against the main
-working tree as **Local reviewers → Config file** shows; a missing file is not
-an error.
+absolute path of `.co-review.yml`: `config` in what `prepare` printed, or the
+[config folder](written-steps.md#the-config-folder)'s copy on the written steps. A
+missing file is not an error.
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/pr-complexity.py" --diff-file "<step-3-saved-diff>" --config "<config>" --root "<checkout>"

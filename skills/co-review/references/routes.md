@@ -24,7 +24,7 @@ Optional fields are `disabled`, `detail` (the provider's reason) and `partial`
 
 First-time discovery (`config: absent`) has no `reviewers` yet: probe each known
 agent with `co-review-route.py resolve --route <route> --reviewer <name> --pin "<model>"`
-and the listing flags above. Otherwise save step 4's `co-review-args.py` JSON as `<args>` and the initial listing as
+and the listing flags above. Otherwise `<args>` is the `arguments` file `prepare` saved, or step 4's saved `co-review-args.py` JSON on the [written steps](written-steps.md). Save the initial listing as
 `<catalog>`. Pass each built-in's pin from its playbook and the actual route name.
 
 ```bash

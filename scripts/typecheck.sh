@@ -97,7 +97,8 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/references/status.md, co-review-carry.py the same way by
 # the same file, co-review-route.py the same way by
 # skills/co-review/references/routes.md, co-review-args.py the same way by
-# skills/co-review/SKILL.md steps 1 and 4,
+# skills/co-review/references/written-steps.md, co-review-round.py, the round
+# driver, which runs or loads most of these, by skills/co-review/SKILL.md step 2,
 # co-review-stats.py the same way by commands/co-review-stats.md,
 # co-review-snapshot.py, which copies the reviewed commit out of the repo, by
 # coreview-codex-access.py and by
@@ -144,6 +145,7 @@ CONSUMER_FILES=(
   scripts/co-review-snapshot-reader.py
   scripts/co-review-route.py
   scripts/co-review-args.py
+  scripts/co-review-round.py
   scripts/agent_host.py
   scripts/agent_host_t3.py
   scripts/pr-complexity.py

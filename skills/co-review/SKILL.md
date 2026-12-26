@@ -3,6 +3,7 @@ name: co-review
 description: Use when the user wants a collaborative review of a PR — their own read reconciled against existing bot/reviewer comments, with high-confidence fixes applied and judgment calls surfaced — typically via /co-review or asking for a "co-review". Flags — --local reviews the uncommitted working tree (no PR); --remote skips local reviewer agents; --post reviews someone else's PR and posts vetted findings to GitHub instead of editing files; --non-interactive runs unattended with no prompts and bounded reviewer waits.
 allowed-tools:
   - Bash(date:*)
+  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-record-inputs.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-evidence.py":*)
   - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co_review_verdicts.py":*)
@@ -53,7 +54,7 @@ The main agent writes the review _and_ applies fixes, but does **not** judge whe
 
 ### Flags
 
-- `--local` — review local changes instead of a PR. Diff comes from `git diff <base>`: your working tree (committed **and** uncommitted changes) compared against `<base>`, **plus** any untracked files (`git ls-files --others --exclude-standard`), which `git diff` does not show — read those so brand-new files aren't silently skipped. Caveat: `git diff <base>` compares against `<base>`'s current tip, so if `<base>` has advanced since you branched it will also surface those upstream commits as reversed changes — diff against the merge-base instead (compute it in a separate call; don't use `$(...)`, per step 2).
+- `--local` — review local changes instead of a PR. Diff comes from `git diff <base>`: your working tree (committed **and** uncommitted changes) compared against `<base>`, **plus** any untracked files (`git ls-files --others --exclude-standard`), which `git diff` does not show — read those so brand-new files aren't silently skipped. Caveat: `git diff <base>` compares against `<base>`'s current tip, so if `<base>` has advanced since you branched it will also surface those upstream commits as reversed changes — diff against the merge-base instead (compute it in a separate call, never with `$(...)`).
 - `--base <branch>` — base to diff against in `--local` mode, and the base the conflict pre-flight tests the merge against. Defaults to `main`. In the PR modes the base comes from the PR (`baseRefName`), not from this flag.
 - `--remote` — skip local agents for this run: the main agent reviews and folds in GitHub comments as usual, but codex is not probed, asked about, or dispatched, and the config is left untouched. Useful for a quick "just the normal PR review" without spinning up extra agents.
 - `--post` — review someone else's PR and post the vetted findings **back to the PR** instead of editing local files. The review and reconciliation are identical to the default flow, but the auto-fix step is replaced: nothing in the working tree is ever changed, and high/medium findings (after you vet them) are submitted as a single GitHub PR review with inline comments. Composes with `--remote` (post a Claude-only review) and with local reviewers (post a reconciled multi-agent review).
@@ -66,15 +67,9 @@ The main agent writes the review _and_ applies fixes, but does **not** judge whe
 
 Other local agents can act as extra reviewers. Resolution mirrors the task system's config pattern.
 
-**Config file (local):** `dev_docs/co-review/.co-review.yml`. Treat this as **local** config — the setup step below adds the entire `dev_docs/co-review/` folder to the repo's `.gitignore` so it stays out of `git status` and never lands in an accidental commit. (If someone _has_ committed a `.co-review.yml` to a repo you're reviewing, the untrusted-config rules below still apply.)
+**Config file (local):** `dev_docs/co-review/.co-review.yml`. Treat this as **local** config — setup adds the entire `dev_docs/co-review/` folder to the repo's `.gitignore` so it stays out of `git status` and never lands in an accidental commit. (If someone _has_ committed a `.co-review.yml` to a repo you're reviewing, the untrusted-config rules below still apply.)
 
-Because the folder is git-ignored, it lives only in the **main working tree** — a linked git worktree checks out tracked files only, so it never receives the config. Always resolve the config dir against the main working tree, not the current worktree, so every worktree shares one copy. Run
-
-```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/coreview-config-dir.sh"
-```
-
-and use the path it prints as `$CO_REVIEW_DIR` wherever this skill reads or writes `.co-review.yml`; from a linked worktree it names the main tree's copy. Exit `1`: no main working tree; treat the config as absent. Never compute it inline: a worktree-isolated session refuses that.
+The folder exists only in the **main working tree**, and every worktree shares that copy.
 
 ```yaml
 local_reviewers:
@@ -94,7 +89,7 @@ A built-in agent may be written as a bare string (`- copilot`) or, to set its `-
 
 > **`gemini` and `devin` are retired** (Google sunset the Gemini CLI; devin is no longer a coder backend or a built-in reviewer): never probe or run either entry; offer to drop it from the config.
 
-**Resolution** is `scripts/co-review-args.py`, which steps 1 and 4 run: it reads argv and `.co-review.yml`, and prints JSON with `mode`, `flags`, and either `reviewers` or one `action`. Each reviewer is `builtin`, run silently, or `custom` (untrusted, see the safety note below), whose `approved: false` means confirm the exact command first. Note every `ignored` entry in the run summary. `config: empty` is the user's remembered "none": never re-ask it.
+**Resolution** is `scripts/co-review-args.py`, which `prepare` runs. Each reviewer it lists is `builtin`, run silently, or `custom` (untrusted, see the safety note below), whose `approved: false` means confirm the exact command first. Note every `ignored` entry in the run summary. `config: empty` is the user's remembered "none": never re-ask it.
 
 **Choose the dispatch route before detection.** When the host launches reviewers, select them per [the active route](references/routes.md) in every mode, including first-time discovery and `cheap-single`. PATH, CLI auth and command probes below apply only to CLI dispatch and its `cli` list.
 
@@ -162,22 +157,6 @@ These agents must be constrained to **read-only**: they should emit a review and
 
 > **Untrusted config — `.co-review.yml` is committed to the repo under review.** This skill runs in repos you don't control, so the config (and any custom `command:`) can be supplied by whoever wrote the repo. Treat a custom `command:`, or any agent not in the built-in list (`codex`, `agy`, `copilot`, `crush`, `grok`, `book`), as untrusted code: **never run it silently.** Print the agent name and the exact command, and get explicit user confirmation before executing. Only the built-in agents invoked through their documented commands may run without a prompt.
 
-## Running the pre-flights
-
-Step 3 runs three pre-flights before any reviewer is dispatched: the working directory, staleness, and base conflicts, described in the sections below. One call runs all three with the arguments the mode needs, unsandboxed (its fetches need network):
-
-```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/coreview-preflight.sh" --mode <default|local|post> [--non-interactive] [--no-handoff] <mode arguments>
-```
-
-The mode arguments are `--head '<headRefName>' --head-sha <headRefOid> --base '<baseRefName>'` in the default disposition (add `--remote <upstream>` when `origin` is a fork rather than the repository the PR targets; it reaches only the conflict check), `--base <base>` under `--local`, and `--pr <n> --repo <owner>/<name>` under `--post`. In the default disposition, pass `--no-handoff` when the harness has no supported way to move the current session root, as in Codex when its worktree tool only attaches a checkout. Always run from the actual session checkout. Act on the script's final line:
-
-- **`action=proceed`** → continue. Record every `warn=` token in the run summary, and under `--local` and `--post` record the `CWD:` line's `cwd=`, so the reviewed tree is named rather than assumed. A `switched-here` warn means the run switched the current clean detached worktree onto the PR branch in place.
-- **`action=stop`** → stop and tell the user the `log=` text. On `cwd-not-reached`, `cwd-unknown`, `route-none` or `route-enter-path`, re-run from the actual session root with `--no-handoff` instead, but only when the harness has no session handoff: where it has one, the user can enter the worktree the text names, and a run from there can apply fixes and post the status. On `reason=stale`, offer to update (`git pull --ff-only`, or fetch + rebase); on `reason=conflicting`, name the paths from the `CONFLICT:` line's `paths=` and offer to rebase. Do neither yourself: moving the branch under in-flight work is the user's call.
-- **`action=route`** → use the harness's supported session handoff, such as `EnterWorktree` with the `name` or `path` from the `ROUTE:` line. Re-run with `--after-route` from the new session root. If it cannot reach the PR's checkout, re-run from the actual session root with `--no-handoff` and report the reason. Record any successful handoff and whether it created a tree. See [reaching the PR branch](references/reaching-the-prs-branch.md).
-- **`action=review-read-only`** → use the [pinned PR inputs and chat hand-off](references/reaching-the-prs-branch.md#reviewing-without-a-handoff) in steps 3–9. The report includes reconciled findings, deferred fixes and checkout checks. End after step 9.
-- **`action=hard-error`** (`--non-interactive` only) → log the `log=` text and end the run. Never re-run with `--no-handoff` to get past it: unattended, that is a hard error too (`reason=no-handoff`), because a read-only review posts no stamp or status for the caller to read.
-
 ## PR guards
 
 Use the [PR guard playbook](references/pr-guards.md) for phase arguments and recovery. Any failed check blocks the phase. Unattended runs stop. Attended runs may restart with fresh inputs, choose pinned chat-only review, explicitly request `--post` on an open PR, or resolve their checkout and retry. Never switch dispositions automatically, stash, or publish during chat-only review. A shell-only cwd change cannot establish the session checkout. A cwd-reset notice ends the run.
@@ -197,9 +176,7 @@ The governing rule: **any decision that would prompt takes the documented defaul
 
 **Per-decision defaults (each replaces a prompt):**
 
-- **Conflicting flags** — `co-review-args.py` returns them as an `error`: stop with its reason. A correct caller passes a valid combination; the orchestrator does.
-- **Pre-flights** (step 3) — pass `--non-interactive` to `coreview-preflight.sh`. It never returns `stop`: a stale branch is logged and proceeded past, because the auto-pilot caller runs its own freshness gate, and every other stop becomes `hard-error`, which ends the run with its `log=` text before any reviewer is dispatched. It returns `route` only for `EnterWorktree` by `name`, which needs no approval. It never returns `review-read-only`: with `--no-handoff`, a PR branch that is not checked out here is a `hard-error` with `reason=no-handoff`. A read-only review fixes nothing and posts no stamp or status, so the run ends and the `/deliver-task` caller parks the task rather than handing off a PR nobody reviewed. The run never falls back to `git -C`: a reconciler would judge the diff against the wrong tree, and fixes would be pushed to a tree nobody is looking at.
-- **Reviewer config absent** (step 4) — the script returns the built-in defaults instead of asking; never write `.co-review.yml`. Log which ran. (The auto-pilot launch phase is where reviewer config is meant to be resolved deliberately; absent config unattended just means "built-ins if present.")
+- **Steps 1 to 3** — `prepare` applies the defaults itself and never returns `ask`. A stale branch is a `warnings` entry, an absent reviewer config means the built-ins (log which ran), and conflicting flags or an unreachable PR checkout is a `stop`. End the run on a `stop`: never add `--no-handoff` to get past one, since a read-only review posts no status for the caller to read.
 - **Untrusted custom command** (step 4) — the script lists it as `ignored` unless `--allow-command` pre-approved it byte-for-byte. Repo-controlled code is never run unattended on the strength of the config alone.
 - **Medium findings** (default disposition, steps 9/11) — there's no one to answer the per-item yes/no. Apply **only** the high auto-fixes; record every medium finding as a **deferred judgment call** in the summary (the `/deliver-task` caller logs these to its `QUESTIONS.md` for morning review). Never apply a medium item unattended. Tag a stack-reaching one (step 9) as a **provisional stack call**, with the reconciler's recommended pick as the provisional answer, and record it in the evidence record with `kind: stack`, which keeps the lander holding the PR until the owner confirms ([`references/stamping.md`](references/stamping.md#the-evidence-record)).
 - **Verification tests** (step 9) — no human is present to run the real-machine checks, and the agent-runnable items are not executed in that step anyway. Record **every** item as a deferred verification item in the summary; the `/deliver-task` caller carries them into the PR body and its hand-off. Report the empty list too, so the caller can tell "none needed" from "never derived".
@@ -258,38 +235,28 @@ label is the only signal of how hard each finding is meant to land.
 
 ## Steps
 
-1. **Parse invocation.** First save `date +%s` as the run record's `invoked_at`. Then resolve `CO_REVIEW_DIR` (**Local reviewers → Config file**) and run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-args.py" --config "<CO_REVIEW_DIR>/.co-review.yml" -- <each invocation argument, quoted>`, without `--config` when `coreview-config-dir.sh` exited `1`. Its `mode` and `flags` are this run's. Exit `1` (`action: error <reason>`) → stop with that reason. `ask-user` with `mode` null → ask that question, then rerun it without the unwanted flag; keep that argv. An `ask-user` with `config: absent` waits for step 4.
+1. **Choose the path.** Default PR rounds, `--remote` and `--non-interactive` included, go to step 2. For `--local`, `--post`, `--github-actions`, or when Codex leads the session, follow [the written steps](references/written-steps.md) in place of steps 2 and 3 and come back where they say. The plugin path is `${CLAUDE_PLUGIN_ROOT}`: type it wherever a reference or playbook shows the variable, which is filled in only in this file.
 
-2. **Identify the PR** (skip entirely in `--local` mode).
-   - If the user passed a full PR URL (`https://github.com/<owner>/<name>/pull/<n>`), parse `<owner>/<name>` and `<n>` out of it directly — don't discard the repo half and keep only the number.
-   - Else if the user passed a bare PR number, use it as `<n>` (no repo to compare below — a bare number always means "in `cwd`'s repo").
-   - Otherwise: run `git branch --show-current` first, then `gh pr list --head <branch> --json number,url` with the literal branch value substituted in. Do **not** combine them with `$(...)` — command substitution inside a Bash tool call is rejected by the permission matcher even when both subcommands are allowlisted. This path always targets `cwd`'s own repo too, so it has no repo to compare either.
-   - If none, stop and say so (or suggest `--local` if the user just wants to review uncommitted work).
-   - **When a PR URL supplied `<owner>/<name>`, check it against `cwd` before anything else runs — including the staleness pre-flight in step 3.** This is the one check that must happen first, so a mismatch is caught before any local search, diff, or validation is attempted against the wrong checkout. Compare the PR's repo with the checkout's GitHub fetch remotes, including upstream in a fork checkout. Use `gh repo view --json owner,name` if no remote resolves.
-     - **On a mismatch, stop immediately** and say so plainly: name both repos (`PR is in <url owner>/<url name>; this checkout is <cwd owner>/<cwd name>`), and offer the two ways forward — `cd` into a checkout of the PR's repo and re-run, or re-run with `--post` (which never touches local files, so it doesn't need to be in that checkout at all). Under `--non-interactive`, there's no one to offer this to: log the same message and end the run rather than guessing which the caller wanted.
-     - **Exception: already running `--post`.** `--post` is exactly the "review a PR that isn't checked out here" mode, so a URL-repo mismatch there isn't an error — it's the expected case. Don't stop; carry `<owner>/<name>` from the URL forward as the PR's repo for the rest of this run.
-   - Once the PR's repo is known (from the URL, or implicitly `cwd`'s own for a bare number / branch lookup), pass it explicitly on every `gh pr view`/`gh pr diff`/`gh api` call in step 3 and beyond (`--repo <owner>/<name>`, or the equivalent `repos/<owner>/<name>/...` API path) — never let those calls fall back to `gh`'s own `cwd`-inferred default, which silently targets the wrong repo whenever the PR is not `cwd`'s.
+2. **Prepare the round.** Run this from the session's checkout, unsandboxed:
 
-3. **Gather inputs.** In PR modes, save `gh pr view <n> --repo <owner>/<name> --json title,body,files,additions,deletions,baseRefName,baseRefOid,headRefName,headRefOid,number` for recording and pin its IDs. Run PR guard `prepare` before routing, then the [mode pre-flights](#running-the-pre-flights) with quoted branch arguments. For a chat-only review run the guard with `read-only` and use the pinned capture, skipping checkout pre-flights if already explicitly chosen. Save `gh pr diff <n> --repo <owner>/<name>` to an absolute file in a fresh private temp directory for this run. On failure or empty output, discard the file and stop. In chat-only mode use the capture's `raw.diff`. Guard `dispatch` must pass after capture and before the bot wait or pending status. In editable PR mode [initialize the round](references/recording.md#save-the-run-decisions) before starting the bot wait or posting pending. Post pending only in editable PR mode on the pinned head. If the editable run stops after pending, post failure when possible per [status rules](references/status.md).
-   - **GitHub mode** — read reviews and comments after the bot wait:
-     - **Wait for the bot reviewer of the current head.** Always run this in the PR modes rather than judging whether a bot is coming: a freshly opened PR has no review yet, and its auto-requested Copilot appears in `reviewRequests[]` about a second after opening, often before this step runs. Don't hand-write a `gh pr view … | sleep` poll loop — they drift on interval, timeout, and (critically) the reviewer login. Invoke the shared fixture instead:
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" prepare --coordinator-model <this session's model> -- <each invocation argument, quoted>
+   ```
 
-       ```bash
-       "${CLAUDE_PLUGIN_ROOT}/scripts/await-pr-review.sh" --pr <n> --repo <owner>/<name> --grace 30 --commit <headRefOid> || true
-       ```
+   Add `--no-handoff` before `--` when the harness cannot move a session to another worktree. The last line is JSON. Do what `next` says, and act on `result`: `ask` is a question for the user, `again` is a step to take before running the command it gives, and `stop` ends the run with `reason`. Never update, rebase or switch a branch unless the user agreed. On `ok` with `handed_to`, continue from that section of the written steps. Otherwise the round has started, with a run record and a pending status. Tell the caller `run_id` and `head_sha`, and put `warnings`, `ignored` and any `status` other than pending in the run summary.
 
-       Use the pinned repo and head. Under `--non-interactive`, add `--timeout 1200`. Reconcile `landed`; record `not-requested` as skipped and `timeout` as timed out. The last two outcomes exit nonzero, so keep the tolerant invocation.
-     - **After the wait:** `gh pr view <n> --repo <owner>/<name> --json reviews,comments`. Everything else comes from the metadata read at the top of this step.
-     - **After the wait:** `gh api repos/<owner>/<name>/pulls/<n>/comments` for inline review comments (top-level `comments` from `gh pr view` does not include inline diff comments). `<owner>/<name>` here and above is the same resolved repo from step 2 — never re-derive it from `cwd`.
-   - **Local mode** (`--local`): `git diff <base>` (default `base = main`) for tracked changes, **plus** untracked files via `git ls-files --others --exclude-standard` so new files aren't missed (mind the merge-base caveat in the Flags section if `<base>` has advanced). No `gh` calls. There are no GitHub comments to reconcile.
-
-4. **Resolve local reviewers.** Run step 1's call again, adding `--non-interactive` before its `--` when `coreview-config-dir.sh` exited `1` or the read-only fallback met `config: absent`. No `reviewers` (`--remote`, or `config: empty`) → continue Claude-only. `select: first-available` (cheap-single) → select the first available one in list order and skip all others: on a host-managed route that is `co-review-route.py select`'s `selected` ([`references/routes.md`](references/routes.md)), otherwise [CLI detection](#local-reviewers).
-   - `ask-user` with `config: absent` → check the active route for the known agents and ask, then write the choice (an empty list if they decline all) to `$CO_REVIEW_DIR/.co-review.yml` and keep it out of git with the call below, which writes only when git does not already ignore the folder. Then run the call again.
+3. **Gather inputs.** Later steps and the references use the values `prepare` printed: `metadata` is step 3's saved PR JSON, `raw` its saved diff, `arguments` the `<args>` file, `config` the `<config>` path, `checkout` the `<checkout>`, and `head_sha`, `base_sha`, `head_branch` and `base_branch` the pinned `headRefOid`, `baseRefOid`, `headRefName` and `baseRefName`. **If a round `prepare` started must stop before its final status, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" abort --run <run_id> --reason "<why>"` as a command of its own**, which also resolves the pending status. After a lost session, `next --run <run_id>` says where it stands. The written steps use [status.md](references/status.md). Then, in every PR mode:
+   - **Wait for the bot reviewer of the current head.** Always run this in the PR modes rather than judging whether a bot is coming: a new PR has no review yet. Never hand-write a poll loop:
 
      ```bash
-     "${CLAUDE_PLUGIN_ROOT}/scripts/coreview-config-dir.sh" --ensure-ignored
+     "${CLAUDE_PLUGIN_ROOT}/scripts/await-pr-review.sh" --pr <n> --repo <owner>/<name> --grace 30 --commit <headRefOid> || true
      ```
-   - Otherwise run the `reviewers` that are available and pass their gates (Claude-only if none), confirming each unapproved `custom` one first, and note which will run.
+
+     `next` holds this line with every flag. By hand, add `--timeout 1200` under `--non-interactive`. Reconcile `landed`; record `not-requested` as skipped and `timeout` as timed out. The last two exit nonzero, so keep `|| true`.
+   - **After the wait:** `gh pr view <n> --repo <owner>/<name> --json reviews,comments`.
+   - **After the wait:** `gh api repos/<owner>/<name>/pulls/<n>/comments` for inline review comments (top-level `comments` from `gh pr view` does not include inline diff comments). Never re-derive the repo from `cwd`.
+
+4. **Resolve local reviewers.** Use `prepare`'s `reviewers`, `select` and `ignored`, or those of the written steps. No reviewers (`--remote`, or `config: empty`) → continue Claude-only. `select: first-available` (cheap-single) → select the first available one in list order and skip all others: on a host-managed route that is `co-review-route.py select`'s `selected` ([`references/routes.md`](references/routes.md)), otherwise [CLI detection](#local-reviewers). Run the ones that are available and pass their gates (Claude-only if none), confirming each unapproved `custom` one first, and note which will run.
 
 5. **Dispatch local-agent reviews** (if any) **in parallel.** In the plugin, save the reviewer plan before launching local reviewers. Join the review dispatches through their hosts before classification. Follow [recording](references/recording.md#reviewer-completion) for dispositions, timeouts and blind label mappings. Read each [reviewer playbook](reviewers/) first. Host-managed launches follow [routes](references/routes.md) and skip Grok. Run CLI gates first and dispatch only on `GATE: pass`, except ordinary CLI AgY. For ordinary CLI AgY, use the [roster check and approved fallback](reviewers/agy.md), and record the returned actual model for a classified `ran`. Use `coreview-dispatch.py input` once, then `command` per built-in reviewer with its route. Custom commands require approval, including preapproval under `--non-interactive`.
 
@@ -327,7 +294,7 @@ label is the only signal of how hard each finding is meant to land.
 
    Worked examples of fixes that break the code they claim to repair are in [`references/judging-fixes.md`](references/judging-fixes.md).
 
-   **Validate before using grades.** Save the returned array and run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co_review_verdicts.py" <reconciler.json>` (use the unpacked script in the claude.ai zip). Pass one `--label "<neutral label>"` per packet source. Require exit 0. On failure ask the reconciler to correct its output, repeat the tree check on return, and validate again. If validation still fails, report an incomplete review, resolve any pending [status](references/status.md) as failure, and stop before recording, stamping or using the grades.
+   **Validate before using grades.** Save the returned array and run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co_review_verdicts.py" <reconciler.json>` (use the unpacked script in the claude.ai zip). Pass one `--label "<neutral label>"` per packet source. Require exit 0. On failure ask the reconciler to correct its output, repeat the tree check on return, and validate again. If validation still fails, report an incomplete review, `abort` the round (or resolve a pending [status](references/status.md) as failure), and stop before recording, stamping or using the grades.
 
    **In the plugin, record and publish the grades.** Per [recording](references/recording.md#record-on-return), which covers ledger failures, save `reconciled_at`, the array and the reconciler's model, then run `finish --record-only`. Follow the [publication guards](references/pr-guards.md#review-publication), [stamp](references/stamping.md) and [status](references/status.md) rules.
 
@@ -404,8 +371,8 @@ label is the only signal of how hard each finding is meant to land.
 
 - Respect AGENTS.md / CLAUDE.md instructions already loaded.
 - Don't re-litigate decisions the user made earlier in the conversation.
-- **A PR URL from a repo other than `cwd`'s is a stop, not a silent fallback.** Step 2 resolves and compares the repo before anything else runs; a mismatch (outside `--post`, where it's the expected case) ends the run right there with both repo names and the two ways forward, rather than letting a `gh`/local-search call quietly operate on the wrong checkout.
-- **Never edit a worktree the session has not entered.** Step 3's working-directory pre-flight resolves the PR's head branch and routes on `foreign`; enter that worktree with a supported handoff, or review with a pinned capture in the current session. A run that writes to a tree it is not standing in diverges from the user's shell, editor, prompt and build with no shared signal — and on a multi-session UI it leaves the session's row reading `main` while the work happens somewhere else.
+- **A PR URL from a repo other than `cwd`'s is a stop, not a silent fallback**, except under `--post`.
+- **Never edit a worktree the session has not entered.** `prepare` names the worktree that holds the PR's branch; enter it with a supported handoff, or review with a pinned capture in the current session. A run that writes to a tree it is not standing in diverges from the user's shell, editor, prompt and build with no shared signal — and on a multi-session UI it leaves the session's row reading `main` while the work happens somewhere else.
 - **A cwd-reset notice ends the run.** A Bash result reporting that the working directory was reset out of the tree being written to means the run is already ghost-editing. Stop and say so; don't re-prefix the next command.
 - **No "applied" claim without a tool call and a diff behind it.** Steps 10 and 12 require an Edit/Write call per fix and changed-file evidence in the summary.
 - If a bot or local-agent comment is wrong for this codebase (e.g., over-engineering for a personal repo, worktree-handling on a directly-cloned repo), the reconciler should mark it `out-of-scope` or `not-applicable` — say so explicitly so the user sees why it was skipped.
