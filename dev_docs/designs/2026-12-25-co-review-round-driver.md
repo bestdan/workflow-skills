@@ -235,8 +235,10 @@ A phase refuses to run when:
 
 `abort` and `next` are exempt from all of these. `next` only reads state, and
 `abort` uses the saved PR identity and posts only through the publish guard. It
-also posts only over this round's own pending, which it finds by the run ID in the
-status description, so it cannot fail a pass or a newer round on the same head.
+also posts only when the newest co-review status is this round's own pending,
+which it finds by the run ID in the status description, so it leaves a pass or a
+newer round's status alone. The check and the post are separate calls, so a
+status posted between them can still be overwritten.
 
 `fix-check` and `push` are required only when the round has a fix commit.
 Without one, `close` skips them and the landed check, and records that nothing
