@@ -119,7 +119,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" save-reply --run <run
 ```
 
 - `--child` is a T3 child's thread ID, or the agent ID of a Claude sub-agent such as
-  `book`. Run it unsandboxed for a T3 child.
+  `book`. Run it unsandboxed for a T3 child;
+  a Claude sub-agent's reply can be read sandboxed.
 - `ok` wrote `<name>.<run_id>.out` in `~/.claude/co-review-input`. Classify that.
 - `again` saved nothing. Do what `next` says.
 - If a permission check refuses the command, report that. Never copy the reply another way:

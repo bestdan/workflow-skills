@@ -264,7 +264,7 @@ the count were that kind of write
 | Child                        | Source                                            | State                                                                                                                                                          |
 | ---------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Claude sub-agent             | `~/.claude/projects/…/subagents/agent-<id>.jsonl` | Verified: the reply is there. In 289 reconciler transcripts it was a `SubagentHandback` call 257 times and final text 32 times, so the reader must handle both |
-| T3 child thread              | `t3 thread show <id> --json`                      | Verified: returns message text for my own thread, outside the sandbox. A finished child's review is untested                                                   |
+| T3 child thread              | `t3 thread show <id> --json`                      | Verified: returns message text for my own thread, outside the sandbox. Finished children's reviews copied in cases 2 and 3 below                               |
 | Codex sub-agent (Codex lead) | Codex's session files                             | Not checked. Codex-led rounds keep today's step for hosted reviewers and the reconciler until a test passes                                                    |
 
 The copy must bind to the run. The driver does not see the child start, so it
@@ -279,8 +279,8 @@ written steps add the marker (PR 3).
 The child must also have finished, and a reconciler reply must pass
 `co_review_verdicts.py`. A partial reply is refused.
 
-**Test before relying on it.** Nobody has checked that auto mode allows a
-plugin script to do this copy. In the review of
+**Test before relying on it.** Before PR 3, nobody had checked that auto mode
+allows a plugin script to do this copy. In the review of
 [PR #2186](https://github.com/bestdan/workflow-skills/pull/2186), which added
 this document, auto mode allowed one hand-written script to copy the
 reconciler's reply by ID. That is a single case.
@@ -292,6 +292,18 @@ PR 3 starts with that test, on a throwaway PR:
 4. a Codex lead with its own approval reviewer.
 
 Each case also checks that the prompt binding works for that kind of child.
+
+Results, each from the PR 3 branch's own copy of the plugin on a throwaway PR:
+
+| Case                    | T3 child                       | Claude sub-agent (reconciler) | Round                                                                                      |
+| ----------------------- | ------------------------------ | ----------------------------- | ------------------------------------------------------------------------------------------ |
+| 1. Typed by the owner   | Waiting on the owner           | Waiting on the owner          | [#2219](https://github.com/bestdan/workflow-skills/pull/2219)                              |
+| 2. Started by the model | Allowed, `agy` and `copilot`   | Allowed                       | [#2217](https://github.com/bestdan/workflow-skills/pull/2217), `2026-12-26T20-15-04Z-a115` |
+| 3. T3 child thread      | Allowed, `agy`                 | Allowed                       | [#2218](https://github.com/bestdan/workflow-skills/pull/2218), `2026-12-26T20-15-24Z-9e7f` |
+| 4. Codex lead           | Waiting on a Codex-led session | Not used by a Codex lead      | [#2219](https://github.com/bestdan/workflow-skills/pull/2219)                              |
+
+The markers were accepted in both rounds. In case 2, one reviewer's ID given
+under the other's name was refused.
 
 The driver already has its grant by then (PR 2), but a grant covers only a typed
 `/co-review`. `save-reply` goes live only for the cases that pass.
