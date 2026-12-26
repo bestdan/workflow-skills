@@ -2,7 +2,11 @@
 """The trial's confined reader with a small limit per read: small_reader.py
 <export> <read log>. Same confinement and tools as
 scripts/co-review-snapshot-reader.py, except that read_file takes start_line and
-returns at most 200 lines or 16 KiB. For the cost measurement only."""
+returns at most 200 lines or 16 KiB. For the cost measurement only.
+
+A read cut at 16 KiB can end mid-line but counts that line as read, so continuing
+from the next line skips its tail. Kept as is, because this is the code the
+measurement ran."""
 
 import argparse
 import importlib.util

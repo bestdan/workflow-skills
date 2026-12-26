@@ -9,7 +9,8 @@
   measure.py reparse              rebuild rows.jsonl from the saved streams
 
 Everything goes under $AGY_COST_WORK (default ~/.cache/agy-access-cost), which
-holds private code: never commit it. Only the numbers in the two .jsonl files are published.
+holds private code: never commit it. Only the numbers in the two .jsonl files
+are published, rows.jsonl as runs.jsonl.
 Reads the ledger, the opt-in list and the trial's run ids (to leave its reviews
 out). Reads no finding, verdict or grade, and writes nothing in the trial or
 co-review directories.
@@ -156,8 +157,8 @@ def eligible():
 
 def select():
     """One random review per PR; then R01-R07 at even ranks of the lower 95% by
-    input size, R08-R10 from the top 5% of all reviews (largest, middle,
-    smallest of them), and R00, a probe near the median that is not among them."""
+    input size, R08-R10 from the top 5% of all reviews (smallest, middle,
+    largest of them), and R00, a probe near the median that is not among them."""
     rng = random.Random(2189)
     every = eligible()
     by = collections.defaultdict(list)

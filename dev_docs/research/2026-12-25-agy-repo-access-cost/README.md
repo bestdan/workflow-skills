@@ -80,7 +80,9 @@ reviews of the same setting differ up to about seven times in cost.
 ## How the quota counts tokens
 
 `agy usage --json` reports the share of the quota left to several decimals. It
-was read before and after each batch of 4 to 6 parallel runs of one setting.
+was read before and after each batch of runs of one setting, 4 to 6 side by side
+except for one batch of a single run. The wait before the closing read was 10
+seconds in the first two quota windows and 45 seconds after that.
 
 - **Cached input costs almost nothing.** The best fit puts a cached token at 1% of
   an uncached one. A rate of 10% fits somewhat worse and is not ruled out. Full
@@ -104,8 +106,11 @@ access at medium effort.
 ## Did any run read outside the repo copy?
 
 **No file tool call named a path outside the review input or the repo copy,** in
-any of the 80 runs or the 3 probe runs before them. agy used only its own `read_file` and the reader's
-two tools, and ran no command.
+any of the 80 runs or the 3 probe runs before them. agy used only its own
+`read_file` and the reader's two tools, and ran no command. This was checked over
+every call in the saved streams, including the 34 that failed, and covers the
+reader's relative paths as well as agy's absolute ones. The `outside` count in `runs.jsonl` is narrower: it
+covers only absolute paths in calls that completed.
 
 Nothing was shown to stop it, though. Whether agy would have been refused was not
 tested. The reader does not confine agy either: agy keeps its own `read_file`
@@ -147,8 +152,9 @@ refused here. Whether the tools would have run without it was not tested.
 - **Effort** was set by model ID, `gemini-4-hydrogen-high` or
   `gemini-4-hydrogen-medium`. Low effort was not run.
 - **What agy did** comes from `--output-format stream-json`, which lists every tool
-  call and the tokens of every step. agy reports a file's size, not what it
-  returned, so bytes read are worked out from the line ranges it asked for.
+  call and the tokens of every step. For its own `read_file`, agy reports a file's
+  size, not what it returned, so bytes read are worked out from the line ranges it
+  asked for. For the reader, they are the size of the text it returned.
 
 | Reproduce                               | With                                                                                                                                             |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
