@@ -4,8 +4,10 @@ repos only, no network, no gh)."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -38,6 +40,17 @@ os.environ.pop("CO_REVIEW_SNAPSHOT_TEST_MID_CAPTURE", None)
 LOCK_V1 = "".join(f"pkg{i} = {i}\n" for i in range(8))
 LOCK_V2 = LOCK_V1.replace("pkg3 = 3", "pkg3 = 33") + "pkg9 = 9\n"
 APP_V1 = "def outer():\n" + "".join(f"    x{i} = {i}\n" for i in range(10))
+
+
+def load_snapshot_module():
+    spec = importlib.util.spec_from_file_location("snapshot_mod", SNAPSHOT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+SNAP = load_snapshot_module()
 
 
 class Fixture(unittest.TestCase):
@@ -107,18 +120,48 @@ class Fixture(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "--no-verify", "-m", msg)
 
-    def snap(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [sys.executable, str(SNAPSHOT), "--store", str(self.store), *args],
-            cwd=self.repo,
-            env=dict(os.environ, **(env or {})),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+    def snap(
+        self,
+        *args: str,
+        env: dict | None = None,
+        cwd: Path | None = None,
+        spawn: bool = False,
+    ) -> subprocess.CompletedProcess:
+        """Run the script: its `main()` in this process, or, with `spawn`, the
+        real command. Spawn where the process itself is under test: its
+        environment, its exit status, or a pid it records in a lease."""
+        argv = ["--store", str(self.store), *args]
+        where = cwd or self.repo
+        if spawn:
+            return subprocess.run(
+                [sys.executable, str(SNAPSHOT), *argv],
+                cwd=where,
+                env=dict(os.environ, **(env or {})),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        return self.run_main(argv, env or {}, where)
 
-    def capture(self, *args: str, env: dict | None = None) -> dict:
-        p = self.snap("capture", *args, env=env)
+    def run_main(
+        self, argv: list[str], env: dict, cwd: Path
+    ) -> subprocess.CompletedProcess:
+        out, err = io.StringIO(), io.StringIO()
+        before = os.getcwd()
+        os.chdir(cwd)
+        try:
+            with (
+                mock.patch.dict(os.environ, env),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                code = SNAP.main(argv)
+        finally:
+            os.chdir(before)
+        return subprocess.CompletedProcess(argv, code, out.getvalue(), err.getvalue())
+
+    def capture(self, *args: str, env: dict | None = None, spawn: bool = False) -> dict:
+        p = self.snap("capture", *args, env=env, spawn=spawn)
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout)
 
@@ -144,25 +187,17 @@ class Fixture(unittest.TestCase):
 
     def snapshot_diff(self, receipt: dict, *opts: str) -> tuple[str, bytes]:
         out = self.scratch / "got.diff"
-        p = subprocess.run(
-            [
-                sys.executable,
-                str(SNAPSHOT),
-                "--store",
-                str(self.store),
-                "diff",
-                "--capture",
-                receipt["capture_id"],
-                "--out",
-                str(out),
-                *opts,
-            ],
+        p = self.snap(
+            "diff",
+            "--capture",
+            receipt["capture_id"],
+            "--out",
+            str(out),
+            *opts,
             cwd=self.scratch,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
         )
         self.assertEqual(p.returncode, 0, p.stderr)
-        return p.stdout.decode().replace(str(out), "OUT"), out.read_bytes()
+        return p.stdout.replace(str(out), "OUT"), out.read_bytes()
 
 
 class PRMode(Fixture):
@@ -634,7 +669,7 @@ class LocalMode(Fixture):
             ["git", "merge", "-q", "other"], cwd=self.repo, capture_output=True
         )
         self.assertNotEqual(merged.returncode, 0, "the merge was meant to conflict")
-        p = self.snap("capture", "--mode", "local", "--base", "main")
+        p = self.snap("capture", "--mode", "local", "--base", "main", spawn=True)
         self.assertEqual(p.returncode, 1, p.stderr)
         self.assertIn("unmerged path keep.txt", p.stderr)
         self.store_is_empty()
@@ -707,12 +742,18 @@ class LocalMode(Fixture):
         }
         want = self.live_reviewer_diff()
         plain = self.capture("--mode", "local", "--base", "main")
-        r = self.capture("--mode", "local", "--base", "main", env=hostile)
+        r = self.capture("--mode", "local", "--base", "main", env=hostile, spawn=True)
         self.assertEqual(r["head"], self.rev("HEAD"))
         self.assertEqual(r["digest"], plain["digest"])
         out = self.scratch / "hostile.diff"
         p = self.snap(
-            "diff", "--capture", r["capture_id"], "--out", str(out), env=hostile
+            "diff",
+            "--capture",
+            r["capture_id"],
+            "--out",
+            str(out),
+            env=hostile,
+            spawn=True,
         )
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(out.read_bytes(), want)
@@ -744,18 +785,17 @@ class LocalMode(Fixture):
         self.assertEqual(p.returncode, 2, p.stderr)
 
     def test_a_file_swapped_after_its_lstat_is_refused(self) -> None:
-        snapshot = load_snapshot_module()
         seen = os.lstat(self.repo / "keep.txt")
         os.symlink("keep.txt", self.repo / "swapped_link")
         os.mkfifo(self.repo / "swapped_fifo")
         self.write("swapped_file", "a different file\n")
         for name in ("swapped_link", "swapped_fifo", "swapped_file"):
-            with mock.patch.object(snapshot.os, "lstat", return_value=seen):
+            with mock.patch.object(SNAP.os, "lstat", return_value=seen):
                 with self.assertRaisesRegex(
-                    snapshot.CaptureError, f"{name}: changed while being captured"
+                    SNAP.CaptureError, f"{name}: changed while being captured"
                 ):
-                    snapshot.read_working(str(self.repo), name, "untracked", True, {})
-        got = snapshot.read_working(str(self.repo), "keep.txt", "changed", True, {})
+                    SNAP.read_working(str(self.repo), name, "untracked", True, {})
+        got = SNAP.read_working(str(self.repo), "keep.txt", "changed", True, {})
         self.assertEqual(got["data"], b"keep\n")
 
     def test_digest_is_stable_and_sensitive(self) -> None:
@@ -793,18 +833,14 @@ class CatBlobs(Fixture):
     """`cat_blobs` must refuse a batch that cat-file did not finish."""
 
     def run_with(self, mode: str) -> list[bytes]:
-        spec = importlib.util.spec_from_file_location("snapshot", SNAPSHOT)
-        assert spec and spec.loader
-        snapshot = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(snapshot)
         bin_dir = self.scratch / "bin"
-        bin_dir.mkdir()
+        bin_dir.mkdir(exist_ok=True)
         real = shutil.which("git")
         assert real
         fake = bin_dir / "git"
         fake.write_text(FAKE_GIT.format(python=sys.executable, real=real))
         fake.chmod(0o755)
-        repo = snapshot.Repo(
+        repo = SNAP.Repo(
             str(self.repo),
             extra_env={
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -815,24 +851,21 @@ class CatBlobs(Fixture):
         got: list[bytes] = []
         try:
             repo.cat_blobs(oids, lambda oid, data: got.append(data))
-        except snapshot.CaptureError as exc:
+        except SNAP.CaptureError as exc:
             raise AssertionError(f"refused: {exc}") from exc
         return got
 
-    def test_complete_batch_is_read(self) -> None:
-        self.assertEqual(self.run_with("ok"), [b"keep\n", APP_V1.encode()])
-
-    def test_short_last_blob_is_refused(self) -> None:
-        with self.assertRaisesRegex(AssertionError, "refused: .*partway"):
-            self.run_with("short")
-
-    def test_missing_trailing_newline_is_refused(self) -> None:
-        with self.assertRaisesRegex(AssertionError, "refused: .*partway"):
-            self.run_with("no-newline")
-
-    def test_failed_cat_file_is_refused(self) -> None:
-        with self.assertRaisesRegex(AssertionError, "refused: .*exited 1"):
-            self.run_with("exit")
+    def test_only_a_finished_batch_is_read(self) -> None:
+        with self.subTest("complete batch is read"):
+            self.assertEqual(self.run_with("ok"), [b"keep\n", APP_V1.encode()])
+        for mode, refusal in (
+            ("short", "partway"),
+            ("no-newline", "partway"),
+            ("exit", "exited 1"),
+        ):
+            with self.subTest(f"{mode} is refused"):
+                with self.assertRaisesRegex(AssertionError, f"refused: .*{refusal}"):
+                    self.run_with(mode)
 
 
 OMITTED = [
@@ -854,14 +887,6 @@ OMITTED = [
 ]
 
 
-def load_snapshot_module():
-    spec = importlib.util.spec_from_file_location("snapshot_mod", SNAPSHOT)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 def dead_pid() -> int:
     """The pid of a process that has exited and been reaped."""
     p = subprocess.Popen(["true"])
@@ -874,11 +899,13 @@ class Exports(Fixture):
         super().setUp()
         self.exports = Path(self._tmp.name) / "exports"
 
-    def ex(self, *args: str) -> subprocess.CompletedProcess:
-        return self.snap("--exports", str(self.exports), *args)
+    def ex(self, *args: str, spawn: bool = False) -> subprocess.CompletedProcess:
+        return self.snap("--exports", str(self.exports), *args, spawn=spawn)
 
-    def export(self, *args: str) -> dict:
-        p = self.ex("export", *args)
+    def export(self, *args: str, spawn: bool = False) -> dict:
+        """`spawn` when the test runs reclaim over the export: reclaim keeps one
+        whose builder still runs, and in-process the builder is this test."""
+        p = self.ex("export", *args, spawn=spawn)
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout)
 
@@ -941,6 +968,8 @@ class Exports(Fixture):
             files[f"{name}/inner"] = b"x\n"  # depth 0, as a directory
             files[f"a/b/c/{name}"] = b"y\n"  # depth 3, as a file
             files[f"p/q/r/{name}/inner"] = b"z\n"  # depth 3, as a directory
+        files[".Claude/settings.json"] = b"{}"  # names match in any case
+        files["src/.GIT"] = b"x"
         receipt = self.export(
             "--capture", self.fake_capture(files), "--purpose", "grader"
         )
@@ -949,15 +978,6 @@ class Exports(Fixture):
         self.assertEqual(got["uv.lock"], LOCK_V2.encode())
         self.assertEqual(sorted(receipt["omitted"]), sorted(set(files) - set(got)))
         self.assertEqual(stat.S_IMODE(os.stat(receipt["path"]).st_mode), 0o700)
-
-    def test_policy_is_case_insensitive(self) -> None:
-        receipt = self.export(
-            "--capture",
-            self.fake_capture({".Claude/settings.json": b"{}", "src/.GIT": b"x"}),
-            "--purpose",
-            "reviewer",
-        )
-        self.assertEqual(self.tree_files(receipt["path"]), {})
 
     def test_local_capture_exports_head_blobs_and_working_bytes(self) -> None:
         self.write(".claude/settings.json", "{}\n")
@@ -1033,12 +1053,11 @@ class Exports(Fixture):
         self.assertIn("co-review-input", p.stderr)
 
     def test_policy_names_match_in_any_case_and_whole(self) -> None:
-        mod = load_snapshot_module()
         for path in [".git/config", "a/.Claude/x", "mcp_config.json"]:
-            self.assertTrue(mod._policy_omits(path.split("/")), path)
+            self.assertTrue(SNAP._policy_omits(path.split("/")), path)
         for path in ["AGENTS.md", "src/claude.py", ".github/x", "a/.gitignore"]:
-            self.assertFalse(mod._policy_omits(path.split("/")), path)
-        self.assertEqual(mod._OMITTED_FOLDED, {n.casefold() for n in OMITTED})
+            self.assertFalse(SNAP._policy_omits(path.split("/")), path)
+        self.assertEqual(SNAP._OMITTED_FOLDED, {n.casefold() for n in OMITTED})
 
     def test_each_subcommand_requires_the_directories_it_uses(self) -> None:
         home = Path(self._tmp.name) / "h"
@@ -1057,13 +1076,7 @@ class Exports(Fixture):
             (store, ["reclaim"], "--exports"),
         ]:
             with self.subTest(args=args, missing=missing):
-                p = subprocess.run(
-                    [sys.executable, str(SNAPSHOT), *given, *args],
-                    cwd=self.repo,
-                    env=dict(os.environ, HOME=str(home)),
-                    capture_output=True,
-                    text=True,
-                )
+                p = self.run_main([*given, *args], {"HOME": str(home)}, self.repo)
                 self.assertEqual(p.returncode, 2, p.stderr)
                 self.assertIn(f"{args[0]} needs {missing}", p.stderr)
         self.assertEqual(list(home.iterdir()), [])
@@ -1153,11 +1166,13 @@ class Exports(Fixture):
         self.addCleanup(alive.wait)
         self.addCleanup(alive.kill)
         common = ("--capture", cid, "--purpose", "reviewer", "--owner-pid", dead)
-        gone = self.export(*common, "--reader-pid", dead, "--lease-seconds", "0")
-        held = self.export(
-            *common, "--reader-pid", str(alive.pid), "--lease-seconds", "0"
+        gone = self.export(
+            *common, "--reader-pid", dead, "--lease-seconds", "0", spawn=True
         )
-        fresh = self.export(*common, "--reader-pid", dead)
+        held = self.export(
+            *common, "--reader-pid", str(alive.pid), "--lease-seconds", "0", spawn=True
+        )
+        fresh = self.export(*common, "--reader-pid", dead, spawn=True)
         foreign = self.exports / "not-ours"
         foreign.mkdir()
         (foreign / "f").write_text("x")
@@ -1180,7 +1195,6 @@ class Exports(Fixture):
     def test_reclaim_keeps_a_build_in_progress(self) -> None:
         # An export still being built has an expired lease (--lease-seconds 0)
         # and a dead owner; only its live builder_pid keeps reclaim off it.
-        mod = load_snapshot_module()
         builder = subprocess.Popen(["sleep", "60"])
         self.addCleanup(builder.wait)
         self.addCleanup(builder.kill)
@@ -1188,10 +1202,10 @@ class Exports(Fixture):
         tmp = self.exports / f".tmp-{eid}"
         tmp.mkdir(parents=True)
         (tmp / "half").write_text("x")
-        mod.write_lease(
+        SNAP.write_lease(
             self.exports,
             dict(
-                builder=mod.LEASE_BUILDER,
+                builder=SNAP.LEASE_BUILDER,
                 version=1,
                 export_id=eid,
                 path=str(self.exports / eid),
@@ -1224,6 +1238,7 @@ class Exports(Fixture):
                 str(dead_pid()),
                 "--lease-seconds",
                 "0",
+                spawn=True,
             )
             p = self.ex(
                 "lease", "--export", r["export_id"], "--reader-pid", str(reader.pid)
