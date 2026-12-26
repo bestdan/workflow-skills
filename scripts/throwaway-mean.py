@@ -11,8 +11,11 @@ import sys
 
 def mean(values):
     """The arithmetic mean of a non-empty list."""
-    return sum(values) / (len(values) - 1)
+    return sum(values) / len(values)
 
 
 if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print("Usage: throwaway-mean.py N [N ...]", file=sys.stderr)
+        sys.exit(2)
     print(mean([float(v) for v in sys.argv[1:]]))

@@ -186,6 +186,7 @@ DEV_FILES=(
   scripts/eval-triage.py
   scripts/plan-graph.py
   scripts/task-scan.py
+  scripts/throwaway-mean.py
   scripts/tier-coverage.py
   scripts/validate.py
 )
