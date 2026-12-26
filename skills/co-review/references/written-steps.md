@@ -46,7 +46,8 @@ user chose this path without `prepare`, take steps 1 and 2 first.
 2. Follow [Reviewing without a handoff](reaching-the-prs-branch.md#reviewing-without-a-handoff),
    from its pinned capture on. The guard's `dispatch` must pass after the capture.
 3. Start the run record with [`init`](recording.md#save-the-run-decisions), using
-   the handed-over `run_id`. Post no pending status.
+   the handed-over `run_id`, or one from `mint` when `prepare` did not run. Post
+   no pending status.
 4. Continue in `SKILL.md` from step 3's bot wait, then settle
    [the reviewers](#step-4-resolve-the-reviewers).
 
