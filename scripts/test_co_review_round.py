@@ -10,6 +10,7 @@ sibling scripts answer from its COREVIEW_PREFLIGHT_DIR seam.
 import importlib.util
 import json
 import os
+import re
 import shlex
 import stat
 import subprocess
@@ -55,6 +56,9 @@ elif name == "repo view":
 elif name == "api user":
     print("bestdan-bot")
 elif "--method" in args:
+    if world["lock_state"]:
+        for folder in (home / ".claude/co-review-input/record").glob("*.inputs"):
+            folder.chmod(0o500)
     print(json.dumps({"url": "https://api.example/status"}))
 elif "statuses" in args[1]:
     print(json.dumps(world["statuses"]))
@@ -142,6 +146,7 @@ class RoundCase(unittest.TestCase):
             "repo": REPO,
             "statuses": [],
             "fail": [],
+            "lock_state": False,
         }
         if path.exists():
             state = json.loads(path.read_text())
@@ -159,9 +164,9 @@ class RoundCase(unittest.TestCase):
 
     # --- running the driver ---
 
-    def drive(self, *args, cwd=None):
+    def drive(self, *args, cwd=None, script=SCRIPT):
         return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
+            [sys.executable, str(script), *args],
             cwd=cwd or self.repo,
             env=self.env,
             capture_output=True,
@@ -302,6 +307,50 @@ class PrepareTests(RoundCase):
         (folder,) = (self.home / ".claude/co-review-input/record").glob("*.inputs")
         state = json.loads((folder / "round.json").read_text())
         self.assertEqual((state["outcome"], state["pending"]), ("aborted", None))
+
+    def test_a_failed_mint_starts_nothing(self):
+        broken = self.home / "scripts"
+        broken.mkdir()
+        for path in SCRIPT.parent.iterdir():
+            (broken / path.name).symlink_to(path)
+        head = "def cmd_mint(args: argparse.Namespace) -> str:\n"
+        for name, old, new in (
+            (SCRIPT.name, "", ""),
+            ("co-review-record-inputs.py", head, head + '    sys.exit("no ID")\n'),
+        ):
+            source = (SCRIPT.parent / name).read_text()
+            self.assertIn(old, source)
+            (broken / name).unlink()
+            (broken / name).write_text(source.replace(old, new) if old else source)
+        proc = self.drive(
+            *("prepare", "--coordinator-model", "m", "--", "7"),
+            script=broken / SCRIPT.name,
+        )
+        reply = self.answer(proc, "stop")
+        self.assertEqual(reply["reason"], "could not mint a run ID: no ID")
+        self.assert_nothing_started()
+
+    def test_a_file_error_after_the_post_leaves_a_round_abort_can_end(self):
+        self.world(lock_state=True)
+        proc = self.drive("prepare", "--coordinator-model", "m", "--", "7")
+        reply = self.answer(proc, "stop")
+        self.assertIn("could not read or write a file", reply["reason"])
+        self.assertEqual([state for state, _ in self.posted()], ["pending"])
+        (run,) = re.findall(r"^ROUND: run_id=(\S+)$", proc.stdout, re.M)
+        folder = self.home / f".claude/co-review-input/record/{run}.inputs"
+        folder.chmod(0o700)
+        self.world(
+            lock_state=False,
+            statuses=[
+                {
+                    "context": "co-review",
+                    "state": "pending",
+                    "description": self.posted()[0][1],
+                }
+            ],
+        )
+        proc = self.drive("abort", "--run", run, "--reason", "disk")
+        self.assertTrue(self.answer(proc, "ok")["status_posted"])
 
     def test_an_unposted_status_is_a_warning(self):
         self.env["WORKFLOW_SKILLS_CO_REVIEW_STATUS_OWNERS"] = "someone"

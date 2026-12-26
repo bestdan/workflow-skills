@@ -460,7 +460,9 @@ def prepare(args: argparse.Namespace) -> NoReturn:
     }
     require_guard("prepare", pr)
     action, warnings = preflight(args, pr, attended)
-    run_id = script("co-review-record-inputs.py", "mint")[1]
+    code, run_id, err = script("co-review-record-inputs.py", "mint")
+    if code != 0 or not run_id:
+        stop(f"could not mint a run ID: {last_line(err) or f'exit {code}'}")
     checkout = text(["git", "rev-parse", "--show-toplevel"])[1]
     state: Dict[str, Any] = {
         "run_id": run_id,
@@ -534,6 +536,8 @@ def prepare(args: argparse.Namespace) -> NoReturn:
     # Saved first, so `abort` still looks if this process dies while posting.
     with round_lock(run_id) as path:
         record.write_json(path, {**state, "pending": "posting"})
+    # The answer comes after the post, and `abort` needs the ID if it never does.
+    print(f"ROUND: run_id={run_id}", flush=True)
     state["pending"], line = post_pending(run_id, pr)
 
     wait = f'"{SCRIPTS / "await-pr-review.sh"}" ' + shlex.join(
@@ -761,7 +765,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
     phase = {"prepare": prepare, "abort": abort, "next": next_step}[args.phase]
     try:
-        phase(args)
+        try:
+            phase(args)
+        except OSError as exc:
+            # A full disk or an unwritable folder, perhaps after pending was posted.
+            stop(
+                f"could not read or write a file: {exc}",
+                "Report the reason and end the round. If a ROUND line was printed, "
+                "run `abort` with its run ID once the file problem is fixed.",
+            )
     except Done as done:
         print(json.dumps({"phase": args.phase, **done.answer}))
         return 1 if done.answer["result"] == "stop" else 0
