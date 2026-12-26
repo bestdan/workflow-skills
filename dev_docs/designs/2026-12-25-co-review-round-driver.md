@@ -300,10 +300,12 @@ Results, each from the PR 3 branch's own copy of the plugin on a throwaway PR:
 | 1. Typed by the owner   | Waiting on the owner           | Waiting on the owner          | [#2219](https://github.com/bestdan/workflow-skills/pull/2219)                              |
 | 2. Started by the model | Allowed, `agy` and `copilot`   | Allowed                       | [#2217](https://github.com/bestdan/workflow-skills/pull/2217), `2026-12-26T20-15-04Z-a115` |
 | 3. T3 child thread      | Allowed, `agy`                 | Allowed                       | [#2218](https://github.com/bestdan/workflow-skills/pull/2218), `2026-12-26T20-15-24Z-9e7f` |
-| 4. Codex lead           | Waiting on a Codex-led session | Not used by a Codex lead      | [#2219](https://github.com/bestdan/workflow-skills/pull/2219)                              |
+| 4. Codex lead           | Waiting on a Codex-led session | Not used by a Codex lead      | [#2220](https://github.com/bestdan/workflow-skills/pull/2220)                              |
 
 The markers were accepted in both rounds. In case 2, one reviewer's ID given
-under the other's name was refused.
+under the other's name was refused. The orchestrator agent, not the
+owner, sent the message that starts case 4: Codex's own approval reviewer decides
+there, whoever asks.
 
 The driver already has its grant by then (PR 2), but a grant covers only a typed
 `/co-review`. `save-reply` goes live only for the cases that pass.
