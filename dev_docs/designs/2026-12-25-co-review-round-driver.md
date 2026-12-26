@@ -264,7 +264,7 @@ the count were that kind of write
 | Child                        | Source                                            | State                                                                                                                                                          |
 | ---------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Claude sub-agent             | `~/.claude/projects/…/subagents/agent-<id>.jsonl` | Verified: the reply is there. In 289 reconciler transcripts it was a `SubagentHandback` call 257 times and final text 32 times, so the reader must handle both |
-| T3 child thread              | `t3 thread show <id> --json`                      | Verified: returns message text for my own thread, outside the sandbox. Finished children's reviews copied in cases 2 and 3 below                               |
+| T3 child thread              | `t3 thread show <id> --json`                      | Verified: returns message text for my own thread, outside the sandbox. Finished children's reviews copied in all four cases below                              |
 | Codex sub-agent (Codex lead) | Codex's session files                             | Not checked. A reply from a native Codex sub-agent keeps today's step until a test passes                                                                      |
 
 The copy must bind to the run. The driver does not see the child start, so it
@@ -297,13 +297,16 @@ Results, each from the PR 3 branch's own copy of the plugin on a throwaway PR:
 
 | Case                    | T3 child                                      | Claude sub-agent (reconciler) | Round                                                                                      |
 | ----------------------- | --------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------ |
-| 1. Typed by the owner   | Waiting on the owner                          | Waiting on the owner          | [#2219](https://github.com/bestdan/workflow-skills/pull/2219)                              |
+| 1. Typed by the owner   | Allowed, `agy` and `copilot`                  | Allowed                       | [#2219](https://github.com/bestdan/workflow-skills/pull/2219), `2026-12-26T20-31-50Z-df49` |
 | 2. Started by the model | Allowed, `agy` and `copilot`                  | Allowed                       | [#2217](https://github.com/bestdan/workflow-skills/pull/2217), `2026-12-26T20-15-04Z-a115` |
 | 3. T3 child thread      | Allowed, `agy`                                | Allowed                       | [#2218](https://github.com/bestdan/workflow-skills/pull/2218), `2026-12-26T20-15-24Z-9e7f` |
 | 4. Codex lead           | Approved, `agy`, `copilot` and the reconciler | None in this round            | [#2220](https://github.com/bestdan/workflow-skills/pull/2220), `2026-12-26T20-22-39Z-656d` |
 
 Every marker was accepted. In case 2, one reviewer's ID given under the other's
 name was refused.
+
+In case 1 the typed command's grant named the installed plugin's path, not the
+branch copy that ran, so the check allowed those commands without the grant.
 
 In case 4 Codex's own approval reviewer approved each command. The orchestrator
 agent, not the owner, sent the message that started it. Its reconciler ran as a

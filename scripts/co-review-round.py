@@ -757,7 +757,7 @@ def joined_text(message: Dict[str, Any]) -> str:
     return "\n".join(b["text"] for b in blocks(message) if b.get("type") == "text")
 
 
-def claude_reply(child: str) -> Tuple[str, Optional[str]]:
+def claude_reply(child: str) -> Tuple[Optional[str], Optional[str]]:
     """A Claude sub-agent's launch prompt, and its reply once it has finished."""
     found = list(
         (Path.home() / ".claude" / "projects").glob(
@@ -777,7 +777,7 @@ def claude_reply(child: str) -> Tuple[str, Optional[str]]:
             if row.get("type") in ("user", "assistant"):
                 turns.append(row)
     if not turns:
-        return "", None
+        return None, None
     prompt = joined_text(turns[0]["message"])
     last = turns[-1]
     if last["type"] == "user":
@@ -813,7 +813,7 @@ def claude_reply(child: str) -> Tuple[str, Optional[str]]:
     return prompt, "\n".join(part for part in parts if part)
 
 
-def t3_reply(child: str) -> Tuple[str, Optional[str]]:
+def t3_reply(child: str) -> Tuple[Optional[str], Optional[str]]:
     """A T3 child thread's launch prompt, and its reply once it has finished."""
     code, out, err = text(
         ["t3", "thread", "show", child, "--json", "--messages", "1000"]
@@ -826,7 +826,9 @@ def t3_reply(child: str) -> Tuple[str, Optional[str]]:
     try:
         shown = json.loads(out)
         thread, messages = shown["thread"], shown["messages"]
-        if not messages or messages[0]["role"] != "user":
+        if not messages:
+            return None, None
+        if messages[0]["role"] != "user":
             return "", None
         last = messages[-1]
         done = (
@@ -883,9 +885,10 @@ def save_reply(args: argparse.Namespace) -> NoReturn:
         # T3's thread IDs hold a colon or are UUIDs. A sub-agent's ID is neither.
         on_t3 = ":" in args.child or args.child.count("-") == 4
         prompt, reply = (t3_reply if on_t3 else claude_reply)(args.child)
-        lines = [line.strip() for line in prompt.splitlines()]
+        lines = [line.strip() for line in (prompt or "").splitlines()]
         found = [line for line in lines if line.startswith(MARKER)]
-        if found != [marker]:
+        # No prompt at all is a child that has barely started, refused below.
+        if prompt is not None and found != [marker]:
             refuse(
                 f"the child's launch prompt does not hold the line `{marker}`"
                 + (f"; it holds {found}" if found else ""),
@@ -972,6 +975,8 @@ def parse(argv: List[str]) -> argparse.Namespace:
     if args.phase != "prepare" and not record.RUN_ID_RE.match(args.run):
         parser.error(f"--run {args.run!r} is not a run ID")
     if args.phase == "save-reply":
+        if args.attempt < 1:
+            parser.error("--attempt counts from 1")
         # Both go into a path.
         if not re.fullmatch(r"\w[\w:%.-]*", args.child):
             parser.error(f"--child {args.child!r} is not a child ID")

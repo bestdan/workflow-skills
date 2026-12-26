@@ -699,6 +699,9 @@ class SaveReplyTests(RoundCase):
             with self.subTest(name):
                 self.transcript(self.prompt(), *rows)
                 self.assertIn("not finished", self.save("again"))
+        path = self.home / f".claude/projects/p/s/subagents/agent-{self.AGENT}.jsonl"
+        path.write_text("")
+        self.assertIn("not finished", self.save("again"))
 
     def test_an_unfinished_t3_child_is_refused(self):
         argv = ("--reviewer", "agy")
@@ -711,6 +714,9 @@ class SaveReplyTests(RoundCase):
                 self.thread(self.prompt("reviewer=agy"), "Found it.", **changes)
                 reason = self.save("again", *argv, child=self.THREAD)
                 self.assertIn("not finished", reason)
+        (self.home / "thread.json").write_text('{"thread": {}, "messages": []}')
+        reason = self.save("again", *argv, child=self.THREAD)
+        self.assertIn("not finished", reason)
         self.thread(self.prompt("reviewer=agy"), "It.", "REVIEW_COMPLETE: FINDINGS")
         self.assertIn("no findings", self.save("again", *argv, child=self.THREAD))
         for output in ("not json", "[]", "{}", '{"thread": {}, "messages": [{}]}'):
@@ -751,6 +757,7 @@ class SaveReplyTests(RoundCase):
             (*run, self.AGENT, "--reviewer", "../x"),
             (*run, self.AGENT, "--reviewer", "book", "--reconciler"),
             (*run, self.AGENT),
+            (*run, self.AGENT, "--reviewer", "book", "--attempt", "0"),
         ):
             self.assertEqual(self.drive(*argv).returncode, 2)
 
