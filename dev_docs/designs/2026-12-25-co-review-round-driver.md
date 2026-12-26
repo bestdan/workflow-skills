@@ -171,8 +171,10 @@ returning it again could run codex twice.
 
 **After a failure**, the agent reruns the same phase. A finished phase given
 the same inputs returns its saved result, except `fix-check` and `push`, which
-always run their live check again. `again` means a wait slice ended and the same
-command should run again.
+always run their live check again. `again` means no owner decision is
+needed: a wait slice ended and the same command should run again, or `prepare`
+found the PR in another worktree and the agent must enter it first. Unattended
+runs get `again` too.
 
 **After a lost session**, `next --run <id>` says where the round stands, and the
 phase it names checks the live head. From PR 7, `next --pr <n>` finds the
@@ -200,7 +202,12 @@ does not:
 - whether pending was posted, and the bot wait's deadline;
 - the checkout path and the resolved arguments;
 - a copy of the config, and the path it came from;
+- the PR's URL and head branch, which `abort` needs and `meta.json` lacks;
 - the rendered launch lines, child IDs, launch times, and the saved push target.
+
+The saved PR details, diff and resolved arguments sit outside that folder, in
+`~/.claude/co-review-input/`, because `mapping.json` names who is behind each
+blind label and the reconciler is handed paths to read.
 
 PR number, head, base, mode, reviewer plan and labels stay in `meta.json` and
 `mapping.json`. The driver uses its own lock file, because `finish` takes the
@@ -227,7 +234,9 @@ A phase refuses to run when:
 - it runs from a different checkout than `prepare` did.
 
 `abort` and `next` are exempt from all of these. `next` only reads state, and
-`abort` uses the saved PR identity and posts only through the publish guard.
+`abort` uses the saved PR identity and posts only through the publish guard. It
+also posts only over this round's own pending, which it finds by the run ID in the
+status description, so it cannot fail a pass or a newer round on the same head.
 
 `fix-check` and `push` are required only when the round has a fix commit.
 Without one, `close` skips them and the landed check, and records that nothing

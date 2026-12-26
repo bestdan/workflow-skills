@@ -51,6 +51,10 @@ the fix commit, marked as carried, rather than reposted as a review of it.
 
 ## The call
 
+In a round that `co-review-round.py prepare` started, `prepare` has posted
+`pending` and `abort` posts the explicit `failure`. Use the first command below
+only on the [written steps](written-steps.md).
+
 Keep the [publication guard](pr-guards.md#review-publication) and the status
 write in the same shell call so approval precedes the live check.
 For GitHub Actions substitute `--mode github-actions --base <baseRefOid>`

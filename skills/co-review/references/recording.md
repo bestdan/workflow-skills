@@ -199,6 +199,9 @@ nothing for a reviewer still `pending`.
 
 ## Save the run decisions
 
+`co-review-round.py prepare` has already run `mint` and `init` for the rounds it
+starts, so skip both there and use its `run_id`.
+
 Use `co-review-record-inputs.py` at the absolute plugin path that SKILL.md
 renders. The commands below share the same `--run-id` from `mint` and use
 `$HOME/.claude/co-review-input/record` by default. Each saved decision can be

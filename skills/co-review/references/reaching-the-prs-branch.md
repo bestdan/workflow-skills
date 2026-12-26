@@ -1,8 +1,8 @@
 # Reaching the PR's branch
 
 Two questions the default disposition has to answer before it spends anything on
-reviewers. Both are pointed at from `SKILL.md`'s pre-flight sections; this file
-holds the reasoning.
+reviewers. `co-review-round.py prepare` acts on both, and so do
+the [written steps](written-steps.md#the-pre-flights); this file holds the reasoning.
 
 ## Why staleness checks `headRefName`
 
