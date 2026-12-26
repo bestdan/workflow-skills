@@ -24,8 +24,8 @@ copies none of their rules.
   rounds. It covers the stretch with the most refusals.
 - **Whole job:** 10 small PRs, 30 points. Each phase replaces its own written
   steps in `SKILL.md` in the PR that adds it, so there is no single switch-over.
-- **Question for the owner:** may one permission rule cover the driver's PR
-  stamp and status posts? I recommend yes. PR 2 needs the answer.
+- **Decided by the owner on 2026-12-26:** one permission rule covers the
+  driver's PR stamp and status posts ([section 4](#4-permissions)).
 
 In this document, **verified** means I read the code or ran a count, and
 **inferred** means I did not test it.
@@ -292,7 +292,9 @@ each still need their own reader.
 - **What that rule covers:** the driver would stamp the PR and post the
   `co-review` status under one approval. `SKILL.md` already grants both scripts
   one by one, so a typed `/co-review` gains no new power. A person who adds the
-  settings rule does approve both at once.
+  settings rule does approve both at once. The owner agreed to this on
+  2026-12-26. The alternative was for `prepare`, `record` and `close` to print
+  those commands, which adds about five commands to a round.
 - **Unchanged:** the push, posting a PR review, landing, custom reviewers, and
   the exact CLI reviewer lines all keep their own approvals. So does the
   `coreview-codex-access.py` line, which the agent runs itself.
@@ -408,11 +410,3 @@ the driver runs `finish` itself. Both targets compare with PR 1's baseline:
   apart. Rounds with a refusal fall to under 10%, from a provisional 38%.
 
 If PR 2 misses its mark, stop and find out why before PR 4.
-
-## Question for the owner
-
-**May one permission rule cover the driver's stamp and status posts?**
-**I recommend yes.** It is the same power the skill grants now, and pushes and PR
-reviews keep their own approvals. If no, `prepare`, `record` and `close` print
-those commands instead, which adds about five commands to a round. PR 2 needs
-this answer, because `prepare` posts the pending status.
