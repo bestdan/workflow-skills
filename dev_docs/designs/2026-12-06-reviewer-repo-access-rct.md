@@ -5,6 +5,12 @@ status: proposed
 
 # Reviewer repo access in paired co-reviews
 
+**Status: ended early on 2026-12-25, unfinished.** The owner
+[ended the trial](../decisions/2026-12-25-end-repo-access-trial-and-give-codex-access.md)
+short of its targets, and no adoption decision comes from it. The
+[closing record](../research/2026-12-25-repo-access-trial-closing.md) has the
+counts. The rest of this file is the design as it stood.
+
 For each eligible review, launch two fresh instances of the same pinned
 reviewer on the same frozen diff. One can inspect a read-only snapshot of the
 reviewed tree. The other receives the diff alone. A run with both codex and

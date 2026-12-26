@@ -23,8 +23,6 @@ Usage:
   co-review-record-inputs.py findings --run-id <id> --findings <reconciler.json> [--replace]
   co-review-record-inputs.py timing --run-id <id> [--prereqs-ready-at <epoch>] \
       [--reconciled-at <epoch>] [--replace]
-  co-review-record-inputs.py reconciler-plan --run-id <id> --model <m> \
-      (--available | --unavailable) [--replace]
   co-review-record-inputs.py reconciler --run-id <id> (--model <m> | --unknown) [--replace]
   co-review-record-inputs.py build --run-id <id> --head-sha <sha>
   co-review-record-inputs.py handoff --run-id <id> --repo <owner/name> --pr <n> --head-sha <sha>
@@ -47,18 +45,17 @@ Two models, kept apart. `coordinator_model` is pinned by `init`: the model of
 the session running the review. `reconciler_model` is the model that produced
 the verdicts, saved by `reconciler` once the reconciler has returned, and
 `build` refuses a run without that decision. The two differ when the
-coordinator hands reconciliation to a child on another model. The plan saved
-by `reconciler-plan` (the reconciler the coordinator intends to run, and
-whether its path is available) never fills `reconciler_model`: a reconciler
+coordinator hands reconciliation to a child on another model. A reconciler
 that fell back to another model is recorded as the model that ran, and an
-unreported one as `--unknown` (null), never as the planned or requested model.
-The plan stays out of the run record.
+unreported one as `--unknown` (null), never as the requested model.
 
 Blinding. The reconciler sees only neutral labels. The label -> identity
 mapping is saved apart from the reconciler's array, and `findings` refuses an
 array whose sources are anything but "Reviewer <letters>" labels, since a
 reviewer's name there means the grade was not blind. `label` refuses to point
-one label at two identities.
+one label at two identities. codex's `context` comes from what
+coreview-codex-access.py saved for the run, when it saved anything. So does its
+`route` once it ran, and a --route that disagrees is refused.
 
 Saved state lives in <dir>/<run_id>.inputs/ and is written under a per-run
 lock, by atomic replace. Re-running a subcommand with the same values is a
@@ -460,6 +457,17 @@ def cmd_reviewer(args: argparse.Namespace) -> str:
         if "reviewer_plan" in meta and name not in meta["reviewer_plan"]:
             raise InputError(f"reviewer {name}: outside the saved plan")
         entry = next((r for r in meta["reviewers"] if r["name"] == name), None)
+        given = codex_dispatch(sdir).get("route") if name == "codex" else None
+        if given is not None:
+            if updates.get("route", given) != given:
+                raise InputError(
+                    f"--route {args.route} contradicts codex's dispatch, "
+                    f"which was {given!r}"
+                )
+            # Only a review that ran: with a route the ledger refuses a model
+            # on any other row, and an agent may well have named one.
+            if args.disposition == "ran":
+                updates["route"] = given
         fresh = entry is None
         candidate = copy.deepcopy(entry) if entry else {"name": name}
         if (
@@ -485,6 +493,13 @@ def cmd_reviewer(args: argparse.Namespace) -> str:
                 changed = candidate.pop("failure_class", None) is not None or changed
             if args.disposition == "ran" and args.reason is None:
                 changed = candidate.pop("reason", None) is not None or changed
+            # With a route the ledger refuses a model on a row that did not run.
+            if (
+                args.disposition != "ran"
+                and args.model is None
+                and "route" in candidate
+            ):
+                changed = candidate.pop("model", None) is not None or changed
         check_reviewer(candidate, name)
         if fresh:
             meta["reviewers"].append(candidate)
@@ -650,6 +665,13 @@ def cmd_label(args: argparse.Namespace) -> str:
         identity["context"] = None if args.context == "null" else args.context
     with locked(args.dir, args.run_id) as sdir:
         load_meta(sdir, args.run_id)
+        given = dispatched_context(sdir) if identity.get("name") == "codex" else None
+        if given is not None:
+            if identity.setdefault("context", given) != given:
+                raise InputError(
+                    f"--context {args.context} contradicts codex's dispatch, "
+                    f"which gave it {given!r}; omit --context for codex"
+                )
         mapping = read_json(sdir / "mapping.json", {})
         saved = mapping.get(args.label)
         if saved is not None and saved != identity:
@@ -662,6 +684,25 @@ def cmd_label(args: argparse.Namespace) -> str:
             write_json(sdir / "mapping.json", mapping)
             return f"INPUTS: {args.label} saved"
         return f"INPUTS: {args.label} unchanged"
+
+
+def dispatched_context(sdir: Path) -> str | None:
+    """What codex was given to read, as coreview-codex-access.py saved it for
+    the run; None when nothing was saved."""
+    saved = codex_dispatch(sdir)
+    if not saved:
+        return None
+    context = saved.get("context")
+    if context not in ("diff", "repo"):
+        raise InputError(f"{sdir / 'codex-access.json'} names no context")
+    return context
+
+
+def codex_dispatch(sdir: Path) -> dict:
+    saved = read_json(sdir / "codex-access.json", {})
+    if not isinstance(saved, dict):
+        raise InputError(f"{sdir / 'codex-access.json'} is not a JSON object")
+    return saved
 
 
 def describe(identity: dict) -> str:
@@ -725,30 +766,6 @@ def cmd_timing(args: argparse.Namespace) -> str:
         return "INPUTS: timing unchanged"
 
 
-def cmd_reconciler_plan(args: argparse.Namespace) -> str:
-    plan = {
-        "model": model_name(args.model, "--model"),
-        "available": bool(args.available),
-    }
-    with locked(args.dir, args.run_id) as sdir:
-        meta = load_meta(sdir, args.run_id)
-        saved = meta.get("reconciler_plan")
-        if saved is not None and saved != plan and not args.replace:
-            raise InputError(
-                f"reconciler plan is already saved as {saved!r}, not {plan!r}; "
-                "pass --replace to change a saved decision"
-            )
-        verb = "unchanged" if saved == plan else "saved"
-        if saved != plan:
-            meta["reconciler_plan"] = plan
-            write_json(sdir / "meta.json", meta)
-    available = "yes" if plan["available"] else "no"
-    return (
-        f"INPUTS: reconciler plan {verb}; candidates takes "
-        f"--reconciler-model {plan['model']} --reconciler-available {available}"
-    )
-
-
 def cmd_reconciler(args: argparse.Namespace) -> str:
     model = None if args.unknown else model_name(args.model, "--model")
     with locked(args.dir, args.run_id) as sdir:
@@ -756,14 +773,8 @@ def cmd_reconciler(args: argparse.Namespace) -> str:
         changed = merge(meta, {"reconciler_model": model}, "reconciler", args.replace)
         if changed:
             write_json(sdir / "meta.json", meta)
-        plan = (meta.get("reconciler_plan") or {}).get("model")
     shown = model if model is not None else "unknown (null)"
-    note = (
-        f"; planned {plan}, recorded as the model that ran"
-        if plan is not None and plan != model
-        else ""
-    )
-    return f"INPUTS: reconciler {shown} {'saved' if changed else 'unchanged'}{note}"
+    return f"INPUTS: reconciler {shown} {'saved' if changed else 'unchanged'}"
 
 
 def assemble(meta: dict, mapping: dict, findings: list) -> dict:
@@ -793,6 +804,8 @@ def assemble(meta: dict, mapping: dict, findings: list) -> dict:
         )
     if problems:
         raise InputError("incomplete: " + "; ".join(problems))
+    # Nothing writes `reconciler_plan` now; a run saved by an earlier release may
+    # still hold one.
     run = {
         k: v
         for k, v in meta.items()
@@ -1079,13 +1092,6 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument(f"--{field.replace('_', '-')}", type=epoch)
     p.add_argument("--replace", action="store_true")
 
-    p = add("reconciler-plan", "fix the planned reconciler and its availability")
-    p.add_argument("--model", required=True, help="the model planned to reconcile")
-    path = p.add_mutually_exclusive_group(required=True)
-    path.add_argument("--available", action="store_true")
-    path.add_argument("--unavailable", action="store_true")
-    p.add_argument("--replace", action="store_true")
-
     p = add("reconciler", "save the model that produced the verdicts")
     which = p.add_mutually_exclusive_group(required=True)
     which.add_argument("--model", help="from the reconciler's execution metadata")
@@ -1117,7 +1123,6 @@ COMMANDS = {
     "label": cmd_label,
     "findings": cmd_findings,
     "timing": cmd_timing,
-    "reconciler-plan": cmd_reconciler_plan,
     "reconciler": cmd_reconciler,
     "build": cmd_build,
     "finish": cmd_finish,

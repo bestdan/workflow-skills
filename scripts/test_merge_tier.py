@@ -599,19 +599,19 @@ class ForecastTests(unittest.TestCase):
 
 # PR #1888's two registry changes, cut down to the lines around its hunks: it
 # rewords a comment and registers one new module in typecheck.sh, and rewords a
-# comment and runs one new test file in test-co-review-trial.sh.
+# comment and runs one new test file in test-widgets.sh.
 TYPECHECK_BASE = """\
 #!/usr/bin/env bash
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STRICT_FILES=(scripts/research-spike.py)
 
-# co-review-trial/waits.py, its wait replay, co-review-trial/costs.py, its
-# cost outcomes, and co-review-trial/sensitivity.py, its secondary outcomes
+# widgets/waits.py, its wait replay, widgets/costs.py, its
+# cost outcomes, and widgets/sensitivity.py, its secondary outcomes
 # and robustness checks, the same way,
 CONSUMER_FILES=(
-  scripts/co-review-trial/costs.py
-  scripts/co-review-trial/sensitivity.py
+  scripts/widgets/costs.py
+  scripts/widgets/sensitivity.py
   scripts/co-review-snapshot.py
 )
 EXCLUDED_FROM_TYPECHECK=(
@@ -625,62 +625,62 @@ exit "$rc"
 """
 TYPECHECK_1888 = TYPECHECK_BASE.replace(
     """\
-# cost outcomes, and co-review-trial/sensitivity.py, its secondary outcomes
+# cost outcomes, and widgets/sensitivity.py, its secondary outcomes
 # and robustness checks, the same way,
 """,
     """\
-# cost outcomes, co-review-trial/sensitivity.py, its secondary outcomes
-# and robustness checks, and co-review-trial/descriptive.py, its grader noise
+# cost outcomes, widgets/sensitivity.py, its secondary outcomes
+# and robustness checks, and widgets/descriptive.py, its grader noise
 # and overlap of high findings, the same way,
 """,
 ).replace(
-    "  scripts/co-review-trial/sensitivity.py\n",
-    "  scripts/co-review-trial/sensitivity.py\n  scripts/co-review-trial/descriptive.py\n",
+    "  scripts/widgets/sensitivity.py\n",
+    "  scripts/widgets/sensitivity.py\n  scripts/widgets/descriptive.py\n",
 )
 RUNNER_BASE = """\
 #!/usr/bin/env bash
-# scripts/test_co_review_trial_waits.py, the wait replay in
-# co-review-trial/waits.py, and scripts/test_co_review_trial_sensitivity.py,
+# scripts/test_widget_waits.py, the wait replay in
+# widgets/waits.py, and scripts/test_widget_sensitivity.py,
 # the secondary outcomes and robustness checks in
-# co-review-trial/sensitivity.py.
+# widgets/sensitivity.py.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 rc=0
-python3 "$ROOT/scripts/test_co_review_trial_records.py" || rc=1
-python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1
-python3 "$ROOT/scripts/test_co_review_trial_sensitivity.py" || rc=1
+python3 "$ROOT/scripts/test_widget_records.py" || rc=1
+python3 "$ROOT/scripts/test_widget_waits.py" || rc=1
+python3 "$ROOT/scripts/test_widget_sensitivity.py" || rc=1
 exit "$rc"
 """
 RUNNER_1888 = RUNNER_BASE.replace(
     """\
-# co-review-trial/waits.py, and scripts/test_co_review_trial_sensitivity.py,
+# widgets/waits.py, and scripts/test_widget_sensitivity.py,
 # the secondary outcomes and robustness checks in
-# co-review-trial/sensitivity.py.
+# widgets/sensitivity.py.
 """,
     """\
-# co-review-trial/waits.py, scripts/test_co_review_trial_sensitivity.py,
+# widgets/waits.py, scripts/test_widget_sensitivity.py,
 # the secondary outcomes and robustness checks in
-# co-review-trial/sensitivity.py, and
-# scripts/test_co_review_trial_descriptive.py, the grader noise and overlap of
-# high findings in co-review-trial/descriptive.py.
+# widgets/sensitivity.py, and
+# scripts/test_widget_descriptive.py, the grader noise and overlap of
+# high findings in widgets/descriptive.py.
 """,
 ).replace(
     'exit "$rc"',
-    'python3 "$ROOT/scripts/test_co_review_trial_descriptive.py" || rc=1\nexit "$rc"',
+    'python3 "$ROOT/scripts/test_widget_descriptive.py" || rc=1\nexit "$rc"',
 )
 ADDITIVE_POLICY = (
     POLICY
     + """\
 additive_only:
   - scripts/typecheck.sh
-  - scripts/test-co-review-trial.sh
+  - scripts/test-widgets.sh
 uncapped_additions:
   - scripts/test_*.py
 """
 )
 TYPECHECK = "scripts/typecheck.sh"
-RUNNER = "scripts/test-co-review-trial.sh"
+RUNNER = "scripts/test-widgets.sh"
 
 
 def registry_file(path, base, head, status="modified"):
@@ -706,12 +706,12 @@ class AdditiveOnlyTests(TierHarness):
         return self.run_tier(facts, policy=policy)
 
     def test_1888_registers_a_module_and_a_test_and_stays_auto(self):
-        facts = pr(files=[("scripts/co-review-trial/descriptive.py", 20, 0)])
+        facts = pr(files=[("scripts/widgets/descriptive.py", 20, 0)])
         facts["files"] += [
             registry_file(TYPECHECK, TYPECHECK_BASE, TYPECHECK_1888),
             registry_file(RUNNER, RUNNER_BASE, RUNNER_1888),
             {
-                "path": "scripts/test_co_review_trial_descriptive.py",
+                "path": "scripts/test_widget_descriptive.py",
                 "additions": 314,
                 "deletions": 0,
                 "status": "added",
@@ -723,9 +723,9 @@ class AdditiveOnlyTests(TierHarness):
             result["notes"],
             [
                 f"{TYPECHECK} only adds entries: 1 entry"
-                " (scripts/co-review-trial/descriptive.py) added to CONSUMER_FILES",
+                " (scripts/widgets/descriptive.py) added to CONSUMER_FILES",
                 f"{RUNNER} only adds entries: 1 entry"
-                " (scripts/test_co_review_trial_descriptive.py) added to test"
+                " (scripts/test_widget_descriptive.py) added to test"
                 " invocations",
             ],
         )
@@ -739,12 +739,12 @@ class AdditiveOnlyTests(TierHarness):
         self.assertEqual(len(result["notes"]), 1)
 
     def test_removing_an_entry_is_human_and_names_it(self):
-        head = TYPECHECK_BASE.replace("  scripts/co-review-trial/sensitivity.py\n", "")
+        head = TYPECHECK_BASE.replace("  scripts/widgets/sensitivity.py\n", "")
         result = self.run_registry(head)
         self.assertEqual(
             result["reasons"],
             [
-                f"{TYPECHECK}: 1 entry (scripts/co-review-trial/sensitivity.py)"
+                f"{TYPECHECK}: 1 entry (scripts/widgets/sensitivity.py)"
                 " removed from CONSUMER_FILES"
             ],
         )
@@ -752,11 +752,11 @@ class AdditiveOnlyTests(TierHarness):
 
     def test_unregistering_a_test_is_human(self):
         head = RUNNER_BASE.replace(
-            'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1\n', ""
+            'python3 "$ROOT/scripts/test_widget_waits.py" || rc=1\n', ""
         )
         self.assert_human(
             self.run_registry(head, path=RUNNER),
-            f"{RUNNER}: 1 entry (scripts/test_co_review_trial_waits.py) removed"
+            f"{RUNNER}: 1 entry (scripts/test_widget_waits.py) removed"
             " from test invocations",
         )
 
@@ -783,8 +783,8 @@ class AdditiveOnlyTests(TierHarness):
 
     def test_many_removed_entries_are_sampled(self):
         head = TYPECHECK_BASE.replace(
-            "  scripts/co-review-trial/costs.py\n"
-            "  scripts/co-review-trial/sensitivity.py\n"
+            "  scripts/widgets/costs.py\n"
+            "  scripts/widgets/sensitivity.py\n"
             "  scripts/co-review-snapshot.py\n",
             "",
         ).replace("STRICT_FILES=(scripts/research-spike.py)", "STRICT_FILES=()")
@@ -795,7 +795,7 @@ class AdditiveOnlyTests(TierHarness):
         result = self.run_registry(head, base=base)
         self.assertIn(
             f"{TYPECHECK}: 4 entries (scripts/a.py, scripts/co-review-snapshot.py,"
-            " scripts/co-review-trial/costs.py, +1 more)"
+            " scripts/widgets/costs.py, +1 more)"
             " removed from CONSUMER_FILES",
             result["reasons"],
         )
@@ -841,7 +841,7 @@ class AdditiveOnlyTests(TierHarness):
                 self.assert_human(self.run_registry(head), reason)
 
     def test_a_test_run_moved_past_the_exit_is_human(self):
-        line = 'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1\n'
+        line = 'python3 "$ROOT/scripts/test_widget_waits.py" || rc=1\n'
         head = RUNNER_BASE.replace(line, "").replace(
             'exit "$rc"\n', f'exit "$rc"\n{line}'
         )
@@ -853,7 +853,7 @@ class AdditiveOnlyTests(TierHarness):
     def test_an_exec_run_is_code_not_an_entry(self):
         head = RUNNER_BASE.replace(
             "rc=0\n",
-            'rc=0\nexec python3 "$ROOT/scripts/test_co_review_trial_waits.py"\n',
+            'rc=0\nexec python3 "$ROOT/scripts/test_widget_waits.py"\n',
         )
         self.assert_human(self.run_registry(head, path=RUNNER), "of code outside")
 
@@ -897,8 +897,8 @@ class AdditiveOnlyTests(TierHarness):
 
     def test_a_registry_outside_auto_still_needs_an_auto_glob(self):
         policy = ADDITIVE_POLICY.replace(
-            "  - scripts/test-co-review-trial.sh\n",
-            "  - scripts/test-co-review-trial.sh\n  - tools/registry.sh\n",
+            "  - scripts/test-widgets.sh\n",
+            "  - scripts/test-widgets.sh\n  - tools/registry.sh\n",
         )
         result = self.run_registry(
             TYPECHECK_1888,
@@ -942,11 +942,9 @@ class AdditiveOnlyTests(TierHarness):
     def test_a_line_continued_from_a_prefix_is_code(self):
         # `FOO=1 \` applies to the line after it, so a test inserted there
         # takes the prefix from the test that had it.
-        prefixed = (
-            'FOO=1 \\\npython3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1'
-        )
+        prefixed = 'FOO=1 \\\npython3 "$ROOT/scripts/test_widget_waits.py" || rc=1'
         base = RUNNER_BASE.replace(
-            'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1', prefixed
+            'python3 "$ROOT/scripts/test_widget_waits.py" || rc=1', prefixed
         )
         head = base.replace(
             "FOO=1 \\\n", 'FOO=1 \\\npython3 "$ROOT/scripts/test_new.py" || rc=1\n'
@@ -960,7 +958,7 @@ class AdditiveOnlyTests(TierHarness):
         self.assert_human(self.run_registry(array_head, base=array_base), "of code")
 
     def test_a_carriage_return_does_not_hide_a_removal(self):
-        run = 'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1'
+        run = 'python3 "$ROOT/scripts/test_widget_waits.py" || rc=1'
         for sep in ("\r", "\v", "\f", "\x85", "\u2028"):
             with self.subTest(sep=repr(sep)):
                 head = RUNNER_BASE.replace(run, f"# {sep}{run}")
@@ -969,7 +967,7 @@ class AdditiveOnlyTests(TierHarness):
     def test_a_test_put_in_front_of_a_run_is_code(self):
         # Each line before the run passes something on to the run's first
         # test: a gate, a prefix, a pipe. A new first test would take it over.
-        first = 'python3 "$ROOT/scripts/test_co_review_trial_records.py" || rc=1'
+        first = 'python3 "$ROOT/scripts/test_widget_records.py" || rc=1'
         new = 'python3 "$ROOT/scripts/test_new.py" || rc=1\n'
         for before in ("true &&", "printf x |", "X=\x01 \\", "FOO=1\\\n# x \\"):
             with self.subTest(before=before):
@@ -980,7 +978,7 @@ class AdditiveOnlyTests(TierHarness):
                 )
 
     def test_appending_to_a_run_after_a_gate_stays_additive(self):
-        last = 'python3 "$ROOT/scripts/test_co_review_trial_sensitivity.py" || rc=1'
+        last = 'python3 "$ROOT/scripts/test_widget_sensitivity.py" || rc=1'
         base = RUNNER_BASE.replace("rc=0\n", "rc=0\ntrue &&\n")
         head = base.replace(
             last, last + '\npython3 "$ROOT/scripts/test_new.py" || rc=1'
@@ -1055,11 +1053,9 @@ class AdditiveOnlyTests(TierHarness):
 
     def test_a_comment_ending_in_a_backslash_continues_nothing(self):
         base = TYPECHECK_1888.replace(
-            "# co-review-trial/waits.py", "# note \\\n# co-review-trial/waits.py"
+            "# widgets/waits.py", "# note \\\n# widgets/waits.py"
         )
-        head = base.replace(
-            "# co-review-trial/waits.py", "# co-review-trial/waits.py, reworded"
-        )
+        head = base.replace("# widgets/waits.py", "# widgets/waits.py, reworded")
         self.assertEqual(self.run_registry(head, base=base)["tier"], "auto")
 
     def test_a_changed_shebang_is_code(self):
@@ -1086,15 +1082,15 @@ class AdditiveOnlyTests(TierHarness):
             'exit "$rc"\npython3 "$ROOT/scripts/test_never_run.py" || rc=1',
         )
         head = base.replace(
-            'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1\n', ""
+            'python3 "$ROOT/scripts/test_widget_waits.py" || rc=1\n', ""
         ).replace(
             'python3 "$ROOT/scripts/test_never_run.py" || rc=1',
             'python3 "$ROOT/scripts/test_never_run.py" || rc=1\n'
-            'python3 "$ROOT/scripts/test_co_review_trial_waits.py" || rc=1',
+            'python3 "$ROOT/scripts/test_widget_waits.py" || rc=1',
         )
         self.assert_human(
             self.run_registry(head, path=RUNNER, base=base),
-            f"{RUNNER}: 1 entry (scripts/test_co_review_trial_waits.py) removed"
+            f"{RUNNER}: 1 entry (scripts/test_widget_waits.py) removed"
             " from test invocations",
         )
 
@@ -1139,15 +1135,6 @@ class RepoPolicyTests(unittest.TestCase):
         self.assertEqual(tier, "auto", reasons)
         self.assertEqual(len(notes), 1)
         facts["files"] = [registry_file(TYPECHECK, TYPECHECK_1888, TYPECHECK_BASE)]
-        self.assertEqual(tier_mod.classify(facts, self.policy, "on")[0], "human")
-
-    def test_the_test_runner_registers_additively(self):
-        facts = pr([], title="feat(scripts): add a test")
-        facts["files"] = [registry_file(RUNNER, RUNNER_BASE, RUNNER_1888)]
-        tier, reasons, notes = tier_mod.classify(facts, self.policy, "on")
-        self.assertEqual(tier, "auto", reasons)
-        self.assertEqual(len(notes), 1)
-        facts["files"] = [registry_file(RUNNER, RUNNER_1888, RUNNER_BASE)]
         self.assertEqual(tier_mod.classify(facts, self.policy, "on")[0], "human")
 
     def test_dated_records_are_auto_and_live_docs_human(self):

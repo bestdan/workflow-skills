@@ -83,8 +83,10 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/SKILL.md and commands/doctor.md, diff-anchor-check.py is
 # invoked the same way by skills/co-review/SKILL.md step 12,
 # coreview-reviewer-gate.py the same way by skills/co-review/SKILL.md step 5,
-# with coreview_classify.py, its output classifier, which grade.py also loads,
+# with coreview_classify.py, its output classifier,
 # and grok-telemetry-gate.py, which that script runs for the grok gate,
+# coreview-codex-access.py, which runs codex in a repo opted in to repo access,
+# from the command line coreview-dispatch.py prints,
 # co-review-record.py is the reviewer-ledger write /co-review invokes the
 # same way, co-review-record-inputs.py, which builds that write's inputs and
 # loads it, the same way, coreview-input-lock.py the same way by
@@ -95,24 +97,13 @@ STRICT_FILES=(scripts/research-spike.py)
 # skills/co-review/references/status.md, co-review-carry.py the same way by
 # the same file, co-review-route.py the same way by
 # skills/co-review/references/routes.md, co-review-args.py the same way by
-# skills/co-review/SKILL.md steps 1 and 4, co-review-trial.py, the
-# repo-access trial's entry point, the same way by
-# skills/co-review/SKILL.md and its references/repo-access-trial.md (with the
-# launcher, grade.py, arms.py, accounting.py, driver.py and operations.py it
-# loads),
-# co-review-stats.py loads co-review-trial/analysis.py, the trial's
-# statistics, co-review-trial/records.py, its per-pair records, and
-# co-review-trial/waits.py, its wait replay, co-review-trial/costs.py, its
-# cost outcomes, co-review-trial/sensitivity.py, its secondary outcomes
-# and robustness checks, and co-review-trial/descriptive.py, its grader noise
-# and overlap of high findings, the same way,
-# co-review-trial-verify.py, its CLI verification harness, which the owner
-# runs as bare python3 on each host, co-review-trial-race-check.py, its
-# store race check, which the owner runs the same way,
-# co-review-snapshot.py, the trial's frozen reviewed input, the same way by
-# the trial driver,
-# co-review-snapshot-reader.py, the only file tool a trial reviewer gets, by
-# the trial launcher and, through the MCP config it writes, by codex,
+# skills/co-review/SKILL.md steps 1 and 4,
+# co-review-stats.py the same way by commands/co-review-stats.md,
+# co-review-snapshot.py, which copies the reviewed commit out of the repo, by
+# coreview-codex-access.py and by
+# skills/co-review/references/reaching-the-prs-branch.md,
+# co-review-snapshot-reader.py, the only file tool codex gets in that copy, by
+# coreview-codex-access.py and, through the MCP config it writes, by codex,
 # final-head-check.py, which loads co-review-evidence.py, the same way by
 # skills/deliver-task/SKILL.md step 7,
 # pr-complexity.py the same way by
@@ -149,22 +140,6 @@ CONSUMER_FILES=(
   scripts/co-review-status.py
   scripts/co-review-carry.py
   scripts/final-head-check.py
-  scripts/co-review-trial.py
-  scripts/co-review-trial-verify.py
-  scripts/co-review-trial-race-check.py
-  scripts/co-review-trial/store.py
-  scripts/co-review-trial/launcher.py
-  scripts/co-review-trial/grade.py
-  scripts/co-review-trial/arms.py
-  scripts/co-review-trial/accounting.py
-  scripts/co-review-trial/driver.py
-  scripts/co-review-trial/operations.py
-  scripts/co-review-trial/analysis.py
-  scripts/co-review-trial/records.py
-  scripts/co-review-trial/waits.py
-  scripts/co-review-trial/costs.py
-  scripts/co-review-trial/sensitivity.py
-  scripts/co-review-trial/descriptive.py
   scripts/co-review-snapshot.py
   scripts/co-review-snapshot-reader.py
   scripts/co-review-route.py
@@ -181,6 +156,7 @@ CONSUMER_FILES=(
   scripts/tier-forecast.py
   scripts/coreview-input-lock.py
   scripts/coreview-dispatch.py
+  scripts/coreview-codex-access.py
   scripts/co-review-stats.py
   scripts/co-review-ledger-sync.py
   scripts/worktree-teardown-reminder.py

@@ -165,6 +165,57 @@ print(sorted(recs[1]))
   assert_equal "$(remote_file ha)" "$(reference "$A" ha)"
 }
 
+@test "a flush killed while it reclones leaves the last good copy" {
+  add_run "$A" ha r1
+  sync "$A" ha push
+  before="$(cat "$A/shared/ledgers/ha.jsonl")"
+  # A changed remote makes the clone unusable, and this one hangs the reclone.
+  printf '#!/bin/sh\ntouch "%s/fetching"\nexec sleep 30\n' "$TEST_TMPDIR" >"$TEST_TMPDIR/fake-ssh"
+  chmod +x "$TEST_TMPDIR/fake-ssh"
+  run python3 -c '
+import os, pathlib, signal, subprocess, sys, time
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+for _ in range(150):
+    if pathlib.Path(sys.argv[1]).exists():
+        break
+    time.sleep(0.1)
+os.killpg(p.pid, signal.SIGKILL)
+sys.exit(p.wait() != -signal.SIGKILL)
+' "$TEST_TMPDIR/fetching" env GIT_SSH_COMMAND="$TEST_TMPDIR/fake-ssh" CO_REVIEW_HOST=ha \
+    CO_REVIEW_LEDGER_REMOTE="ssh://hang.invalid/ledgers.git" \
+    python3 "$REPO_ROOT/$SCRIPT_REL" --dir "$A" --push
+  assert_success
+  assert_file_exists "$TEST_TMPDIR/fetching"
+  assert_equal "$(cat "$A/shared/ledgers/ha.jsonl")" "$before"
+}
+
+@test "a flush killed between the two renames gets its copy back with no network" {
+  add_run "$A" ha r1
+  sync "$A" ha push
+  mv "$A/shared" "$A/shared.old"
+  mv "$REMOTE" "$REMOTE.away"
+  sync "$A" ha push
+  assert_output "ledger sync: up to date"
+  assert_file_exists "$A/shared/ledgers/ha.jsonl"
+  assert_file_not_exists "$A/shared.old"
+}
+
+@test "a failed push or pull keeps the last good copy, and the next flush reclones" {
+  add_run "$A" ha r1
+  sync "$A" ha push
+  touch "$A/shared/.git/old-clone"
+  add_run "$A" ha r2
+  mv "$REMOTE" "$REMOTE.away"
+  sync "$A" ha pull
+  assert_output "$(printf 'ledger sync: ❌ unreachable\nledger sync: ❌ unreachable')"
+  assert_file_exists "$A/shared/ledgers/ha.jsonl"
+  mv "$REMOTE.away" "$REMOTE"
+  sync "$A" ha push
+  assert_output "ledger sync: pushed 1 runs"
+  assert_file_not_exists "$A/shared/.git/old-clone"
+  assert_file_not_exists "$A/shared.old"
+}
+
 @test "a clone mid-rebase is discarded and recloned" {
   add_run "$A" ha r1
   sync "$A" ha push
@@ -492,6 +543,22 @@ wait_for() {
   assert_equal "${lines[1]}" "ledger sync: pushed 1 runs"
 }
 
+@test "--detach outlives a host that kills the session's systemd scope" {
+  systemd-run --user --scope --quiet --collect true 2>/dev/null || skip "needs a systemd user manager"
+  # A remote slow enough that the flush is still running when the scope stops.
+  printf '#!/bin/sh\nsleep 1\nfor c; do :; done\neval "$c"\n' >"$TEST_TMPDIR/slow-ssh"
+  chmod +x "$TEST_TMPDIR/slow-ssh"
+  add_run "$A" ha r1
+  unit="ledger-sync-test-$$-$RANDOM.scope"
+  run env CO_REVIEW_HOST=ha GIT_SSH_COMMAND="$TEST_TMPDIR/slow-ssh" GIT_SSH_VARIANT=simple \
+    CO_REVIEW_LEDGER_REMOTE="ssh://slow.invalid$REMOTE" \
+    systemd-run --user --scope --quiet --collect --unit="$unit" \
+    sh -c 'python3 "$1" --dir "$2" --push --detach; systemctl --user kill -s KILL "$3"; sleep 30' \
+    sh "$REPO_ROOT/$SCRIPT_REL" "$A" "$unit"
+  assert_failure 137
+  wait_for "$A/last-push.log" "ledger sync: pushed 1 runs"
+}
+
 @test "--detach with sync off prints nothing, starts nothing, and writes no log" {
   unset CO_REVIEW_LEDGER_REMOTE
   add_run "$A" ha r1
@@ -517,177 +584,42 @@ print("\n".join(h["command"] for group in hooks for h in group["hooks"]))
   assert_output 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-ledger-sync.py" --push --detach'
 }
 
-# --- the trial's grading data: trial/<host>.jsonl ------------------------------
+# --- what the repo-access trial left behind -----------------------------------
 
-# tsync <dir> <host> <push|pull>: sync with the trial home at <dir>.trial.
-tsync() {
-  run env CO_REVIEW_HOST="$2" python3 "$REPO_ROOT/$SCRIPT_REL" --dir "$1" --trial-dir "$1.trial" "--$3"
+# add_context_run <dir> <host> <run_id>: a run whose records say what each
+# reviewer could read, as the recorder writes them for codex with repo access.
+add_context_run() {
+  printf '{"type": "run", "schema": 1, "run_id": "%s", "host": "%s", "ts": "2026-12-24T00:00:00Z", "repo": "org/private", "reviewers": [{"name": "codex", "disposition": "ran", "model": "m", "duration_s": 5, "context": "repo"}]}\n' \
+    "$3" "$2" >>"$1/findings.jsonl"
+  printf '{"type": "finding", "run_id": "%s", "host": "%s", "sources": ["codex"], "source_contexts": {"codex": "repo"}, "human_corroborated": false, "verdict": "high", "issue": "private prose"}\n' \
+    "$3" "$2" >>"$1/findings.jsonl"
 }
 
-trial_file() { git --git-dir="$REMOTE" show "main:trial/$1.jsonl"; }
-
-# trial_row <dir> <grading_id> <status> [extra json fields]: one R row with
-# every field grade.py writes, finding text and a repo path included.
-trial_row() {
-  printf '{"schema": 1, "trial_version": "rct-1", "host": "ha", "run_id": "r1", "grading_id": "%s", "seed": 42, "packet": "swap", "target": "codex", "dispatch_index": 1, "status": "%s", "pair_keys": {"codex": {"trial_version": "rct-1", "host": "ha", "run_id": "r1", "reviewer": "codex", "extra": "unlisted"}}, "source_contexts": {"Reviewer A": "repo", "Reviewer B": null}, "sources": ["Reviewer A"], "file": "secret/path.py", "line": 3, "verdict": "high", "issue": "private prose", "recommended_fix": "private fix", "rationale": "private why", "omitted_path": false, "base_matches_live": true, "diff_no_output": [], "graded_at": "2026-12-01T00:00:00Z"%s}\n' \
-    "$2" "$3" "${4:-}" >>"$1/trial-repo-access.jsonl"
-}
-
-# trial_manifest <dir> <grading_id> [extra json fields]: a grading manifest with
-# every field but the grading's models.
-trial_manifest() {
-  mkdir -p "$1.trial/gradings/$2"
-  printf '{"schema": 1, "trial_version": "rct-1", "host": "ha", "run_id": "r1", "grading_id": "%s", "seed": 42, "capture": "cap-secret", "created_at": "2026-12-01T00:00:00Z", "base_matches_live": true, "diff_no_output": [], "enrolled": [{"reviewer": "codex", "label": "Reviewer A", "pair_key": {"trial_version": "rct-1", "host": "ha", "run_id": "r1", "reviewer": "codex"}, "extra": "unlisted"}], "runs": [{"dispatch_index": 0, "packet": "base", "target": null, "sha256": "digest-secret", "labels": ["Reviewer A", "Reviewer B"], "labels_with_findings": ["Reviewer A"], "contexts": {"Reviewer A": "diff", "Reviewer B": null}}]%s}\n' \
-    "$2" "${3:-}" >"$1.trial/gradings/$2/manifest.json"
-}
-
-@test "trial rows and manifests reach trial/<host>.jsonl through their allowlists" {
-  trial_manifest "$A" g1
-  trial_row "$A" g1 graded ', "unlisted": "x"'
-  trial_row "$A" g1 missing ', "reason": "export: capture entry scripts/private.py has no sha256"'
-  trial_row "$A" g1 graded ', "appendix": true, "skipped": null, "raised_by": ["codex"]'
-  tsync "$A" ha push
+@test "a run whose records carry context and source_contexts is pushed like any other" {
+  add_context_run "$A" ha r1
+  sync "$A" ha push
   assert_success
-  assert_output "ledger sync: pushed 0 runs, 3 trial records"
-  assert_equal "$(git --git-dir="$REMOTE" log -1 --format=%s main)" "ledger: ha +0 runs +3 trial records"
-  run python3 -c '
-import json, sys
-recs = [json.loads(l) for l in sys.stdin]
-print([r["type"] for r in recs])
-print(sorted(recs[0]))
-print(sorted(recs[0]["enrolled"][0]), sorted(recs[0]["enrolled"][0]["pair_key"]))
-print(sorted(recs[0]["runs"][0]))
-print(sorted(recs[1]))
-print(sorted(recs[1]["pair_keys"]["codex"]))
-print(recs[2]["status"], "reason" in recs[2])
-' < <(trial_file ha)
-  assert_success
-  assert_line --index 0 "['manifest', 'grade', 'grade']"
-  assert_line --index 1 "['enrolled', 'grading_id', 'host', 'run_id', 'runs', 'schema', 'trial_version', 'type']"
-  assert_line --index 2 "['label', 'pair_key', 'reviewer'] ['host', 'reviewer', 'run_id', 'trial_version']"
-  assert_line --index 3 "['contexts', 'dispatch_index', 'labels', 'labels_with_findings', 'packet', 'target']"
-  assert_line --index 4 "['base_matches_live', 'diff_no_output', 'dispatch_index', 'graded_at', 'grading_id', 'host', 'omitted_path', 'packet', 'pair_keys', 'run_id', 'schema', 'source_contexts', 'sources', 'status', 'target', 'trial_version', 'type', 'verdict']"
-  assert_line --index 5 "['host', 'reviewer', 'run_id', 'trial_version']"
-  assert_line --index 6 "missing False"
-  run trial_file ha
-  for text in private secret unlisted '"seed"' '"capture"' sha256 created_at appendix raised_by '"reason"'; do
-    refute_output --partial "$text"
-  done
-  # The findings ledger is untouched by trial data.
-  run git --git-dir="$REMOTE" show main:ledgers/ha.jsonl
-  assert_failure
+  assert_output "ledger sync: pushed 1 runs"
+  assert_equal "$(remote_file ha)" '{"host": "ha", "repo": "org/private", "reviewers": [{"disposition": "ran", "duration_s": 5, "model": "m", "name": "codex"}], "run_id": "r1", "schema": 1, "ts": "2026-12-24T00:00:00Z", "type": "run"}
+{"host": "ha", "human_corroborated": false, "run_id": "r1", "sources": ["codex"], "type": "finding", "verdict": "high"}'
 }
 
-@test "a manifest's grading models reach trial/<host>.jsonl" {
-  trial_manifest "$A" g1 ', "grader_model": "g", "matcher_model": "m", "reconciler_model": "r"'
-  tsync "$A" ha push
-  assert_success
-  run python3 -c '
-import json, sys
-r = json.loads(sys.stdin.readline())
-print([r[k] for k in ("grader_model", "matcher_model", "reconciler_model")])
-' < <(trial_file ha)
-  assert_output "['g', 'm', 'r']"
-}
-
-@test "a value of the wrong shape under an allowlisted key is dropped, not copied" {
-  trial_row "$A" g1 graded
-  printf '{"grading_id": "g1", "status": {"text": "private"}, "verdict": ["private"], "sources": [{"private": 1}, "Reviewer A"], "source_contexts": {"Reviewer A": "private arm"}, "pair_keys": {"codex": "private"}}\n' \
-    >>"$A/trial-repo-access.jsonl"
-  tsync "$A" ha push
-  assert_output "ledger sync: pushed 0 runs, 2 trial records"
-  run trial_file ha
-  refute_output --partial private
-  assert_equal "$(trial_file ha | tail -1)" '{"grading_id": "g1", "pair_keys": {"codex": null}, "source_contexts": {}, "sources": ["Reviewer A"], "status": null, "type": "grade", "verdict": null}'
-}
-
-@test "a grading attempt's usage fields reach trial/<host>.jsonl, unknown kept as null" {
-  trial_row "$A" g1 graded ', "usage_attempt": "a1", "grader_input_tokens": 345, "grader_output_tokens": 21, "matcher_input_tokens": null, "matcher_output_tokens": {"private": 1}'
-  tsync "$A" ha push
-  assert_success
-  run python3 -c '
-import json, sys
-r = json.loads(sys.stdin.readline())
-print([r[k] for k in ("usage_attempt", "grader_input_tokens", "grader_output_tokens", "matcher_input_tokens", "matcher_output_tokens")])
-' < <(trial_file ha)
-  assert_output "['a1', 345, 21, None, None]"
-}
-
-@test "a recovered row lands after its original, and a second push adds nothing" {
-  trial_manifest "$A" g1
-  trial_row "$A" g1 missing ', "reason": "grading deadline"'
-  add_run "$A" ha r1
-  tsync "$A" ha push
-  assert_output "ledger sync: pushed 1 runs, 2 trial records"
-  # The recovery repeats every key field of the row it recovers.
-  trial_row "$A" g1 graded ', "recovered": true'
-  tsync "$A" ha push
-  assert_output "ledger sync: pushed 0 runs, 1 trial records"
-  run python3 -c '
-import json, sys
-print([(r["type"], r.get("status"), r.get("recovered")) for r in map(json.loads, sys.stdin)])
-' < <(trial_file ha)
-  assert_output "[('manifest', None, None), ('grade', 'missing', None), ('grade', 'graded', True)]"
-  before="$(trial_file ha)"
-  tsync "$A" ha push
+@test "trial files already in the shared repo are kept as they are, and local trial data is not read" {
+  local seed="$TEST_TMPDIR/seed" before
+  git clone -q "$REMOTE" "$seed" 2>/dev/null
+  mkdir -p "$seed/trial"
+  printf '{"type": "grade", "grading_id": "g1"}\n' | tee "$seed/trial/ha.jsonl" >"$seed/trial/hb.jsonl"
+  git -C "$seed" add trial
+  git -C "$seed" commit -q -m trial
+  git -C "$seed" push -q origin HEAD:main
+  before="$(git --git-dir="$REMOTE" rev-parse main:trial)"
+  printf '{"grading_id": "g2", "status": "graded"}\n' >"$A/trial-repo-access.jsonl"
+  sync "$A" ha push
   assert_output "ledger sync: up to date"
-  assert_equal "$(commits)" 2
-  assert_equal "$(trial_file ha)" "$before"
-}
-
-@test "a torn last trial row waits for the next flush, and the rows before it go" {
-  trial_row "$A" g1 graded
-  printf '{"grading_id": "g1", "status": "gra' >>"$A/trial-repo-access.jsonl"
-  tsync "$A" ha push
-  assert_output "ledger sync: pushed 0 runs, 1 trial records"
-}
-
-@test "two machines sharing a hostname keep each other's trial rows" {
-  trial_row "$A" ga graded
-  trial_row "$B" gb graded
-  tsync "$A" same push
-  tsync "$B" same push
-  assert_output "ledger sync: pushed 0 runs, 1 trial records"
-  assert_equal "$(trial_file same | wc -l | tr -d ' ')" 2
-}
-
-@test "a rejected push with trial rows pending re-selects them against the fetched file" {
-  trial_row "$A" ga graded
-  tsync "$A" same push
-  trial_row "$B" gb graded
-  tsync "$B" same push
-  # A's clone is now behind: its push is rejected, fetched, and retried.
-  trial_row "$A" ga2 graded
-  tsync "$A" same push
-  assert_success
-  assert_output "ledger sync: pushed 0 runs, 1 trial records"
-  run python3 -c '
-import json, sys
-print(sorted(r["grading_id"] for r in map(json.loads, sys.stdin)))
-' < <(trial_file same)
-  assert_output "['ga', 'ga2', 'gb']"
-  tsync "$A" same push
-  assert_output "ledger sync: up to date"
-}
-
-@test "the trial home defaults to co-review-trial beside --dir" {
-  H="$TEST_TMPDIR/home/.claude"
-  mkdir -p "$H/co-review" "$H/co-review-trial/gradings/g1"
-  trial_manifest "$TEST_TMPDIR/scratch" g1
-  mv "$TEST_TMPDIR/scratch.trial/gradings/g1/manifest.json" "$H/co-review-trial/gradings/g1/"
-  sync "$H/co-review" ha push
-  assert_output "ledger sync: pushed 0 runs, 1 trial records"
-}
-
-@test "--pull leaves every host's trial file in the clone and names them" {
-  trial_row "$B" gb graded
-  tsync "$B" hb push
-  trial_row "$A" ga graded
   add_run "$A" ha r1
-  tsync "$A" ha pull
+  sync "$A" ha pull
   assert_success
-  assert_line --index 0 "ledger sync: pushed 1 runs, 1 trial records"
-  assert_line --index 1 "ledger sync: pulled 1 host files, 2 trial files"
-  assert_file_exists "$A/shared/trial/ha.jsonl"
+  assert_output "$(printf 'ledger sync: pushed 1 runs\nledger sync: pulled 1 host files')"
+  assert_equal "$(git --git-dir="$REMOTE" rev-parse main:trial)" "$before"
   assert_file_exists "$A/shared/trial/hb.jsonl"
 }

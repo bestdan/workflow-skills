@@ -116,7 +116,7 @@ GIT_NO_REPLACE_OBJECTS=1 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-snapsh
   to detect accidental edits. Keep that data out of the review itself.
 - Reuse the configured built-in reviewers. If configuration is absent, use
   the unattended default in step 4 without prompting or writing config.
-  Skip the repo-access trial and any custom reviewer without explicit approval.
+  Skip any custom reviewer without explicit approval.
   Reconcile the normal sources and verify any older comment still applies at
   the pinned head before endorsing it.
 - Show the PR and reviewed head, every reconciled finding, suggested fixes

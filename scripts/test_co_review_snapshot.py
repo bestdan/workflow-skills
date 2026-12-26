@@ -49,7 +49,6 @@ class Fixture(unittest.TestCase):
         self.scratch = base / "scratch"
         self.scratch.mkdir()
         self.repo.mkdir()
-        os.environ["CO_REVIEW_TRIAL_HOME"] = str(base / "home")
         self.git("init", "-q", "-b", "main")
         self.write("app.py", APP_V1)
         self.write("keep.txt", "keep\n")
@@ -528,9 +527,9 @@ class LocalMode(Fixture):
         self.assertEqual(self.git("count-objects"), objects)
 
     def test_an_untracked_symlink_replays_as_the_live_renderer_shows_it(self) -> None:
-        # The repo-access trial rebuilds the ordinary input from this replay,
-        # so an untracked link must come out as the live --untracked renderer
-        # writes it: its target text, the target never read.
+        # The replay must match the live diff, so an untracked link comes out
+        # as the live --untracked renderer writes it: its target text, the
+        # target never read.
         self.local_state()
         outside = self.scratch / "outside-secret.txt"
         outside.write_text("SENTINEL-OUTSIDE\n")
@@ -1033,13 +1032,41 @@ class Exports(Fixture):
         self.assertEqual(p.returncode, 2, p.stderr)
         self.assertIn("co-review-input", p.stderr)
 
-    def test_cites_omitted_path(self) -> None:
+    def test_policy_names_match_in_any_case_and_whole(self) -> None:
         mod = load_snapshot_module()
-        for path in [".git/config", "./a/.claude/x", "a\\.Codex\\y", "mcp_config.json"]:
-            self.assertTrue(mod.cites_omitted_path(path), path)
+        for path in [".git/config", "a/.Claude/x", "mcp_config.json"]:
+            self.assertTrue(mod._policy_omits(path.split("/")), path)
         for path in ["AGENTS.md", "src/claude.py", ".github/x", "a/.gitignore"]:
-            self.assertFalse(mod.cites_omitted_path(path), path)
+            self.assertFalse(mod._policy_omits(path.split("/")), path)
         self.assertEqual(mod._OMITTED_FOLDED, {n.casefold() for n in OMITTED})
+
+    def test_each_subcommand_requires_the_directories_it_uses(self) -> None:
+        home = Path(self._tmp.name) / "h"
+        home.mkdir()
+        store, exports = ["--store", str(self.store)], ["--exports", str(self.exports)]
+        export = ["export", "--capture", "c", "--purpose", "reviewer"]
+        for given, args, missing in [
+            ([], ["capture", "--mode", "local", "--base", "main"], "--store"),
+            ([], ["diff", "--capture", "c", "--out", "o"], "--store"),
+            ([], ["purge-captures", "--older-than", "1d"], "--store"),
+            ([], ["purge-capture", "--capture", "c"], "--store"),
+            (exports, export, "--store"),
+            (store, export, "--exports"),
+            (store, ["lease", "--export", "e"], "--exports"),
+            (store, ["release", "--export", "e"], "--exports"),
+            (store, ["reclaim"], "--exports"),
+        ]:
+            with self.subTest(args=args, missing=missing):
+                p = subprocess.run(
+                    [sys.executable, str(SNAPSHOT), *given, *args],
+                    cwd=self.repo,
+                    env=dict(os.environ, HOME=str(home)),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(p.returncode, 2, p.stderr)
+                self.assertIn(f"{args[0]} needs {missing}", p.stderr)
+        self.assertEqual(list(home.iterdir()), [])
 
     # --- extra exclusions ---
 

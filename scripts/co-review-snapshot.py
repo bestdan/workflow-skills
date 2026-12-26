@@ -35,10 +35,10 @@ or corrupt capture), or an export, release or purge could not be done; 2
 usage. `diff` passes coreview-reviewer-diff.py's own exit code through (3:
 the diff is empty).
 
-STORE. `--store <dir>`, else `$CO_REVIEW_TRIAL_HOME/captures`, else
-`$HOME/.claude/co-review-trial/captures`. Each capture is one directory, 0700,
-files 0600, built under `<store>/.tmp-*` and renamed into place only after the
-stability check passes, so a failed capture leaves no capture directory:
+STORE. `--store <dir>`, which every subcommand that reads or writes a capture
+requires, before its name. Each capture is one directory, 0700, files 0600,
+built under `<store>/.tmp-*` and renamed into place only after the stability
+check passes, so a failed capture leaves no capture directory:
 
   <capture_id>/capture.json   manifest: mode, repo (toplevel, git_dir and
                               common_dir), head, base, merge_base,
@@ -121,8 +121,8 @@ exit 1. Test hook: CO_REVIEW_SNAPSHOT_TEST_MID_CAPTURE holds a command
 re-read. It exists only so tests can change a file mid-capture.
 
 EXPORTS. An export is a private, disposable directory of ordinary files
-written from one capture, for one reader. `--exports <dir>`, else
-`$CO_REVIEW_TRIAL_HOME/exports`, else `$HOME/.claude/co-review-trial/exports`;
+written from one capture, for one reader. They live in `--exports <dir>`,
+which `export`, `lease`, `release` and `reclaim` require, before their name;
 never under `$HOME/.claude/co-review-input/`, which agy's ordinary dispatch
 trusts whole through `--add-dir` (refused, exit 2). Layout:
 
@@ -147,8 +147,6 @@ diff stubs them. `--exclude-file` names further repo-relative paths, one per
 line (`#` comments and blank lines ignored); each removes that path and
 everything under it. It applies to a `reviewer` export only: a `grader`
 export always uses the base policy, and passing it there is refused (exit 2).
-`cites_omitted_path(path)` answers the base-policy question for a path a
-finding cites.
 
 The receipt is one JSON object: export_id, path, capture_id, purpose, files,
 omitted (capture paths the policy removed), excluded (paths the exclude list
@@ -174,8 +172,6 @@ duration; `purge-capture` deletes one, and succeeds when it is already gone.
 Both skip `.tmp-*` entries and anything without a `capture.json`.
 `purge-captures` lists a capture whose `capture.json` cannot be read under
 `errors` and keeps sweeping; `purge-capture` fails on one.
-co-review-trial.py's `purge`, `recover`, `grade`, `gate` and `launch` call the
-same functions (`purge_captures`, `purge_one`) in-process.
 """
 
 from __future__ import annotations
@@ -228,8 +224,7 @@ GIT_LOCATION_ENV = frozenset(
     }
 )
 
-# The exposure policy: names omitted from every export at every depth. The one
-# copy; `cites_omitted_path` and the export both read it.
+# The exposure policy: names omitted from every export at every depth.
 OMITTED_NAMES = frozenset(
     {
         ".git",
@@ -403,17 +398,6 @@ class Repo:
 
 def home_dir() -> Path:
     return Path(os.environ.get("HOME") or str(Path.home()))
-
-
-def trial_home() -> Path:
-    return Path(
-        os.environ.get("CO_REVIEW_TRIAL_HOME")
-        or home_dir() / ".claude" / "co-review-trial"
-    )
-
-
-def store_dir(arg: str | None) -> Path:
-    return Path(arg) if arg else trial_home() / "captures"
 
 
 def mkdir_private(path: Path) -> None:
@@ -1136,17 +1120,6 @@ def _policy_omits(parts: Iterable[str]) -> bool:
     return any(p.casefold() in _OMITTED_FOLDED for p in parts)
 
 
-def cites_omitted_path(path: str) -> bool:
-    """True when `path` falls under the base exposure policy, so a grader
-    reading the export cannot check a finding that cites it.
-
-    Lenient about how a finding spells the path: a leading `./`, `\\`
-    separators and repeated slashes are all accepted. The grader export never
-    applies a reviewer's extra exclusions, so neither does this."""
-    parts = path.strip().replace("\\", "/").split("/")
-    return _policy_omits(p for p in parts if p not in ("", "."))
-
-
 def is_within(path: Path, parent: Path) -> bool:
     """`path` is `parent` or below it, after resolving links. Compared
     case-insensitively, so a case-insensitive filesystem cannot slip past."""
@@ -1155,8 +1128,8 @@ def is_within(path: Path, parent: Path) -> bool:
     return a == b or a.startswith(b + os.sep)
 
 
-def exports_dir(arg: str | None) -> Path:
-    root = Path(arg) if arg else trial_home() / "exports"
+def exports_dir(arg: str) -> Path:
+    root = Path(arg)
     trusted = home_dir() / ".claude" / "co-review-input"
     if is_within(root, trusted):
         raise UsageError(
@@ -1496,8 +1469,7 @@ def parse_duration(text: str) -> float:
 def _capture_dir(store: Path, name: str) -> tuple[Path, dict] | None:
     """A capture this builder wrote, or None: not `.tmp-*`, a real directory,
     and a manifest naming this directory. A manifest that cannot be read
-    raises OSError rather than read as absent: the trial's purge deletes
-    packets on "capture gone"."""
+    raises OSError rather than read as absent."""
     entry = store / name
     if name.startswith(".tmp-") or entry.is_symlink() or not entry.is_dir():
         return None
@@ -1520,12 +1492,6 @@ def capture_created(manifest: dict) -> float | None:
         )
     except (KeyError, TypeError, ValueError):
         return None
-
-
-def find_capture(store: Path, name: str) -> tuple[Path, dict] | None:
-    """The capture `name` in `store` and its manifest, or None (see
-    _capture_dir). The trial's purge reads captures through this."""
-    return _capture_dir(store, check_id(name, "capture"))
 
 
 def purge_captures(store: Path, cutoff: float) -> dict[str, list]:
@@ -1593,13 +1559,19 @@ def non_negative(text: str) -> int:
     return n
 
 
+# The subcommands that need each directory option. Neither has a default, so
+# captured code lands only where the caller chose.
+NEEDS_STORE = ("capture", "diff", "export", "purge-captures", "purge-capture")
+NEEDS_EXPORTS = ("export", "lease", "release", "reclaim")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     ap.add_argument(
-        "--store", help="captures directory (default: see module docstring)"
+        "--store", help=f"captures directory; required by {', '.join(NEEDS_STORE)}"
     )
     ap.add_argument(
-        "--exports", help="exports directory (default: see module docstring)"
+        "--exports", help=f"exports directory; required by {', '.join(NEEDS_EXPORTS)}"
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("capture")
@@ -1637,7 +1609,11 @@ def main(argv: list[str] | None = None) -> int:
     p1 = sub.add_parser("purge-capture")
     p1.add_argument("--capture", required=True)
     args = ap.parse_args(argv)
-    store = store_dir(args.store)
+    if not args.store and args.cmd in NEEDS_STORE:
+        return usage(f"{args.cmd} needs --store <dir> before it")
+    if not args.exports and args.cmd in NEEDS_EXPORTS:
+        return usage(f"{args.cmd} needs --exports <dir> before it")
+    store = Path(args.store or "")
     try:
         if args.cmd == "diff":
             return cmd_diff(args, store)

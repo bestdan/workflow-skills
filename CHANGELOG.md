@@ -4,6 +4,48 @@ All notable changes to this plugin. Sections are auto-generated from
 [Conventional Commits](https://www.conventionalcommits.org/) on merge to
 `main` by `.github/workflows/release.yml`.
 
+## [2.330.4] - 2026-12-25
+
+### Fixes
+
+- drop what shared scripts kept only for the trial [#2190] (#2200) (92d6a2f7)
+
+## [2.330.3] - 2026-12-25
+
+### Fixes
+
+- delete the ended trial's scripts and report [#2190] (#2199) (72e53054)
+
+## [2.330.2] - 2026-12-25
+
+### Fixes
+
+- keep the session-end ledger sync alive after exit [N/A] (#2197) (d55c4dee)
+
+## [2.330.1] - 2026-12-25
+
+### Fixes
+
+- stop running the ended trial's steps [#2190] (#2196) (b95c249f)
+
+## [2.330.0] - 2026-12-25
+
+### Features
+
+- give codex repo access in T3 reviews [#2194] (#2195) (73031fd8)
+
+## [2.329.0] - 2026-12-25
+
+### Features
+
+- let codex read opted-in repos in everyday reviews [#2187] (#2193) (bc1d199f)
+
+## [2.328.0] - 2026-12-25
+
+### Features
+
+- allow ignored-file writes and fast-forwards into main [N/A] (#1858) (b96a2ef4)
+
 ## [2.327.1] - 2026-12-25
 
 ### Fixes

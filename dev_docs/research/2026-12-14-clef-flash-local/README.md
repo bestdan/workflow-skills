@@ -43,7 +43,7 @@ machine.
   texts. Only synthetic text was scored.
 
 The question Snap received in December is not recorded, so its wording was
-rebuilt from the [matcher prompt](../../../scripts/co-review-trial/matcher-prompt.md).
+rebuilt from the [matcher prompt](https://github.com/bestdan/workflow-skills/blob/916068cddfde2184d08f58b68938621b83a9eba7/scripts/co-review-trial/matcher-prompt.md).
 Two framings were scored, each as P(same):
 
 - `noul` asks a yes/no question restating the matcher's criteria.
