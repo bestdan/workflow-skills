@@ -112,6 +112,9 @@ config name, and `attempt` goes up by one each time you launch that reviewer aga
 co-review-child: run=<run_id> reviewer=<name> attempt=1
 ```
 
+Tell the child to put every finding and the verdict in one final message. Only its last
+message is copied, so findings in an earlier one are lost.
+
 Once the host says the child has finished, copy its reply with this, not by hand:
 
 ```bash
@@ -125,8 +128,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/co-review-round.py" save-reply --run <run
 - `again` saved nothing. Do what `next` says.
 - If a permission check refuses the command, report that. Never copy the reply another way:
   record the reviewer as failed with that reason.
-- **Codex leads** still save the completed text to that file themselves, and so does anyone
-  whose child is neither a T3 thread nor a Claude sub-agent.
+- **Any other child**, such as a Codex sub-agent: save the completed text to that file
+  yourself. A Codex lead still uses the command for its T3 children.
 
 ## Recording the outcome
 

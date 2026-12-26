@@ -823,19 +823,25 @@ def t3_reply(child: str) -> Tuple[str, Optional[str]]:
             f"could not read T3 thread {child}: {last_line(err) or f'exit {code}'}",
             "Check the thread ID, and run this outside the sandbox.",
         )
-    shown = json.loads(out)
-    thread, messages = shown["thread"], shown["messages"]
-    if not messages or messages[0]["role"] != "user":
-        return "", None
-    last = messages[-1]
-    done = (
-        thread["status"] == "completed"
-        and not thread["activeRunId"]
-        and not shown.get("error")
-        and last["role"] == "assistant"
-        and last["runId"] == thread["latestRunId"]
-    )
-    return messages[0]["text"], last["text"] if done else None
+    try:
+        shown = json.loads(out)
+        thread, messages = shown["thread"], shown["messages"]
+        if not messages or messages[0]["role"] != "user":
+            return "", None
+        last = messages[-1]
+        done = (
+            thread["status"] == "completed"
+            and not thread["activeRunId"]
+            and not shown.get("error")
+            and last["role"] == "assistant"
+            and last["runId"] == thread["latestRunId"]
+        )
+        return messages[0]["text"], last["text"] if done else None
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        refuse(
+            f"cannot read what `t3 thread show {child}` returned: {exc!r}",
+            "Run this once more. If it repeats, the child failed: report the reason.",
+        )
 
 
 def checked_verdicts(run_id: str, reply: str) -> str:
@@ -896,8 +902,9 @@ def save_reply(args: argparse.Namespace) -> NoReturn:
             if reply.strip() == "REVIEW_COMPLETE: FINDINGS":
                 refuse(
                     "the child's last message holds a verdict and no findings",
-                    "Read the child's earlier messages. If the findings are not "
-                    "there, it failed.",
+                    "Ask the same child to return every finding and the verdict in "
+                    "one final message, then run this again. If that fails too, it "
+                    "failed.",
                 )
             name = f"{args.reviewer}.{args.run}.out"
         else:

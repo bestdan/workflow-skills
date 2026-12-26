@@ -713,6 +713,11 @@ class SaveReplyTests(RoundCase):
                 self.assertIn("not finished", reason)
         self.thread(self.prompt("reviewer=agy"), "It.", "REVIEW_COMPLETE: FINDINGS")
         self.assertIn("no findings", self.save("again", *argv, child=self.THREAD))
+        for output in ("not json", "[]", "{}", '{"thread": {}, "messages": [{}]}'):
+            with self.subTest(output):
+                (self.home / "thread.json").write_text(output)
+                reason = self.save("again", *argv, child=self.THREAD)
+                self.assertIn("cannot read", reason)
 
     def test_a_reconciler_reply_must_be_a_whole_valid_array(self):
         prompt = self.prompt("role=reconciler")
