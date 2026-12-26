@@ -3,11 +3,11 @@ created: 2026-12-26
 question: "What does a co-review round cost in shell commands and refusals before the round driver ships?"
 ---
 
-# Co-review rounds before the driver: 19.5 commands, 58% with a refusal (2026-12-26)
+# Co-review rounds before the driver: 20 commands, 59% with a refusal (2026-12-26)
 
-**In the seven days from 2026-12-19 to 2026-12-25, the median round took 19.5
-co-review commands plus the push, and 188 of 322 rounds had at least one command
-refused.** This is the "before" measure for the
+**In the seven days from 2026-12-19 to 2026-12-25, the median round took 20
+co-review commands plus the push, and 189 of 322 rounds had at least one of
+them refused.** This is the "before" measure for the
 [round driver design](../designs/2026-12-25-co-review-round-driver.md#7-delivery).
 
 | Measure                                             | Count                               |
@@ -16,16 +16,18 @@ refused.** This is the "before" measure for the
 | Completed                                           | 309                                 |
 | Abandoned                                           | 13                                  |
 | Refused commands doing `prepare`'s work             | 184, or 0.57 per round (146 rounds) |
-| Co-review commands plus the push, median            | 19.5                                |
+| Co-review commands plus the push, median            | 20                                  |
 | Co-review commands plus the push, 90th percentile   | 39                                  |
 | CLI reviewer launches, not in the two rows above    | 754 (256 rounds)                    |
-| Rounds with a refusal                               | 188 (58%)                           |
-| Refused commands                                    | 271 (260 by a hook)                 |
+| Rounds with a refusal                               | 189 (59%)                           |
+| Refused commands                                    | 273 (262 by a hook)                 |
 | Median without commands of the repo-access trial    | 19                                  |
 | 90th percentile without commands of that same trial | 36                                  |
 
 The other 11 refusals came from Claude Code's auto-mode check or a permission
-rule.
+rule. The refusal rows count only refused co-review commands, pushes and
+commands doing `prepare`'s work. Other refused commands in a round, such as a
+test run, are left out.
 
 The driver's targets, measured against these:
 
@@ -65,13 +67,15 @@ the dates are not the reason.
 
 - **Where a round begins and ends is inferred.** The rule is in the script's
   header. It allows 10 unrelated commands inside a round's opening; with 5 or 20
-  the median moved between 19 and 19.5, and the refused `prepare` count between
+  the median moved between 19.5 and 20, and the refused `prepare` count between
   183 and 187.
 - **A few rounds are missed.** The run folders on this machine hold 323
   Claude-led rounds for these dates, and the counter found 320 of them. It also
   counted 2 with no folder.
-- **The repo-access trial was live for most of the week.** It adds about half a
+- **The repo-access trial was live for most of the week.** It adds about one
   command to the median and did not change either refusal measure that the
   targets use.
+- **A push after a round's last closing step is not counted.** Nothing in the
+  transcript ties it to that round.
 - **One machine, and Claude-led rounds only.** Codex-led rounds leave no Claude
   Code transcript.

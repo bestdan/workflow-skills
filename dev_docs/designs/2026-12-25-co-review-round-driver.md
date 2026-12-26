@@ -10,9 +10,9 @@ tracks: https://github.com/bestdan/dotfiles/issues/1711
 
 A co-review round is a long chain of small scripts, and the agent retypes the
 chain by hand every time. In one week of rounds on one machine, the median
-round took 19.5 shell commands, counting those that name a co-review script or
-file ("co-review commands" below) and the push. In 188 of 322 rounds at least
-one command was refused by a guard
+round took 20 shell commands, counting those that name a co-review script or
+file ("co-review commands" below) and the push. In 189 of 322 rounds at least
+one of them was refused
 ([baseline](../research/2026-12-26-co-review-round-baseline.md)).
 
 I recommend one script, `scripts/co-review-round.py`, that runs the chain in
@@ -47,7 +47,7 @@ command missed rounds whose agent held the script's path in a variable. The
 counts below stay because the new counter does not repeat them: characters
 typed, heredocs, and refusals by guard and by phase. The repo-access trial, which
 [ended on December 25](../research/2026-12-25-repo-access-trial-closing.md),
-adds about half a command to the median.
+adds about one command to the median.
 
 | Per round                                     | Median | 90th percentile |
 | --------------------------------------------- | ------ | --------------- |
@@ -79,11 +79,11 @@ check print its exact command. This design extends both ideas.
 
 ## Options
 
-| Option                                                                | Good                                                              | Bad                                                                                           |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| **A. Print next commands.** Each script prints the next exact command | Smallest change; removes `$` and quoting errors                   | Still about as many commands, and `SKILL.md` still has to explain every step                  |
-| **B. `prepare` only.** One script up to the saved diff                | Covers the stretch with the most refusals                         | Leaves most of the 19.5 co-review commands, the hand-copied replies, and the publishing chain |
-| **C. Phased driver.** Phases cover the round, stopping for the agent  | Fewest commands; a lost session can resume; `SKILL.md` can shrink | Most work, and one file many steps depend on                                                  |
+| Option                                                                | Good                                                              | Bad                                                                                         |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| **A. Print next commands.** Each script prints the next exact command | Smallest change; removes `$` and quoting errors                   | Still about as many commands, and `SKILL.md` still has to explain every step                |
+| **B. `prepare` only.** One script up to the saved diff                | Covers the stretch with the most refusals                         | Leaves most of the 20 co-review commands, the hand-copied replies, and the publishing chain |
+| **C. Phased driver.** Phases cover the round, stopping for the agent  | Fewest commands; a lost session can resume; `SKILL.md` can shrink | Most work, and one file many steps depend on                                                |
 
 **Recommendation: C, delivered so that B comes first.** If the work stops
 after PR 2, the result is option B. The driver uses A's idea at every stop.
@@ -371,7 +371,7 @@ At least three tests read `SKILL.md`'s text and will need edits as steps move:
 `scripts/test_coreview_pr_guard.py`, `scripts/test_reconciler_mirror.py` and
 `scripts/test-coreview-rule-drift.sh`.
 
-Expected co-review commands per round fall from a median of 19.5 to about 10, plus
+Expected co-review commands per round fall from a median of 20 to about 10, plus
 one per CLI reviewer (inferred). That is seven phase calls, a second `fix-check`
 before staging, the agent's own tree check before a fix commit, and the push.
 Each extra `collect` wait adds one.
@@ -427,8 +427,8 @@ the driver runs `finish` itself. Both targets compare with
   least 80%. The baseline is 184 over 322 rounds, or 0.57 a round, so the target
   is 0.11 or fewer.
 - **PR 7:** co-review commands plus the push come to a median of 10 or fewer a
-  round, from 19.5. Both periods count every shell command the agent
+  round, from 20. Both periods count every shell command the agent
   types that names a co-review script or file, and report CLI reviewer launches
-  apart. Rounds with a refusal fall to under 10%, from 58%.
+  apart. Rounds with a refusal fall to under 10%, from 59%.
 
 If PR 2 misses its mark, stop and find out why before PR 4.

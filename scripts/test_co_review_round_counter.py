@@ -137,6 +137,61 @@ class CounterTest(unittest.TestCase):
         # Three for the first round, with its question, and two for the second.
         self.assertEqual(summary["commands_per_round"]["median"], 2.5)
 
+    def test_a_driver_held_in_a_variable_is_recognised(self) -> None:
+        held = 'D=/p/scripts/co-review-round.py; python3 "$D"'
+        reply = f'{{"result": "ok", "run": "{ONE}"}}'
+        self.write(
+            "a",
+            [
+                ok(f"{held} prepare 7", reply),
+                ok(f"{held} record --run $R", reply),
+            ],
+        )
+        self.assertEqual(
+            self.summary()["rounds"], {"started": 1, "completed": 1, "abandoned": 0}
+        )
+
+    def test_a_driver_question_that_names_a_run_starts_nothing(self) -> None:
+        asked = f'{{"result": "ask", "next": "resume {TWO}?"}}'
+        self.write(
+            "a",
+            [init(ONE), ok("python3 /p/scripts/co-review-round.py prepare 7", asked)],
+        )
+        self.assertEqual(self.summary()["rounds"]["started"], 1)
+
+    def test_a_visible_finish_is_enough_to_start_a_round(self) -> None:
+        self.write("a", [ok("python3 $REC finish --run-id $R", finish(ONE)[1])])
+        self.assertEqual(
+            self.summary()["rounds"], {"started": 1, "completed": 1, "abandoned": 0}
+        )
+
+    def test_a_build_or_a_silent_finish_completes_nothing(self) -> None:
+        self.write(
+            "a",
+            [
+                init(ONE),
+                ok(f"{REC} build --run-id {ONE}", f"INPUTS: built {ONE} (2 files)"),
+                ok(f"{REC} finish --run-id {ONE} --record-only"),
+            ],
+        )
+        self.assertEqual(self.summary()["rounds"]["completed"], 0)
+
+    def test_only_the_git_subcommand_is_a_push(self) -> None:
+        for command in (
+            "git stash push -u",
+            'git commit -m "stop the push"',
+            "git log --grep push",
+        ):
+            self.assertIsNone(counter.PUSH_RE.search(command), command)
+        for command in (
+            "git push",
+            "git -C /x push origin HEAD",
+            'git -C "/a b" --no-pager push',
+            "git -c a.b=c push",
+            "git commit -m x && git push",
+        ):
+            self.assertIsNotNone(counter.PUSH_RE.search(command), command)
+
     def test_commands_push_and_launches(self) -> None:
         launch = (
             f'date +%s > "$HOME/.claude/co-review-input/codex.{ONE}.time"; '
@@ -219,6 +274,27 @@ class CounterTest(unittest.TestCase):
         summary = self.summary()
         self.assertEqual(summary["rounds"]["started"], 2)
         self.assertEqual(summary["commands_per_round"]["median"], 1.5)
+
+    def test_a_shared_call_belongs_to_one_round(self) -> None:
+        shared = [init(ONE), ok("/p/scripts/coreview-config-dir.sh")]
+        self.write("a", [*shared, finish(ONE)], prefix="shared")
+        # The fork has the same first two calls, then starts its own round.
+        fork = [*shared, ok("ls"), ok("ls"), init(TWO)]
+        self.write("b", fork, prefix="shared")
+        self.assertEqual(self.summary()["commands_per_round"]["median"], 2)
+
+    def test_a_round_does_not_reach_back_into_the_one_before(self) -> None:
+        self.write(
+            "a",
+            [
+                ok("/p/scripts/coreview-config-dir.sh"),
+                init(ONE),
+                refused("gh pr diff 7"),
+                finish(ONE),
+                init(TWO),
+            ],
+        )
+        self.assertEqual(self.summary()["refused_prepare"]["commands"], 0)
 
     def test_trial_commands_are_left_out_of_the_second_median(self) -> None:
         self.write(

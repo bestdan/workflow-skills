@@ -23,17 +23,20 @@ started     A run ID that `co-review-record-inputs.py init` reported as
             initialised, or that `co-review-round.py prepare` returned. When the
             transcript holds no such line (the output was discarded or too long
             to keep), an `init` that ran without error and names one run ID
-            counts, and so does a `finish` that succeeded.
-completed   A started round that reached the ledger: `finish` succeeded in
-            either form, or the driver's `record` or `close` returned `ok`.
-            `record` runs `finish --record-only`, so both periods use one test.
+            counts, and so does a `finish` whose success line is visible.
+completed   A started round that reached the ledger: `finish` printed its
+            success line in either form, or the driver's `record` or `close`
+            returned `ok`. `record` runs `finish --record-only`, so both periods
+            use one test. A `finish` whose output was discarded does not count,
+            because nothing shows that it worked.
 abandoned   Every other started round.
 window      The transcript has no marker for where a round begins, so it is
             inferred. Going back from the start, it opens at the earliest step-1
             command (config, arguments, PR guard `prepare`, pre-flight, `mint`)
             that comes after the previous round's end and is not cut off by more
             than OPENING_GAP unrelated Bash calls. It ends at the round's own
-            last closing step or last command naming its run ID.
+            last closing step, or the last call whose command or output names
+            its run ID.
 co-review   A Bash call in the window that names one of the plugin's co-review
             scripts, a saved input or config file, or a co-review skill file.
             Several scripts in one call are one command. Refused and failed
@@ -41,9 +44,12 @@ co-review   A Bash call in the window that names one of the plugin's co-review
 launch      A co-review command that starts a CLI reviewer. Reported apart and
             left out of the per-round median.
 push        The `git push` calls in the window after the start, up to the first
-            that ran without error.
-refused     A call the harness or a hook stopped before it ran. A command that
-            ran and failed is not a refusal.
+            that ran without error. A push after the round's last closing step
+            is outside the window and is not counted.
+refused     A co-review command, push or `prepare` command that the harness or a
+            hook stopped before it ran. Other refused calls in the window, such
+            as a test run, are left out: the driver cannot remove them. A command
+            that ran and failed is not a refusal.
 prepare     A refused call at or before the start that does what `prepare` does:
             reads the config, saves the PR details or the diff, runs the PR
             guard's `prepare` or the pre-flights, or mints or starts the run.
@@ -88,20 +94,26 @@ NAMED_RE = re.compile(
 INIT_RE = re.compile(r"\binit\s+(?:\\\n\s*)?--|record-inputs\.py[\"']?\s+init\b")
 MINT_RE = re.compile(r"\bmint\b")
 FINISH_RE = re.compile(r"\bfinish\s+(?:\\\n\s*)?--")
-DRIVER_RE = re.compile(r"co-review-round\.py[\"']?\s+([\w-]+)")
+DRIVER = "co-review-round.py"
+DRIVER_RE = re.compile(
+    r"(?:co-review-round\.py|\$\{?\w+\}?)[\"']?\s+"
+    r"(prepare|launch|collect|record|fix-check|push|close|abort|next)\b"
+)
+DRIVER_CLOSING = {"record", "fix-check", "push", "close", "abort"}
 
 STEP_ONE_RE = re.compile(
     r"coreview-config-dir\.sh|co-review-args\.py"
     r"|coreview-preflight\.sh|preflight-(?:cwd|freshness|conflict)\.sh"
-    r"|co-review-round\.py[\"']?\s+prepare\b"
 )
 GUARD_PREPARE_RE = re.compile(r"--phase[ =]prepare\b|\bprepare\b")
 GH_PREPARE_RE = re.compile(r"\bgh pr diff\b|\bgh pr view\b[^\n]*headRefOid")
-CLOSING_RE = re.compile(
-    r"co-review-(?:stamp|carry|evidence)\.py|land-pr-shadow\.sh"
-    r"|co-review-round\.py[\"']?\s+(?:record|fix-check|push|close|abort)\b"
+CLOSING_RE = re.compile(r"co-review-(?:stamp|carry|evidence)\.py|land-pr-shadow\.sh")
+# `push` as git's own subcommand, after its global options: not `git stash push`,
+# and not the word in a commit message.
+PUSH_RE = re.compile(
+    r"\bgit(?:\s+(?:-[Cc]\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)|--?[\w-]+(?:=\S+)?))*"
+    r"\s+push\b"
 )
-PUSH_RE = re.compile(r"\bgit\b[^\n;&|]*\spush\b")
 # coreview-dispatch.py's rendered line stamps <reviewer>.<run>.time and captures
 # to .out beside it; codex with repo access runs through its own script.
 LAUNCH_RE = re.compile(
@@ -110,8 +122,10 @@ LAUNCH_RE = re.compile(
 
 STARTED_LINE = re.compile(rf"^INPUTS: initialised ({RUN_ID})", re.M)
 RESUMED_LINE = re.compile(rf"^INPUTS: resumed ({RUN_ID})", re.M)
+# `build` prints the same words with a summary after the ID, and records nothing.
 DONE_LINE = re.compile(
-    rf"^(?:INPUTS: built ({RUN_ID})|EVIDENCE: \S*?({RUN_ID})\.evidence\.json)", re.M
+    rf"^(?:INPUTS: built ({RUN_ID})[ \t]*$|EVIDENCE: \S*?({RUN_ID})\.evidence\.json)",
+    re.M,
 )
 INPUT_ERROR_RE = re.compile(r"^co-review-record-inputs(?:\.py)?: ", re.M)
 DRIVER_OK_RE = re.compile(r'"result":\s*"ok"')
@@ -121,7 +135,13 @@ REFUSAL_PREFIXES = (
     ("Permission for this", "auto mode or permission rule"),
     ("This session is isolated in the worktree", "worktree isolation"),
 )
-MARKERS = (b"INPUTS: initialised", b"co-review-record-inputs", b"co-review-round.py")
+MARKERS = (
+    b"INPUTS: initialised",
+    b"INPUTS: built",
+    b"EVIDENCE:",
+    b"co-review-record-inputs",
+    b"co-review-round.py",
+)
 OPENING_GAP = 10
 
 
@@ -226,6 +246,8 @@ def read_calls(path: Path) -> tuple[list[Call], int]:
 
 
 def driver_phases(call: Call) -> set[str]:
+    if DRIVER not in call.command:
+        return set()
     return set(DRIVER_RE.findall(call.command))
 
 
@@ -239,11 +261,12 @@ def started_runs(call: Call) -> list[str]:
         )
     # A saved shell script can hold the call, so the printed line is enough.
     printed = STARTED_LINE.findall(call.text)
-    if printed or "co-review-record-inputs" not in call.command:
+    if printed:
         return printed
     named = set(RUN_ID_RE.findall(call.command))
     if (
-        INIT_RE.search(call.command)
+        "co-review-record-inputs" in call.command
+        and INIT_RE.search(call.command)
         and len(named) == 1
         and not call.is_error
         and not INPUT_ERROR_RE.search(call.text)
@@ -256,7 +279,10 @@ def started_runs(call: Call) -> list[str]:
 def completed_runs(call: Call) -> set[str]:
     done = {a or b for a, b in DONE_LINE.findall(call.text)}
     if driver_phases(call) & {"record", "close"} and DRIVER_OK_RE.search(call.text):
-        done.update(RUN_ID_RE.findall(call.command))
+        # The reply names the run when a shell variable held it.
+        done.update(
+            RUN_ID_RE.findall(call.command) or RUN_ID_RE.findall(call.text)[-1:]
+        )
     return done
 
 
@@ -264,6 +290,7 @@ def is_step_one(call: Call) -> bool:
     command = call.command
     return bool(
         STEP_ONE_RE.search(command)
+        or "prepare" in driver_phases(call)
         or ("coreview-pr-guard" in command and GUARD_PREPARE_RE.search(command))
         or ("co-review-record-inputs" in command and MINT_RE.search(command))
     )
@@ -273,6 +300,7 @@ def is_closing(call: Call) -> bool:
     command = call.command
     return bool(
         CLOSING_RE.search(command)
+        or driver_phases(call) & DRIVER_CLOSING
         or ("co-review-status.py" in command and not posts_pending(call))
         or ("co-review-record-inputs" in command and FINISH_RE.search(command))
         or completed_runs(call)
