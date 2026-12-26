@@ -1,0 +1,426 @@
+---
+created: 2026-12-25
+status: proposed
+tracks: https://github.com/bestdan/dotfiles/issues/1711
+---
+
+# One driver for a co-review round
+
+## Summary
+
+A co-review round is a long chain of small scripts, and the agent retypes the
+chain by hand every time. In one week of rounds on one machine, the median
+round took 17 shell commands naming a co-review script or file ("co-review
+commands" below), and 83 of 221 rounds had at least one command
+refused by a guard.
+
+I recommend one script, `scripts/co-review-round.py`, that runs the chain in
+phases. Each phase stops where the agent or the owner has to do something, and
+prints the next step. The script remembers the round, so the agent's commands
+carry a run ID and little else. It calls the scripts that exist today and
+copies none of their rules.
+
+- **First useful result (PR 2, 5 points):** a `prepare` phase for ordinary PR
+  rounds. It covers the stretch with the most refusals.
+- **Whole job:** 10 small PRs, 30 points. Each phase replaces its own written
+  steps in `SKILL.md` in the PR that adds it, so there is no single switch-over.
+- **Decided by the owner on 2026-12-26:** one permission rule covers the
+  driver's PR stamp and status posts ([section 4](#4-permissions)).
+
+In this document, **verified** means I read the code or ran a count, and
+**inferred** means I did not test it.
+
+## What is wrong today
+
+Verified by counting this machine's Claude Code transcripts from 2026-12-18 to
+2026-12-25, for the 221 rounds that reached `co-review-record-inputs.py finish`.
+Codex-led rounds are not in the count.
+
+**The baseline is a little high for today's rounds.** The repo-access trial
+[ended on December 25](../research/2026-12-25-repo-access-trial-closing.md) and
+its steps are gone. While it was live, most sessions that ran a review also ran
+trial commands, a little over one per recorded round (a rough recount). PR 1
+takes a new baseline before any phase ships, so treat every count here as
+provisional.
+
+| Per round                                     | Median | 90th percentile |
+| --------------------------------------------- | ------ | --------------- |
+| Shell commands naming a co-review script/file | 17     | 30              |
+| Characters of shell typed                     | 15,296 | 24,897          |
+| Commands with a heredoc or `python3 -c`       | 2      | 5               |
+| Commands with a `$` expansion                 | 14     | 25              |
+
+There were 129 refusals, in 83 rounds:
+
+- 95 came from a machine-local network guard. It refuses a command that holds
+  both `gh` text and a `$` expansion.
+- 24 came from `scripts/guard-foreign-worktree.py`. It refuses inline code
+  beside a path in the main checkout, which is where the config file lives
+  ([issue #2017](https://github.com/bestdan/workflow-skills/issues/2017)).
+- 5 came from Claude Code's auto-mode check, and 5 from other hooks.
+
+Most refusals come early. Of the 129 refused commands, 86 did work that
+`prepare` would take over, 65 `launch`, 37 `collect`, 65 `record` and 11 the
+closing steps (the phases are defined in [section 1](#1-phases-and-hand-backs)).
+One command can count under several phases. Another 95 co-review commands failed
+for other reasons.
+
+The steps are separate because each was moved out of prose on its own.
+[Issue #1951](https://github.com/bestdan/workflow-skills/issues/1951) joined the last
+stretch into one `finish`.
+[PR #2184](https://github.com/bestdan/workflow-skills/pull/2184) made the push
+check print its exact command. This design extends both ideas.
+
+## Options
+
+| Option                                                                | Good                                                              | Bad                                                                                         |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| **A. Print next commands.** Each script prints the next exact command | Smallest change; removes `$` and quoting errors                   | Still about as many commands, and `SKILL.md` still has to explain every step                |
+| **B. `prepare` only.** One script up to the saved diff                | Covers the stretch with the most refusals                         | Leaves most of the 17 co-review commands, the hand-copied replies, and the publishing chain |
+| **C. Phased driver.** Phases cover the round, stopping for the agent  | Fewest commands; a lost session can resume; `SKILL.md` can shrink | Most work, and one file many steps depend on                                                |
+
+**Recommendation: C, delivered so that B comes first.** If the work stops
+after PR 2, the result is option B. The driver uses A's idea at every stop.
+
+## 1. Phases and hand-backs
+
+Each command is `python3 "<plugin>/scripts/co-review-round.py" <phase> --run <id>`
+plus the arguments shown. Its last output line is one JSON object: `result`
+(`ok`, `ask`, `again` or `stop`), `next`, and the absolute paths of any files.
+`next` is either a literal command or one thing for the agent to do.
+
+| Phase       | Takes                                                                                                                                                                                                                                           | Does, through existing scripts                                                                                                                                                                                  | Hands back                                                                                                                                                                            |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prepare`   | The invocation arguments, plus answers to its questions on a rerun; no run ID yet                                                                                                                                                               | Reads config, saves PR details, runs the PR guard and pre-flights, saves the diff, starts the run record, posts pending (default and GitHub Actions rounds only, once the pre-flights have ruled out read-only) | The run ID, or a question (no config yet, stale branch, another worktree)                                                                                                             |
+| `launch`    | Answers to its questions; the `book` gate's result; on a host-managed route, the route name and the host's catalog saved to a file; after a host refuses a launch, `--rejected <reviewer>` with the refreshed catalog, or `--failed <reviewer>` | Resolves reviewers, runs their gates except `book`'s, builds the input, saves the plan with the awaited bot in it, renders each command, scores complexity                                                      | One launch per reviewer, then "write your own review"; or a question (a replacement model, an unapproved custom command); or a step for the agent (the `book` gate, a catalog lookup) |
+| `collect`   | Own findings file with its start and end times; one outcome per launched reviewer: finished (with the child ID if hosted), timed out or failed, plus the actual model when the host reports one                                                 | Waits for the bot, re-runs guard `dispatch`, fetches PR reviews and comments, classifies outputs, saves replies, checks completion, assigns blind labels, snapshots the tree                                    | The reconciler's input file, then "spawn the reconciler"                                                                                                                              |
+| `record`    | The reconciler's child ID                                                                                                                                                                                                                       | Saves and validates its reply, checks for tree drift, runs `finish --record-only`, stamps, posts status                                                                                                         | The validated findings, then "present, ask, fix"                                                                                                                                      |
+| `fix-check` | `--with-edits` after the first batch                                                                                                                                                                                                            | Runs guard `fix` with the saved push target                                                                                                                                                                     | Clear to edit or stage, or a block reason                                                                                                                                             |
+| `push`      | The fix commit                                                                                                                                                                                                                                  | Runs guard `push`                                                                                                                                                                                               | The exact push command, which the agent runs under its normal approval                                                                                                                |
+| `close`     | One file: the recommendation, final findings in reconciler order, consult calls, and open and post-release verification counts. With a fix commit, also the behavioural-fix count. Or `--declined`                                              | Checks the fix landed, runs `finish`, re-stamps, carries the pass                                                                                                                                               | The evidence and carry results, then "run shadow landing" when `references/shadow-landing.md` calls for it                                                                            |
+| `abort`     | `--reason <text>`                                                                                                                                                                                                                               | Marks the round aborted; posts `failure` if this round posted pending                                                                                                                                           | Whether the status was posted                                                                                                                                                         |
+| `next`      | A run ID, or a PR (from PR 7)                                                                                                                                                                                                                   | Reads state only                                                                                                                                                                                                | Where the round stands and the next step                                                                                                                                              |
+
+The agent keeps every judgment: its own review, the reconciler spawn, the
+consult, the owner's questions, the edits and the commit. The driver never
+edits the tree, commits, pushes, merges or posts a PR review.
+
+`prepare` asks its questions before it starts the run record or posts pending, so
+an unanswered question leaves nothing to abort.
+
+**No round leaves the status pending on purpose.** Once `prepare` has posted
+pending, any phase that returns `stop` posts `failure` with its reason, through
+the publish guard, when it still can. `abort` does the same for a stop that the
+agent or a written step decides. An error the agent can fix and retry is not a
+`stop`. If `record` fails only on the ledger, it still stamps and posts status.
+
+**The bot wait moves into `collect`**, so it runs beside the reviews. `launch`
+puts the awaited bot in the saved plan, because the recorder refuses a reviewer
+the plan does not name, and `collect` records it as ran, skipped or timed out.
+`collect` also saves the wait's original deadline, because `await-pr-review.sh`
+restarts its clock on each call. The agent joins or cancels each reviewer
+through its host before it reports an outcome: files alone do not show that a
+reviewer has ended. Until PR 5 the wait stays a written step where it is today,
+and PRs 2 to 4 must not drop it.
+
+**The owner approves publication before `close`.** In an attended default round
+the agent gives its recommendation and asks, with or without a fix commit. If
+the owner declines, `close --declined` ends the round and publishes nothing. If
+the owner reverses a decided item after the push, the recommendation becomes
+`another round` and `close` skips the carry. Shadow landing stays an agent step
+under its existing approval.
+
+**If the PR merges around the push**, so that `push` reports `merged` or `close`
+finds the fix did not land, the phase runs the `base-target` guard and hands
+back the recovery in `references/pr-guards.md`. The agent does the cherry-pick
+and the follow-up PR.
+
+**CLI reviewers stay in the agent's hands.** `launch` prints the line from
+`coreview-dispatch.py command`, and the agent runs it in the background, as it
+does today. Those lines match exact approval rules
+(`skills/co-review/references/permissions.md`). If the driver started them
+itself, no approval rule would see them.
+
+**Codex with repo access** needs three things from `launch`. Verified in
+`scripts/coreview-dispatch.py` and `scripts/coreview-codex-access.py`:
+
+- In a repo the owner opted in, `command codex` prints a different line, which
+  runs codex on a private copy of the commit. On a host such as T3 it also moves
+  codex, and only codex, to the command line. So one round can hand back both
+  kinds of launch.
+- Rendering that command saves a decision for the run, and it is refused once
+  codex has started. `launch` therefore renders it once and saves the line.
+- If the harness refuses the line, the way back is a diff-only render, which
+  itself records the review as diff-only. `launch` must not render it in
+  advance. It prints `launch --run <id> --diff-only codex` as the step to take
+  on a refusal.
+
+The driver never reads or writes the owner's opt-in file. The recorder already
+takes codex's `context` and route from what the access script saved.
+
+**A rerun of `launch`** returns the saved line only for a reviewer with no
+opening stamp or child ID for this run. For one that has started, it says so and
+tells the agent to join it. The saved codex line has no such check of its own, so
+returning it again could run codex twice.
+
+**After a failure**, the agent reruns the same phase. A finished phase given
+the same inputs returns its saved result, except `fix-check` and `push`, which
+always run their live check again. `again` means a wait slice ended and the same
+command should run again.
+
+**After a lost session**, `next --run <id>` says where the round stands, and the
+phase it names checks the live head. From PR 7, `next --pr <n>` finds the
+unfinished run for that repo and PR; if there is more than one, it lists them and
+asks. It waits for PR 7 because until then the written steps finish rounds
+without telling the driver, so finished rounds would look unfinished.
+
+The driver first learns a hosted reviewer's ID when `collect` runs, and saves it
+then. If the session is lost before that, the agent finds the
+child in its host's list or starts that reviewer again.
+
+## 2. The state file
+
+Verified: `co-review-record-inputs.py` already keeps
+`~/.claude/co-review-input/record/<run_id>.inputs/`. It holds `meta.json` and
+`mapping.json`, replaces files atomically, takes a per-run lock, and refuses to
+change a saved decision.
+
+The driver adds one file there, `round.json`. It holds only what the recorder
+does not:
+
+- which phases finished, with a hash of each one's inputs;
+- how the round ended: completed, declined, aborted, or handed to the written
+  steps;
+- whether pending was posted, and the bot wait's deadline;
+- the checkout path and the resolved arguments;
+- a copy of the config, and the path it came from;
+- the rendered launch lines, child IDs, launch times, and the saved push target.
+
+PR number, head, base, mode, reviewer plan and labels stay in `meta.json` and
+`mapping.json`. The driver uses its own lock file, because `finish` takes the
+recorder's lock itself.
+
+A phase refuses to run when:
+
+- an earlier phase has not finished; it names that phase;
+- its inputs differ from the ones it finished with. `fix-check` and `push` are
+  exempt, because a round calls them more than once. So is
+  `launch` with `--diff-only codex`, `--rejected <reviewer>` or
+  `--failed <reviewer>`. The last two pass a host's refusal to
+  `co-review-route.py select`. Each changes only that reviewer's saved launch;
+  reviewers already launched keep theirs, and their deadlines;
+- the PR's live head is not the one this phase expects (the reviewed SHA, or the
+  saved fix SHA after the push), or its base branch changed. The base branch's
+  tip must match only in `prepare`, `launch` and the guard re-run after the bot
+  wait; GitHub Actions pins it throughout. The existing PR guard decides this,
+  and the driver calls it where `SKILL.md` calls it now. With a fix commit,
+  `close` runs the landed check first, so a PR that merged around the push goes to
+  the recovery in section 1 instead of this refusal;
+- the plugin version differs from `co_review_version` in `meta.json`. The driver
+  says to start a new round;
+- it runs from a different checkout than `prepare` did.
+
+`abort` and `next` are exempt from all of these. `next` only reads state, and
+`abort` uses the saved PR identity and posts only through the publish guard.
+
+`fix-check` and `push` are required only when the round has a fix commit.
+Without one, `close` skips them and the landed check, and records that nothing
+was applied. A read-only round ends after `record`, which then skips the stamp
+and status. A GitHub Actions round always closes without a fix commit.
+
+**Why the guards stop firing.** A driver command has no `gh`, no `$`, no
+heredoc and no main-checkout path. The script reads the config itself, so the
+agent never names that file. Verified: on 2026-12-26 I fed
+`prepare`, `collect` and `push` commands of this shape to both guards. Neither
+refused one, and each still refused a command of the kind it blocks today. Values
+that hold prose, such as findings, go into a file the agent writes with its file tool.
+
+## 3. Getting replies in without retyping
+
+A hosted reviewer's or the reconciler's reply lives in a transcript the agent
+does not own. Today the agent writes it out again. All 5 auto-mode refusals in
+the count were that kind of write
+([bestdan/dotfiles issue #1729](https://github.com/bestdan/dotfiles/issues/1729)).
+
+**Proposal:** `collect` and `record` take the child's ID and copy its reply.
+
+| Child                        | Source                                            | State                                                                                                                                                          |
+| ---------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude sub-agent             | `~/.claude/projects/…/subagents/agent-<id>.jsonl` | Verified: the reply is there. In 289 reconciler transcripts it was a `SubagentHandback` call 257 times and final text 32 times, so the reader must handle both |
+| T3 child thread              | `t3 thread show <id> --json`                      | Verified: returns message text for my own thread, outside the sandbox. A finished child's review is untested                                                   |
+| Codex sub-agent (Codex lead) | Codex's session files                             | Not checked. Codex-led rounds keep today's step for hosted reviewers and the reconciler until a test passes                                                    |
+
+The copy must bind to the run. The driver does not see the child start, so it
+checks the child's launch prompt. Every prompt the driver prints carries a marker
+line with the run ID, the role or reviewer name, and the attempt number, and a
+child whose launch prompt lacks the expected marker is refused. The input file's
+path would not do: reviewers normally share one file, so two swapped child IDs
+would pass and credit findings to the wrong reviewer. The reconciler's marker
+names no reviewer, so it stays blind. Until `launch` and `collect` exist, the
+written steps add the marker (PR 3).
+
+The child must also have finished, and a reconciler reply must pass
+`co_review_verdicts.py`. A partial reply is refused.
+
+**Test before relying on it.** Nobody has checked that auto mode allows a
+plugin script to do this copy. In the review of
+[PR #2186](https://github.com/bestdan/workflow-skills/pull/2186), which added
+this document, auto mode allowed one hand-written script to copy the
+reconciler's reply by ID. That is a single case.
+PR 3 starts with that test, on a throwaway PR:
+
+1. `/co-review` typed by the owner;
+2. co-review started by the model;
+3. a delivery run in a T3 child thread;
+4. a Codex lead with its own approval reviewer.
+
+Each case also checks that the prompt binding works for that kind of child.
+
+The driver already has its grant by then (PR 2), but a grant covers only a typed
+`/co-review`. `save-reply` goes live only for the cases that pass.
+
+If auto mode refuses, that is the answer: the agent reports it and does not try
+another route. The fallback to put to the owner is a plugin hook. Claude Code's
+[hooks reference](https://code.claude.com/docs/en/hooks#subagentstop) says a hook
+matched on the `SubagentHandback` tool receives the report as
+`tool_input.message`. For a sub-agent that ends in plain text, `SubagentStop`
+gives `last_assistant_message`. The hook would need both, because
+`last_assistant_message` is not the report when the sub-agent used
+`SubagentHandback`. I did not choose the hook first because T3 and Codex would
+each still need their own reader.
+
+## 4. Permissions
+
+- **One new rule:** the driver script, any arguments, in `SKILL.md`'s
+  `allowed-tools`, which has 31 Bash lines today. PR 2 adds it. That list applies
+  only when a typed command opened the turn.
+- **Where the grant does not apply**, a person can add a settings rule. It must
+  name the full versioned path, so it stops matching at the next release
+  (`skills/co-review/references/permissions.md`). One driver rule replaces
+  one per script, but does not remove the upkeep.
+- **What that rule covers:** the driver would stamp the PR and post the
+  `co-review` status under one approval. `SKILL.md` already grants both scripts
+  one by one, so a typed `/co-review` gains no new power. A person who adds the
+  settings rule does approve both at once. The owner agreed to this on
+  2026-12-26. The alternative was for `prepare`, `record` and `close` to print
+  those commands, which adds about five commands to a round.
+- **Unchanged:** the push, posting a PR review, landing, custom reviewers, and
+  the exact CLI reviewer lines all keep their own approvals. So does the
+  `coreview-codex-access.py` line, which the agent runs itself.
+- **Removed last:** rules for scripts only the driver calls. Modes that have not
+  moved yet still call them, so they go in PR 10.
+- **Sandbox:** in PR modes every phase runs outside the sandbox, because each
+  one reads GitHub or T3. In `--local` mode the driver can run sandboxed, except
+  for `fix-check` and `push`, whose guard asks GitHub for the default branch, and
+  to read a T3 reply. `next` always can. The `book` reviewer's gate must run
+  sandboxed, to test the environment its sub-agent will use, so when `book` is
+  configured `launch` first returns that line as `next`, before it saves the plan,
+  and the agent reruns `launch` with the gate's result. That is an agent step, not
+  an owner question, so it also happens unattended.
+
+In auto mode the check decides where no grant applies, and it refused 5 of 4,125
+co-review commands in the count. A session that prompts asks once per phase.
+
+## 5. Modes
+
+| Mode                      | Moves in           | Notes                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Default PR                | PRs 2 to 7         |                                                                                                                                                                                                                                                                                                                                                                                            |
+| `--non-interactive`       | PRs 2 to 7         | No phase returns `ask`. Each question takes the default `SKILL.md` gives it: no config means the built-in reviewers, a stale branch is logged and passed, an unapproved replacement model skips that reviewer. Only today's hard errors become `stop`. `/deliver-task` still gets a run ID and reviewed SHA                                                                                |
+| `--local`                 | PR 8               | Different input: the working tree and untracked files; no stamp or status                                                                                                                                                                                                                                                                                                                  |
+| Read-only, GitHub Actions | PR 9               | Read-only is one result of the pre-flight, so before PR 9 `prepare` returns the pinned details and names the chat-only section of `written-steps.md` to continue from. Unattended, it returns `stop`, as today                                                                                                                                                                             |
+| `--post`                  | PR 10              | Different ending: vetting, line anchors, one posted review                                                                                                                                                                                                                                                                                                                                 |
+| Claude Code lead          | All PRs            |                                                                                                                                                                                                                                                                                                                                                                                            |
+| Codex lead                | After a test round | Codex leads read `written-steps.md` until one Codex-led round passes end to end on the driver. Verified mismatch to fix first: the owner's Codex wrapper (`scripts/codex_co_review.py` in `bestdan/dotfiles`) uses its own input, output and timing file names, so `collect` would not find its files. Replies from hosted reviewers and the reconciler also wait on the test in section 3 |
+| claude.ai zip             | Stays              | It has no driver to run. Its `CLAUDE-AI-NOTE.md` sends the reader to step 8, so that text must stay in a file the zip ships                                                                                                                                                                                                                                                                |
+
+Until its PR lands, each mode stays on the written steps.
+
+## 6. What gets removed
+
+`SKILL.md` is 75,034 bytes, and its limit is set to exactly that
+(`scripts/validate.py:202`). So every PR that edits it must shrink it, and each
+one lowers the limit to the new size.
+
+- As each phase ships, its written steps in `SKILL.md` become one line for the
+  phase. Steps 2 to 5, and the mechanical halves of 6, 8 and 12, go this way.
+- Modes that have not moved yet still need those steps. They move
+  into one reference file, `references/written-steps.md`, which only those modes
+  and Codex leads read. PRs 8 to 10 empty it.
+- The moved steps need one change. The plugin path is filled in only inside
+  `SKILL.md`, so a copied command would run `/scripts/…`. `SKILL.md` keeps one
+  rendered plugin path and says who reads the file, and the file says to use that
+  path. References that point at a removed step's path, such as `complexity.md`,
+  change in the same PR.
+- The pre-flight section and most of the CLI detection text go, because the
+  driver acts on those results.
+- The blind-packet and judging rules in step 8 stay, for the claude.ai zip and as
+  the reconciler's fallback contract.
+
+I expect 15 to 20 KB to leave `SKILL.md` (inferred from section sizes). The
+judgment text stays: how to review, how to grade, what to ask, and the output
+rules.
+
+At least three tests read `SKILL.md`'s text and will need edits as steps move:
+`scripts/test_coreview_pr_guard.py`, `scripts/test_reconciler_mirror.py` and
+`scripts/test-coreview-rule-drift.sh`.
+
+Expected co-review commands per round fall from a median of 17 to about 10, plus
+one per CLI reviewer (inferred). That is seven phase calls, a second `fix-check`
+before staging, the agent's own tree check before a fix commit, and the push.
+Each extra `collect` wait adds one.
+
+**New reviewer models** need no driver change. Names, efforts and routes stay
+in `coreview-dispatch.py` and `co-review-route.py`. The driver passes their
+output through, and passes reviewer names as plain text.
+
+## 7. Delivery
+
+| PR | Points | What                                                                                                                                                                                                                          | Useful alone because                        |
+| -- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| 1  | 1      | The transcript counter as a script, counting every started round, and a new baseline                                                                                                                                          | Makes every later claim checkable           |
+| 2  | 5      | `prepare`, `abort` and `next --run` for default PR rounds, the permission rule, and `written-steps.md` for the other modes                                                                                                    | Replaces the stretch with the most refusals |
+| 3  | 2      | The auto-mode test, then `save-reply` for hosted reviewers and the reconciler. The written steps (`routes.md`, `book.md` and step 8) put the marker in each prompt until `launch` and `collect` do                            | Ends hand-copied reviews                    |
+| 4  | 5      | `launch`, including codex with repo access, host refusals and custom-command approval                                                                                                                                         | Replaces steps 4 and 5                      |
+| 5  | 5      | `collect`, including the bot wait and per-reviewer outcomes; it takes over `save-reply` for reviewers                                                                                                                         | One wait and one reconciler packet          |
+| 6  | 2      | `record`, which takes over `save-reply` for the reconciler                                                                                                                                                                    | One command from verdicts to status         |
+| 7  | 3      | `fix-check`, `push`, `close` and `next --pr`                                                                                                                                                                                  | Default PR rounds are fully on the driver   |
+| 8  | 2      | `--local`                                                                                                                                                                                                                     | Local rounds drop the written steps         |
+| 9  | 2      | Read-only and GitHub Actions                                                                                                                                                                                                  | Same, for those modes                       |
+| 10 | 3      | `--post`; delete `written-steps.md` once Codex leads have passed their test round; remove the calls the driver absorbed from the other references and reviewer files, then their rules; update `permissions.md` and `/doctor` | One path for every mode                     |
+
+`save-reply` stays its own command until PR 10, for the modes and hosts still on
+the written steps. PR 10 also keeps the rules for lines the agent still runs:
+`date`, the input lock, codex access, and the tree check before a fix commit. If
+Codex leads have not passed their test round by then, `written-steps.md` stays.
+The Codex wrapper fix is a separate `bestdan/dotfiles` PR. Neither it nor the
+Codex test round is in the 10 PRs or 30 points above, so each needs its own
+issue.
+
+**Each PR goes live on release, and the rollback is to revert it.** Until PR 7,
+a round is part driver and part written steps: the last phase that exists ends by
+naming the written step to continue from, with the values that step needs. I
+chose this over building every phase behind a flag and switching once, because
+each phase then gets real use before the next one depends on it. The cost is
+that `SKILL.md` changes in most of these PRs.
+
+Before merging PRs 2 to 10, run one full round on a throwaway PR with the
+branch's own copy of the plugin.
+
+If the test in PR 3 fails for a kind of child, that kind keeps today's step, and
+`collect` and `record` take a file the agent wrote in place of a child ID.
+
+**The measure.** Run PR 1's counter over seven days of rounds before and after.
+Count started rounds by run ID, from `co-review-record-inputs.py init` or
+`co-review-round.py prepare`, and report completed and abandoned ones apart. A
+count keyed on `finish`, like the one above, would lose nearly every round once
+the driver runs `finish` itself. Both targets compare with PR 1's baseline:
+
+- **PR 2:** refused commands that do `prepare`'s work, per round, fall by at
+  least 80%. The provisional figure is 86 over 221 rounds.
+- **PR 7:** co-review commands plus the push come to a median of 10 or fewer a
+  round, from a provisional 17. Both periods count every shell command the agent
+  types that names a co-review script or file, and report CLI reviewer launches
+  apart. Rounds with a refusal fall to under 10%, from a provisional 38%.
+
+If PR 2 misses its mark, stop and find out why before PR 4.
