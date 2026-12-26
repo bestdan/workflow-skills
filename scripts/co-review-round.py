@@ -838,7 +838,7 @@ def t3_reply(child: str) -> Tuple[Optional[str], Optional[str]]:
             and last["role"] == "assistant"
             and last["runId"] == thread["latestRunId"]
         )
-        return messages[0]["text"], last["text"] if done else None
+        return messages[0]["text"] or "", last["text"] if done else None
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         refuse(
             f"cannot read what `t3 thread show {child}` returned: {exc!r}",
@@ -902,7 +902,13 @@ def save_reply(args: argparse.Namespace) -> NoReturn:
                 "says it has ended, it failed.",
             )
         if args.reviewer:
-            if reply.strip() == "REVIEW_COMPLETE: FINDINGS":
+            # `book` prints a `Rules read:` line beside its verdict.
+            findings = [
+                line
+                for line in map(str.strip, reply.splitlines())
+                if line and not line.startswith(("Rules read:", "REVIEW_COMPLETE:"))
+            ]
+            if not findings and "REVIEW_COMPLETE: FINDINGS" in reply:
                 refuse(
                     "the child's last message holds a verdict and no findings",
                     "Ask the same child to return every finding and the verdict in "

@@ -647,6 +647,11 @@ class SaveReplyTests(RoundCase):
             (f"agy.{RUN}.out", "Found it.\n"),
         )
         (self.folder / f"agy.{RUN}.out").unlink()
+        # A T3 thread's ID can also be a plain UUID.
+        uuid = "dc52428b-7516-4338-bb66-09f11f56ad4f"
+        (self.home / "thread.id").write_text(uuid)
+        self.save("ok", "--reviewer", "agy", child=uuid)
+        (self.folder / f"agy.{RUN}.out").unlink()
         reason = self.save("again", "--reviewer", "agy", child="thread:other")
         self.assertIn("could not read", reason)
 
@@ -663,6 +668,9 @@ class SaveReplyTests(RoundCase):
             with self.subTest(prompt=prompt):
                 self.transcript(prompt, *self.hands_back("Found it."))
                 self.assertIn("launch prompt", self.save("again"))
+        self.thread(None, "Found it.")
+        reason = self.save("again", "--reviewer", "agy", child=self.THREAD)
+        self.assertIn("launch prompt", reason)
         # A marker quoted in the reply does not count.
         self.transcript("Review.", *self.says(self.prompt()))
         self.assertIn("launch prompt", self.save("again"))
@@ -702,6 +710,21 @@ class SaveReplyTests(RoundCase):
         path = self.home / f".claude/projects/p/s/subagents/agent-{self.AGENT}.jsonl"
         path.write_text("")
         self.assertIn("not finished", self.save("again"))
+
+    def test_a_verdict_without_its_findings_is_refused(self):
+        for reply, result in (
+            ("REVIEW_COMPLETE: FINDINGS", "again"),
+            ("Rules read: ruby\n\nREVIEW_COMPLETE: FINDINGS", "again"),
+            ("- a.py:1: bad\nRules read: ruby\nREVIEW_COMPLETE: FINDINGS", "ok"),
+            ("Rules read: ruby\nREVIEW_COMPLETE: PASS", "ok"),
+        ):
+            with self.subTest(reply=reply):
+                self.transcript(self.prompt(), *self.says(reply))
+                saved = self.save(result)
+                if result == "ok":
+                    (self.folder / saved[0]).unlink()
+                else:
+                    self.assertIn("no findings", saved)
 
     def test_an_unfinished_t3_child_is_refused(self):
         argv = ("--reviewer", "agy")
