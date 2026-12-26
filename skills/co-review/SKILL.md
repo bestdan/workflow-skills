@@ -252,7 +252,7 @@ label is the only signal of how hard each finding is meant to land.
      "${CLAUDE_PLUGIN_ROOT}/scripts/await-pr-review.sh" --pr <n> --repo <owner>/<name> --grace 30 --commit <headRefOid> || true
      ```
 
-     `next` holds this line filled in. Under `--non-interactive`, add `--timeout 1200`. Reconcile `landed`; record `not-requested` as skipped and `timeout` as timed out. The last two outcomes exit nonzero, so keep the tolerant invocation.
+     `next` holds this line with every flag. By hand, add `--timeout 1200` under `--non-interactive`. Reconcile `landed`; record `not-requested` as skipped and `timeout` as timed out. The last two exit nonzero, so keep `|| true`.
    - **After the wait:** `gh pr view <n> --repo <owner>/<name> --json reviews,comments`.
    - **After the wait:** `gh api repos/<owner>/<name>/pulls/<n>/comments` for inline review comments (top-level `comments` from `gh pr view` does not include inline diff comments). Never re-derive the repo from `cwd`.
 
