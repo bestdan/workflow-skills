@@ -301,11 +301,11 @@ the count were that kind of write
 
 **Proposal:** `collect` and `record` take the child's ID and copy its reply.
 
-| Child                        | Source                                            | State                                                                                                                                                          |
-| ---------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude sub-agent             | `~/.claude/projects/…/subagents/agent-<id>.jsonl` | Verified: the reply is there. In 289 reconciler transcripts it was a `SubagentHandback` call 257 times and final text 32 times, so the reader must handle both |
-| T3 child thread              | `t3 thread show <id> --json`                      | Verified: returns message text for my own thread, outside the sandbox. Finished children's reviews copied in all four cases below                              |
-| Codex sub-agent (Codex lead) | Codex's session files                             | Not checked. A reply from a native Codex sub-agent keeps today's step until a test passes                                                                      |
+| Child                        | Source                                            | State                                                                                                                                                                               |
+| ---------------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude sub-agent             | `~/.claude/projects/…/subagents/agent-<id>.jsonl` | Verified: the reply is there. In 289 reconciler transcripts it was a `SubagentHandback` call 257 times and final text 32 times, so the reader must handle both                      |
+| T3 child thread              | `t3 thread show <id> --json`                      | Verified: returns message text for my own thread, outside the sandbox. Finished children's reviews copied in all four cases below                                                   |
+| Codex sub-agent (Codex lead) | Codex's session files                             | Verified: the reply is there, but the driver cannot take it. The launch prompt is saved encrypted, so the marker cannot be checked. See [the test round](#the-codex-led-test-round) |
 
 The copy must bind to the run. The driver does not see the child start, so it
 checks the child's launch prompt. Every prompt the driver prints carries a marker
@@ -350,7 +350,8 @@ branch copy that ran, so the check allowed those commands without the grant.
 
 In case 4 Codex's own approval reviewer approved each command. The orchestrator
 agent, not the owner, sent the message that started it. Its reconciler ran as a
-T3 child, so a native Codex sub-agent is still untested.
+T3 child. The [Codex-led test round](#the-codex-led-test-round) covers a native Codex
+sub-agent.
 
 The driver already has its grant by then (PR 2), but a grant covers only a typed
 `/co-review`. `save-reply` goes live only for the cases that pass.
@@ -364,6 +365,42 @@ gives `last_assistant_message`. The hook would need both, because
 `last_assistant_message` is not the report when the sub-agent used
 `SubagentHandback`. I did not choose the hook first because T3 and Codex would
 each still need their own reader.
+
+### The Codex-led test round
+
+**A Codex lead cannot run a round on the driver with its own sub-agents.** On
+2026-12-27 one lead ran every phase on plugin 2.337.0 (codex-cli 0.180.0), as run
+`2026-12-27T18-01-38Z-ebc4` on the throwaway
+[PR #2235](https://github.com/bestdan/workflow-skills/pull/2235). It reached `close`
+only because the reconciler was run again as a T3 child. The ledger write, the PR stamp
+and the status were made. The status is `failure`, because the `codex` review could not
+be taken.
+
+| Question                                                   | T3 child                              | Codex's own sub-agent                                                                               |
+| ---------------------------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Does the driver take the reply without retyping?           | Yes: `agy`, `copilot`, the reconciler | No: `collect`, `save-reply` and `record` each exit 2 on the ID, with no JSON line                   |
+| Is a child launched without the marker refused?            | Yes: `again`, naming the missing line | Nothing was saved, but only because its ID was rejected. The marker was never checked               |
+| Does `save-reply` run under Codex's own approval reviewer? | Yes: approved both times              | Not answered: those two calls ran without a request, and failed on the ID before they read anything |
+
+There are two causes:
+
+- **The marker cannot be read**
+  ([#2240](https://github.com/bestdan/workflow-skills/issues/2240)). Codex saves the
+  message given to `spawn_agent` encrypted, in the lead's file and in the child's. The
+  child's file does name the lead's session and the child's task name in plain text, which
+  may serve instead. That is not tested.
+- **The driver has no reader for these children**
+  ([#2241](https://github.com/bestdan/workflow-skills/issues/2241), after #2240). It
+  rejects the ID `spawn_agent` returns, such as `/root/reconciler`. The reply itself is in
+  the child's session file as plain text.
+
+Every driver phase that asked for approval got it from Codex's approval reviewer, and none
+was refused. Codex's sandbox did not cause a `dirty-checkout`.
+
+The round was not quite a default one. This repo is opted in to repo access, so `launch`
+gave `codex` a command line. The lead ran `launch --diff-only codex` to get a hosted
+reviewer to test. The repo-access line is therefore untested under a Codex lead on the
+driver.
 
 ## 4. Permissions
 
@@ -399,16 +436,16 @@ co-review commands in the count. A session that prompts asks once per phase.
 
 ## 5. Modes
 
-| Mode                      | Moves in           | Notes                                                                                                                                                                                                                                                                                                                                                        |
-| ------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Default PR                | PRs 2 to 7         |                                                                                                                                                                                                                                                                                                                                                              |
-| `--non-interactive`       | PRs 2 to 7         | No phase returns `ask`. Each question takes the default `SKILL.md` gives it: no config means the built-in reviewers, a stale branch is logged and passed, an unapproved replacement model skips that reviewer. Only today's hard errors become `stop`. `/deliver-task` still gets a run ID and reviewed SHA                                                  |
-| `--local`                 | PR 8               | Different input: the working tree and untracked files; no stamp or status                                                                                                                                                                                                                                                                                    |
-| Read-only, GitHub Actions | PR 9               | Read-only is one result of the pre-flight, so before PR 9 `prepare` returns the pinned details and names the chat-only section of `written-steps.md` to continue from. Unattended, it returns `stop`, as today                                                                                                                                               |
-| `--post`                  | PR 10              | Different ending: vetting, line anchors, one posted review                                                                                                                                                                                                                                                                                                   |
-| Claude Code lead          | All PRs            |                                                                                                                                                                                                                                                                                                                                                              |
-| Codex lead                | After a test round | Codex leads read `written-steps.md` until one Codex-led round passes end to end on the driver. Verified mismatch to fix first: the owner's Codex wrapper (`scripts/codex_co_review.py` in `bestdan/dotfiles`) uses its own input, output and timing file names, so `collect` would not find its files. Replies from T3 children use `save-reply` (section 3) |
-| claude.ai zip             | Stays              | It has no driver to run. Its `CLAUDE-AI-NOTE.md` sends the reader to step 8, so that text must stay in a file the zip ships                                                                                                                                                                                                                                  |
+| Mode                      | Moves in   | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Default PR                | PRs 2 to 7 |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `--non-interactive`       | PRs 2 to 7 | No phase returns `ask`. Each question takes the default `SKILL.md` gives it: no config means the built-in reviewers, a stale branch is logged and passed, an unapproved replacement model skips that reviewer. Only today's hard errors become `stop`. `/deliver-task` still gets a run ID and reviewed SHA                                                                                                                                                                    |
+| `--local`                 | PR 8       | Different input: the working tree and untracked files; no stamp or status                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Read-only, GitHub Actions | PR 9       | Read-only is one result of the pre-flight, so before PR 9 `prepare` returns the pinned details and names the chat-only section of `written-steps.md` to continue from. Unattended, it returns `stop`, as today                                                                                                                                                                                                                                                                 |
+| `--post`                  | PR 10      | Different ending: vetting, line anchors, one posted review                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Claude Code lead          | All PRs    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Codex lead                | Not yet    | The [test round](#the-codex-led-test-round) failed on 2026-12-27, so Codex leads stay on `written-steps.md` until [#2240](https://github.com/bestdan/workflow-skills/issues/2240) and [#2241](https://github.com/bestdan/workflow-skills/issues/2241) are fixed and a round passes. The owner's Codex wrapper now uses the plugin's file names ([bestdan/dotfiles#1784](https://github.com/bestdan/dotfiles/pull/1784)). Replies from T3 children use `save-reply` (section 3) |
+| claude.ai zip             | Stays      | It has no driver to run. Its `CLAUDE-AI-NOTE.md` sends the reader to step 8, so that text must stay in a file the zip ships                                                                                                                                                                                                                                                                                                                                                    |
 
 Until its PR lands, each mode stays on the written steps.
 
@@ -468,7 +505,10 @@ output through, and passes reviewer names as plain text.
 `save-reply` stays its own command until PR 10, for the modes and hosts still on
 the written steps. PR 10 also keeps the rules for lines the agent still runs:
 `date`, the input lock, codex access, and the tree check before a fix commit. If
-Codex leads have not passed their test round by then, `written-steps.md` stays.
+Codex leads have not passed their test round by then, `written-steps.md` stays. **As of
+2026-12-27 they have not, so PR 10 may not delete it**
+([the test round](#the-codex-led-test-round)). PR 10 can still remove the parts that only
+the other modes read.
 The Codex wrapper fix is a separate `bestdan/dotfiles` PR. Neither it nor the
 Codex test round is in the 10 PRs or 30 points above, so each needs its own
 issue.
